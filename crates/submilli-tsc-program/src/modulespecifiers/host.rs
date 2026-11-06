@@ -126,6 +126,10 @@ impl ModuleSpecifierGenerationHost for ProgramHost<'_> {
         crate::program::get_default_resolution_mode_for_file(self.program, file)
     }
 
+    fn fail(&self, message: &'static str) {
+        self.program.ast().fail(message);
+    }
+
     fn get_resolved_module_from_module_specifier(
         &self,
         _ast: &Ast,

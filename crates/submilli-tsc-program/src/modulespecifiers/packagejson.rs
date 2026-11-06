@@ -400,3 +400,29 @@ impl InfoCacheEntry {
         &self.package_directory
     }
 }
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
+mod tests {
+    use super::TYPE_SCRIPT_VERSION;
+
+    /// `semver::must_parse_version` gives the zero version where Go panics
+    /// (D-079); the compiler's version, the one text its callers pass,
+    /// parses.
+    #[test]
+    fn the_compiler_version_parses() {
+        let version = crate::frontend::semver::try_parse_version(TYPE_SCRIPT_VERSION).unwrap();
+        assert_eq!(version.string(), TYPE_SCRIPT_VERSION);
+        assert_eq!(
+            crate::frontend::semver::must_parse_version(TYPE_SCRIPT_VERSION),
+            version
+        );
+    }
+}

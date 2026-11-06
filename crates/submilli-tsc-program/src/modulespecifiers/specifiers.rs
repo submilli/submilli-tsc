@@ -660,7 +660,8 @@ fn get_local_module_specifier(
     }
     if relative_path.is_empty() {
         relative_path = process_ending(
-            &ensure_path_is_non_module_name(&tspath::get_relative_path_from_directory(
+            &ensure_path_is_non_module_name(&relative_path_from_directory(
+                host,
                 source_directory,
                 module_file_name,
                 &tspath::ComparePathsOptions {
@@ -972,15 +973,15 @@ fn try_get_module_name_from_root_dirs(
     let mut shortest_sep_count = 0usize;
     for source_path in &normalized_source_paths {
         for target_path in &normalized_target_paths {
-            let candidate =
-                ensure_path_is_non_module_name(&tspath::get_relative_path_from_directory(
-                    source_path,
-                    target_path,
-                    &tspath::ComparePathsOptions {
-                        use_case_sensitive_file_names: host.use_case_sensitive_file_names(),
-                        current_directory: host.get_current_directory(),
-                    },
-                ));
+            let candidate = ensure_path_is_non_module_name(&relative_path_from_directory(
+                host,
+                source_path,
+                target_path,
+                &tspath::ComparePathsOptions {
+                    use_case_sensitive_file_names: host.use_case_sensitive_file_names(),
+                    current_directory: host.get_current_directory(),
+                },
+            ));
             let candidate_sep_count = candidate.matches('/').count();
             if shortest.is_empty() || candidate_sep_count < shortest_sep_count {
                 shortest = candidate;
@@ -1743,7 +1744,8 @@ fn try_get_module_name_from_exports_or_imports(
                             case_sensitive,
                         )
                     {
-                        let fragment = tspath::get_relative_path_from_directory(
+                        let fragment = relative_path_from_directory(
+                            host,
                             &path_or_pattern,
                             target_file_path,
                             &compare_opts,
@@ -1757,7 +1759,8 @@ fn try_get_module_name_from_exports_or_imports(
                             case_sensitive,
                         )
                     {
-                        let fragment = tspath::get_relative_path_from_directory(
+                        let fragment = relative_path_from_directory(
+                            host,
                             &path_or_pattern,
                             &extension_swapped_target,
                             &compare_opts,
@@ -1771,7 +1774,8 @@ fn try_get_module_name_from_exports_or_imports(
                             case_sensitive,
                         )
                     {
-                        let fragment = tspath::get_relative_path_from_directory(
+                        let fragment = relative_path_from_directory(
+                            host,
                             &path_or_pattern,
                             target_file_path,
                             &compare_opts,
@@ -1785,7 +1789,8 @@ fn try_get_module_name_from_exports_or_imports(
                             case_sensitive,
                         )
                     {
-                        let fragment = tspath::get_relative_path_from_directory(
+                        let fragment = relative_path_from_directory(
+                            host,
                             &path_or_pattern,
                             &output_file,
                             &compare_opts,
@@ -1799,7 +1804,8 @@ fn try_get_module_name_from_exports_or_imports(
                             case_sensitive,
                         )
                     {
-                        let fragment = tspath::get_relative_path_from_directory(
+                        let fragment = relative_path_from_directory(
+                            host,
                             &path_or_pattern,
                             &declaration_file,
                             &compare_opts,
@@ -2094,10 +2100,30 @@ mod tests {
     use crate::modulespecifiers::symlinks::KnownSymlinks;
     use std::rc::Rc;
 
+    /// A relative path between an absolute and a relative path, which Go
+    /// panics on, latches on the program through the host and is "" (D-079).
+    #[test]
+    fn a_relative_path_across_roots_latches_on_the_host() {
+        let host = CaseHost {
+            use_case_sensitive_file_names: true,
+            failed: std::cell::Cell::new(None),
+        };
+        let options = tspath::ComparePathsOptions::default();
+        assert_eq!(
+            relative_path_from_directory(&host, "/a", "/a/b", &options),
+            "b"
+        );
+        assert_eq!(host.failed.get(), None);
+        assert_eq!(relative_path_from_directory(&host, "/a", "b", &options), "");
+        assert_eq!(host.failed.get(), Some(tspath::MIXED_ROOTS_RELATIVE_PATH));
+    }
+
     /// A host that answers only the case sensitivity and the current
     /// directory, the reads of the "exports" directory match.
     struct CaseHost {
         use_case_sensitive_file_names: bool,
+        /// The message of the last `fail`.
+        failed: std::cell::Cell<Option<&'static str>>,
     }
 
     impl ModuleSpecifierGenerationHost for CaseHost {
@@ -2128,6 +2154,10 @@ mod tests {
         fn get_default_resolution_mode_for_file(&self, ast: &Ast, _file: Node) -> ResolutionMode {
             panic!("not used by this test")
         }
+        fn fail(&self, message: &'static str) {
+            self.failed.set(Some(message));
+        }
+
         fn get_resolved_module_from_module_specifier(
             &self,
             ast: &Ast,
@@ -2156,6 +2186,7 @@ mod tests {
     #[test]
     fn exports_directory_target_tests_rooted_paths_like_go() {
         let host = CaseHost {
+            failed: std::cell::Cell::new(None),
             use_case_sensitive_file_names: false,
         };
         for (target, want) in [
@@ -2220,6 +2251,21 @@ mod tests {
 /// every text.
 fn go_index(index: isize) -> usize {
     usize::try_from(index).unwrap_or(usize::MAX)
+}
+
+/// `tspath::get_relative_path_from_directory`, latching an internal error on
+/// the program where Go panics (one path absolute and the other relative);
+/// the neutral value is "".
+fn relative_path_from_directory(
+    host: &dyn ModuleSpecifierGenerationHost,
+    from_directory: &str,
+    to: &str,
+    options: &tspath::ComparePathsOptions,
+) -> String {
+    tspath::get_relative_path_from_directory(from_directory, to, options).unwrap_or_else(|| {
+        host.fail(tspath::MIXED_ROOTS_RELATIVE_PATH);
+        String::new()
+    })
 }
 
 /// `text[..end]`: Go slices the name with indices that

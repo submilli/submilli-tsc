@@ -901,19 +901,20 @@ impl ResolutionState<'_> {
             && (package_file.is_empty()
                 || contains_rooted_path(candidate, &package_file, false /*CaseInsensitive*/))
         {
-            let module_name = if !package_file.is_empty() {
-                get_relative_path_from_directory(
-                    candidate,
-                    &package_file,
-                    &ComparePathsOptions::default(),
-                )
+            let target = if !package_file.is_empty() {
+                &package_file
             } else {
-                get_relative_path_from_directory(
-                    candidate,
-                    &index_path,
-                    &ComparePathsOptions::default(),
-                )
+                &index_path
             };
+            let module_name = get_relative_path_from_directory(
+                candidate,
+                target,
+                &ComparePathsOptions::default(),
+            )
+            .unwrap_or_else(|| {
+                self.fail(MIXED_ROOTS_RELATIVE_PATH);
+                String::new()
+            });
             // ts#64544: the typesVersions patterns match the logical name.
             let module_name = if is_encoded_dynamic_file_name(candidate) {
                 decode_dynamic_uri_path(&module_name)

@@ -456,6 +456,27 @@ panics (SAF-006, D-075):
 - The renderers latch where Go panics on a message (`formatted_text_or_fail`)
   and on a negative repeat; `Category` is an enum.
 
+The core crate's path, file system and JSON layer (`frontend`) is free of
+panics (SAF-016, D-079). It has no budget, so a Go panic there either becomes
+the error its caller already handles or a state its values rule out:
+
+- A Go panic with an error channel returns the error:
+  `get_relative_path_from_directory` gives `None` for an absolute and a
+  relative path, which its callers latch on the program (module specifiers
+  through `ModuleSpecifierGenerationHost::fail`, the resolver through
+  `ResolutionState::fail`, the include-reason text through `Ast::fail`); the
+  JSON layer's "invalid kind" and indent checks are `JsonError`s; a write to
+  the embedded file system is an `FsError`.
+- A Go panic with no channel becomes a missing answer: a relative path at the
+  root of a `vfs::Common` file system has no root and reads as missing; the
+  case-sensitivity probe of an `OsFs`, made with each value, counts a failed
+  probe as case sensitive.
+- No process-wide state: the tables and probes are constants, searches or
+  asked when an `OsFs` is made (the `LazyLock`s and `OnceLock`s went).
+- The layer's walks are loops or work stacks in Go's order (`os_mkdir_all`,
+  `vfsmatch`'s pattern match and directory visit, the JSON decoder, which stops
+  at Go's 10,000 levels).
+
 A line of ARC-010 is one context added to an existing line, so the erase check
 below lets a reviewer read the short list that is not mechanical. The measured
 cost of each step is in D-050 and in the work items of ARC-010 and ARC-003.

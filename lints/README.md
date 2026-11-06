@@ -254,7 +254,8 @@ other shapes of that allowance (a 50,000-case `switch`, 200,000 declarations of 
 name, 3,000 conflicting ones, 100,000 pattern parameters, long qualified names in
 type queries; D-072); and SAF-006's package.json `imports` that name
 themselves, chain past the module resolution depth or fan out past the nested resolutions (also through a pattern beside thousands of keys, 300 directories deep, or into 2,000 `typesVersions` patterns), pattern targets whose names double or carry 20,000 stars or an array of 30,000 `exports` targets, 8,000 diagnostics below 512,000 blank lines, 20,000 `typesVersions` substitutions that each try all again, one resolution through the `node_modules` of 100 ancestors, a `typesVersions` table of 160,000 keys, 4,000 casings of one file name, a chain of 5,000 files
-that import each other, and 300,000 diagnostics on one line (D-075). A
+that import each other, and 300,000 diagnostics on one line (D-075); and SAF-016's
+package.json value nested just below the JSON decoder's 10,000 levels (D-079). A
 shape's `.json` files are not given as roots; the program reads them through
 resolution. Since SAF-003 the deep
 shapes end in the parser's nesting limit (`STC0002`), the chains in the binder's. Invalid UTF-8 goes in as raw bytes and lone surrogates both as escapes and as

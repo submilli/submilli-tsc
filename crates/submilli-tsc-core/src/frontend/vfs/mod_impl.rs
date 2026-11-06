@@ -1,7 +1,7 @@
 //! Go: internal/vfs/vfs.go and internal/vfs/internal/internal.go.
 //!
 //! The Go standard library types that `vfs.FS` uses (`io/fs.FileInfo`,
-//! `io/fs.DirEntry`, `io/fs.FileMode`, `io/fs.WalkDirFunc`, the `io/fs`
+//! `io/fs.DirEntry`, `io/fs.FileMode`, the `io/fs`
 //! error values and the `fs.Stat`, `fs.ReadDir` and `fs.ReadFile` helpers)
 //! are ported here too, because Rust has no equivalent with the same
 //! behavior.
@@ -74,7 +74,7 @@ pub trait Fs {
     /// types, so a layer returns itself as `Any` and
     /// `project::as_fs_layer` downcasts it to its concrete type. Every other
     /// file system keeps this default (the assertion fails). Wrappers that
-    /// forward to another `Fs` (`CachedFs`, `TrackingFs`, `wrapvfs`) must not
+    /// forward to another `Fs` (`CachedFs`, `wrapvfs`) must not
     /// forward it: Go asserts on the wrapper's own type.
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         None
@@ -297,11 +297,6 @@ impl FsError {
     }
 }
 
-// Go: io/fs/walk.go WalkDirFunc (Go vfs.WalkDirFunc until ts#64277)
-// PORT: Go passes a nil `DirEntry` and a nil `error` as `None`.
-pub type WalkDirFunc<'a> =
-    dyn FnMut(&str, Option<&DirEntry>, Option<FsError>) -> Result<(), FsError> + 'a;
-
 // PORT: the Go `io/fs.FS` value that `Common.RootFor` returns, with the
 // `StatFS`, `ReadDirFS` and `ReadFileFS` methods that `fs.Stat`,
 // `fs.ReadDir` and `fs.ReadFile` use. `os.DirFS` (osvfs.rs `DirFs`) is the
@@ -321,32 +316,35 @@ pub struct Common {
 }
 
 // Go: internal.go:20 RootLength
-pub fn root_length(p: &str) -> i32 {
-    let l = get_encoded_root_length(p);
-    if l == 0 {
-        crate::panic_value::go_panic(format!(
-            "vfs: path {} is not absolute",
-            crate::gostd::strconv::quote(p)
-        ));
-    } else if l < 0 {
-        return !l;
-    }
-    l
+// PORT: `None` where Go panics ("vfs: path %q is not absolute"). The file
+// system has no way to report a failure to the program, so a relative path
+// has no root file system (`root_and_path`): it reads as missing (D-079).
+// The callers pass absolute paths: the program roots each name at its
+// current directory first.
+#[must_use]
+pub fn root_length(p: &str) -> Option<usize> {
+    let l = get_root_length(p);
+    (l != 0).then_some(l)
 }
 
 // Go: internal.go:30 SplitPath
-pub fn split_path(p: &str) -> (String, String) {
-    let p: String = normalize_path(p).into();
-    let l = root_length(&p) as usize;
-    let root_name = p[..l].to_string();
-    let rest: String = remove_trailing_directory_separator(&p[l..]).into();
-    (root_name, rest)
+// PORT: `None` where `root_length` is.
+#[must_use]
+pub fn split_path(p: &str) -> Option<(String, String)> {
+    let p: String = normalize_path(p);
+    // A root ends at an ASCII byte.
+    let (root_name, rest) = p.split_at_checked(root_length(&p)?)?;
+    let rest = remove_trailing_directory_separator(rest).to_string();
+    Some((root_name.to_string(), rest))
 }
 
 impl Common {
     // Go: internal.go:38 RootAndPath
+    // PORT: a relative path has no root file system (see `root_length`).
     pub fn root_and_path(&self, path: &str) -> (Option<Box<dyn IoFs>>, String, String) {
-        let (root_name, mut rest) = split_path(path);
+        let Some((root_name, mut rest)) = split_path(path) else {
+            return (None, String::new(), String::new());
+        };
         if rest.is_empty() {
             rest = ".".to_string();
         }
@@ -488,26 +486,24 @@ impl Common {
 // the bytes unchanged, so a Go string can hold invalid UTF-8. A Rust String
 // cannot, so the text is the port form of the Go string
 // (`scanner_util::port_form_from_bytes`, see `scanner_util::UNIT_MARKER`).
-fn decode_bytes(mut s: Vec<u8>) -> (String, bool) {
-    if s.len() >= 2 {
-        match [s[0], s[1]] {
-            [0xFF, 0xFE] => {
-                return (
-                    crate::byte_text::port_form_from_utf8(decode_utf16(&s[2..], false)),
-                    true,
-                );
-            }
-            [0xFE, 0xFF] => {
-                return (
-                    crate::byte_text::port_form_from_utf8(decode_utf16(&s[2..], true)),
-                    true,
-                );
-            }
-            _ => {}
+fn decode_bytes(s: Vec<u8>) -> (String, bool) {
+    match s.as_slice() {
+        [0xFF, 0xFE, rest @ ..] => {
+            return (
+                crate::byte_text::port_form_from_utf8(decode_utf16(rest, false)),
+                true,
+            );
         }
-    }
-    if s.len() >= 3 && s[0] == 0xEF && s[1] == 0xBB && s[2] == 0xBF {
-        s.drain(..3);
+        [0xFE, 0xFF, rest @ ..] => {
+            return (
+                crate::byte_text::port_form_from_utf8(decode_utf16(rest, true)),
+                true,
+            );
+        }
+        [0xEF, 0xBB, 0xBF, rest @ ..] => {
+            return (crate::byte_text::port_form_from_bytes(rest.to_vec()), true);
+        }
+        _ => {}
     }
 
     (crate::byte_text::port_form_from_bytes(s), true)
@@ -519,13 +515,14 @@ fn decode_bytes(mut s: Vec<u8>) -> (String, bool) {
 // `utf16.Decode` replaces unpaired surrogates with U+FFFD, like
 // `String::from_utf16_lossy`.
 fn decode_utf16(s: &[u8], big_endian: bool) -> String {
-    let ints: Vec<u16> = s
-        .chunks_exact(2)
-        .map(|pair| {
+    let (pairs, _odd_last_byte) = s.as_chunks::<2>();
+    let ints: Vec<u16> = pairs
+        .iter()
+        .map(|&pair| {
             if big_endian {
-                u16::from_be_bytes([pair[0], pair[1]])
+                u16::from_be_bytes(pair)
             } else {
-                u16::from_le_bytes([pair[0], pair[1]])
+                u16::from_le_bytes(pair)
             }
         })
         .collect();
@@ -551,8 +548,8 @@ pub fn io_fs_valid_path(name: &str) -> bool {
     // Iterate over elements in name, checking each.
     let mut name = name;
     loop {
-        let (elem, rest, more) = match name.find('/') {
-            Some(i) => (&name[..i], &name[i + 1..], true),
+        let (elem, rest, more) = match name.split_once('/') {
+            Some((elem, rest)) => (elem, rest, true),
             None => (name, "", false),
         };
         if elem.is_empty() || elem == "." || elem == ".." {
@@ -608,7 +605,8 @@ pub fn file_info_from_metadata(name: &str, md: &std::fs::Metadata) -> FileInfo {
     }
     FileInfo {
         name: name.to_string(),
-        size: md.size() as i64,
+        // A file larger than `i64::MAX` bytes counts as that.
+        size: i64::try_from(md.size()).unwrap_or(i64::MAX),
         mode,
         mod_time: md.modified().ok(),
     }
@@ -632,7 +630,8 @@ pub fn file_info_from_metadata(name: &str, md: &std::fs::Metadata) -> FileInfo {
     }
     FileInfo {
         name: name.to_string(),
-        size: md.len() as i64,
+        // A file larger than `i64::MAX` bytes counts as that.
+        size: i64::try_from(md.len()).unwrap_or(i64::MAX),
         mode,
         mod_time: md.modified().ok(),
     }
@@ -644,26 +643,55 @@ pub fn file_info_from_metadata(name: &str, md: &std::fs::Metadata) -> FileInfo {
 pub fn basename(name: &str) -> &str {
     let mut name = name;
     // Remove trailing slashes
-    while name.len() > 1 && name.ends_with('/') {
-        name = &name[..name.len() - 1];
+    while name.len() > 1
+        && let Some(trimmed) = name.strip_suffix('/')
+    {
+        name = trimmed;
     }
     // Remove leading directory name
-    // PORT: Go starts the search one byte before the last byte.
-    if name.len() > 1 {
-        if let Some(i) = name.as_bytes()[..name.len() - 1]
-            .iter()
-            .rposition(|&b| b == b'/')
-        {
-            name = &name[i + 1..];
-        }
+    // PORT: Go starts the search one byte before the last byte, so a name
+    // that is "/" keeps it.
+    if let Some((_, head)) = name.as_bytes().split_last()
+        && let Some(i) = memchr::memrchr(b'/', head)
+    {
+        // `i` is a '/', so the name after it starts a char.
+        name = name.get(i.saturating_add(1)..).unwrap_or(name);
     }
     name
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod tests {
     use super::*;
     use crate::byte_text::{TextUnit, text_bytes, unit_at};
+
+    /// Go panics on a relative path at the root of a file system; here it
+    /// has no root (D-079), so the file system reads it as missing.
+    #[test]
+    fn a_relative_path_has_no_root() {
+        assert_eq!(root_length("bar"), None);
+        assert_eq!(split_path("bar"), None);
+        assert_eq!(root_length("/a"), Some(1));
+        assert_eq!(
+            split_path("c:/a/b/"),
+            Some(("c:/".to_string(), "a/b".to_string()))
+        );
+        let common = Common {
+            root_for: |_| panic!("a relative path asks for no root"),
+            is_reparse_point: None,
+        };
+        assert_eq!(common.read_file("bar"), (String::new(), false));
+        assert!(common.stat("bar").is_none());
+        assert!(common.get_accessible_entries("bar").files.is_empty());
+    }
 
     /// The units of a port form string.
     fn units(text: &str) -> Vec<TextUnit> {

@@ -140,8 +140,8 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Pin behavior: Go's maps hash with a per-process random seed (`runtime.memhash`), so
   the pin is not exposed to chosen collisions.
 - Owner: the area issue that makes each module free of panics and bounded (SAF-003 to
-  SAF-006 and SAF-016 for the front end and the program, SAF-007 to SAF-014 for the
-  checker)
+  SAF-006 for the front end and the program, SAF-017 for the core crate's path, file
+  system and JSON layer and the program crate, SAF-007 to SAF-014 for the checker)
   converts its source-keyed maps to `KeyedHashMap` or `KeyedHashSet`
   (`submilli_tsc_core::hashing`) with the program's keys, measuring hot ones. SAF-003
   converted the scanner's number caches and the regular-expression group maps
@@ -151,7 +151,8 @@ fixes an entry removes it in the same change. IDs are never reused.
   production code reads them (I-019). SAF-006 (D-075) moved the maps of the program
   crate (73, `ProgramFiles::by_path` and the module resolution and package.json
   caches among them) to SAF-016, which keys them with the core crate's JSON and path
-  layer that builds most of their texts.
+  layer that builds most of their texts. D-078 split SAF-016: SAF-017 keys the maps of that layer and
+  of the program crate, right after SAF-016 frees the layer of panics.
 
 ## I-017 — Parser lookahead and recovery reread the text quadratically
 

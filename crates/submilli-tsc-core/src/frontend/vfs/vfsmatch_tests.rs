@@ -385,3 +385,24 @@ fn test_match_segments_edge_cases() {
     check("*é.ts", &["/é.ts", "/café.ts"], &["/cafe.ts"]);
     check("*🎉*", &["/🎉", "/a🎉b"], &["/abc"]);
 }
+
+/// A pattern of more than 64 components is matched branch by branch on a
+/// stack (D-079): 100,000 `**` components match on a 256 KiB thread, where
+/// the recursion at each `**` overflowed it.
+#[test]
+fn a_long_double_asterisk_pattern_matches_without_recursion() {
+    let worker = std::thread::Builder::new()
+        .stack_size(256 << 10)
+        .spawn(|| {
+            let spec = format!("{}x.ts", "**/".repeat(100_000));
+            let matcher = new_spec_matcher(&strs(&[&spec]), "/project", Usage::Exclude, true)
+                .expect("the pattern compiles");
+            (
+                matcher.match_string("/project/x.ts"),
+                matcher.match_string("/project/a/b/x.ts"),
+                matcher.match_string("/project/y.ts"),
+            )
+        })
+        .unwrap();
+    assert_eq!(worker.join().unwrap(), (true, true, false));
+}

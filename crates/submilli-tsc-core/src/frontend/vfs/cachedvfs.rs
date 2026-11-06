@@ -38,9 +38,27 @@ pub fn cachedvfs_from(fs: Rc<dyn Fs>) -> Rc<CachedFs> {
 }
 
 // PORT: the Go `SyncMap.Load`. The value is cloned so no borrow is held
-// while the wrapped file system runs.
+// while the wrapped file system runs. A cache that is lent (which a wrapped
+// file system that calls back into this one could cause) reads as a miss:
+// the answer is the same, asked again.
 fn cache_load<V: Clone>(cache: &RefCell<FxHashMap<String, V>>, key: &str) -> Option<V> {
-    cache.borrow().get(key).cloned()
+    cache.try_borrow().ok()?.get(key).cloned()
+}
+
+// PORT: the Go `SyncMap.Store`. A lent cache keeps nothing (see
+// `cache_load`).
+fn cache_store<V>(cache: &RefCell<FxHashMap<String, V>>, key: &str, value: V) {
+    if let Ok(mut cache) = cache.try_borrow_mut() {
+        cache.insert(key.to_string(), value);
+    }
+}
+
+// PORT: Go `SyncMap.Clear`. No borrow of a cache outlives a load or a store,
+// so a cache is never lent here.
+fn cache_clear<V>(cache: &RefCell<FxHashMap<String, V>>) {
+    if let Ok(mut cache) = cache.try_borrow_mut() {
+        cache.clear();
+    }
 }
 
 impl CachedFs {
@@ -59,40 +77,18 @@ impl CachedFs {
 
     // Go: cachedvfs.go:41 ClearCache
     pub fn clear_cache(&self) {
-        self.directory_exists_cache.borrow_mut().clear();
-        self.file_exists_cache.borrow_mut().clear();
-        self.get_accessible_entries_cache.borrow_mut().clear();
-        self.realpath_cache.borrow_mut().clear();
-        self.stat_cache.borrow_mut().clear();
+        cache_clear(&self.directory_exists_cache);
+        cache_clear(&self.file_exists_cache);
+        cache_clear(&self.get_accessible_entries_cache);
+        cache_clear(&self.realpath_cache);
+        cache_clear(&self.stat_cache);
     }
 }
 
-// PORT: not in Go. The cached answer for `path`, with no call: `None` when
-// the cache has none or is off. The language server's resolve ahead read
-// it until DEL-001 and DEL-005.
 impl CachedFs {
-    pub fn cached_file_exists(&self, path: &str) -> Option<bool> {
-        self.cached(&self.file_exists_cache, path)
-    }
-
-    pub fn cached_directory_exists(&self, path: &str) -> Option<bool> {
-        self.cached(&self.directory_exists_cache, path)
-    }
-
-    pub fn cached_realpath(&self, path: &str) -> Option<String> {
-        self.cached(&self.realpath_cache, path)
-    }
-
     /// The file system that the cache asks.
     pub fn wrapped(&self) -> &Rc<dyn Fs> {
         &self.fs
-    }
-
-    fn cached<V: Clone>(&self, cache: &RefCell<FxHashMap<String, V>>, path: &str) -> Option<V> {
-        if !self.enabled.get() {
-            return None;
-        }
-        cache_load(cache, path)
     }
 }
 
@@ -108,9 +104,7 @@ impl Fs for CachedFs {
         let ret = self.fs.directory_exists(path);
 
         if self.enabled.get() {
-            self.directory_exists_cache
-                .borrow_mut()
-                .insert(path.to_string(), ret);
+            cache_store(&self.directory_exists_cache, path, ret);
         }
 
         ret
@@ -127,9 +121,7 @@ impl Fs for CachedFs {
         let ret = self.fs.file_exists(path);
 
         if self.enabled.get() {
-            self.file_exists_cache
-                .borrow_mut()
-                .insert(path.to_string(), ret);
+            cache_store(&self.file_exists_cache, path, ret);
         }
 
         ret
@@ -146,9 +138,7 @@ impl Fs for CachedFs {
         let ret = self.fs.get_accessible_entries(path);
 
         if self.enabled.get() {
-            self.get_accessible_entries_cache
-                .borrow_mut()
-                .insert(path.to_string(), ret.clone());
+            cache_store(&self.get_accessible_entries_cache, path, ret.clone());
         }
 
         ret
@@ -175,9 +165,7 @@ impl Fs for CachedFs {
         let ret = self.fs.realpath(path);
 
         if self.enabled.get() {
-            self.realpath_cache
-                .borrow_mut()
-                .insert(path.to_string(), ret.clone());
+            cache_store(&self.realpath_cache, path, ret.clone());
         }
 
         ret
@@ -209,9 +197,7 @@ impl Fs for CachedFs {
         let ret = self.fs.stat(path);
 
         if self.enabled.get() {
-            self.stat_cache
-                .borrow_mut()
-                .insert(path.to_string(), ret.clone());
+            cache_store(&self.stat_cache, path, ret.clone());
         }
 
         ret

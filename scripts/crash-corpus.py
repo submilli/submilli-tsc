@@ -480,6 +480,23 @@ def shapes():
             "a.ts": ('import "./' + "d/" * 100 + 'b";\nexport {};\n').encode(),
             "d/" * 100 + "b.ts": ('import "pkg/' + "n" * 100 + '";\nexport {};\n').encode(),
         },
+        # SAF-016: a package.json value nested just below the JSON decoder's
+        # 10,000 levels, arrays and objects, which the unmarshalers of the
+        # loader read recursively (D-079).
+        "package-json-deep-nesting": {
+            "a.ts": b'import { v } from "#a";\nimport { w } from "#b";\nexport {};\n',
+            "package.json": (
+                '{"name": "p", "imports": {"#a": '
+                + "[" * 9_998
+                + '"./a.ts"'
+                + "]" * 9_998
+                + ', "#b": '
+                + '{"x": ' * 9_997
+                + '"./a.ts"'
+                + "}" * 9_997
+                + "}}\n"
+            ).encode(),
+        },
         # Each casing of a file's name copies and explains every reason the
         # file is included (review round 6; a file system that ignores
         # casing loads one file through 4,000 names).

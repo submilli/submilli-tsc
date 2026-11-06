@@ -171,8 +171,11 @@ pub fn io_error_text(err: &std::io::Error) -> String {
     let Some(code) = err.raw_os_error() else {
         return err.to_string();
     };
-    if cfg!(target_os = "linux") {
-        return Errno(code as usize).error();
+    // An errno is never negative; a negative code keeps the OS text.
+    if cfg!(target_os = "linux")
+        && let Ok(errno) = usize::try_from(code)
+    {
+        return Errno(errno).error();
     }
     let text = err.to_string();
     let text = text

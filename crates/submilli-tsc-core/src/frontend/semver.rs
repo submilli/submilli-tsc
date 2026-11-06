@@ -31,24 +31,32 @@ fn is_re_space(c: char) -> bool {
 
 // Matches `0|[1-9]\d*` (or `[x*0]|[1-9]\d*` under `(?i)` when `wildcards`)
 // at the start of `s`. Returns the length of the match.
-fn match_number_component(s: &str, wildcards: bool) -> Option<usize> {
-    let b = s.as_bytes();
-    match b.first() {
-        Some(b'0') => Some(1),
-        Some(b'x' | b'X' | b'*') if wildcards => Some(1),
-        Some(b'1'..=b'9') => Some(1 + b[1..].iter().take_while(|c| c.is_ascii_digit()).count()),
-        _ => None,
-    }
+// Returns the match and the text after it.
+fn match_number_component(s: &str, wildcards: bool) -> Option<(&str, &str)> {
+    let length = match s.as_bytes() {
+        [b'0', ..] => 1,
+        [b'x' | b'X' | b'*', ..] if wildcards => 1,
+        [b'1'..=b'9', digits @ ..] => digits
+            .iter()
+            .take_while(|c| c.is_ascii_digit())
+            .count()
+            .saturating_add(1),
+        _ => return None,
+    };
+    // The match is ASCII.
+    s.split_at_checked(length)
+}
+
+/// The length of the run of chars at the start of `s` that `class` takes.
+fn char_run_len(s: &str, class: impl Fn(char) -> bool) -> usize {
+    s.find(|c: char| !class(c)).unwrap_or(s.len())
 }
 
 // Matches a run of `[a-z0-9-.]+` (under `(?i)`) at the start of `s`.
-fn match_part_run(s: &str) -> Option<usize> {
-    let n: usize = s
-        .chars()
-        .take_while(|&c| is_part_char(c))
-        .map(char::len_utf8)
-        .sum();
-    if n == 0 { None } else { Some(n) }
+// Returns the match and the text after it.
+fn match_part_run(s: &str) -> Option<(&str, &str)> {
+    let n = char_run_len(s, is_part_char);
+    if n == 0 { None } else { s.split_at_checked(n) }
 }
 
 // Go: semver/version.go:19 versionRegexp, semver/version_range.go:28 partialRegExp
@@ -58,45 +66,34 @@ fn match_part_run(s: &str) -> Option<usize> {
 // Returns the five submatches ("" when a group does not take part), like
 // Go `FindStringSubmatch(text)[1:]`.
 fn match_version_pattern(text: &str, wildcards: bool) -> Option<[&str; 5]> {
-    let mut groups = [""; 5];
-    let mut pos = match_number_component(text, wildcards)?;
-    groups[0] = &text[..pos];
-    if pos == text.len() {
-        return Some(groups);
+    let (major, rest) = match_number_component(text, wildcards)?;
+    if rest.is_empty() {
+        return Some([major, "", "", "", ""]);
     }
     // The optional groups must match here, because `$` cannot.
-    let rest = text[pos..].strip_prefix('.')?;
-    pos += 1;
-    let n = match_number_component(rest, wildcards)?;
-    groups[1] = &text[pos..pos + n];
-    pos += n;
-    if pos == text.len() {
-        return Some(groups);
+    let (minor, rest) = match_number_component(rest.strip_prefix('.')?, wildcards)?;
+    if rest.is_empty() {
+        return Some([major, minor, "", "", ""]);
     }
-    let rest = text[pos..].strip_prefix('.')?;
-    pos += 1;
-    let n = match_number_component(rest, wildcards)?;
-    groups[2] = &text[pos..pos + n];
-    pos += n;
-    if let Some(rest) = text[pos..].strip_prefix('-') {
+    let (patch, mut rest) = match_number_component(rest.strip_prefix('.')?, wildcards)?;
+    let mut prerelease = "";
+    let mut build = "";
+    if let Some(after) = rest.strip_prefix('-') {
         // The class has no '+', so the greedy run cannot give back a
         // character that a later part could use.
-        if let Some(n) = match_part_run(rest) {
-            groups[3] = &text[pos + 1..pos + 1 + n];
-            pos += 1 + n;
+        if let Some((run, after_run)) = match_part_run(after) {
+            prerelease = run;
+            rest = after_run;
         }
     }
-    if let Some(rest) = text[pos..].strip_prefix('+') {
-        if let Some(n) = match_part_run(rest) {
-            groups[4] = &text[pos + 1..pos + 1 + n];
-            pos += 1 + n;
+    if let Some(after) = rest.strip_prefix('+') {
+        if let Some((run, after_run)) = match_part_run(after) {
+            build = run;
+            rest = after_run;
         }
     }
-    if pos == text.len() {
-        Some(groups)
-    } else {
-        None
-    }
+    rest.is_empty()
+        .then_some([major, minor, patch, prerelease, build])
 }
 
 // Go: semver/version.go:28 prereleasePartRegexp
@@ -139,7 +136,7 @@ fn is_build(s: &str) -> bool {
 // Go: semver/version.go:42 numericIdentifierRegExp
 // PORT: hand-written matcher for `^(?:0|[1-9]\d*)$`.
 fn is_numeric_identifier(s: &str) -> bool {
-    match_number_component(s, false) == Some(s.len())
+    match_number_component(s, false).is_some_and(|(_, rest)| rest.is_empty())
 }
 
 // Go: semver/version.go:44 Version
@@ -385,12 +382,11 @@ pub fn try_parse_version(text: &str) -> Result<Version, String> {
 
 // Go: semver/version.go:263 MustParse
 // PORT: named `must_parse_version` so the glob export does not claim the
-// generic name `must_parse`.
+// generic name `must_parse`. Go panics on a text that does not parse; the
+// callers pass the compiler's own version constant, which parses (a unit
+// test checks it), and a text that did not would be the zero version.
 pub fn must_parse_version(text: &str) -> Version {
-    match try_parse_version(text) {
-        Ok(v) => v,
-        Err(err) => panic!("{err}"),
-    }
+    try_parse_version(text).unwrap_or_default()
 }
 
 // Go: semver/version.go:271 getUintComponent
@@ -539,23 +535,14 @@ pub fn try_parse_version_range(text: &str) -> (VersionRange, bool) {
 // trimmed, so this is a split on each maximal run of RE2 `\s`.
 fn split_whitespace_re(r: &str) -> Vec<&str> {
     let mut out = Vec::new();
-    let mut beg = 0;
-    let mut chars = r.char_indices().peekable();
-    while let Some((i, c)) = chars.next() {
-        if is_re_space(c) {
-            let mut end = i + c.len_utf8();
-            while let Some(&(j, d)) = chars.peek() {
-                if !is_re_space(d) {
-                    break;
-                }
-                end = j + d.len_utf8();
-                chars.next();
-            }
-            out.push(&r[beg..i]);
-            beg = end;
-        }
+    let mut rest = r;
+    while let Some(space) = rest.find(is_re_space) {
+        // `space` starts a char, and the run of spaces after it ends at one.
+        let (piece, spaces) = rest.split_at_checked(space).unwrap_or((rest, ""));
+        out.push(piece);
+        rest = spaces.trim_start_matches(is_re_space);
     }
-    out.push(&r[beg..]);
+    out.push(rest);
     out
 }
 
@@ -606,18 +593,17 @@ fn is_range_operand_char(c: char) -> bool {
     is_fold_letter(c) || c.is_ascii_digit() || matches!(c, '-' | '+' | '.' | '*')
 }
 
-fn operand_run_len(s: &str) -> usize {
-    s.chars()
-        .take_while(|&c| is_range_operand_char(c))
-        .map(char::len_utf8)
-        .sum()
+/// The operand run at the start of `s` (`[a-z0-9-+.*]+` under `(?i)`) and
+/// the text after it; `None` when the run is empty.
+fn split_operand_run(s: &str) -> Option<(&str, &str)> {
+    let n = char_run_len(s, is_range_operand_char);
+    if n == 0 { None } else { s.split_at_checked(n) }
 }
 
-fn space_run_len(s: &str) -> usize {
-    s.chars()
-        .take_while(|&c| is_re_space(c))
-        .map(char::len_utf8)
-        .sum()
+/// `s` after its run of RE2 `\s`, and whether the run was empty.
+fn skip_spaces(s: &str) -> (&str, bool) {
+    let rest = s.trim_start_matches(is_re_space);
+    (rest, rest.len() == s.len())
 }
 
 // Go: semver/version_range.go:33 hyphenRegExp
@@ -626,36 +612,19 @@ fn space_run_len(s: &str) -> usize {
 // has no space and each space run must be followed by a non-space, so
 // the maximal runs are the only possible match.
 fn match_hyphen(s: &str) -> Option<(&str, &str)> {
-    let mut pos = space_run_len(s);
-    let n = operand_run_len(&s[pos..]);
-    if n == 0 {
+    let (rest, _) = skip_spaces(s);
+    let (left, rest) = split_operand_run(rest)?;
+    let (rest, no_space) = skip_spaces(rest);
+    if no_space {
         return None;
     }
-    let left = &s[pos..pos + n];
-    pos += n;
-    let n = space_run_len(&s[pos..]);
-    if n == 0 {
+    let (rest, no_space) = skip_spaces(rest.strip_prefix('-')?);
+    if no_space {
         return None;
     }
-    pos += n;
-    pos += s[pos..].strip_prefix('-').map(|_| 1)?;
-    let n = space_run_len(&s[pos..]);
-    if n == 0 {
-        return None;
-    }
-    pos += n;
-    let n = operand_run_len(&s[pos..]);
-    if n == 0 {
-        return None;
-    }
-    let right = &s[pos..pos + n];
-    pos += n;
-    pos += space_run_len(&s[pos..]);
-    if pos == s.len() {
-        Some((left, right))
-    } else {
-        None
-    }
+    let (right, rest) = split_operand_run(rest)?;
+    let (rest, _) = skip_spaces(rest);
+    rest.is_empty().then_some((left, right))
 }
 
 // Go: semver/version_range.go:41 rangeRegExp
@@ -663,21 +632,57 @@ fn match_hyphen(s: &str) -> Option<(&str, &str)> {
 // `(?i)^([~^<>=]|<=|>=)?\s*([a-z0-9-+.*]+)$`. With leftmost-first
 // alternation, a one-character `<` or `>` followed by `=` cannot match
 // (the operand class has no `=`), so `<=` and `>=` win there.
-fn match_range(s: &str) -> Option<(&str, &str)> {
-    let op = if s.starts_with("<=") || s.starts_with(">=") {
-        &s[..2]
-    } else if s.starts_with(['~', '^', '<', '>', '=']) {
-        &s[..1]
-    } else {
-        ""
-    };
-    let mut pos = op.len();
-    pos += space_run_len(&s[pos..]);
-    let n = operand_run_len(&s[pos..]);
-    if n == 0 || pos + n != s.len() {
-        return None;
+fn match_range(s: &str) -> Option<(RangeOperator, &str)> {
+    let (op, rest) = RangeOperator::ALL
+        .iter()
+        .find_map(|&op| Some((op, s.strip_prefix(op.text())?)))
+        .unwrap_or((RangeOperator::Implicit, s));
+    let (rest, _) = skip_spaces(rest);
+    let (operand, after) = split_operand_run(rest)?;
+    after.is_empty().then_some((op, operand))
+}
+
+/// The operator of a comparator (Go matches its text with `rangeRegExp`
+/// and switches on it).
+// PORT: an enum, so Go's "Unexpected operator" panic has no value.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum RangeOperator {
+    LessEqual,
+    GreaterEqual,
+    Tilde,
+    Caret,
+    Less,
+    Greater,
+    Equal,
+    /// No operator: `=`.
+    Implicit,
+}
+
+impl RangeOperator {
+    /// The written operators, the two-character ones first (`<=` and `>=`
+    /// win over `<` and `>`, see `match_range`).
+    const ALL: [RangeOperator; 7] = [
+        Self::LessEqual,
+        Self::GreaterEqual,
+        Self::Tilde,
+        Self::Caret,
+        Self::Less,
+        Self::Greater,
+        Self::Equal,
+    ];
+
+    fn text(self) -> &'static str {
+        match self {
+            Self::LessEqual => "<=",
+            Self::GreaterEqual => ">=",
+            Self::Tilde => "~",
+            Self::Caret => "^",
+            Self::Less => "<",
+            Self::Greater => ">",
+            Self::Equal => "=",
+            Self::Implicit => "",
+        }
     }
-    Some((op, &s[pos..]))
 }
 
 // Go: semver/version_range.go:188 parseHyphen
@@ -786,7 +791,7 @@ fn parse_partial(text: &str) -> Option<PartialVersion> {
 }
 
 // Go: semver/version_range.go:321 parseComparator
-fn parse_comparator(op: &str, text: &str) -> Option<Vec<VersionComparator>> {
+fn parse_comparator(op: RangeOperator, text: &str) -> Option<Vec<VersionComparator>> {
     use ComparatorOperator::*;
 
     let result = parse_partial(text)?;
@@ -795,7 +800,7 @@ fn parse_comparator(op: &str, text: &str) -> Option<Vec<VersionComparator>> {
 
     if !is_wildcard(&result.major_str) {
         match op {
-            "~" => {
+            RangeOperator::Tilde => {
                 let first = VersionComparator {
                     operator: RangeGreaterThanEqual,
                     operand: result.version.clone(),
@@ -813,7 +818,7 @@ fn parse_comparator(op: &str, text: &str) -> Option<Vec<VersionComparator>> {
                 };
                 comparators_result = vec![first, second];
             }
-            "^" => {
+            RangeOperator::Caret => {
                 let first = VersionComparator {
                     operator: RangeGreaterThanEqual,
                     operand: result.version.clone(),
@@ -832,8 +837,8 @@ fn parse_comparator(op: &str, text: &str) -> Option<Vec<VersionComparator>> {
                 };
                 comparators_result = vec![first, second];
             }
-            "<" | ">=" => {
-                let operator = if op == "<" {
+            RangeOperator::Less | RangeOperator::GreaterEqual => {
+                let operator = if op == RangeOperator::Less {
                     RangeLessThan
                 } else {
                     RangeGreaterThanEqual
@@ -847,8 +852,8 @@ fn parse_comparator(op: &str, text: &str) -> Option<Vec<VersionComparator>> {
                     operand: version,
                 }];
             }
-            "<=" | ">" => {
-                let mut operator = if op == "<=" {
+            RangeOperator::LessEqual | RangeOperator::Greater => {
+                let mut operator = if op == RangeOperator::LessEqual {
                     RangeLessThanEqual
                 } else {
                     RangeGreaterThan
@@ -879,7 +884,7 @@ fn parse_comparator(op: &str, text: &str) -> Option<Vec<VersionComparator>> {
                     operand: version,
                 }];
             }
-            "=" | "" => {
+            RangeOperator::Equal | RangeOperator::Implicit => {
                 // normalize empty string to `=`
                 let operator = RangeEqual;
 
@@ -913,9 +918,8 @@ fn parse_comparator(op: &str, text: &str) -> Option<Vec<VersionComparator>> {
                     }];
                 }
             }
-            _ => panic!("Unexpected operator: {op}"),
         }
-    } else if op == "<" || op == ">" {
+    } else if matches!(op, RangeOperator::Less | RangeOperator::Greater) {
         comparators_result = vec![
             // < 0.0.0-0
             VersionComparator {

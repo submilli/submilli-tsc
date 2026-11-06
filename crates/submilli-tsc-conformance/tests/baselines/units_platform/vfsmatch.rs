@@ -1874,3 +1874,78 @@ fn test_glob_pattern_literal_with_package_folders() {
         "should include explicit node_modules path"
     );
 }
+
+/// The directory walk of `read_directory` keeps its directories on a stack
+/// (D-079): a tree 3,000 directories deep is walked on a 256 KiB thread, in
+/// Go's order, where the recursive walk overflowed it.
+#[test]
+fn a_deep_directory_tree_is_walked_without_recursion() {
+    const DEPTH: usize = 3_000;
+    let worker = std::thread::Builder::new()
+        .stack_size(256 << 10)
+        .spawn(|| {
+            let mut directory = String::from("/dev");
+            let mut files = Vec::new();
+            for _ in 0..DEPTH {
+                directory.push_str("/d");
+                files.push((format!("{directory}/x.ts"), MapFile::from("")));
+            }
+            let host = from_map(files, true);
+            let got = read_directory(
+                host.as_ref(),
+                "/",
+                "/dev",
+                &strs(&[".ts"]),
+                &[],
+                &strs(&["**/*"]),
+                UNLIMITED_DEPTH,
+            );
+            let deepest = format!("/dev{}/x.ts", "/d".repeat(DEPTH));
+            (
+                got.len(),
+                got.first().cloned(),
+                got.last().cloned(),
+                deepest,
+            )
+        })
+        .unwrap();
+    let (count, first, last, deepest) = worker.join().unwrap();
+    assert_eq!(count, DEPTH);
+    assert_eq!(first.as_deref(), Some("/dev/d/x.ts"));
+    assert_eq!(last, Some(deepest));
+}
+
+/// The directory stack visits in Go's recursive order: a directory's files,
+/// then each matching child's whole tree before the next child.
+#[test]
+fn the_directory_walk_keeps_go_s_order() {
+    let names = [
+        "/dev/b/f.ts",
+        "/dev/a/y/f.ts",
+        "/dev/f.ts",
+        "/dev/a/x/z/f.ts",
+        "/dev/a/f.ts",
+        "/dev/a/x/f.ts",
+    ];
+    let host = from_map(names.iter().map(|name| (*name, MapFile::from(""))), true);
+    let got = read_directory(
+        host.as_ref(),
+        "/",
+        "/dev",
+        &strs(&[".ts"]),
+        &[],
+        &strs(&["**/*"]),
+        UNLIMITED_DEPTH,
+    );
+    assert_eq!(
+        got,
+        strs(&[
+            "/dev/f.ts",
+            "/dev/a/f.ts",
+            "/dev/a/x/f.ts",
+            "/dev/a/x/z/f.ts",
+            "/dev/a/y/f.ts",
+            "/dev/b/f.ts",
+        ])
+    );
+}

@@ -168,18 +168,11 @@ fn is_ws(c: u8) -> bool {
     matches!(c, b' ' | b'\t' | b'\r' | b'\n')
 }
 
-fn skip_ws(data: &[u8], mut p: usize) -> usize {
-    while p < data.len() && is_ws(data[p]) {
-        p += 1;
-    }
-    p
-}
-
-fn skip_ws_back(data: &[u8], mut p: usize) -> usize {
-    while p > 0 && is_ws(data[p - 1]) {
-        p -= 1;
-    }
-    p
+fn skip_ws(data: &[u8], p: usize) -> usize {
+    let spaces = data
+        .get(p..)
+        .map_or(0, |rest| rest.iter().take_while(|&&c| is_ws(c)).count());
+    p.saturating_add(spaces)
 }
 
 /// Go `newUnmarshalErrorAfter(dec, t, nil)`: a default arshaler error for a
@@ -377,29 +370,31 @@ pub(crate) fn truncate_pointer(s: &str, n: usize) -> String {
     if s.len() <= n {
         return s.to_string();
     }
+    // `n < s.len()`, so `i <= j <= s.len()`.
     let mut i = n / 2;
-    let mut j = s.len() - n / 2;
+    let mut j = s.len().saturating_sub(n / 2);
+    let bytes = s.as_bytes();
 
     // Avoid truncating a name if there are multiple names present.
-    if let Some(k) = s.as_bytes()[..i].iter().rposition(|&c| c == b'/')
+    if let Some(k) = bytes.get(..i).and_then(|head| memchr::memrchr(b'/', head))
         && k > 0
     {
         i = k;
     }
-    if let Some(k) = s.as_bytes()[j..].iter().position(|&c| c == b'/') {
-        j += k + 1;
+    if let Some(k) = bytes.get(j..).and_then(|tail| memchr::memchr(b'/', tail)) {
+        j = j.saturating_add(k).saturating_add(1);
     }
 
     // Avoid truncation in the middle of a UTF-8 rune.
     while i > 0 && !s.is_char_boundary(i) {
-        i -= 1;
+        i = i.saturating_sub(1);
     }
     while j < s.len() && !s.is_char_boundary(j) {
-        j += 1;
+        j = j.saturating_add(1);
     }
 
     // Determine the right middle fragment to use.
-    let mid = &s[i..j];
+    let mid = s.get(i..j).unwrap_or_default();
     let mut middle = match mid.matches('/').count() {
         0 => "…",
         1 => "…/…",
@@ -411,7 +406,11 @@ pub(crate) fn truncate_pointer(s: &str, n: usize) -> String {
     if mid.ends_with('/') && middle != "…" {
         middle = middle.strip_suffix('…').unwrap_or(middle);
     }
-    format!("{}{middle}{}", &s[..i], &s[j..])
+    format!(
+        "{}{middle}{}",
+        s.get(..i).unwrap_or_default(),
+        s.get(j..).unwrap_or_default()
+    )
 }
 
 /// Go `newSemanticErrorWithPosition` for the type of an `UnmarshalJSONFrom`
@@ -488,8 +487,8 @@ pub fn error_offset(data: &[u8], end: usize, pos: ErrorPos) -> usize {
         // Go `CountNextDelimWhitespace`: the next token.
         ErrorPos::Before => {
             let p = skip_ws(data, end);
-            if p < data.len() && matches!(data[p], b',' | b':') {
-                skip_ws(data, p + 1)
+            if matches!(data.get(p), Some(b',' | b':')) {
+                skip_ws(data, p.saturating_add(1))
             } else {
                 p
             }
@@ -554,52 +553,56 @@ struct StackEntry {
 // The open objects and arrays below the top level after the tokens in
 // `data[..end]`.
 fn stack_at(data: &[u8], end: usize) -> Vec<StackEntry> {
+    // The counts are of tokens in memory, so they cannot overflow.
+    let count = |stack: &mut Vec<StackEntry>| {
+        if let Some(e) = stack.last_mut() {
+            e.len = e.len.saturating_add(1);
+        }
+    };
+    let byte = |i: usize| data.get(i).copied();
     let mut stack: Vec<StackEntry> = Vec::new();
-    let mut i = 0;
-    while i < end {
-        let c = data[i];
+    let mut i: usize = 0;
+    while i < end
+        && let Some(c) = byte(i)
+    {
         match c {
             b'{' | b'[' => {
-                if let Some(e) = stack.last_mut() {
-                    e.len += 1;
-                }
+                count(&mut stack);
                 stack.push(StackEntry {
                     is_object: c == b'{',
                     len: 0,
                     name: String::new(),
                 });
-                i += 1;
+                i = i.saturating_add(1);
             }
             b'}' | b']' => {
                 stack.pop();
-                i += 1;
+                i = i.saturating_add(1);
             }
             b'"' => {
                 let start = i;
-                i += 1;
-                while i < data.len() && data[i] != b'"' {
-                    i += if data[i] == b'\\' { 2 } else { 1 };
+                i = i.saturating_add(1);
+                while let Some(c) = byte(i).filter(|&c| c != b'"') {
+                    i = i.saturating_add(if c == b'\\' { 2 } else { 1 });
                 }
-                i = (i + 1).min(data.len());
+                i = i.saturating_add(1).min(data.len());
                 if let Some(e) = stack.last_mut() {
                     if e.is_object && e.len.is_multiple_of(2) {
-                        e.name = crate::frontend::json::unquote_pointer_name(&data[start..i]);
+                        e.name = crate::frontend::json::unquote_pointer_name(
+                            data.get(start..i).unwrap_or_default(),
+                        );
                     }
-                    e.len += 1;
                 }
+                count(&mut stack);
             }
-            b',' | b':' => i += 1,
-            c if is_ws(c) => i += 1,
+            b',' | b':' => i = i.saturating_add(1),
+            c if is_ws(c) => i = i.saturating_add(1),
             _ => {
                 // A number or a literal.
-                if let Some(e) = stack.last_mut() {
-                    e.len += 1;
-                }
-                while i < data.len()
-                    && !is_ws(data[i])
-                    && !matches!(data[i], b',' | b':' | b'}' | b']')
+                count(&mut stack);
+                while byte(i).is_some_and(|c| !is_ws(c) && !matches!(c, b',' | b':' | b'}' | b']'))
                 {
-                    i += 1;
+                    i = i.saturating_add(1);
                 }
             }
         }
@@ -616,7 +619,7 @@ fn stack_pointer(stack: &[StackEntry], pos: ErrorPos) -> String {
     for (i, e) in stack.iter().enumerate() {
         // By default point to the previous array element.
         let mut index = e.len.wrapping_sub(1);
-        if i == stack.len() - 1 {
+        if i.saturating_add(1) == stack.len() {
             // Go `needObjectValue`: an object whose last member has no value yet.
             let need_object_value = e.is_object && !e.len.is_multiple_of(2);
             if (!before && !ambiguous && e.len == 0)
@@ -662,10 +665,11 @@ pub fn reflect_type_name<T: ?Sized>() -> String {
 /// `reflect_type_name` of the Rust type that `rust` (`std::any::type_name`) names.
 /// Error paths take the name as a string so that they are not generic.
 pub fn reflect_type_string(rust: &str) -> String {
-    let (path, args) = match rust.find('<') {
-        Some(i) if rust.ends_with('>') => {
-            (&rust[..i], split_type_args(&rust[i + 1..rust.len() - 1]))
-        }
+    let (path, args) = match rust.split_once('<') {
+        Some((path, rest)) if rest.ends_with('>') => (
+            path,
+            split_type_args(rest.strip_suffix('>').unwrap_or(rest)),
+        ),
         _ => (rust, Vec::new()),
     };
     let name = path.rsplit("::").next().unwrap_or(path);
@@ -699,19 +703,26 @@ pub fn reflect_type_string(rust: &str) -> String {
 fn split_type_args(s: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut depth = 0usize;
-    let mut start = 0;
-    for (i, c) in s.char_indices() {
-        match c {
-            '<' | '(' | '[' => depth += 1,
-            '>' | ')' | ']' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => {
-                out.push(s[start..i].trim());
-                start = i + 1;
+    let mut rest = s;
+    // The cuts are at ',' (ASCII), so on char boundaries.
+    loop {
+        let comma = rest.char_indices().find(|&(_, c)| {
+            match c {
+                '<' | '(' | '[' => depth = depth.saturating_add(1),
+                '>' | ')' | ']' => depth = depth.saturating_sub(1),
+                ',' if depth == 0 => return true,
+                _ => {}
             }
-            _ => {}
-        }
+            false
+        });
+        let Some((i, _)) = comma else {
+            break;
+        };
+        let (arg, after) = rest.split_at_checked(i).unwrap_or((rest, ""));
+        out.push(arg.trim());
+        rest = after.get(1..).unwrap_or_default();
     }
-    out.push(s[start..].trim());
+    out.push(rest.trim());
     out
 }
 
@@ -723,15 +734,20 @@ fn split_type_args(s: &str) -> Vec<&str> {
 fn parse_uint(b: &[u8]) -> (u64, bool) {
     const UNSAFE_WIDTH: usize = 20; // len(fmt.Sprint(uint64(math.MaxUint64)))
     let mut v: u64 = 0;
-    let mut n = 0;
-    while b.len() > n && b[n].is_ascii_digit() {
-        v = v.wrapping_mul(10).wrapping_add(u64::from(b[n] - b'0'));
-        n += 1;
+    let n = b.iter().take_while(|c| c.is_ascii_digit()).count();
+    for &c in b.iter().take(n) {
+        // Go wraps on overflow and checks the width below.
+        v = v
+            .wrapping_mul(10)
+            .wrapping_add(u64::from(c.wrapping_sub(b'0')));
     }
-    if n == 0 || b.len() != n || (b[0] == b'0' && b != b"0") {
+    let Some(&first) = b.first() else {
+        return (0, false);
+    };
+    if n == 0 || b.len() != n || (first == b'0' && b != b"0") {
         return (0, false);
     }
-    if n >= UNSAFE_WIDTH && (b[0] != b'1' || v < 10_000_000_000_000_000_000 || n > UNSAFE_WIDTH) {
+    if n >= UNSAFE_WIDTH && (first != b'1' || v < 10_000_000_000_000_000_000 || n > UNSAFE_WIDTH) {
         return (u64::MAX, false);
     }
     (v, true)
@@ -746,11 +762,12 @@ fn unmarshal_int(dec: &mut JsonDecoder<'_>, bits: u32, go_type: &str) -> Result<
     match k {
         b'n' => Ok(0),
         b'0' => {
-            let neg = val[0] == b'-';
-            let neg_offset = usize::from(neg);
-            let (n, ok) = parse_uint(&val[neg_offset..]);
-            let max_int = 1u64 << (bits - 1);
-            let mut overflow = (neg && n > max_int) || (!neg && n > max_int - 1);
+            let digits = val.strip_prefix(b"-");
+            let neg = digits.is_some();
+            let (n, ok) = parse_uint(digits.unwrap_or(val));
+            // `bits` is 32 or 64.
+            let max_int = 1u64.checked_shl(bits.saturating_sub(1)).unwrap_or(0);
+            let mut overflow = (neg && n > max_int) || (!neg && n > max_int.saturating_sub(1));
             if !ok {
                 if n != u64::MAX {
                     return Err(unmarshal_value_error(val, go_type, "invalid syntax"));
@@ -760,10 +777,11 @@ fn unmarshal_int(dec: &mut JsonDecoder<'_>, bits: u32, go_type: &str) -> Result<
             if overflow {
                 return Err(unmarshal_value_error(val, go_type, "value out of range"));
             }
+            // `n` is in range (checked above): at most 2^63 when negative.
             if neg {
-                Ok((n as i64).wrapping_neg())
+                Ok(0_i64.checked_sub_unsigned(n).unwrap_or(i64::MIN))
             } else {
-                Ok(n as i64)
+                Ok(i64::try_from(n).unwrap_or(i64::MAX))
             }
         }
         _ => Err(unmarshal_kind_error(k, go_type)),
@@ -802,7 +820,10 @@ pub fn unmarshal_uint_as<U: TryFrom<u64>>(
     dec: &mut JsonDecoder<'_>,
     go_type: &str,
 ) -> Result<U, JsonError> {
-    let bits = u32::try_from(std::mem::size_of::<U>() * 8).unwrap_or(64);
+    let bits = std::mem::size_of::<U>()
+        .checked_mul(8)
+        .and_then(|bits| u32::try_from(bits).ok())
+        .unwrap_or(64);
     let n = unmarshal_uint(dec, bits, go_type)?;
     // `unmarshal_uint` checked the range.
     U::try_from(n).map_err(|_| unmarshal_kind_error(b'0', go_type))
@@ -842,8 +863,9 @@ fn append_float(dst: &mut String, src: f64) {
     // Go 'e' writes the exponent sign and at least two digits; then
     // "e-09" is cleaned up to "e-9".
     let s = format!("{src:e}");
-    let (mantissa, exp) = s.split_once('e').expect("LowerExp output has an exponent");
-    let exp: i32 = exp.parse().expect("LowerExp exponent is an integer");
+    // `{:e}` always writes "<mantissa>e<exponent>" with an integer exponent.
+    let (mantissa, exp) = s.split_once('e').unwrap_or((&s, "0"));
+    let exp: i32 = exp.parse().unwrap_or_default();
     dst.push_str(mantissa);
     dst.push('e');
     if exp < 0 {
@@ -919,7 +941,8 @@ impl MarshalerTo for f64 {
 // Go: arshal_default.go:492 makeIntArshaler (unmarshal)
 impl UnmarshalerFrom for i32 {
     fn unmarshal_json_from(&mut self, dec: &mut JsonDecoder<'_>) -> Result<(), JsonError> {
-        *self = unmarshal_int(dec, 32, "int32")? as i32;
+        // A 32-bit value: `unmarshal_int` checked the range.
+        *self = i32::try_from(unmarshal_int(dec, 32, "int32")?).unwrap_or_default();
         Ok(())
     }
 }
@@ -927,7 +950,8 @@ impl UnmarshalerFrom for i32 {
 // Go: arshal_default.go:591 makeUintArshaler (unmarshal)
 impl UnmarshalerFrom for u32 {
     fn unmarshal_json_from(&mut self, dec: &mut JsonDecoder<'_>) -> Result<(), JsonError> {
-        *self = unmarshal_uint(dec, 32, "uint32")? as u32;
+        // A 32-bit value: `unmarshal_uint` checked the range.
+        *self = u32::try_from(unmarshal_uint(dec, 32, "uint32")?).unwrap_or_default();
         Ok(())
     }
 }
@@ -1000,9 +1024,9 @@ impl<T: UnmarshalerFrom + Default> UnmarshalerFrom for Vec<T> {
 // The parts of the slice arshaler that depend on the element type.
 trait VecSink {
     fn clear_elements(&mut self);
-    // Pushes a zero element; returns it and the `std::any::type_name` of
-    // its type.
-    fn push_default(&mut self) -> (&mut dyn UnmarshalerFrom, &'static str);
+    // Pushes a zero element and decodes the next value into it (Go appends
+    // the zero element first, so it stays when the decode fails).
+    fn decode_element(&mut self, dec: &mut JsonDecoder<'_>) -> Result<(), JsonError>;
 }
 
 impl<T: UnmarshalerFrom + Default> VecSink for Vec<T> {
@@ -1010,10 +1034,11 @@ impl<T: UnmarshalerFrom + Default> VecSink for Vec<T> {
         self.clear();
     }
 
-    fn push_default(&mut self) -> (&mut dyn UnmarshalerFrom, &'static str) {
-        self.push(T::default());
-        let v = self.last_mut().expect("element was just pushed");
-        (v, std::any::type_name::<T>())
+    fn decode_element(&mut self, dec: &mut JsonDecoder<'_>) -> Result<(), JsonError> {
+        let mut element = T::default();
+        let result = json_unmarshal_decode_dyn(dec, &mut element, std::any::type_name::<T>());
+        self.push(element);
+        result
     }
 }
 
@@ -1034,8 +1059,7 @@ fn unmarshal_vec_dyn(
         JsonToken::BeginArray => {
             v.clear_elements();
             while dec.peek_kind() != b']' {
-                let (e, elem_type) = v.push_default();
-                json_unmarshal_decode_dyn(dec, e, elem_type)?;
+                v.decode_element(dec)?;
             }
             dec.read_token()?;
             Ok(())
@@ -1067,23 +1091,20 @@ impl UnmarshalerFrom for [u32; 2] {
                 Ok(())
             }
             JsonToken::BeginArray => {
-                let n = self.len();
-                let mut i = 0;
+                let mut elements = self.iter_mut();
                 let mut err: Option<&str> = None;
                 while dec.peek_kind() != b']' {
-                    if i >= n {
+                    let Some(element) = elements.next() else {
                         dec.skip_value()?;
                         err = Some("too many array elements");
                         continue;
-                    }
-                    self[i] = 0;
-                    json_unmarshal_decode(dec, &mut self[i])?;
-                    i += 1;
+                    };
+                    *element = 0;
+                    json_unmarshal_decode(dec, element)?;
                 }
-                while i < n {
-                    self[i] = 0;
+                for element in elements {
+                    *element = 0;
                     err = Some("too few array elements");
-                    i += 1;
                 }
                 dec.read_token()?;
                 if let Some(err) = err {
@@ -1158,7 +1179,8 @@ impl UnmarshalerFrom for LspAny {
             };
         }
         match self {
-            LspAny::Null => unreachable!("null was replaced above"),
+            // Null was replaced above.
+            LspAny::Null => Ok(()),
             LspAny::Bool(v) => v.unmarshal_json_from(dec),
             LspAny::String(v) => v.unmarshal_json_from(dec),
             LspAny::Number(v) => v.unmarshal_json_from(dec),
@@ -1180,7 +1202,8 @@ pub fn unmarshal_value_any(dec: &mut JsonDecoder<'_>) -> Result<LspAny, JsonErro
         // same read.
         b'}' | b']' => {
             dec.read_value()?;
-            unreachable!("a value cannot start with '}}' or ']'")
+            // A value cannot start with '}' or ']', so `read_value` failed.
+            Err(invalid_kind_error(dec.peek_kind()))
         }
         _ => match dec.read_token()? {
             JsonToken::Null => Ok(LspAny::Null),
@@ -1200,16 +1223,23 @@ pub fn unmarshal_value_any(dec: &mut JsonDecoder<'_>) -> Result<LspAny, JsonErro
                 }
                 Ok(LspAny::Number(fv))
             }
-            tok => panic!("BUG: invalid kind: {}", char::from(tok.kind())),
+            tok => Err(invalid_kind_error(tok.kind())),
         },
     }
+}
+
+/// Go's "BUG: invalid kind" panic of the `any` unmarshalers, for a token
+/// that the peeked kind rules out; here it is the error of the read (D-079).
+#[cold]
+fn invalid_kind_error(kind: u8) -> JsonError {
+    JsonError::new(format!("BUG: invalid kind: {}", char::from(kind)))
 }
 
 // Go: arshal_any.go:177 unmarshalObjectAny
 fn unmarshal_object_any(dec: &mut JsonDecoder<'_>) -> Result<IndexMap<String, LspAny>, JsonError> {
     let tok = dec.read_token()?;
     if tok != JsonToken::BeginObject {
-        panic!("BUG: invalid kind: {}", char::from(tok.kind()));
+        return Err(invalid_kind_error(tok.kind()));
     }
     let mut obj = IndexMap::new();
     // A Go map guarantees that each entry has a unique key.
@@ -1218,8 +1248,10 @@ fn unmarshal_object_any(dec: &mut JsonDecoder<'_>) -> Result<IndexMap<String, Ls
         dec.disable_namespace();
     }
     while dec.peek_kind() != b'}' {
-        let JsonToken::String(name) = dec.read_token()? else {
-            unreachable!("object member names are strings")
+        // Object member names are strings.
+        let tok = dec.read_token()?;
+        let JsonToken::String(name) = tok else {
+            return Err(invalid_kind_error(tok.kind()));
         };
 
         // Manually check for duplicate names.
@@ -1238,7 +1270,7 @@ fn unmarshal_object_any(dec: &mut JsonDecoder<'_>) -> Result<IndexMap<String, Ls
 fn unmarshal_array_any(dec: &mut JsonDecoder<'_>) -> Result<Vec<LspAny>, JsonError> {
     let tok = dec.read_token()?;
     if tok != JsonToken::BeginArray {
-        panic!("BUG: invalid kind: {}", char::from(tok.kind()));
+        return Err(invalid_kind_error(tok.kind()));
     }
     let mut arr = Vec::new();
     while dec.peek_kind() != b']' {
@@ -1297,15 +1329,16 @@ impl TokenWriter<'_> {
 
     fn increment(&mut self) {
         match self.stack.last_mut() {
-            Some(e) => e.1 += 1,
-            None => self.top_len += 1,
+            // The counts are of tokens in memory, so they cannot overflow.
+            Some(e) => e.1 = e.1.saturating_add(1),
+            None => self.top_len = self.top_len.saturating_add(1),
         }
     }
 
     // Go: jsontext/state.go:372 NeedIndent
     fn need_indent(&self, next: u8) -> usize {
         let will_end = next == b'}' || next == b']';
-        let depth = self.stack.len() + 1;
+        let depth = self.stack.len().saturating_add(1);
         let (is_object, len) = self.last();
         let need_object_value = is_object && len % 2 == 1;
         let need_implicit_comma = !need_object_value && len > 0 && !will_end;
@@ -1316,7 +1349,7 @@ impl TokenWriter<'_> {
         } else if len == 0 || need_implicit_comma {
             depth
         } else if will_end {
-            depth - 1
+            depth.saturating_sub(1)
         } else {
             0
         }
@@ -1474,8 +1507,10 @@ pub fn unmarshal_struct_fields_dyn(
         JsonToken::Null => Ok(false),
         JsonToken::BeginObject => {
             while dec.peek_kind() != b'}' {
-                let JsonToken::String(name) = dec.read_token()? else {
-                    unreachable!("object member names are strings")
+                // Object member names are strings.
+                let tok = dec.read_token()?;
+                let JsonToken::String(name) = tok else {
+                    return Err(invalid_kind_error(tok.kind()));
                 };
                 if !field(&name, dec)? {
                     dec.skip_value()?;
@@ -1515,19 +1550,21 @@ pub fn marshal_indent_dyn(
         return json_marshal_dyn(value, &[]);
     }
     // Go: jsontext/options.go:265 WithIndentPrefix, :232 WithIndent.
+    // PORT: Go panics on a character other than a space or a tab; the port
+    // returns the panic's text as the error (D-079).
     let s = prefix.trim_matches(|c| c == ' ' || c == '\t');
     if !s.is_empty() {
-        panic!(
+        return Err(JsonError::new(format!(
             "json: invalid character {} in indent prefix",
             quote_rune(s.as_bytes())
-        );
+        )));
     }
     let s = indent.trim_matches(|c| c == ' ' || c == '\t');
     if !s.is_empty() {
-        panic!(
+        return Err(JsonError::new(format!(
             "json: invalid character {} in indent",
             quote_rune(s.as_bytes())
-        );
+        )));
     }
     let compact = json_marshal_dyn(value, &[])?;
     let mut dec = JsonDecoder::new(
@@ -1543,13 +1580,21 @@ pub fn marshal_indent_dyn(
         top_len: 0,
         multiline: Some((prefix, indent)),
     };
-    let mut out = String::with_capacity(compact.len() * 2);
+    let mut out = String::with_capacity(compact.len().saturating_mul(2));
     w.write_value_from(&mut out, &mut dec)?;
     dec.check_eof()?;
     Ok(out)
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod unmarshal_error_tests {
     use super::*;
 

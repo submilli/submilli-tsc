@@ -1816,6 +1816,10 @@ impl ModuleSpecifierGenerationHost for MockModuleSpecifierGenerationHost {
     fn get_default_resolution_mode_for_file(&self, _ast: &Ast, _file: Node) -> ResolutionMode {
         ResolutionMode::NONE
     }
+    fn fail(&self, message: &'static str) {
+        panic!("{message}");
+    }
+
     fn get_resolved_module_from_module_specifier(
         &self,
         _ast: &Ast,

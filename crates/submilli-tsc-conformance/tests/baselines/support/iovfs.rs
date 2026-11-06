@@ -608,13 +608,20 @@ impl Fs for IoVfs {
 
     // Go: iofs.go:167 Stat
     fn stat(&self, path: &str) -> Option<FileInfo> {
-        let _ = root_length(path); // Assert path is rooted
+        // Assert path is rooted. PORT: Go's `RootLength` panics; the
+        // production one gives `None` (D-079), so the harness keeps Go's
+        // assertion here.
+        assert!(
+            root_length(path).is_some(),
+            "vfs: path {path:?} is not absolute"
+        );
         self.with_common(|common| common.stat(path))
     }
 
     // Go: iofs.go:183 Realpath
     fn realpath(&self, path: &str) -> String {
-        let (root, rest) = split_path(path);
+        // PORT: Go's `SplitPath` panics on a relative path (see `stat`).
+        let (root, rest) = split_path(path).expect("vfs: path is not absolute");
         // splitPath normalizes the path into parts (e.g. "c:/foo/bar" -> "c:/", "foo/bar")
         // Put them back together to call realpath.
         match self.realpath_fn(&format!("{root}{rest}")) {

@@ -29,6 +29,7 @@
 //! API types.
 
 use crate::frontend::prelude::*;
+use crate::frontend::string_edit::truncate_string;
 use std::borrow::Cow;
 
 /// Go JSON v2 `*json.SemanticError` / `*jsontext.SyntacticError`.
@@ -213,9 +214,9 @@ fn normalize_kind(c: u8) -> u8 {
 
 fn hex_val(c: u8) -> Option<u32> {
     match c {
-        b'0'..=b'9' => Some(u32::from(c - b'0')),
-        b'a'..=b'f' => Some(u32::from(c - b'a' + 10)),
-        b'A'..=b'F' => Some(u32::from(c - b'A' + 10)),
+        b'0'..=b'9' => c.checked_sub(b'0').map(u32::from),
+        b'a'..=b'f' => c.checked_sub(b'a' - 10).map(u32::from),
+        b'A'..=b'F' => c.checked_sub(b'A' - 10).map(u32::from),
         _ => None,
     }
 }
@@ -246,11 +247,17 @@ impl<'a> JsonDecoder<'a> {
         }
     }
 
-    fn skip_ws(&self, mut p: usize) -> usize {
-        while p < self.buf.len() && is_ws(self.buf[p]) {
-            p += 1;
-        }
-        p
+    fn skip_ws(&self, p: usize) -> usize {
+        let spaces = self
+            .buf
+            .get(p..)
+            .map_or(0, |rest| rest.iter().take_while(|&&c| is_ws(c)).count());
+        p.saturating_add(spaces)
+    }
+
+    /// The byte at `p`, if `p` is within the buffer.
+    fn byte_at(&self, p: usize) -> Option<u8> {
+        self.buf.get(p).copied()
     }
 
     fn last_len(&self) -> usize {
@@ -269,10 +276,11 @@ impl<'a> JsonDecoder<'a> {
         self.last_is_object() && self.last_len().is_multiple_of(2)
     }
 
+    // The counts are of tokens in the buffer, so they cannot overflow.
     fn increment(&mut self) {
         match self.stack.last_mut() {
-            Some(f) => f.len += 1,
-            None => self.top_len += 1,
+            Some(f) => f.len = f.len.saturating_add(1),
+            None => self.top_len = self.top_len.saturating_add(1),
         }
     }
 
@@ -293,19 +301,20 @@ impl<'a> JsonDecoder<'a> {
     // `fetch` fails at its end with `io.ErrUnexpectedEOF`).
     fn peek_pos(&self) -> Result<(usize, u8), JsonError> {
         let mut p = self.skip_ws(self.pos);
-        if p >= self.buf.len() {
+        let Some(c) = self.byte_at(p) else {
             return Err(self.eof_before_token(p));
-        }
+        };
         let mut delim = 0;
-        let c = self.buf[p];
+        let mut next = c;
         if c == b':' || c == b',' {
             delim = c;
-            p = self.skip_ws(p + 1);
-            if p >= self.buf.len() {
+            p = self.skip_ws(p.saturating_add(1));
+            let Some(c) = self.byte_at(p) else {
                 return Err(self.eof_after_delim(delim, p));
-            }
+            };
+            next = c;
         }
-        let next = normalize_kind(self.buf[p]);
+        let next = normalize_kind(next);
         if self.need_delim(next) != delim {
             return Err(self.check_delim(delim, next));
         }
@@ -413,7 +422,11 @@ impl<'a> JsonDecoder<'a> {
     /// (`RawToken`): the same checks, state changes and errors.
     fn next_token(&mut self) -> Result<RawToken<'a>, JsonError> {
         let (p, _) = self.peek_pos()?;
-        let c = self.buf[p];
+        // `peek_pos` found a byte at `p`.
+        let Some(c) = self.byte_at(p) else {
+            return Err(self.eof_before_token(p));
+        };
+        let rest = self.buf.get(p..).unwrap_or_default();
         match c {
             b'n' | b't' | b'f' => {
                 let (lit, tok): (&[u8], RawToken<'a>) = match c {
@@ -421,26 +434,31 @@ impl<'a> JsonDecoder<'a> {
                     b't' => (b"true", RawToken::True),
                     _ => (b"false", RawToken::False),
                 };
-                if !self.buf[p..].starts_with(lit) {
+                if !rest.starts_with(lit) {
                     let (pos, err) = consume_literal_error(self.buf, p, lit);
                     return Err(self.syntactic_error(err, pos, 1, &[]));
                 }
                 self.append_value(p)?;
-                self.pos = p + lit.len();
+                self.pos = p.saturating_add(lit.len());
                 Ok(tok)
             }
             b'"' => {
                 let (end, s) = self.scan_string(p)?;
+                // A name is read in an object, whose frame is the last.
                 if self.need_object_name() {
-                    let dup = match &mut self.stack.last_mut().expect("object frame").names {
-                        Some(names) => !names.insert(s.clone()),
-                        None => false,
-                    };
+                    let dup = self.stack.last_mut().is_some_and(|frame| {
+                        frame
+                            .names
+                            .as_mut()
+                            .is_some_and(|names| !names.insert(s.clone()))
+                    });
                     if dup {
-                        let name = pointer_token_of_name(&self.buf[p..end]);
+                        let name = pointer_token_of_name(self.buf.get(p..end).unwrap_or_default());
                         return Err(self.syntactic_error(SyntaxErr::DuplicateName, p, 1, &[name]));
                     }
-                    self.stack.last_mut().expect("object frame").name = p;
+                    if let Some(frame) = self.stack.last_mut() {
+                        frame.name = p;
+                    }
                 }
                 self.increment();
                 self.pos = end;
@@ -450,7 +468,12 @@ impl<'a> JsonDecoder<'a> {
                 let end = self.consume_number(p)?;
                 self.append_value(p)?;
                 self.pos = end;
-                let raw = std::str::from_utf8(&self.buf[p..end]).expect("number is ASCII");
+                // `consume_number` takes ASCII bytes within the buffer only.
+                let raw = self
+                    .buf
+                    .get(p..end)
+                    .and_then(|number| std::str::from_utf8(number).ok())
+                    .unwrap_or_default();
                 Ok(RawToken::Number(raw))
             }
             b'{' | b'[' => {
@@ -473,7 +496,7 @@ impl<'a> JsonDecoder<'a> {
                     names,
                     name: 0,
                 });
-                self.pos = p + 1;
+                self.pos = p.saturating_add(1);
                 Ok(if is_object {
                     RawToken::BeginObject
                 } else {
@@ -490,7 +513,7 @@ impl<'a> JsonDecoder<'a> {
                 if let Some(names) = self.stack.pop().and_then(|f| f.names) {
                     self.keep_names(names);
                 }
-                self.pos = p + 1;
+                self.pos = p.saturating_add(1);
                 Ok(RawToken::EndObject)
             }
             b']' => {
@@ -498,7 +521,7 @@ impl<'a> JsonDecoder<'a> {
                     return Err(self.syntactic_error(SyntaxErr::MismatchDelim, p, 1, &[]));
                 }
                 self.stack.pop();
-                self.pos = p + 1;
+                self.pos = p.saturating_add(1);
                 Ok(RawToken::EndArray)
             }
             _ => Err(self.syntactic_error(
@@ -533,7 +556,7 @@ impl<'a> JsonDecoder<'a> {
             Ok(())
         })();
         match result {
-            Ok(()) => Ok(&self.buf[start..self.pos]),
+            Ok(()) => Ok(self.buf.get(start..self.pos).unwrap_or_default()),
             Err(err) => Err(self.read_value_error(start, depth, before, err)),
         }
     }
@@ -577,19 +600,22 @@ impl<'a> JsonDecoder<'a> {
     // other string, and each error, goes through `consume_string_chars`.
     fn scan_string(&self, p: usize) -> Result<(usize, Cow<'a, str>), JsonError> {
         let b = self.buf;
-        let start = p + 1;
-        let mut i = start;
-        while let Some(&c) = b.get(i) {
-            if c == b'"' {
-                if let Ok(text) = std::str::from_utf8(&b[start..i]) {
-                    return Ok((i + 1, Cow::Borrowed(text)));
-                }
-                break;
-            }
-            if c == b'\\' || c < 0x20 {
-                break;
-            }
-            i += 1;
+        let start = p.saturating_add(1);
+        let rest = b.get(start..).unwrap_or_default();
+        let plain = rest
+            .iter()
+            .position(|&c| c == b'"' || c == b'\\' || c < 0x20);
+        if let Some(length) = plain
+            && rest.get(length) == Some(&b'"')
+            && let Some(text) = rest
+                .get(..length)
+                .and_then(|text| std::str::from_utf8(text).ok())
+        {
+            // The end is past the closing quote.
+            return Ok((
+                start.saturating_add(length).saturating_add(1),
+                Cow::Borrowed(text),
+            ));
         }
         let (end, out) = self.consume_string_chars(p)?;
         Ok((end, Cow::Owned(out)))
@@ -616,16 +642,20 @@ impl<'a> JsonDecoder<'a> {
                 invalid_character(b, p, "at start of string (expecting '\"')"),
             ));
         }
+        // The bytes from `start`, and those from `start` to `end`; every
+        // offset below is within the buffer or at its end.
+        let tail = |start: usize| b.get(start..).unwrap_or_default();
+        let span = |start: usize, end: usize| b.get(start..end.min(b.len())).unwrap_or_default();
         let mut out = String::new();
-        let mut i = p + 1;
+        let mut i = p.saturating_add(1);
         loop {
             let Some(&c) = b.get(i) else {
                 return Err((b.len(), SyntaxErr::UnexpectedEof));
             };
             match c {
-                b'"' => return Ok((i + 1, out)),
+                b'"' => return Ok((i.saturating_add(1), out)),
                 b'\\' => {
-                    let Some(&e) = b.get(i + 1) else {
+                    let Some(&e) = b.get(i.saturating_add(1)) else {
                         return Err((i, SyntaxErr::UnexpectedEof));
                     };
                     match e {
@@ -639,57 +669,58 @@ impl<'a> JsonDecoder<'a> {
                         b't' => out.push('\t'),
                         b'u' => {
                             let escape = i;
-                            if b.len() < i + 6 {
-                                if has_escaped_utf16_prefix(&b[i..], false) {
+                            let Some(unit) = b.get(i..i.saturating_add(6)) else {
+                                if has_escaped_utf16_prefix(tail(i), false) {
                                     return Err((escape, SyntaxErr::UnexpectedEof));
                                 }
-                                return Err((i, invalid_escape(&b[i..])));
-                            }
-                            let Some(v1) = parse_hex4(&b[i + 2..i + 6]) else {
-                                return Err((i, invalid_escape(&b[i..i + 6])));
+                                return Err((i, invalid_escape(tail(i))));
                             };
-                            i += 6;
+                            let Some(v1) = unit.get(2..).and_then(parse_hex4) else {
+                                return Err((i, invalid_escape(unit)));
+                            };
+                            i = i.saturating_add(6);
                             if (0xD800..0xE000).contains(&v1) {
                                 // Go checks the pair only with `validateUTF8`.
-                                let v2 = if b.len() < i + 6 {
-                                    if validate && has_escaped_utf16_prefix(&b[i..], true) {
-                                        return Err((escape, SyntaxErr::UnexpectedEof));
+                                let v2 = match b.get(i..i.saturating_add(6)) {
+                                    None => {
+                                        if validate && has_escaped_utf16_prefix(tail(i), true) {
+                                            return Err((escape, SyntaxErr::UnexpectedEof));
+                                        }
+                                        None
                                     }
-                                    None
-                                } else if b[i] == b'\\' && b[i + 1] == b'u' {
-                                    parse_hex4(&b[i + 2..i + 6])
-                                } else {
-                                    None
+                                    Some([b'\\', b'u', hex @ ..]) => parse_hex4(hex),
+                                    Some(_) => None,
                                 };
                                 let decoded = v2.and_then(|v2| {
-                                    ((0xD800..0xDC00).contains(&v1)
-                                        && (0xDC00..0xE000).contains(&v2))
-                                    .then(|| {
-                                        char::from_u32(
-                                            0x10000 + ((v1 - 0xD800) << 10) + (v2 - 0xDC00),
-                                        )
-                                    })
-                                    .flatten()
+                                    let high = v1.checked_sub(0xD800).filter(|&h| h < 0x400)?;
+                                    let low = v2.checked_sub(0xDC00).filter(|&l| l < 0x400)?;
+                                    // Go `utf16.DecodeRune`.
+                                    let code_point = 0x10000_u32
+                                        .checked_add(high.checked_shl(10)?)?
+                                        .checked_add(low)?;
+                                    char::from_u32(code_point)
                                 });
                                 match decoded {
                                     Some(ch) => {
                                         out.push(ch);
-                                        i += 6;
+                                        i = i.saturating_add(6);
                                     }
                                     None if !validate => out.push('\u{FFFD}'),
                                     None => {
-                                        let what = &b[escape..(escape + 12).min(b.len())];
+                                        let what = span(escape, escape.saturating_add(12));
                                         return Err((escape, invalid_escape(what)));
                                     }
                                 }
                             } else {
-                                out.push(char::from_u32(v1).expect("non-surrogate BMP code point"));
+                                // Not a surrogate, so a char (`parse_hex4` gives
+                                // at most 0xFFFF).
+                                out.push(char::from_u32(v1).unwrap_or('\u{FFFD}'));
                             }
                             continue;
                         }
-                        _ => return Err((i, invalid_escape(&b[i..i + 2]))),
+                        _ => return Err((i, invalid_escape(span(i, i.saturating_add(2))))),
                     }
-                    i += 2;
+                    i = i.saturating_add(2);
                 }
                 0x00..=0x1F => {
                     return Err((
@@ -700,27 +731,26 @@ impl<'a> JsonDecoder<'a> {
                 0x20..=0x7F => {
                     // PERF: the run of plain ASCII bytes up to the next quote,
                     // backslash, control or non-ASCII byte in one copy.
-                    let start = i;
-                    i += 1;
-                    while let Some(&c) = b.get(i) {
-                        if c == b'"' || c == b'\\' || c < 0x20 || c >= 0x80 {
-                            break;
-                        }
-                        i += 1;
-                    }
-                    out.push_str(std::str::from_utf8(&b[start..i]).expect("ASCII run"));
+                    let run = tail(i)
+                        .iter()
+                        .position(|&c| c == b'"' || c == b'\\' || c < 0x20 || c >= 0x80)
+                        .unwrap_or(tail(i).len());
+                    let ascii = span(i, i.saturating_add(run));
+                    // The run is ASCII, so it is UTF-8 (each byte a char).
+                    out.extend(ascii.iter().map(|&c| char::from(c)));
+                    i = i.saturating_add(run);
                 }
-                _ => match decode_utf8(&b[i..]) {
+                _ => match decode_utf8(tail(i)) {
                     Some((ch, n)) => {
                         out.push(ch);
-                        i += n;
+                        i = i.saturating_add(n);
                     }
-                    None if !full_rune(&b[i..]) => {
+                    None if !full_rune(tail(i)) => {
                         return Err((i, SyntaxErr::UnexpectedEof));
                     }
                     None if !validate => {
                         out.push('\u{FFFD}');
-                        i += 1;
+                        i = i.saturating_add(1);
                     }
                     None => return Err((i, SyntaxErr::InvalidUtf8)),
                 },
@@ -789,10 +819,13 @@ impl SyntaxErr {
 // Go: jsonwire/wire.go:129 NewInvalidCharacterError: the first rune of
 // `buf[pos..]` (one byte when it is not valid UTF-8).
 fn invalid_character(buf: &[u8], pos: usize, at: impl Into<String>) -> SyntaxErr {
-    let rest = &buf[pos.min(buf.len())..];
+    let rest = buf.get(pos..).unwrap_or_default();
     SyntaxErr::InvalidText {
         label: "character",
-        what: rest[..decode_rune_len(rest)].to_vec(),
+        what: rest
+            .get(..decode_rune_len(rest))
+            .unwrap_or_default()
+            .to_vec(),
         at: at.into(),
     }
 }
@@ -812,12 +845,13 @@ fn invalid_escape(what: &[u8]) -> SyntaxErr {
 
 // Go: jsonwire/wire.go:146 (*InvalidTextError).Error
 fn invalid_text_error(label: &str, what: &[u8], at: &str) -> String {
-    let mut runes = 0;
+    let mut runes: usize = 0;
     let mut need_escape = false;
-    let mut i = 0;
-    while i < what.len() {
-        let n = decode_rune_len(&what[i..]);
-        match decode_utf8(&what[i..]) {
+    let mut rest = what;
+    while !rest.is_empty() {
+        // A rune is 1 to 4 bytes of what is left.
+        let n = decode_rune_len(rest);
+        match decode_utf8(rest) {
             Some((c, _)) => {
                 need_escape |= c == '`'
                     || c == '\u{FFFD}'
@@ -826,8 +860,8 @@ fn invalid_text_error(label: &str, what: &[u8], at: &str) -> String {
             }
             None => need_escape = true,
         }
-        runes += 1;
-        i += n;
+        runes = runes.saturating_add(1);
+        rest = rest.get(n..).unwrap_or_default();
     }
     let quoted = if runes == 1 {
         quote_rune_bytes(what)
@@ -872,15 +906,18 @@ fn full_rune(b: &[u8]) -> bool {
         return true;
     }
     // Short or invalid.
-    (b.len() > 1 && !(lo..=hi).contains(&b[1])) || (b.len() > 2 && !(0x80..=0xBF).contains(&b[2]))
+    b.get(1).is_some_and(|c| !(lo..=hi).contains(c))
+        || b.get(2).is_some_and(|c| !(0x80..=0xBF).contains(c))
 }
 
 // Go: jsonwire/wire.go:62 QuoteRune
 fn quote_rune_bytes(b: &[u8]) -> String {
     match decode_utf8(b) {
         Some((c, _)) => crate::gostd::strconv::quote_rune(c),
-        None if b.is_empty() => crate::gostd::strconv::quote_rune('\u{FFFD}'),
-        None => format!("'\\x{:x}'", b[0]),
+        None => match b.first() {
+            None => crate::gostd::strconv::quote_rune('\u{FFFD}'),
+            Some(first) => format!("'\\x{first:x}'"),
+        },
     }
 }
 
@@ -903,22 +940,29 @@ fn has_escaped_utf16_prefix(b: &[u8], lower_surrogate_half: bool) -> bool {
 
 // Go: jsonwire parseHexUint16
 fn parse_hex4(b: &[u8]) -> Option<u32> {
-    b.iter().try_fold(0, |v, &c| hex_val(c).map(|d| v * 16 + d))
+    // Four digits make at most 0xFFFF.
+    b.iter()
+        .try_fold(0_u32, |v, &c| v.checked_mul(16)?.checked_add(hex_val(c)?))
 }
 
 // Go `ConsumeLiteral` of the literal `lit` at `p`, which is not all there:
 // the offset and error of `consumeLiteral`.
 fn consume_literal_error(b: &[u8], p: usize, lit: &[u8]) -> (usize, SyntaxErr) {
-    let rest = &b[p..];
-    for i in 0..rest.len().min(lit.len()) {
-        if rest[i] != lit[i] {
-            let at = format!(
-                "in literal {} (expecting {})",
-                std::str::from_utf8(lit).expect("ASCII literal"),
-                crate::gostd::strconv::quote_rune(char::from(lit[i]))
-            );
-            return (p + i, invalid_character(b, p + i, at));
-        }
+    let rest = b.get(p..).unwrap_or_default();
+    if let Some((i, &expected)) = lit
+        .iter()
+        .zip(rest)
+        .enumerate()
+        .find_map(|(i, (expected, found))| (expected != found).then_some((i, expected)))
+    {
+        // The literals are ASCII, so each byte is a char.
+        let literal: String = lit.iter().map(|&c| char::from(c)).collect();
+        let at = format!(
+            "in literal {literal} (expecting {})",
+            crate::gostd::strconv::quote_rune(char::from(expected))
+        );
+        let pos = p.saturating_add(i);
+        return (pos, invalid_character(b, pos, at));
     }
     (b.len(), SyntaxErr::UnexpectedEof)
 }
@@ -927,35 +971,36 @@ fn consume_literal_error(b: &[u8], p: usize, lit: &[u8]) -> (usize, SyntaxErr) {
 // offset, or the offset and error. A number that the input cuts short is
 // `io.ErrUnexpectedEOF` at the start of the number.
 fn consume_number_raw(b: &[u8], p: usize) -> Result<usize, (usize, SyntaxErr)> {
-    fn digits(b: &[u8], mut i: usize) -> usize {
-        while i < b.len() && b[i].is_ascii_digit() {
-            i += 1;
-        }
-        i
+    // Every offset is within the buffer or at its end.
+    fn digits(b: &[u8], i: usize) -> usize {
+        let count = b.get(i..).map_or(0, |rest| {
+            rest.iter().take_while(|c| c.is_ascii_digit()).count()
+        });
+        i.saturating_add(count)
     }
     fn expect_digit(b: &[u8], p: usize, i: usize) -> Result<usize, (usize, SyntaxErr)> {
         match b.get(i) {
             None => Err((p, SyntaxErr::UnexpectedEof)),
-            Some(c) if c.is_ascii_digit() => Ok(digits(b, i + 1)),
+            Some(c) if c.is_ascii_digit() => Ok(digits(b, i.saturating_add(1))),
             Some(_) => Err((i, invalid_character(b, i, "in number (expecting digit)"))),
         }
     }
     let mut i = p;
     if b.get(i) == Some(&b'-') {
-        i += 1;
+        i = i.saturating_add(1);
     }
     i = if b.get(i) == Some(&b'0') {
-        i + 1
+        i.saturating_add(1)
     } else {
         expect_digit(b, p, i)?
     };
     if b.get(i) == Some(&b'.') {
-        i = expect_digit(b, p, i + 1)?;
+        i = expect_digit(b, p, i.saturating_add(1))?;
     }
     if matches!(b.get(i), Some(b'e' | b'E')) {
-        i += 1;
+        i = i.saturating_add(1);
         if matches!(b.get(i), Some(b'+' | b'-')) {
-            i += 1;
+            i = i.saturating_add(1);
         }
         i = expect_digit(b, p, i)?;
     }
@@ -1010,13 +1055,13 @@ fn syntactic_error_text(err: &SyntaxErr, mut pointer: String, mut offset: usize)
     if *err == SyntaxErr::DuplicateName {
         // Go `Pointer.LastToken` and `Pointer.Parent`.
         let slash = pointer.rfind('/').unwrap_or(0);
-        let last = pointer[slash..]
-            .strip_prefix('/')
-            .unwrap_or(&pointer[slash..]);
+        // `slash` is a '/' or 0, so the cut is on a char boundary.
+        let (parent, last) = pointer.split_at_checked(slash).unwrap_or(("", &pointer));
+        let last = last.strip_prefix('/').unwrap_or(last);
         let last = last.replace("~1", "/").replace("~0", "~");
         b.push(' ');
         b.push_str(&quote_bytes(last.as_bytes()));
-        pointer.truncate(slash);
+        pointer = parent.to_string();
         offset = 0; // not useful to print offset for duplicate names
     }
     if !pointer.is_empty() {
@@ -1040,7 +1085,7 @@ impl JsonDecoder<'_> {
         for (i, f) in self.stack.iter().enumerate() {
             // By default point to the previous array element.
             let mut index = f.len.wrapping_sub(1);
-            if i + 1 == n {
+            if i.saturating_add(1) == n {
                 let need_value = f.is_object && f.len % 2 == 1;
                 let need_name = f.is_object && f.len.is_multiple_of(2);
                 if (at < 0 && f.len == 0) || (at == 0 && !need_value) || (at > 0 && need_name) {
@@ -1063,16 +1108,17 @@ impl JsonDecoder<'_> {
 
     // The JSON string (with its quotes) that starts at `p`.
     fn quoted_name_at(&self, p: usize) -> &[u8] {
+        let rest = self.buf.get(p..).unwrap_or_default();
         let end = JsonDecoder::new(
-            &self.buf[p..],
+            rest,
             JsonOptions {
                 allow_invalid_utf8: true,
                 ..JsonOptions::default()
             },
         )
         .consume_string_raw(0)
-        .map_or(self.buf.len() - p, |(end, _)| end);
-        &self.buf[p..p + end]
+        .map_or(rest.len(), |(end, _)| end);
+        rest.get(..end).unwrap_or(rest)
     }
 
     /// Go `wrapSyntacticError(d, err, pos, where)` and the text of the
@@ -1096,7 +1142,8 @@ impl JsonDecoder<'_> {
                     "after array element (expecting ',' or ']')"
                 };
                 // The problem is with the parent object or array.
-                pointer.truncate(pointer.rfind('/').unwrap_or(0));
+                let parent = pointer.rfind('/').unwrap_or(0);
+                truncate_string(&mut pointer, parent);
             }
             err = invalid_character(self.buf, pos, place);
         }
@@ -1215,18 +1262,20 @@ impl JsonDecoder<'_> {
             }
             None => self.top_len = before.1,
         }
-        match self.buf[start] {
-            b'{' | b'[' | b'}' | b']' => match self.consume_value_unbuffered(start, depth + 1) {
-                Err((pos, e, suffix)) => self.syntactic_error(e, pos, 1, &suffix),
-                // Go `pushObject` / `pushArray`.
-                Ok(_) if self.need_object_name() => {
-                    self.syntactic_error(SyntaxErr::NonStringName, start, 1, &[])
+        match self.byte_at(start) {
+            Some(b'{' | b'[' | b'}' | b']') => {
+                match self.consume_value_unbuffered(start, depth.saturating_add(1)) {
+                    Err((pos, e, suffix)) => self.syntactic_error(e, pos, 1, &suffix),
+                    // Go `pushObject` / `pushArray`.
+                    Ok(_) if self.need_object_name() => {
+                        self.syntactic_error(SyntaxErr::NonStringName, start, 1, &[])
+                    }
+                    Ok(_) if self.stack.len() == MAX_NESTING_DEPTH => {
+                        self.syntactic_error(SyntaxErr::MaxDepth, start, 1, &[])
+                    }
+                    Ok(_) => err,
                 }
-                Ok(_) if self.stack.len() == MAX_NESTING_DEPTH => {
-                    self.syntactic_error(SyntaxErr::MaxDepth, start, 1, &[])
-                }
-                Ok(_) => err,
-            },
+            }
             _ => err,
         }
     }
@@ -1247,8 +1296,11 @@ impl JsonDecoder<'_> {
         // An error at `pos`: each open container but the innermost adds its
         // member; the innermost adds it when `wrap`.
         fn fail(open: &[Open], pos: usize, err: SyntaxErr, wrap: bool) -> ConsumeError {
-            let n = open.len() - usize::from(!wrap && !open.is_empty());
-            let suffix = open[..n].iter().map(|o| o.member.clone()).collect();
+            let members = match open.split_last() {
+                Some((_, outer)) if !wrap => outer,
+                _ => open,
+            };
+            let suffix = members.iter().map(|o| o.member.clone()).collect();
             (pos, err, suffix)
         }
         enum Step {
@@ -1263,7 +1315,11 @@ impl JsonDecoder<'_> {
         loop {
             match step {
                 Step::Value => {
-                    let c = b[p];
+                    // Each step checks that a byte follows before it asks
+                    // for a value.
+                    let Some(&c) = b.get(p) else {
+                        return Err(fail(&open, p, SyntaxErr::UnexpectedEof, false));
+                    };
                     match normalize_kind(c) {
                         b'n' | b't' | b'f' => {
                             let lit: &[u8] = match c {
@@ -1271,11 +1327,11 @@ impl JsonDecoder<'_> {
                                 b't' => b"true",
                                 _ => b"false",
                             };
-                            if !b[p..].starts_with(lit) {
+                            if !b.get(p..).unwrap_or_default().starts_with(lit) {
                                 let (pos, err) = consume_literal_error(b, p, lit);
                                 return Err(fail(&open, pos, err, true));
                             }
-                            p += lit.len();
+                            p = p.saturating_add(lit.len());
                         }
                         b'"' => match self.consume_string_raw(p) {
                             Ok((end, _)) => p = end,
@@ -1286,7 +1342,7 @@ impl JsonDecoder<'_> {
                             Err((pos, err)) => return Err(fail(&open, pos, err, true)),
                         },
                         b'{' | b'[' => {
-                            if depth + open.len() == MAX_NESTING_DEPTH + 1 {
+                            if depth.saturating_add(open.len()) == MAX_NESTING_DEPTH + 1 {
                                 return Err(fail(&open, p, SyntaxErr::MaxDepth, true));
                             }
                             let is_object = c == b'{';
@@ -1297,13 +1353,13 @@ impl JsonDecoder<'_> {
                                 names: (is_object && !self.options.allow_duplicate_names)
                                     .then(FxHashSet::default),
                             });
-                            p = self.skip_ws(p + 1);
-                            if p >= b.len() {
+                            p = self.skip_ws(p.saturating_add(1));
+                            let Some(&next) = b.get(p) else {
                                 return Err(fail(&open, p, SyntaxErr::UnexpectedEof, false));
-                            }
-                            if b[p] == if is_object { b'}' } else { b']' } {
+                            };
+                            if next == if is_object { b'}' } else { b']' } {
                                 open.pop();
-                                p += 1;
+                                p = p.saturating_add(1);
                             } else {
                                 step = if is_object {
                                     Step::BeforeName
@@ -1336,22 +1392,24 @@ impl JsonDecoder<'_> {
                     let (end, name) = self
                         .consume_string_raw(p)
                         .map_err(|(pos, err)| fail(&open, pos, err, false))?;
-                    let top = open.last_mut().expect("open object");
-                    top.member = escape_pointer_token(&name);
-                    if let Some(names) = &mut top.names
-                        && !names.insert(name)
-                    {
-                        return Err(fail(&open, name_start, SyntaxErr::DuplicateName, true));
+                    // A name is read only in an open object, the last one.
+                    if let Some(top) = open.last_mut() {
+                        top.member = escape_pointer_token(&name);
+                        if let Some(names) = &mut top.names
+                            && !names.insert(name)
+                        {
+                            return Err(fail(&open, name_start, SyntaxErr::DuplicateName, true));
+                        }
                     }
                     p = self.skip_ws(end);
-                    if p >= b.len() {
+                    let Some(&colon) = b.get(p) else {
                         return Err(fail(&open, p, SyntaxErr::UnexpectedEof, true));
-                    }
-                    if b[p] != b':' {
+                    };
+                    if colon != b':' {
                         let err = invalid_character(b, p, "after object name (expecting ':')");
                         return Err(fail(&open, p, err, true));
                     }
-                    p = self.skip_ws(p + 1);
+                    p = self.skip_ws(p.saturating_add(1));
                     if p >= b.len() {
                         return Err(fail(&open, p, SyntaxErr::UnexpectedEof, true));
                     }
@@ -1362,17 +1420,17 @@ impl JsonDecoder<'_> {
                         return Ok(p);
                     };
                     p = self.skip_ws(p);
-                    if p >= b.len() {
+                    let Some(&next) = b.get(p) else {
                         return Err(fail(&open, p, SyntaxErr::UnexpectedEof, false));
-                    }
+                    };
                     let is_object = top.is_object;
-                    match b[p] {
+                    match next {
                         b',' => {
-                            p += 1;
+                            p = p.saturating_add(1);
                             if is_object {
                                 step = Step::BeforeName;
                             } else {
-                                top.index += 1;
+                                top.index = top.index.saturating_add(1);
                                 top.member = top.index.to_string();
                                 p = self.skip_ws(p);
                                 if p >= b.len() {
@@ -1383,7 +1441,7 @@ impl JsonDecoder<'_> {
                         }
                         c if c == if is_object { b'}' } else { b']' } => {
                             open.pop();
-                            p += 1;
+                            p = p.saturating_add(1);
                         }
                         _ => {
                             let place = if is_object {
@@ -1423,10 +1481,10 @@ impl UnmarshalerFrom for String {
                 Ok(())
             }
             b'"' => {
-                let JsonToken::String(s) = dec.read_token()? else {
-                    unreachable!("peeked a string")
-                };
-                *self = s;
+                // A peeked string reads as one.
+                if let JsonToken::String(s) = dec.read_token()? {
+                    *self = s;
+                }
                 Ok(())
             }
             _ => {
@@ -1434,7 +1492,7 @@ impl UnmarshalerFrom for String {
                 // comes first.
                 let val = dec.read_value()?;
                 Err(crate::frontend::json_ext::unmarshal_kind_error(
-                    normalize_kind(val[0]),
+                    normalize_kind(val.first().copied().unwrap_or_default()),
                     "string",
                 ))
             }
@@ -1471,8 +1529,9 @@ impl UnmarshalerFrom for f64 {
                 Ok(())
             }
             b'0' => {
+                // A peeked number reads as one.
                 let JsonToken::Number(raw) = dec.read_token()? else {
-                    unreachable!("peeked a number")
+                    return Ok(());
                 };
                 // The strict JSON grammar is a subset of the Rust float syntax,
                 // and both round to nearest.
@@ -1492,7 +1551,7 @@ impl UnmarshalerFrom for f64 {
                 // comes first.
                 let val = dec.read_value()?;
                 Err(crate::frontend::json_ext::unmarshal_kind_error(
-                    normalize_kind(val[0]),
+                    normalize_kind(val.first().copied().unwrap_or_default()),
                     "float64",
                 ))
             }
@@ -1597,55 +1656,59 @@ fn append_json_quote_with(enc: &mut String, s: &str, replace_invalid: bool) {
     // UNIT_MARKER (U+FDD0) is EF B7 90. 0xEF is always a lead byte.
     const MARKER: &[u8] = "\u{FDD0}".as_bytes();
     let bytes = s.as_bytes();
-    enc.reserve(s.len() + 2); // Go: slices.Grow(dst, len(src)+2)
+    enc.reserve(s.len().saturating_add(2)); // Go: slices.Grow(dst, len(src)+2)
     enc.push('"');
+    // `run` and `i` stay on char boundaries within `s`: a special byte is
+    // ASCII or a lead byte, and each step passes one byte of those or a
+    // whole unit.
     let mut run = 0; // first byte not yet copied
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
+    let mut i: usize = 0;
+    while let Some(&b) = bytes.get(i) {
         let special = b < 0x20
             || b == b'"'
             || b == b'\\'
-            || (b == MARKER[0] && bytes[i..].starts_with(MARKER));
+            || bytes.get(i..).is_some_and(|rest| rest.starts_with(MARKER));
         if !special {
-            i += 1;
+            i = i.saturating_add(1);
             continue;
         }
-        enc.push_str(&s[run..i]); // i is a char boundary: b is ASCII or a lead byte
-        match b {
+        enc.push_str(s.get(run..i).unwrap_or_default());
+        let step = match b {
             b'"' => {
                 enc.push_str("\\\"");
-                i += 1;
+                1
             }
             b'\\' => {
                 enc.push_str("\\\\");
-                i += 1;
+                1
             }
             0x08 => {
                 enc.push_str("\\b");
-                i += 1;
+                1
             }
             0x0C => {
                 enc.push_str("\\f");
-                i += 1;
+                1
             }
             b'\n' => {
                 enc.push_str("\\n");
-                i += 1;
+                1
             }
             b'\r' => {
                 enc.push_str("\\r");
-                i += 1;
+                1
             }
             b'\t' => {
                 enc.push_str("\\t");
-                i += 1;
+                1
             }
             b if b < 0x20 => {
                 enc.push_str("\\u00");
-                enc.push(char::from(HEX[usize::from(b >> 4)]));
-                enc.push(char::from(HEX[usize::from(b & 0xF)]));
-                i += 1;
+                for nibble in [b >> 4, b & 0xF] {
+                    let digit = HEX.get(usize::from(nibble)).copied().unwrap_or(b'0');
+                    enc.push(char::from(digit));
+                }
+                1
             }
             _ => {
                 // The marker: same unit handling as the old code.
@@ -1656,14 +1719,15 @@ fn append_json_quote_with(enc: &mut String, s: &str, replace_invalid: bool) {
                             enc.push(char::REPLACEMENT_CHARACTER);
                         }
                     }
-                    _ => enc.push_str(&s[i..i + size]),
+                    _ => enc.push_str(s.get(i..i.saturating_add(size)).unwrap_or_default()),
                 }
-                i += size; // old code: skip c, then chars.next() when size > 3
+                size // old code: skip c, then chars.next() when size > 3
             }
-        }
+        };
+        i = i.saturating_add(step);
         run = i;
     }
-    enc.push_str(&s[run..]);
+    enc.push_str(s.get(run..).unwrap_or_default());
     enc.push('"');
 }
 
@@ -1788,7 +1852,7 @@ fn json_check_nesting_depth(compact: &str) -> Result<(), JsonError> {
                 if depth == MAX_NESTING_DEPTH {
                     return Err(JsonError::new("exceeded max depth"));
                 }
-                depth += 1;
+                depth = depth.saturating_add(1);
             }
             b'}' | b']' => depth = depth.saturating_sub(1),
             _ => {}
@@ -1855,8 +1919,8 @@ pub fn json_marshal_indent_dyn(
         // WithIndentPrefix and WithIndent imply multiline output, so skip them.
         return json_marshal_dyn(input, &[]);
     }
-    json_check_indent(prefix, " in indent prefix");
-    json_check_indent(indent, " in indent");
+    json_check_indent(prefix, " in indent prefix")?;
+    json_check_indent(indent, " in indent")?;
     let compact = json_marshal_dyn(input, &[])?;
     json_append_multiline(&compact, prefix, indent)
 }
@@ -1866,11 +1930,15 @@ pub fn json_marshal_indent_dyn(
 // spaces and tabs.
 // PORT: Go quotes the first bad rune with `jsonwire.QuoteRune`
 // (`strconv.QuoteRune`); Rust `{:?}` gives the same `'x'` form for
-// printable characters.
-fn json_check_indent(value: &str, what: &str) {
+// printable characters. Go panics; the port returns the panic's text as
+// the error of the write (D-079).
+fn json_check_indent(value: &str, what: &str) -> Result<(), JsonError> {
     if let Some(c) = value.trim_matches([' ', '\t']).chars().next() {
-        panic!("json: invalid character {c:?}{what}");
+        return Err(JsonError::new(format!(
+            "json: invalid character {c:?}{what}"
+        )));
     }
+    Ok(())
 }
 
 /// Go `jsontext.stateEntry`, reduced to what the encoder whitespace reads:
@@ -1910,7 +1978,7 @@ struct JsonMultilineState {
 impl JsonMultilineState {
     // Go: jsontext/state.go:249 Depth
     fn depth(&self) -> usize {
-        self.stack.len() + 1
+        self.stack.len().saturating_add(1)
     }
 
     // Go: jsontext/state.go:372 NeedIndent
@@ -1927,7 +1995,7 @@ impl JsonMultilineState {
         } else if self.last.length == 0 || self.last.need_implicit_comma(next) {
             self.depth()
         } else if will_end {
-            self.depth() - 1
+            self.depth().saturating_sub(1)
         } else {
             0
         }
@@ -1961,13 +2029,14 @@ impl JsonMultilineState {
 
     // Go: jsontext/state.go:270 appendLiteral, :284 appendString and :296
     // appendNumber
+    // The lengths count tokens in memory, so they cannot overflow.
     fn increment(&mut self) {
-        self.last.length += 1;
+        self.last.length = self.last.length.saturating_add(1);
     }
 
     // Go: jsontext/state.go:302 pushObject and :337 pushArray
     fn push(&mut self, is_object: bool) {
-        self.last.length += 1;
+        self.last.length = self.last.length.saturating_add(1);
         self.stack.push(self.last);
         self.last = JsonMultilineEntry {
             is_object,
@@ -2009,15 +2078,14 @@ fn json_append_whitespace(
 // Go: jsontext/encode.go:652 AppendIndent
 /// AppendIndent appends the appropriate number of indentation characters
 /// for the current nested level, n.
-fn json_append_indent(b: &mut String, mut n: usize, prefix: &str, indent: &str) {
+fn json_append_indent(b: &mut String, n: usize, prefix: &str, indent: &str) {
     if n == 0 {
         return;
     }
     b.push('\n');
     b.push_str(prefix);
-    while n > 1 {
+    for _ in 1..n {
         b.push_str(indent);
-        n -= 1;
     }
 }
 
@@ -2054,15 +2122,17 @@ struct JsonStreamPieces {
 
 impl JsonStreamPieces {
     /// Go `append` of `n` bytes to `e.Buf`.
+    // The lengths are of output in memory, so they cannot overflow.
     fn append(&mut self, n: usize) {
         self.reserve(n);
-        self.len += n;
+        self.len = self.len.saturating_add(n);
     }
 
     /// Go `slices.Grow(e.Buf, n)`.
     fn reserve(&mut self, n: usize) {
-        if n > 0 && self.len + n > self.cap {
-            self.cap = crate::gostd::slices::byte_append_capacity(self.cap, self.len + n);
+        let needed = self.len.saturating_add(n);
+        if n > 0 && needed > self.cap {
+            self.cap = crate::gostd::slices::byte_append_capacity(self.cap, needed);
         }
     }
 
@@ -2077,7 +2147,8 @@ impl JsonStreamPieces {
         prefix: &str,
         indent: &str,
     ) {
-        self.len = out_len - self.start;
+        // A write ends within the output (`after_token`).
+        self.len = out_len.saturating_sub(self.start);
         let delim = m.need_delim(k);
         if delim != 0 {
             self.append(1);
@@ -2106,36 +2177,46 @@ impl JsonStreamPieces {
         // bytes, then the quote, each run and each escape, and the quote.
         // The port output escapes what Go escapes; each escape stands for
         // one byte (`\uXXXX` only below U+0020).
-        let body = &token[1..token.len() - 1];
+        // A string token holds its two quotes.
+        let body = token
+            .get(1..token.len().saturating_sub(1))
+            .unwrap_or_default();
         let mut escapes = Vec::new();
-        let mut i = 0;
-        while i < body.len() {
-            if body[i] == b'\\' {
-                let len = if body.get(i + 1) == Some(&b'u') { 6 } else { 2 };
+        let mut i: usize = 0;
+        while let Some(&c) = body.get(i) {
+            if c == b'\\' {
+                let len = if body.get(i.saturating_add(1)) == Some(&b'u') {
+                    6
+                } else {
+                    2
+                };
                 escapes.push((i, len));
-                i += len;
+                i = i.saturating_add(len);
             } else {
-                i += 1;
+                i = i.saturating_add(1);
             }
         }
-        let escaped: usize = escapes.iter().map(|&(_, len)| len - 1).sum();
-        self.reserve(token.len() - escaped);
+        // Each escape stands for one byte; the escapes are within the body.
+        let escaped = escapes.iter().fold(0_usize, |escaped, &(_, len)| {
+            escaped.saturating_add(len.saturating_sub(1))
+        });
+        self.reserve(token.len().saturating_sub(escaped));
         self.append(1);
-        let mut run_start = 0;
+        let mut run_start: usize = 0;
         for (at, len) in escapes {
-            self.append(at - run_start);
+            self.append(at.saturating_sub(run_start));
             self.append(len);
-            run_start = at + len;
+            run_start = at.saturating_add(len);
         }
-        self.append(body.len() - run_start);
+        self.append(body.len().saturating_sub(run_start));
         self.append(1);
     }
 
     /// Go `if e.NeedFlush() { e.Flush() }` after a token, with `b` the output
     /// so far.
     fn after_token(&mut self, b: &str, m: &JsonMultilineState) {
-        let len = b.len() - self.start;
-        if m.depth() != 1 && len <= 3 * self.cap / 4 {
+        let len = b.len().saturating_sub(self.start);
+        if m.depth() != 1 && len <= self.cap.saturating_mul(3) / 4 {
             return;
         }
         let last = m.last;
@@ -2145,8 +2226,8 @@ impl JsonStreamPieces {
                 && last.length % 2 == 0
                 && len >= 2
                 && matches!(
-                    &b.as_bytes()[b.len() - 2..],
-                    b"ll" | b"\"\"" | b"{}" | b"[]"
+                    b.as_bytes().get(b.len().saturating_sub(2)..),
+                    Some(b"ll" | b"\"\"" | b"{}" | b"[]")
                 ));
         if avoid {
             return;
@@ -2154,7 +2235,7 @@ impl JsonStreamPieces {
         self.ends.push(b.len());
         self.start = b.len();
         if self.cap <= 2048 && self.cap < b.len() / 2 {
-            self.cap *= 2;
+            self.cap = self.cap.saturating_mul(2);
         }
     }
 }
@@ -2167,7 +2248,7 @@ fn json_append_multiline_pieces(
     mut pieces: Option<&mut JsonStreamPieces>,
 ) -> Result<String, JsonError> {
     let src = compact.as_bytes();
-    let mut b = String::with_capacity(compact.len() * 2);
+    let mut b = String::with_capacity(compact.len().saturating_mul(2));
     let mut m = JsonMultilineState {
         stack: Vec::new(),
         last: JsonMultilineEntry {
@@ -2175,11 +2256,13 @@ fn json_append_multiline_pieces(
             length: 0,
         },
     };
-    let mut i = 0;
-    while i < src.len() {
-        let c = src[i];
+    // `i` moves over the bytes of `src` and stops at its end; each token
+    // ends at an ASCII byte, so on a char boundary of `compact`.
+    let byte = |i: usize| src.get(i).copied();
+    let mut i: usize = 0;
+    while let Some(c) = byte(i) {
         if c == b',' || c == b':' || is_ws(c) {
-            i += 1;
+            i = i.saturating_add(1);
             continue;
         }
         let k = normalize_kind(c);
@@ -2191,39 +2274,39 @@ fn json_append_multiline_pieces(
         let start = i;
         match k {
             b'"' => {
-                i += 1;
-                while i < src.len() && src[i] != b'"' {
-                    if src[i] == b'\\' {
-                        i += 1;
+                i = i.saturating_add(1);
+                while let Some(c) = byte(i).filter(|&c| c != b'"') {
+                    if c == b'\\' {
+                        i = i.saturating_add(1);
                     }
-                    i += 1;
+                    i = i.saturating_add(1);
                 }
                 if i >= src.len() {
                     return Err(JsonError::new("unexpected EOF within string"));
                 }
-                i += 1;
+                i = i.saturating_add(1);
                 m.increment();
             }
             b'0' => {
-                while i < src.len()
-                    && matches!(src[i], b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9')
+                while byte(i)
+                    .is_some_and(|c| matches!(c, b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9'))
                 {
-                    i += 1;
+                    i = i.saturating_add(1);
                 }
                 m.increment();
             }
             b'n' | b't' | b'f' => {
-                while i < src.len() && src[i].is_ascii_lowercase() {
-                    i += 1;
+                while byte(i).is_some_and(|c| c.is_ascii_lowercase()) {
+                    i = i.saturating_add(1);
                 }
                 m.increment();
             }
             b'{' | b'[' => {
-                i += 1;
+                i = i.saturating_add(1);
                 m.push(k == b'{');
             }
             b'}' | b']' => {
-                i += 1;
+                i = i.saturating_add(1);
                 m.pop()?;
             }
             _ => {
@@ -2234,9 +2317,9 @@ fn json_append_multiline_pieces(
             }
         }
         if let Some(pieces) = pieces.as_deref_mut() {
-            pieces.token(k, &src[start..i]);
+            pieces.token(k, src.get(start..i).unwrap_or_default());
         }
-        b.push_str(&compact[start..i]);
+        b.push_str(compact.get(start..i).unwrap_or_default());
         if let Some(pieces) = pieces.as_deref_mut() {
             pieces.after_token(&b, &m);
         }
@@ -2272,15 +2355,15 @@ pub fn json_marshal_indent_write_dyn(
         // WithIndentPrefix and WithIndent imply multiline output, so skip them.
         return json_marshal_write_dyn(out, input, &[]);
     }
-    json_check_indent(prefix, " in indent prefix");
-    json_check_indent(indent, " in indent");
+    json_check_indent(prefix, " in indent prefix")?;
+    json_check_indent(indent, " in indent")?;
     let compact = json_marshal_dyn(input, &[])?;
     let mut pieces = JsonStreamPieces::default();
     let b = json_append_multiline_pieces(&compact, prefix, indent, Some(&mut pieces))?;
     let mut start = 0;
     for end in pieces.ends.into_iter().chain([b.len()]) {
         if end > start {
-            out.write_all(&b.as_bytes()[start..end])
+            out.write_all(b.as_bytes().get(start..end).unwrap_or_default())
                 .map_err(|err| JsonError::new(err.to_string()))?;
             start = end;
         }
@@ -2346,7 +2429,7 @@ pub fn json_unmarshal_decode_dyn(
     out.unmarshal_json_from(dec)
         .map_err(|err| crate::frontend::json_ext::wrap_method_error(err, rust_type))?;
     let (curr_depth, curr_len) = dec.depth_length();
-    if prev_depth != curr_depth || prev_len + 1 != curr_len {
+    if prev_depth != curr_depth || prev_len.saturating_add(1) != curr_len {
         return Err(dec.non_singular_value_error(
             rust_type,
             prev_depth == curr_depth && prev_len == curr_len,
@@ -2397,8 +2480,44 @@ pub fn json_new_port_form_decoder(r: &[u8]) -> JsonDecoder<'_> {
 // values. `Value` is `&[u8]`, `Kind` is `u8`, `Decoder` is `JsonDecoder`.
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod marshal_depth_tests {
     use super::*;
+
+    /// An escaped surrogate pair decodes to its code point, up to U+10FFFF
+    /// (the high half carries into the plane bits); a lone half is an error.
+    #[test]
+    fn escaped_surrogate_pairs_decode() {
+        let decode = |text: &str| {
+            let mut value = String::new();
+            json_unmarshal(text.as_bytes(), &mut value, &[]).map(|()| value)
+        };
+        assert_eq!(decode(r#""\ud83d\ude00""#).unwrap(), "\u{1F600}");
+        assert_eq!(decode(r#""\ud800\udc00""#).unwrap(), "\u{10000}");
+        assert_eq!(decode(r#""\udbff\udfff""#).unwrap(), "\u{10FFFF}");
+        assert_eq!(decode(r#""\u00e4""#).unwrap(), "\u{e4}");
+        assert!(decode(r#""\ud800x""#).is_err());
+    }
+
+    /// Go panics on an indent with a character other than a space or a
+    /// tab; here the write fails with the panic's text (D-079).
+    #[test]
+    fn an_invalid_indent_is_an_error() {
+        let err = json_marshal_indent(&"s", "x", "  ").unwrap_err();
+        assert_eq!(err.message, "json: invalid character 'x' in indent prefix");
+        let err = json_marshal_indent(&"s", "", " -").unwrap_err();
+        assert_eq!(err.message, "json: invalid character '-' in indent");
+        let mut out = Vec::new();
+        assert!(json_marshal_indent_write(&mut out, &"s", "", "\n").is_err());
+        assert!(out.is_empty());
+    }
 
     /// A value that writes `self.0` nested arrays, with a string that holds
     /// brackets in the middle.
@@ -2448,6 +2567,14 @@ mod marshal_depth_tests {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod syntax_error_tests {
     use super::*;
 
@@ -2556,6 +2683,14 @@ mod syntax_error_tests {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod marshal_indent_tests {
     use super::*;
 
@@ -2631,6 +2766,14 @@ mod marshal_indent_tests {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod decode_string_tests {
     use super::*;
 
@@ -2643,7 +2786,7 @@ mod decode_string_tests {
             JsonToken::EndObject => JsonTokenRef::EndObject,
             JsonToken::BeginArray => JsonTokenRef::BeginArray,
             JsonToken::EndArray => JsonTokenRef::EndArray,
-            JsonToken::String(_) | JsonToken::Number(_) => unreachable!("compared by text"),
+            JsonToken::String(_) | JsonToken::Number(_) => panic!("compared by text"),
         }
     }
 
@@ -2785,6 +2928,14 @@ mod decode_string_tests {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod quote_tests {
     use super::*;
     use crate::byte_text::{fuse_surrogate_bytes, port_form_from_bytes};

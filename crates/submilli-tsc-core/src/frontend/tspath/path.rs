@@ -4,6 +4,8 @@
 
 use crate::frontend::prelude::*;
 
+use crate::frontend::string_edit::truncate_string;
+
 use super::dynamic::{
     DYNAMIC_URI_FILE_NAME_PREFIX, canonical_dynamic_uri_path, is_encoded_dynamic_file_name,
 };
@@ -100,10 +102,10 @@ fn equate_string_case_insensitive(a: &str, b: &str) -> bool {
                     continue;
                 }
                 let (sr, tr) = if tr < sr { (tr, sr) } else { (sr, tr) };
-                if (tr as u32) < 0x80 {
+                if tr.is_ascii() {
                     // ASCII only, sr/tr must be upper/lower case
-                    if sr.is_ascii_uppercase() && tr as u32 == sr as u32 + ('a' as u32 - 'A' as u32)
-                    {
+                    // PORT: Go `'A' <= sr && sr <= 'Z' && tr == sr+'a'-'A'`.
+                    if sr.is_ascii_uppercase() && tr == sr.to_ascii_lowercase() {
                         continue;
                     }
                     return false;
@@ -161,7 +163,7 @@ fn compare_strings_case_insensitive(a: &str, b: &str) -> i32 {
 // PORT: Go compares bytes; the strings are port forms (see
 // `scanner_util::compare_text_bytes`).
 fn compare_strings_case_sensitive(a: &str, b: &str) -> i32 {
-    compare_text_bytes(a, b) as i32
+    ordering_number(compare_text_bytes(a, b))
 }
 
 // Go: stringutil/compare.go:67 GetStringComparer
@@ -172,12 +174,9 @@ fn get_string_comparer(ignore_case: bool) -> fn(&str, &str) -> i32 {
     compare_strings_case_sensitive
 }
 
-// PORT: Go `strings.LastIndex(s, "/")` / `LastIndexByte` as a signed index.
-fn last_index_byte(s: &str, c: u8) -> isize {
-    s.as_bytes()
-        .iter()
-        .rposition(|&b| b == c)
-        .map_or(-1, |i| i as isize)
+// PORT: Go `strings.LastIndexByte`, with `None` for Go's -1.
+fn last_index_byte(s: &str, c: u8) -> Option<usize> {
+    memchr::memrchr(c, s.as_bytes())
 }
 
 //// Path Tests
@@ -204,8 +203,8 @@ pub fn is_rooted_disk_path(path: &str) -> bool {
 // Go: tspath/path.go:43 IsDiskPathRoot (at 673a5f17d713; removed by ts#64159)
 // Determines whether a path consists only of a path root.
 pub fn is_disk_path_root(path: &str) -> bool {
-    let root_length = get_encoded_root_length(path);
-    root_length > 0 && root_length as usize == path.len()
+    let root = encoded_root(path);
+    !root.url && root.length > 0 && root.length == path.len()
 }
 
 // Go: tspath/path.go:42 IsDynamicFileName
@@ -223,7 +222,9 @@ pub fn path_is_absolute(path: &str) -> bool {
 
 // Go: tspath/path.go:63 HasTrailingDirectorySeparator
 pub fn has_trailing_directory_separator(path: &str) -> bool {
-    !path.is_empty() && is_any_directory_separator(path.as_bytes()[path.len() - 1])
+    path.as_bytes()
+        .last()
+        .is_some_and(|&last| is_any_directory_separator(last))
 }
 
 // Go: tspath/path.go:83 CombinePaths
@@ -238,7 +239,13 @@ pub fn combine_paths(first_path: &str, paths: &[&str]) -> String {
     // TODO (drosen): There is potential for a fast path here.
     // In the case where we find the last absolute path and just path.Join from there.
     let first_path = normalize_slashes_cow(first_path);
-    let size = first_path.len() + paths.len() + paths.iter().map(|p| p.len()).sum::<usize>();
+    // The parts are in memory, so their total length fits; saturating is a
+    // capacity hint only.
+    let size = paths
+        .iter()
+        .fold(first_path.len().saturating_add(paths.len()), |size, p| {
+            size.saturating_add(p.len())
+        });
     let mut result = String::with_capacity(size);
     result.push_str(&first_path);
     for trailing_path in paths {
@@ -283,13 +290,15 @@ pub fn append_relative_to_normal_directory(directory: &str, path: &str) -> Optio
     if !appendable {
         return None;
     }
-    let mut joined = String::with_capacity(directory.len() + 1 + path.len());
+    let mut joined =
+        String::with_capacity(directory.len().saturating_add(1).saturating_add(path.len()));
     joined.push_str(directory);
     if !has_trailing_directory_separator(directory) {
         joined.push(DIRECTORY_SEPARATOR as char);
     }
     joined.push_str(path);
-    debug_assert_eq!(joined, normalize_path(&combine_paths(directory, &[path])));
+    // `tests::appended_paths_are_normal` checks that this is
+    // `normalize_path(&combine_paths(directory, &[path]))`.
     Some(joined)
 }
 
@@ -302,15 +311,19 @@ pub fn get_path_components(path: &str, current_directory: &str) -> Vec<String> {
 
 // Go: tspath/path.go:138 pathComponents
 fn path_components(path: &str, root_length: usize) -> Vec<String> {
-    let root = &path[..root_length];
-    let mut rest: Vec<String> = path[root_length..].split('/').map(str::to_string).collect();
-    if rest.last().is_some_and(|s| s.is_empty()) {
-        rest.pop();
-    }
-    let mut result = Vec::with_capacity(rest.len() + 1);
-    result.push(root.to_string());
-    result.extend(rest);
-    result
+    path_component_refs(path, root_length)
+        .into_iter()
+        .map(str::to_string)
+        .collect()
+}
+
+/// `path` split after its root, whose length `root_length` is (a root ends
+/// at an ASCII byte, so the split is on a char boundary).
+// PORT: Go slices `path[:rootLength]` and `path[rootLength:]`; past the end
+// it panics. A root length larger than the path, which `get_root_length`
+// never gives, splits nothing off.
+fn split_root(path: &str, root_length: usize) -> (&str, &str) {
+    path.split_at_checked(root_length).unwrap_or(("", path))
 }
 
 /// `get_path_components(path, "")` of a path with no backslash, with parts
@@ -318,8 +331,9 @@ fn path_components(path: &str, root_length: usize) -> Vec<String> {
 // Go: tspath/path.go:128 GetPathComponents: its parts are substrings of the
 // path (`pathComponents`, path.go:138).
 #[must_use]
+// A backslash would be a separator to `get_path_components` and is not here:
+// callers pass normal paths.
 pub fn get_path_component_refs(path: &str) -> Vec<&str> {
-    debug_assert!(!path.contains('\\'), "{path}");
     path_component_refs(path, get_root_length(path))
 }
 
@@ -336,8 +350,9 @@ fn combine_with_directory<'a>(directory: &str, path: &'a str) -> Cow<'a, str> {
 /// `path_components` with parts that borrow `path`: the same parts, no copy
 /// of each.
 fn path_component_refs(path: &str, root_length: usize) -> Vec<&str> {
-    let mut components = vec![&path[..root_length]];
-    components.extend(path[root_length..].split('/'));
+    let (root, rest) = split_root(path, root_length);
+    let mut components = vec![root];
+    components.extend(rest.split('/'));
     // The rest always has a part; an empty last one goes, as in `path_components`.
     if components.last().is_some_and(|last| last.is_empty()) {
         components.pop();
@@ -351,117 +366,155 @@ pub fn is_volume_character(char: u8) -> bool {
 }
 
 // Go: tspath/path.go:151 getFileUrlVolumeSeparatorEnd
-fn get_file_url_volume_separator_end(url: &str, start: usize) -> i32 {
+// PORT: `None` for Go's -1.
+fn get_file_url_volume_separator_end(url: &str, start: usize) -> Option<usize> {
     let url = url.as_bytes();
-    if url.len() <= start {
-        return -1;
+    match url.get(start..)? {
+        [b':', ..] => start.checked_add(1),
+        [b'%', b'3', b'a' | b'A', ..] => start.checked_add(3),
+        _ => None,
     }
-    let ch0 = url[start];
-    if ch0 == b':' {
-        return (start + 1) as i32;
+}
+
+/// The root of a path (Go `GetEncodedRootLength`, which encodes a URL root
+/// of length `n` as the negative `^n`).
+#[derive(Clone, Copy)]
+struct EncodedRoot {
+    length: usize,
+    url: bool,
+}
+
+impl EncodedRoot {
+    const RELATIVE: Self = Self {
+        length: 0,
+        url: false,
+    };
+
+    fn disk(length: usize) -> Self {
+        Self { length, url: false }
     }
-    if ch0 == b'%' && url.len() > start + 2 && url[start + 1] == b'3' {
-        let ch2 = url[start + 2];
-        if ch2 == b'a' || ch2 == b'A' {
-            return (start + 3) as i32;
-        }
+
+    fn url(length: usize) -> Self {
+        Self { length, url: true }
     }
-    -1
 }
 
 // Go: tspath/path.go:168 GetEncodedRootLength (ts#64544: dynamic file names,
 // case-insensitive file URLs)
+// PORT: Go `int` is `i32` here. A root longer than `i32::MAX` bytes counts as
+// `i32::MAX` (its sign is kept), where a 64-bit Go `int` would hold it.
 pub fn get_encoded_root_length(path: &str) -> i32 {
+    let root = encoded_root(path);
+    let length = i32::try_from(root.length).unwrap_or(i32::MAX);
+    if root.url { !length } else { length }
+}
+
+// Go: tspath/path.go:168 GetEncodedRootLength
+fn encoded_root(path: &str) -> EncodedRoot {
     let bytes = path.as_bytes();
     let ln = bytes.len();
-    if ln == 0 {
-        return 0;
-    }
-    let ch0 = bytes[0];
+    let Some(&ch0) = bytes.first() else {
+        return EncodedRoot::RELATIVE;
+    };
+    let ch1 = bytes.get(1).copied();
 
     // POSIX or UNC
     if ch0 == b'/' || ch0 == b'\\' {
-        if ln == 1 || bytes[1] != ch0 {
-            return 1; // POSIX: "/" (or non-normalized "\")
+        if ch1 != Some(ch0) {
+            return EncodedRoot::disk(1); // POSIX: "/" (or non-normalized "\")
         }
 
-        let offset = 2;
-        let p1 = bytes[offset..].iter().position(|&b| b == ch0);
+        let p1 = bytes
+            .get(2..)
+            .and_then(|rest| rest.iter().position(|&b| b == ch0));
         return match p1 {
-            None => ln as i32,                    // UNC: "//server" or "\\server"
-            Some(p1) => (p1 + offset + 1) as i32, // UNC: "//server/" or "\\server\"
+            None => EncodedRoot::disk(ln), // UNC: "//server" or "\\server"
+            // UNC: "//server/" or "\\server\"
+            Some(p1) => EncodedRoot::disk(p1.saturating_add(3)),
         };
     }
 
     // DOS
-    if is_volume_character(ch0) && ln > 1 && bytes[1] == b':' {
-        if ln == 2 {
-            return 2; // DOS: "c:" (but not "c:d")
-        }
-        let ch2 = bytes[2];
-        if ch2 == b'/' || ch2 == b'\\' {
-            return 3; // DOS: "c:/" or "c:\"
+    if is_volume_character(ch0) && ch1 == Some(b':') {
+        match bytes.get(2) {
+            None => return EncodedRoot::disk(2), // DOS: "c:" (but not "c:d")
+            Some(b'/' | b'\\') => return EncodedRoot::disk(3), // DOS: "c:/" or "c:\"
+            Some(_) => {}
         }
     }
 
     // Untitled paths (e.g., "^/untitled/ts-nul-authority/Untitled-1")
-    if ch0 == b'^' && ln > 1 && bytes[1] == b'/' {
+    if ch0 == b'^' && ch1 == Some(b'/') {
         // ts#64544: an encoded dynamic file name is rooted at its authority:
         // "^/~ts-uri~/<scheme>/<authority>/".
-        if path.starts_with(DYNAMIC_URI_FILE_NAME_PREFIX) {
-            let prefix_len = DYNAMIC_URI_FILE_NAME_PREFIX.len();
-            if let Some(scheme_end) = path[prefix_len..].find('/') {
-                let scheme_end = scheme_end + prefix_len;
-                if let Some(authority_end) = path[scheme_end + 1..].find('/') {
-                    return (scheme_end + authority_end + 2) as i32;
+        if let Some(after_prefix) = path.strip_prefix(DYNAMIC_URI_FILE_NAME_PREFIX) {
+            if let Some(scheme_length) = after_prefix.find('/') {
+                // The text after the scheme's separator.
+                let after_scheme = after_prefix.get(scheme_length.saturating_add(1)..);
+                if let Some(authority_length) = after_scheme.and_then(|rest| rest.find('/')) {
+                    // Go: `schemeEnd + authorityEnd + 2`, both from the
+                    // start of the path.
+                    return EncodedRoot::disk(
+                        DYNAMIC_URI_FILE_NAME_PREFIX
+                            .len()
+                            .saturating_add(scheme_length)
+                            .saturating_add(authority_length)
+                            .saturating_add(2),
+                    );
                 }
                 // ts#64159: a root with no separator after the authority is
                 // URL-like (negative), so it is not a rooted disk path.
-                return !(ln as i32);
+                return EncodedRoot::url(ln);
             }
         }
-        return 2; // Untitled: "^/"
+        return EncodedRoot::disk(2); // Untitled: "^/"
     }
 
     // URL
     if let Some(scheme_end) = find_url_scheme_separator(bytes) {
-        let authority_start = scheme_end + URL_SCHEME_SEPARATOR.len();
-        if let Some(authority_length) = path[authority_start..].find('/') {
+        let authority_start = scheme_end.saturating_add(URL_SCHEME_SEPARATOR.len());
+        // The scheme ends at a ':' and the authority starts after "://", so
+        // both cuts are on char boundaries.
+        let scheme = path.get(..scheme_end).unwrap_or_default();
+        let after_scheme = path.get(authority_start..).unwrap_or_default();
+        if let Some((authority, _)) = after_scheme.split_once('/') {
             // URL: "file:///", "file://server/", "file://server/path"
-            let authority_end = authority_start + authority_length;
+            let authority_end = authority_start.saturating_add(authority.len());
 
             // For local "file" URLs, include the leading DOS volume (if present).
             // Per https://www.ietf.org/rfc/rfc1738.txt, a host of "" or "localhost" is a
             // special case interpreted as "the machine from which the URL is being interpreted".
-            let scheme = &path[..scheme_end];
-            let authority = &path[authority_start..authority_end];
             // ts#64544: the scheme and the authority compare without case.
+            let volume_start = authority_end.saturating_add(1);
             if equate_string_case_insensitive(scheme, "file")
                 && (authority.is_empty() || equate_string_case_insensitive(authority, "localhost"))
-                && (ln > authority_end + 2)
-                && is_volume_character(bytes[authority_end + 1])
+                && bytes
+                    .get(volume_start)
+                    .is_some_and(|&b| is_volume_character(b))
+                && ln > volume_start.saturating_add(1)
             {
-                let volume_separator_end =
-                    get_file_url_volume_separator_end(path, authority_end + 2);
-                if volume_separator_end != -1 {
-                    if volume_separator_end as usize == ln {
+                if let Some(volume_separator_end) =
+                    get_file_url_volume_separator_end(path, volume_start.saturating_add(1))
+                {
+                    match bytes.get(volume_separator_end) {
                         // URL: "file:///c:", "file://localhost/c:", "file:///c$3a", "file://localhost/c%3a"
                         // but not "file:///c:d" or "file:///c%3ad"
-                        return !volume_separator_end;
-                    }
-                    if bytes[volume_separator_end as usize] == b'/' {
+                        None => return EncodedRoot::url(volume_separator_end),
                         // URL: "file:///c:/", "file://localhost/c:/", "file:///c%3a/", "file://localhost/c%3a/"
-                        return !(volume_separator_end + 1);
+                        Some(b'/') => {
+                            return EncodedRoot::url(volume_separator_end.saturating_add(1));
+                        }
+                        Some(_) => {}
                     }
                 }
             }
-            return !((authority_end + 1) as i32); // URL: "file://server/", "http://server/"
+            return EncodedRoot::url(volume_start); // URL: "file://server/", "http://server/"
         }
-        return !(ln as i32); // URL: "file://server", "http://server"
+        return EncodedRoot::url(ln); // URL: "file://server", "http://server"
     }
 
     // relative
-    0
+    EncodedRoot::RELATIVE
 }
 
 /// The first index of "://" in `bytes` (Go `strings.Index(path,
@@ -473,12 +526,16 @@ pub fn get_encoded_root_length(path: &str) -> i32 {
 // memchr finds each ':' and the next two bytes are compared in place.
 fn find_url_scheme_separator(bytes: &[u8]) -> Option<usize> {
     let mut start = 0;
-    while let Some(offset) = memchr::memchr(b':', &bytes[start..]) {
-        let colon = start + offset;
-        if bytes[colon + 1..].starts_with(b"//") {
+    while let Some(rest) = bytes.get(start..) {
+        let colon = start.saturating_add(memchr::memchr(b':', rest)?);
+        let after_colon = colon.saturating_add(1);
+        if bytes
+            .get(after_colon..)
+            .is_some_and(|after| after.starts_with(b"//"))
+        {
             return Some(colon);
         }
-        start = colon + 1;
+        start = after_colon;
     }
     None
 }
@@ -486,11 +543,7 @@ fn find_url_scheme_separator(bytes: &[u8]) -> Option<usize> {
 // Go: tspath/path.go:255 GetRootLength
 // PORT: returns `usize` because the result is never negative and is used to slice.
 pub fn get_root_length(path: &str) -> usize {
-    let root_length = get_encoded_root_length(path);
-    if root_length < 0 {
-        return (!root_length) as usize;
-    }
-    root_length as usize
+    encoded_root(path).length
 }
 
 // Go: tspath/path.go:263 GetDirectoryPath
@@ -518,7 +571,9 @@ pub fn get_directory_path_from_normalized(path: &str) -> &str {
     // but not including any trailing directory separator.
     let path = remove_trailing_directory_separator(path);
     let end = memchr::memrchr(b'/', path.as_bytes()).map_or(root_length, |i| i.max(root_length));
-    &path[..end]
+    // `end` is a separator or the root's end, both on char boundaries, and
+    // within `path`: removing a trailing separator never cuts into a root.
+    path.get(..end).unwrap_or(path)
 }
 
 impl Path {
@@ -530,16 +585,16 @@ impl Path {
 
 // Go: tspath/path.go:280 GetPathFromPathComponents
 pub fn get_path_from_path_components(path_components: &[String]) -> String {
-    if path_components.is_empty() {
+    let Some((root, rest)) = path_components.split_first() else {
         return String::new();
-    }
+    };
 
-    let mut root = path_components[0].clone();
+    let mut root = root.clone();
     if !root.is_empty() {
         root = ensure_trailing_directory_separator(&root);
     }
 
-    root + &path_components[1..].join("/")
+    root + &rest.join("/")
 }
 
 // Go: tspath/path.go:293 NormalizeSlashes
@@ -572,19 +627,27 @@ fn reduce_path_components(components: Vec<String>) -> Vec<String> {
         if component == "." {
             continue;
         }
-        if component == ".." {
+        if component == ".." && !keeps_dot_dot(&reduced) {
             if reduced.len() > 1 {
-                if reduced[reduced.len() - 1] != ".." {
-                    reduced.pop();
-                    continue;
-                }
-            } else if !reduced[0].is_empty() {
-                continue;
+                reduced.pop();
             }
+            continue;
         }
         reduced.push(component);
     }
     reduced
+}
+
+/// Whether a ".." after the reduced `components` stays (Go
+/// `reducePathComponents`): after another ".." it does, and with only the
+/// root it does when the root is empty (a relative path). Otherwise it
+/// removes the last part, or nothing above a root.
+fn keeps_dot_dot<S: AsRef<str>>(components: &[S]) -> bool {
+    match components {
+        [root] => root.as_ref().is_empty(),
+        [_, .., last] => last.as_ref() == "..",
+        [] => true,
+    }
 }
 
 /// `reduce_path_components` of borrowed parts.
@@ -598,15 +661,11 @@ fn reduce_path_component_refs(components: Vec<&str>) -> Vec<&str> {
         if component.is_empty() || component == "." {
             continue;
         }
-        if component == ".." {
+        if component == ".." && !keeps_dot_dot(&reduced) {
             if reduced.len() > 1 {
-                if reduced[reduced.len() - 1] != ".." {
-                    reduced.pop();
-                    continue;
-                }
-            } else if !reduced[0].is_empty() {
-                continue;
+                reduced.pop();
             }
+            continue;
         }
         reduced.push(component);
     }
@@ -651,42 +710,24 @@ pub fn get_normalized_path_components(path: &str, current_directory: &str) -> Ve
 }
 
 // Go: tspath/path.go:356 getNormalizedPathComponentsFromCombined
+// PORT: Go walks the bytes from separator to separator; the parts between
+// separators are the same as those of `split`, with the empty ones skipped.
 fn get_normalized_path_components_from_combined(path: &str) -> Vec<String> {
-    let bytes = path.as_bytes();
-    let root_length = get_root_length(path);
+    let (root, rest) = split_root(path, get_root_length(path));
     // Always include the root component (empty string for relative paths).
     let mut components: Vec<String> = Vec::with_capacity(8);
-    components.push(path[..root_length].to_string());
+    components.push(root.to_string());
 
-    let mut i = root_length;
-    while i < bytes.len() {
-        // Skip directory separators (handles consecutive separators and trailing '/').
-        while i < bytes.len() && bytes[i] == b'/' {
-            i += 1;
-        }
-        if i >= bytes.len() {
-            break;
-        }
-
-        let start = i;
-        while i < bytes.len() && bytes[i] != b'/' {
-            i += 1;
-        }
-        let component = &path[start..i];
-
+    for component in rest.split('/') {
         if component.is_empty() || component == "." {
             continue;
         }
-        if component == ".." {
+        // If this is an absolute path, we can't go above the root.
+        if component == ".." && !keeps_dot_dot(&components) {
             if components.len() > 1 {
-                if components[components.len() - 1] != ".." {
-                    components.pop();
-                    continue;
-                }
-            } else if !components[0].is_empty() {
-                // If this is an absolute path, we can't go above the root.
-                continue;
+                components.pop();
             }
+            continue;
         }
 
         components.push(component.to_string());
@@ -702,8 +743,9 @@ pub fn get_normalized_absolute_path_without_root(
     current_directory: &str,
 ) -> String {
     let absolute_path = get_normalized_absolute_path(file_name, current_directory);
-    let root_length = get_root_length(&absolute_path);
-    absolute_path[root_length..].to_string()
+    split_root(&absolute_path, get_root_length(&absolute_path))
+        .1
+        .to_string()
 }
 
 /// `get_normalized_absolute_path(file_name, current_directory)`, borrowed
@@ -722,10 +764,8 @@ pub fn normalized_absolute_path_cow<'a>(
         && is_normalized_path(file_name)
         && (file_name.len() == root_length || !has_trailing_directory_separator(file_name))
     {
-        debug_assert_eq!(
-            file_name,
-            get_normalized_absolute_path(file_name, current_directory)
-        );
+        // `tests::normal_absolute_paths_are_borrowed` checks that this is
+        // `get_normalized_absolute_path(file_name, current_directory)`.
         return Cow::Borrowed(file_name);
     }
     Cow::Owned(get_normalized_absolute_path(file_name, current_directory))
@@ -749,7 +789,7 @@ pub fn get_normalized_absolute_path(file_name: &str, current_directory: &str) ->
         let length = simple_normalized.len();
         if length > root_length {
             let trimmed = remove_trailing_directory_separator(&simple_normalized).len();
-            simple_normalized.truncate(trimmed);
+            truncate_string(&mut simple_normalized, trimmed);
             return simple_normalized;
         }
         if length == root_length && root_length != 0 {
@@ -768,7 +808,11 @@ pub fn get_normalized_absolute_path(file_name: &str, current_directory: &str) ->
 
     let fb = file_name.as_bytes();
     let length = fb.len();
-    let root = &file_name[..root_length];
+    let byte = |index: usize| fb.get(index).copied();
+    // Every cut below is at a separator, the end of a segment or the root's
+    // end, all on char boundaries within the path (Go slices the bytes).
+    let prefix = |end: usize| file_name.get(..end).unwrap_or_default().to_string();
+    let root = file_name.get(..root_length).unwrap_or_default();
     // `normalized` is only initialized once `fileName` is determined to be non-normalized.
     // `changed` is set at the same time.
     let mut changed = false;
@@ -780,20 +824,13 @@ pub fn get_normalized_absolute_path(file_name: &str, current_directory: &str) ->
     while index < length {
         // At beginning of segment
         segment_start = index;
-        let mut ch = fb[index];
-        while ch == b'/' {
-            index += 1;
-            if index < length {
-                ch = fb[index];
-            } else {
-                break;
-            }
+        while byte(index) == Some(b'/') {
+            index = index.saturating_add(1);
         }
         if index > segment_start {
             // Seen superfluous separator
             if !changed {
-                let end = (root_length as isize).max(segment_start as isize - 1) as usize;
-                normalized = file_name[..end].to_string();
+                normalized = prefix(root_length.max(segment_start.saturating_sub(1)));
                 changed = true;
             }
             if index == length {
@@ -802,18 +839,22 @@ pub fn get_normalized_absolute_path(file_name: &str, current_directory: &str) ->
             segment_start = index;
         }
         // Past any superfluous separators
-        let segment_end = match fb[index + 1..].iter().position(|&b| b == b'/') {
-            None => length,
-            Some(i) => i + index + 1,
-        };
-        let segment_length = segment_end - segment_start;
-        if segment_length == 1 && fb[index] == b'.' {
+        let after_first = index.saturating_add(1);
+        let segment_end = fb
+            .get(after_first..)
+            .and_then(|rest| memchr::memchr(b'/', rest))
+            .map_or(length, |i| i.saturating_add(after_first));
+        let segment_length = segment_end.saturating_sub(segment_start);
+        if segment_length == 1 && byte(index) == Some(b'.') {
             // "." segment (skip)
             if !changed {
-                normalized = file_name[..normalized_up_to].to_string();
+                normalized = prefix(normalized_up_to);
                 changed = true;
             }
-        } else if segment_length == 2 && fb[index] == b'.' && fb[index + 1] == b'.' {
+        } else if segment_length == 2
+            && byte(index) == Some(b'.')
+            && byte(after_first) == Some(b'.')
+        {
             // ".." segment
             if !seen_non_dot_dot_segment {
                 if changed {
@@ -823,28 +864,26 @@ pub fn get_normalized_absolute_path(file_name: &str, current_directory: &str) ->
                         normalized.push_str("/..");
                     }
                 } else {
-                    normalized_up_to = index + 2;
+                    normalized_up_to = index.saturating_add(2);
                 }
             } else if !changed {
-                if normalized_up_to as isize - 1 >= 0 {
+                if let Some(before_up_to) = normalized_up_to.checked_sub(1) {
                     // PORT: Go slices bytes; the byte before `normalizedUpTo`
                     // can be inside a char, so search the bytes.
-                    let last = fb[..normalized_up_to - 1]
-                        .iter()
-                        .rposition(|&b| b == b'/')
-                        .map_or(-1, |i| i as isize);
-                    normalized = file_name[..(root_length as isize).max(last) as usize].to_string();
+                    let last = fb
+                        .get(..before_up_to)
+                        .and_then(|head| memchr::memrchr(b'/', head));
+                    normalized = prefix(last.map_or(root_length, |last| root_length.max(last)));
                 } else {
-                    normalized = file_name[..normalized_up_to].to_string();
+                    normalized = prefix(normalized_up_to);
                 }
                 changed = true;
                 seen_non_dot_dot_segment = (normalized.len() != root_length || root_length != 0)
                     && normalized != ".."
                     && !normalized.ends_with("/..");
             } else {
-                let last_slash = last_index_byte(&normalized, b'/');
-                if last_slash != -1 {
-                    normalized.truncate(root_length.max(last_slash as usize));
+                if let Some(last_slash) = last_index_byte(&normalized, b'/') {
+                    truncate_string(&mut normalized, root_length.max(last_slash));
                 } else {
                     normalized = root.to_string();
                 }
@@ -857,12 +896,16 @@ pub fn get_normalized_absolute_path(file_name: &str, current_directory: &str) ->
                 normalized.push('/');
             }
             seen_non_dot_dot_segment = true;
-            normalized.push_str(&file_name[segment_start..segment_end]);
+            normalized.push_str(
+                file_name
+                    .get(segment_start..segment_end)
+                    .unwrap_or_default(),
+            );
         } else {
             seen_non_dot_dot_segment = true;
             normalized_up_to = segment_end;
         }
-        index = segment_end + 1;
+        index = segment_end.saturating_add(1);
     }
     if changed {
         return normalized;
@@ -884,17 +927,19 @@ fn simple_normalize_path(path: &str) -> Option<String> {
         return Some(path.to_string());
     }
     // Some paths only require cleanup of `/./` or leading `./`
-    let mut simplified = path.replace("/./", "/");
-    let prefix = if simplified.starts_with("./") { 2 } else { 0 };
-    let trimmed = &simplified[prefix..];
+    let simplified = path.replace("/./", "/");
+    let (trimmed, trimmed_prefix) = match simplified.strip_prefix("./") {
+        Some(rest) => (rest, true),
+        None => (simplified.as_str(), false),
+    };
     if trimmed != path
         && !has_relative_path_segment(trimmed)
-        && !(prefix != 0 && trimmed.starts_with('/'))
+        && !(trimmed_prefix && trimmed.starts_with('/'))
     {
         // If we trimmed a leading "./" and the path now starts with "/", we changed the meaning
-        // PERF (modpath1): Go's `TrimPrefix` slices; the port drops the
-        // prefix in place instead of copying the rest.
-        simplified.replace_range(..prefix, "");
+        if trimmed_prefix {
+            return Some(trimmed.to_string());
+        }
         return Some(simplified);
     }
     None
@@ -907,101 +952,26 @@ fn has_relative_path_segment(p: &str) -> bool {
     // empty between two slashes. memchr jumps from '/' to '/' and tests
     // only the bytes after it, so a `node_modules/.pnpm` segment (a dot
     // that starts a name) does not need the byte loop of Go.
-    let fast = has_dot_or_empty_segment(p.as_bytes());
-    debug_assert_eq!(fast, has_relative_path_segment_go(p), "{p}");
-    fast
+    // `tests::relative_segments_are_go_s` compares it with Go's loop.
+    has_dot_or_empty_segment(p.as_bytes())
 }
 
 /// True when a segment of `b` is "." or "..", or a slash follows a slash.
 /// Two SIMD searches, for "//" and for "/." (a dot that starts a segment,
 /// rare in a path), cost less than a search per slash.
+// PORT: the two-byte needles need no prebuilt searcher (`memmem::find`
+// builds one on the stack), so nothing is held for the process.
 fn has_dot_or_empty_segment(b: &[u8]) -> bool {
-    static SLASH_SLASH: std::sync::LazyLock<memchr::memmem::Finder<'static>> =
-        std::sync::LazyLock::new(|| memchr::memmem::Finder::new(b"//"));
-    static SLASH_DOT: std::sync::LazyLock<memchr::memmem::Finder<'static>> =
-        std::sync::LazyLock::new(|| memchr::memmem::Finder::new(b"/."));
     // The segment that starts at `i` is "." or "..".
-    let dot_segment = |i: usize| match b.get(i) {
-        Some(b'.') => match b.get(i + 1) {
-            None | Some(b'/') => true,
-            Some(b'.') => matches!(b.get(i + 2), None | Some(b'/')),
-            Some(_) => false,
-        },
-        _ => false,
+    let dot_segment = |i: usize| {
+        matches!(
+            b.get(i..).unwrap_or_default(),
+            [b'.'] | [b'.', b'/', ..] | [b'.', b'.'] | [b'.', b'.', b'/', ..]
+        )
     };
     dot_segment(0)
-        || SLASH_SLASH.find(b).is_some()
-        || SLASH_DOT.find_iter(b).any(|i| dot_segment(i + 1))
-}
-
-// Go: tspath/path.go:554 hasRelativePathSegment (the debug check of
-// `has_relative_path_segment`).
-fn has_relative_path_segment_go(p: &str) -> bool {
-    let b = p.as_bytes();
-    let n = b.len();
-    if n == 0 {
-        return false;
-    }
-
-    if p == "." || p == ".." {
-        return true;
-    }
-
-    // Leading "./" OR "../"
-    if b[0] == b'.' {
-        if n >= 2 && b[1] == b'/' {
-            return true;
-        }
-        // Leading "../"
-        if n >= 3 && b[1] == b'.' && b[2] == b'/' {
-            return true;
-        }
-    }
-    // Trailing "/." OR "/.."
-    if b[n - 1] == b'.' {
-        if n >= 2 && b[n - 2] == b'/' {
-            return true;
-        }
-        if n >= 3 && b[n - 2] == b'.' && b[n - 3] == b'/' {
-            return true;
-        }
-    }
-
-    // Now look for any `//` or `/./` or `/../`
-
-    let mut prev_slash = false;
-    let mut seg_len = 0; // length of current segment since last slash
-    let mut dot_count: i32 = 0; // consecutive dots at start of the current segment; -1 => not only dots
-
-    for &c in b {
-        if c == b'/' {
-            // "//"
-            if prev_slash {
-                return true;
-            }
-            // "/./" or "/../"
-            if (seg_len == 1 && dot_count == 1) || (seg_len == 2 && dot_count == 2) {
-                return true;
-            }
-            prev_slash = true;
-            seg_len = 0;
-            dot_count = 0;
-            continue;
-        }
-
-        if c == b'.' {
-            if dot_count >= 0 {
-                dot_count += 1;
-            }
-        } else {
-            dot_count = -1;
-        }
-        seg_len += 1;
-        prev_slash = false;
-    }
-
-    // Trailing "/." or "/.."
-    (seg_len == 1 && dot_count == 1) || (seg_len == 2 && dot_count == 2)
+        || memchr::memmem::find(b, b"//").is_some()
+        || memchr::memmem::find_iter(b, b"/.").any(|i| dot_segment(i.saturating_add(1)))
 }
 
 // Go: tspath/path.go:622 NormalizePath
@@ -1099,12 +1069,13 @@ pub fn trim_file_path_prefix<'a>(
 // rune. This decodes the Go bytes of the port form the same way.
 fn trim_rune_count(s: &str, rune_count: usize) -> Cow<'_, str> {
     let bytes = text_bytes(s);
-    let mut i = 0;
+    let mut i: usize = 0;
     for _ in 0..rune_count {
-        if i >= bytes.len() {
+        let Some(rest) = bytes.get(i..).filter(|rest| !rest.is_empty()) else {
             break;
-        }
-        i += utf8_decode_rune_bytes(&bytes[i..]).1;
+        };
+        // A rune is 1 to 4 bytes of the rest, so `i` stays within the text.
+        i = i.saturating_add(utf8_decode_rune_bytes(rest).1);
     }
     byte_slice(s, i, bytes.len())
 }
@@ -1113,11 +1084,13 @@ fn trim_rune_count(s: &str, rune_count: usize) -> Cow<'_, str> {
 // each byte that is not valid UTF-8 is one rune.
 fn rune_count_in_string(s: &str) -> usize {
     let bytes = text_bytes(s);
-    let mut i = 0;
-    let mut count = 0;
-    while i < bytes.len() {
-        i += utf8_decode_rune_bytes(&bytes[i..]).1;
-        count += 1;
+    let mut i: usize = 0;
+    let mut count: usize = 0;
+    while let Some(rest) = bytes.get(i..).filter(|rest| !rest.is_empty()) {
+        // A rune is 1 to 4 bytes of the rest: the walk ends, and there are
+        // no more runes than bytes.
+        i = i.saturating_add(utf8_decode_rune_bytes(rest).1);
+        count = count.saturating_add(1);
     }
     count
 }
@@ -1234,10 +1207,8 @@ pub fn to_path_cow<'a>(
 
 // Go: tspath/path.go:714 RemoveTrailingDirectorySeparator
 pub fn remove_trailing_directory_separator(path: &str) -> &str {
-    if has_trailing_directory_separator(path) {
-        return &path[..path.len() - 1];
-    }
-    path
+    // A separator is one ASCII byte.
+    path.strip_suffix(['/', '\\']).unwrap_or(path)
 }
 
 impl Path {
@@ -1294,51 +1265,59 @@ fn path_components_relative_to(
     to_components: Vec<String>,
     use_case_sensitive_file_names: bool,
 ) -> Vec<String> {
-    let mut start = 0;
-    let max_common_components = from_components.len().min(to_components.len());
     let string_equaler = get_string_equality_comparer(!use_case_sensitive_file_names);
-    while start < max_common_components {
-        let from_component = &from_components[start];
-        let to_component = &to_components[start];
-        if start == 0 {
-            if !equate_string_case_insensitive(from_component, to_component) {
-                break;
+    let start = from_components
+        .iter()
+        .zip(&to_components)
+        .enumerate()
+        .take_while(|(index, (from_component, to_component))| {
+            if *index == 0 {
+                equate_string_case_insensitive(from_component, to_component)
+            } else {
+                string_equaler(from_component, to_component)
             }
-        } else if !string_equaler(from_component, to_component) {
-            break;
-        }
-        start += 1;
-    }
+        })
+        .count();
 
     if start == 0 {
         return to_components;
     }
 
-    let num_dot_dot_slashes = from_components.len() - start;
-    let mut result = Vec::with_capacity(1 + num_dot_dot_slashes + to_components.len() - start);
+    let num_dot_dot_slashes = from_components.len().saturating_sub(start);
+    let mut result = Vec::with_capacity(
+        num_dot_dot_slashes
+            .saturating_add(to_components.len().saturating_sub(start))
+            .saturating_add(1),
+    );
 
     result.push(String::new());
     // Add all the relative components until we hit a common directory.
-    for _ in 0..num_dot_dot_slashes {
-        result.push("..".to_string());
-    }
+    result.extend(std::iter::repeat_n("..".to_string(), num_dot_dot_slashes));
     // Now add all the remaining components of the "to" path.
     result.extend(to_components.into_iter().skip(start));
 
     result
 }
 
+/// The internal error of a relative path between an absolute and a
+/// relative path, which Go panics on (`get_relative_path_from_directory`).
+pub const MIXED_ROOTS_RELATIVE_PATH: &str =
+    "tspath: paths must either both be absolute or both be relative";
+
 // Go: tspath/path.go:795 GetRelativePathFromDirectory
+/// `None` where Go panics: one path is absolute and the other relative. The
+/// caller latches `MIXED_ROOTS_RELATIVE_PATH`.
+#[must_use]
 pub fn get_relative_path_from_directory(
     from_directory: &str,
     to: &str,
     options: &ComparePathsOptions,
-) -> String {
+) -> Option<String> {
     if (get_root_length(from_directory) > 0) != (get_root_length(to) > 0) {
-        panic!("paths must either both be absolute or both be relative");
+        return None;
     }
     let path_components = get_path_components_relative_to(from_directory, to, options);
-    get_path_from_path_components(&path_components)
+    Some(get_path_from_path_components(&path_components))
 }
 
 // Go: tspath/rooted_path.go:58 TryRootedPathFromAbsolute (ts#64159)
@@ -1394,9 +1373,8 @@ pub fn relative_path_within_directory<'a>(
         return None;
     }
     let parent_root_length = get_root_length(parent);
-    let child_root_length = get_root_length(child);
-    let mut parent_root = &parent[..parent_root_length];
-    let mut child_root = &child[..child_root_length];
+    let (mut parent_root, parent_rest) = split_root(parent, parent_root_length);
+    let (mut child_root, child_rest) = split_root(child, get_root_length(child));
     let mut case_sensitive = use_case_sensitive_file_names;
     let roots_equal = if is_encoded_dynamic_file_name(parent) || is_encoded_dynamic_file_name(child)
     {
@@ -1410,14 +1388,7 @@ pub fn relative_path_within_directory<'a>(
     if !roots_equal {
         return None;
     }
-    let relative = match trim_file_path_prefix(
-        &child[child_root_length..],
-        &parent[parent_root_length..],
-        case_sensitive,
-    ) {
-        Some(relative) => relative,
-        None => return None,
-    };
+    let relative = trim_file_path_prefix(child_rest, parent_rest, case_sensitive)?;
     if !relative.is_empty()
         && !has_trailing_directory_separator(parent)
         && parent.len() != parent_root_length
@@ -1458,14 +1429,17 @@ pub fn get_relative_path_to_directory_or_url(
     let mut path_components =
         get_path_components_relative_to(directory_path_or_url, relative_or_absolute_path, options);
 
-    let first_component = path_components[0].clone();
-    if is_absolute_path_an_url && is_rooted_disk_path(&first_component) {
-        let prefix = if first_component.as_bytes()[0] == DIRECTORY_SEPARATOR {
+    // The components start with the root, which may be "".
+    if let Some(first_component) = path_components.first_mut()
+        && is_absolute_path_an_url
+        && is_rooted_disk_path(first_component)
+    {
+        let prefix = if first_component.as_bytes().first() == Some(&DIRECTORY_SEPARATOR) {
             "file://"
         } else {
             "file:///"
         };
-        path_components[0] = format!("{prefix}{first_component}");
+        *first_component = format!("{prefix}{first_component}");
     }
 
     get_path_from_path_components(&path_components)
@@ -1491,9 +1465,11 @@ pub fn get_base_file_name_from_normalized(path: &str) -> &str {
     // return the trailing portion of the path starting after the last (non-terminal) directory
     // separator but not including any trailing directory separator.
     let path = remove_trailing_directory_separator(path);
-    let start = (get_root_length(path) as isize).max(last_index_byte(path, DIRECTORY_SEPARATOR) + 1)
-        as usize;
-    &path[start..]
+    let after_separator = last_index_byte(path, DIRECTORY_SEPARATOR)
+        .map_or(0, |separator| separator.saturating_add(1));
+    // Both ends are a root's end or follow a separator: char boundaries.
+    let start = get_root_length(path).max(after_separator);
+    path.get(start..).unwrap_or_default()
 }
 
 // Go: tspath/path.go:911 GetAnyExtensionFromPath
@@ -1511,10 +1487,10 @@ pub fn get_any_extension_from_path(path: &str, extensions: &[&str], ignore_case:
     }
 
     let base_file_name = get_base_file_name(path);
-    if let Some(extension_index) = base_file_name.rfind('.') {
-        return base_file_name[extension_index..].to_string();
+    match base_file_name.rsplit_once('.') {
+        Some((_, extension)) => format!(".{extension}"),
+        None => String::new(),
     }
-    String::new()
 }
 
 // Go: tspath/path.go:930 GetLongestExtensionFromPath (tsgo#4712)
@@ -1568,12 +1544,17 @@ fn try_get_extension_from_path_worker(
     } else {
         extension.to_string()
     };
-    let pb = path.as_bytes();
-    if pb.len() >= extension.len() && pb[pb.len() - extension.len()] == b'.' {
-        let path_extension = &path[path.len() - extension.len()..];
-        if string_equality_comparer(path_extension, &extension) {
-            return path_extension.to_string();
-        }
+    // The extension starts with a '.', so a tail that starts with one is on a
+    // char boundary.
+    let path_extension = path
+        .len()
+        .checked_sub(extension.len())
+        .and_then(|start| path.get(start..))
+        .filter(|tail| tail.starts_with('.'));
+    if let Some(path_extension) = path_extension
+        && string_equality_comparer(path_extension, &extension)
+    {
+        return path_extension.to_string();
     }
     String::new()
 }
@@ -1586,16 +1567,10 @@ pub fn path_is_relative(path: &str) -> bool {
         return true;
     }
 
-    let b = path.as_bytes();
-    if b.len() >= 2 && b[0] == b'.' && (b[1] == b'/' || b[1] == b'\\') {
-        return true;
-    }
-
-    if b.len() >= 3 && b[0] == b'.' && b[1] == b'.' && (b[2] == b'/' || b[2] == b'\\') {
-        return true;
-    }
-
-    false
+    matches!(
+        path.as_bytes(),
+        [b'.', b'/' | b'\\', ..] | [b'.', b'.', b'/' | b'\\', ..]
+    )
 }
 
 // Go: tspath/path.go:987 EnsurePathIsNonModuleName
@@ -1655,8 +1630,8 @@ pub fn compare_paths(a: &str, b: &str, options: &ComparePathsOptions) -> i32 {
 
     // NOTE: Performance optimization - shortcut if the root segments differ as there would be no
     //       need to perform path reduction.
-    let a_root = &a[..get_root_length(&a)];
-    let b_root = &b[..get_root_length(&b)];
+    let (a_root, a_rest) = split_root(&a, get_root_length(&a));
+    let (b_root, b_rest) = split_root(&b, get_root_length(&b));
     let result = compare_strings_case_insensitive(a_root, b_root);
     if result != 0 {
         return result;
@@ -1664,8 +1639,6 @@ pub fn compare_paths(a: &str, b: &str, options: &ComparePathsOptions) -> i32 {
 
     // NOTE: Performance optimization - shortcut if there are no relative path segments in
     //       the non-root portion of the path
-    let a_rest = &a[a_root.len()..];
-    let b_rest = &b[b_root.len()..];
     if !has_relative_path_segment(a_rest) && !has_relative_path_segment(b_rest) {
         return options.get_comparer()(a_rest, b_rest);
     }
@@ -1674,14 +1647,13 @@ pub fn compare_paths(a: &str, b: &str, options: &ComparePathsOptions) -> i32 {
     // by component comparison.
     let a_components = reduce_path_components(get_path_components(&a, ""));
     let b_components = reduce_path_components(get_path_components(&b, ""));
-    let shared_length = a_components.len().min(b_components.len());
-    for i in 1..shared_length {
-        let result = options.get_comparer()(&a_components[i], &b_components[i]);
+    for (a_component, b_component) in a_components.iter().zip(&b_components).skip(1) {
+        let result = options.get_comparer()(a_component, b_component);
         if result != 0 {
             return result;
         }
     }
-    a_components.len().cmp(&b_components.len()) as i32
+    ordering_number(a_components.len().cmp(&b_components.len()))
 }
 
 // Go: tspath/path.go:1046 ComparePathsCaseSensitive (at 673a5f17d713; removed by ts#64159)
@@ -1729,13 +1701,13 @@ pub fn compare_rooted_text(a: &str, b: &str, use_case_sensitive_file_names: bool
             &canonical_dynamic_uri_path(b),
         );
     }
-    let a_root_length = get_root_length(a);
-    let b_root_length = get_root_length(b);
-    let result = compare_strings_case_insensitive(&a[..a_root_length], &b[..b_root_length]);
+    let (a_root, a_rest) = split_root(a, get_root_length(a));
+    let (b_root, b_rest) = split_root(b, get_root_length(b));
+    let result = compare_strings_case_insensitive(a_root, b_root);
     if result != 0 {
         return result;
     }
-    get_string_comparer(!use_case_sensitive_file_names)(&a[a_root_length..], &b[b_root_length..])
+    get_string_comparer(!use_case_sensitive_file_names)(a_rest, b_rest)
 }
 
 // Go: tspath/path.go:1111 ContainsPath
@@ -1768,13 +1740,15 @@ pub fn contains_path(parent: &str, child: &str, options: &ComparePathsOptions) -
     }
 
     let component_comparer = options.get_equality_comparer();
-    for (i, parent_component) in parent_components.iter().enumerate() {
+    for (i, (parent_component, child_component)) in
+        parent_components.iter().zip(&child_components).enumerate()
+    {
         let comparer: fn(&str, &str) -> bool = if i == 0 {
             equate_string_case_insensitive
         } else {
             component_comparer
         };
-        if !comparer(parent_component, child_components[i]) {
+        if !comparer(parent_component, child_component) {
             return false;
         }
     }
@@ -1796,9 +1770,8 @@ pub fn contains_rooted_path(
         return false;
     }
     let parent_root_length = get_root_length(parent);
-    let child_root_length = get_root_length(child);
-    let mut parent_root = &parent[..parent_root_length];
-    let mut child_root = &child[..child_root_length];
+    let (mut parent_root, parent_rest) = split_root(parent, parent_root_length);
+    let (mut child_root, child_rest) = split_root(child, get_root_length(child));
     let dynamic = is_encoded_dynamic_file_name(parent) || is_encoded_dynamic_file_name(child);
     if dynamic {
         parent_root = parent_root.strip_suffix('/').unwrap_or(parent_root);
@@ -1813,11 +1786,9 @@ pub fn contains_rooted_path(
     if !roots_equal {
         return false;
     }
-    let Some(relative) = trim_file_path_prefix(
-        &child[child_root_length..],
-        &parent[parent_root_length..],
-        use_case_sensitive_file_names,
-    ) else {
+    let Some(relative) =
+        trim_file_path_prefix(child_rest, parent_rest, use_case_sensitive_file_names)
+    else {
         return false;
     };
     relative.is_empty()
@@ -1836,10 +1807,8 @@ pub fn contains_path_key(parent: &str, child: &str) -> bool {
     if parent.is_empty() {
         return false;
     }
-    let parent_root_length = get_root_length(parent);
-    let child_root_length = get_root_length(child);
-    let parent_root = &parent[..parent_root_length];
-    let child_root = &child[..child_root_length];
+    let (parent_root, parent_rest) = split_root(parent, get_root_length(parent));
+    let (child_root, child_rest) = split_root(child, get_root_length(child));
     let roots_equal = if is_encoded_dynamic_file_name(parent) || is_encoded_dynamic_file_name(child)
     {
         parent_root.strip_suffix('/').unwrap_or(parent_root)
@@ -1850,14 +1819,11 @@ pub fn contains_path_key(parent: &str, child: &str) -> bool {
     if !roots_equal {
         return false;
     }
-    let parent_rest = &parent[parent_root_length..];
-    let child_rest = &child[child_root_length..];
     parent_rest == child_rest
-        || child_rest.len() > parent_rest.len()
-            && child_rest.starts_with(parent_rest)
-            && (parent_rest.is_empty()
-                || parent_rest.ends_with('/')
-                || child_rest.as_bytes()[parent_rest.len()] == b'/')
+        || child_rest.strip_prefix(parent_rest).is_some_and(|below| {
+            !below.is_empty()
+                && (parent_rest.is_empty() || parent_rest.ends_with('/') || below.starts_with('/'))
+        })
 }
 
 impl Path {
@@ -1946,9 +1912,11 @@ pub fn has_extension(file_name: &str) -> bool {
 // PORT: Go `(volume, rest, ok)`. The volume is two ASCII bytes, so
 // `strings.ToLower` is an ASCII lowercase.
 pub fn split_volume_path(path: &str) -> (String, &str, bool) {
-    let b = path.as_bytes();
-    if b.len() >= 2 && is_volume_character(b[0]) && b[1] == b':' {
-        return (path[0..2].to_ascii_lowercase(), &path[2..], true);
+    if let [volume, b':', ..] = path.as_bytes()
+        && is_volume_character(*volume)
+        && let Some((volume, rest)) = path.split_at_checked(2)
+    {
+        return (volume.to_ascii_lowercase(), rest, true);
     }
     (String::new(), path, false)
 }
@@ -1960,28 +1928,28 @@ pub fn split_volume_path(path: &str) -> (String, &str, bool) {
 // will be returned in the second return value.
 // PORT: a Go nil slice or nil map is an empty `Vec` or set. Go map iteration
 // order is random, so callers cannot depend on the set order.
+// PORT: Go panics when `minComponents` is below 1; a `NonZeroUsize` has no
+// such value.
 pub fn get_common_parents(
     paths: &[String],
-    min_components: i32,
+    min_components: std::num::NonZeroUsize,
     get_path_components: &dyn Fn(&str, &str) -> Vec<String>,
     options: &ComparePathsOptions,
 ) -> (Vec<String>, FxHashSet<String>) {
-    if min_components < 1 {
-        panic!("minComponents must be at least 1");
-    }
-    if paths.is_empty() {
-        return (Vec::new(), FxHashSet::default());
-    }
-    if paths.len() == 1 {
-        if (reduce_path_components(get_path_components(&paths[0], &options.current_directory)).len()
-            as i32)
-            < min_components
-        {
-            let mut ignored = FxHashSet::default();
-            ignored.insert(paths[0].clone());
-            return (Vec::new(), ignored);
+    let min_components = min_components.get();
+    match paths {
+        [] => return (Vec::new(), FxHashSet::default()),
+        [path] => {
+            if reduce_path_components(get_path_components(path, &options.current_directory)).len()
+                < min_components
+            {
+                let mut ignored = FxHashSet::default();
+                ignored.insert(path.clone());
+                return (Vec::new(), ignored);
+            }
+            return (paths.to_vec(), FxHashSet::default());
         }
-        return (paths.to_vec(), FxHashSet::default());
+        _ => {}
     }
 
     let mut ignored = FxHashSet::default();
@@ -1989,7 +1957,7 @@ pub fn get_common_parents(
     for path in paths {
         let components =
             reduce_path_components(get_path_components(path, &options.current_directory));
-        if (components.len() as i32) < min_components {
+        if components.len() < min_components {
             ignored.insert(path.clone());
         } else {
             path_components.push(components);
@@ -2009,37 +1977,39 @@ pub fn get_common_parents(
 // ts#64493: each result gets its own copy of the group head (Go no longer
 // appends into the head's backing array). The function is used only by
 // project watching, which is out of scope for the frontend.
+// PORT: `min_components` is Go's `int`; past the components' depth it can be
+// 0 or below, which `usize` saturates to 0 (both compare below any index).
 fn get_common_parents_worker(
     component_groups: &[Vec<String>],
-    min_components: i32,
+    min_components: usize,
     options: &ComparePathsOptions,
 ) -> Vec<Vec<String>> {
-    if component_groups.is_empty() {
+    let Some((first, others)) = component_groups.split_first() else {
         return Vec::new();
-    }
+    };
     // Determine the maximum depth we can consider
-    let mut max_depth = component_groups[0].len();
-    for comps in &component_groups[1..] {
-        let l = comps.len();
-        if l < max_depth {
-            max_depth = l;
-        }
-    }
+    let max_depth = others.iter().map(Vec::len).fold(first.len(), usize::min);
 
     let equality = options.get_equality_comparer();
-    for last_common_index in 0..max_depth {
-        let candidate = &component_groups[0][last_common_index];
-        for comps in &component_groups[1..] {
-            if !equality(candidate, &comps[last_common_index]) {
+    for (last_common_index, candidate) in first.iter().enumerate().take(max_depth) {
+        for comps in others {
+            let diverges = comps
+                .get(last_common_index)
+                .is_none_or(|component| !equality(candidate, component));
+            if diverges {
                 // divergence
-                if (last_common_index as i32) < min_components {
+                if last_common_index < min_components {
                     // Not enough components, we need to fan out
                     let mut ordered_groups: Vec<Path> = Vec::new();
                     let mut new_groups: FxHashMap<Path, (Vec<String>, Vec<Vec<String>>)> =
                         FxHashMap::default();
+                    // Each group has more than `last_common_index` parts
+                    // (`max_depth`).
+                    let next_index = last_common_index.saturating_add(1);
                     for g in component_groups {
+                        let (head, tail) = g.split_at_checked(next_index).unwrap_or((g, &[]));
                         let key = to_path(
-                            &g[last_common_index],
+                            head.last().map_or("", String::as_str),
                             &options.current_directory,
                             options.use_case_sensitive_file_names,
                         );
@@ -2047,8 +2017,8 @@ fn get_common_parents_worker(
                             ordered_groups.push(key);
                             (Vec::new(), Vec::new())
                         });
-                        entry.0 = g[..last_common_index + 1].to_vec();
-                        entry.1.push(g[last_common_index + 1..].to_vec());
+                        entry.0 = head.to_vec();
+                        entry.1.push(tail.to_vec());
                     }
                     // PORT: Go sorts by bytes (see `compare_text_bytes`).
                     crate::gostd::slices::stable_sort_by(&mut ordered_groups, |a, b| {
@@ -2056,10 +2026,12 @@ fn get_common_parents_worker(
                     });
                     let mut result = Vec::with_capacity(new_groups.len());
                     for key in &ordered_groups {
-                        let (head, tails) = &new_groups[key];
+                        let Some((head, tails)) = new_groups.get(key) else {
+                            continue;
+                        };
                         let sub_results = get_common_parents_worker(
                             tails,
-                            min_components - (last_common_index as i32 + 1),
+                            min_components.saturating_sub(next_index),
                             options,
                         );
                         for sr in sub_results {
@@ -2072,12 +2044,12 @@ fn get_common_parents_worker(
                     }
                     return result;
                 }
-                return vec![component_groups[0][..last_common_index].to_vec()];
+                return vec![first.get(..last_common_index).unwrap_or_default().to_vec()];
             }
         }
     }
 
-    vec![component_groups[0][..max_depth].to_vec()]
+    vec![first.get(..max_depth).unwrap_or_default().to_vec()]
 }
 
 // Go: tspath/path.go:1298 StartsWithDirectory
@@ -2106,7 +2078,16 @@ pub fn starts_with_directory(
 
 // Go: tspath/path.go:1312 CompareNumberOfDirectorySeparators
 pub fn compare_number_of_directory_separators(path1: &str, path2: &str) -> i32 {
-    path1.matches('/').count().cmp(&path2.matches('/').count()) as i32
+    ordering_number(path1.matches('/').count().cmp(&path2.matches('/').count()))
+}
+
+/// Go's -1, 0 or 1 for an ordering.
+fn ordering_number(ordering: std::cmp::Ordering) -> i32 {
+    match ordering {
+        std::cmp::Ordering::Less => -1,
+        std::cmp::Ordering::Equal => 0,
+        std::cmp::Ordering::Greater => 1,
+    }
 }
 
 // Go: tspath/ignoredpaths.go:5 ignoredPaths
@@ -2123,11 +2104,178 @@ pub fn contains_ignored_path(path: &str) -> bool {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod relative_segment_tests {
     use super::{
-        has_dot_or_empty_segment, has_relative_path_segment_go, is_normalized_path, normalize_path,
+        append_relative_to_normal_directory, combine_paths, get_normalized_absolute_path,
+        has_dot_or_empty_segment, is_normalized_path, normalize_path, normalized_absolute_path_cow,
         to_path,
     };
+    use std::borrow::Cow;
+
+    // Go: tspath/path.go:554 hasRelativePathSegment, which the fast
+    // `has_relative_path_segment` must agree with.
+    fn has_relative_path_segment_go(p: &str) -> bool {
+        let b = p.as_bytes();
+        let n = b.len();
+        if n == 0 {
+            return false;
+        }
+
+        if p == "." || p == ".." {
+            return true;
+        }
+
+        // Leading "./" OR "../"
+        if b[0] == b'.' {
+            if n >= 2 && b[1] == b'/' {
+                return true;
+            }
+            // Leading "../"
+            if n >= 3 && b[1] == b'.' && b[2] == b'/' {
+                return true;
+            }
+        }
+        // Trailing "/." OR "/.."
+        if b[n - 1] == b'.' {
+            if n >= 2 && b[n - 2] == b'/' {
+                return true;
+            }
+            if n >= 3 && b[n - 2] == b'.' && b[n - 3] == b'/' {
+                return true;
+            }
+        }
+
+        // Now look for any `//` or `/./` or `/../`
+
+        let mut prev_slash = false;
+        let mut seg_len = 0; // length of current segment since last slash
+        let mut dot_count: i32 = 0; // consecutive dots at start of the current segment; -1 => not only dots
+
+        for &c in b {
+            if c == b'/' {
+                // "//"
+                if prev_slash {
+                    return true;
+                }
+                // "/./" or "/../"
+                if (seg_len == 1 && dot_count == 1) || (seg_len == 2 && dot_count == 2) {
+                    return true;
+                }
+                prev_slash = true;
+                seg_len = 0;
+                dot_count = 0;
+                continue;
+            }
+
+            if c == b'.' {
+                if dot_count >= 0 {
+                    dot_count += 1;
+                }
+            } else {
+                dot_count = -1;
+            }
+            seg_len += 1;
+            prev_slash = false;
+        }
+
+        // Trailing "/." or "/.."
+        (seg_len == 1 && dot_count == 1) || (seg_len == 2 && dot_count == 2)
+    }
+
+    /// Every name of up to 5 bytes over '.', '/', '\\', ':', 'a' and 'c'.
+    fn short_names() -> Vec<String> {
+        let mut level = vec![String::new()];
+        let mut names = vec![String::new()];
+        for _ in 0..5 {
+            level = level
+                .iter()
+                .flat_map(|path| ['.', '/', '\\', ':', 'a', 'c'].map(|c| format!("{path}{c}")))
+                .collect();
+            names.extend(level.iter().cloned());
+        }
+        names
+    }
+
+    /// The fast join of `append_relative_to_normal_directory` is the slow
+    /// join and normalization whenever it applies.
+    #[test]
+    fn appended_paths_are_normal() {
+        let names = short_names();
+        let directories = [
+            "/",
+            "/a",
+            "/a/b",
+            "c:/",
+            "c:/x",
+            "//server/",
+            "a",
+            "a/b",
+            "^/",
+        ];
+        let mut appended = 0;
+        for directory in directories
+            .iter()
+            .map(|d| d.to_string())
+            .chain(names.iter().cloned())
+        {
+            for path in &names {
+                if let Some(joined) = append_relative_to_normal_directory(&directory, path) {
+                    appended += 1;
+                    assert_eq!(
+                        joined,
+                        normalize_path(&combine_paths(&directory, &[path])),
+                        "{directory} {path}"
+                    );
+                }
+            }
+        }
+        assert!(appended > 1_000, "{appended}");
+    }
+
+    /// Go panics on a relative path between an absolute and a relative
+    /// path; here it is `None` (D-079).
+    #[test]
+    fn mixed_roots_have_no_relative_path() {
+        let options = super::ComparePathsOptions::default();
+        assert_eq!(
+            super::get_relative_path_from_directory("/a", "b", &options),
+            None
+        );
+        assert_eq!(
+            super::get_relative_path_from_directory("a", "/b", &options),
+            None
+        );
+        assert_eq!(
+            super::get_relative_path_from_directory("/a/b", "/a/c/d", &options).as_deref(),
+            Some("../c/d")
+        );
+    }
+
+    /// A name that `normalized_absolute_path_cow` borrows is its own
+    /// normalized absolute path.
+    #[test]
+    fn normal_absolute_paths_are_borrowed() {
+        let mut borrowed = 0;
+        for name in short_names() {
+            for root in ["", "/", "c:/", "//s/", "file:///"] {
+                let name = format!("{root}{name}");
+                let cow = normalized_absolute_path_cow(&name, "/base");
+                if matches!(cow, Cow::Borrowed(_)) {
+                    borrowed += 1;
+                }
+                assert_eq!(cow, get_normalized_absolute_path(&name, "/base"), "{name}");
+            }
+        }
+        assert!(borrowed > 100, "{borrowed}");
+    }
 
     /// `is_normalized_path` is true only for a name that `normalize_path`
     /// keeps, and the `to_path` fast path for it gives the path of the slow
@@ -2187,6 +2335,14 @@ mod relative_segment_tests {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod unicode_case_tests {
     use super::{compare_strings_case_insensitive, to_path};
 
@@ -2212,6 +2368,14 @@ mod unicode_case_tests {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod directory_path_tests {
     use super::{
         get_directory_path, get_root_length, normalize_slashes, normalize_slashes_cow,
@@ -2228,8 +2392,8 @@ mod directory_path_tests {
             return path;
         }
         let path = remove_trailing_directory_separator(&path);
-        let last_slash = path.rfind('/').map_or(-1, |i| i as isize);
-        path[..(root_length as isize).max(last_slash) as usize].to_string()
+        let end = path.rfind('/').map_or(root_length, |i| root_length.max(i));
+        path[..end].to_string()
     }
 
     /// `get_directory_path` gives Go's answer for every name of up to 5
@@ -2300,6 +2464,14 @@ mod directory_path_tests {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod component_ref_tests {
     use super::{
         ComparePathsOptions, combine_paths, combine_with_directory, contains_path,

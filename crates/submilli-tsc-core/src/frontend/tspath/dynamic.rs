@@ -53,14 +53,9 @@ pub fn encode_dynamic_uri_path_with_suffix(path: &str, suffix: &str) -> String {
     if suffix.is_empty() {
         return encode_dynamic_uri_path(path);
     }
-    let slash = path.rfind('/');
-    let mut before = String::new();
-    if let Some(slash) = slash {
-        before = encode_dynamic_uri_directory_path(&path[..slash]) + "/";
-    }
-    let last = match slash {
-        Some(slash) => &path[slash + 1..],
-        None => path,
+    let (before, last) = match path.rsplit_once('/') {
+        Some((directory, last)) => (encode_dynamic_uri_directory_path(directory) + "/", last),
+        None => (String::new(), path),
     };
     before + &force_encode_dynamic_uri_path_segment_with_suffix(last, suffix)
 }
@@ -104,8 +99,10 @@ fn encode_dynamic_uri_path_segments(path: &str, preserve_final_extension: bool) 
         return path.to_string();
     }
 
-    let mut result =
-        String::with_capacity(path.len() + DYNAMIC_URI_PATH_SEGMENT_ESCAPE_PREFIX.len());
+    let mut result = String::with_capacity(
+        path.len()
+            .saturating_add(DYNAMIC_URI_PATH_SEGMENT_ESCAPE_PREFIX.len()),
+    );
     let mut path = path;
     loop {
         let (segment, rest) = match path.split_once('/') {
@@ -145,24 +142,34 @@ fn encode_dynamic_module_specifier_worker(
         return specifier.to_string();
     }
 
-    let mut result =
-        String::with_capacity(specifier.len() + DYNAMIC_URI_PATH_SEGMENT_ESCAPE_PREFIX.len());
+    let mut result = String::with_capacity(
+        specifier
+            .len()
+            .saturating_add(DYNAMIC_URI_PATH_SEGMENT_ESCAPE_PREFIX.len()),
+    );
     let mut specifier = specifier;
     loop {
-        let Some(separator) = specifier.find(['/', '\\']) else {
+        let Some((segment, separator, rest)) = split_at_separator(specifier) else {
             result.push_str(&encode_dynamic_module_specifier_segment(
                 specifier,
                 preserve_final_extension,
             ));
             return result;
         };
-        result.push_str(&encode_dynamic_module_specifier_segment(
-            &specifier[..separator],
-            false,
-        ));
-        result.push_str(&specifier[separator..separator + 1]);
-        specifier = &specifier[separator + 1..];
+        result.push_str(&encode_dynamic_module_specifier_segment(segment, false));
+        result.push(separator);
+        specifier = rest;
     }
+}
+
+/// `text` split at its first '/' or '\\': the text before, the separator and
+/// the text after.
+fn split_at_separator(text: &str) -> Option<(&str, char, &str)> {
+    let index = text.find(['/', '\\'])?;
+    let (before, rest) = text.split_at_checked(index)?;
+    let mut rest = rest.chars();
+    let separator = rest.next()?;
+    Some((before, separator, rest.as_str()))
 }
 
 // Go: tspath/dynamic.go:123 encodeDynamicModuleSpecifierSegment
@@ -185,18 +192,14 @@ pub fn dynamic_uri_path_to_module_specifier(path: &str) -> String {
         return path.to_string();
     }
     path.split('/')
-        .map(|segment| {
-            if segment.starts_with(DYNAMIC_URI_PATH_SEGMENT_ESCAPE_PREFIX)
-                && decode_dynamic_uri_path_segment(segment) != segment
-            {
-                format!(
-                    "{DYNAMIC_URI_MODULE_SPECIFIER_ESCAPE_PREFIX}{}",
-                    &segment[DYNAMIC_URI_PATH_SEGMENT_ESCAPE_PREFIX.len()..]
-                )
-            } else {
-                segment.to_string()
-            }
-        })
+        .map(
+            |segment| match segment.strip_prefix(DYNAMIC_URI_PATH_SEGMENT_ESCAPE_PREFIX) {
+                Some(encoded) if decode_dynamic_uri_path_segment(segment) != segment => {
+                    format!("{DYNAMIC_URI_MODULE_SPECIFIER_ESCAPE_PREFIX}{encoded}")
+                }
+                _ => segment.to_string(),
+            },
+        )
         .collect::<Vec<_>>()
         .join("/")
 }
@@ -291,10 +294,9 @@ fn force_encode_dynamic_uri_path_segment_with_suffix(segment: &str, suffix: &str
 
 // Go: tspath/dynamic.go:230 splitDynamicURIFileExtension
 fn split_dynamic_uri_file_extension(segment: &str) -> (&str, &str) {
-    let base_name = match segment.rfind('\\') {
-        Some(i) => &segment[i + 1..],
-        None => segment,
-    };
+    let base_name = segment
+        .rsplit_once('\\')
+        .map_or(segment, |(_, base_name)| base_name);
     let mut extension = get_declaration_file_extension(base_name);
     if extension.is_empty() {
         extension = get_any_extension_from_path(base_name, &[], true);
@@ -303,8 +305,11 @@ fn split_dynamic_uri_file_extension(segment: &str) -> (&str, &str) {
         return (segment, "");
     }
     // The extension is a suffix of `base_name`, which ends `segment`.
-    let split = segment.len() - extension.len();
-    (&segment[..split], &segment[split..])
+    segment
+        .len()
+        .checked_sub(extension.len())
+        .and_then(|split| segment.split_at_checked(split))
+        .unwrap_or((segment, ""))
 }
 
 // Go: tspath/dynamic.go:242 DecodeDynamicURIPath
@@ -381,10 +386,12 @@ pub fn try_decode_dynamic_uri_path_segment(segment: &str) -> Option<String> {
 // PORT: Go `hex.EncodeToString` (lower-case digits).
 fn hex_encode(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
+    // A nibble is below 16.
+    let digit = |nibble: u8| char::from(DIGITS.get(usize::from(nibble)).copied().unwrap_or(b'0'));
+    let mut out = String::with_capacity(bytes.len().saturating_mul(2));
     for &b in bytes {
-        out.push(DIGITS[(b >> 4) as usize] as char);
-        out.push(DIGITS[(b & 0x0f) as usize] as char);
+        out.push(digit(b >> 4));
+        out.push(digit(b & 0x0f));
     }
     out
 }
@@ -394,19 +401,23 @@ fn hex_encode(bytes: &[u8]) -> String {
 fn hex_decode_utf8(encoded: &str) -> Option<String> {
     fn digit(b: u8) -> Option<u8> {
         match b {
-            b'0'..=b'9' => Some(b - b'0'),
-            b'a'..=b'f' => Some(b - b'a' + 10),
-            b'A'..=b'F' => Some(b - b'A' + 10),
+            b'0'..=b'9' => b.checked_sub(b'0'),
+            b'a'..=b'f' => b.checked_sub(b'a' - 10),
+            b'A'..=b'F' => b.checked_sub(b'A' - 10),
             _ => None,
         }
     }
-    let bytes = encoded.as_bytes();
-    if bytes.len() % 2 != 0 {
-        return None;
-    }
+    let mut bytes = encoded.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len() / 2);
-    for pair in bytes.chunks_exact(2) {
-        decoded.push((digit(pair[0])? << 4) | digit(pair[1])?);
+    loop {
+        match bytes {
+            [] => break,
+            [high, low, rest @ ..] => {
+                decoded.push((digit(*high)? << 4) | digit(*low)?);
+                bytes = rest;
+            }
+            [_] => return None,
+        }
     }
     String::from_utf8(decoded).ok()
 }

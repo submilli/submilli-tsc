@@ -6,6 +6,8 @@
 //! OS path helpers of osvfs. Paths are OS paths in the
 //! port form (see `vfs::osvfs::os_path`).
 
+#[cfg(not(windows))]
+use crate::frontend::string_edit::truncate_string;
 use crate::frontend::vfs::FsError;
 #[cfg(not(windows))]
 use crate::frontend::vfs::osvfs::filepath_clean;
@@ -15,19 +17,24 @@ use std::io;
 use std::os::fd::AsRawFd;
 #[cfg(target_os = "linux")]
 use std::os::unix::fs::OpenOptionsExt;
-use std::sync::OnceLock;
 
 // Go: realpath_linux.go:32 _procSelfFD
+#[cfg(target_os = "linux")]
 const PROC_SELF_FD: &str = "/proc/self/fd/";
 
 // PORT: Linux `O_PATH`, the value of the target (rustix).
 #[cfg(target_os = "linux")]
-const O_PATH: i32 = rustix::fs::OFlags::PATH.bits() as i32;
+const O_PATH: i32 = rustix::fs::OFlags::PATH.bits().cast_signed();
 
 // Go: realpath_linux.go:34 hasProcSelfFD
+// PORT: Go asks once for the process (`sync.OnceValue`); the port asks at
+// each call, so nothing is held for the process: one more stat of
+// `/proc/self/fd` beside the open, readlink and close of each realpath that
+// the file system's cache does not answer. The answer is the same while the
+// process runs.
+#[cfg(target_os = "linux")]
 fn has_proc_self_fd() -> bool {
-    static VALUE: OnceLock<bool> = OnceLock::new();
-    *VALUE.get_or_init(|| std::fs::metadata(PROC_SELF_FD).is_ok())
+    std::fs::metadata(PROC_SELF_FD).is_ok()
 }
 
 // Go: realpath_linux.go:39 Realpath
@@ -81,51 +88,50 @@ pub fn realpath(path: &str) -> Result<String, FsError> {
 /// (Go `isWindowsDot`). Go `os.Lstat` and `os.Readlink` are
 /// `std::fs::symlink_metadata` and `std::fs::read_link`. Go returns a bare
 /// `syscall.ENOTDIR`; the port gives its text, which no caller reads.
+// Every cut is at a '/' or at the end of the text, so on a char boundary.
 #[cfg(not(windows))]
 fn eval_symlinks(path: &str) -> Result<String, FsError> {
     let mut path = path.to_string();
-    let mut vol_len = 0;
-    if vol_len < path.len() && path.as_bytes()[vol_len] == b'/' {
-        vol_len += 1;
-    }
-    let mut vol = path[..vol_len].to_string();
+    let mut vol_len = usize::from(path.starts_with('/'));
+    let mut vol = path.get(..vol_len).unwrap_or_default().to_string();
     let mut dest = vol.clone();
     // The index of the last slash in dest, after the volume.
     let last_slash = |dest: &str, vol_len: usize| {
-        dest.as_bytes()[vol_len..]
-            .iter()
-            .rposition(|&c| c == b'/')
-            .map(|r| vol_len + r)
+        dest.as_bytes()
+            .get(vol_len..)
+            .and_then(|after| memchr::memrchr(b'/', after))
+            .map(|r| vol_len.saturating_add(r))
     };
-    let mut links_walked = 0;
+    // Go stops at 255 links.
+    let mut links_walked: u32 = 0;
     let mut start = vol_len;
     while start < path.len() {
         let bytes = path.as_bytes();
-        while start < bytes.len() && bytes[start] == b'/' {
-            start += 1;
+        while bytes.get(start) == Some(&b'/') {
+            start = start.saturating_add(1);
         }
-        let mut end = start;
-        while end < bytes.len() && bytes[end] != b'/' {
-            end += 1;
-        }
+        let mut end = bytes.get(start..).map_or(start, |rest| {
+            memchr::memchr(b'/', rest).map_or(bytes.len(), |i| start.saturating_add(i))
+        });
 
         // The next path component is in path[start:end].
         if end == start {
             // No more path components.
             break;
         }
-        if &path[start..end] == "." {
+        let component = path.get(start..end).unwrap_or_default();
+        if component == "." {
             // Ignore path component ".".
             start = end;
             continue;
         }
-        if &path[start..end] == ".." {
+        if component == ".." {
             // Back up to previous component if possible.
             // Note that volLen includes any leading slash.
             match last_slash(&dest, vol_len) {
-                Some(r) if &dest[r + 1..] != ".." => {
+                Some(r) if dest.get(r.saturating_add(1)..) != Some("..") => {
                     // Discard everything since the last slash.
-                    dest.truncate(r);
+                    truncate_string(&mut dest, r);
                 }
                 _ => {
                     // Either path has no slashes
@@ -148,7 +154,7 @@ fn eval_symlinks(path: &str) -> Result<String, FsError> {
             dest.push('/');
         }
 
-        dest.push_str(&path[start..end]);
+        dest.push_str(component);
 
         // Resolve symlink.
 
@@ -165,7 +171,7 @@ fn eval_symlinks(path: &str) -> Result<String, FsError> {
 
         // Found symlink.
 
-        links_walked += 1;
+        links_walked = links_walked.saturating_add(1);
         if links_walked > 255 {
             return Err(FsError::Other("EvalSymlinks: too many links".to_string()));
         }
@@ -174,7 +180,7 @@ fn eval_symlinks(path: &str) -> Result<String, FsError> {
             .map(value_form_from_os)
             .map_err(|err| FsError::path("readlink", &dest, err))?;
 
-        path = format!("{link}{}", &path[end..]);
+        path = format!("{link}{}", path.get(end..).unwrap_or_default());
 
         if link.starts_with('/') {
             // Symlink to absolute path.
@@ -186,7 +192,7 @@ fn eval_symlinks(path: &str) -> Result<String, FsError> {
             // Symlink to relative path; replace last
             // path component in dest.
             match last_slash(&dest, vol_len) {
-                Some(r) => dest.truncate(r),
+                Some(r) => truncate_string(&mut dest, r),
                 None => dest = vol.clone(),
             }
             end = 0;
@@ -208,11 +214,10 @@ pub fn realpath(path: &str) -> Result<String, FsError> {
     let s = std::fs::canonicalize(os_path(path))
         .map(value_form_from_os)
         .map_err(|err| FsError::path("CreateFile", path, err))?;
-    if s.len() > 4 && s.starts_with(r"\\?\") {
-        let s = &s[4..];
-        if s.len() > 3 && s.starts_with("UNC") {
+    if let Some(s) = s.strip_prefix(r"\\?\").filter(|s| !s.is_empty()) {
+        if let Some(unc) = s.strip_prefix("UNC").filter(|unc| !unc.is_empty()) {
             // return path like \\server\share\...
-            return Ok(format!(r"\{}", &s[3..]));
+            return Ok(format!(r"\{unc}"));
         }
         return Ok(s.to_string());
     }
@@ -265,17 +270,16 @@ pub fn is_symlink_or_reparse_point(path: &str) -> bool {
 /// Accessing such a path can make Windows authenticate to an arbitrary host,
 /// leaking credentials, so these paths are never accessed on any platform.
 pub fn is_network_path(path: &str) -> bool {
-    let path = path.as_bytes();
-    if path.len() < 2 || !is_any_directory_separator(path[0]) {
-        return false;
+    match path.as_bytes() {
+        [first, second, ..] if is_any_directory_separator(*first) => {
+            is_any_directory_separator(*second)
+                || matches!(
+                    path.as_bytes(),
+                    [_, b'?', b'?'] | [_, b'?', b'?', b'/' | b'\\', ..]
+                )
+        }
+        _ => false,
     }
-    if is_any_directory_separator(path[1]) {
-        return true;
-    }
-    path.len() >= 3
-        && path[1] == b'?'
-        && path[2] == b'?'
-        && (path.len() == 3 || is_any_directory_separator(path[3]))
 }
 
 // Go: nativepath/network.go:21 isAnyDirectorySeparator (ts#64832)
@@ -284,6 +288,14 @@ fn is_any_directory_separator(char: u8) -> bool {
 }
 
 #[cfg(all(test, unix))]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;

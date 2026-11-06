@@ -27,6 +27,8 @@ pub(crate) fn relative_file_name_from_directory(
     {
         return file_name.to_string();
     }
+    // Both roots are those of rooted paths (tested above), so the relative
+    // path is defined.
     get_relative_path_from_directory(
         directory,
         file_name,
@@ -35,6 +37,10 @@ pub(crate) fn relative_file_name_from_directory(
             current_directory: directory.to_string(),
         },
     )
+    .unwrap_or_else(|| {
+        program.ast().fail(MIXED_ROOTS_RELATIVE_PATH);
+        file_name.to_string()
+    })
 }
 
 // Go: fileInclude.go:14 fileIncludeKind

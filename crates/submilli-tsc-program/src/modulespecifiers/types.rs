@@ -138,6 +138,13 @@ pub trait ModuleSpecifierGenerationHost {
         file: Node,
         module_specifier: Node,
     ) -> Option<ResolvedModule>;
+
+    /// Latches an internal error with `message` on the program: module
+    /// specifier generation met a state that Go panics on. The caller goes
+    /// on with a neutral value, and the program boundary reports the
+    /// failure.
+    // PORT: not in Go, which panics there.
+    fn fail(&self, message: &'static str);
     fn get_mode_for_usage_location(
         &self,
         ast: &Ast,

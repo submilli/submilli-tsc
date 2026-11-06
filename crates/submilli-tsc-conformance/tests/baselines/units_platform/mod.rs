@@ -29,7 +29,6 @@ mod semver;
 mod stringutil;
 mod symlinks;
 mod tspath;
-mod vfs_walkdir;
 mod vfsmatch;
 mod vfsmock;
 

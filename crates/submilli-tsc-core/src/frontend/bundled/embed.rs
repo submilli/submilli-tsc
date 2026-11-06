@@ -7,7 +7,6 @@
 //! `internal/bundled/libs` (see its PROVENANCE.md).
 
 use crate::frontend::prelude::*;
-use std::sync::OnceLock;
 use std::time::SystemTime;
 
 // Go: embed.go:14 embedded
@@ -118,7 +117,8 @@ impl Fs for WrappedFs {
             }
             if let Some(len) = embedded_len(rest) {
                 let lib_name = rest.strip_prefix("libs/").unwrap_or(rest);
-                return Some(new_file_info(lib_name, FileMode(0), len as i64));
+                let size = i64::try_from(len).unwrap_or(i64::MAX);
+                return Some(new_file_info(lib_name, FileMode(0), size));
             }
             return None;
         }
@@ -136,7 +136,7 @@ impl Fs for WrappedFs {
     // Go: embed.go:106 WriteFile
     fn write_file(&self, path: &str, data: &str) -> Result<(), FsError> {
         if split_path(path).is_some() {
-            panic!("cannot write to embedded file system");
+            return Err(read_only("cannot write to embedded file system"));
         }
         self.fs.write_file(path, data)
     }
@@ -144,7 +144,7 @@ impl Fs for WrappedFs {
     // Go: embed.go:113 AppendFile
     fn append_file(&self, path: &str, data: &str) -> Result<(), FsError> {
         if split_path(path).is_some() {
-            panic!("cannot write to embedded file system");
+            return Err(read_only("cannot write to embedded file system"));
         }
         self.fs.append_file(path, data)
     }
@@ -152,7 +152,7 @@ impl Fs for WrappedFs {
     // Go: embed.go:120 Remove
     fn remove(&self, path: &str) -> Result<(), FsError> {
         if split_path(path).is_some() {
-            panic!("cannot remove from embedded file system");
+            return Err(read_only("cannot remove from embedded file system"));
         }
         self.fs.remove(path)
     }
@@ -165,10 +165,17 @@ impl Fs for WrappedFs {
         m_time: Option<SystemTime>,
     ) -> Result<(), FsError> {
         if split_path(path).is_some() {
-            panic!("cannot change times on embedded file system");
+            return Err(read_only("cannot change times on embedded file system"));
         }
         self.fs.chtimes(path, a_time, m_time)
     }
+}
+
+/// The error of a write to the embedded file system.
+// PORT: Go panics with this message; the write's caller gets it as its
+// error instead (D-079).
+fn read_only(message: &str) -> FsError {
+    FsError::Other(message.to_string())
 }
 
 // Go: embed.go:134 fileInfo
@@ -185,12 +192,13 @@ fn new_file_info(name: &str, mode: FileMode, size: i64) -> FileInfo {
 }
 
 // Go: embed_generated.go:244 embeddedContents
-// PORT: the Go map is built once from `EMBEDDED_CONTENTS`.
+// PORT: Go builds a map once for the process; the port searches the list of
+// about a hundred libs, which holds nothing for the process.
 fn embedded_contents(rest: &str) -> Option<&'static str> {
-    static MAP: OnceLock<FxHashMap<&'static str, &'static str>> = OnceLock::new();
-    MAP.get_or_init(|| EMBEDDED_CONTENTS.iter().copied().collect())
-        .get(rest)
-        .copied()
+    EMBEDDED_CONTENTS
+        .iter()
+        .find(|(name, _)| *name == rest)
+        .map(|(_, text)| *text)
 }
 
 /// The size of lib `rest` (`embedded_contents`) in bytes.
@@ -333,3 +341,50 @@ static EMBEDDED_CONTENTS: &[EmbeddedLib] = &[
     bundled_lib!("lib.webworker.importscripts.d.ts"),
     bundled_lib!("lib.webworker.iterable.d.ts"),
 ];
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
+mod tests {
+    use super::*;
+
+    /// Go panics on a write to the embedded file system; here the write
+    /// fails with the panic's text (D-079), and other paths go through.
+    #[test]
+    fn writes_to_the_embedded_file_system_fail() {
+        let fs = wrap_fs(crate::frontend::vfs::osvfs_fs());
+        let lib = format!("{}/lib.es5.d.ts", lib_path());
+        assert!(fs.file_exists(&lib));
+        let text = |err: FsError| match err {
+            FsError::Other(text) => text,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            text(fs.write_file(&lib, "x").unwrap_err()),
+            "cannot write to embedded file system"
+        );
+        assert_eq!(
+            text(fs.append_file(&lib, "x").unwrap_err()),
+            "cannot write to embedded file system"
+        );
+        assert_eq!(
+            text(fs.remove(&lib).unwrap_err()),
+            "cannot remove from embedded file system"
+        );
+        assert_eq!(
+            text(fs.chtimes(&lib, None, None).unwrap_err()),
+            "cannot change times on embedded file system"
+        );
+        assert_eq!(
+            embedded_contents("libs/lib.es5.d.ts").map(str::is_empty),
+            Some(false)
+        );
+        assert_eq!(embedded_contents("libs/missing.d.ts"), None);
+    }
+}

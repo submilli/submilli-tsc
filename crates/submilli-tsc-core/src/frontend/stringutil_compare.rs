@@ -46,8 +46,9 @@ pub fn compare_strings_case_insensitive(a: &str, b: &str) -> Comparison {
             }
             return COMPARISON_GREATER_THAN;
         }
-        a = &a[sa..];
-        b = &b[sb..];
+        // `sa` and `sb` are the lengths of the first chars.
+        a = a.get(sa..).unwrap_or_default();
+        b = b.get(sb..).unwrap_or_default();
     }
 }
 
@@ -70,11 +71,11 @@ pub fn has_prefix(s: &str, prefix: &str, case_sensitive: bool) -> bool {
     if case_sensitive {
         return s.starts_with(prefix);
     }
-    if prefix.len() > s.len() {
-        return false;
-    }
     // PORT: Go `s[0:len(prefix)]` can end inside a rune; compare bytes.
-    equal_fold(&s.as_bytes()[0..prefix.len()], prefix.as_bytes())
+    let Some(head) = s.as_bytes().get(..prefix.len()) else {
+        return false;
+    };
+    equal_fold(head, prefix.as_bytes())
 }
 
 // Go: stringutil/compare.go:84 HasSuffix
@@ -82,11 +83,15 @@ pub fn has_suffix(s: &str, suffix: &str, case_sensitive: bool) -> bool {
     if case_sensitive {
         return s.ends_with(suffix);
     }
-    if suffix.len() > s.len() {
-        return false;
-    }
     // PORT: Go `s[len(s)-len(suffix):]` can start inside a rune; compare bytes.
-    equal_fold(&s.as_bytes()[s.len() - suffix.len()..], suffix.as_bytes())
+    let Some(tail) = s
+        .len()
+        .checked_sub(suffix.len())
+        .and_then(|start| s.as_bytes().get(start..))
+    else {
+        return false;
+    };
+    equal_fold(tail, suffix.as_bytes())
 }
 
 // Go: stringutil/compare.go:94 HasPrefixAndSuffixWithoutOverlap
@@ -96,7 +101,7 @@ pub fn has_prefix_and_suffix_without_overlap(
     suffix: &str,
     case_sensitive: bool,
 ) -> bool {
-    if prefix.len() + suffix.len() > s.len() {
+    if prefix.len().saturating_add(suffix.len()) > s.len() {
         return false;
     }
 
@@ -135,21 +140,22 @@ pub fn compare_strings_case_insensitive_eslint_compatible(a: &str, b: &str) -> C
 
 // Go: stringutil/util.go:256 TruncateByRunes
 pub fn truncate_by_runes(str: &str, max_length: i32) -> String {
-    if (str.len() as i32) < max_length {
+    // A negative `max_length` is below any length.
+    let Ok(max_length) = usize::try_from(max_length) else {
+        return String::new();
+    };
+    if str.len() < max_length {
         return str.to_string();
     }
-    if max_length <= 0 {
+    if max_length == 0 {
         return String::new();
     }
-    let mut rune_count: i32 = 0;
-    // Go: for i := range str (byte index of each rune start)
-    for (i, _) in str.char_indices() {
-        rune_count += 1;
-        if rune_count > max_length {
-            return str[..i].to_string();
-        }
+    // Go: for i := range str (byte index of each rune start); the rune past
+    // `max_length` runes starts the cut.
+    match str.char_indices().nth(max_length) {
+        Some((i, _)) => str.get(..i).unwrap_or(str).to_string(),
+        None => str.to_string(),
     }
-    str.to_string()
 }
 
 // ---------------------------------------------------------------------------
@@ -167,11 +173,14 @@ fn decode_rune_in_string(s: &str) -> (char, usize) {
 /// Go `utf8.DecodeRune` on bytes. An invalid or truncated sequence gives
 /// U+FFFD with width 1, like Go. `s` is not empty at the call sites.
 fn decode_rune_bytes(s: &[u8]) -> (char, usize) {
-    let head = &s[..s.len().min(4)];
+    let head = s.get(..s.len().min(4)).unwrap_or(s);
     let valid = match std::str::from_utf8(head) {
         Ok(v) => v,
         // `valid_up_to` marks the valid UTF-8 prefix.
-        Err(e) => std::str::from_utf8(&head[..e.valid_up_to()]).unwrap_or(""),
+        Err(e) => head
+            .get(..e.valid_up_to())
+            .and_then(|valid| std::str::from_utf8(valid).ok())
+            .unwrap_or(""),
     };
     match valid.chars().next() {
         Some(c) => (c, c.len_utf8()),
@@ -228,20 +237,22 @@ fn simple_fold_key(c: char) -> char {
 // must be equal, ASCII case equal, or in the same simple fold orbit (see
 // `simple_fold_key`), as in the Go loop over `unicode.SimpleFold`.
 fn equal_fold(s: &[u8], t: &[u8]) -> bool {
-    let (mut i, mut j) = (0usize, 0usize);
-    while i < s.len() && j < t.len() {
-        let (sr, sn) = decode_rune_bytes(&s[i..]);
-        let (tr, tn) = decode_rune_bytes(&t[j..]);
-        i += sn;
-        j += tn;
+    let (mut s, mut t) = (s, t);
+    while !s.is_empty() && !t.is_empty() {
+        let (sr, sn) = decode_rune_bytes(s);
+        let (tr, tn) = decode_rune_bytes(t);
+        // A rune is 1 to 4 bytes of what is left.
+        s = s.get(sn..).unwrap_or_default();
+        t = t.get(tn..).unwrap_or_default();
         if sr == tr {
             continue;
         }
         // Make sr < tr to simplify what follows.
         let (sr, tr) = if tr < sr { (tr, sr) } else { (sr, tr) };
-        if (tr as u32) < 0x80 {
+        if tr.is_ascii() {
             // ASCII only, sr/tr must be upper/lower case
-            if sr.is_ascii_uppercase() && tr as u32 == sr as u32 + ('a' as u32 - 'A' as u32) {
+            // PORT: Go `'A' <= sr && sr <= 'Z' && tr == sr+'a'-'A'`.
+            if sr.is_ascii_uppercase() && tr == sr.to_ascii_lowercase() {
                 continue;
             }
             return false;
@@ -252,5 +263,5 @@ fn equal_fold(s: &[u8], t: &[u8]) -> bool {
         }
         return false;
     }
-    i == s.len() && j == t.len()
+    s.is_empty() && t.is_empty()
 }

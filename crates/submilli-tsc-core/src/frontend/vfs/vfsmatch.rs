@@ -84,11 +84,13 @@ fn get_include_base_path(absolute: &str) -> String {
     // ts#64159: Go `max(LastIndex(...), GetRootLength(absolute))`, so a
     // pattern in the root ("/*.ts", "c:/*.ts") has the root as its base path
     // (N: `max(..., 0)` gave "" and "c:"). A missing separator gives -1.
-    let end = absolute[..wildcard_offset]
+    // The wildcard and '/' are ASCII, so the cuts are on char boundaries.
+    let before_wildcard = absolute.get(..wildcard_offset).unwrap_or_default();
+    let end = before_wildcard
         .rfind('/')
-        .map_or(-1, |i| i as isize)
-        .max(get_root_length(absolute) as isize) as usize;
-    absolute[..end].to_string()
+        .map_or(0, |i| i)
+        .max(get_root_length(absolute));
+    absolute.get(..end).unwrap_or_default().to_string()
 }
 
 // Go: vfs/vfsmatch/vfsmatch.go:61 getBasePaths
@@ -223,8 +225,10 @@ fn compile_glob_pattern(
     case_sensitive: bool,
 ) -> Option<GlobPattern> {
     let mut parts = get_normalized_path_components(spec, base_path);
+    // The components start with the root (`get_normalized_path_components`).
+    let root = parts.first()?.clone();
     // ts#64544: dynamic file names compare with case.
-    let case_sensitive = case_sensitive || is_encoded_dynamic_file_name(&parts[0]);
+    let case_sensitive = case_sensitive || is_encoded_dynamic_file_name(&root);
 
     // "src/**" without a filename matches nothing (for include patterns)
     if usage != Usage::Exclude && parts.last().map(String::as_str).unwrap_or("") == "**" {
@@ -232,13 +236,15 @@ fn compile_glob_pattern(
     }
 
     // Normalize root: "/home/" -> "/home"
-    parts[0] = remove_trailing_directory_separator(&parts[0]).to_string();
+    let root = remove_trailing_directory_separator(&root).to_string();
     // ts#64544: a dynamic root ("^/~ts-uri~/<scheme>/<authority>") is one
     // component per segment.
-    if is_encoded_dynamic_file_name(&parts[0]) {
-        let mut root_parts: Vec<String> = parts[0].split('/').map(str::to_string).collect();
-        root_parts.extend(parts.drain(1..));
+    if is_encoded_dynamic_file_name(&root) {
+        let mut root_parts: Vec<String> = root.split('/').map(str::to_string).collect();
+        root_parts.extend(parts.into_iter().skip(1));
         parts = root_parts;
+    } else if let Some(first) = parts.first_mut() {
+        *first = root;
     }
 
     // Directories implicitly match all files: "src" -> "src/**/*"
@@ -305,18 +311,24 @@ fn parse_segments(s: &str) -> Vec<Segment> {
     // and each wildcard can split literals into at most one extra literal segment.
     let b = s.as_bytes();
     let wildcards = b.iter().filter(|&&c| c == b'*' || c == b'?').count();
-    let mut result: Vec<Segment> = Vec::with_capacity(2 * wildcards + 1);
-    let mut start = 0;
-    for i in 0..b.len() {
-        if b[i] == b'*' || b[i] == b'?' {
-            if i > start {
+    let mut result: Vec<Segment> =
+        Vec::with_capacity(wildcards.saturating_mul(2).saturating_add(1));
+    let mut rest = s;
+    // A wildcard is ASCII, so each cut is on a char boundary.
+    while let Some(i) = rest.find(['*', '?']) {
+        let (literal, wildcard_and_after) = rest.split_at_checked(i).unwrap_or((rest, ""));
+        let mut after = wildcard_and_after.chars();
+        let wildcard = after.next();
+        rest = after.as_str();
+        {
+            if !literal.is_empty() {
                 result.push(Segment {
                     kind: SegmentKind::Literal,
-                    literal: s[start..i].to_string(),
-                    literal_bytes: text_bytes(&s[start..i]).into_owned(),
+                    literal: literal.to_string(),
+                    literal_bytes: text_bytes(literal).into_owned(),
                 });
             }
-            if b[i] == b'*' {
+            if wildcard == Some('*') {
                 result.push(Segment {
                     kind: SegmentKind::Star,
                     literal: String::new(),
@@ -329,14 +341,13 @@ fn parse_segments(s: &str) -> Vec<Segment> {
                     literal_bytes: Vec::new(),
                 });
             }
-            start = i + 1;
         }
     }
-    if start < b.len() {
+    if !rest.is_empty() {
         result.push(Segment {
             kind: SegmentKind::Literal,
-            literal: s[start..].to_string(),
-            literal_bytes: text_bytes(&s[start..]).into_owned(),
+            literal: rest.to_string(),
+            literal_bytes: text_bytes(rest).into_owned(),
         });
     }
     result
@@ -365,13 +376,45 @@ impl GlobPattern {
     // Go: vfs/vfsmatch/vfsmatch.go:245 (*globPattern).matchPathParts
     /// Like matchPath, but operates on a virtual path formed by prefix+suffix.
     /// Offsets are in the combined string.
+    // PORT: Go recurses at each `**` to try the next component on the same
+    // part, then goes on with the `**` on the next part. The port keeps the
+    // second branch on a stack (`pending`) and goes on with the first, so
+    // the branches run in Go's order with no recursion on the pattern's
+    // length. The result is an OR over the branches with no side effects.
     fn match_path_parts(
+        &self,
+        prefix: &str,
+        suffix: &str,
+        path_offset: usize,
+        comp_idx: usize,
+        prefix_only: bool,
+    ) -> bool {
+        let mut pending = vec![(path_offset, comp_idx)];
+        while let Some((path_offset, comp_idx)) = pending.pop() {
+            if self.match_path_branch(
+                prefix,
+                suffix,
+                path_offset,
+                comp_idx,
+                prefix_only,
+                &mut pending,
+            ) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// One branch of `match_path_parts` from `path_offset` and `comp_idx`;
+    /// the branches it leaves for later go on `pending`.
+    fn match_path_branch(
         &self,
         prefix: &str,
         suffix: &str,
         mut path_offset: usize,
         mut comp_idx: usize,
         prefix_only: bool,
+        pending: &mut Vec<(usize, usize)>,
     ) -> bool {
         loop {
             let Some((path_part, next_offset)) = next_path_part_parts(prefix, suffix, path_offset)
@@ -382,29 +425,26 @@ impl GlobPattern {
                 return self.pattern_satisfied(comp_idx);
             };
 
-            if comp_idx >= self.components.len() {
+            let Some(comp) = self.components.get(comp_idx) else {
                 return self.is_exclude && !prefix_only;
-            }
-
-            let comp = &self.components[comp_idx];
+            };
             match comp.kind {
                 ComponentKind::DoubleAsterisk => {
-                    if self.match_path_parts(prefix, suffix, path_offset, comp_idx + 1, prefix_only)
+                    // Go: `matchPathParts(.., compIdx+1, ..)` first, then the
+                    // `**` on the next part unless an include meets a hidden
+                    // or package folder part.
+                    if self.is_exclude
+                        || !(is_hidden_path(path_part) || is_package_folder(path_part))
                     {
-                        return true;
+                        pending.push((next_offset, comp_idx));
                     }
-                    if !self.is_exclude
-                        && (is_hidden_path(path_part) || is_package_folder(path_part))
-                    {
-                        return false;
-                    }
-                    path_offset = next_offset;
+                    comp_idx = comp_idx.saturating_add(1);
                     continue;
                 }
                 ComponentKind::Literal => {
-                    if comp.skip_package_folders && is_package_folder(path_part) {
-                        panic!("unreachable: literal components never have skipPackageFolders");
-                    }
+                    // PORT: Go panics ("unreachable: literal components
+                    // never have skipPackageFolders"); `compile_glob_pattern`
+                    // gives a literal component no `skip_package_folders`.
                     // PORT: Go compares bytes. The names are port forms, so
                     // this compares their Go bytes (see
                     // `scanner_util::UNIT_MARKER`).
@@ -423,7 +463,7 @@ impl GlobPattern {
             }
 
             path_offset = next_offset;
-            comp_idx += 1;
+            comp_idx = comp_idx.saturating_add(1);
         }
     }
 
@@ -432,7 +472,9 @@ impl GlobPattern {
     fn pattern_satisfied(&self, comp_idx: usize) -> bool {
         // A pattern is satisfied when remaining components can match empty input.
         // For both include and exclude patterns, only trailing "**" components may match nothing.
-        self.components[comp_idx..]
+        self.components
+            .get(comp_idx..)
+            .unwrap_or_default()
             .iter()
             .all(|c| c.kind == ComponentKind::DoubleAsterisk)
     }
@@ -478,29 +520,30 @@ impl GlobPattern {
             return (0, false);
         }
         let live = self.state_closure(live);
-        let end = 1u64 << self.components.len();
-        let mut rest = live & !end;
+        // The states are used only for patterns of fewer than 64 components
+        // (`start_states`), so each state bit is in range.
+        let end = state_bit(self.components.len());
         let mut next = 0u64;
-        while rest != 0 {
-            let i = rest.trailing_zeros() as usize;
-            rest &= rest - 1;
-            let comp = &self.components[i];
+        for (i, comp) in self.components.iter().enumerate() {
+            if live & state_bit(i) == 0 {
+                continue;
+            }
             match comp.kind {
                 ComponentKind::DoubleAsterisk => {
                     if self.is_exclude || !(is_hidden_path(part) || is_package_folder(part)) {
-                        next |= 1 << i;
+                        next |= state_bit(i);
                     }
                 }
                 ComponentKind::Literal => {
                     if self.strings_equal(&comp.literal_bytes, part_bytes) {
-                        next |= 1 << (i + 1);
+                        next |= state_bit(i.saturating_add(1));
                     }
                 }
                 ComponentKind::Wildcard => {
                     if !(comp.skip_package_folders && is_package_folder(part))
                         && self.match_wildcard(&comp.segments, part_bytes)
                     {
-                        next |= 1 << (i + 1);
+                        next |= state_bit(i.saturating_add(1));
                     }
                 }
             }
@@ -550,16 +593,17 @@ impl GlobPattern {
         if prefix_only {
             return live != 0;
         }
-        let mut rest = live;
-        while rest != 0 {
-            let i = rest.trailing_zeros() as usize;
-            rest &= rest - 1;
-            if self.pattern_satisfied(i) {
-                return true;
-            }
-        }
-        false
+        (0..=self.components.len()).any(|i| live & state_bit(i) != 0 && self.pattern_satisfied(i))
     }
+}
+
+/// The bit of state `i` (see `GlobPattern::start_states`); 0 for a state
+/// past the 64 a `u64` holds, which `start_states` keeps the states from.
+fn state_bit(i: usize) -> u64 {
+    u32::try_from(i)
+        .ok()
+        .and_then(|i| 1u64.checked_shl(i))
+        .unwrap_or(0)
 }
 
 // PERF (cfgwalk1): the parts of `prefix`, a path that ends in '/', as
@@ -587,25 +631,23 @@ struct PrefixStates {
 // Go: vfs/vfsmatch/vfsmatch.go:304 nextPathPartSingle
 /// Extracts the next path component from path starting at offset.
 /// PORT: Go returns `(part, nextOffset, ok)`; `None` is `ok == false`.
-fn next_path_part_single(s: &str, mut offset: usize) -> Option<(&str, usize)> {
-    let b = s.as_bytes();
-    if offset >= b.len() {
+fn next_path_part_single(s: &str, offset: usize) -> Option<(&str, usize)> {
+    if offset >= s.len() {
         return None;
     }
-    if offset == 0 && !b.is_empty() && b[0] == b'/' {
+    if offset == 0 && s.starts_with('/') {
         return Some(("", 1));
     }
-    while offset < b.len() && b[offset] == b'/' {
-        offset += 1;
-    }
-    if offset >= b.len() {
+    // `offset` is past a part or a '/', so on a char boundary.
+    let rest = s.get(offset..)?.trim_start_matches('/');
+    if rest.is_empty() {
         return None;
     }
-    let rest = &s[offset..];
-    if let Some(idx) = rest.find('/') {
-        return Some((&rest[..idx], offset + idx));
+    let start = s.len().saturating_sub(rest.len());
+    if let Some((part, _)) = rest.split_once('/') {
+        return Some((part, start.saturating_add(part.len())));
     }
-    Some((rest, b.len()))
+    Some((rest, s.len()))
 }
 
 // Go: vfs/vfsmatch/vfsmatch.go:324 nextPathPartParts
@@ -627,38 +669,38 @@ fn next_path_part_parts<'a>(
     // and suffix is a single entry name (no '/'). That makes this significantly
     // simpler than a general-purpose "virtual concatenation" scanner.
 
-    let pb = prefix.as_bytes();
-    let total_len = pb.len() + suffix.len();
+    let total_len = prefix.len().saturating_add(suffix.len());
     if offset >= total_len {
         return None;
     }
 
     // Handle leading slash (root of absolute path)
-    if offset == 0 && pb[0] == b'/' {
+    if offset == 0 && prefix.starts_with('/') {
         return Some(("", 1));
     }
 
     // Scan within prefix.
-    if offset < pb.len() {
-        while offset < pb.len() && pb[offset] == b'/' {
-            offset += 1;
-        }
-        if offset < pb.len() {
-            let rest = &prefix[offset..];
+    if offset < prefix.len() {
+        let after_slashes = prefix
+            .get(offset..)
+            .unwrap_or_default()
+            .trim_start_matches('/');
+        offset = prefix.len().saturating_sub(after_slashes.len());
+        if !after_slashes.is_empty() {
             // idx is guaranteed >= 0 for the call sites we care about because prefix ends in '/'.
-            // PORT: Go slices with idx -1 and panics when there is no '/'; this panics too.
-            let idx = rest.find('/').expect("slice bounds out of range");
-            return Some((&rest[..idx], offset + idx));
+            // PORT: Go slices with idx -1 and panics when there is no '/'.
+            // The call sites pass a prefix that ends in '/'; were there none,
+            // the path would have no more parts here.
+            let (part, _) = after_slashes.split_once('/')?;
+            return Some((part, offset.saturating_add(part.len())));
         }
         // Fall through into suffix region.
     }
 
     // Scan suffix: it's a single component.
-    let s_off = offset - pb.len();
-    if s_off >= suffix.len() {
-        return None;
-    }
-    Some((&suffix[s_off..], total_len))
+    let s_off = offset.saturating_sub(prefix.len());
+    let part = suffix.get(s_off..).filter(|part| !part.is_empty())?;
+    Some((part, total_len))
 }
 
 impl GlobPattern {
@@ -669,20 +711,25 @@ impl GlobPattern {
     fn match_wildcard(&self, segs: &[Segment], s: &[u8]) -> bool {
         // Include patterns: wildcards at start cannot match hidden files
         if !self.is_exclude
-            && !segs.is_empty()
             && is_hidden_path_bytes(s)
-            && (segs[0].kind == SegmentKind::Star || segs[0].kind == SegmentKind::Question)
+            && segs
+                .first()
+                .is_some_and(|seg| matches!(seg.kind, SegmentKind::Star | SegmentKind::Question))
         {
             return false;
         }
 
         // Fast path: single * followed by literal suffix (e.g., "*.ts")
-        if segs.len() == 2
-            && segs[0].kind == SegmentKind::Star
-            && segs[1].kind == SegmentKind::Literal
+        if let [star, literal] = segs
+            && star.kind == SegmentKind::Star
+            && literal.kind == SegmentKind::Literal
         {
-            let suffix = &segs[1].literal_bytes;
-            if s.len() < suffix.len() || !self.strings_equal(suffix, &s[s.len() - suffix.len()..]) {
+            let suffix = &literal.literal_bytes;
+            let tail = s
+                .len()
+                .checked_sub(suffix.len())
+                .and_then(|start| s.get(start..));
+            if !tail.is_some_and(|tail| self.strings_equal(suffix, tail)) {
                 return false;
             }
             return self.should_include_min_js(s, segs);
@@ -700,24 +747,28 @@ impl GlobPattern {
         // PORT: Go uses -1 for "no star"; that is `None`.
         let (mut star_seg_idx, mut star_s_idx): (Option<usize>, usize) = (None, 0);
 
-        while s_idx < s.len() {
-            if seg_idx < segs.len() {
-                let seg = &segs[seg_idx];
+        // `s_idx` and `star_s_idx` stay within `s`: each step adds the
+        // length of a literal found there or of a rune decoded from the rest.
+        while let Some(rest) = s.get(s_idx..).filter(|rest| !rest.is_empty()) {
+            if let Some(seg) = segs.get(seg_idx) {
+                let next_seg = seg_idx.saturating_add(1);
                 match seg.kind {
                     SegmentKind::Literal => {
                         let lit = &seg.literal_bytes;
-                        let end = s_idx + lit.len();
-                        if end <= s.len() && self.strings_equal(lit, &s[s_idx..end]) {
-                            s_idx = end;
-                            seg_idx += 1;
+                        if rest
+                            .get(..lit.len())
+                            .is_some_and(|head| self.strings_equal(lit, head))
+                        {
+                            s_idx = s_idx.saturating_add(lit.len());
+                            seg_idx = next_seg;
                             continue;
                         }
                     }
                     SegmentKind::Question => {
-                        if s[s_idx] != b'/' {
-                            let (_, size) = decode_rune(&s[s_idx..]);
-                            s_idx += size;
-                            seg_idx += 1;
+                        if !rest.starts_with(b"/") {
+                            let (_, size) = decode_rune(rest);
+                            s_idx = s_idx.saturating_add(size);
+                            seg_idx = next_seg;
                             continue;
                         }
                     }
@@ -725,7 +776,7 @@ impl GlobPattern {
                         // Record star position for backtracking, then try matching zero chars.
                         star_seg_idx = Some(seg_idx);
                         star_s_idx = s_idx;
-                        seg_idx += 1;
+                        seg_idx = next_seg;
                         continue;
                     }
                 }
@@ -733,14 +784,14 @@ impl GlobPattern {
 
             // Current segment didn't match. Backtrack to last star if possible.
             if let Some(star) = star_seg_idx
-                && star_s_idx < s.len()
-                && s[star_s_idx] != b'/'
+                && let Some(star_rest) = s.get(star_s_idx..)
+                && star_rest.first().is_some_and(|&c| c != b'/')
             {
                 // Star consumes one more character (rune), retry from segment after star.
-                let (_, size) = decode_rune(&s[star_s_idx..]);
-                star_s_idx += size;
+                let (_, size) = decode_rune(star_rest);
+                star_s_idx = star_s_idx.saturating_add(size);
                 s_idx = star_s_idx;
-                seg_idx = star + 1;
+                seg_idx = star.saturating_add(1);
                 continue;
             }
 
@@ -748,10 +799,10 @@ impl GlobPattern {
         }
 
         // Consume any trailing stars.
-        while seg_idx < segs.len() && segs[seg_idx].kind == SegmentKind::Star {
-            seg_idx += 1;
-        }
-        seg_idx >= segs.len()
+        segs.get(seg_idx..)
+            .unwrap_or_default()
+            .iter()
+            .all(|seg| seg.kind == SegmentKind::Star)
     }
 
     // Go: vfs/vfsmatch/vfsmatch.go:442 (*globPattern).shouldIncludeMinJs
@@ -779,11 +830,12 @@ impl GlobPattern {
         if self.case_sensitive {
             return filename.ends_with(MIN_JS);
         }
-        if filename.len() < MIN_JS.len() {
-            return false;
-        }
         // Avoid allocating via strings.ToLower; compare suffix case-insensitively.
-        equal_fold(&filename[filename.len() - MIN_JS.len()..], MIN_JS)
+        filename
+            .len()
+            .checked_sub(MIN_JS.len())
+            .and_then(|start| filename.get(start..))
+            .is_some_and(|tail| equal_fold(tail, MIN_JS))
     }
 
     // Go: vfs/vfsmatch/vfsmatch.go:472 (*globPattern).patternMentionsMinSuffix
@@ -830,7 +882,7 @@ fn is_hidden_path(name: &str) -> bool {
 
 // PORT: byte form of `isHiddenPath` for `matchWildcard`, which works on bytes.
 fn is_hidden_path_bytes(name: &[u8]) -> bool {
-    !name.is_empty() && name[0] == b'.'
+    name.first() == Some(&b'.')
 }
 
 // Go: vfs/vfsmatch/vfsmatch.go:502 isPackageFolder
@@ -864,11 +916,14 @@ fn decode_rune(s: &[u8]) -> (char, usize) {
     {
         return (b as char, 1);
     }
-    let head = &s[..s.len().min(4)];
+    let head = s.get(..s.len().min(4)).unwrap_or(s);
     let valid = match std::str::from_utf8(head) {
         Ok(v) => v,
         // `valid_up_to` marks the valid UTF-8 prefix.
-        Err(e) => std::str::from_utf8(&head[..e.valid_up_to()]).unwrap_or(""),
+        Err(e) => head
+            .get(..e.valid_up_to())
+            .and_then(|valid| std::str::from_utf8(valid).ok())
+            .unwrap_or(""),
     };
     match valid.chars().next() {
         Some(c) => (c, c.len_utf8()),
@@ -907,19 +962,21 @@ fn simple_fold_key(c: char) -> char {
 // (see `decode_rune`). Each rune pair must be equal, ASCII case equal, or
 // in the same simple fold orbit (see `simple_fold_key`).
 pub fn equal_fold(a: &[u8], b: &[u8]) -> bool {
-    let (mut i, mut j) = (0, 0);
-    while i < a.len() && j < b.len() {
-        let (sr, sn) = decode_rune(&a[i..]);
-        let (tr, tn) = decode_rune(&b[j..]);
-        i += sn;
-        j += tn;
+    let (mut a, mut b) = (a, b);
+    while !a.is_empty() && !b.is_empty() {
+        let (sr, sn) = decode_rune(a);
+        let (tr, tn) = decode_rune(b);
+        // A rune is 1 to 4 bytes of what is left.
+        a = a.get(sn..).unwrap_or_default();
+        b = b.get(tn..).unwrap_or_default();
         if sr == tr {
             continue;
         }
         let (sr, tr) = if tr < sr { (tr, sr) } else { (sr, tr) };
-        if (tr as u32) < 0x80 {
+        if tr.is_ascii() {
             // ASCII only, sr/tr must be upper/lower case
-            if sr.is_ascii_uppercase() && tr as u32 == sr as u32 + ('a' as u32 - 'A' as u32) {
+            // PORT: Go `'A' <= sr && sr <= 'Z' && tr == sr+'a'-'A'`.
+            if sr.is_ascii_uppercase() && tr == sr.to_ascii_lowercase() {
                 continue;
             }
             return false;
@@ -929,7 +986,7 @@ pub fn equal_fold(a: &[u8], b: &[u8]) -> bool {
         }
         return false;
     }
-    i == a.len() && j == b.len()
+    a.is_empty() && b.is_empty()
 }
 
 // Go: vfs/vfsmatch/vfsmatch.go:515 globMatcher
@@ -1118,13 +1175,38 @@ impl GlobVisitor<'_> {
     /// resolved_real_path, when non-empty, is the already-resolved real path for this
     /// directory (computed incrementally from the parent). When empty, Realpath is
     /// called to resolve symlinks.
-    fn visit(
+    // PORT: Go recurses into each matching directory; the port keeps the
+    // directories to visit on a stack, each directory's children pushed in
+    // reverse, so they are visited in Go's order (a child's whole tree
+    // before the next child) with no recursion on the tree's depth.
+    fn visit(&mut self, path: &str, absolute_path: &str, depth: i32, resolved_real_path: String) {
+        let mut pending = vec![PendingDirectory {
+            path: path.to_string(),
+            absolute_path: absolute_path.to_string(),
+            depth,
+            resolved_real_path,
+        }];
+        while let Some(directory) = pending.pop() {
+            let mut children = Vec::new();
+            self.visit_directory(directory, &mut children);
+            pending.extend(children.into_iter().rev());
+        }
+    }
+
+    /// One directory of `visit`: its files, then its matching directories,
+    /// which go on `children` in order.
+    fn visit_directory(
         &mut self,
-        path: &str,
-        absolute_path: &str,
-        mut depth: i32,
-        resolved_real_path: String,
+        directory: PendingDirectory,
+        children: &mut Vec<PendingDirectory>,
     ) {
+        let PendingDirectory {
+            path,
+            absolute_path,
+            mut depth,
+            resolved_real_path,
+        } = directory;
+        let (path, absolute_path) = (path.as_str(), absolute_path.as_str());
         // Detect symlink cycles
         let real_path = if !resolved_real_path.is_empty() {
             resolved_real_path
@@ -1160,15 +1242,18 @@ impl GlobVisitor<'_> {
             };
             if let Some(idx) = matched {
                 // PERF: `format!` without the formatter.
-                let mut name = String::with_capacity(path_prefix.len() + file.len());
+                let mut name = String::with_capacity(path_prefix.len().saturating_add(file.len()));
                 name.push_str(&path_prefix);
                 name.push_str(file);
-                self.results[idx].push(name);
+                // `idx` is the index of a pattern, which has a result list.
+                if let Some(results) = self.results.get_mut(idx) {
+                    results.push(name);
+                }
             }
         }
 
         if depth != UNLIMITED_DEPTH {
-            depth -= 1;
+            depth = depth.saturating_sub(1);
             if depth == 0 {
                 return;
             }
@@ -1200,14 +1285,23 @@ impl GlobVisitor<'_> {
             }
             // If Symlinks is nil, the FS doesn't track symlinks;
             // leave child_real_path empty to call Realpath (preserving old behavior).
-            self.visit(
-                &format!("{path_prefix}{dir}"),
-                &abs_dir,
+            children.push(PendingDirectory {
+                path: format!("{path_prefix}{dir}"),
+                absolute_path: abs_dir,
                 depth,
-                child_real_path,
-            );
+                resolved_real_path: child_real_path,
+            });
         }
     }
+}
+
+/// A directory that `GlobVisitor::visit` has still to visit (the arguments
+/// of Go's recursive `visit`).
+struct PendingDirectory {
+    path: String,
+    absolute_path: String,
+    depth: i32,
+    resolved_real_path: String,
 }
 
 // Go: vfs/vfsmatch/vfsmatch.go:647 matchFiles (at 673a5f17d713;
@@ -1285,12 +1379,11 @@ impl SpecMatcher {
     // Go: vfs/vfsmatch/vfsmatch.go:695 (*SpecMatcher).MatchIndex
     /// Returns the index of the first matching pattern, or -1.
     pub fn match_index(&self, path: &str) -> i32 {
-        for (i, p) in self.patterns.iter().enumerate() {
-            if p.matches(path) {
-                return i as i32;
-            }
-        }
-        -1
+        self.patterns
+            .iter()
+            .position(|p| p.matches(path))
+            .and_then(|i| i32::try_from(i).ok())
+            .unwrap_or(-1)
     }
 }
 
@@ -1322,6 +1415,14 @@ pub fn new_spec_matcher(
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod tests {
     use super::*;
 
@@ -1405,7 +1506,7 @@ mod tests {
             seed ^= seed << 13;
             seed ^= seed >> 7;
             seed ^= seed << 17;
-            (seed % n as u64) as usize
+            usize::try_from(seed % u64::try_from(n).unwrap()).unwrap()
         };
         let mut checked = 0;
         for round in 0..400 {

@@ -982,10 +982,10 @@ fn strings(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| s.to_string()).collect()
 }
 
-fn common_parents(paths: &[&str], min_components: i32) -> (Vec<String>, Vec<String>) {
+fn common_parents(paths: &[&str], min_components: usize) -> (Vec<String>, Vec<String>) {
     let (got, ignored) = tspath::get_common_parents(
         &strings(paths),
-        min_components,
+        std::num::NonZeroUsize::new(min_components).expect("Go requires at least 1"),
         &tspath::get_path_components,
         &ComparePathsOptions::default(),
     );

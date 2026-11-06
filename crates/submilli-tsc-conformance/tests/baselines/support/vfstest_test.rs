@@ -1179,12 +1179,9 @@ fn test_iofs() {
     }
 
     // t.Run("ReadFileUnrooted")
-    assert_panics(
-        || {
-            fs.read_file("bar");
-        },
-        r#"vfs: path "bar" is not absolute"#,
-    );
+    // PORT: Go panics ("vfs: path \"bar\" is not absolute"); here a relative
+    // path has no root file system and reads as missing (D-079).
+    assert_eq!(fs.read_file("bar"), (String::new(), false));
 
     // t.Run("FileExists")
     {

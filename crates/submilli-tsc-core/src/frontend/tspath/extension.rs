@@ -83,7 +83,6 @@ pub const EXTENSIONS_NOT_SUPPORTING_EXTENSIONLESS_RESOLUTION: &[&str] = &[
 
 // Go: tspath/extension.go:39 ExtensionIsTs
 pub fn extension_is_ts(ext: &str) -> bool {
-    let b = ext.as_bytes();
     ext == EXTENSION_TS
         || ext == EXTENSION_TSX
         || ext == EXTENSION_DTS
@@ -91,7 +90,7 @@ pub fn extension_is_ts(ext: &str) -> bool {
         || ext == EXTENSION_DMTS
         || ext == EXTENSION_CTS
         || ext == EXTENSION_DCTS
-        || b.len() >= 7 && &b[..3] == b".d." && &b[b.len() - 3..] == b".ts"
+        || ext.len() >= 7 && ext.starts_with(".d.") && ext.ends_with(".ts")
 }
 
 // Go: tspath/extension.go:43 extensionsToRemove
@@ -147,8 +146,20 @@ pub fn try_get_extension_from_path(p: &str) -> &'static str {
 }
 
 // Go: tspath/extension.go:75 RemoveExtension
+// PORT: Go cuts `len(extension)` bytes off the end and panics when that is
+// past the start. Every caller passes an extension it found at the end of
+// `path`, so the cut is on a char boundary; were it not, `path` is kept.
 pub fn remove_extension<'a>(path: &'a str, extension: &str) -> &'a str {
-    &path[..path.len() - extension.len()]
+    cut_suffix_length(path, extension.len())
+}
+
+/// `path` without its last `length` bytes, or `path` itself when that cut is
+/// before its start or inside a char (see `remove_extension`).
+fn cut_suffix_length(path: &str, length: usize) -> &str {
+    path.len()
+        .checked_sub(length)
+        .and_then(|end| path.get(..end))
+        .unwrap_or(path)
 }
 
 // Go: tspath/extension.go:79 FileExtensionIsOneOf
@@ -222,10 +233,13 @@ fn get_declaration_file_extension_from_normalized(file_name: &str) -> &str {
     if base.ends_with(EXTENSION_TS) {
         let bytes = base.as_bytes();
         // Go: strings.Index(base, ".d.")
-        if let Some(index) =
-            memchr::memchr_iter(b'.', bytes).find(|&i| bytes[i + 1..].starts_with(b"d."))
-        {
-            return &base[index..];
+        if let Some(index) = memchr::memchr_iter(b'.', bytes).find(|&i| {
+            bytes
+                .get(i.saturating_add(1)..)
+                .is_some_and(|after| after.starts_with(b"d."))
+        }) {
+            // `index` is a '.', so it starts a char.
+            return base.get(index..).unwrap_or_default();
         }
     }
     ""
@@ -265,7 +279,8 @@ pub fn change_any_extension(
 ) -> String {
     let pathext = get_any_extension_from_path(path, extensions, ignore_case);
     if !pathext.is_empty() {
-        let result = &path[..path.len() - pathext.len()];
+        // `pathext` ends `path`, which it was taken from.
+        let result = cut_suffix_length(path, pathext.len());
         if ext.is_empty() {
             return result.to_string();
         }
@@ -301,7 +316,11 @@ pub fn change_full_extension(path: &str, new_extension: &str) -> String {
         } else {
             new_extension.to_string()
         };
-        return format!("{}{ext}", &path[..path.len() - declaration_extension.len()]);
+        // `declaration_extension` ends `path`, which it was taken from.
+        return format!(
+            "{}{ext}",
+            cut_suffix_length(path, declaration_extension.len())
+        );
     }
     change_extension(path, new_extension)
 }

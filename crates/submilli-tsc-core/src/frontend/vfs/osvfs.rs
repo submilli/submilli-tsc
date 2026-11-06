@@ -16,7 +16,6 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 #[cfg(unix)]
 use std::os::unix::fs::FileTypeExt;
 use std::path::{Path as OsPath, PathBuf};
-use std::sync::OnceLock;
 use std::time::SystemTime;
 
 // PORT: a Go path is a Go string, so it can hold any bytes, and Go passes
@@ -129,7 +128,8 @@ pub fn getwd_error_text(err: &io::Error) -> String {
 // Go: os.go:31 FS
 // FS creates a new FS from the OS file system.
 // PORT: the Go package function `osvfs.FS` is `osvfs_fs`. Go returns one
-// package-level value; `OsFs` has no state, so this makes one per call.
+// package-level value, made at package init; the port makes one per call,
+// which probes the case sensitivity then.
 pub fn osvfs_fs() -> Rc<dyn Fs> {
     // Go: os.go:35 osVFS
     Rc::new(OsFs {
@@ -137,6 +137,7 @@ pub fn osvfs_fs() -> Rc<dyn Fs> {
             root_for: os_dir_fs,
             is_reparse_point: Some(is_reparse_point),
         },
+        case_sensitive: is_file_system_case_sensitive(),
     })
 }
 
@@ -152,6 +153,8 @@ fn is_reparse_point(path: &str) -> bool {
 // Go: os.go:42 osFS
 pub struct OsFs {
     common: Common,
+    /// Go `fileSystemCaseSensitivity`, probed when the value is made.
+    case_sensitive: bool,
 }
 
 // Go: os.go:95 errNetworkPath (ts#64832)
@@ -164,33 +167,28 @@ fn err_network_path() -> FsError {
 
 // Go: os.go:47 fileSystemCaseSensitivity
 // We do this right at startup to minimize the chance that executable gets moved or deleted.
-// PORT: Go computes this in package init. The port computes it on first use.
+// PORT: Go computes this in package init, once for the process; the port
+// asks when it makes an `OsFs` (`osvfs_fs`), so nothing is held for the
+// process. Go panics when the executable path is unknown or the stat fails
+// for another reason than a missing file; the port then counts the file
+// system as case sensitive, the answer Go gives when the swapped name is
+// missing (D-079).
 fn is_file_system_case_sensitive() -> bool {
-    static VALUE: OnceLock<bool> = OnceLock::new();
-    *VALUE.get_or_init(|| {
-        // win32/win64 are case insensitive platforms
-        if cfg!(windows) {
-            return false;
-        }
+    // win32/win64 are case insensitive platforms
+    if cfg!(windows) {
+        return false;
+    }
 
-        // As a proxy for case-insensitivity, we check if the current executable exists under a different case.
-        // This is not entirely correct, since different OSs can have differing case sensitivity in different paths,
-        // but this is largely good enough for our purposes (and what sys.ts used to do with __filename).
-        let exe = match crate::frontend::osutil::executable() {
-            Ok(exe) => exe,
-            Err(err) => panic!("vfs: failed to get executable path: {err}"),
-        };
+    // As a proxy for case-insensitivity, we check if the current executable exists under a different case.
+    // This is not entirely correct, since different OSs can have differing case sensitivity in different paths,
+    // but this is largely good enough for our purposes (and what sys.ts used to do with __filename).
+    let Ok(exe) = crate::frontend::osutil::executable() else {
+        return true;
+    };
 
-        // If the current executable exists under a different case, we must be case-insensitive.
-        let swapped = swap_case(&exe);
-        if let Err(err) = std::fs::metadata(os_path(&swapped)) {
-            if err.kind() == io::ErrorKind::NotFound {
-                return true;
-            }
-            panic!("vfs: failed to stat {swapped:?}: {err}");
-        }
-        false
-    })
+    // If the current executable exists under a different case, we must be case-insensitive.
+    let swapped = swap_case(&exe);
+    std::fs::metadata(os_path(&swapped)).is_err()
 }
 
 // Go: os.go:78 swapCase
@@ -231,7 +229,7 @@ fn simple_to_lower(r: char) -> char {
 impl Fs for OsFs {
     // Go: os.go:89 CaseSensitivity
     fn use_case_sensitive_file_names(&self) -> bool {
-        is_file_system_case_sensitive()
+        self.case_sensitive
     }
 
     // Go: os.go:97 ReadFile (ts#64832)
@@ -321,15 +319,28 @@ impl Fs for OsFs {
                 tv_nsec: UTIME_OMIT,
             },
             Some(time) => {
+                // PORT: a time past `i64::MAX` seconds from the epoch counts
+                // as that (Go's nanosecond count would overflow first).
                 let (sec, nsec) = match time.duration_since(SystemTime::UNIX_EPOCH) {
-                    Ok(d) => (d.as_secs() as i64, i64::from(d.subsec_nanos())),
+                    Ok(d) => (
+                        i64::try_from(d.as_secs()).unwrap_or(i64::MAX),
+                        i64::from(d.subsec_nanos()),
+                    ),
                     Err(err) => {
+                        // Before the epoch: the seconds round down and the
+                        // nanoseconds are what is left, as in Go.
                         let d = err.duration();
-                        let (sec, nsec) = (-(d.as_secs() as i64), -i64::from(d.subsec_nanos()));
-                        if nsec < 0 {
-                            (sec - 1, nsec + 1_000_000_000)
+                        let sec = i64::try_from(d.as_secs())
+                            .unwrap_or(i64::MAX)
+                            .saturating_neg();
+                        let nanos = i64::from(d.subsec_nanos());
+                        if nanos > 0 {
+                            (
+                                sec.saturating_sub(1),
+                                1_000_000_000_i64.saturating_sub(nanos),
+                            )
                         } else {
-                            (sec, nsec)
+                            (sec, 0)
                         }
                     }
                 };
@@ -401,7 +412,8 @@ pub fn os_mod_times_of_non_links<'a>(
             if is_network_path(path) {
                 Some(None)
             } else {
-                local.next().expect("one mtime per local path")
+                // `mod_times` gives one answer per local path.
+                local.next().unwrap_or_default()
             }
         })
         .collect()
@@ -433,7 +445,9 @@ fn mod_times<'a>(paths: impl IntoIterator<Item = &'a str>) -> Vec<Option<Option<
         if let Some(slash) = path.rfind('/')
             && path.len() < PATH_MAX
         {
-            let (dir_name, name) = (&path[..slash.max(1)], &path[slash + 1..]);
+            // `slash` is a '/', so both cuts are on char boundaries.
+            let dir_name = path.get(..slash.max(1)).unwrap_or_default();
+            let name = path.get(slash.saturating_add(1)..).unwrap_or_default();
             if dir.as_ref().is_none_or(|(open, _)| *open != dir_name) {
                 let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
                 let fd = openat(CWD, &*os_path(dir_name), flags, Mode::empty()).ok();
@@ -632,7 +646,7 @@ fn windows_localize(path: &str) -> bool {
 #[cfg(windows)]
 fn is_reserved_name(name: &str) -> bool {
     // Device names can have arbitrary trailing characters following a dot or colon.
-    let base = &name[..name.find([':', '.']).unwrap_or(name.len())];
+    let base = name.split([':', '.']).next().unwrap_or(name);
     // Trailing spaces in the last path element are ignored.
     let base = base.trim_end_matches(' ');
     if !is_reserved_base_name(base) {
@@ -648,17 +662,20 @@ fn is_reserved_name(name: &str) -> bool {
 #[cfg(windows)]
 fn is_reserved_base_name(name: &str) -> bool {
     let bytes = name.as_bytes();
-    if bytes.len() >= 3 {
-        let upper = bytes[..3].to_ascii_uppercase();
-        if bytes.len() == 3 && matches!(&upper[..], b"CON" | b"PRN" | b"AUX" | b"NUL") {
+    if let Some((head, tail)) = bytes.split_at_checked(3) {
+        let upper = head.to_ascii_uppercase();
+        if tail.is_empty() && matches!(&upper[..], b"CON" | b"PRN" | b"AUX" | b"NUL") {
             return true;
         }
-        if bytes.len() >= 4 && matches!(&upper[..], b"COM" | b"LPT") {
-            if bytes.len() == 4 && (b'1'..=b'9').contains(&bytes[3]) {
+        if !tail.is_empty() && matches!(&upper[..], b"COM" | b"LPT") {
+            if let [b'1'..=b'9'] = tail {
                 return true;
             }
             // Superscript ¹, ², and ³ are considered numbers as well.
-            return matches!(&name[3..], "\u{b2}" | "\u{b3}" | "\u{b9}");
+            return matches!(
+                name.get(3..).unwrap_or_default(),
+                "\u{b2}" | "\u{b3}" | "\u{b9}"
+            );
         }
     }
     // Passing CONIN$ or CONOUT$ to CreateFile opens a console handle.
@@ -892,26 +909,55 @@ pub fn os_mkdir_all(path: &str, perm: u32) -> Result<(), FsError> {
     // Extract the parent folder from path by first removing any trailing
     // path separator and then scanning backward until finding a path
     // separator or reaching the beginning of the string.
-    let p = path.as_bytes();
-    let mut i = p.len() as isize - 1;
-    while i >= 0 && is_path_separator(p[i as usize]) {
-        i -= 1;
-    }
-    while i >= 0 && !is_path_separator(p[i as usize]) {
-        i -= 1;
-    }
-    if i < 0 {
-        i = 0;
-    }
-
     // If there is a parent directory, and it is not the volume name,
     // recurse to ensure parent directory exists.
-    let parent = &path[..i as usize];
-    if parent.len() > volume_name_len(path) {
-        os_mkdir_all(parent, perm)?;
+    // PORT: Go recurses on the parent; the port walks up in a loop to the
+    // first directory that exists (or the volume), then makes the missing
+    // ones from the top down, as Go's calls return: the same stats and
+    // mkdirs in the same order, with no recursion on the path's depth.
+    let mut missing = vec![path];
+    let mut current = path;
+    loop {
+        let parent = parent_directory(current);
+        if parent.len() <= volume_name_len(current) {
+            break;
+        }
+        match std::fs::metadata(os_path(parent)) {
+            Ok(dir) if dir.is_dir() => break,
+            Ok(_) => {
+                return Err(FsError::path(
+                    "mkdir",
+                    parent,
+                    io::Error::from_raw_os_error(ENOTDIR),
+                ));
+            }
+            Err(_) => {
+                missing.push(parent);
+                current = parent;
+            }
+        }
     }
 
     // Parent now exists; invoke Mkdir and use its result.
+    for directory in missing.into_iter().rev() {
+        os_mkdir(directory, perm)?;
+    }
+    Ok(())
+}
+
+/// The parent that Go's `MkdirAll` makes first: `path` without its trailing
+/// separators and then its last element (no separator left: "").
+fn parent_directory(path: &str) -> &str {
+    let is_separator = |c: char| u8::try_from(c).is_ok_and(is_path_separator);
+    let without_trailing = path.trim_end_matches(is_separator);
+    let parent_end = without_trailing.rfind(is_separator).unwrap_or(0);
+    // A separator is ASCII, so the cut is on a char boundary.
+    path.get(..parent_end).unwrap_or_default()
+}
+
+// Go: os/path.go:19 MkdirAll, the `Mkdir` of one directory whose parent
+// exists.
+fn os_mkdir(path: &str, perm: u32) -> Result<(), FsError> {
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, perm);
@@ -954,8 +1000,7 @@ fn ends_with_dot(path: &str) -> bool {
     if path == "." {
         return true;
     }
-    let b = path.as_bytes();
-    b.len() >= 2 && b[b.len() - 1] == b'.' && b[b.len() - 2] == b'/'
+    path.ends_with("/.")
 }
 
 // Go: path/filepath/path.go FromSlash
@@ -1005,58 +1050,55 @@ pub fn filepath_clean(path: &str) -> String {
     if path.is_empty() {
         return ".".to_string();
     }
-    let p = path.as_bytes();
-    let rooted = p[0] == b'/';
-    let n = p.len();
+    let rooted = path.starts_with('/');
 
     // Invariants:
-    //	reading from path; r is index of next byte to process.
-    //	writing to out; w is index of next byte to write.
+    //	reading from path; `rest` is what is left to process.
+    //	writing to out.
     //	dotdot is index in out where .. must stop, either because
     //		it is the leading slash or it is a leading ../../.. prefix.
-    let mut out: Vec<u8> = Vec::with_capacity(n);
-    let (mut r, mut dotdot) = (0usize, 0usize);
+    // PORT: Go keeps the read index `r`; the port keeps the rest.
+    let mut out: Vec<u8> = Vec::with_capacity(path.len());
+    let mut rest = path.as_bytes();
+    let mut dotdot = 0usize;
     if rooted {
         out.push(b'/');
-        r = 1;
+        rest = rest.get(1..).unwrap_or_default();
         dotdot = 1;
     }
 
-    while r < n {
-        if p[r] == b'/' {
+    while !rest.is_empty() {
+        match rest {
             // empty path element
-            r += 1;
-        } else if p[r] == b'.' && (r + 1 == n || p[r + 1] == b'/') {
+            [b'/', after @ ..] => rest = after,
             // . element
-            r += 1;
-        } else if p[r] == b'.' && p[r + 1] == b'.' && (r + 2 == n || p[r + 2] == b'/') {
+            [b'.'] | [b'.', b'/', ..] => rest = rest.get(1..).unwrap_or_default(),
             // .. element: remove to last /
-            r += 2;
-            if out.len() > dotdot {
-                // can backtrack
-                let mut w = out.len() - 1;
-                while w > dotdot && out[w] != b'/' {
-                    w -= 1;
+            [b'.', b'.'] | [b'.', b'.', b'/', ..] => {
+                rest = rest.get(2..).unwrap_or_default();
+                if out.len() > dotdot {
+                    // can backtrack
+                    out.truncate(backtrack_end(&out, dotdot, |c| c == b'/'));
+                } else if !rooted {
+                    // cannot backtrack, but not rooted, so append .. element.
+                    if !out.is_empty() {
+                        out.push(b'/');
+                    }
+                    out.extend_from_slice(b"..");
+                    dotdot = out.len();
                 }
-                out.truncate(w);
-            } else if !rooted {
-                // cannot backtrack, but not rooted, so append .. element.
-                if !out.is_empty() {
+            }
+            _ => {
+                // real path element.
+                // add slash if needed
+                if (rooted && out.len() != 1) || (!rooted && !out.is_empty()) {
                     out.push(b'/');
                 }
-                out.extend_from_slice(b"..");
-                dotdot = out.len();
-            }
-        } else {
-            // real path element.
-            // add slash if needed
-            if (rooted && out.len() != 1) || (!rooted && !out.is_empty()) {
-                out.push(b'/');
-            }
-            // copy element
-            while r < n && p[r] != b'/' {
-                out.push(p[r]);
-                r += 1;
+                // copy element
+                let end = memchr::memchr(b'/', rest).unwrap_or(rest.len());
+                let (element, after) = rest.split_at_checked(end).unwrap_or((rest, &[]));
+                out.extend_from_slice(element);
+                rest = after;
             }
         }
     }
@@ -1070,6 +1112,16 @@ pub fn filepath_clean(path: &str) -> String {
         .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned())
 }
 
+/// Where Go's `Clean` cuts `out` for a ".." element that can backtrack (Go
+/// `w := len(out) - 1; for w > dotdot && !isSeparator(out[w]) { w-- }`): the
+/// last separator after `dotdot`, or `dotdot`.
+fn backtrack_end(out: &[u8], dotdot: usize, is_separator: impl Fn(u8) -> bool) -> usize {
+    let after_dotdot = dotdot.saturating_add(1);
+    out.get(after_dotdot..)
+        .and_then(|tail| tail.iter().rposition(|&c| is_separator(c)))
+        .map_or(dotdot, |i| i.saturating_add(after_dotdot))
+}
+
 // Go: internal/filepathlite/path.go Clean (windows)
 // PORT: Go standard library (go1.27 internal/filepathlite, path_windows.go
 // for the volume name and postClean). Go's `lazybuf` is `out` plus
@@ -1080,58 +1132,60 @@ pub fn filepath_clean(path: &str) -> String {
     const SEPARATOR: u8 = b'\\';
     let original_path = path;
     let vol_len = filepath_volume_name_len(path.as_bytes());
-    let p = &path.as_bytes()[vol_len..];
-    if p.is_empty() {
-        let o = original_path.as_bytes();
-        if vol_len > 1 && win_is_path_separator(o[0]) && win_is_path_separator(o[1]) {
+    // The volume name ends at an ASCII byte or the end.
+    let (volume, p) = path
+        .as_bytes()
+        .split_at_checked(vol_len)
+        .unwrap_or((&[], path.as_bytes()));
+    let Some(&first) = p.first() else {
+        if vol_len > 1
+            && let [o0, o1, ..] = original_path.as_bytes()
+            && win_is_path_separator(*o0)
+            && win_is_path_separator(*o1)
+        {
             // should be UNC
             return original_path.replace('/', "\\");
         }
         return format!("{original_path}.");
-    }
-    let rooted = win_is_path_separator(p[0]);
+    };
+    let rooted = win_is_path_separator(first);
 
     // Invariants:
-    //	reading from path; r is index of next byte to process.
-    //	writing to buf; w is index of next byte to write.
+    //	reading from path; `rest` is what is left to process.
+    //	writing to buf.
     //	dotdot is index in buf where .. must stop, either because
     //		it is the leading slash or it is a leading ../../.. prefix.
-    let n = p.len();
-    let mut out: Vec<u8> = Vec::with_capacity(n);
+    // PORT: Go keeps the read index `r`; the port keeps the rest.
+    let mut out: Vec<u8> = Vec::with_capacity(p.len());
     let mut changed = false;
     let append = |out: &mut Vec<u8>, changed: &mut bool, c: u8| {
-        if !*changed && (out.len() >= n || p[out.len()] != c) {
+        if !*changed && p.get(out.len()) != Some(&c) {
             *changed = true;
         }
         out.push(c);
     };
-    let (mut r, mut dotdot) = (0usize, 0usize);
+    let mut rest = p;
+    let mut dotdot = 0usize;
     if rooted {
         append(&mut out, &mut changed, SEPARATOR);
-        r = 1;
+        rest = rest.get(1..).unwrap_or_default();
         dotdot = 1;
     }
 
-    while r < n {
-        if win_is_path_separator(p[r]) {
+    let separator_or_end = |bytes: &[u8]| bytes.first().is_none_or(|&c| win_is_path_separator(c));
+    while let Some(&c) = rest.first() {
+        if win_is_path_separator(c) {
             // empty path element
-            r += 1;
-        } else if p[r] == b'.' && (r + 1 == n || win_is_path_separator(p[r + 1])) {
+            rest = rest.get(1..).unwrap_or_default();
+        } else if c == b'.' && separator_or_end(rest.get(1..).unwrap_or_default()) {
             // . element
-            r += 1;
-        } else if p[r] == b'.'
-            && p[r + 1] == b'.'
-            && (r + 2 == n || win_is_path_separator(p[r + 2]))
-        {
+            rest = rest.get(1..).unwrap_or_default();
+        } else if rest.starts_with(b"..") && separator_or_end(rest.get(2..).unwrap_or_default()) {
             // .. element: remove to last separator
-            r += 2;
+            rest = rest.get(2..).unwrap_or_default();
             if out.len() > dotdot {
                 // can backtrack
-                let mut w = out.len() - 1;
-                while w > dotdot && !win_is_path_separator(out[w]) {
-                    w -= 1;
-                }
-                out.truncate(w);
+                out.truncate(backtrack_end(&out, dotdot, win_is_path_separator));
             } else if !rooted {
                 // cannot backtrack, but not rooted, so append .. element.
                 if !out.is_empty() {
@@ -1148,10 +1202,15 @@ pub fn filepath_clean(path: &str) -> String {
                 append(&mut out, &mut changed, SEPARATOR);
             }
             // copy element
-            while r < n && !win_is_path_separator(p[r]) {
-                append(&mut out, &mut changed, p[r]);
-                r += 1;
+            let end = rest
+                .iter()
+                .position(|&c| win_is_path_separator(c))
+                .unwrap_or(rest.len());
+            let (element, after) = rest.split_at_checked(end).unwrap_or((rest, &[]));
+            for &c in element {
+                append(&mut out, &mut changed, c);
             }
+            rest = after;
         }
     }
 
@@ -1161,29 +1220,32 @@ pub fn filepath_clean(path: &str) -> String {
     }
 
     // postClean: avoid creating absolute paths on Windows
+    let mut prefix: &[u8] = &[];
     if vol_len == 0 && changed {
         // If a ':' appears in the path element at the start of a path,
         // insert a .\ at the beginning to avoid converting relative paths
         // like a/../c: into c:.
-        let first = out
-            .iter()
-            .position(|&c| win_is_path_separator(c))
-            .unwrap_or(out.len());
-        if out[..first].contains(&b':') {
-            out.splice(0..0, [b'.', SEPARATOR]);
-        } else if out.len() >= 3
-            && win_is_path_separator(out[0])
-            && out[1] == b'?'
-            && out[2] == b'?'
+        let first_element = out
+            .split(|&c| win_is_path_separator(c))
+            .next()
+            .unwrap_or_default();
+        if first_element.contains(&b':') {
+            prefix = b".\\";
+        } else if let [c0, b'?', b'?', ..] = out.as_slice()
+            && win_is_path_separator(*c0)
         {
             // If a path begins with \??\, insert a \. at the beginning
             // to avoid converting paths like \a\..\??\c:\x into \??\c:\x
             // (equivalent to c:\x).
-            out.splice(0..0, [SEPARATOR, b'.']);
+            prefix = b"\\.";
         }
     }
 
-    let mut result = original_path.as_bytes()[..vol_len].to_vec();
+    // PORT: Go inserts the prefix in `out`; the port writes it between the
+    // volume and `out`, which gives the same bytes (the volume is empty
+    // then).
+    let mut result = volume.to_vec();
+    result.extend_from_slice(prefix);
     result.extend_from_slice(&out);
     // FromSlash. The cuts are at ASCII bytes, so the bytes stay UTF-8.
     String::from_utf8(result)
@@ -1200,7 +1262,7 @@ pub fn win_is_path_separator(c: u8) -> bool {
 // Go: internal/filepathlite/path_windows.go volumeNameLen
 #[cfg(windows)]
 pub fn filepath_volume_name_len(path: &[u8]) -> usize {
-    if path.len() >= 2 && path[1] == b':' {
+    if path.get(1) == Some(&b':') {
         // Path starts with a drive letter.
         //
         // Not all Windows functions necessarily enforce the requirement that
@@ -1210,7 +1272,7 @@ pub fn filepath_volume_name_len(path: &[u8]) -> usize {
         // in which case the "drive letter" might be multiple bytes long.
         return 2;
     }
-    if path.is_empty() || !win_is_path_separator(path[0]) {
+    if path.first().is_none_or(|&c| !win_is_path_separator(c)) {
         // Path does not have a volume component.
         return 0;
     }
@@ -1223,7 +1285,8 @@ pub fn filepath_volume_name_len(path: &[u8]) -> usize {
         if path.len() == 3 {
             return 3; // exactly \\., \\?, or \??
         }
-        if win_path_has_prefix_fold(&path[4..], b"UNC") {
+        let after_prefix = path.get(4..).unwrap_or_default();
+        if win_path_has_prefix_fold(after_prefix, b"UNC") {
             // We're going to treat the UNC host and share as part of the volume
             // prefix for historical reasons, but this isn't really principled;
             // Windows's own GetFullPathName will happily remove the first
@@ -1234,12 +1297,15 @@ pub fn filepath_volume_name_len(path: &[u8]) -> usize {
         // We treat the next component after the device prefix as
         // part of the volume name, which means Clean(`\\?\c:\`)
         // won't remove the trailing \. (See #64028.)
-        return match win_cut_path(&path[4..]) {
+        return match win_cut_path(after_prefix) {
             None => win_valid_volume_name_len(path, path.len()),
-            Some((_, rest)) => win_valid_volume_name_len(path, path.len() - rest.len() - 1),
+            Some((_, rest)) => win_valid_volume_name_len(
+                path,
+                path.len().saturating_sub(rest.len()).saturating_sub(1),
+            ),
         };
     }
-    if path.len() >= 2 && win_is_path_separator(path[1]) {
+    if path.get(1).is_some_and(|&c| win_is_path_separator(c)) {
         // Path starts with \\, and is a UNC path.
         return win_valid_volume_name_len(path, win_unc_len(path, 2));
     }
@@ -1249,7 +1315,7 @@ pub fn filepath_volume_name_len(path: &[u8]) -> usize {
 // Go: internal/filepathlite/path_windows.go validVolumeNameLen
 #[cfg(windows)]
 fn win_valid_volume_name_len(path: &[u8], n: usize) -> usize {
-    let mut p = &path[..n];
+    let mut p = path.get(..n).unwrap_or(path);
     while !p.is_empty() {
         let (part, rest) = win_cut_path(p).unwrap_or((p, &[]));
         if part == b".." {
@@ -1266,22 +1332,19 @@ fn win_valid_volume_name_len(path: &[u8], n: usize) -> usize {
 // If s is longer than prefix, then s[len(prefix)] must be a path separator.
 #[cfg(windows)]
 fn win_path_has_prefix_fold(s: &[u8], prefix: &[u8]) -> bool {
-    if s.len() < prefix.len() {
+    let Some((head, tail)) = s.split_at_checked(prefix.len()) else {
         return false;
-    }
-    for i in 0..prefix.len() {
-        if win_is_path_separator(prefix[i]) {
-            if !win_is_path_separator(s[i]) {
+    };
+    for (&p, &c) in prefix.iter().zip(head) {
+        if win_is_path_separator(p) {
+            if !win_is_path_separator(c) {
                 return false;
             }
-        } else if prefix[i].to_ascii_uppercase() != s[i].to_ascii_uppercase() {
+        } else if p.to_ascii_uppercase() != c.to_ascii_uppercase() {
             return false;
         }
     }
-    if s.len() > prefix.len() && !win_is_path_separator(s[prefix.len()]) {
-        return false;
-    }
-    true
+    tail.first().is_none_or(|&c| win_is_path_separator(c))
 }
 
 // Go: internal/filepathlite/path_windows.go uncLen
@@ -1290,16 +1353,12 @@ fn win_path_has_prefix_fold(s: &[u8], prefix: &[u8]) -> bool {
 // for example, for "//host/share", the prefixLen is len("//")==2.
 #[cfg(windows)]
 fn win_unc_len(path: &[u8], prefix_len: usize) -> usize {
-    let mut count = 0;
-    for (i, &c) in path.iter().enumerate().skip(prefix_len) {
-        if win_is_path_separator(c) {
-            count += 1;
-            if count == 2 {
-                return i;
-            }
-        }
-    }
-    path.len()
+    path.iter()
+        .enumerate()
+        .skip(prefix_len)
+        .filter(|&(_, &c)| win_is_path_separator(c))
+        .nth(1)
+        .map_or(path.len(), |(i, _)| i)
 }
 
 // Go: internal/filepathlite/path_windows.go cutPath
@@ -1308,10 +1367,19 @@ fn win_unc_len(path: &[u8], prefix_len: usize) -> usize {
 #[cfg(windows)]
 fn win_cut_path(path: &[u8]) -> Option<(&[u8], &[u8])> {
     let i = path.iter().position(|&c| win_is_path_separator(c))?;
-    Some((&path[..i], &path[i + 1..]))
+    let (before, separator_and_after) = path.split_at_checked(i)?;
+    Some((before, separator_and_after.get(1..)?))
 }
 
 #[cfg(all(test, windows))]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod windows_tests {
     use super::{is_reserved_name, windows_localize};
 
@@ -1339,9 +1407,72 @@ mod windows_tests {
 }
 
 #[cfg(all(test, unix))]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    /// `os_mkdir_all` walks up to the first directory that exists and makes
+    /// the rest from the top (Go recurses, D-079); a file on the way is
+    /// ENOTDIR at that file, and a deep chain makes every level.
+    #[test]
+    fn mkdir_all_makes_each_missing_parent() {
+        let dir =
+            std::env::temp_dir().join(format!("submilli_tsc_mkdir_all_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let base = value_form_from_os(dir.clone());
+        let deep = format!("{base}/{}", vec!["d"; 200].join("/"));
+        os_mkdir_all(&deep, 0o777).unwrap();
+        assert!(std::fs::metadata(os_path(&deep)).unwrap().is_dir());
+        os_mkdir_all(&format!("{deep}/"), 0o777).unwrap();
+
+        std::fs::write(dir.join("file"), "").unwrap();
+        let err = os_mkdir_all(&format!("{base}/file/a/b"), 0o777).unwrap_err();
+        match err {
+            FsError::Path { op, path, err } => {
+                assert_eq!(
+                    (op, path.as_str()),
+                    ("mkdir", format!("{base}/file").as_str())
+                );
+                assert_eq!(err.raw_os_error(), Some(ENOTDIR));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(parent_directory("/a/b//"), "/a");
+        assert_eq!(parent_directory("/a"), "");
+        assert_eq!(parent_directory("a"), "");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The walk up of `os_mkdir_all` is a loop: 3,000 missing levels (past
+    /// any `PATH_MAX`, so the mkdir fails) end in an error on a 256 KiB
+    /// thread, where Go's recursion overflowed it.
+    #[test]
+    fn mkdir_all_walks_deep_paths_without_recursion() {
+        let dir =
+            std::env::temp_dir().join(format!("submilli_tsc_mkdir_deep_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let deep = format!(
+            "{}/{}",
+            value_form_from_os(dir.clone()),
+            vec!["d"; 3_000].join("/")
+        );
+        let worker = std::thread::Builder::new()
+            .stack_size(256 << 10)
+            .spawn(move || os_mkdir_all(&deep, 0o777).is_err())
+            .unwrap();
+        assert!(worker.join().unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     // PORT: not in Go. Go `os.Chtimes` (utimensat on the path) sets the
     // mtime of a file that its owner cannot read; so does `chtimes`. The
