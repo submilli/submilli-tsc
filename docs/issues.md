@@ -122,8 +122,12 @@ fixes an entry removes it in the same change. IDs are never reused.
   parser levels (a type literal enters two), far below these depths. A tree is still
   deeper than that where the parser builds it in a loop (`a.b.c...`, `a + a + ...`,
   `T[][]...`), so the checker's recursions over such chains keep this issue open.
-- Owner: SAF-013 (the checker's own bound), with SAF-005 for the binder's walks,
-  choosing their limits from frame sizes measured at the documented stack.
+- Since SAF-005 (D-072) the binder's walk counts its levels against `MAX_BIND_DEPTH`
+  (4,096), measured at most 1,055 B a level in release and 2,048 B unoptimized, and
+  its walks along chains are loops: the binder no longer recurses past the bound,
+  and once it latches the limit the checker does not run.
+- Owner: SAF-013 (the checker's own bound), choosing its limits from frame sizes
+  measured at the documented stack.
 
 ## I-012 — Deep object literals and long member chains take minutes
 
@@ -136,8 +140,10 @@ fixes an entry removes it in the same change. IDs are never reused.
   9.2 s and 5.7 s at 50,000, and ARC-002 did not end in 10 minutes at 2,000,000.
 - Pin behavior: not measured; the product must end such input within its budget.
 - Since SAF-003 (D-070) the 20,000-deep object literal ends in the parser's nesting
-  limit (`STC0002`). Member chains and array types are parsed in loops, not nested,
-  so they stay as they were.
+  limit (`STC0002`). Member chains and array types are parsed in loops, not nested.
+- Since SAF-005 (D-072) a chain of more than about 4,090 links ends in the binder's
+  depth limit (`STC0002`) before the checker runs, and the binder's own scans of a
+  chain (each link tested over the rest) are charged to `MAX_BIND_WORK`.
 - Owner: SAF-012 (expressions), charging a work limit of the program's `Budget`
   (SAF-002, D-069) with a maximum measured there.
 
@@ -229,4 +235,39 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Pin behavior: the same recursion (`ast.go` `SubtreeFacts`); not reached by the checker.
 - Owner: CLN-004, which deletes the tree queries with no production caller; a caller
   that appears first makes the subtree facts walk a loop.
+
+## I-021 — A limit located at a node points at its leading trivia
+
+- Repro: `declare const a: any;\nlet x = a.a.a...;` with more than 4,096 links,
+  checked with `submilli-tsc check` (found by the SAF-005 review, 2026-11-06): the
+  `STC0002` of `Bound::BindDepth` is at line 2, column 8, the space after `=`, not
+  at the chain. `Bound::SyntaxVisitDepth` (SAF-004) is located the same way.
+- Observed: `ast::node_span` gives the node's `loc`, whose start includes the
+  leading trivia (Go's `node.Pos()`), where a diagnostic span starts at the token
+  (`get_error_range_for_node`, the pin's `scanner.GetErrorRangeForNode`).
+- Pin behavior: no such limit; the pin's diagnostics on a node skip its trivia.
+- Owner: DIA-001 (structured diagnostics: the primary span of a limit), locating a
+  limit at the node's first token.
+
+## I-022 — Many diagnostics on one long line are quadratic to render
+
+- Repro: one line `var x;` followed by `let x;` repeated 100,000 times (600 KB), or
+  `export {};` followed by `y;` repeated 300,000 times, checked with
+  `submilli-tsc check` (found by the SAF-005 review, 2026-11-06): 186 G and 554 G
+  instructions, where the bind alone takes 0.03 s (the first ends in the binder's
+  work limit before rendering since SAF-005; the second, with checker diagnostics,
+  does not).
+- Observed: `get_ecma_line_and_utf16_character_of_position`
+  (`scanner_util.rs`) walks from the start of the line for each rendered
+  diagnostic, so n diagnostics on a line of length L cost n × L.
+- Pin behavior: the same walk (Go `GetECMALineAndCharacterOfPosition` counts
+  UTF-16 units from the line start); read from the source, Go not run.
+- The same review round 8 measured the cost of a diagnostic once made: one
+  million strict-mode diagnostics (8 MB of `static;`) take 36 G instructions and
+  1.03 GB in the CLI to collect, sort and render (about 26,000 instructions each),
+  where the bind takes 0.1 s; so about 11 MB of such input passes the crash
+  corpus's slow line. Base not measured.
+- Owner: SAF-006 (the position conversion left in `scanner_util`, I-003, D-070),
+  bounding the walk or charging it, with a test on a long line; and a budget for the
+  diagnostics a program collects (count and bytes), with HRD-002.
 

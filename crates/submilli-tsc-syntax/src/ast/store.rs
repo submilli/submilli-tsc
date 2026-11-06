@@ -3971,12 +3971,11 @@ pub fn bind_store_records<'d>(
 /// half of `up`, the added flags in `flags`, and the `bind` word. Index with
 /// `NodeId::index()` of a node slot.
 // PORT: the bind is the only writer of a published record (see `NodeRecord`).
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct BindRecords<'a> {
     records: &'a [NodeRecord],
-    /// The `Ast` whose budget latches a broken invariant of a bind; `None`
-    /// only for the default value, which has no slot.
-    ast: Option<&'a Ast>,
+    /// The `Ast` whose budget latches a broken invariant of a bind.
+    ast: &'a Ast,
 }
 
 /// The records of published store file `file` for its bind. No slot, with an
@@ -3990,10 +3989,7 @@ pub fn bind_records(ast: &Ast, file: usize) -> BindRecords<'_> {
             &[]
         }
     };
-    BindRecords {
-        records,
-        ast: Some(ast),
-    }
+    BindRecords { records, ast }
 }
 
 impl<'a> BindRecords<'a> {
@@ -4003,7 +3999,7 @@ impl<'a> BindRecords<'a> {
         self.records.len()
     }
 
-    /// True for a file with no slots (only the default value).
+    /// True for a file with no slots (a file with no published records).
     #[must_use]
     pub fn is_empty(self) -> bool {
         self.records.is_empty()
@@ -4013,9 +4009,7 @@ impl<'a> BindRecords<'a> {
     #[cold]
     #[inline(never)]
     fn fail(self, message: impl Into<std::borrow::Cow<'static, str>>) {
-        if let Some(ast) = self.ast {
-            ast.fail(message);
-        }
+        self.ast.fail(message);
     }
 
     /// The record of slot `index`; `None`, with an internal error latched,
@@ -4049,12 +4043,10 @@ impl<'a> BindRecords<'a> {
         let Some(record) = self.record(index) else {
             return SymbolId::NIL;
         };
-        if let Some(ast) = self.ast {
-            ast.debug_ensure(
-                || record.is_node(),
-                "binder read of a slot that is not a node",
-            );
-        }
+        self.ast.debug_ensure(
+            || record.is_node(),
+            "binder read of a slot that is not a node",
+        );
         record.symbol()
     }
 
@@ -4109,12 +4101,10 @@ impl<'a> BindRecords<'a> {
     /// `BINDER_ADDED_FLAGS` (the record bits stay).
     #[inline]
     pub fn clear_flags(self, index: usize, flags: NodeFlags) {
-        if let Some(ast) = self.ast {
-            ast.debug_ensure(
-                || super::node::BINDER_ADDED_FLAGS.contains(flags),
-                "binder cleared flags outside BINDER_ADDED_FLAGS",
-            );
-        }
+        self.ast.debug_ensure(
+            || super::node::BINDER_ADDED_FLAGS.contains(flags),
+            "binder cleared flags outside BINDER_ADDED_FLAGS",
+        );
         if let Some(record) = self.record(index) {
             record
                 .flags

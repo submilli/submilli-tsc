@@ -246,8 +246,13 @@ series of the nested array literal and the optional chain (1,000 to 8,000);
 SAF-003's 20,000-deep arrows, type literals and conditional types; and the
 other bounds of SAF-003 (D-070): 100,000 nested regular-expression groups, a
 20,000-deep JSDoc type, a 20,000-term `**` chain, and 200,000 `import` words
-after a deep `import(` (the walk that a parse past its limit skips). Since SAF-003 the deep
-shapes end in the parser's nesting limit (`STC0002`). Invalid UTF-8 goes in as raw bytes and lone surrogates both as escapes and as
+after a deep `import(` (the walk that a parse past its limit skips); and SAF-005's
+member, call and `T[]` chains and a `||` condition (200,000 links each), which the
+parser builds in loops and the binder's depth bound or work allowance stops, and the
+other shapes of that allowance (a 50,000-case `switch`, 200,000 declarations of one
+name, 3,000 conflicting ones, 100,000 pattern parameters, long qualified names in
+type queries; D-072). Since SAF-003 the deep
+shapes end in the parser's nesting limit (`STC0002`), the chains in the binder's. Invalid UTF-8 goes in as raw bytes and lone surrogates both as escapes and as
 a UTF-16 file, since the CLI reads files. A canary shape with one type
 error must end `ok` and report TS2322, and a complete run must include it,
 or the check fails: it proves the

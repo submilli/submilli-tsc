@@ -303,6 +303,52 @@ def shapes():
         # Words that the module-reference walk visits after a parse that met
         # the nesting limit (SAF-003 review): the walk is skipped there.
         "import-words-after-limit": single("x = import(" + "(" * 5_000 + "a;\n" + "import;\n" * 200_000),
+        # Chains the parser builds in loops, which the binder's depth bound
+        # and its work allowance stop (SAF-005, D-072).
+        "member-chain-200000": single(chain("x = a", ".a", 200_000, ";\n")),
+        "or-condition-chain-200000": single(chain("if (a", " || a", 200_000, ") {}\n")),
+        # The binder's other scans that its work allowance stops (D-072).
+        "switch-cases-50000": single(
+            "switch (a) {\n" + numbered(50_000, lambda i: f"case {i}: y = {i}; break;\n") + "}\n"
+        ),
+        "redeclarations-200000": single("var x;\n" * 200_000),
+        "conflicting-declarations-3000": single("var x;\n" * 3_000 + "let x;\n" * 3_000),
+        "pattern-parameters-100000": single(
+            "function f(" + ", ".join(f"[a{i}]" for i in range(100_000)) + ") {}\n"
+        ),
+        "type-query-names": single(numbered(125, lambda i: f"let y{i}: typeof a" + ".a" * 4_000 + ";\n")),
+        "deep-pattern-elements": single(
+            "var " + "[" * 1_900 + ", ".join(f"a{i}" for i in range(300_000)) + "]" * 1_900 + " = x;\n"
+        ),
+        "strict-words-in-deep-blocks": single("export {};" + "{" * 3_000 + "implements;\n" * 300_000 + "}" * 3_000),
+        "nested-namespace-bodies": single(
+            "namespace a {" * 2_000 + numbered(200_000, lambda i: f"type T{i} = 1;\n") + "}" * 2_000
+        ),
+        "deep-destructuring-defaults": single("[" * 1_500 + ", ".join(["x = 1"] * 200_000) + "]" * 1_500 + " = y;\n"),
+        "private-names-in-a-chain": single("x = x" + " + ({#a: 0})" * 100_000 + ";\n"),
+        "entity-name-element-arguments": single("x = y" + ("[a" + ".a" * 120 + "]") * 8_000 + ";\n"),
+        "conflicts-with-long-names": single(
+            ("var " + "a" * 2_000 + ";\n") * 1_000 + ("let " + "a" * 2_000 + ";\n") * 1_000
+        ),
+        "default-export-conflicts": single(
+            "export default function f() {}\n" * 100 + "export default class {}\n" * 11_000
+        ),
+        "default-export-trivia": single(
+            "export default function f() {}\n" * 10_000 + (" " * 1_000_000 + "export default class {}\n") * 2
+        ),
+        "deferred-expandos": single("function f() {}\n" + "f.a = 1;\n" * 500_000),
+        "namespace-stack-copies": single(
+            "namespace a.a {" + "namespace a {" * 2_046 + "module b {}\n" * 400_000 + "}" * 2_047
+        ),
+        "export-specifiers-in-a-namespace": single(
+            "namespace N {\nexport { "
+            + ", ".join(f"T as X{i}" for i in range(20_000))
+            + " };\ntype T = 1;\nvar "
+            + ", ".join(f"a{i}" for i in range(20_000))
+            + ";\n}\n"
+        ),
+        "call-chain-200000": single(chain("x = a", "()", 200_000, ";\n")),
+        "array-type-chain-200000": single(chain("let x: A", "[]", 200_000, ";\n")),
         # Proves the run checked its input: it must end `ok` with TS2322.
         CANARY: single('const x: number = "s";\n'),
     }

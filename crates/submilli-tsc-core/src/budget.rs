@@ -32,7 +32,9 @@
 //! maxima measured at its sites: SAF-003 the parser's nesting
 //! (`ParserNesting`), the regular-expression scanner's (`RegExpNesting`) and
 //! the size of a scanned text (`SourceTextBytes`), which `pin` mode charges
-//! too (D-070).
+//! too (D-070); SAF-004 the syntax tree's walks (`SyntaxVisitDepth`,
+//! `DynamicImportWalk`, D-071); SAF-005 the binder's (`BindDepth`, `BindWork`,
+//! D-072).
 
 #![deny(
     clippy::unwrap_used,
@@ -94,6 +96,17 @@ pub mod limits {
     /// (`ast::for_each_dynamic_import_or_require_call`): each `import` or
     /// `require` word costs the depth of the node at it (D-071, I-018).
     pub const MAX_DYNAMIC_IMPORT_WALK: u64 = 1 << 24;
+    /// Nested levels of the binder's walk of one file (`Binder::bind`):
+    /// each node it binds inside another enters one, and the binder's work
+    /// stack binds a chain of binary expressions in one (D-072).
+    pub const MAX_BIND_DEPTH: u64 = 4096;
+    /// Units of the binder's scans over one program whose cost grows faster
+    /// than their input, weighted by cost (`binder::work`): 1 for an id compare
+    /// in a list (a label's antecedents, a symbol's declarations), 4 for a byte
+    /// of source text read or copied, 16 for a node or label step of a walk, 64
+    /// for a node visit that a walk records in a map, 2,048 for a diagnostic
+    /// object (D-072).
+    pub const MAX_BIND_WORK: u64 = 1 << 30;
 }
 
 /// A cap on a measured size or depth.
@@ -108,10 +121,11 @@ pub enum Bound {
     SourceTextBytes,
     SyntaxVisitDepth,
     DynamicImportWalk,
+    BindDepth,
 }
 
 impl Bound {
-    pub const ALL: [Bound; 9] = [
+    pub const ALL: [Bound; 10] = [
         Bound::SyntaxHeight,
         Bound::TypeNodes,
         Bound::TypeDepth,
@@ -121,6 +135,7 @@ impl Bound {
         Bound::SourceTextBytes,
         Bound::SyntaxVisitDepth,
         Bound::DynamicImportWalk,
+        Bound::BindDepth,
     ];
 
     /// The constant's name: the runtime's, or this compiler's for
@@ -137,6 +152,7 @@ impl Bound {
             Bound::SourceTextBytes => "MAX_SOURCE_TEXT_BYTES",
             Bound::SyntaxVisitDepth => "MAX_SYNTAX_VISIT_DEPTH",
             Bound::DynamicImportWalk => "MAX_DYNAMIC_IMPORT_WALK",
+            Bound::BindDepth => "MAX_BIND_DEPTH",
         }
     }
 
@@ -153,6 +169,7 @@ impl Bound {
             Bound::SourceTextBytes => limits::MAX_SOURCE_TEXT_BYTES,
             Bound::SyntaxVisitDepth => limits::MAX_SYNTAX_VISIT_DEPTH,
             Bound::DynamicImportWalk => limits::MAX_DYNAMIC_IMPORT_WALK,
+            Bound::BindDepth => limits::MAX_BIND_DEPTH,
         }
     }
 
@@ -184,6 +201,9 @@ impl Bound {
             }
             Bound::DynamicImportWalk => format!(
                 "finding the dynamic imports of a file takes more than the compiler limit of {max} steps"
+            ),
+            Bound::BindDepth => format!(
+                "syntax nests deeper than the compiler's limit of {max} levels for declaring names"
             ),
         }
     }
@@ -234,6 +254,10 @@ impl Bound {
                  through every level of syntax around it; move such words out of deeply \
                  nested code, or split the file",
             ],
+            Bound::BindDepth => &[
+                "split long chains (`a.b.c...`, `f()()...`, `a[0][0]...`, `T[][]...`) and \
+                 deeply nested code into intermediate declarations",
+            ],
         };
         help.iter().map(|line| (*line).to_string()).collect()
     }
@@ -243,16 +267,19 @@ impl Bound {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Counter {
     TypeWork,
+    BindWork,
 }
 
 impl Counter {
-    pub const ALL: [Counter; 1] = [Counter::TypeWork];
+    pub const ALL: [Counter; 2] = [Counter::TypeWork, Counter::BindWork];
 
-    /// The runtime's constant name.
+    /// The constant's name: the runtime's, or this compiler's for
+    /// `BindWork`.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Counter::TypeWork => "MAX_TYPE_WORK",
+            Counter::BindWork => "MAX_BIND_WORK",
         }
     }
 
@@ -261,6 +288,7 @@ impl Counter {
     pub const fn maximum(self) -> u64 {
         match self {
             Counter::TypeWork => limits::MAX_TYPE_WORK,
+            Counter::BindWork => limits::MAX_BIND_WORK,
         }
     }
 
@@ -271,6 +299,9 @@ impl Counter {
             Counter::TypeWork => format!(
                 "building and comparing types takes more than the compiler limit of {max} steps"
             ),
+            Counter::BindWork => {
+                format!("declaring names takes more than the compiler limit of {max} steps")
+            }
         }
     }
 
@@ -285,6 +316,17 @@ impl Counter {
                     .into(),
                 "instantiate or compare large types fewer times, shorten long `extends` chains, \
                  or name large literal unions in fewer runtime-checked interfaces"
+                    .into(),
+            ],
+            Counter::BindWork => vec![
+                "each link of a member, element or optional chain is tested over the rest of the \
+                 chain; each branch of a long `&&`, `||` or `??` condition, each `case` of a \
+                 `switch` that breaks or falls through, each assignment in a `try` block and each \
+                 declaration of one name are compared with the ones before them; each \
+                 conflicting declaration makes diagnostics, which count against it too"
+                    .into(),
+                "split long chains, conditions, `switch` statements and `try` blocks, and names \
+                 declared many times, into intermediate declarations, functions or lookup tables"
                     .into(),
             ],
         }
@@ -304,7 +346,9 @@ pub struct Limits {
     source_text_bytes: u64,
     syntax_visit_depth: u64,
     dynamic_import_walk: u64,
+    bind_depth: u64,
     type_work: u64,
+    bind_work: u64,
 }
 
 impl Default for Limits {
@@ -325,7 +369,9 @@ impl Limits {
         source_text_bytes: Bound::SourceTextBytes.maximum(),
         syntax_visit_depth: Bound::SyntaxVisitDepth.maximum(),
         dynamic_import_walk: Bound::DynamicImportWalk.maximum(),
+        bind_depth: Bound::BindDepth.maximum(),
         type_work: Counter::TypeWork.maximum(),
+        bind_work: Counter::BindWork.maximum(),
     };
 
     /// These limits with `bound` at most `max`. A limit is only ever
@@ -357,6 +403,7 @@ impl Limits {
             Bound::SourceTextBytes => self.source_text_bytes,
             Bound::SyntaxVisitDepth => self.syntax_visit_depth,
             Bound::DynamicImportWalk => self.dynamic_import_walk,
+            Bound::BindDepth => self.bind_depth,
         }
     }
 
@@ -364,6 +411,7 @@ impl Limits {
     pub const fn counter(&self, counter: Counter) -> u64 {
         match counter {
             Counter::TypeWork => self.type_work,
+            Counter::BindWork => self.bind_work,
         }
     }
 
@@ -378,12 +426,14 @@ impl Limits {
             Bound::SourceTextBytes => &mut self.source_text_bytes,
             Bound::SyntaxVisitDepth => &mut self.syntax_visit_depth,
             Bound::DynamicImportWalk => &mut self.dynamic_import_walk,
+            Bound::BindDepth => &mut self.bind_depth,
         }
     }
 
     const fn counter_mut(&mut self, counter: Counter) -> &mut u64 {
         match counter {
             Counter::TypeWork => &mut self.type_work,
+            Counter::BindWork => &mut self.bind_work,
         }
     }
 }
@@ -394,6 +444,7 @@ impl Limits {
 pub struct Budget {
     limits: Limits,
     type_work_spent: Cell<u64>,
+    bind_work_spent: Cell<u64>,
     failure: OnceCell<Fatal>,
 }
 
@@ -485,6 +536,15 @@ impl Budget {
         self.spent_cell(counter).get()
     }
 
+    /// What is left of `counter`'s allowance: for a walk that must stop once
+    /// it has spent it, before it can charge.
+    #[must_use]
+    pub fn remaining(&self, counter: Counter) -> u64 {
+        self.limits
+            .counter(counter)
+            .saturating_sub(self.spent(counter))
+    }
+
     /// The first failure, if any.
     #[must_use]
     pub fn failure(&self) -> Option<&Fatal> {
@@ -506,6 +566,7 @@ impl Budget {
     const fn spent_cell(&self, counter: Counter) -> &Cell<u64> {
         match counter {
             Counter::TypeWork => &self.type_work_spent,
+            Counter::BindWork => &self.bind_work_spent,
         }
     }
 
@@ -550,8 +611,10 @@ mod tests {
     fn a_counter_spends_up_to_its_allowance() {
         let budget = Budget::with_limits(Limits::PRODUCT.with_counter(Counter::TypeWork, 10));
         assert_eq!(budget.charge(Counter::TypeWork, 7), Ok(()));
+        assert_eq!(budget.remaining(Counter::TypeWork), 3);
         assert_eq!(budget.charge(Counter::TypeWork, 3), Ok(()));
         assert_eq!(budget.spent(Counter::TypeWork), 10);
+        assert_eq!(budget.remaining(Counter::TypeWork), 0);
         let limit: Fatal = LimitExceeded::new(LimitReason::Counter {
             counter: Counter::TypeWork,
             max: 10,

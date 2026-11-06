@@ -390,6 +390,33 @@ The syntax tree (the `ast` module and `astdata`) is bounded and free of panics
 - A test `Ast` keeps each failure message (`take_failures`), so a test checks
   that a broken state fails rather than that it panics.
 
+The binder is bounded and free of panics (SAF-005, D-072):
+
+- Every level of the binder's walk passes `Binder::bind`, which counts it against
+  `Bound::BindDepth` (4,096); past it, and once the budget holds any failure, the
+  node and its subtree stay unbound. The binary frames (`BindBinaryFrame`) bind a
+  chain of binary expressions in one level. The walks along chains that the parser
+  builds in loops (the narrowing predicates, `lookup_entity`, the combination of
+  antecedent lists) are loops or work stacks; `binder::limits_tests` binds every
+  form at the bound on the documented 16 MiB stack.
+- The scans whose cost grows faster than their input (the narrowing tests of
+  chains, the label walks, the syntax tree's ancestor and namespace walks through
+  their counted forms (`*_counted`), `add_antecedent`'s scan of a label, the scan
+  of a symbol's declarations and of a pattern parameter's list, the diagnostics of
+  a conflicting declaration) charge `Counter::BindWork` (2^30 units a program,
+  weighted by cost in `binder::work`). Once the budget holds a failure,
+  `is_narrowable_reference` answers false, `add_antecedent` adds nothing and the
+  deferred expando assignments are not declared, so the levels the bind returns
+  from, the binary frames and the phase after the walk do no more such work.
+- A broken invariant of the bind latches an `InternalError` through the `Ast` and
+  the bind goes on with a neutral value: a flow id that names no flow node of the
+  file reads and writes `Binder::no_flow_node`, a missing extras entry is none, a
+  file that is not published or is bound already gives no `BoundFile`. There is no
+  default `NodeBindRecords` or `BindRecords`: each holds its `Ast`.
+- The boundary runs no checker work and collects no bind diagnostics once the
+  budget holds a failure (`boundary::with_pool`, `boundary::bind_diagnostics`),
+  and checks the budget before it sorts the diagnostics.
+
 A line of ARC-010 is one context added to an existing line, so the erase check
 below lets a reviewer read the short list that is not mechanical. The measured
 cost of each step is in D-050 and in the work items of ARC-010 and ARC-003.

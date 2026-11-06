@@ -168,15 +168,16 @@ fn give_private_name_class_ids(ast: &Ast, symbols: &SymbolArena, files: &[Node])
 /// runs the queued binds last-queued-first (core/workgroup.go:67), so the
 /// files bind, and trace, in reverse file order. Each file binds into its own
 /// arena, and the arenas join the program's arena in file order, so the ids
-/// are those of a serial bind in file order.
+/// are those of a serial bind in file order. A file whose bind gives no
+/// output (an internal error, latched) is not installed.
 fn bind_files_last_queued_first(ast: &Ast, files: &[Node]) -> SymbolArena<'static> {
     let mut bound: Vec<(BoundFile<'_>, SymbolArena<'static>)> = files
         .iter()
         .rev()
-        .map(|&file| {
+        .filter_map(|&file| {
             let mut file_symbols = SymbolArena::new_file(ast.names.table_key());
-            let bound = bind_source_file_detached(ast, file, &mut file_symbols);
-            (bound, file_symbols)
+            let bound = bind_source_file_detached(ast, file, &mut file_symbols)?;
+            Some((bound, file_symbols))
         })
         .collect();
     bound.reverse();

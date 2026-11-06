@@ -206,11 +206,18 @@ pub fn loaded_files_of_built_stores(ast: &Ast) -> Vec<LoadedFile> {
 /// Parses `text` as the TypeScript file `file_name` into a new store of
 /// `ast` and publishes the stores of `ast` as a program publishes its files
 /// (`loaded_files_of_unpublished_stores`, then `publish_file_stores`), with no
-/// program. Returns the root of the file. For tests of published reads that
-/// stay in this crate, which cannot load a program (ARC-007).
-#[cfg(test)]
-#[allow(clippy::expect_used, reason = "test support")]
-pub(crate) fn publish_parse(ast: &Ast, file_name: &str, text: impl Into<FileText>) -> Node {
+/// program. Returns the root of the file. For tests of published reads in
+/// this crate and the crates above that cannot load a program (ARC-007).
+///
+/// # Errors
+///
+/// `publish_file_stores`'s, when the `Ast` published before.
+#[cfg(any(test, feature = "test-support"))]
+pub fn publish_parsed_text(
+    ast: &Ast,
+    file_name: &str,
+    text: impl Into<FileText>,
+) -> Result<Node, String> {
     let options = SourceFileParseOptions {
         file_name: file_name.to_string(),
         path: TsPath(file_name.to_string()),
@@ -225,8 +232,15 @@ pub(crate) fn publish_parse(ast: &Ast, file_name: &str, text: impl Into<FileText
     let files: FxHashMap<usize, &Rc<ParsedSourceFile>> =
         [(parsed.store, &parsed)].into_iter().collect();
     let loaded = loaded_files_of_unpublished_stores(ast, &files, "/", true);
-    publish_file_stores(ast, loaded).expect("the one publish of a test");
-    parsed.root
+    publish_file_stores(ast, loaded)?;
+    Ok(parsed.root)
+}
+
+/// `publish_parsed_text` for the one publish of a test of this crate.
+#[cfg(test)]
+#[allow(clippy::expect_used, reason = "test support")]
+pub(crate) fn publish_parse(ast: &Ast, file_name: &str, text: impl Into<FileText>) -> Node {
+    publish_parsed_text(ast, file_name, text).expect("the one publish of a test")
 }
 
 /// Publishes the stores that a test built by hand, with no program.

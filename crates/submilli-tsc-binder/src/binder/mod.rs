@@ -19,6 +19,18 @@ pub(crate) mod state;
 pub(crate) mod strict_mode;
 pub(crate) mod symbols;
 pub(crate) mod tree_walk;
+pub(crate) mod work;
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
+mod limits_tests;
 
 pub use declarations::*;
 pub use flow_graph::*;

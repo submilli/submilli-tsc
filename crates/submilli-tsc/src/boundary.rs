@@ -122,35 +122,54 @@ pub fn check_loaded<R>(
     // Go: execute/tsc/emit.go:74 EmitFilesAndReportErrors without the emit:
     // the diagnostics of `GetDiagnosticsOfAnyProgram`, sorted and
     // deduplicated.
-    let diagnostics = program::sort_and_deduplicate_diagnostics(
-        ast,
-        program::get_diagnostics_of_any_program(
-            program,
-            None,
-            &mut |file| program::get_bind_diagnostics(program, file),
-            &mut |file| {
-                with_pool(ast, &pool, |pool| {
-                    program::get_semantic_diagnostics(pool, file)
-                })
-            },
-            &mut || with_pool(ast, &pool, program::get_global_diagnostics),
-            true,
-        ),
+    let diagnostics = program::get_diagnostics_of_any_program(
+        program,
+        None,
+        &mut |file| bind_diagnostics(program, file),
+        &mut |file| {
+            with_pool(ast, &pool, |pool| {
+                program::get_semantic_diagnostics(pool, file)
+            })
+        },
+        &mut || with_pool(ast, &pool, program::get_global_diagnostics),
+        true,
     );
+    // Before the sort: a program that failed publishes none of them.
     checkpoint(ast, CompilerStage::Infer)?;
+    let diagnostics = program::sort_and_deduplicate_diagnostics(ast, diagnostics);
     let rendered = render(program, &diagnostics);
     checkpoint(ast, CompilerStage::Infer)?;
     Ok(rendered)
 }
 
+/// The bind diagnostics of `file`, after the program's bind. Once the budget
+/// holds a failure (a bind past one of its limits, D-072) none: the program
+/// publishes nothing, and the bind's diagnostics, which the work allowance
+/// lets grow to about 2^19 objects, are not copied and sorted for nothing.
+fn bind_diagnostics(program: &Program, file: crate::prelude::Node) -> Vec<Diagnostic> {
+    program::bind_all(program);
+    if program.ast().budget().failure().is_some() {
+        return Vec::new();
+    }
+    program::get_bind_diagnostics(program, file)
+}
+
 /// `read` of the checker pool. The two readers of the pool run one after the
 /// other, so its borrow does not fail; were it to, that is an internal error,
 /// latched, and no diagnostics.
+///
+/// Once the budget holds a failure (a bind past `Bound::BindDepth`, D-072,
+/// or an internal error) nothing that the checker computes is published, so
+/// `read` does not run: the checker would walk the syntax that the failure
+/// left unbound, as deep as the binder refused to go.
 fn with_pool<'a>(
     ast: &Ast,
     pool: &RefCell<CheckerPool<'a>>,
     read: impl FnOnce(&mut CheckerPool<'a>) -> Vec<Diagnostic>,
 ) -> Vec<Diagnostic> {
+    if ast.budget().failure().is_some() {
+        return Vec::new();
+    }
     match pool.try_borrow_mut() {
         Ok(mut pool) => read(&mut pool),
         Err(_) => {

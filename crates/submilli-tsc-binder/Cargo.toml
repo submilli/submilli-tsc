@@ -11,5 +11,9 @@ submilli-tsc-core = { path = "../submilli-tsc-core" }
 submilli-tsc-syntax = { path = "../submilli-tsc-syntax" }
 xxhash-rust = { version = "=0.8.15", features = ["xxh3"] }
 
+[dev-dependencies]
+# `publish_parsed_text` for the binder's tests (`binder/limits_tests.rs`).
+submilli-tsc-syntax = { path = "../submilli-tsc-syntax", features = ["test-support"] }
+
 [lints]
 workspace = true

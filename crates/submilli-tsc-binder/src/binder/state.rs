@@ -2,6 +2,8 @@
 //! install, field reads and writes, size hints and diagnostics. How nodes are
 //! visited is `binder/tree_walk.rs`.
 
+use std::cell::Cell;
+
 use crate::prelude::*;
 
 // Go: binder/binder.go:44 ExpandoAssignmentInfo
@@ -38,7 +40,7 @@ pub struct Binder<'a> {
     pub current_false_target: FlowNodeId,
     pub current_exception_target: FlowNodeId,
     pub pre_switch_case_flow: FlowNodeId,
-    pub active_label_list: Option<Rc<RefCell<ActiveLabel>>>,
+    pub active_label_list: Option<Rc<ActiveLabel>>,
     pub emit_flags: NodeFlags,
     pub seen_this_keyword: bool,
     pub has_explicit_return: bool,
@@ -47,6 +49,9 @@ pub struct Binder<'a> {
     pub seen_parse_error: bool,
     pub symbol_count: i32,
     pub not_const_enum_only_modules: FxHashSet<SymbolId>,
+    /// Rust-only: the classes of `file_bind.private_name_classes`, for the
+    /// test of a new one (Go gives a class its symbol id there).
+    pub(crate) private_name_class_set: FxHashSet<Node>,
     /// Go `symbolArena`. The program-wide symbol arena, moved in while binding.
     pub symbols: SymbolArena<'static>,
     /// Go `flowNodeArena`. Flow nodes of this file, indexed by
@@ -71,16 +76,28 @@ pub struct Binder<'a> {
     /// #99). Go binds each operand that is a BinaryExpression by recursion;
     /// here it gets a frame. Empty between binds.
     pub binary_frames: Vec<crate::binder::BindBinaryFrame>,
+    /// Rust-only: the levels of `bind` that are open, which
+    /// `Bound::BindDepth` bounds (`bind`, D-072). The binary frames bind a
+    /// chain of BinaryExpressions in one level.
+    pub bind_depth: u64,
+    /// Rust-only: the flow node that a read or a write of a flow id that
+    /// names no flow node of the file meets (`flow`, `flow_mut`), with an
+    /// internal error latched. It is no flow node of the file, so a write to
+    /// it writes nothing that the bind hands over.
+    pub(crate) no_flow_node: FlowNode,
 }
 
 // Go: binder/binder.go:84 ActiveLabel
+// PORT: Go's binder writes `referenced` and `continueTarget` through the
+// pointer that the list shares; here they are `Cell`s of the shared label,
+// whose reads and writes cannot fail.
 #[derive(Clone, Debug, Default)]
 pub struct ActiveLabel {
-    pub next: Option<Rc<RefCell<ActiveLabel>>>,
+    pub next: Option<Rc<ActiveLabel>>,
     pub break_target: FlowNodeId,
-    pub continue_target: FlowNodeId,
+    pub continue_target: Cell<FlowNodeId>,
     pub name: String,
-    pub referenced: bool,
+    pub referenced: Cell<bool>,
 }
 
 impl ActiveLabel {
@@ -91,7 +108,7 @@ impl ActiveLabel {
 
     // Go: binder/binder.go:93 ContinueTarget
     pub fn continue_target_exported(&self) -> FlowNodeId {
-        self.continue_target
+        self.continue_target.get()
     }
 }
 
@@ -111,35 +128,25 @@ impl ActiveLabel {
 /// only those.
 ///
 /// Until the install, a drop resets the records of the file
-/// (`BindRecords::reset`): a panic in the bind. A later bind of the file
-/// then finds the records as the parse left them.
+/// (`BindRecords::reset`): a bind that fails or is dropped. A later bind of
+/// the file then finds the records as the parse left them.
 // PERF: bindonce2. R214 kept this data in two zeroed u32 per node and a
 // 48-byte entry per node with data (`NodeBindBuilder`), and the install
 // walked every slot to write the records: 7.1% of VS Code st bind cycles
 // (perfscan5).
 pub struct NodeBindRecords<'a> {
+    /// The `Ast` whose budget latches a broken invariant of the bind.
+    ast: &'a Ast,
     file: usize,
     records: crate::ast::BindRecords<'a>,
     /// The parser flags of the file (`LoadedFile::parser_flags`), which
-    /// `remove_node_flags` and the reset keep.
+    /// `remove_node_flags` and the reset keep: one per slot of `records`
+    /// (`start` checks it).
     parser_flags: &'a [NodeFlags],
     extras: Vec<NodeBindExtra>,
     symbol_slots: Vec<u32>,
     /// True from the start of the bind to the install.
     pending: bool,
-}
-
-impl Default for NodeBindRecords<'_> {
-    fn default() -> Self {
-        NodeBindRecords {
-            file: 0,
-            records: crate::ast::BindRecords::default(),
-            parser_flags: &[],
-            extras: Vec::new(),
-            symbol_slots: Vec::new(),
-            pending: false,
-        }
-    }
 }
 
 impl Drop for NodeBindRecords<'_> {
@@ -150,29 +157,75 @@ impl Drop for NodeBindRecords<'_> {
     }
 }
 
+/// The extras index that the `bind` word `word` of a record holds, or
+/// `None` for a word without `BIND_EXTRA` (a flow node of the file).
+#[inline]
+fn extra_index(word: u32) -> Option<usize> {
+    if word & crate::ast::BIND_EXTRA == 0 {
+        return None;
+    }
+    usize::try_from(word & !crate::ast::BIND_EXTRA)
+        .ok()?
+        .checked_sub(1)
+}
+
+/// The flow node of file `file` whose low half is the `bind` word `word`
+/// of a record without `BIND_EXTRA` (the layout of `ast::bind_store_records`):
+/// nil for 0.
+#[inline]
+fn flow_of_word(file: usize, word: u32) -> FlowNodeId {
+    if word == 0 {
+        return FlowNodeId::NIL;
+    }
+    FlowNodeId(file_flow_bits(file) | u64::from(word))
+}
+
+/// The high half of the flow node ids of file `file` (`FlowNodeId::new`).
+#[inline]
+fn file_flow_bits(file: usize) -> u64 {
+    u64::try_from(file).map_or(0, |file| file.checked_shl(32).unwrap_or(0))
+}
+
+/// The low half of `flow`, which a record's `bind` word holds.
+#[inline]
+fn flow_word(flow: FlowNodeId) -> u32 {
+    let [b0, b1, b2, b3, ..] = flow.0.to_le_bytes();
+    u32::from_le_bytes([b0, b1, b2, b3])
+}
+
 impl<'a> NodeBindRecords<'a> {
     /// The records of published file `file`, whose parser flags are
-    /// `parser_flags`, for a bind. Panics when the file has binder output:
-    /// the bind would write over it.
-    fn start(ast: &'a Ast, file: usize, parser_flags: &'a [NodeFlags]) -> Self {
-        assert!(
-            crate::ast::loaded_file(ast, file).node_bind.get().is_none(),
-            "file already bound"
-        );
+    /// `parser_flags`, for a bind. `None`, with an internal error latched,
+    /// when the file has binder output (the bind would write over it) or its
+    /// parser flags do not match its slots.
+    fn start(ast: &'a Ast, file: usize, loaded_file: &'a LoadedFile) -> Option<Self> {
+        if loaded_file.node_bind.get().is_some() {
+            ast.fail(format!("bind of file {file}, which is bound already"));
+            return None;
+        }
         let records = crate::ast::bind_records(ast, file);
-        debug_assert_eq!(records.len(), parser_flags.len());
+        let parser_flags = loaded_file.parser_flags.as_slice();
+        if records.len() != parser_flags.len() {
+            ast.fail(format!(
+                "bind of file {file}: {} slots and {} parser flags",
+                records.len(),
+                parser_flags.len()
+            ));
+            return None;
+        }
         let slots = records.len();
-        NodeBindRecords {
+        Some(NodeBindRecords {
+            ast,
             file,
             records,
             parser_flags,
             // About one node in 16 has extras (locals containers, exported
             // declarations, function-like nodes) and one in 8 a symbol, so
             // the lists do not grow by doubling. Capacity only.
-            extras: Vec::with_capacity(slots / 16 + 1),
-            symbol_slots: Vec::with_capacity(slots / 8 + 1),
+            extras: Vec::with_capacity((slots / 16).saturating_add(1)),
+            symbol_slots: Vec::with_capacity((slots / 8).saturating_add(1)),
             pending: true,
-        }
+        })
     }
 
     /// Go `node.Symbol()` of node `index` (`NodeId::index()`).
@@ -181,24 +234,60 @@ impl<'a> NodeBindRecords<'a> {
         self.records.symbol(index)
     }
 
-    /// Go `node.DeclarationData().Symbol = symbol`.
+    /// Go `node.DeclarationData().Symbol = symbol`. A nil symbol latches an
+    /// internal error and writes nothing: a slot that went from a symbol
+    /// back to nil and on to a new one would be listed twice and move twice.
     #[inline]
     fn set_symbol(&mut self, index: usize, symbol: SymbolId) {
-        // A slot that went from a symbol back to nil and on to a new one
-        // would be listed twice and move twice. The binder never writes nil.
-        assert!(symbol.is_some(), "binder wrote a nil symbol");
+        if symbol.is_nil() {
+            self.ast.fail("binder wrote a nil symbol");
+            return;
+        }
+        let Ok(slot) = u32::try_from(index) else {
+            self.ast
+                .fail(format!("binder symbol on slot {index}, past the slot ids"));
+            return;
+        };
         if self.records.set_symbol(index, symbol) {
-            self.symbol_slots
-                .push(u32::try_from(index).expect("slot index"));
+            self.symbol_slots.push(slot);
         }
     }
 
-    /// The extras entry of node `index`, or `None` for a node with none.
+    /// The parser flags of slot `index`; none past the slots, which
+    /// `records` latches on its own read of the slot.
+    #[inline]
+    fn parser_flags_of(&self, index: usize) -> NodeFlags {
+        self.parser_flags
+            .get(index)
+            .copied()
+            .unwrap_or(NodeFlags::NONE)
+    }
+
+    /// The extras entry `entry` that the record of node `index` names, or
+    /// `None`, with an internal error latched, when there is none.
+    fn extra_entry_mut(&mut self, index: usize, entry: usize) -> Option<&mut NodeBindExtra> {
+        let extra = self.extras.get_mut(entry);
+        if extra.is_none() {
+            self.ast.fail(format!(
+                "binder extras entry {entry} of slot {index}, past the entries"
+            ));
+        }
+        extra
+    }
+
+    /// The extras entry of node `index`, or `None` for a node with none
+    /// (and, with an internal error latched, for a record that names an
+    /// entry past the entries).
     #[inline]
     fn extra(&self, index: usize) -> Option<&NodeBindExtra> {
-        let word = self.records.bind_word(index);
-        (word & crate::ast::BIND_EXTRA != 0)
-            .then(|| &self.extras[(word & !crate::ast::BIND_EXTRA) as usize - 1])
+        let entry = extra_index(self.records.bind_word(index))?;
+        let extra = self.extras.get(entry);
+        if extra.is_none() {
+            self.ast.fail(format!(
+                "binder extras entry {entry} of slot {index}, past the entries"
+            ));
+        }
+        extra
     }
 
     /// Runs `write` on the extras entry of node `index`, made with the
@@ -206,43 +295,55 @@ impl<'a> NodeBindRecords<'a> {
     /// entry: R214 made one only for a node with a field that is not nil.
     fn write_extra(&mut self, index: usize, nil: bool, write: impl FnOnce(&mut NodeBindExtra)) {
         let word = self.records.bind_word(index);
-        let entry = if word & crate::ast::BIND_EXTRA != 0 {
-            (word & !crate::ast::BIND_EXTRA) as usize - 1
-        } else if nil {
-            return;
-        } else {
-            let flow_node = if word == 0 {
-                FlowNodeId::NIL
-            } else {
-                FlowNodeId(((self.file as u64) << 32) | u64::from(word))
-            };
-            self.extras.push(NodeBindExtra {
-                flow_node,
-                ..NodeBindExtra::NONE
-            });
-            let extra = u32::try_from(self.extras.len()).expect("binder extras");
-            assert_eq!(extra & crate::ast::BIND_EXTRA, 0, "binder extras");
-            self.records
-                .set_bind_word(index, crate::ast::BIND_EXTRA | extra);
-            self.extras.len() - 1
+        let entry = match extra_index(word) {
+            Some(entry) => entry,
+            None if nil => return,
+            None => {
+                let entry = self.extras.len();
+                // The record holds the index + 1 without `BIND_EXTRA`.
+                let Some(extra) = entry
+                    .checked_add(1)
+                    .and_then(|extra| u32::try_from(extra).ok())
+                    .filter(|extra| extra & crate::ast::BIND_EXTRA == 0)
+                else {
+                    self.ast.fail("binder extras past the record's index bits");
+                    return;
+                };
+                self.extras.push(NodeBindExtra {
+                    flow_node: flow_of_word(self.file, word),
+                    ..NodeBindExtra::NONE
+                });
+                self.records
+                    .set_bind_word(index, crate::ast::BIND_EXTRA | extra);
+                entry
+            }
         };
-        write(&mut self.extras[entry]);
+        if let Some(extra) = self.extra_entry_mut(index, entry) {
+            write(extra);
+        }
     }
 
     /// Go `node.FlowNodeData().FlowNode = flow` for node `index`.
     #[inline]
     pub fn set_flow_node(&mut self, index: usize, flow: FlowNodeId) {
-        debug_assert!(
-            flow.is_nil() || flow.file_index() == self.file,
-            "flow node from another file"
+        let file = self.file;
+        self.ast.debug_ensure(
+            || flow.is_nil() || flow.file_index() == file,
+            "flow node from another file",
         );
         let word = self.records.bind_word(index);
-        if word & crate::ast::BIND_EXTRA != 0 {
-            self.extras[(word & !crate::ast::BIND_EXTRA) as usize - 1].flow_node = flow;
+        if let Some(entry) = extra_index(word) {
+            if let Some(extra) = self.extra_entry_mut(index, entry) {
+                extra.flow_node = flow;
+            }
         } else {
             // `bind_source_file_detached` checks the flow node count.
-            debug_assert_eq!(flow.0 as u32 & crate::ast::BIND_EXTRA, 0);
-            self.records.set_bind_word(index, flow.0 as u32);
+            let word = flow_word(flow);
+            self.ast.debug_ensure(
+                || word & crate::ast::BIND_EXTRA == 0,
+                "flow node index in the record's extras bit",
+            );
+            self.records.set_bind_word(index, word);
         }
     }
 
@@ -269,10 +370,9 @@ impl<'a> NodeBindRecords<'a> {
     /// its record and extras entry. The
     /// added flags are the record flags that are not parser flags.
     fn compact(&self) -> NodeBindParts {
-        let flow_file = (self.file as u64) << 32;
         let nodes = (0..self.records.len()).map(|index| {
             let (symbol, flags, word) = self.records.node_fields(index)?;
-            let added_flags = flags.without(self.parser_flags[index]);
+            let added_flags = flags.without(self.parser_flags_of(index));
             let data = match self.extra(index) {
                 Some(extra) => NodeBindData {
                     symbol,
@@ -286,11 +386,7 @@ impl<'a> NodeBindRecords<'a> {
                 },
                 None => NodeBindData {
                     symbol,
-                    flow_node: if word == 0 {
-                        FlowNodeId::NIL
-                    } else {
-                        FlowNodeId(flow_file | u64::from(word))
-                    },
+                    flow_node: flow_of_word(self.file, word),
                     added_flags,
                     ..NodeBindData::default()
                 },
@@ -341,14 +437,23 @@ pub struct BoundFile<'a> {
 /// Binds `file` into `symbols` and returns the output without storing it.
 /// Each file binds into its own arena with this, then the symbols move into
 /// the program arena (`BoundFile::remap`).
+///
+/// `None`, with an internal error latched and the node records as the parse
+/// left them, for a file that is not published or is bound already, and for
+/// a bind whose flow nodes do not fit a record's `bind` word. A bind that
+/// meets `Bound::BindDepth` (D-072) gives its output: the budget holds the
+/// limit, so the boundary publishes nothing that it reached.
 pub fn bind_source_file_detached<'a>(
     ast: &'a Ast,
     file: Node,
     symbols: &mut SymbolArena<'static>,
-) -> BoundFile<'a> {
+) -> Option<BoundFile<'a>> {
     let file_index = file.file_index();
-    let parser_flags = &crate::ast::loaded_file(ast, file_index).parser_flags[..];
-    let node_count = parser_flags.len();
+    let Some(loaded_file) = crate::ast::try_loaded_file(ast, file_index) else {
+        ast.fail(format!("bind of file {file_index}, which is not published"));
+        return None;
+    };
+    let node_count = loaded_file.parser_flags.len();
     // PERF: U1 (e). A store file has counts from its slot kinds, made when
     // it was frozen, so the flow nodes grow with no copy. Capacity only:
     // the output does not change.
@@ -356,21 +461,17 @@ pub fn bind_source_file_detached<'a>(
         Some(flow_nodes) => Vec::with_capacity(flow_nodes),
         None => Vec::new(),
     };
-    // From here a panic resets the records of the file (`NodeBindRecords`).
-    let node_bind = NodeBindRecords::start(ast, file_index, parser_flags);
+    // From here a drop resets the records of the file (`NodeBindRecords`).
+    let node_bind = NodeBindRecords::start(ast, file_index, loaded_file)?;
     // PERF: bind D. About one symbol per 8 nodes and one table per 16 (lib
     // files have more), so the first arena chunk does not grow by doubling.
     // Capacity only.
-    symbols.reserve_arena(node_count / 8 + 1, node_count / 16 + 1);
-    let mut b = Binder {
-        file,
-        file_index,
-        symbols: std::mem::replace(symbols, SymbolArena::new_file(ast.names.table_key())),
-        node_bind,
-        flow_nodes,
-        frozen_ids: frozen_store_ids(ast, file_index),
-        ..Binder::new(ast)
-    };
+    symbols.reserve_arena(
+        (node_count / 8).saturating_add(1),
+        (node_count / 16).saturating_add(1),
+    );
+    let file_symbols = std::mem::replace(symbols, SymbolArena::new_file(ast.names.table_key()));
+    let mut b = Binder::new(ast, file, file_symbols, node_bind, flow_nodes);
     b.unreachable_flow = b.new_flow_node(FlowFlags::UNREACHABLE);
     b.bind(file);
     b.bind_deferred_expando_assignments();
@@ -384,16 +485,18 @@ pub fn bind_source_file_detached<'a>(
     } = b;
     // A record's `bind` word holds the low half of a flow node id, without
     // `BIND_EXTRA` (R214 checked each record at the install).
-    assert!(
-        flow_nodes.len() < crate::ast::BIND_EXTRA as usize,
-        "too many flow nodes in file {file_index}"
-    );
-    BoundFile {
+    let flow_ids_fit =
+        u32::try_from(flow_nodes.len()).is_ok_and(|count| count < crate::ast::BIND_EXTRA);
+    if !flow_ids_fit {
+        ast.fail(format!("too many flow nodes in file {file_index}"));
+        return None;
+    }
+    Some(BoundFile {
         file,
         node_bind: BoundNodes::Written(node_bind),
         flow_nodes,
         file_bind,
-    }
+    })
 }
 
 impl BoundFile<'_> {
@@ -404,10 +507,19 @@ impl BoundFile<'_> {
     /// flow node and the added flags of each node into its record here
     /// (`ast::bind_store_records`). The ids must be program ids already
     /// (`remap`).
+    ///
+    /// A file that is not published, or is bound already, keeps what it has,
+    /// with an internal error latched.
     pub fn install(self, ast: &Ast) {
         let file = self.file.file_index();
-        let loaded_file = crate::ast::loaded_file(ast, file);
-        assert!(loaded_file.node_bind.get().is_none(), "file already bound");
+        let Some(loaded_file) = crate::ast::try_loaded_file(ast, file) else {
+            ast.fail(format!("install of file {file}, which is not published"));
+            return;
+        };
+        if loaded_file.node_bind.get().is_some() {
+            ast.fail(format!("install of file {file}, which is bound already"));
+            return;
+        }
         let extras = match self.node_bind {
             BoundNodes::Written(nodes) => nodes.finish(),
             BoundNodes::Parts(parts) => crate::ast::bind_store_records(
@@ -418,18 +530,12 @@ impl BoundFile<'_> {
                     .map(|(index, entry, data)| (index, entry, Some(data), data.flow_node)),
             ),
         };
-        assert!(
-            loaded_file.node_bind.set(FileNodeBind::new(extras)).is_ok(),
-            "file already bound"
-        );
-        assert!(
-            loaded_file.flow_nodes.set(self.flow_nodes).is_ok(),
-            "file already bound"
-        );
-        assert!(
-            loaded_file.file_bind.set(self.file_bind).is_ok(),
-            "file already bound"
-        );
+        let installed = loaded_file.node_bind.set(FileNodeBind::new(extras)).is_ok()
+            && loaded_file.flow_nodes.set(self.flow_nodes).is_ok()
+            && loaded_file.file_bind.set(self.file_bind).is_ok();
+        if !installed {
+            ast.fail(format!("install of file {file}, which is bound already"));
+        }
     }
 
     /// Moves the symbol and table ids of a file that was bound into its own
@@ -456,11 +562,20 @@ impl BoundFile<'_> {
 
 /// Rust-only accessors for data Go stores on nodes, symbols and flow nodes.
 impl<'a> Binder<'a> {
-    /// A binder with every field at its zero value.
-    fn new(ast: &'a Ast) -> Self {
+    /// The binder of `file` (`Node::file_index` `file_index`) with its
+    /// arena, records and flow node storage, and every other field at its
+    /// zero value.
+    fn new(
+        ast: &'a Ast,
+        file: Node,
+        symbols: SymbolArena<'static>,
+        node_bind: NodeBindRecords<'a>,
+        flow_nodes: Vec<FlowNode>,
+    ) -> Self {
+        let file_index = file.file_index();
         Self {
             ast,
-            file: Default::default(),
+            file,
             unreachable_flow: Default::default(),
             container: Default::default(),
             this_container: Default::default(),
@@ -483,14 +598,17 @@ impl<'a> Binder<'a> {
             seen_parse_error: Default::default(),
             symbol_count: Default::default(),
             not_const_enum_only_modules: Default::default(),
-            symbols: SymbolArena::new_file(ast.names.table_key()),
-            flow_nodes: Default::default(),
+            private_name_class_set: Default::default(),
+            symbols,
+            flow_nodes,
             expando_assignments: Default::default(),
-            file_index: Default::default(),
-            node_bind: Default::default(),
+            file_index,
+            node_bind,
             file_bind: Default::default(),
-            frozen_ids: Default::default(),
+            frozen_ids: frozen_store_ids(ast, file_index),
             binary_frames: Default::default(),
+            bind_depth: 0,
+            no_flow_node: FlowNode::default(),
         }
     }
     /// Go `symbol` field reads: `self.sym(s).flags`.
@@ -506,9 +624,18 @@ impl<'a> Binder<'a> {
     /// `NodeId::index()` of `node`, a node of the file being bound.
     #[inline]
     fn bind_index(&self, node: Node) -> usize {
-        debug_assert!(node.is_some(), "nil node dereference");
-        debug_assert_eq!(node.file_index(), self.file_index, "node from another file");
+        self.ast
+            .debug_ensure(|| node.is_some(), "nil node dereference");
+        self.debug_ensure_of_file(node);
         node.node_id().index()
+    }
+
+    /// The port's debug check that `node` is a node of the file being bound.
+    #[inline]
+    fn debug_ensure_of_file(&self, node: Node) {
+        let file_index = self.file_index;
+        self.ast
+            .debug_ensure(|| node.file_index() == file_index, "node from another file");
     }
 
     /// Go `node.Symbol()` while binding.
@@ -550,10 +677,9 @@ impl<'a> Binder<'a> {
     /// Go `node.LocalsContainerData().Locals = locals`.
     pub fn set_node_locals(&mut self, node: Node, locals: SymbolTable) {
         // U1 (d): `Node::locals` reads nil for other kinds.
-        debug_assert!(
-            is_locals_container(self.ast, node),
-            "locals on a {:?}",
-            node.kind(self.ast)
+        self.ast.debug_ensure(
+            || is_locals_container(self.ast, node),
+            "locals on a node that is no locals container",
         );
         let index = self.bind_index(node);
         self.node_bind
@@ -635,7 +761,7 @@ impl<'a> Binder<'a> {
     /// binder added so far, from the node record (`NodeBindRecords`).
     #[inline]
     pub fn node_flags(&self, node: Node) -> NodeFlags {
-        debug_assert_eq!(node.file_index(), self.file_index, "node from another file");
+        self.debug_ensure_of_file(node);
         self.node_bind.records.flags(node.node_id().index())
     }
 
@@ -644,10 +770,14 @@ impl<'a> Binder<'a> {
     // The view reads the child ids of the bound file (`frozen_ids`), so a
     // node of another file would give wrong ids with no panic. The check
     // stays in release builds: one compare per binary expression, with no
-    // measurable cost (followups25).
+    // measurable cost (followups25). A node of another file latches an
+    // internal error and is read without the file's ids.
     #[inline]
     pub fn binary_view(&self, node: Node) -> BinaryView {
-        assert_eq!(node.file_index(), self.file_index, "node from another file");
+        if node.file_index() != self.file_index {
+            self.ast.fail("binary_view: node from another file");
+            return BinaryView::new(self.ast, node);
+        }
         BinaryView::with_ids(self.ast, node, self.frozen_ids)
     }
 
@@ -671,38 +801,64 @@ impl<'a> Binder<'a> {
     /// Identifier (parser/jsdoc.go:1013), which is never a container.
     pub fn remove_node_flags(&mut self, node: Node, flags: NodeFlags) {
         let index = self.bind_index(node);
-        let parser_flags = self.node_bind.parser_flags[index];
-        debug_assert!(
-            !flags.intersects(parser_flags),
-            "binder clears parser flags {:#x} of {:?}",
-            (flags & parser_flags).bits(),
-            node.kind(self.ast)
+        let parser_flags = self.node_bind.parser_flags_of(index);
+        self.ast.debug_ensure(
+            || !flags.intersects(parser_flags),
+            "binder clears parser flags",
         );
         self.node_bind
             .records
             .clear_flags(index, flags.without(parser_flags));
     }
 
-    /// Go `*ast.FlowNode` field reads.
-    pub fn flow(&self, flow: FlowNodeId) -> &FlowNode {
-        debug_assert!(flow.is_some(), "nil flow node dereference");
-        debug_assert_eq!(
-            flow.file_index(),
-            self.file_index,
-            "flow node from another file"
-        );
-        &self.flow_nodes[flow.local_index()]
+    /// The index in `flow_nodes` of `flow`, an id of a flow node of the
+    /// file: `None` for nil (Go's nil dereference) and for an id of another
+    /// file.
+    #[inline]
+    fn flow_index(&self, flow: FlowNodeId) -> Option<usize> {
+        if flow.file_index() != self.file_index {
+            return None;
+        }
+        // `FlowNodeId::local_index`, which a low half of 0 (nil) would
+        // underflow.
+        usize::try_from(flow_word(flow)).ok()?.checked_sub(1)
     }
 
-    /// Go `*ast.FlowNode` field writes.
+    /// Go `*ast.FlowNode` field reads. A flow id that names no flow node of
+    /// the file (Go's nil dereference) reads `no_flow_node`, with an internal
+    /// error latched.
+    pub fn flow(&self, flow: FlowNodeId) -> &FlowNode {
+        match self
+            .flow_index(flow)
+            .and_then(|index| self.flow_nodes.get(index))
+        {
+            Some(node) => node,
+            None => {
+                self.ast.fail(format!(
+                    "binder read of flow node {:#x}, no flow node of the file",
+                    flow.0
+                ));
+                &self.no_flow_node
+            }
+        }
+    }
+
+    /// Go `*ast.FlowNode` field writes. A flow id that names no flow node of
+    /// the file writes `no_flow_node`, made empty first, with an internal
+    /// error latched.
     pub fn flow_mut(&mut self, flow: FlowNodeId) -> &mut FlowNode {
-        debug_assert!(flow.is_some(), "nil flow node dereference");
-        debug_assert_eq!(
-            flow.file_index(),
-            self.file_index,
-            "flow node from another file"
-        );
-        &mut self.flow_nodes[flow.local_index()]
+        let index = self.flow_index(flow);
+        match index.and_then(|index| self.flow_nodes.get_mut(index)) {
+            Some(node) => node,
+            None => {
+                self.ast.fail(format!(
+                    "binder write of flow node {:#x}, no flow node of the file",
+                    flow.0
+                ));
+                self.no_flow_node = FlowNode::default();
+                &mut self.no_flow_node
+            }
+        }
     }
 
     /// Go `b.file.IsDeclarationFile`.
@@ -757,11 +913,6 @@ fn statement_count_hint(ast: &Ast, container: Node) -> usize {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-}
-
 // ---------------------------------------------------------------------------
 // Module-private access helpers (not Go functions).
 // ---------------------------------------------------------------------------
@@ -772,14 +923,14 @@ pub(crate) fn node_flags(b: &Binder, node: Node) -> NodeFlags {
     b.node_flags(node)
 }
 
+/// `Binder::flow`.
 pub(crate) fn flow_data<'b>(b: &'b Binder<'_>, flow: FlowNodeId) -> &'b FlowNode {
-    debug_assert!(flow.is_some(), "nil flow node dereference");
-    &b.flow_nodes[flow.local_index()]
+    b.flow(flow)
 }
 
+/// `Binder::flow_mut`.
 pub(crate) fn flow_data_mut<'b>(b: &'b mut Binder<'_>, flow: FlowNodeId) -> &'b mut FlowNode {
-    debug_assert!(flow.is_some(), "nil flow node dereference");
-    &mut b.flow_nodes[flow.local_index()]
+    b.flow_mut(flow)
 }
 
 /// Go `ast.GetExports(symbol)`: creates the table on first use.
@@ -869,5 +1020,95 @@ impl<'a> Binder<'a> {
     // Go: binder/binder.go:2744 addDiagnostic
     pub fn add_diagnostic(&mut self, diagnostic: Diagnostic) {
         self.file_bind.bind_diagnostics.push(diagnostic);
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
+mod tests {
+    use submilli_tsc_syntax::ast::publish_parsed_text;
+
+    use super::*;
+    use crate::ast::{FileText, failure_message};
+
+    /// Runs `test` on a binder of a published `/a.ts` holding `text`, before
+    /// its bind, with the unreachable flow node made.
+    fn with_binder(text: &str, test: impl FnOnce(&Ast, &mut Binder<'_>)) {
+        let ast = &Ast::for_tests();
+        let file = publish_parsed_text(ast, "/a.ts", FileText::new(text.to_string())).unwrap();
+        let loaded_file = crate::ast::try_loaded_file(ast, file.file_index()).unwrap();
+        let node_bind = NodeBindRecords::start(ast, file.file_index(), loaded_file).unwrap();
+        let symbols = SymbolArena::new_file(ast.names.table_key());
+        let mut b = Binder::new(ast, file, symbols, node_bind, Vec::new());
+        b.unreachable_flow = b.new_flow_node(FlowFlags::UNREACHABLE);
+        assert_eq!(ast.budget().failure(), None);
+        test(ast, &mut b);
+    }
+
+    // A flow id that names no flow node of the file (nil, past the flow nodes,
+    // another file's) reads and writes `no_flow_node`, with an internal error
+    // latched, and no flow node of the file changes.
+    #[test]
+    fn a_flow_id_of_no_flow_node_latches() {
+        with_binder("x;\n", |ast, b| {
+            assert_eq!(b.flow(FlowNodeId::NIL).flags, FlowFlags::default());
+            assert!(
+                failure_message(ast)
+                    .unwrap()
+                    .contains("no flow node of the file")
+            );
+        });
+        for flow in [
+            FlowNodeId::new(0, 5),
+            FlowNodeId::new(7, 0),
+            FlowNodeId::NIL,
+        ] {
+            with_binder("x;\n", |ast, b| {
+                b.flow_mut(flow).flags = FlowFlags::REFERENCED;
+                assert_eq!(b.flow_nodes.len(), 1);
+                assert_eq!(b.flow_nodes[0].flags, FlowFlags::UNREACHABLE);
+                assert!(failure_message(ast).is_some(), "{flow:?}");
+            });
+        }
+    }
+
+    // The binder never writes a nil symbol: the write latches and the record
+    // keeps its symbol.
+    #[test]
+    fn a_nil_symbol_is_not_written() {
+        with_binder("function f() {}\n", |ast, b| {
+            let function = b.file.statements(ast).get(0);
+            let symbol = b.new_symbol(SymbolFlags::FUNCTION, Name::INTERNAL_TYPE);
+            b.set_node_symbol(function, symbol);
+            assert_eq!(failure_message(ast), None);
+            b.set_node_symbol(function, SymbolId::NIL);
+            assert_eq!(b.node_symbol(function), symbol);
+            assert_eq!(b.node_bind.symbol_slots.len(), 1);
+            assert!(failure_message(ast).unwrap().contains("nil symbol"));
+        });
+    }
+
+    // A record that names an extras entry past the entries reads none and
+    // writes nothing, with an internal error latched.
+    #[test]
+    fn an_extras_index_past_the_entries_latches() {
+        with_binder("function f() {}\n", |ast, b| {
+            let function = b.file.statements(ast).get(0);
+            let index = function.node_id().index();
+            b.node_bind
+                .records
+                .set_bind_word(index, crate::ast::BIND_EXTRA | 5);
+            assert_eq!(b.node_locals(function), SymbolTable::NIL);
+            assert!(failure_message(ast).unwrap().contains("past the entries"));
+            b.set_end_flow_node(function, b.unreachable_flow);
+            assert!(b.node_bind.extras.is_empty());
+        });
     }
 }

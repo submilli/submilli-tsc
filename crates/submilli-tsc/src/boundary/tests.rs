@@ -146,6 +146,81 @@ fn a_program_past_its_names_fails_and_at_them_is_checked() {
     assert_eq!(stage_past(after_load - 1), CompilerStage::Parse);
 }
 
+// A program whose bind passes `Bound::BindDepth` (D-072) ends in one limit in
+// `Infer`, located where the bind stopped, and the checker does not run: on the
+// stack the runtime documents, a call chain that the checker would walk call by
+// call (100,000 calls, far past the bound) ends in the binder's limit.
+#[test]
+fn a_bind_limit_ends_the_program_before_the_check() {
+    let text = format!(
+        "declare const a: any;\nlet x = a{};\n",
+        "()".repeat(100_000)
+    );
+    let dir = source(&text);
+    let failure = std::thread::Builder::new()
+        .stack_size(16 << 20)
+        .spawn(move || {
+            let result = check_program(options(&dir), |_, _| {
+                panic!("a failed program is not rendered")
+            });
+            drop(dir);
+            result
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    let Err(ProgramFailure {
+        failure:
+            CompilerFailure::Limit {
+                stage,
+                message,
+                help,
+                ..
+            },
+        location: Some(location),
+    }) = failure
+    else {
+        panic!("not a located limit: {failure:?}");
+    };
+    assert_eq!(stage, CompilerStage::Infer);
+    assert_eq!(
+        message,
+        Bound::BindDepth.message(Bound::BindDepth.maximum())
+    );
+    assert_eq!(help, Bound::BindDepth.help());
+    // The chain's links start where it does, after `let x =` on line 1.
+    assert!(location.file_name.ends_with("/a.ts"));
+    assert_eq!((location.line, location.column), (1, 7));
+}
+
+// Once the budget holds a failure the boundary collects no bind diagnostics:
+// a program that failed publishes none, and they are not copied and sorted.
+#[test]
+fn no_bind_diagnostics_are_collected_after_a_failure() {
+    let dir = source("var x;\nlet x;\n");
+    let program = Program::load(options(&dir)).unwrap();
+    let ast = program.ast();
+    let file = ast
+        .source_file_order()
+        .iter()
+        .copied()
+        .find_map(|file| {
+            try_loaded_file(ast, file)
+                .filter(|loaded| {
+                    FileLike::Source(loaded.root)
+                        .file_name(ast)
+                        .ends_with("/a.ts")
+                })
+                .map(|loaded| loaded.root)
+        })
+        .unwrap();
+    assert!(!bind_diagnostics(&program, file).is_empty());
+    let _ = ast
+        .budget()
+        .fail(InternalError::new("a site met a broken invariant"));
+    assert!(bind_diagnostics(&program, file).is_empty());
+}
+
 // An internal error latched while the check or the rendering runs ends the
 // program in `Infer`, and what `render` made is dropped.
 #[test]

@@ -377,6 +377,40 @@ agent-server 3,890): `MAX_SYNTAX_VISIT_DEPTH` 4,096 levels of one
 for dynamic imports and `require` calls (I-018's quadratic scan). Past one the
 program ends in one `STC0002`, located at the node. Tests: `ast::limits_tests`.
 
+The binder's bound (SAF-005, D-072) holds in both modes, and the corpus does not
+come near it (at most 104 levels, `deeplyNestedConditionalTypes.ts`):
+`MAX_BIND_DEPTH` 4,096 nested levels of the binder's walk of one file. The binary
+frames bind a chain of binary expressions in one level, but a chain in
+unreachable code is bound child by child, as Go binds it, so a 4,097-term chain
+after a `return` ends in `STC0002` where tsc accepts it; so does a member, call,
+element, `!`, tagged-template, qualified-name or `T[]` chain of more than about
+4,090 links, and a method-call chain `a.m().m()...` of more than about 2,045
+calls (a property access and a call, two levels, each). Past the bound the program ends in one `STC0002`, located at the
+node, and the checker does not run. `MAX_BIND_WORK` 2^30 units bounds the
+binder's scans that grow faster than their input, which are the pin's (each link
+of a chain tested over the rest, each antecedent of a flow label and each
+declaration of a symbol compared with the others, the ancestor walks a node runs,
+the body of each nested namespace walked again, a diagnostic for each earlier
+declaration of a conflicting name), over a program; the corpus needs at most
+811,783 units, agent-server 13,861,031, the 10 MB TypeScript compiler fixture
+7,007,269. Past it, at about 46,300 operands of a `&&` or `||` chain, assignments
+in a `try` block, `case`s of a `switch` or declarations of one name, 11,582
+pattern parameters, 463 links of an optional chain `f()?.a?.a...`, 722
+conflicting declarations of one name, 418 default exports after as many, about
+172,000 conflicts of distinct names (each makes diagnostics, which the allowance
+counts for their memory: about 2^19 diagnostic objects in all), 22,370 elements of a pattern 1,000 levels
+deep or 15,778 declarations in 1,000 nested namespaces, the program ends in one
+`STC0002` (with no location) where tsc accepts it. Tests: `binder::limits_tests`
+and the crash corpus shapes `member-chain-200000`, `or-condition-chain-200000`,
+`call-chain-200000`, `array-type-chain-200000`, `switch-cases-50000`,
+`redeclarations-200000`, `conflicting-declarations-3000`,
+`pattern-parameters-100000`, `type-query-names`, `deep-pattern-elements`,
+`strict-words-in-deep-blocks`, `nested-namespace-bodies`,
+`deep-destructuring-defaults`, `default-export-conflicts`, `default-export-trivia`,
+`deferred-expandos`, `namespace-stack-copies`, `private-names-in-a-chain`,
+`entity-name-element-arguments`, `conflicts-with-long-names` and
+`export-specifiers-in-a-namespace`.
+
 ## 15. Kept on purpose
 
 | ID | Behavior | Why |

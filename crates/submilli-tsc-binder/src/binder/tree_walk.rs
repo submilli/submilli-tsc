@@ -1,6 +1,7 @@
 //! The walk of a file: containers and their flags, children in binding order,
 //! conditional branches and iteration statements.
 
+use crate::binder::work;
 use crate::prelude::*;
 
 impl<'a> Binder<'a> {
@@ -40,21 +41,13 @@ impl<'a> Binder<'a> {
                 // localsContainer := node
                 // localsContainer.LocalsContainerData().locals = make(SymbolTable)
                 // U1 (d): `Node::next_container` reads nil for other kinds.
-                debug_assert!(
-                    is_locals_container(self.ast, node),
-                    "container chain on a {:?}",
-                    kind
-                );
+                self.debug_ensure_locals_container(node);
                 self.add_to_container_chain(node);
             }
         } else if container_flags.intersects(ContainerFlags::IS_BLOCK_SCOPED_CONTAINER) {
             self.block_scope_container = node;
             // U1 (d): as above.
-            debug_assert!(
-                is_locals_container(self.ast, node),
-                "container chain on a {:?}",
-                kind
-            );
+            self.debug_ensure_locals_container(node);
             self.add_to_container_chain(node);
         }
         if container_flags.intersects(ContainerFlags::IS_THIS_CONTAINER) {
@@ -178,6 +171,15 @@ impl<'a> Binder<'a> {
         self.block_scope_container = saved_block_scope_container;
     }
 
+    /// The port's debug check that a container on the chain holds its
+    /// next container (U1 (d)).
+    fn debug_ensure_locals_container(&self, node: Node) {
+        self.ast.debug_ensure(
+            || is_locals_container(self.ast, node),
+            "container chain on a node that is no locals container",
+        );
+    }
+
     // Go: binder/binder.go:1646 bindChildren
     pub fn bind_children(&mut self, node: Node) {
         self.bind_children_of_kind(node, node.kind(self.ast), None);
@@ -296,9 +298,9 @@ impl<'a> Binder<'a> {
     #[inline]
     pub fn bind_each_child(&mut self, node: Node) {
         if let Some(children) = frozen_store_children(self.ast, node) {
-            debug_assert!(
-                children.eq(node.iter_children(self.ast)),
-                "R2-5 child links differ from for_each_child"
+            self.ast.debug_ensure(
+                || children.eq(node.iter_children(self.ast)),
+                "R2-5 child links differ from for_each_child",
             );
             for child in children {
                 // Go `ForEachChild` stops when the visitor returns true.
@@ -353,15 +355,18 @@ impl<'a> Binder<'a> {
     }
 
     // Go: binder/binder.go:1780 setContinueTarget
+    // Each loop walks the labels on it (`work::Walk`).
     pub fn set_continue_target(&mut self, node: Node, target: FlowNodeId) -> FlowNodeId {
+        let mut walk = work::Walk::new(self.ast);
         let mut label = self.active_label_list.clone();
         let mut node = node;
         while let Some(current) = label.clone() {
+            walk.step();
             if node.parent(self.ast).kind(self.ast) != SyntaxKind::LabeledStatement {
                 break;
             }
-            current.borrow_mut().continue_target = target;
-            label = current.borrow().next.clone();
+            current.continue_target.set(target);
+            label = current.next.clone();
             node = node.parent(self.ast);
         }
         target

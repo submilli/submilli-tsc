@@ -20,6 +20,7 @@
     clippy::cast_precision_loss
 )]
 
+use crate::binder::work;
 use crate::prelude::*;
 
 impl<'a> Binder<'a> {
@@ -63,7 +64,7 @@ impl<'a> Binder<'a> {
                 );
             } else if original_keyword_kind == SyntaxKind::AwaitKeyword {
                 if is_external_module(self.ast, self.file)
-                    && is_in_top_level_context(self.ast, node)
+                    && self.is_in_top_level_context_charged(node)
                 {
                     self.error_on_node(
                         node,
@@ -110,7 +111,7 @@ impl<'a> Binder<'a> {
     ) -> &'static crate::diagnostics::Message {
         // Provide specialized messages to help the user understand why we think they're in
         // strict mode.
-        if get_containing_class(self.ast, node).is_some() {
+        if self.containing_class_charged(node).is_some() {
             return diag::Identifier_expected_0_is_a_reserved_word_in_strict_mode_Class_definitions_are_automatically_in_strict_mode;
         }
         if with_source_file_info(self.ast, self.file, |info| info.external_module_indicator)
@@ -119,6 +120,22 @@ impl<'a> Binder<'a> {
             return diag::Identifier_expected_0_is_a_reserved_word_in_strict_mode_Modules_are_automatically_in_strict_mode;
         }
         diag::Identifier_expected_0_is_a_reserved_word_in_strict_mode
+    }
+}
+
+impl Binder<'_> {
+    /// Go `ast.GetContainingClass(node)` with its walk charged (`work`).
+    fn containing_class_charged(&self, node: Node) -> Node {
+        let ast = self.ast;
+        work::counted(ast, |steps| get_containing_class_counted(ast, node, steps))
+    }
+
+    /// Go `ast.IsInTopLevelContext(node)` with its walk charged (`work`).
+    fn is_in_top_level_context_charged(&self, node: Node) -> bool {
+        let ast = self.ast;
+        work::counted(ast, |steps| {
+            is_in_top_level_context_counted(ast, node, steps)
+        })
     }
 }
 
@@ -165,7 +182,7 @@ impl<'a> Binder<'a> {
         node: Node,
     ) -> &'static crate::diagnostics::Message {
         // Provide specialized messages to help the user understand why we think they're in strict mode.
-        if get_containing_class(self.ast, node).is_some() {
+        if self.containing_class_charged(node).is_some() {
             return diag::Function_declarations_are_not_allowed_inside_blocks_in_strict_mode_when_targeting_ES5_Class_definitions_are_automatically_in_strict_mode;
         }
         if with_source_file_info(self.ast, self.file, |info| info.external_module_indicator)
@@ -288,7 +305,7 @@ impl<'a> Binder<'a> {
         node: Node,
     ) -> &'static crate::diagnostics::Message {
         // Provide specialized messages to help the user understand why we think they're in strict mode
-        if get_containing_class(self.ast, node).is_some() {
+        if self.containing_class_charged(node).is_some() {
             return diag::Code_contained_in_a_class_is_evaluated_in_JavaScript_s_strict_mode_which_does_not_allow_this_use_of_0_For_more_information_see_https_Colon_Slash_Slashdeveloper_mozilla_org_Slashen_US_Slashdocs_SlashWeb_SlashJavaScript_SlashReference_SlashStrict_mode;
         }
         if with_source_file_info(self.ast, self.file, |info| info.external_module_indicator)

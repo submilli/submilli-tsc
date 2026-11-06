@@ -1,12 +1,13 @@
 //! Symbols of a file: their creation, declaration into tables, private names and
 //! the container chain.
 
+use crate::binder::work;
 use crate::prelude::*;
 
 impl<'a> Binder<'a> {
     // Go: binder/binder.go:132 newSymbol
     pub fn new_symbol(&mut self, flags: SymbolFlags, name: Name) -> SymbolId {
-        self.symbol_count += 1;
+        self.symbol_count = self.symbol_count.saturating_add(1);
         self.symbols.new_symbol(flags, name)
     }
 
@@ -32,7 +33,10 @@ impl<'a> Binder<'a> {
         // field reads below (modifiers, name) use it. The reads and their
         // order are the same as Go's.
         let data = parsed_node_data(self.ast, node);
-        debug_assert!(!has_dynamic_name_in(self.ast, node, data));
+        self.ast.debug_ensure(
+            || !has_dynamic_name_in(self.ast, node, data),
+            "declareSymbol of a declaration with a dynamic name",
+        );
         // PERF: parsefast1 item 2. The kind is read once (Go reads `Kind`).
         let kind = node.kind(self.ast);
         // Go `ast.IsExportSpecifier(node)` (binder.go:153), inline. Its kind
@@ -90,112 +94,22 @@ impl<'a> Binder<'a> {
                         && symbol_flags.intersects(SymbolFlags::VARIABLE))
                 {
                     // Assignment declarations are allowed to merge with variables, no matter what other flags they have.
-                    // Report errors every position with duplicate declaration
-                    // Report errors on previous encountered declarations
-                    let mut message: &'static crate::diagnostics::Message =
-                        if symbol_flags.intersects(SymbolFlags::BLOCK_SCOPED_VARIABLE) {
-                            diag::Cannot_redeclare_block_scoped_variable_0
-                        } else {
-                            diag::Duplicate_identifier_0
-                        };
-                    let mut message_needs_name = true;
-                    if symbol_flags.intersects(SymbolFlags::ENUM)
-                        || includes.intersects(SymbolFlags::ENUM)
-                    {
-                        message = diag::Enum_declarations_can_only_merge_with_namespace_or_other_enum_declarations;
-                        message_needs_name = false;
-                    }
-                    let mut multiple_default_exports = false;
-                    let declarations = self.sym(symbol).declarations.clone();
-                    if !declarations.is_empty() {
-                        // If the current node is a default export of some sort, then check if
-                        // there are any other default exports that we need to error on.
-                        // We'll know whether we have other default exports depending on if `symbol` already has a declaration list set.
-                        if is_default_export {
-                            message = diag::A_module_cannot_have_multiple_default_exports;
-                            message_needs_name = false;
-                            multiple_default_exports = true;
-                        } else {
-                            // This is to properly report an error in the case "export default { }" is after export default of class declaration or function declaration.
-                            // Error on multiple export default in the following case:
-                            // 1. multiple export default of class declaration or function declaration by checking NodeFlags.Default
-                            // 2. multiple export default of export assignment. This one doesn't have NodeFlags.Default on (as export default doesn't considered as modifiers)
-                            if !declarations.is_empty()
-                                && is_export_assignment(self.ast, node)
-                                && !node.is_export_equals(self.ast)
-                            {
-                                message = diag::A_module_cannot_have_multiple_default_exports;
-                                message_needs_name = false;
-                                multiple_default_exports = true;
-                            }
-                        }
-                    }
-                    let mut declaration_name = get_name_of_declaration_in(self.ast, node, data);
-                    if declaration_name.is_nil() {
-                        declaration_name = node;
-                    }
-                    let mut diagnostic = if message_needs_name {
-                        let display_name = self.get_display_name(node);
-                        self.create_diagnostic_for_node(
-                            declaration_name,
-                            message,
-                            args![display_name],
-                        )
-                    } else {
-                        self.create_diagnostic_for_node(declaration_name, message, vec![])
-                    };
-                    if is_type_alias_declaration(self.ast, node)
-                        && node_is_missing(self.ast, node.type_(self.ast))
-                        && has_syntactic_modifier(self.ast, node, ModifierFlags::EXPORT)
-                        && symbol_flags.intersects(
-                            SymbolFlags::ALIAS | SymbolFlags::TYPE | SymbolFlags::NAMESPACE,
-                        )
-                    {
-                        // export type T; - may have meant export type { T }?
-                        let related = self.create_diagnostic_for_node(
+                    // One diagnostic for each earlier declaration and one for this one: charged
+                    // before they are made, as they hold memory (`conflict_diagnostic_units`);
+                    // past the allowance none is made, and the program ends in the limit.
+                    if work::charge(
+                        self.ast,
+                        self.conflict_diagnostic_units(node, symbol, is_default_export),
+                    ) {
+                        self.report_conflicting_declarations(
                             node,
-                            diag::Did_you_mean_0,
-                            args![format!(
-                                "export type {{ {} }}",
-                                node.name(self.ast).text(self.ast)
-                            )],
+                            data,
+                            symbol,
+                            symbol_flags,
+                            includes,
+                            is_default_export,
                         );
-                        diagnostic.related_information.push(related);
                     }
-                    for (index, &declaration) in declarations.iter().enumerate() {
-                        let mut decl = get_name_of_declaration(self.ast, declaration);
-                        if decl.is_nil() {
-                            decl = declaration;
-                        }
-                        let mut d = if message_needs_name {
-                            let display_name = self.get_display_name(declaration);
-                            self.create_diagnostic_for_node(decl, message, args![display_name])
-                        } else {
-                            self.create_diagnostic_for_node(decl, message, vec![])
-                        };
-                        if multiple_default_exports {
-                            let related = self.create_diagnostic_for_node(
-                                declaration_name,
-                                if index == 0 {
-                                    diag::Another_export_default_is_here
-                                } else {
-                                    diag::X_and_here
-                                },
-                                vec![],
-                            );
-                            d.related_information.push(related);
-                        }
-                        self.add_diagnostic(d);
-                        if multiple_default_exports {
-                            let related = self.create_diagnostic_for_node(
-                                decl,
-                                diag::The_first_export_default_is_here,
-                                vec![],
-                            );
-                            diagnostic.related_information.push(related);
-                        }
-                    }
-                    self.add_diagnostic(diagnostic);
                     // When get or set accessor conflicts with a non-accessor or an accessor of a different kind, we mark
                     // the symbol as a full accessor such that all subsequent declarations are considered conflicting. This
                     // for example ensures that a get accessor followed by a non-accessor followed by a set accessor with the
@@ -216,9 +130,175 @@ impl<'a> Binder<'a> {
         if existing_parent.is_nil() {
             self.sym_mut(symbol).parent = parent;
         } else if existing_parent != parent {
-            panic!("Existing symbol parent should match new one");
+            self.ast
+                .fail("declareSymbol: Existing symbol parent should match new one");
         }
         symbol
+    }
+
+    /// The units of the diagnostics that `report_conflicting_declarations`
+    /// makes for `node` against the table symbol `symbol` (`work::DIAGNOSTIC`
+    /// each, related information included): one for each earlier declaration
+    /// and one for `node`; for multiple default exports, two related entries
+    /// more for each earlier declaration; and the `Did you mean` entry, counted
+    /// always. Each holds its declaration's name and computes its range over
+    /// the name's text and leading trivia (`work::BYTE` a byte of each name's
+    /// span).
+    fn conflict_diagnostic_units(
+        &self,
+        node: Node,
+        symbol: SymbolId,
+        is_default_export: bool,
+    ) -> u64 {
+        let ast = self.ast;
+        let span = |declaration: Node| {
+            let name = get_name_of_declaration(ast, declaration);
+            let target = if name.is_nil() { declaration } else { name };
+            usize::try_from(target.end(ast).saturating_sub(target.pos(ast))).unwrap_or(0)
+        };
+        let declarations = &self.sym(symbol).declarations;
+        // The test of `report_conflicting_declarations` for multiple default
+        // exports, which makes three diagnostics for each earlier declaration:
+        // its own and its "first export default" entry on it, and an "another
+        // export default" entry on `node`.
+        let multiple_default_exports = !declarations.is_empty()
+            && (is_default_export
+                || is_export_assignment(ast, node) && !node.is_export_equals(ast));
+        let earlier = declarations.len();
+        let (per_earlier, node_per_earlier) = if multiple_default_exports {
+            (3, 1)
+        } else {
+            (1, 0)
+        };
+        let objects = earlier.saturating_mul(per_earlier).saturating_add(2);
+        // Each object scans and holds the span of the declaration it is on:
+        // `node`'s for its diagnostic, its `Did you mean` entry and its entries
+        // per earlier declaration; each earlier one's for its own objects.
+        let node_objects = earlier.saturating_mul(node_per_earlier).saturating_add(2);
+        let earlier_objects = per_earlier.saturating_sub(node_per_earlier);
+        let bytes = declarations.iter().fold(
+            span(node).saturating_mul(node_objects),
+            |total, &declaration| {
+                total.saturating_add(span(declaration).saturating_mul(earlier_objects))
+            },
+        );
+        work::units(objects, work::DIAGNOSTIC).saturating_add(work::units(bytes, work::BYTE))
+    }
+
+    /// The duplicate declaration diagnostics of Go `declareSymbolEx`'s
+    /// conflict branch for `node` (declared with `includes`), whose name the
+    /// table symbol `symbol` (flags `symbol_flags`) holds with flags it
+    /// excludes: one on each earlier declaration and one on `node`, in Go's
+    /// order.
+    fn report_conflicting_declarations(
+        &mut self,
+        node: Node,
+        data: LoadedData,
+        symbol: SymbolId,
+        symbol_flags: SymbolFlags,
+        includes: SymbolFlags,
+        is_default_export: bool,
+    ) {
+        // Report errors every position with duplicate declaration
+        // Report errors on previous encountered declarations
+        let mut message: &'static crate::diagnostics::Message =
+            if symbol_flags.intersects(SymbolFlags::BLOCK_SCOPED_VARIABLE) {
+                diag::Cannot_redeclare_block_scoped_variable_0
+            } else {
+                diag::Duplicate_identifier_0
+            };
+        let mut message_needs_name = true;
+        if symbol_flags.intersects(SymbolFlags::ENUM) || includes.intersects(SymbolFlags::ENUM) {
+            message =
+                diag::Enum_declarations_can_only_merge_with_namespace_or_other_enum_declarations;
+            message_needs_name = false;
+        }
+        let mut multiple_default_exports = false;
+        let declarations = self.sym(symbol).declarations.clone();
+        if !declarations.is_empty() {
+            // If the current node is a default export of some sort, then check if
+            // there are any other default exports that we need to error on.
+            // We'll know whether we have other default exports depending on if `symbol` already has a declaration list set.
+            if is_default_export {
+                message = diag::A_module_cannot_have_multiple_default_exports;
+                message_needs_name = false;
+                multiple_default_exports = true;
+            } else {
+                // This is to properly report an error in the case "export default { }" is after export default of class declaration or function declaration.
+                // Error on multiple export default in the following case:
+                // 1. multiple export default of class declaration or function declaration by checking NodeFlags.Default
+                // 2. multiple export default of export assignment. This one doesn't have NodeFlags.Default on (as export default doesn't considered as modifiers)
+                if !declarations.is_empty()
+                    && is_export_assignment(self.ast, node)
+                    && !node.is_export_equals(self.ast)
+                {
+                    message = diag::A_module_cannot_have_multiple_default_exports;
+                    message_needs_name = false;
+                    multiple_default_exports = true;
+                }
+            }
+        }
+        let mut declaration_name = get_name_of_declaration_in(self.ast, node, data);
+        if declaration_name.is_nil() {
+            declaration_name = node;
+        }
+        let mut diagnostic = if message_needs_name {
+            let display_name = self.get_display_name(node);
+            self.create_diagnostic_for_node(declaration_name, message, args![display_name])
+        } else {
+            self.create_diagnostic_for_node(declaration_name, message, vec![])
+        };
+        if is_type_alias_declaration(self.ast, node)
+            && node_is_missing(self.ast, node.type_(self.ast))
+            && has_syntactic_modifier(self.ast, node, ModifierFlags::EXPORT)
+            && symbol_flags
+                .intersects(SymbolFlags::ALIAS | SymbolFlags::TYPE | SymbolFlags::NAMESPACE)
+        {
+            // export type T; - may have meant export type { T }?
+            let related = self.create_diagnostic_for_node(
+                node,
+                diag::Did_you_mean_0,
+                args![format!(
+                    "export type {{ {} }}",
+                    node.name(self.ast).text(self.ast)
+                )],
+            );
+            diagnostic.related_information.push(related);
+        }
+        for (index, &declaration) in declarations.iter().enumerate() {
+            let mut decl = get_name_of_declaration(self.ast, declaration);
+            if decl.is_nil() {
+                decl = declaration;
+            }
+            let mut d = if message_needs_name {
+                let display_name = self.get_display_name(declaration);
+                self.create_diagnostic_for_node(decl, message, args![display_name])
+            } else {
+                self.create_diagnostic_for_node(decl, message, vec![])
+            };
+            if multiple_default_exports {
+                let related = self.create_diagnostic_for_node(
+                    declaration_name,
+                    if index == 0 {
+                        diag::Another_export_default_is_here
+                    } else {
+                        diag::X_and_here
+                    },
+                    vec![],
+                );
+                d.related_information.push(related);
+            }
+            self.add_diagnostic(d);
+            if multiple_default_exports {
+                let related = self.create_diagnostic_for_node(
+                    decl,
+                    diag::The_first_export_default_is_here,
+                    vec![],
+                );
+                diagnostic.related_information.push(related);
+            }
+        }
+        self.add_diagnostic(diagnostic);
     }
 
     // Should not be called on a declaration with a computed property name,
@@ -269,8 +349,7 @@ impl<'a> Binder<'a> {
                 if is_global_scope_augmentation(self.ast, node) {
                     return Name::INTERNAL_GLOBAL;
                 }
-                let pattern = try_parse_pattern(module_name);
-                if pattern.is_valid() && pattern.star_index >= 0 {
+                if let Pattern::Star { .. } = try_parse_pattern(module_name) {
                     let attributes = node.attributes(self.ast);
                     if attributes.is_some() {
                         return self.ast.names.intern(&format!(
@@ -283,7 +362,12 @@ impl<'a> Binder<'a> {
             }
             if name_kind == SyntaxKind::PrivateIdentifier {
                 // containingClass exists because private names only allowed inside classes
-                let containing_class = get_containing_class(self.ast, node);
+                // A private name of a class member walks one step; one of an
+                // object or type literal walks up to the nearest class, past
+                // the levels the binary frames bind as one.
+                let ast = self.ast;
+                let containing_class =
+                    work::counted(ast, |steps| get_containing_class_counted(ast, node, steps));
                 if containing_class.is_nil() {
                     // we can get here in cases where there is already a parse error.
                     return Name::INTERNAL_MISSING;
@@ -299,10 +383,11 @@ impl<'a> Binder<'a> {
                 // PORT: Go gives the class symbol its id here
                 // (`ast.GetSymbolId`); `program::bind_all` gives it after
                 // the bind, in Go's bind order.
-                let classes = &mut self.file_bind.private_name_classes;
-                if classes.last() != Some(&containing_class) && !classes.contains(&containing_class)
-                {
-                    classes.push(containing_class);
+                // The classes in their first-seen order, with a set for the
+                // test (the port's scan of the list was quadratic in the
+                // classes of a file).
+                if self.private_name_class_set.insert(containing_class) {
+                    self.file_bind.private_name_classes.push(containing_class);
                 }
                 return private_name;
             }
@@ -337,7 +422,10 @@ impl<'a> Binder<'a> {
                         name_expression.operand(self.ast).text(self.ast)
                     ));
                 }
-                panic!("Only computed properties with literal names have declaration names");
+                self.ast.fail(
+                    "getDeclarationName: Only computed properties with literal names have declaration names",
+                );
+                return Name::INTERNAL_MISSING;
             }
             return Name::INTERNAL_MISSING;
         }
@@ -420,7 +508,12 @@ pub fn private_name_key(ast: &Ast, class: Node) -> u128 {
     let identity = if name.is_some() { name } else { class };
     let file = source_file_file_name(ast, get_source_file_of_node(ast, class));
     let file_hash = xxhash_rust::xxh3::xxh3_64(file.as_bytes());
-    ((u128::from(file_hash) + 1) << 32) | u128::from(identity.0 as u32)
+    // (hash + 1) << 32 | the low half of the handle: no bit leaves the u128.
+    let high = u128::from(file_hash)
+        .saturating_add(1)
+        .checked_shl(32)
+        .unwrap_or(0);
+    high | u128::from(identity.0 & 0xffff_ffff)
 }
 
 /// Go `GetSymbolNameForPrivateIdentifier(containingClassSymbol, description)`
@@ -486,7 +579,8 @@ pub fn private_name_with_class_id(
         .strip_prefix(INTERNAL_SYMBOL_NAME_PREFIX)?
         .strip_prefix('#')?;
     let at = rest.find('@')?;
-    let key = rest[..at].parse::<u128>().ok()?;
+    let (key, description) = rest.split_at_checked(at)?;
+    let key = key.parse::<u128>().ok()?;
     // The binder names a private identifier declaration after its
     // containing class (`get_declaration_name_of_kind`).
     let class = s
@@ -501,7 +595,7 @@ pub fn private_name_with_class_id(
         "{}#{}{}",
         INTERNAL_SYMBOL_NAME_PREFIX,
         get_symbol_id(symbols, class.symbol(ast)),
-        &rest[at..]
+        description
     ))
 }
 
@@ -514,8 +608,10 @@ impl<'a> Binder<'a> {
         symbol_excludes: SymbolFlags,
     ) -> SymbolId {
         let container = self.container;
-        let has_export_modifier =
-            get_combined_modifier_flags(self.ast, node).intersects(ModifierFlags::EXPORT);
+        let has_export_modifier = work::counted(self.ast, |steps| {
+            get_combined_modifier_flags_counted(self.ast, node, steps)
+        })
+        .intersects(ModifierFlags::EXPORT);
         if symbol_flags.intersects(SymbolFlags::ALIAS) {
             if node.kind(self.ast) == SyntaxKind::ExportSpecifier
                 || (node.kind(self.ast) == SyntaxKind::ImportEqualsDeclaration
@@ -728,7 +824,9 @@ impl<'a> Binder<'a> {
             }
             _ => {}
         }
-        panic!("Unhandled case in declareSymbolAndAddToSymbolTable");
+        self.ast
+            .fail("Unhandled case in declareSymbolAndAddToSymbolTable");
+        SymbolId::NIL
     }
 
     // Go: binder/binder.go:776 bindModuleDeclaration
@@ -754,29 +852,33 @@ impl<'a> Binder<'a> {
 
                 if is_string_literal(self.ast, name) {
                     let attributes = node.attributes(self.ast);
-                    let pattern = try_parse_pattern(name.text(self.ast));
-                    if !pattern.is_valid() {
-                        // An invalid pattern - must have multiple wildcards.
-                        self.error_on_first_token(
-                            name,
-                            diag::Pattern_0_can_have_at_most_one_Asterisk_character,
-                            args![name.text(self.ast)],
-                        );
-                    } else if pattern.star_index >= 0 {
-                        let star = pattern.star_index as usize;
-                        self.file_bind
-                            .pattern_ambient_modules
-                            .push(PatternAmbientModule {
-                                pattern_prefix: pattern.text[..star].to_string(),
-                                pattern_suffix: pattern.text[star + 1..].to_string(),
-                                symbol,
-                            });
-                    } else if attributes.is_some() {
-                        self.error_on_node(
-                            name,
-                            diag::An_ambient_module_declaration_with_import_attributes_must_use_a_pattern_name_with_an_Asterisk_character,
-                            args![],
-                        );
+                    match try_parse_pattern(name.text(self.ast)) {
+                        Pattern::Invalid => {
+                            // An invalid pattern - must have multiple wildcards.
+                            self.error_on_first_token(
+                                name,
+                                diag::Pattern_0_can_have_at_most_one_Asterisk_character,
+                                args![name.text(self.ast)],
+                            );
+                        }
+                        Pattern::Star { prefix, suffix } => {
+                            self.file_bind
+                                .pattern_ambient_modules
+                                .push(PatternAmbientModule {
+                                    pattern_prefix: prefix.to_string(),
+                                    pattern_suffix: suffix.to_string(),
+                                    symbol,
+                                });
+                        }
+                        Pattern::Exact => {
+                            if attributes.is_some() {
+                                self.error_on_node(
+                                    name,
+                                    diag::An_ambient_module_declaration_with_import_attributes_must_use_a_pattern_name_with_an_Asterisk_character,
+                                    args![],
+                                );
+                            }
+                        }
                     }
                 }
             }
@@ -805,7 +907,10 @@ impl<'a> Binder<'a> {
 
     // Go: binder/binder.go:821 declareModuleSymbol
     pub fn declare_module_symbol(&mut self, node: Node) -> ModuleInstanceState {
-        let state = get_module_instance_state(self.ast, node);
+        let ast = self.ast;
+        let state = work::counted_at(ast, work::VISIT, |steps| {
+            get_module_instance_state_counted(ast, node, steps, work::steps_left(ast, work::VISIT))
+        });
         let instantiated = state != ModuleInstanceState::NON_INSTANTIATED;
         self.declare_symbol_and_add_to_symbol_table(
             node,
@@ -829,34 +934,25 @@ impl<'a> Binder<'a> {
 // PORT: private copy of `core.Pattern` / `core.TryParsePattern` for
 // `bindModuleDeclaration`; the contract names no crate module for Go `core`
 // helpers. `PatternAmbientModule` stores the prefix and suffix instead.
-struct Pattern {
-    text: String,
-    star_index: i32, // -1 for exact match
-}
-
-impl Pattern {
-    // Go: core/pattern.go:18 IsValid
-    fn is_valid(&self) -> bool {
-        self.star_index == -1 || (self.star_index as usize) < self.text.len()
-    }
+// Go's `Text` and `StarIndex` (-1 for an exact match) become the variants:
+// `IsValid` (core/pattern.go:18) is false only for `Invalid`, the zero
+// `Pattern` that `TryParsePattern` gives for more than one `*`, and a valid
+// pattern's star is inside its text, so the text splits around it.
+enum Pattern<'t> {
+    /// No `*` (Go `StarIndex` -1).
+    Exact,
+    /// One `*`, with the text before and after it.
+    Star { prefix: &'t str, suffix: &'t str },
+    /// More than one `*` (Go's zero `Pattern`, which `IsValid` rejects).
+    Invalid,
 }
 
 // Go: core/pattern.go:10 TryParsePattern
-fn try_parse_pattern(pattern: &str) -> Pattern {
-    let star_index = pattern.find('*');
-    match star_index {
-        None => Pattern {
-            text: pattern.to_string(),
-            star_index: -1,
-        },
-        Some(i) if !pattern[i + 1..].contains('*') => Pattern {
-            text: pattern.to_string(),
-            star_index: i as i32,
-        },
-        Some(_) => Pattern {
-            text: String::new(),
-            star_index: 0,
-        },
+fn try_parse_pattern(pattern: &str) -> Pattern<'_> {
+    match pattern.split_once('*') {
+        None => Pattern::Exact,
+        Some((prefix, suffix)) if !suffix.contains('*') => Pattern::Star { prefix, suffix },
+        Some(_) => Pattern::Invalid,
     }
 }
 
@@ -883,11 +979,14 @@ impl<'a> Binder<'a> {
         symbol_flags: SymbolFlags,
     ) {
         self.set_node_symbol(node, symbol);
+        let ast = self.ast;
         let s = self.symbols.sym_mut(symbol);
         s.flags |= symbol_flags;
         // PORT: Go `newSingleDeclaration` for a nil list, else
         // `core.AppendIfUnique`. A push on the empty list makes the same
-        // single declaration (`new_single_declaration`).
+        // single declaration (`new_single_declaration`). The scan of the
+        // declarations is charged (`work`): a name declared n times costs n².
+        work::charge(ast, work::units(s.declarations.len(), work::COMPARE));
         if !s.declarations.contains(&node) {
             s.declarations.push(node);
         }
@@ -921,7 +1020,7 @@ impl<'a> Binder<'a> {
         includes: SymbolFlags,
         parent: SymbolId,
     ) -> SymbolId {
-        self.symbol_count += 1;
+        self.symbol_count = self.symbol_count.saturating_add(1);
         let mut flags = flags | includes;
         // On merge of const enum module with class or function, reset const enum only flag (namespaces will already recalculate)
         let const_enum_reset = flags.intersects(SymbolFlags::CONST_ENUM_ONLY_MODULE)

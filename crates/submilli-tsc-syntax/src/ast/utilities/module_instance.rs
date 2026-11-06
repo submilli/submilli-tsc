@@ -41,6 +41,20 @@ struct ModuleInstanceWalk {
     visited: FxHashMap<Node, ModuleInstanceState>,
     // The slots of all live backing arrays, one array after the other.
     slots: Vec<Node>,
+    // The nodes the walk visited and the statements and ancestors its alias
+    // target searches read, which the binder charges (D-072).
+    steps: usize,
+    // The steps the binder can still pay for: past them the walk stops (its
+    // answer then does not matter, as the binder's charge latches its limit).
+    max_steps: usize,
+}
+
+impl ModuleInstanceWalk {
+    /// True once the walk has taken more steps than `max_steps`.
+    #[inline]
+    fn exhausted(&self) -> bool {
+        self.steps > self.max_steps
+    }
 }
 
 impl ModuleInstanceWalk {
@@ -87,6 +101,11 @@ impl ModuleInstanceWalk {
             pointer_append_capacity(cap as usize, (len as usize).saturating_add(1))
         };
         let new_start = self.slots.len();
+        // The copy and the new capacity are work of the walk's step: one step
+        // for each 64 slots written (a step is a node visit with a map write).
+        self.steps = self
+            .steps
+            .saturating_add((len as usize).saturating_add(new_cap) / 64);
         // Go copies the slice into the new backing array.
         for i in 0..len {
             let entry = self
@@ -135,13 +154,36 @@ fn slot_of(start: u32, i: u32) -> usize {
 
 // Go: ast/utilities.go:2451 GetModuleInstanceState
 pub fn get_module_instance_state(ast: &Ast, node: Node) -> ModuleInstanceState {
+    get_module_instance_state_counted(ast, node, &mut 0, usize::MAX)
+}
+
+/// `get_module_instance_state`, adding the nodes its walk visits and the
+/// statements, declarations and ancestors its alias target searches read to
+/// `steps` (the binder charges them, D-072: each nested namespace walks its
+/// whole body, and each export specifier searches its blocks; a push onto a
+/// full ancestor stack copies it, one step for each 64 slots). Past
+/// `max_steps` steps the walk stops at the next node it visits and answers
+/// `INSTANTIATED`: after the rest of a specifier's search at most, which is
+/// linear in the file. One call can
+/// cost the product of the specifiers and the declarations of a namespace, so
+/// it stops at what the binder can still pay for, before the charge.
+pub fn get_module_instance_state_counted(
+    ast: &Ast,
+    node: Node,
+    steps: &mut usize,
+    max_steps: usize,
+) -> ModuleInstanceState {
     // PORT: Go passes a nil `visited` map and getModuleInstanceStateCached allocates it on first use.
     // Every later call shares that map, so allocating it here is equivalent.
     let mut walk = ModuleInstanceWalk {
         visited: FxHashMap::default(),
         slots: Vec::new(),
+        steps: 0,
+        max_steps,
     };
-    get_module_instance_state_unexported(ast, node, Ancestors::NIL, &mut walk)
+    let state = get_module_instance_state_unexported(ast, node, Ancestors::NIL, &mut walk);
+    *steps = steps.saturating_add(walk.steps);
+    state
 }
 
 // PORT: Go `getModuleInstanceState` has the same snake name as the exported
@@ -170,6 +212,10 @@ fn get_module_instance_state_cached(
     ancestors: Ancestors,
     walk: &mut ModuleInstanceWalk,
 ) -> ModuleInstanceState {
+    walk.steps = walk.steps.saturating_add(1);
+    if walk.exhausted() {
+        return ModuleInstanceState::INSTANTIATED;
+    }
     if let Some(&cached) = walk.visited.get(&node) {
         if cached != ModuleInstanceState::UNKNOWN {
             return cached;
@@ -308,7 +354,8 @@ fn get_module_instance_state_for_alias_target(
             // PERF: the lists are read in place, as Go ranges over them. A heap copy of each block's statements for
             // each specifier was about half of deep-nested-1500-preserve (followups82).
             for statement in p.statements(ast) {
-                if node_has_name(ast, statement, &name_text) {
+                walk.steps = walk.steps.saturating_add(1);
+                if node_has_name_counted(ast, statement, &name_text, &mut walk.steps) {
                     let state = get_module_instance_state_cached(
                         ast,
                         statement,
@@ -335,6 +382,7 @@ fn get_module_instance_state_for_alias_target(
             }
         }
         let (next_ancestors, next_p) = walk.pop_ancestor(ast, ancestors, p);
+        walk.steps = walk.steps.saturating_add(1);
         ancestors = next_ancestors;
         p = next_p;
     }
@@ -380,6 +428,84 @@ mod module_instance_state_tests {
             .into_iter()
             .find(|s| s.kind(ast) == SyntaxKind::ModuleDeclaration);
         get_module_instance_state(ast, o.unwrap())
+    }
+
+    // The counted walk counts the nodes it visits and the statements and
+    // declarations its alias searches read, and stops past its step cap: each
+    // of 100 specifiers here searches a statement of 1,000 declarations.
+    // A push onto a full ancestor stack copies it, which the counted walk
+    // counts: 2,047 nested namespaces put each child's push on a full stack of
+    // 4,095 entries (a Go capacity), so 1,000 children cost far more steps than
+    // at 2,046, where no push grows.
+    #[test]
+    fn the_counted_walk_counts_its_stack_copies() {
+        std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(|| {
+                let steps = |depth: usize| {
+                    let ast = &Ast::for_tests();
+                    let text = format!(
+                        "{}{}{}",
+                        "namespace a {".repeat(depth),
+                        "export{}\n".repeat(1_000),
+                        "}".repeat(depth)
+                    );
+                    let options = SourceFileParseOptions {
+                        file_name: "/index.ts".to_string(),
+                        path: Path("/index.ts".to_string()),
+                        ..Default::default()
+                    };
+                    let file =
+                        parse_source_file(ast, &options, FileText::new(text), ScriptKind::TS).root;
+                    let mut steps = 0;
+                    let _ = get_module_instance_state_counted(
+                        ast,
+                        file.statements(ast).get(0),
+                        &mut steps,
+                        usize::MAX,
+                    );
+                    steps
+                };
+                let (no_growth, growth) = (steps(2_046), steps(2_047));
+                assert!(growth > no_growth * 10, "{growth} / {no_growth}");
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn the_counted_walk_stops_past_its_cap() {
+        let ast = &Ast::for_tests();
+        let text = format!(
+            "namespace N {{\nexport {{ {} }};\ntype T = 1;\nvar {};\n}}\n",
+            (0..100)
+                .map(|i| format!("T as X{i}"))
+                .collect::<Vec<_>>()
+                .join(", "),
+            (0..1_000)
+                .map(|i| format!("a{i}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        let options = SourceFileParseOptions {
+            file_name: "/index.ts".to_string(),
+            path: Path("/index.ts".to_string()),
+            ..Default::default()
+        };
+        let file = parse_source_file(ast, &options, FileText::new(text), ScriptKind::TS).root;
+        let n = file.statements(ast).get(0);
+        let mut steps = 0;
+        let state = get_module_instance_state_counted(ast, n, &mut steps, usize::MAX);
+        assert_eq!(state, ModuleInstanceState::INSTANTIATED);
+        assert!(steps > 100 * 1_000, "{steps}");
+        let mut capped = 0;
+        let state = get_module_instance_state_counted(ast, n, &mut capped, 5_000);
+        assert_eq!(state, ModuleInstanceState::INSTANTIATED);
+        // At most the rest of one specifier's search past the cap (here one
+        // block's statements and declarations): the walk stops at the next
+        // node it visits.
+        assert!(capped <= 5_000 + 1_003, "{capped}");
     }
 
     /// Go's `ancestors` slices share backing arrays, so the walk for one

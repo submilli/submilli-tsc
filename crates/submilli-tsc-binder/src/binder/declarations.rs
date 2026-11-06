@@ -2,12 +2,25 @@
 //! functions, classes, enums, variables and expando assignments. The symbol
 //! tables they declare into are `binder/symbols.rs`.
 
+use submilli_tsc_core::budget::Bound;
+
+use crate::ast::node_span;
+use crate::binder::work;
 use crate::prelude::*;
 
 impl<'a> Binder<'a> {
     // Go: binder/binder.go:577 bind
+    //
+    // Every level of the binder's recursion passes here, so its depth is
+    // bounded here (`Bound::BindDepth`, D-072): past the bound, and once the
+    // program's budget holds any failure, `node` and its subtree stay
+    // unbound. The binary frames bind a chain of BinaryExpressions in one
+    // level.
     pub fn bind(&mut self, node: Node) -> bool {
         if node.is_nil() {
+            return false;
+        }
+        if !self.enter_bind_level(node) {
             return false;
         }
         // Even though in the AST the jsdoc @typedef node belongs to the current node,
@@ -52,7 +65,7 @@ impl<'a> Binder<'a> {
                 self.node_bind.set_flow_node(node.node_id().index(), flow);
             }
             SyntaxKind::QualifiedName => {
-                if self.current_flow.is_some() && is_part_of_type_query(self.ast, node) {
+                if self.current_flow.is_some() && self.is_part_of_type_query_charged(node) {
                     let flow = self.current_flow;
                     self.node_bind.set_flow_node(node.node_id().index(), flow);
                 }
@@ -268,7 +281,38 @@ impl<'a> Binder<'a> {
             self.add_node_flags(node, NodeFlags::THIS_NODE_OR_ANY_SUB_NODES_HAS_ERROR);
             self.seen_parse_error = true;
         }
+        self.bind_depth = self.bind_depth.saturating_sub(1);
         false
+    }
+
+    /// Enters the level of `bind` for `node`: false, with nothing entered,
+    /// when the level passes `Bound::BindDepth` (which latches the limit,
+    /// located at `node`) or the budget holds a failure.
+    // Out of line: `bind` is on the recursion of every nested node.
+    #[inline(never)]
+    fn enter_bind_level(&mut self, node: Node) -> bool {
+        let depth = self.bind_depth.saturating_add(1);
+        let ast = self.ast;
+        let entered = ast
+            .budget()
+            .check_at(Bound::BindDepth, depth, || node_span(ast, node))
+            .is_ok();
+        if entered {
+            self.bind_depth = depth;
+        }
+        entered
+    }
+
+    /// Go `ast.IsPartOfTypeQuery(node)` in `bind`'s qualified name arm, with
+    /// the ancestors it walks charged (`work::NODE_STEP` each): each name of a
+    /// long qualified name in a type query walks up the rest of it.
+    // Out of line: `bind` is on the recursion of every nested node.
+    #[inline(never)]
+    fn is_part_of_type_query_charged(&self, node: Node) -> bool {
+        let mut steps = 0;
+        let answer = is_part_of_type_query_counted(self.ast, node, &mut steps);
+        work::charge(self.ast, work::units(steps, work::NODE_STEP));
+        answer
     }
 
     /// The excludes of a method in `bind`'s method arm: Go
@@ -588,9 +632,22 @@ impl<'a> Binder<'a> {
         let exports = binder_get_exports(self, symbol);
         let symbol_export = self.symbols.get(exports, &prototype_name);
         if symbol_export.is_some() {
-            let decl = self.symbols.sym(symbol_export).declarations[0];
-            let display = symbol_name(self.ast, &self.symbols, prototype_symbol);
-            self.error_on_node(decl, diag::Duplicate_identifier_0, args![display]);
+            // A symbol of a table has a declaration; Go indexes the first.
+            match self
+                .symbols
+                .sym(symbol_export)
+                .declarations
+                .first()
+                .copied()
+            {
+                Some(decl) => {
+                    let display = symbol_name(self.ast, &self.symbols, prototype_symbol);
+                    self.error_on_node(decl, diag::Duplicate_identifier_0, args![display]);
+                }
+                None => self
+                    .ast
+                    .fail("bindClassLikeDeclaration: an export with no declaration"),
+            }
         }
         let exports = binder_get_exports(self, symbol);
         self.symbols.set(exports, &prototype_name, prototype_symbol);
@@ -685,7 +742,15 @@ impl<'a> Binder<'a> {
     pub fn bind_deferred_expando_assignments(&mut self) {
         let count = self.expando_assignments.len();
         for i in 0..count {
-            let info = &self.expando_assignments[i];
+            // Once the budget holds a failure nothing that the bind makes is
+            // published: the rest of the expandos would scan the declarations
+            // of their names with no charge to stop them.
+            if work::stopped(self.ast) {
+                break;
+            }
+            let Some(&info) = self.expando_assignments.get(i) else {
+                break;
+            };
             let (node, container, block_scope_container) =
                 (info.node, info.container, info.block_scope_container);
             self.container = container;
@@ -811,13 +876,18 @@ impl<'a> Binder<'a> {
         let name = node.name(self.ast);
         self.check_strict_mode_eval_or_arguments(node, name);
         if name.is_some() && !is_binding_pattern(self.ast, name) {
-            if is_block_or_catch_scoped(self.ast, node) {
+            let ast = self.ast;
+            if work::counted(ast, |steps| {
+                is_block_or_catch_scoped_counted(ast, node, steps)
+            }) {
                 self.bind_block_scoped_declaration(
                     node,
                     SymbolFlags::BLOCK_SCOPED_VARIABLE,
                     SymbolFlags::BLOCK_SCOPED_VARIABLE_EXCLUDES,
                 );
-            } else if is_part_of_parameter_declaration(self.ast, node) {
+            } else if work::counted(ast, |steps| {
+                is_part_of_parameter_declaration_counted(ast, node, steps)
+            }) {
                 // It is safe to walk up parent chain to find whether the node is a destructuring parameter declaration
                 // because its parent chain has already been set up, since parents are set before descending into children.
                 //
@@ -854,16 +924,26 @@ impl<'a> Binder<'a> {
             self.check_strict_mode_eval_or_arguments(node, decl_name);
         }
         if is_binding_pattern(self.ast, decl_name) {
-            let index: i32 = node
-                .parent(self.ast)
-                .parameters(self.ast)
-                .iter()
-                .position(|p| p == node)
-                .map_or(-1, |i| i as i32);
+            // Go `"__" + strconv.Itoa(slices.Index(...))`: -1 when absent.
+            let parameters = node.parent(self.ast).parameters(self.ast);
+            let position = parameters.iter().position(|p| p == node);
+            // Each pattern parameter scans the parameters before it, a node
+            // list read (`work::NODE_STEP` a parameter).
+            work::charge(
+                self.ast,
+                work::units(
+                    position.map_or(parameters.len(), |index| index.saturating_add(1)),
+                    work::NODE_STEP,
+                ),
+            );
+            let name = match position {
+                Some(index) => format!("__{index}"),
+                None => "__-1".to_string(),
+            };
             self.bind_anonymous_declaration(
                 node,
                 SymbolFlags::FUNCTION_SCOPED_VARIABLE,
-                self.ast.names.intern(&format!("__{index}")),
+                self.ast.names.intern(&name),
             );
         } else {
             self.declare_symbol_and_add_to_symbol_table(
@@ -923,9 +1003,12 @@ impl<'a> Binder<'a> {
     // Go: binder/binder.go:1227 getInferTypeContainer
     pub fn get_infer_type_container(&self, node: Node) -> Node {
         // PORT: Go `ast.FindAncestor(node, callback)` inlined (same walk up the parent chain).
+        // Each `infer` type walks its ancestors (`work::Walk`).
+        let mut walk = work::Walk::new(self.ast);
         let mut extends_type = Node::NIL;
         let mut n = node;
         while n.is_some() {
+            walk.step();
             let parent = n.parent(self.ast);
             if parent.is_some()
                 && is_conditional_type_node(self.ast, parent)
@@ -971,7 +1054,11 @@ impl<'a> Binder<'a> {
                 return;
             }
             SyntaxKind::SourceFile => {
-                debug_assert!(self.container == self.file);
+                let (container, file) = (self.container, self.file);
+                self.ast.debug_ensure(
+                    || container == file,
+                    "bindBlockScopedDeclaration: a SourceFile block scope in another container",
+                );
                 if is_external_module(self.ast, self.container) {
                     self.declare_module_member(node, symbol_flags, symbol_excludes);
                     return;
@@ -1022,11 +1109,34 @@ impl<'a> Binder<'a> {
     }
 
     // Go: binder/binder.go:1274 lookupEntity
+    // PORT: Go recurses down `node.Expression()` to the identifier, one level
+    // for each link of an entity name `a.b.c`, which the parser builds in a
+    // loop (no nesting bound caps it). Here the links go on a work stack, and
+    // the lookups run from the identifier up, in Go's order.
     pub fn lookup_entity(&mut self, node: Node, container: Node) -> SymbolId {
-        if is_identifier(self.ast, node) {
-            return self.lookup_name(node.text(self.ast), container);
+        let mut links = Vec::new();
+        let mut base = node;
+        loop {
+            if base.is_nil() {
+                self.ast.fail("lookupEntity: a nil entity name");
+                return SymbolId::NIL;
+            }
+            if is_identifier(self.ast, base) {
+                break;
+            }
+            links.push(base);
+            base = base.expression(self.ast);
         }
-        let entity = self.lookup_entity(node.expression(self.ast), container);
+        let mut entity = self.lookup_name(base.text(self.ast), container);
+        for &link in links.iter().rev() {
+            entity = self.lookup_entity_link(link, entity);
+        }
+        entity
+    }
+
+    /// One level of Go `lookupEntity` above the identifier: the symbol that
+    /// `node` names, given `entity`, the symbol of `node.Expression()`.
+    fn lookup_entity_link(&mut self, node: Node, entity: SymbolId) -> SymbolId {
         let symbol = get_initializer_symbol(self.ast, self, entity);
         if symbol.is_some() && self.symbols.sym(symbol).exports.is_some() {
             let name = get_element_or_property_access_name(self.ast, node);

@@ -236,6 +236,12 @@ pub fn is_assignment_target(ast: &Ast, node: Node) -> bool {
     get_assignment_target(ast, node).is_some()
 }
 
+/// `is_assignment_target`, adding the ancestors it walks to `steps` (the
+/// binder charges them, D-072).
+pub fn is_assignment_target_counted(ast: &Ast, node: Node, steps: &mut usize) -> bool {
+    get_assignment_target_counted(ast, node, steps).is_some()
+}
+
 // Returns the BinaryExpression, PrefixUnaryExpression, PostfixUnaryExpression, or ForInOrOfStatement that references
 // the given node as an assignment target
 // Go: ast/utilities.go:233 GetAssignmentTarget
@@ -246,6 +252,13 @@ pub fn is_assignment_target(ast: &Ast, node: Node) -> bool {
 // step is inline at the caller; the walk is out of line.
 #[inline(always)]
 pub fn get_assignment_target(ast: &Ast, node: Node) -> Node {
+    get_assignment_target_counted(ast, node, &mut 0)
+}
+
+/// `get_assignment_target`, adding the ancestors that its walk past the
+/// first step visits to `steps` (the binder charges them, D-072).
+#[inline(always)]
+pub fn get_assignment_target_counted(ast: &Ast, node: Node, steps: &mut usize) -> Node {
     let (parent, parent_kind) = assignment_target_parent(ast, node);
     match parent_kind {
         SyntaxKind::BinaryExpression
@@ -260,7 +273,7 @@ pub fn get_assignment_target(ast: &Ast, node: Node) -> Node {
         | SyntaxKind::SpreadAssignment
         | SyntaxKind::ShorthandPropertyAssignment
         | SyntaxKind::PropertyAssignment => {
-            get_assignment_target_from(ast, node, parent, parent_kind)
+            get_assignment_target_from(ast, node, parent, parent_kind, steps)
         }
         _ => Node::NIL,
     }
@@ -294,10 +307,12 @@ fn get_assignment_target_from(
     node: Node,
     parent: Node,
     parent_kind: SyntaxKind,
+    steps: &mut usize,
 ) -> Node {
     let mut node = node;
     let (mut parent, mut parent_kind) = (parent, parent_kind);
     loop {
+        *steps = steps.saturating_add(1);
         match parent_kind {
             SyntaxKind::BinaryExpression => {
                 if is_assignment_operator(parent.operator_token(ast).kind(ast))
@@ -1054,8 +1069,14 @@ pub fn is_function_block(ast: &Ast, node: Node) -> bool {
 // PERF: lsshells M3 repair. `BLOCK_SCOPED` has no binder bit, so the walk
 // reads no binder data (`get_combined_parser_flags`).
 pub fn is_block_or_catch_scoped(ast: &Ast, declaration: Node) -> bool {
-    !get_combined_parser_flags(ast, declaration, NodeFlags::BLOCK_SCOPED).is_empty()
-        || is_catch_clause_variable_declaration_or_binding_element(ast, declaration)
+    is_block_or_catch_scoped_counted(ast, declaration, &mut 0)
+}
+
+/// `is_block_or_catch_scoped`, adding the binding elements it walks up to
+/// `steps` (the binder charges them, D-072).
+pub fn is_block_or_catch_scoped_counted(ast: &Ast, declaration: Node, steps: &mut usize) -> bool {
+    !get_combined_parser_flags_counted(ast, declaration, NodeFlags::BLOCK_SCOPED, steps).is_empty()
+        || is_catch_clause_variable_declaration_or_binding_element_counted(ast, declaration, steps)
 }
 
 // Go: ast/utilities.go:770 IsCatchClauseVariableDeclarationOrBindingElement
@@ -1063,7 +1084,17 @@ pub fn is_catch_clause_variable_declaration_or_binding_element(
     ast: &Ast,
     declaration: Node,
 ) -> bool {
-    let node = get_root_declaration(ast, declaration);
+    is_catch_clause_variable_declaration_or_binding_element_counted(ast, declaration, &mut 0)
+}
+
+/// `is_catch_clause_variable_declaration_or_binding_element`, adding the
+/// binding elements it walks up to `steps` (the binder charges them, D-072).
+pub fn is_catch_clause_variable_declaration_or_binding_element_counted(
+    ast: &Ast,
+    declaration: Node,
+    steps: &mut usize,
+) -> bool {
+    let node = get_root_declaration_counted(ast, declaration, steps);
     node.kind(ast) == SyntaxKind::VariableDeclaration
         && node.parent(ast).kind(ast) == SyntaxKind::CatchClause
 }

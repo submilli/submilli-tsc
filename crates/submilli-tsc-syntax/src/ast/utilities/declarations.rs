@@ -52,8 +52,15 @@ pub fn for_each_return_statement(
 }
 
 // Go: ast/utilities.go:1222 GetRootDeclaration
-pub fn get_root_declaration(ast: &Ast, mut node: Node) -> Node {
+pub fn get_root_declaration(ast: &Ast, node: Node) -> Node {
+    get_root_declaration_counted(ast, node, &mut 0)
+}
+
+/// `get_root_declaration`, adding the binding elements it walks up to `steps`
+/// (the binder charges them, D-072).
+pub fn get_root_declaration_counted(ast: &Ast, mut node: Node, steps: &mut usize) -> Node {
     while node.kind(ast) == SyntaxKind::BindingElement {
+        *steps = steps.saturating_add(1);
         node = node.parent(ast).parent(ast);
     }
     node
@@ -70,9 +77,20 @@ pub fn get_root_declaration(ast: &Ast, mut node: Node) -> Node {
 // through views (`NodeRef`): a parent in the same store costs no block
 // lookup. The same holds for `get_combined_parser_flags`.
 pub fn get_combined_modifier_flags(ast: &Ast, node: Node) -> ModifierFlags {
+    get_combined_modifier_flags_counted(ast, node, &mut 0)
+}
+
+/// `get_combined_modifier_flags`, adding the binding elements it walks up to
+/// `steps` (the binder charges them, D-072).
+pub fn get_combined_modifier_flags_counted(
+    ast: &Ast,
+    node: Node,
+    steps: &mut usize,
+) -> ModifierFlags {
     let mut node = NodeRef::new(ast, node);
     let mut kind = node.kind(ast);
     while kind == SyntaxKind::BindingElement {
+        *steps = steps.saturating_add(1);
         node = node.parent(ast).parent(ast);
         kind = node.kind(ast);
     }
@@ -133,9 +151,21 @@ pub fn get_combined_node_flags(ast: &Ast, mut node: Node) -> NodeFlags {
 // binder data of each node. `(a | b | c) & mask` is
 // `(a & mask) | (b & mask) | (c & mask)`.
 pub fn get_combined_parser_flags(ast: &Ast, node: Node, mask: NodeFlags) -> NodeFlags {
+    get_combined_parser_flags_counted(ast, node, mask, &mut 0)
+}
+
+/// `get_combined_parser_flags`, adding the binding elements it walks up to
+/// `steps` (the binder charges them, D-072).
+pub fn get_combined_parser_flags_counted(
+    ast: &Ast,
+    node: Node,
+    mask: NodeFlags,
+    steps: &mut usize,
+) -> NodeFlags {
     let mut node = NodeRef::new(ast, node);
     let mut kind = node.kind(ast);
     while kind == SyntaxKind::BindingElement {
+        *steps = steps.saturating_add(1);
         node = node.parent(ast).parent(ast);
         kind = node.kind(ast);
     }
@@ -668,8 +698,15 @@ pub fn is_dynamic_name(ast: &Ast, name: Node) -> bool {
 // follows the expressions of an `a.b.c...` chain, which a parser makes in a
 // loop; here it is a loop over the chain.
 pub fn is_entity_name_expression(ast: &Ast, node: Node) -> bool {
+    is_entity_name_expression_counted(ast, node, &mut 0)
+}
+
+/// `is_entity_name_expression`, adding the links it walks to `steps` (the
+/// binder charges them, D-072).
+pub fn is_entity_name_expression_counted(ast: &Ast, node: Node, steps: &mut usize) -> bool {
     let mut node = node;
     loop {
+        *steps = steps.saturating_add(1);
         if is_identifier(ast, node) {
             return true;
         }
@@ -793,7 +830,16 @@ pub fn is_module_with_string_literal_name(ast: &Ast, node: Node) -> bool {
 
 // Go: ast/utilities.go:1787 GetContainingClass
 pub fn get_containing_class(ast: &Ast, node: Node) -> Node {
-    find_ancestor(ast, node.parent(ast), |n| is_class_like(ast, n))
+    get_containing_class_counted(ast, node, &mut 0)
+}
+
+/// `get_containing_class`, adding the ancestors it walks to `steps` (the
+/// binder charges them, D-072).
+pub fn get_containing_class_counted(ast: &Ast, node: Node, steps: &mut usize) -> Node {
+    find_ancestor(ast, node.parent(ast), |n| {
+        *steps = steps.saturating_add(1);
+        is_class_like(ast, n)
+    })
 }
 
 // Go: ast/utilities.go:1791 GetExtendsHeritageClauseElements
@@ -870,8 +916,16 @@ pub fn get_heritage_clauses(ast: &Ast, node: Node) -> NodeList {
 }
 
 // Go: ast/utilities.go:1848 IsPartOfTypeQuery
-pub fn is_part_of_type_query(ast: &Ast, mut node: Node) -> bool {
+pub fn is_part_of_type_query(ast: &Ast, node: Node) -> bool {
+    is_part_of_type_query_counted(ast, node, &mut 0)
+}
+
+/// `is_part_of_type_query`, adding the ancestors it walks to `steps`: the
+/// binder charges them (D-072), as each name of a long qualified name walks
+/// up the rest of it.
+pub fn is_part_of_type_query_counted(ast: &Ast, mut node: Node, steps: &mut usize) -> bool {
     while node.kind(ast) == SyntaxKind::QualifiedName || node.kind(ast) == SyntaxKind::Identifier {
+        *steps = steps.saturating_add(1);
         node = node.parent(ast);
     }
     node.kind(ast) == SyntaxKind::TypeQuery
@@ -884,11 +938,23 @@ pub fn is_part_of_type_query(ast: &Ast, mut node: Node) -> bool {
 ///
 /// If you are looking to test that a `Node` is a `ParameterDeclaration`, use `isParameter`.
 pub fn is_part_of_parameter_declaration(ast: &Ast, node: Node) -> bool {
-    get_root_declaration(ast, node).kind(ast) == SyntaxKind::Parameter
+    is_part_of_parameter_declaration_counted(ast, node, &mut 0)
+}
+
+/// `is_part_of_parameter_declaration`, adding the binding elements it walks
+/// up to `steps` (the binder charges them, D-072).
+pub fn is_part_of_parameter_declaration_counted(ast: &Ast, node: Node, steps: &mut usize) -> bool {
+    get_root_declaration_counted(ast, node, steps).kind(ast) == SyntaxKind::Parameter
 }
 
 // Go: ast/utilities.go:1866 IsInTopLevelContext
-pub fn is_in_top_level_context(ast: &Ast, mut node: Node) -> bool {
+pub fn is_in_top_level_context(ast: &Ast, node: Node) -> bool {
+    is_in_top_level_context_counted(ast, node, &mut 0)
+}
+
+/// `is_in_top_level_context`, adding the ancestors it walks to `steps` (the
+/// binder charges them, D-072).
+pub fn is_in_top_level_context_counted(ast: &Ast, mut node: Node, steps: &mut usize) -> bool {
     // The name of a class or function declaration is a BindingIdentifier in its surrounding scope.
     if is_identifier(ast, node) {
         let parent = node.parent(ast);
@@ -898,9 +964,10 @@ pub fn is_in_top_level_context(ast: &Ast, mut node: Node) -> bool {
             node = parent;
         }
     }
-    let container = get_this_container(
+    let container = get_this_container_counted(
         ast, node, true,  /*includeArrowFunctions*/
         false, /*includeClassComputedPropertyName*/
+        steps,
     );
     is_source_file(ast, container)
 }
@@ -908,11 +975,30 @@ pub fn is_in_top_level_context(ast: &Ast, mut node: Node) -> bool {
 // Go: ast/utilities.go:1878 GetThisContainer
 pub fn get_this_container(
     ast: &Ast,
-    mut node: Node,
+    node: Node,
     include_arrow_functions: bool,
     include_class_computed_property_name: bool,
 ) -> Node {
+    get_this_container_counted(
+        ast,
+        node,
+        include_arrow_functions,
+        include_class_computed_property_name,
+        &mut 0,
+    )
+}
+
+/// `get_this_container`, adding the ancestors it walks to `steps` (the binder
+/// charges them, D-072).
+pub fn get_this_container_counted(
+    ast: &Ast,
+    mut node: Node,
+    include_arrow_functions: bool,
+    include_class_computed_property_name: bool,
+    steps: &mut usize,
+) -> Node {
     loop {
+        *steps = steps.saturating_add(1);
         node = node.parent(ast);
         if node.is_nil() {
             // Go panics: an internal error, and nil.
@@ -1166,6 +1252,17 @@ pub fn is_break_or_continue_statement(ast: &Ast, node: Node) -> bool {
 // PERF: bindscan1. A frozen store Identifier compares name ids (Node::text_is), not texts. On T3 web this
 // path cost 2.4x Go, most of it in text reads and string compares.
 pub fn node_has_name(ast: &Ast, statement: Node, id_name: &Name) -> bool {
+    node_has_name_counted(ast, statement, id_name, &mut 0)
+}
+
+/// `node_has_name`, adding the declarations of a variable statement that it
+/// tests to `steps` (the binder charges them, D-072).
+pub fn node_has_name_counted(
+    ast: &Ast,
+    statement: Node,
+    id_name: &Name,
+    steps: &mut usize,
+) -> bool {
     let name = statement.name(ast);
     if name.is_some() {
         return is_identifier(ast, name) && name.text_is(ast, id_name);
@@ -1176,7 +1273,10 @@ pub fn node_has_name(ast: &Ast, statement: Node, id_name: &Name) -> bool {
             .declarations(ast)
             .nodes(ast)
             .iter()
-            .any(|d| node_has_name(ast, d, id_name));
+            .any(|d| {
+                *steps = steps.saturating_add(1);
+                node_has_name(ast, d, id_name)
+            });
     }
     false
 }
