@@ -280,8 +280,9 @@ so TypeScript's narrowing is sound there) and `loose-equality-coercion`
 
 | ID | Rule | Class | Diagnostic and repair | Owner | Status |
 |---|---|---|---|---|---|
-| array-index-type | `arr[i]` on arrays and tuples has type `T`; an out-of-range access throws `RangeError` at run time (D3; `noUncheckedIndexedAccess` off for arrays) | model | help: probe with `arr.at(i)` | PRF-007 | Planned |
-| record-read-undefined | a read through an index signature (string, number or template pattern) or a `Record` with a non-finite key domain has type `V \| undefined`; finite keys are required fields (D3) | model | narrow, or use `??` | PRF-007 | Planned |
+| array-index-type | `arr[i]` on arrays, tuples and strings has type `T` | keep | typed as TypeScript with `noUncheckedIndexedAccess` off, the pin's default; what a missing element does at run time is row missing-value (D-098, revises O-44) | — | Dropped |
+| record-read-undefined | a read through an index signature or a `Record` has type `V \| undefined` | keep | Dropped: typed `V` as TypeScript with `noUncheckedIndexedAccess` off, like arrays, as the runtime's SUB-2148 does; a missing key is row missing-value (D-098, revises O-45) | — | Dropped |
+| missing-value | an index read of a missing element or key (an array, a tuple, a string, a `Record` or index signature, a regex match group that did not take part) is decided where it is checked or read (the runtime's SUB-2148): a check the read reaches directly or through an uncaptured local (`??`, `=== undefined` and `!== undefined`, `!`, `\|\|`, a test in `if`, `while` or `?:`, an `&&` whose result is only tested, the base of `?.`) takes its missing path; a read written straight into a place whose declared type names `undefined` (a `\| undefined` union, an optional parameter or field, not `unknown`) gives `undefined`; every other read, a `return` included, throws `MissingValueError`. A check never reaches into a call. Checking is the pin's: no check is removed or warned about. Lowering marks each read (`IndexAccess.on_missing`, `may_be_missing` locals, `LocalRef.missing`) once upstream's `TypedAst` carries those fields (INT-010); until then the pin's lowering throws `RangeError` as the runtime at `ecfff0c7` does | runtime | `MissingValueError` names the index and length or the key, and the read a local came from; help: `a[i] ?? …`, `a.at(i)`, `k in r` | INT-010 | Planned |
 | dynamic-object-index | objects index only by a string literal or a finite union of their keys | strict | RT "objects can only be indexed by a string literal or a finite union of their keys"; annotate `Record<string, V>` | PRF-007 | Planned |
 | record-key-normalization | `Record<K, V>` keys: `string`, `number`, finite string and number literal unions, string and numeric enums, template-literal patterns (D-082); generic keys must resolve at the use (Cargo feature `record-keys` accepts them as TypeScript does) | strict | RT "unsupported Record key type" | PRF-007 | Planned |
 | index-variance | mutable index signatures relate invariantly, readonly ones covariantly | strict | — | PRF-004 | Planned |
@@ -325,7 +326,7 @@ Listed so help text and generated documentation can state them. Rows marked
 |---|---|---|
 | strings-utf16 | strings are UTF-16 code units; lone surrogates are preserved | RT spec §1.7 |
 | absent-vs-undefined | an absent property differs from a present `undefined` (`in`, `Object.keys`, spread, JSON) | RT language.md |
-| array-out-of-range | reads and writes out of range (negative, fractional, NaN included) throw `RangeError`; growing `length` throws; there are no sparse arrays | RT spec §1.2 |
+| array-out-of-range | writes out of range (negative, fractional, NaN included) throw `RangeError`; growing `length` throws; there are no sparse arrays. A read of a missing element follows row missing-value (SUB-2148; `RangeError` until upstream ships it) | RT spec §1.2 |
 | structural-equality | `===` on objects, arrays and class instances is deep structural; `Object.is` too; `Map`/`Set` keys compare structurally; `Map`/`Set` values themselves by reference | RT spec §1.6 |
 | sorted-keys | `Object.keys/values/entries`, `JSON.stringify` and `main()` output enumerate keys in sorted order (D7) | RT spec |
 | json | `JSON.stringify` serializes bigint; `(value, null, space)` is allowed | RT spec |
@@ -477,7 +478,7 @@ Resolutions of the 26 conflicts between submilli-tsc2 (T2) and the runtime
 |---|---|---|---|
 | D1 | flags or permanent rejection | Cargo features, off by default: `async` (D-010), and `generators`, `overloads`, `symbols` although the spec says Never (D-021); Cargo features by O-48 | §3 |
 | D2 | array holes | Reject holes in array literals; keep destructuring holes | array-holes |
-| D3 | indexed access | Arrays and tuples read `T` (runtime throws); string-index and `Record` reads are `V \| undefined` | array-index-type, record-read-undefined |
+| D3 | indexed access | Arrays and tuples read `T` (runtime throws); string-index and `Record` reads are `V \| undefined`. Superseded by D-098: every index read is `T`, as in TypeScript, and a missing value is decided at run time (missing-value) | array-index-type, record-read-undefined, missing-value |
 | D4 | `exactOptionalPropertyTypes` | Off, as the runtime (optional properties accept `undefined`). T2's hooks that depend on it are dropped or re-evaluated in PRF-004 | optional-member-width |
 | D5 | `==` | Runtime: `==` is `===`. Reject `x == null`; check other `==` as `===` | eq-null, loose-eq-as-strict |
 | D6 | object equality | Runtime structural `===`; drop T2's object-equality narrowing rule | §7 |
@@ -554,8 +555,8 @@ changed says so with its `O-` number.
 | O-41 | unsound-assertion | unsound | Dropped: `as unknown as T` allowed, the cast is checked |
 | O-42 | non-null | unsound | `x!` checked at run time |
 | O-43 | user-predicates | unsound | The guard's body must narrow its parameter to the claimed type |
-| O-44 | array-index-type | unsound | `arr[i]` is `T`; out of range throws `RangeError` |
-| O-45 | record-read-undefined | unsound by default | `rec[k]` is `V \| undefined` |
+| O-44 | array-index-type | unsound | `arr[i]` is `T`; out of range throws `RangeError`. Revised 2026-11-07 by the operator (D-098): `T` as TypeScript; a missing element is decided where it is checked or read (missing-value) |
+| O-45 | record-read-undefined | unsound by default | `rec[k]` is `V \| undefined`. Revised 2026-11-07 by the operator (D-098): `V`, as arrays; a missing key is decided where it is checked or read (missing-value) |
 | O-46 | number-index, record-key-normalization | sound | String keys only; the Cargo feature `record-keys` (off by default) accepts number and generic keys. Revised 2026-11-07 by the operator (D-082): number keys allowed, as the runtime; the feature keeps generic keys |
 | O-47 | index-variance | unsound | Mutable index signatures invariant |
 | O-48 | §3 (all flags) | — | Language flags are Cargo features, off by default; the API keeps upstream's signatures (CD-003 rejected) |

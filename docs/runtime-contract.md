@@ -12,6 +12,10 @@ Sections 1 to 9 were surveyed at e983a4f3; section 10 lists every contract
 change from e983a4f3 to ecfff0c7 (surveyed 2026-11-07) and the sections it
 makes stale. INT-001 re-surveys sections 1 to 9 at the pin, starting from
 section 10 (fetch first; read with `git show ecfff0c7:<path>`).
+PENDING UPSTREAM (2026-11-07): SUB-2148 (Todo) plans `TypedAst` fields for
+missing index reads: `IndexAccess.on_missing`, `may_be_missing` on `Let` and
+`Const`, `LocalRef.missing`. They are not at the pin; INT-010 mirrors them
+after a re-pin to a commit that ships them (D-098).
 Correction applied on adoption: spread in call arguments is NOT supported by
 the runtime (spec.md line 975, "Spread arguments at the call site are not
 supported"); see docs/divergences.md row `call-spread`.
@@ -850,7 +854,8 @@ supported"), and probes with `submilli 0.3.0`.
 
 Runtime-only semantics a compiler must respect:
 
-- `arr[i]` out of range throws `RangeError`.
+- `arr[i]` out of range throws `RangeError` (at the pin; SUB-2148 plans
+  `MissingValueError`, decided where the read is checked or read, D-098).
 - `x!` throws `TypeError`.
 - `as` validates the structure at run time.
 - Missing values are `undefined`, distinct from `null`.
