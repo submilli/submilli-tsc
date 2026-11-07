@@ -7,21 +7,16 @@ needs the operator's approval in docs/contract-divergences.md. Moving the pin
 to a newer upstream commit is its own change: re-survey, update this file and
 the contract crate's provenance, and propose a row for anything that cannot
 follow upstream.
-STALE PIN (found 2026-10-28 during the operator's review): the local
-~/git/submilli-public checkout used for this survey was at e983a4f3
-(2026-10-13), 86 commits behind upstream main (08c82029, 2026-10-24). Those
-commits change the contract, among others: package build configuration
-(PR #256: src/config.ts with `export declare const`, compile_package_configured,
-package_config::{parameters, validate_inputs, resolve}); package test surfaces
-(PackageSurface::WithTestModules, PackageTestSurface, tests importing non-entry
-modules); typecheck_package_to_typed_ast; infer_with_transitive_for_owner_checked;
-the `@tools` package (ScriptImports.tools). INT-001 re-surveys this document
-at the commit it pins (fetch first; read with `git show <commit>:<path>`).
+PIN: ecfff0c7 (upstream main, 2026-11-07), the operator's choice (D-081).
+Sections 1 to 9 were surveyed at e983a4f3; section 10 lists every contract
+change from e983a4f3 to ecfff0c7 (surveyed 2026-11-07) and the sections it
+makes stale. INT-001 re-surveys sections 1 to 9 at the pin, starting from
+section 10 (fetch first; read with `git show ecfff0c7:<path>`).
 Correction applied on adoption: spread in call arguments is NOT supported by
 the runtime (spec.md line 975, "Spread arguments at the call site are not
 supported"); see docs/divergences.md row `call-spread`.
 -->
-# Submilli compiler/runtime contract (submilli-public @ e983a4f3)
+# Submilli compiler/runtime contract (submilli-public, pin ecfff0c7; surveyed at e983a4f3)
 
 Read-only survey, 2026-10-28. Repository: `~/git/submilli-public` (HEAD `e983a4f3`,
 "Upgrade submilli-wasm to 0.1.12 (item N16) (#207)"). Paths below are under
@@ -1028,3 +1023,798 @@ still resolves:
 - Diagnostics must project onto `Diagnostic{severity, span, message, help,
   notes}`. Adding a `code` field needs an upstream change, and so does
   carrying `help` in server JSON.
+
+## 10. Drift, e983a4f3 to ecfff0c7 (surveyed 2026-11-07)
+
+`e983a4f3` (2026-10-13) is an ancestor of `ecfff0c7` (2026-11-07, "SUB-2132:
+Type whole regex matches as string (#351)", upstream main). The range holds
+142 commits and no merge commits. 66 of them touch `crates/interpreter/src`,
+and 33 touch the core contract files (`typed_ast.rs`, `types.rs`,
+`package_declaration.rs`, `compile.rs`, `lib.rs`, `span.rs`, `mangle.rs`,
+`compiler_limits.rs`, `type_size.rs`, `ast.rs`, `package_config.rs`,
+`typechecker/infer/mod.rs`, `typechecker/rules/mod.rs`). The workspace version
+moved from 0.4.0 to 0.6.1. `submilli-wasm` stays at 0.1.12 and `wasm-encoder`
+at 0.248.
+
+Method: the checkout was read only with `git diff/log/show/grep`. I ran
+`git diff e983a4f3 ecfff0c7` on every file sections 1 to 7 cite. I attributed
+each change with `git log -S<token> e983a4f3..ecfff0c7 -- <file>`. Line
+numbers come from `git show ecfff0c7:<path>`. Paths are under
+`crates/interpreter/src/` unless they name another crate.
+
+These files did not change: `diagnostics.rs`, `compiler_error.rs`,
+`shape.rs`, `type_info.rs`, `doc_comment.rs`, `rendering.rs`,
+`did_you_mean.rs`, `namespace_symbol.rs`, `arena.rs`, `lexer.rs` and
+`compile_capabilities.rs`. So `Diagnostic`, `Severity`, `CompileError`,
+`CompilerFailure`, `CompilerStage`, `Shape`'s definition, `TypeInfoTable` and
+`DocComment` keep their shapes. The 12 diagnostic snapshots in §4.4 are
+byte-identical.
+
+### 10.1 API entry points (`compile.rs`, `lib.rs`, `typechecker/`)
+
+- **Added `typecheck_package_to_typed_ast(package_name, root_module:
+  ModulePath, modules: &[PackageSourceModule]) -> (TypedAst,
+  Vec<Diagnostic>)`** (`compile.rs:370`, re-exported in `lib.rs`). It is the
+  package counterpart of `typecheck_to_typed_ast`. It parses every module
+  past syntax errors and lowers recovered modules (`lower_recovered_module`).
+  Its inference uses stdlib, prelude and host as externals with no
+  transitive set. A module's `FileId` is its index in `modules`. Conformance
+  uses it (`crates/conformance/tests/support/case_errors.rs:192`).
+  - Commits: 704196e6 "Conformance: run multi-file TypeScript cases (#209)",
+    which added it; cd3cc487 "SUB-2093: Block-scoped interfaces, type aliases
+    and enums (#337)", which added past-error lowering.
+- **Added `compile_package_configured(stdlib: Stdlib, package_name,
+  root_module, modules, dependencies, transitive, config: &BTreeMap<String,
+  String>, surface: PackageSurface) -> Result<CompiledPackage,
+  CompileError>`** (`compile.rs:854`).
+  - It is public under `compile::` only, not re-exported at the crate root.
+  - A module whose path is `config` is parsed through
+    `package_config::resolved_tokens`, with overrides substituted
+    (`parse_config_module`, `compile.rs:1113`).
+  - Without a `config` module, `config` must be empty
+    (`package_config::resolve(&[], config, ..)`).
+  - `compile_package_with_transitive_checked_for` (`compile.rs:832`) now
+    delegates to it with an empty config and `PackageSurface::Public`.
+  - Caller: `crates/submilli-build/src/driver.rs:229`.
+  - Commit: 149ac2d5 "Add install-time package configuration (#256)".
+- **Added `PackageSurface::{Public, WithTestModules}`** (`compile.rs:268`)
+  **and `PackageTestSurface { modules: BTreeMap<ModulePath,
+  InternalModuleExports> }`** (`compile.rs:286`). Both are re-exported in
+  `lib.rs`. Commit: 41fc3666 "SUB-1236: Let package tests import their
+  package's internal modules (#284)".
+- **Added `compile_package_test_checked(owner: &PD, surface:
+  &PackageTestSurface, importer: &ModulePath, source, filename, file,
+  packages: &[&PD]) -> Result<CompiledScript, CompileError>`**
+  (`compile.rs:530`) and its adapter `compile_package_test(...) ->
+  Result<CompiledScript, Vec<Diagnostic>>` (`compile.rs:1195`). Only the
+  adapter is re-exported at the root.
+  - A test file may import the package's non-entry modules by relative path
+    (`../src/paths`).
+  - Codegen links against an owner declaration widened with the internal
+    exports under their mangled names (`test_codegen_owner`).
+  - `submilli build` now calls the adapter for tests
+    (`crates/submilli/src/commands/build.rs:1073`) instead of
+    `compile_script_owned_by`.
+  - Commit: 41fc3666.
+- **`CompiledPackage` gains `test_surface: Option<PackageTestSurface>`**
+  (`compile.rs:263`). It is `Some` only for `WithTestModules`. Commit:
+  41fc3666.
+- **`ScriptImports` gains `tools: bool`** (`compile.rs:43`), set when a
+  script imports `@tools` (`runtime::TOOLS_PACKAGE`,
+  `runtime/tools.rs:36`). Commit: c6f81975 "SUB-1694: Let programs call the
+  application's tools over the HTTP API (#216)".
+- **Added `ParsedScript::external_imports_with_stdlib(&self, stdlib: &[PD])
+  -> Result<ScriptImports, CompileError>`** (`compile.rs:63`).
+  `external_imports()` (`compile.rs:57`) now delegates to it. Commit:
+  9ee685e1 "SUB-209: Suggest missing imports from all available packages
+  (#349)".
+- **Script front end**: `front_end_with_transitive` (`compile.rs:196-245`)
+  now calls `infer_with_transitive_for_owner_checked(owning_package, ...,
+  test_modules)` (`typechecker/infer/mod.rs:116`). That function is
+  `pub(crate)`, not public API.
+  - The public `infer_with_transitive_checked` (`infer/mod.rs:94`) keeps its
+    signature and passes `None, None`.
+  - The owner decides whether a dependency's reserved `finalizer` export is
+    visible: others get `PD::without_finalizer()`, see §9.4.
+  - Commits: 18936ddf "SUB-1860: Add durable package finalizers (#254)" and
+    41fc3666.
+- **Unchanged signatures, moved lines.** In `compile.rs`: `parse_script`
+  102→116, `typecheck_checked` 256→301, `typecheck_parsed_checked`
+  270→315, `typecheck_to_typed_ast` 306→351, `compile_script_checked`
+  329→483, `compile_script_owned_by_checked` 345→499,
+  `compile_parsed_script_timed_checked` 367→643,
+  `compile_parsed_script_with_transitive_checked` 388→664,
+  `compile_package_checked` 504→793,
+  `compile_package_with_transitive_checked` 524→813,
+  `compile_package_with_transitive_checked_for` 543→832. The adapters are
+  now at 1165-1265.
+- **Package inference**: `infer_package_checked` (`infer/mod.rs:364`, was
+  306) keeps its signature. It now:
+  - strips `finalizer` from every external package
+    (`infer/mod.rs:377-380`);
+  - records the root module's finalizer argument check
+    (`record_finalizer_argument`, `infer/mod.rs:696`);
+  - fills `TypedAst.internal_modules` for non-entry modules
+    (`infer/mod.rs:699-702`).
+  - Commits: 18936ddf, 8dda2dd8 "SUB-1930: Add an engine finalizer API and
+    move hosts to it (#293)", 41fc3666.
+- **AST precondition (affects CD-001).** Inference now also runs
+  `validate_lowered_local_types` (`infer/mod.rs:1426`). An `Ast` that
+  declares an `interface`, `type` or `enum` inside a block and has
+  `Ast.lowered_local_types == None` is rejected as
+  `CompilerFailure::Internal` ("a type declared in a block was not lifted to
+  module scope").
+  - `lower_patterns` now runs the new `lower_local_types` pass
+    (`lower_patterns.rs:30`).
+  - `lower_local_types` is `pub(crate)`. A caller building its own `Ast`
+    can reach it only through `lower_patterns::lower_patterns`.
+  - Commit: cd3cc487.
+- **Rules API**: `rules::check` (`rules/mod.rs:31`), `check_script` (41) and
+  `capability_binding_type` (62) are unchanged. `check_package` (83) is
+  still `pub(in crate::typechecker)` and now runs the new
+  `finalizers::run` first (`rules/mod.rs:93`). `run_rules` is at 122-141.
+  Commits: 18936ddf and 8dda2dd8.
+- **Phase APIs, unchanged signatures**:
+  - `capture` (`typechecker/capture.rs:20`) and `desugar`
+    (`typechecker/desugar/mod.rs:214`).
+  - In `codegen/mod.rs`: `codegen` (703), `codegen_owned_by` (720),
+    `GeneratedModule` (740-746), `codegen_with_type_info` (748),
+    `codegen_package_with_type_info` (766).
+  - `infer` (`infer/mod.rs:69`), `infer_with_transitive` (78),
+    `infer_package` (339).
+- **New public modules** in `lib.rs:16-47`:
+  - `package_config` (149ac2d5); see §9.6.
+  - `property_keys` (aa95aef0 "Support record key domains and numeric
+    string indexing (#338)"): property-name domains for index signatures
+    and template types. Public fns: `matches_name`, `canonical_number`,
+    `matches_units`, `pattern`, `runtime_domain`, `normalize_template`.
+  - `import_suggestions` (9ee685e1): `ImportSuggestions`.
+  - `doc_directives` and `docs_view` (9ef0a965 "SUB-1399: Scope agent
+    documentation to the blueprint ... (#281)"): documentation tooling,
+    outside the compile path.
+  - `pub(crate) lower_local_types` (cd3cc487).
+  - New root re-exports: `LoweredLocalTypes`, `PackageSurface`,
+    `PackageTestSurface`, `compile_package_test`,
+    `typecheck_package_to_typed_ast`, `VirtualDispatch`,
+    `FinalizerArgumentCheck` and `InternalModuleExports`.
+- **Declaration providers.** `stdlib/mod.rs` now defines
+  `stdlib_package_declarations` at line 193; the core list is at 201-217.
+  `runtime/host.rs` re-exports it at 2005.
+  - The core stdlib gains `submilli:variables` (`stdlib/variables.rs`, one
+    function `get`, with `FileId::VARIABLES`). Commit: 576bc41a "SUB-1863:
+    Add package configuration variables and aliases (#253)".
+  - The internal host declarations (`runtime/host.rs:1996-2003`) gain
+    `submilli:tools` (`runtime/tools.rs:216`, `tools_call_package_declaration`;
+    c6f81975).
+  - They also gain a second declaration named `submilli:number`
+    (`number_coercion_definitions`, `host.rs:2036`, `toNumber(string)`;
+    0eb34955 "SUB-2102, SUB-1830, SUB-2106: Number, String and prelude gaps
+    vs tsc (#340)"). Uncertain: what a duplicate `package_name` across the
+    host and internal lists means for consumers.
+  - Host declarations are unchanged at `host.rs:1988`, and
+    `cached_runtime_package_declarations` is still at
+    `runtime/prelude/declaration.rs:206`.
+- **Execution APIs.** Line moves:
+  - In `runtime/mod.rs`: `LinkedPackageModule` 306,
+    `StoreData::install_type_info` 389, `install_package_modules_async`
+    419, `RuntimeConfig::native_stack_size` 562, `engine` 568,
+    `wasmtime_config` 579, `store_async` 631, `run` 660, `run_compiled` 671.
+  - In `runtime/exec.rs`: `instantiate_program_async` 21 and
+    `dispatch_main_async` 35.
+  - New public items:
+    - `runtime::{FinalizerCall, FinalizerError, invoke_finalizer_async}`
+      (`runtime/finalizers.rs:15, 23, 81`; 8dda2dd8).
+    - New `runtime` submodules `approvals`, `durable`, `effects`,
+      `filesystem`, `default_filesystem`, `model_calls`,
+      `session_finalizers` and `tools`.
+  - `StoreData` gains public fields (`filesystem`, `effects`, `variables`,
+    `tool_provider`, `approval_provider`, `session_finalizers`,
+    `finalizing`, ...). `StoreData::with_vfs` and `with_vfs_and_cap` now
+    take a leading `RunId`.
+  - These are runtime-side, not compiler contract. They are listed because
+    §1.2 enumerates execution APIs.
+
+### 10.2 TypedAst nodes and side tables (`typed_ast.rs`, 1,736 → 1,827 lines)
+
+- **Renamed and retyped `TypedExprKind::McpCall { server: String, tool,
+  args }` → `VirtualCall { target: VirtualDispatch, tool: String, args }`**
+  (`typed_ast.rs:96-100`). It covers `@mcp/<server>` and `@tools`.
+  Semantics changed too: a known-return call is now wrapped in an ordinary
+  `Cast` by the typechecker. Before, the containing expression's type drove
+  JSON materialization. Commit: c6f81975.
+- **`TypedExprKind::GenericMethodCall` gains `type_args: Vec<Type>`**
+  (`typed_ast.rs:145-160`, field at ~152). It holds the method's own type
+  arguments for a runtime-generic host method (`Response#json<T>`), passed
+  as a trailing `$types` environment. It is empty for every other method.
+  Commit: 30c8d9db "SUB-2086, SUB-363, SUB-2084: One checked-call table and
+  a host-checked Response#json<T> (#333)". Uncertain: how a declaration
+  marks a host method as runtime-generic. `package_declaration.rs` was not
+  touched by that commit.
+- **Added `Intrinsic::ToObject`** (`typed_ast.rs:577`): a `{}` value flowing
+  into an object type. Params `(value: unknown)`, returns `unknown`, display
+  name `Object`. Commit: f2ea9a78 "Fix a compiler crash, traps and Node
+  differences (traps round two) (#227)".
+- **Retyped `TypedStmtKind::For.init: Option<StmtId>` → `Vec<StmtId>`**
+  (`typed_ast.rs:694`). The `for` head now holds one statement per
+  declarator. Pre-desugar only. Commit: 65514466 "Declare several variables
+  in one `let` or `const` (SUB-1897) (#310)".
+- **Added `TypedChainPart::span(&self) -> Span`** (`typed_ast.rs:375`), a
+  method. Commit: 9797df3e "Equality narrows optional chains, enum members
+  and tuple discriminants as tsc does (#280)".
+- **New `TypedAst` fields** (struct now `typed_ast.rs:911-1013`, was
+  863-944):
+  - `postfix_operand_types: BTreeMap<(u32,u32,u32), Type>` (931): the
+    narrowed type a binding's postfix `++`/`--` reads, keyed by the name's
+    span. Commit: 9dd72ab1 "Function types and calls agree with tsc: void
+    arguments, union calls, optional method overrides (9 issues) (#231)".
+  - `inherited_static_receivers: BTreeMap<ExprId, MangledName>` (952):
+    static member reads or calls named through a subclass that inherits
+    them (`Sub.hello()`), with that subclass. Commit: f2ea9a78.
+  - `unparsed_main: bool` (971): mirrors `Ast::unparsed_main`, a `main` that
+    did not parse. Commit: 48b04dc8 "Fix main, async and for await cascades;
+    name re-exports in docs (#287)".
+  - `internal_modules: BTreeMap<ModulePath, InternalModuleExports>` (995):
+    filled by package inference, taken by `compile_package_sources` before
+    capture (`compile.rs:960`). Commit: 41fc3666.
+  - `test_exports: Vec<ExportEntry>` (999): extra Wasm exports of a
+    `WithTestModules` build. Commit: 41fc3666.
+  - `finalizer_argument: Option<FinalizerArgumentCheck>` (1003): the check
+    codegen emits in the hidden export that restores the finalizer argument.
+    Commit: 8dda2dd8.
+- **New types**:
+  - `FinalizerArgumentCheck { target: Type, check: Type }`
+    (`typed_ast.rs:1018-1021`; 8dda2dd8).
+  - `InternalModuleExports { values: BTreeMap<String, ValueSymbol>, types:
+    BTreeMap<String, TypeSymbol>, unexported: BTreeSet<String> }`
+    (`typed_ast.rs:1031-1037`; 41fc3666).
+- **`TypedClassField` gains `method_signature: bool`** (`typed_ast.rs:1192`):
+  a bodyless optional method `f?(): T;` emits nothing. Commit: 9dd72ab1.
+- **`InterfaceCarrier` gains `RegExpMatchArray`** (`typed_ast.rs:1299`).
+  This is serialized, because it rides in `FieldNarrowingCheck` inside
+  `PackageDeclaration`. Commit: e658b3e8 "SUB-2074: Reduce wasted turns in
+  agent-written programs (#321)".
+- **Phase input contract documented** on `TypedAst`
+  (`typed_ast.rs:885-910`).
+  - Public phase APIs accept only compiler-produced trees at the right
+    stage. Hand-built trees are not supported inputs.
+  - Every embedded `Type` must stay within `MAX_TYPE_DEPTH` and
+    `MAX_TYPE_NODES`.
+  - Phase work and destruction must run on a `COMPILER_STACK_BYTES` stack.
+  - This resolves Q02 (`plans/sub-633-panic-inventory.md:73, 759-...`,
+    "Fixed on branch").
+  - Commit: c693b06f "Document runtime stack and typed-phase contracts
+    (Q01, Q02, N18) (#210)".
+- **Counts**: `TypedExprKind` still has 43 variants (`typed_ast.rs:15-271`)
+  and `TypedStmtKind` 21 (`typed_ast.rs:652-785`).
+  `runtime_type_is_testable` is `pub(crate)` at `typed_ast.rs:1325`; its
+  body `runtime_type_is_testable_inner` is at 1337-1373.
+- **Mangling (content)**:
+  - Block-local types are lifted to module scope under the key
+    `<Name>%<block start>`. When outer type parameters are lifted, the key
+    becomes `<Name>%<block start>%<lifted count>` and references pass them
+    explicitly (`Box%12%1<T>`). The key is therefore part of the type's
+    mangled name (`lower_local_types.rs:1-22, 34-40, 715, 1089`). Commit:
+    cd3cc487.
+  - New `mangle::finalizer_argument(pkg)` = `pkg#finalizer:argument`
+    (`mangle.rs:44`), the hidden export (8dda2dd8).
+  - New `mangle::property_setter(p)` = `@set:<p>` (`mangle.rs:79`). Codegen
+    lowers `recv.p = v` on a prelude interface to a call of
+    `<iface>#@set:<p>` when the prelude declares one. Commit: 697cd135
+    "Bring the prelude in line with TypeScript's built-ins (#252)".
+- **Input `Ast` (CD-001 replaces it, listed for completeness)**:
+  - `StmtKind::For.init: Vec<StmtId>` (65514466).
+  - `TypeAnnotationKind::TemplateLiteral { parts, substitutions }`
+    (`ast.rs:792`; aa95aef0).
+  - `IndexSignatureAnnotation.key: TypeAnnotation` (`ast.rs:1154-1159`;
+    aa95aef0).
+  - A class member `method_signature` flag (9dd72ab1).
+  - A pattern `defaulted` flag and `Ast` pattern side tables
+    `tuple_pattern_pad_defaults`, `object_pattern_pad_defaults`,
+    `object_pattern_sources`, `tuple_pattern_defaults` and
+    `const_pattern_sources` (8f2ed8f1 "Destructuring agrees with tsc ...
+    (#226)" and a3b25424).
+  - `Ast.unparsed_main` (48b04dc8).
+  - `Ast.lowered_local_types: Option<LoweredLocalTypes { diagnostics,
+    scopes, .. }>` (cd3cc487).
+  - New methods `exprs_within` and `try_peel_parens`.
+
+### 10.3 `Type` (`types.rs`, 2,039 → 2,255 lines)
+
+- **Added variant `Type::TemplateLiteral { parts: Vec<String>, substitutions:
+  Vec<Type> }`** (`types.rs:308-311`).
+  - `primitive_behavior` is `String` (966).
+  - `is_string_shaped` (1052) and `contains_string` (1066) accept it.
+  - Construction normalizes it through `property_keys::normalize_template`:
+    literal holes collapse and union holes distribute.
+  - Allowed holes: string, number, bigint, boolean, null, undefined, type
+    parameters, never, and nested templates or unions of these
+    (`typechecker/infer/resolve_type.rs`, `valid_template_hole`).
+  - `type_size` gains `TypeTooLarge::InvalidTemplate` (`type_size.rs:25`)
+    for a template with inconsistent parts and substitutions.
+  - Serialized as `{"TemplateLiteral":{"parts":[...],"substitutions":[...]}}`.
+  - Commit: aa95aef0.
+- **Added variant `Type::NonPrimitive`** (`types.rs:443`): TypeScript's
+  `object`. It has `{}`'s members and lowers as `unknown`. Method dispatch
+  routes it to prelude `Object` (`types.rs:~1266`). Serialized as
+  `"NonPrimitive"`. Commit: 62205022 "The `object` type and small fixes to
+  match tsc (#251)".
+- **Retyped `IndexSignature`** (`types.rs:185-192`): it is now
+  `{ string_keyof_includes_number: bool, key: Box<Type>, value: Box<Type>,
+  readonly: bool }`. Both new fields are `#[serde(default)]`: `key`
+  defaults to `Type::String`, the flag to `false`.
+  - `key` is the key domain: `string`, `number`, a template literal with an
+    infinite part, or a union of these (`infer/records.rs:1351-1360`,
+    `valid_index_domain`).
+  - A `Record<K, V>` with an infinite key domain produces an index
+    signature with that key. Finite keys still become fields
+    (`records.rs:80-120`).
+  - An annotated index signature sets `string_keyof_includes_number:
+    true` (`records.rs:122-137`), so `keyof` gives `string | number` as in
+    TypeScript.
+  - `map_value`/`try_map_value` were renamed `map_types`/`try_map_types`
+    and now also map `key` (`types.rs:199, 209`).
+  - Commit: aa95aef0.
+- **New public `Type` helpers**:
+  - b95481fd "Match tsc on `{}`, type-parameter narrowing and
+    likely-mistake errors (#214)": `holds_every_value` (712),
+    `refinement_pieces` (731), `refines_type_parameter` (753),
+    `any_object` (769), `empty_object` (782), `is_empty_object` (793),
+    `lowered` (806), and the free fn `without_members_of_empty_object`
+    (1404).
+  - `is_regexp_match_array` (451) and `regexp_element` (457).
+  - `holds_no_element` (857).
+  - `pub(crate) primitive_union_members` (51acfe99 "SUB-2075: Narrow host
+    fields and call primitive union methods (#323)").
+  - Semantic point: `{}` and `object` "lower as `unknown`". Codegen now
+    matches on `Type::lowered()` instead of `peel()`, so `{}` is no longer
+    an empty object struct at run time (b95481fd).
+- **Union canonicalization changed** (`Type::union`, `types.rs:~1165-1180`;
+  b95481fd and 62205022):
+  - `T | (T & {})` drops the refinement.
+  - `object | {}` drops `object`.
+  - `widen_literal` on a union drops members that `{}` already holds
+    (`without_members_of_empty_object`).
+  - This changes the canonical `Type` (and so `Shape` dedup and mangled
+    displays) for programs that use `{}`.
+- **Comment only**: `ObjectField.method` now says both kinds compare
+  contravariantly (a8c216e7 "Compare method parameters contravariantly
+  (SUB-1720, SUB-1532) (#270)"). That is a checker behavior change, not a
+  shape change.
+- **Count and range**: the enum is now `types.rs:297-444` (was 285-424). It
+  has two more variants: §2.4's count of 30 becomes 32. A mechanical count
+  of top-level variant lines gives 29 → 31, so the §2.4 count may be off by
+  one.
+
+### 10.4 PackageDeclaration (`package_declaration.rs`, 1,403 → 1,464 lines)
+
+- **Removed field `mcp_server: Option<String>`; added `virtual_dispatch:
+  Option<VirtualDispatch>`** (`package_declaration.rs:64`).
+  - It is `#[serde(default, skip_serializing_if = "Option::is_none")]`.
+  - New enum `VirtualDispatch::{Mcp { server: String }, Tools}`
+    (`package_declaration.rs:17-22`) with `package_name()` (`@mcp/<server>`
+    or `@tools`) and `host_module()` (`submilli:mcp` or `submilli:tools`).
+  - JSON: the `mcp_server` key is gone, and `virtual_dispatch` serializes
+    externally tagged (`{"Mcp":{"server":"x"}}` or `"Tools"`).
+  - The MCP catalog sets it at `crates/submilli-shared/src/mcp/catalog.rs:88`,
+    and application tools use `VirtualDispatch::Tools` (catalog.rs:634).
+  - Commit: c6f81975.
+- **Added `DefaultValue::OmittedString(String)`**
+  (`package_declaration.rs:819`): replaces only an omitted argument, not an
+  explicit `undefined` (`String()` is `""`). New method
+  `DefaultValue::replaces_undefined()` (844). Serialized variant. Commit:
+  0eb34955.
+- **`FieldSig` gains `method: bool`** (`package_declaration.rs:1068`): a
+  bodyless optional method that a subclass may override with a method. It
+  is `#[serde(default, skip_serializing_if = Not::not)]`. Commit: 9dd72ab1.
+- **`IndexSignature` key (from §9.3)** is serialized inside
+  `TypeKind::Interface.index` (`package_declaration.rs:902`),
+  `Type::Object.index` and `Shape::Object`. The JSON now always carries
+  `string_keyof_includes_number` and `key`.
+- **`InterfaceCarrier::RegExpMatchArray`** can appear in
+  `FieldNarrowingCheck` (`package_declaration.rs:477`; e658b3e8). Artifact
+  schema note "v15".
+- **`Type::TemplateLiteral` and `Type::NonPrimitive`** can appear anywhere
+  a `Type` is serialized. The shape collector recurses into template
+  substitutions (`package_declaration.rs:619-623`; aa95aef0 and 62205022).
+- **Reserved export `finalizer`.** New `pub(crate) PD::without_finalizer()`
+  (`package_declaration.rs:107`; 18936ddf).
+  - A package may export `finalizer(key: string, value: T): void`, and the
+    new package rule `rules/finalizers.rs` validates the signature.
+  - The rule also requires `submilli:session#registerFinalizer` to be
+    called directly, with a value assignable to `T`.
+  - The finalizer stays in the package's own `values`. It is removed from
+    the view of every other consumer (`infer/mod.rs:140-147, 377-380`).
+  - Codegen additionally exports `pkg#finalizer:argument`, the argument
+    check (8dda2dd8; artifact schema v12).
+- **Unchanged**: `TypeKind` and its variants, `ValueKind`, `Param`,
+  `MethodSig`, `PropertySig`, `Dispatch`, `ClassExtends`, `AccessorSig` and
+  `NamespaceSymbol`. `TypeKind::Interface` still has no `extends` (comment
+  "no `extends` in v1", `package_declaration.rs:894`).
+- **Line moves**: struct 21-54 → 49-84, `from_typed_ast` 76 → 113,
+  `refresh_shapes` → 192, `check_type_limits` 177 → 214, `DefaultValue`
+  804-838, `TypeKind` 836 → 893.
+- **Artifact**: `ARTIFACT_SCHEMA_VERSION` 11 → 16
+  (`crates/submilli-build/src/artifact.rs:42`). Annotated steps:
+  - v12: the finalizer argument export.
+  - v15: `RegExpMatchArray` narrowing metadata.
+  - The release skill now bumps the version on every runtime release
+    (`artifact.rs:32-41`).
+  - The file set is unchanged (`artifact.rs:44-50`).
+  - `ArtifactMetadata` gains `config: PackageConfig` (149ac2d5).
+  - `Artifact` gains `fingerprint: [u8; 32]` (31eb71d4 "SUB-2040: Recompile
+    installed packages when the compiler changes (#304)").
+
+### 10.5 Diagnostics, errors and failures
+
+- `Diagnostic`, `Severity`, `CompileError`, `CompilerFailure` and
+  `CompilerStage` are unchanged (their files have no diff).
+- **`FileId` reserved range** (`span.rs:17, 43`; 576bc41a):
+  - `FIRST_RESERVED` and `COMPILER` move from `u32::MAX-24` to
+    `u32::MAX-25`.
+  - New `FileId::VARIABLES = u32::MAX-24`, displayed as
+    `submilli:variables`.
+  - `SKILLS` stays `u32::MAX-23`.
+- New `CompilerFailure::Internal` producers:
+  - an unlifted block-local type (`infer/mod.rs:1426-1442`);
+  - the finalizer rule's propagated type-budget exhaustion.
+- New limit `MAX_LIFTED_TYPE_ARGUMENTS = 1<<16`
+  (`compiler_limits.rs:21`; cd3cc487).
+- `TypeTooLarge::InvalidTemplate` (`type_size.rs:25`; aa95aef0). Its display
+  text is "template type has inconsistent parts and substitutions".
+- Server JSON: `ExecuteError`, `DiagnosticPayload` and `DiagnosticNote`
+  moved to `crates/submilli-server/src/domain/execution_error.rs:3-60`.
+  `submilli-server/src/error.rs` now only re-exports them; it also adds
+  `DenialDetails`.
+  - `DiagnosticPayload.severity` is now `String`, which serializes the same.
+  - It still drops `help`, end positions and codes.
+  - Commit: 08c82029 "SUB-1842: Recover durable runs after server restart
+    (#279)".
+- New diagnostic-producing modules: `typechecker/infer/likely_mistakes.rs`
+  (b95481fd), `import_suggestions.rs` (9ee685e1, "suggest missing imports
+  from all available packages") and `codegen/cast_diagnostics.rs`
+  (+742/-?; 1c7b08f9, 00eefd60, 42f133bb). The latter name what a failed
+  `as` expected and the failing Record key. That is content only: the
+  shapes are unchanged.
+
+### 10.6 Packages: configuration, test surfaces, finalizers
+
+- **Configuration** (149ac2d5):
+  - A package may have `src/config.ts`, module path `config`, holding only
+    `export const NAME[: T] = <primitive literal>` or `export declare const
+    NAME: string|number|boolean`.
+  - `package_config::{parameters(source, file) ->
+    Vec<ConfigParameter>, validate_inputs(&params, &inputs, file),
+    resolve(&params, &inputs, file) -> BTreeMap<String, ConfigValue>}` are
+    at `package_config.rs:62, 104, 127`.
+  - `ConfigValue::{String, Number, Boolean}` (serde untagged, bit equality
+    on f64, `package_config.rs:12`).
+  - `ConfigParameter { name, type_name, default, span, .. }`
+    (`package_config.rs:53`).
+  - Overrides are substituted at the token level, so spans point at the
+    author's file.
+  - `submilli-build` re-exports `PackageConfig { overrides, values }`,
+    `ConfigInputs` and `ConfigInputError` (`crates/submilli-build/src/
+    config.rs:8`, `lib.rs:39`).
+- **Variables** (576bc41a): stdlib `submilli:variables.get` reads
+  blueprint-declared variables, gated by policy.
+- **Test surfaces** (41fc3666): see §9.1 (`PackageSurface`,
+  `PackageTestSurface`, `compile_package_test(_checked)`,
+  `TypedAst.internal_modules`/`test_exports`, `InternalModuleExports`).
+  `infer::TestModules` and `TestModule` (`infer/mod.rs:780-794`) are
+  `pub(crate)`.
+- **Finalizers**:
+  - 18936ddf: package rule plus `session.registerFinalizer`.
+  - 8dda2dd8: `runtime::invoke_finalizer_async(store, packages,
+    FinalizerCall{package, key, value}) -> Result<(), FinalizerError>`. It
+    restores the stored JSON through the package's
+    `pkg#finalizer:argument` export.
+  - The embedder side is in `crates/submilli-server/src/finalizers.rs` and
+    the playground host.
+
+### 10.7 Other carried types and library inputs
+
+- `Shape` (`shape.rs`, unchanged) and `TypeInfoTable` (`type_info.rs`,
+  unchanged). `Shape::Object.index` carries the retyped `IndexSignature`.
+- `Sources`, `ModulePath` and `SourceFile`: comment-only change in
+  `source.rs`.
+- `narrowing.rs`: `ReferencePath` (8), `BindingId` (89), `PathElem` (119),
+  `CastInfo` (302), `CastKind` (311) and `cast_info_for` (326) are
+  unchanged in shape.
+  - Public helpers renamed: `tuple_union_discriminant` →
+    `tuple_position_discriminant`, `envs_per_path_narrowed_ty_equal` →
+    `env_flow_facts_equal`.
+  - New public enum `EvolvingType`. `PendingJoinKind` gains `Function` and
+    `InvokedFunction`.
+  - These are inference internals.
+- Prelude content, which is this compiler's global scope:
+  - `runtime/prelude` changed in 55 files (+4,505/-1,288), with new files
+    `index.rs`, `value_of.rs`, `object/{assign, from_entries, group_by}.rs`
+    and `regex/{match_all, replace_callback}.rs`.
+  - Commits include 02581c65 (`Object.fromEntries/assign/groupBy`),
+    697cd135 (prelude aligned with TypeScript built-ins, property setters),
+    0eb34955 (Number/String gaps), e658b3e8 (`RegExpMatchArray`), e4108f74
+    (`Object.values/entries` typed by argument) and ecfff0c7 (whole regex
+    match typed `string`).
+  - I did not diff the declaration-level surface member by member.
+    Re-derive it from `cached_runtime_package_declarations()` when the pin
+    moves.
+- Stdlib declarations changed in 53 files: `fs` (durable, `summary`,
+  `isEmpty`), `http` (`Response#json<T>`), `llm` (`Completion<T>`
+  envelopes, 9e0e0a50), `session` (`registerFinalizer`, cursors), `code`,
+  `git`, `skills`, `agents`, and the new `variables`. Not enumerated member
+  by member.
+- Discovery API (`packages.rs`): new `DocAudience`, `StdlibView`,
+  `BareNameMatch`, `bare_name_note`, `ambiguous_bare_name_message` and
+  `render_declarations_for`. The existing functions moved (for example
+  `render_declarations` 933 → 1143).
+
+### Sections of this document now stale
+
+- **Header comment, title and opening paragraph**: they name `e983a4f3`
+  as HEAD. The "STALE PIN" note is partly wrong: it lists
+  `infer_with_transitive_for_owner_checked` as a contract change, but that
+  function is `pub(crate)`.
+- **Headline facts**:
+  - "`TypedAst` has no serde derives (`typed_ast.rs:862`)" still holds,
+    now at 911.
+  - "Compiler-side drift ... is nil" is false for this range.
+- **§1.1**:
+  - Script pipeline: `compile_parsed_script` 430-502 → 711-~790,
+    `parse_script` 102 → 116, the "must run before type-checking" comment
+    138 → ~152.
+  - `lower_patterns` now also lifts block-local types.
+  - `front_end_with_transitive` 182-227 → 196-245; it calls the
+    owner-aware `pub(crate)` variant.
+  - Error abort 446 → 731.
+  - Package pipeline: `compile_package_sources` 567-709 → 889-1035,
+    `parse_package_module` 711 → 1123, plus `config` module parsing.
+    `check_package` in `infer/mod.rs` 673 → 759, capabilities 643 → 966,
+    authority 653 → 976, the runtime-table fill 698-700 → 1024-1026, and
+    `CompiledPackage` 236 → 254.
+- **§1.2**: every line number in the table, and the missing entries
+  `typecheck_package_to_typed_ast`, `compile_package_configured`,
+  `compile_package_test(_checked)`, `external_imports_with_stdlib`,
+  `ScriptImports.tools`, `PackageSurface` and `PackageTestSurface`.
+  - Phase APIs: `infer/mod.rs` 64/73/89/281/306 → 69/78/94/339/364;
+    `rules/mod.rs` 30/36/52/87 → 31/41/62/83; `capture.rs:18` → 20;
+    `desugar/mod.rs:212` → 214; `codegen/mod.rs` 696/713/733/741/759 →
+    703/720/740/748/766.
+  - Providers: `host.rs:1785/1770/1778` → 2005/1988/1996;
+    `stdlib/mod.rs:263, 271-286` → 193, 201-217, and the core list gains
+    `variables`.
+  - The internal list gains `submilli:tools` and a second
+    `submilli:number`.
+  - Execution API lines are listed in §9.1. `invoke_finalizer_async` is
+    missing.
+- **§1.3**: `CompiledPackage` gains `test_surface`. `warnings_only`
+  745 → 1157.
+- **§1.4 caller table**:
+  - `check.rs:24/37` → 25/38.
+  - `run.rs:449/450/452/590-591` → 380/381/464/609-610.
+  - `build.rs:1039` `compile_script_owned_by` → `compile_package_test` at
+    1073; instantiate 1128.
+  - `driver.rs:100` `compile_package_with_transitive` →
+    `compile_package_configured` at 229, with `PackageSurface`.
+  - `runner.rs:74/56/296-305/403/412` → 81/64/311/427/436.
+  - `case_errors.rs:127` → 151, plus `typecheck_package_to_typed_ast` at
+    192.
+  - `catalog.rs:67` `mcp_server` → `virtual_dispatch` at 88.
+  - `discovery.rs:190` still holds.
+  - `packages.rs:43-935` moved (§9.7).
+- **§1.5**:
+  - Exports `main`/`__main_output` at `codegen/mod.rs:1802-1805` →
+    1826-1829. DWARF 2044-2058 → ~2080-2090. Name section 2060-2067 →
+    ~2097-2100.
+  - Engine config `runtime/mod.rs:475-512` → 579-~616.
+  - `ARTIFACT_SCHEMA_VERSION = 11` → 16, `artifact.rs:31-40` → 42-50, and
+    the new metadata `config`.
+- **§2 file sizes**: `typed_ast.rs` 1,736 → 1,827; `types.rs` 2,039 →
+  2,255; `narrowing.rs` 2,036 → 2,326; `ast.rs` 1,086 → 1,159; `shape.rs`
+  and `arena.rs` unchanged.
+- **§2.1**:
+  - `typed_ast.rs:862-944` → 911-1013.
+  - The field and side-table lists lack `postfix_operand_types`,
+    `inherited_static_receivers`, `unparsed_main`, `internal_modules`,
+    `test_exports` and `finalizer_argument`.
+  - `TypedClassField` lacks `method_signature`.
+  - `InterfaceCarrier` lacks `RegExpMatchArray`.
+- **§2.2**:
+  - Range 15-268 → 15-271.
+  - `McpCall{server, tool, args}` is now `VirtualCall{target:
+    VirtualDispatch, tool, args}`.
+  - `GenericMethodCall` gains `type_args`.
+  - `Intrinsic` gains `ToObject`.
+- **§2.3**: range 629-762 → 652-785. `For.init` is now `Vec<StmtId>`.
+- **§2.4**:
+  - Range 285-424 → 297-444; 30 → 32 variants.
+  - "There are no ... template-literal ... types" is now false
+    (`Type::TemplateLiteral`).
+  - `object` exists (`Type::NonPrimitive`).
+  - `IndexSignature` is `{string_keyof_includes_number, key, value,
+    readonly}`, not `{value, readonly}`.
+  - `{}` and `object` lower as `unknown` (`Type::lowered`).
+  - Union canonicalization has new `{}` and refinement reductions.
+- **§2.5**: `CastInfo` `:261-282` → 302-~325; `cast_info_for` 284 → 326.
+- **§2.6** lacks these pre-resolution items:
+  - `Intrinsic::ToObject` insertion;
+  - `postfix_operand_types`;
+  - `inherited_static_receivers`;
+  - `GenericMethodCall.type_args` for runtime-generic host methods;
+  - `VirtualCall` results wrapped in `Cast`;
+  - `finalizer_argument`;
+  - `test_exports`;
+  - `method_signature` fields;
+  - lifted block-local type names (`Name%<start>[%<n>]`);
+  - `<iface>#@set:<p>` setter calls.
+- **§2.7**:
+  - `infer/mod.rs:89-106` → 116-139, plus `validate_lowered_local_types`
+    (1426).
+  - `validate_lowered_patterns` 1271 → 1451.
+  - Codegen `check_typed` 790 → 796.
+  - Q02 is no longer "undecided": the contract is "compiler-produced
+    only" (`typed_ast.rs:885-910`).
+  - `runtime_type_is_testable` 1234-1282 → 1325-1373.
+- **§3**:
+  - Size 1,403 → 1,464.
+  - Structure `:20-53` → 49-84.
+  - `mcp_server` → `virtual_dispatch` (`VirtualDispatch`).
+  - `DefaultValue` gains `OmittedString`.
+  - `FieldSig` gains `method`.
+  - `IndexSignature` gains `key` and `string_keyof_includes_number`.
+- **§3.2**:
+  - `from_typed_ast` `:69` (it was actually 76 at e983a4f3) → 113.
+  - `infer_package_checked` 306-693 → 364-777.
+  - `runtime_types` 600-616 → 674-690; root exports 618-622 → 692-704.
+  - `refresh_shapes()` 661 → 747.
+  - Root `finalizer` handling and `internal_modules` are not mentioned.
+- **§3.3**: `infer/mod.rs:107-111, 227-235, 385-397` moved (for example
+  `type_only_packages` 396 → 458). Dependency `finalizer`s are hidden from
+  non-owners.
+- **§3.4**:
+  - `artifact.rs:13-31` → 13-41.
+  - `check_type_limits` 177 → 214.
+  - `check_declaration_types` 1607-1636 → 1942-1971.
+  - `TypeTooLarge` gains `InvalidTemplate`.
+- **§4.1**: the reserved `FileId`s are `PRELUDE = u32::MAX` down to
+  `VARIABLES = u32::MAX-24`, with `COMPILER = FIRST_RESERVED =
+  u32::MAX-25`.
+- **§4.2**: the server JSON types moved to `domain/execution_error.rs`
+  (same shape); `runner.rs:549-605` moved.
+- **§4.3**:
+  - `narrowing_invalidation_hint` `:276-300` → 304-.
+  - The other `infer/diagnostics.rs` ranges shifted (+464/-19).
+  - New hint sources: likely mistakes, missing-import suggestions across
+    all packages, cast-failure explanations.
+  - `delete` help `infer/expr.rs:1805-1822` → around 2306.
+- **§5**:
+  - `typechecker/` 85,233 lines in 88 files → 95,079 in 93 files.
+  - Rules table lacks `finalizers` (package-only, runs first in
+    `check_package`).
+  - `run_rules` 118-137 → 122-141.
+  - `Date`/`WeakMap` `infer/expr.rs:1131-1155` → 1338-1362.
+  - Tuple index writes `infer/stmt.rs:1832` → 1940.
+  - `as` to class types `infer/expr.rs:11618` → 13112.
+  - The `Inferer` range moved (struct at 848).
+- **§6**:
+  - The executable list lacks:
+    - block-scoped `interface`/`type`/`enum` (cd3cc487);
+    - several declarators per `let`/`const` and comma lists in `for`
+      heads (65514466);
+    - the `object` type (62205022);
+    - template-literal types and `number` or template index-signature
+      keys, plus numeric literal property names (aa95aef0);
+    - iterable array spreads (7023e652);
+    - `Object.fromEntries/assign/groupBy` (02581c65);
+    - evolving arrays and uninitialized `let` inference (b70a8ea5);
+    - nullable operands and number/`Error` in string `+` (bcfd2d72,
+      740c7e05).
+  - In the rejected table:
+    - "non-string index keys" (`parser.rs:3798`) and "template-literal
+      types" are no longer rejected;
+    - every `parser.rs` line moved (for example class at top level
+      726 → 815, mixed enums 1536 → 1663, generic function expressions
+      4554 → 5041, tuple rest 3678 → 3970, `STRICT_MODE_RESERVED_WORDS`
+      6284 → 6880);
+    - side-effect imports now have a specific message (`parser.rs:1979`).
+- **§7**:
+  - `compiler_limits.rs` 139 → 146 lines; add
+    `MAX_LIFTED_TYPE_ARGUMENTS`.
+  - `type_size.rs` 817 → 911; `TypeTooLarge` gains `InvalidTemplate`.
+  - The `parser.rs:10-13` limits are unchanged.
+- **§9 Implications**:
+  - "must not contain ... template-literal types" is no longer
+    upstream's rule.
+  - The package path is still not drivable through public API
+    (`check_package`, capabilities and authority stay crate-private).
+  - `typecheck_package_to_typed_ast` now exists for inspection only.
+
+### Contract-divergence rows affected
+
+- **CD-001** (syntax tree): still holds.
+  - `parse_script` is now `compile.rs:116`; `infer`,
+    `infer_with_transitive_checked` and `infer_package_checked` are at
+    `typechecker/infer/mod.rs:69, 94, 364`.
+  - `ParsedScript` gains `external_imports_with_stdlib`, which the row's
+    method list does not name. Keep it, as an upstream method.
+  - Upstream's `Ast` now also carries `lowered_local_types`, which
+    inference requires when block-local types exist, plus pattern side
+    tables. A replacement tree must cover what those encode, or the row
+    should say they are subsumed.
+  - The new public `typecheck_package_to_typed_ast` takes sources, not
+    `&Ast`, so the row does not need to cover it.
+- **CD-002** (diagnostic content): unaffected. `Diagnostic` is unchanged.
+- **CD-003**: Rejected. No new upstream options parameter appeared.
+  `compile_package_configured` takes package *config* values, not compiler
+  flags.
+- **CD-004** (type operators): the upstream citation `types.rs:285-424` is
+  now `types.rs:297-444`, and the row's text is partly outdated.
+  - Upstream now has template-literal types (`Type::TemplateLiteral {
+    parts, substitutions }`, aa95aef0) and `object` (`Type::NonPrimitive`,
+    62205022).
+  - `Type::Refined` is used for `T & {}` narrowing (b95481fd).
+  - There are still no mapped, conditional, indexed-access or general
+    intersection `Type`s, and `keyof` is still resolved eagerly to a union.
+  - The row should drop "template-literal" from its list of missing types.
+    Any INT-005 lowering of template-literal types should target
+    `Type::TemplateLiteral` with no divergence.
+- **CD-005** (interface `extends`): still holds.
+  - `TypeKind::Interface` (`package_declaration.rs:896-905`, comment "no
+    `extends` in v1" at 894) has no `extends`.
+  - `TypedInterfaceDecl` (`typed_ast.rs:1408-1416`) has no `extends`: it
+    keeps flattened `property_names` and inherited members.
+  - The row cites "`package_declaration.rs:20-53`" for the PD struct; the
+    struct is now 49-84, and `TypeKind` is at 893.
+- **CD-006** (`protected`): still holds. `Visibility::{Public, Private}`
+  (`ast.rs:568-572`) is unchanged, and the parser still rejects
+  `protected` (`parser.rs:903-907`).
+- **CD-007** (comma and spread arguments): still holds for general comma
+  expressions and call-site spread, but upstream partly moved.
+  - Comma lists in `for` init and update are now accepted (65514466).
+  - They are represented as `TypedStmtKind::For.init: Vec<StmtId>`
+    (pre-desugar, `typed_ast.rs:694`), with the update holding several
+    expressions run left to right. The update representation was not
+    checked in detail.
+  - Lowering `for (a, b; ...; i++, j--)` therefore needs no extension.
+  - Iterable array spreads (7023e652) needed no `TypedAst` shape change.
+- **CD-008** (Cargo-feature extensions): template-pattern index signatures
+  are now upstream (aa95aef0), with these representations.
+  - AST: `IndexSignatureAnnotation { key: TypeAnnotation, value:
+    TypeAnnotation, readonly, span }` (`ast.rs:1154-1159`).
+  - Typed and declaration form: `IndexSignature {
+    string_keyof_includes_number: bool, key: Box<Type>, value: Box<Type>,
+    readonly: bool }` (`types.rs:185-192`). It sits in
+    `Type::Object.index`, `TypedInterfaceDecl.index`
+    (`typed_ast.rs:1411`), `InterfaceNarrowingTest.index`
+    (`typed_ast.rs:1266`), `TypeKind::Interface.index`
+    (`package_declaration.rs:902`) and `Shape::Object`.
+  - `key` admits `string`, `number`, a template literal with an infinite
+    part, or a union of these (`infer/records.rs:1351-1360`).
+  - Matching follows TypeScript's template rules (`property_keys.rs`).
+  - Limit: at most one index signature per object type or interface.
+    `Option<IndexSignature>` holds one, and a second signature is "duplicate
+    string index signature" (`parser.rs:4155`, `infer/signatures.rs:400`).
+    TypeScript's several signatures with different value types (for example
+    `[k: string]: A; [k: \`x${string}\`]: B`) are therefore still not
+    representable.
+  - The row should drop template-pattern index signatures from its list,
+    or narrow it to multiple index signatures.
+  - The rest of the list is still absent upstream: tagged templates,
+    labels, object-literal accessors, generic closures (`parser.rs:5041`),
+    class values and construct signatures (`parser.rs:4258`), rest tuples
+    (`parser.rs:3970`), mixed enums (`parser.rs:1663`), nested classes
+    (`parser.rs:815`), intrinsics used as values. Tagged templates and
+    labels were checked only by searching `ast.rs` for the node names
+    (none found); intrinsics as values were not re-checked.
+- **CD-009** (`delete`): still holds. It is rejected at
+  `infer/expr.rs:2306` ("the `delete` operator is not supported").
+- **CD-010** (tuple element writes): still holds. The citation
+  `typechecker/infer/stmt.rs:1832` is now `:1940`, with the same message.
+- **CD-011** (side-effect imports): still holds. Upstream rejects them
+  with "side-effect-only imports are not supported" (`parser.rs:1979`).
+- **New candidates the pin move creates**: no new row is needed for code
+  that mirrors upstream. But the contract crate's copy must take on every
+  shape change in §9.2 to §9.4 to stay at zero divergence. That includes
+  the serialized `PackageDeclaration` changes (`virtual_dispatch`,
+  `OmittedString`, `FieldSig.method`, `IndexSignature.key`/flag, two new
+  `Type` variants, `RegExpMatchArray`) and the new `TypedAst` fields and
+  variants.

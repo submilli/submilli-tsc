@@ -135,7 +135,7 @@ introduces them, with the `docs/divergences.md` row.
 | STC0017 | `using` | `using` |
 | STC0018 | overloads | feature `overloads` |
 | STC0019 | symbols | feature `symbols` |
-| STC0020 | template index signatures | `template-index` |
+| STC0020 | retired (template index signatures are allowed since D-082) | — |
 | STC0021 | JSDoc types | `jsdoc-types` |
 | STC0022 | suppression directive (warning here, D11) | `suppression-directives` |
 | STC0023 | retired | — |

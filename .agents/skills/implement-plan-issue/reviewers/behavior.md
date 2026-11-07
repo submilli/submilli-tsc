@@ -17,8 +17,8 @@ docs/runtime-contract.md, docs/contract-divergences.md, docs/diagnostics.md,
 docs/decisions.md headlines.
 Sources: the pin's Go source and baselines in {{REFS_DIR}}/typescript; the
 runtime's spec ~/git/submilli/spec.md and upstream's source
-~/git/submilli-public (at the commit the contract crate pins, once INT-001
-sets it; e983a4f3 before). An installed `submilli`
+~/git/submilli-public (at the contract pin, ecfff0c7 since D-081; read it with
+`git show ecfff0c7:<path>`). An installed `submilli`
 CLI may be older than that commit; prefer the source.
 
 Check, in this order:

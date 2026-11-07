@@ -7,9 +7,9 @@ mode. `pin` mode has no language differences; see `AGENTS.md` "Two modes".
 
 Sources, in authority order (D-007):
 
-1. The runtime: `~/git/submilli/spec.md` (language spec, 2026-10-27) and the
-   behavior of `~/git/submilli-public` at `e983a4f3` (`RT`). Compiled programs
-   run there.
+1. The runtime: `~/git/submilli/spec.md` (language spec, read 2026-11-07) and
+   the behavior of `~/git/submilli-public` at `ecfff0c7` (`RT`; the contract
+   pin since D-081, `e983a4f3` before). Compiled programs run there.
 2. Operator decisions recorded in `docs/decisions.md`.
 3. submilli-tsc2's profile (`T2`: `~/git/submilli-tsc2/docs/typescript-differences.md`,
    `language-profile.md`) where the runtime is silent.
@@ -96,8 +96,8 @@ STC0004 to STC0024 continue submilli-tsc2's catalog.
 | prototype-mutation | `f.prototype`, `__proto__`, `Object.create`, descriptors, `Object.defineProperty` | design | STC—; RT has no prototypes | PRF-009 | Planned |
 | array-holes | array literal holes `[1, , 3]` (destructuring holes `[, x]` stay legal) | design | STC—; RT "expected expression"; write `undefined` explicitly or build the array | PRF-001 | Planned |
 | using | `using`, `await using` | runtime-gap | Cargo feature `using`, off; needs `symbols` (and `async` for `await using`) (operator, O-88); help when off: `try`/`finally` | PRF-001 | Planned |
-| template-index | template-pattern index signatures `[k: \`a${string}\`]` | runtime-gap | Cargo feature `template-index`, off, with its `TypedAst` extension (operator, O-89; CD-008); help when off: a `string` index | PRF-001 | Planned |
-| number-index | `number` index signatures, `Record<number, V>`, and generic `Record<K, V>` keys that do not resolve to string keys | runtime-gap | STC—; RT "index signatures require string keys"; use `Map<number, V>`. The Cargo feature `record-keys` (off by default) accepts them as TypeScript does (operator, O-46) | PRF-007 | Planned |
+| template-index | template-pattern index signatures `[k: \`a${string}\`]` and template-pattern `Record` keys | keep | allowed as TypeScript: the runtime accepts and executes them since `aa95aef0` (D-082, revises O-89); no `TypedAst` extension (upstream's `IndexSignature` carries the key domain) | INT-006 | Dropped |
+| number-index | `number` index signatures, `string \| number` signatures, `Record<number, V>`, numeric-enum and numeric-literal keys | keep | allowed as TypeScript: the runtime accepts them since `aa95aef0`, converting a number key to its JavaScript property name (D-082, revises O-46). Generic `Record<K, V>` keys that do not resolve stay rejected: row record-key-normalization | INT-006 | Dropped |
 | labels | labeled statements, `break`/`continue` with a label | runtime-gap | Cargo feature `labels`, off, with its `TypedAst` extension (operator, O-56; CD-008); help when off: extract a function and `return` | PRF-001 | Planned |
 | for-in | `for (k in o)` | keep | allowed, lowered to `for (const k of Object.keys(o))` in the runtime's key order (operator, O-57) | INT-006 | Dropped |
 | comma | comma operator | keep | allowed, lowered to `Sequence`/`EffectThen`; a `TypedAst` extension only if needed (operator, O-53; CD-007) | INT-006 | Dropped |
@@ -150,9 +150,9 @@ lowering supports it.
 | `enum-forms` | mixed enums, reverse mapping | STC—; use separate enums, or a lookup | — (O-66) | PRF-001 | Planned |
 | `nested-classes` | class expressions, classes below top level | STC—; declare the class at top level | — (O-68) | PRF-001 | Planned |
 | `using` | `using`, `await using` (needs `symbols`; `await using` needs `async`) | STC0017; use `try`/`finally` | — (O-88) | PRF-001 | Planned |
-| `template-index` | template-pattern index signatures | STC0020; use a `string` index | — (O-89) | PRF-001 | Planned |
+| `template-index` | template-pattern index signatures | — (allowed without a feature, D-082) | — (O-89) | — | Dropped |
 | `intrinsic-values` | `JSON.parse`, `JSON.stringify` and `assert` used as values | STC0024; call them directly | — (O-97) | PRF-009 | Planned |
-| `record-keys` | `number` index signatures, `Record<number, V>`, generic `Record<K, V>` keys (row number-index) | as row number-index | — (operator, O-46) | PRF-007 | Planned |
+| `record-keys` | generic `Record<K, V>` keys that do not resolve to a key domain at the use (row record-key-normalization; number keys are allowed without it since D-082) | as row record-key-normalization | — (operator, O-46) | PRF-007 | Planned |
 
 Allowed without a feature (operator, O-50 and O-51): intersections of
 object types, and type operators (mapped, conditional, template-literal and
@@ -182,8 +182,8 @@ each flag needs before it can default on:
   protocol.
 - `namespaces`, `intersections`: lowering to existing runtime types
   (namespaces to mangled names, intersections by normalization).
-- `record-keys`: number keys lowered to string keys as JavaScript does, and
-  generic keys resolved at concrete uses.
+- `record-keys`: generic keys resolved at concrete uses (number keys need
+  nothing: the runtime lowers them since `aa95aef0`, D-082).
 - `tagged-templates`, `labels`, `object-accessors`, `generic-closures`,
   `class-values`, `tuple-rest`, `enum-forms`, `nested-classes`: a `TypedAst`
   extension (approved through `docs/contract-divergences.md` CD-008, gated by
@@ -193,11 +193,11 @@ each flag needs before it can default on:
 
 | ID | Rule | Class | Diagnostic and repair | Owner | Status |
 |---|---|---|---|---|---|
-| required-initializer | `let n: T;` without an initializer when `T` excludes `undefined` (even if assigned later) | strict | RT "`let` declaration requires an initializer"; repair `let n: T = <value>;` or `let n: T \| undefined = undefined;` | PRF-002 | Planned |
+| required-initializer | a **module-level** `let n: T;` without an initializer when `T` excludes `undefined` (even if assigned later). A local one is accepted and checked by TypeScript's definite assignment (TS2454: every path to a read assigns it), as the runtime does since `64c48448` (D-083, revises O-02); PRF-002 checks that the runtime and the pin agree on reads inside closures, which TypeScript treats as assigned, and records any difference as its own row | strict | RT "`let` declaration requires an initializer" (module level); repair `let n: T = <value>;` or `let n: T \| undefined;` | PRF-002 | Planned |
 | definite-assignment-assertion | `let x!: T` | strict | STC—; initialize it | PRF-002 | Planned |
 | any-ban | explicit, implicit and contextual `any`, `any` type arguments, `any` from declarations (`any` stays internal for recovery) | strict | RT "`any` is not supported"; use a concrete shape, an interface, or `unknown` | PRF-002 | Planned |
 | no-evolving-any | `let xs = []`, `let b = null`: evolving types as TypeScript wherever flow analysis proves the type; otherwise `xs` is `unknown[]` and `b` is `null`, instead of TypeScript's implicit `any` (operator, O-05) | model | — | PRF-002 | Planned |
-| annotations-required | required return, parameter and field annotations (the runtime's rule) | keep | inferred as TypeScript does (operator, O-06) | — | Dropped |
+| annotations-required | required return, parameter and field annotations (the runtime's rule) | keep | inferred as TypeScript does (operator, O-06), including `main`'s return type (D-084) | — | Dropped |
 | void-position | `void` only as a return type | strict | STC—; use `undefined` | PRF-002 | Planned |
 | static-field-init | a static field needs an initializer and cannot be optional | strict | RT "a static field must be initialized" | PRF-008 | Planned |
 | update-write-soundness | `++`, `--`, `x = x + 1` on literal-typed storage (D10) | strict | STC—; widen the annotation to `number` or `bigint` | PRF-003 | Planned |
@@ -277,9 +277,9 @@ so TypeScript's narrowing is sound there) and `loose-equality-coercion`
 | ID | Rule | Class | Diagnostic and repair | Owner | Status |
 |---|---|---|---|---|---|
 | array-index-type | `arr[i]` on arrays and tuples has type `T`; an out-of-range access throws `RangeError` at run time (D3; `noUncheckedIndexedAccess` off for arrays) | model | help: probe with `arr.at(i)` | PRF-007 | Planned |
-| record-read-undefined | a read through a string index signature or `Record` has type `V \| undefined` (D3) | model | narrow, or use `??` | PRF-007 | Planned |
+| record-read-undefined | a read through an index signature (string, number or template pattern) or a `Record` with a non-finite key domain has type `V \| undefined`; finite keys are required fields (D3) | model | narrow, or use `??` | PRF-007 | Planned |
 | dynamic-object-index | objects index only by a string literal or a finite union of their keys | strict | RT "objects can only be indexed by a string literal or a finite union of their keys"; annotate `Record<string, V>` | PRF-007 | Planned |
-| record-key-normalization | `Record<K, V>`: finite literal, `string` or string-enum keys; generic keys must resolve | strict | RT "unsupported Record key type" | PRF-007 | Planned |
+| record-key-normalization | `Record<K, V>` keys: `string`, `number`, finite string and number literal unions, string and numeric enums, template-literal patterns (D-082); generic keys must resolve at the use (Cargo feature `record-keys` accepts them as TypeScript does) | strict | RT "unsupported Record key type" | PRF-007 | Planned |
 | index-variance | mutable index signatures relate invariantly, readonly ones covariantly | strict | — | PRF-004 | Planned |
 | tuple-index-write | indexed writes into a tuple with a literal index | keep | allowed, with a `TypedAst` and codegen addition (operator, O-90; CD-010) | INT-006 | Planned |
 
@@ -340,7 +340,7 @@ that differs from upstream's needs an approved row in
 
 | ID | Rule | Severity | Owner | Status |
 |---|---|---|---|---|
-| main-required | a script declares `function main()` with no parameters and a return type; a package declares no `main` | error | INT-008 | Planned |
+| main-required | a script declares exactly one `function main()` with no parameters; a package declares no `main`. The return type may be omitted and is inferred as for any function (D-084, O-06); the runtime encodes the result by that inferred type (spec §1.9), which lowering hands it | error | INT-008 | Planned |
 | no-fallthrough | every non-final `case` ends with `break`, `return`, `throw` or `continue` | error | INT-008 | Planned |
 | exhaustive-switch | a `switch` over literals without `default` covers every value | error | INT-008 | Planned |
 | unreachable-code | TS7027 is an error (`allowUnreachableCode: false`) | error | INT-008 | Planned |
@@ -482,9 +482,9 @@ Resolutions of the 26 conflicts between submilli-tsc2 (T2) and the runtime
 | D10 | `n++` on a literal type | T2's rejection (sound); the runtime's widening is a checker quirk, reported upstream | update-write-soundness |
 | D11 | suppression comments | Inert as the runtime, plus a warning so the author learns it did nothing | suppression-directives |
 | D12 | namespaces | Cargo feature `namespaces`, off (spec Phase 2; O-49) | §3 |
-| D13 | index keys | String keys only, as the runtime; Cargo feature `record-keys` for the rest (O-46) | number-index |
+| D13 | index keys | String keys only, as the runtime; Cargo feature `record-keys` for the rest (O-46). Superseded by D-082: string, number and template-pattern keys, as the runtime since `aa95aef0`; the feature keeps only unresolved generic keys | number-index |
 | D14 | tests and internal exports | The operator's rule (D-017), which upstream adopted after `e983a4f3` | test-visibility |
-| D15 | required annotations | The runtime's rule; help prints the inferred type | annotations-required |
+| D15 | required annotations | The runtime's rule; help prints the inferred type. Superseded by O-06 and D-084: inferred as TypeScript, `main` included | annotations-required |
 | D16 | runtime-only restrictions | Adopted as `runtime-gap` rejections | §2 |
 | D17 | interfaces with methods | Nominal, as the runtime | nominal-method-interfaces |
 | D18 | user predicates | The runtime's static body check | user-predicates |
@@ -507,7 +507,7 @@ changed says so with its `O-` number.
 | # | Row | TypeScript | Decision |
 |---|---|---|---|
 | O-01 | array-holes | unsound | Reject hole literals; destructuring holes stay legal |
-| O-02 | required-initializer | unsound | Reject unless the type includes `undefined` |
+| O-02 | required-initializer | unsound | Reject unless the type includes `undefined`. Revised 2026-11-07 by the operator (D-083): module level only; locals use TypeScript's definite assignment, as the runtime |
 | O-03 | definite-assignment-assertion | unsound | Reject |
 | O-04 | any-ban | unsound | Ban everywhere (explicit, implicit, contextual, declarations) |
 | O-05 | no-evolving-any | sound | Allow evolving types when the type is provable; otherwise `unknown[]` for `[]` and `null` for `null` |
@@ -551,7 +551,7 @@ changed says so with its `O-` number.
 | O-43 | user-predicates | unsound | The guard's body must narrow its parameter to the claimed type |
 | O-44 | array-index-type | unsound | `arr[i]` is `T`; out of range throws `RangeError` |
 | O-45 | record-read-undefined | unsound by default | `rec[k]` is `V \| undefined` |
-| O-46 | number-index, record-key-normalization | sound | String keys only; the Cargo feature `record-keys` (off by default) accepts number and generic keys |
+| O-46 | number-index, record-key-normalization | sound | String keys only; the Cargo feature `record-keys` (off by default) accepts number and generic keys. Revised 2026-11-07 by the operator (D-082): number keys allowed, as the runtime; the feature keeps generic keys |
 | O-47 | index-variance | unsound | Mutable index signatures invariant |
 | O-48 | §3 (all flags) | — | Language flags are Cargo features, off by default; the API keeps upstream's signatures (CD-003 rejected) |
 | O-49 | namespaces | sound | Cargo feature `namespaces`, off |
@@ -594,7 +594,7 @@ changed says so with its `O-` number.
 | O-87 | regex-features | sound | Reject (Rust `regex` engine) |
 | O-86 | ambient-declarations | unsound | Two modes: scripts (server) reject `declare`; packages (`submilli build`) accept it as TypeScript, and the runtime adds the `src/config.ts`-only rule on top (supersedes the pending note above) |
 | O-88 | using | sound | Cargo feature, off |
-| O-89 | template-index | sound | Cargo feature, off |
+| O-89 | template-index | sound | Cargo feature, off. Revised 2026-11-07 by the operator (D-082): allowed, as the runtime |
 | O-90 | tuple-index-write | sound | Allowed, with a `TypedAst` and codegen addition (CD-010) |
 | O-91 | side-effect-imports | sound | Allowed as TypeScript; modules initialize in import order (CD-011 if needed) |
 | O-92 | import-cycles | can read uninitialized bindings | Reject |
@@ -604,7 +604,7 @@ changed says so with its `O-` number.
 | O-96 | typed-multi-catch | sound (extension) | Adopt the runtime's syntax extension |
 | O-97 | product-intrinsics | unsound in TypeScript (`any`) | The runtime's types; passing them as values behind the Cargo feature `intrinsic-values` |
 | O-98 | host-generics | unsound in TypeScript | The runtime's rule |
-| O-99 | main-required | — | Keep upstream's rule |
+| O-99 | main-required | — | Keep upstream's rule. Revised 2026-11-07 by the operator (D-084): `main`'s return type is inferred when omitted (upstream's rule itself checks only presence, parameters and duplicates) |
 | O-100 | no-fallthrough | sound | Keep upstream's rule (error) |
 | O-101 | exhaustive-switch | sound | Keep upstream's rule (error) |
 | O-102 | unreachable-code | — | Error, as upstream |
