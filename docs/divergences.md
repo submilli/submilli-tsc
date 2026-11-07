@@ -121,7 +121,7 @@ STC0004 to STC0024 continue submilli-tsc2's catalog.
 | export-star | `export *` | keep | allowed, expanded into named re-exports at compile time (operator, O-75) | INT-006 | Dropped |
 | side-effect-imports | `import "./x"` | keep | allowed as TypeScript (operator, O-91): module top-level code runs in import order; a `TypedAst` extension if the existing form cannot express it (CD-011) | INT-006 | Planned |
 | import-cycles | circular imports between modules | design | RT "circular import"; the cycle is listed | INT-003 | Planned |
-| regex-features | lookbehind, backreferences, Annex B escapes, `d` and `v` flags; an invalid pattern is a compile error | runtime-gap | RT "lookbehind ... is not supported" | PRF-009 | Planned |
+| regex-features | lookahead, lookbehind, backreferences, Annex B escapes, the `d` and `v` flags: whatever the runtime's regex engine rejects. Cargo feature `regex-features`, off (D-086, O-115); when on, the pattern checks as TypeScript does and lowers unchanged (a pattern is a string in the `TypedAst`, so no extension), and the runtime's engine decides until it supports them (SUB-2078). An invalid pattern is a compile error either way | runtime-gap | RT "lookbehind ... is not supported" | PRF-009 | Planned |
 | absent-globals | `Date` (use `Temporal`), `Proxy`, `Reflect`, `WeakMap`, `WeakSet`, `WeakRef`, `Intl`, `ArrayBuffer` and typed arrays other than `Uint8Array`, `globalThis`, `Function`, `setTimeout`, Node and browser APIs | design | RT "`Date` is not supported"; name the replacement | INT-002 | Planned |
 
 ## 3. Feature flags
@@ -152,6 +152,7 @@ lowering supports it.
 | `using` | `using`, `await using` (needs `symbols`; `await using` needs `async`) | STC0017; use `try`/`finally` | — (O-88) | PRF-001 | Planned |
 | `template-index` | template-pattern index signatures | — (allowed without a feature, D-082) | — (O-89) | — | Dropped |
 | `intrinsic-values` | `JSON.parse`, `JSON.stringify` and `assert` used as values | STC0024; call them directly | — (O-97) | PRF-009 | Planned |
+| `regex-features` | regular-expression syntax the runtime's engine does not execute: lookahead, lookbehind, backreferences, Annex B escapes, the `d` and `v` flags (row regex-features) | as row regex-features; rewrite without the construct | — (O-115) | PRF-009 | Planned |
 | `record-keys` | generic `Record<K, V>` keys that do not resolve to a key domain at the use (row record-key-normalization; number keys are allowed without it since D-082) | as row record-key-normalization | — (operator, O-46) | PRF-007 | Planned |
 
 Allowed without a feature (operator, O-50 and O-51): intersections of
@@ -182,6 +183,9 @@ each flag needs before it can default on:
   protocol.
 - `namespaces`, `intersections`: lowering to existing runtime types
   (namespaces to mangled names, intersections by normalization).
+- `regex-features`: the runtime's regex engine executing these constructs
+  (SUB-2078); no `TypedAst` extension and no lowering change, so the feature
+  can default on as soon as the engine ships.
 - `record-keys`: generic keys resolved at concrete uses (number keys need
   nothing: the runtime lowers them since `aa95aef0`, D-082).
 - `tagged-templates`, `labels`, `object-accessors`, `generic-closures`,
@@ -301,6 +305,7 @@ so TypeScript's narrowing is sound there) and `loose-equality-coercion`
 |---|---|---|---|---|---|
 | curated-prelude | the runtime's prelude, host, standard-library and dependency `PackageDeclaration`s are the whole global scope and the truth for it; no `lib.*.d.ts` and no JavaScript target exist in the product (D-025, O-113) | model | D-009, D-025 | INT-002 | Planned |
 | product-intrinsics | `JSON.parse`, `JSON.stringify` and `assert` have the runtime's types: `parse` returns `unknown` and takes no type arguments; `stringify`'s replacer is only `null`/`undefined`. By default they are call-only; the Cargo feature `intrinsic-values` (off) lets them be passed as values (operator, O-97; CD-008) | strict | STC0024 "Compiler intrinsic '{0}' must be called directly" | PRF-009 | Planned |
+| typed-json-slot | a direct `JSON.parse(…)` call, or a `submilli:http` `response.json()` call, whose value is written into a slot with a declared type (an annotated `let`/`const` initializer, an assignment to a binding with a declared type, an argument for a typed parameter, a `return` in a function with a declared return type) is checked as `value as T`: the same run-time check (`Cast.check`) and the same `TypeError` on a mismatch, naming the slot. Only the direct call: an `unknown` held in a variable and then written to a typed slot stays an error. Follows the runtime's SUB-1898 (D-085, O-114); if upstream ships a different slot list, follow upstream's | model | TypeScript accepts these because the calls return `any`; the run-time check makes it sound. Cast targets the runtime cannot test stay rejected (row cast-targets) | PRF-009 | Planned |
 | named-iterator-protocol | `for-of` works over `Iterable<T>` (`iterator(): Iterator<T>`) and `Iterator<T>` from the prelude; with the `symbols` feature off there is no `Symbol.iterator` (D22) | relax | needs a hook in iteration-type resolution | PRF-009 | Planned |
 | typed-multi-catch | `catch (e: Sub) {} catch (e: Base) {}`: typed and multiple catch clauses, dispatched on the nominal class; a later clause made unreachable by an earlier one is an error | relax | a parser extension; RT "unreachable `catch` clause" | PRF-009 | Planned |
 | catch-binding-error | an untyped `catch (e)` binds `e: Error` (D8, operator O-19; sound because only `Error` values can be thrown) | model | — | PRF-009 | Planned |
@@ -619,9 +624,11 @@ changed says so with its `O-` number.
 | O-111 | static-esm | — | Package map only; Node resolution deleted (or kept only in the dev harness, decided in INT-003) |
 | O-112 | no-reflection-members, no-coercing-apis, array-api, string-api, collections-api, absent-globals, curated-prelude | — | Follow the runtime's prelude and standard-library declarations; no separate checker rules; hints name the replacements |
 
+| O-114 | typed-json-slot | unsound in TypeScript (`any`) | Allowed, 2026-11-07 (D-085): a direct `JSON.parse` or `response.json()` call written into a typed slot is a checked cast, as the runtime's SUB-1898 |
+| O-115 | regex-features | sound | Cargo feature `regex-features`, off, 2026-11-07 (D-086); on once the runtime's engine supports the constructs (SUB-2078) |
 | O-113 | `target`, `lib.*.d.ts` | — | No JavaScript target; the Submilli prelude and `PackageDeclaration`s are the truth (D-025) |
 
-Review complete on 2026-10-28 (O-01 to O-112; O-113 added after it). Rows not asked about, and why:
+Review complete on 2026-10-28 (O-01 to O-112; O-113 to O-115 added after it). Rows not asked about, and why:
 `jsdoc-types`, `with`, `mutable-function-binding` and `dynamic-object-index`
 (TypeScript already reports an error); `script-export` (TypeScript accepts it
 too, so there is no divergence); `default-import-namespace` (follows O-74);
