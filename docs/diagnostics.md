@@ -26,6 +26,15 @@ for every diagnostic a PRF or INT issue adds.
 7. **Facts, not re-queries.** Hints are captured at the site that reports the
    diagnostic, from facts the checker already holds. The renderer never calls
    the checker.
+8. **Carry the runtime's essence (D-089).** The runtime's own messages and
+   help lines are written for LLMs. Where one has a counterpart here, the
+   facts it names (the field, the receiver type, the index and length, why a
+   value may be `undefined`) and the repair it proposes (`.at(i)`, a checked
+   `as T`, `| undefined`, `Object.entries`) must reach the reader: in the
+   TypeScript message, or else in a hint. The wording is ours; the content
+   is not optional. The parity table `docs/diagnostics-parity.tsv` lists each
+   runtime diagnostic (message pattern, the upstream file that reports it),
+   our code, and the hint that carries each of its facts and repairs.
 
 ## Model
 
@@ -185,3 +194,8 @@ Every line also gets the excerpt and caret of the text renderer (DIA-001).
 - DIA-005 keeps an evaluation set of at least 60 model-typical mistakes with
   goldens and checks that each error has a location, an excerpt and at least
   one actionable help.
+- The parity table is tested: for each row, the runtime's own fixture (an
+  `expect-error` fixture or a diagnostic snapshot) compiles here and its
+  diagnostic carries every fact and repair the row lists, checked on the
+  structured help, not on rendered text. A row whose runtime diagnostic has
+  no counterpart here says why (a rule not ported yet, with its owner).
