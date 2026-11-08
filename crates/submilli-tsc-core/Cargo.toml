@@ -7,6 +7,8 @@ license.workspace = true
 publish = false
 
 [dependencies]
+# failure.rs: the runtime's failure, stage and span types (INT-001).
+submilli-tsc-contract = { path = "../submilli-tsc-contract" }
 rustc-hash = "=2.1.2"
 indexmap = "=2.14.0"
 memchr = "=2.8.2"

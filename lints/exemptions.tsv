@@ -1,0 +1,7 @@
+# Audited exemptions from the production lint lists (lints/README.md
+# "Exemptions"): the exact count of one disallowed method in one file, and
+# the decision that allows it. scripts/safety-ratchet.sh does not count these
+# sites and fails when the measured count is not exactly this one.
+# file	lint	item	count	decision
+crates/submilli-tsc/src/compile_thread.rs	disallowed_methods	std::panic::catch_unwind	1	D-091
+crates/submilli-tsc/src/compile_thread.rs	disallowed_methods	std::thread::Builder::stack_size	1	D-091

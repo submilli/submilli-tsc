@@ -249,3 +249,71 @@ fixes an entry removes it in the same change. IDs are never reused.
   budget for module resolution measured on real projects (SAF-006 dropped a
   per-program counter that a large monorepo could reach, D-076).
 
+
+## I-024 — A comma chain is quadratic in the checker
+
+- Repro: a file `export const a = (1` followed by n times `,1` and `);`,
+  checked with `submilli-tsc check` (found by the INT-001 review, round 3,
+  2026-11-08; the base and the candidate share the checker).
+- Observed: n = 30,000 takes 4.9 s on the command line; through the API
+  n = 10,000 takes 0.6 s and n = 100,000 54.6 s. `sample` shows
+  `Checker::is_side_effect_free`, called once per comma operator, walking the
+  whole left operand.
+- Pin behavior: the same algorithm (`checkBinaryLikeExpression` reports an
+  unused left operand of a comma after `isSideEffectFree` of it), so the pin
+  is quadratic too; the product must bound it with a work budget, not change
+  the algorithm.
+- Owner: HRD-002 (budgets and adversarial closure), with a work budget
+  charged by the side-effect walk.
+
+## I-025 — A chain of `export *` modules is cubic in the checker
+
+- Repro: a program whose `lib.ts` imports `x` from `./m1` into a binding
+  of another type, each `mI.ts` holding `export * from "./m{I+1}";`, and
+  the last `export const x = 1;` (found by the INT-001 review, round 4,
+  2026-11-08), checked with `submilli-tsc check lib.ts` or through the API.
+- Observed: 1,000 modules 0.30 s and 154 MB, 2,000 1.23 s and 418 MB,
+  4,000 5.76 s and 1.44 GB (the command line on disk: 5.98 s, 1.437 GB),
+  8,000 34.5 s and 5.5 GB. `getExportsOfModuleWorker`'s `visit`
+  (`checker.go:16556-16620`, ported at
+  `crates/submilli-tsc-checker/src/checker/symbols/exports.rs:553`)
+  re-walks the chain for each module, searches `visitedSymbols` linearly,
+  clones the symbol table per level, and recurses one native frame per
+  module with no budget.
+- Pin behavior: the same algorithm, so the same growth; its result is
+  TS2322 at `lib.ts(2,14)`. The product must bound the walk with a budget
+  (time, memory and depth), not change it.
+- Owner: HRD-002 (budgets and adversarial closure).
+
+## I-026 — Caller declarations drop on the caller's thread when the compile thread cannot start
+
+- Repro: `infer_package_checked` with a declaration whose type nests
+  100,000 arrays deep, called from a 512 KiB thread, while the system
+  refuses the compile thread's 1 GiB stack or a new thread (found by the
+  INT-001 review, rounds 3 and 4, 2026-11-08; not reproducible on demand
+  on macOS).
+- Observed (by reading): `Builder::spawn_scoped` returns the error and std
+  drops the work closure, which owns the declarations, on the caller's
+  thread; `Type`'s drop recurses once per level, so the caller's stack can
+  overflow instead of the documented `CompilerFailure::Internal`. When the
+  thread starts, they drop on it (`tests/api.rs`,
+  `declarations_the_caller_gives_away_drop_on_the_compile_thread`).
+- Pin behavior: none (the API is upstream's; upstream drops them on the
+  caller's thread always and requires a big stack). D-102.
+- Owner: HRD-002 (budgets and adversarial closure): an iterative
+  dismantling of caller-supplied contract values, or a bound on their
+  depth at the API.
+
+## I-027 — The binder's step limit has no location
+
+- Repro: `let a = x` followed by `.y` 100,000 times, through the API or
+  `submilli-tsc check` (found by the INT-001 review, round 4,
+  2026-11-08; the base has it).
+- Observed: `Limit { stage: Infer, span: None, message: "declaring names
+  takes more than the compiler limit of 1073741824 steps" }`, which renders
+  at `<compiler>` with no excerpt: the boundary's binder budget reports no
+  location.
+- Pin behavior: none (the limit is the port's, SAF-002); `docs/diagnostics.md`
+  STC0002 asks for the span where the budget ran out.
+- Owner: DIA-001 (structured diagnostics: the primary span of a limit),
+  with I-021.

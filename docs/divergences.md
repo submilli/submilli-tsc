@@ -75,7 +75,10 @@ Line counts are from the 2026-10-28 survey (`docs/research/2026-10-28-ts-rust-su
 ## 2. Rejected constructs
 
 Permanent errors in `submilli` mode, checked by the syntax gate (PRF-001) or
-the owner issue named. Kind: `design` or `runtime-gap` (see Classes). Codes
+the owner issue named. Kind: `design` or `runtime-gap` (see Classes), or
+`compiler-gap` for the temporary rows `not-lowered` (what this compiler
+cannot lower to the runtime's `TypedAst` yet, D-095) and `module-names`
+(package module names it cannot check yet, D-097). Codes
 STC0004 to STC0024 continue submilli-tsc2's catalog.
 
 | ID | Construct | Kind | Diagnostic and repair | Owner | Status |
@@ -90,6 +93,8 @@ STC0004 to STC0024 continue submilli-tsc2's catalog.
 | export-equals | `export =` | design | STC0010; use named exports | PRF-001 | Planned |
 | require | `require(...)`, `module.exports`, `exports` (lexical, even when shadowed) | design | STC0011; use a static import | PRF-001 | Planned |
 | with | `with` | design | STC0012; qualify the accesses | PRF-001 | Planned |
+| hashbang | a hashbang line `#!...` at the start of a source (TypeScript skips it as trivia; the runtime's lexer has no such rule and reports "unexpected character `#`", `crates/interpreter/src/lexer.rs:247` at `ecfff0c7`; the spec is silent) | runtime-gap | STC—; RT "unexpected character `#`"; delete the line. Until PRF-001 the API accepts it (D-087, D-099) | PRF-001 | Planned |
+| lexer-whitespace | characters TypeScript reads as whitespace or line terminators that the runtime's lexer rejects: U+FEFF after the first character, U+200B, U+0085, U+2028, U+2029 (upstream's `parse_script` reports "unexpected character `\u{…}`" for each, `crates/interpreter/src/lexer.rs:261` at `ecfff0c7`; the spec is silent) | runtime-gap | STC—; RT "unexpected character"; replace the character with a space or a line break. Until PRF-001 the API accepts them (D-087, D-099) | PRF-001 | Planned |
 | runtime-evaluation | `eval`, `Function`, `new Function`, also through `.call`/`.apply`/`.bind`; `eval`/`arguments` as binding names | design | STC0013 | PRF-001 | Planned |
 | dynamic-import | `import()` | design | STC0014; use a static import | PRF-001 | Planned |
 | function-expando | `f.p = v` on a function value; an interface with a call signature plus fields | design | STC—; a separate binding, or an object with a method | PRF-001 | Planned |
@@ -123,6 +128,9 @@ STC0004 to STC0024 continue submilli-tsc2's catalog.
 | import-cycles | circular imports between modules | design | RT "circular import"; the cycle is listed | INT-003 | Planned |
 | regex-features | lookahead, lookbehind, backreferences, Annex B escapes, the `d` and `v` flags: whatever the runtime's regex engine rejects. Cargo feature `regex-features`, off (D-086, O-115); when on, the pattern checks as TypeScript does and lowers unchanged (a pattern is a string in the `TypedAst`, so no extension), and the runtime's engine decides until it supports them (SUB-2078). An invalid pattern is a compile error either way | runtime-gap | RT "lookbehind ... is not supported" | PRF-009 | Planned |
 | absent-globals | `Date` (use `Temporal`), `Proxy`, `Reflect`, `WeakMap`, `WeakSet`, `WeakRef`, `Intl`, `ArrayBuffer` and typed arrays other than `Uint8Array`, `globalThis`, `Function`, `setTimeout`, Node and browser APIs | design | RT "`Date` is not supported"; name the replacement | INT-002 | Planned |
+| not-lowered | every construct the lowering cannot express yet, until INT-004 to INT-006 lower them: today every top-level statement (D-087, D-095). Not a language rule: a temporary rejection of programs the runtime accepts, so that the API never returns a partial `TypedAst` | compiler-gap | STC0025 "this compiler cannot lower a `<SyntaxKind>` to the runtime's typed AST yet", one per top-level statement, only when the check reports no error; help: the program type checks but cannot be compiled until the lowering supports the construct. Tests: `crates/submilli-tsc/tests/api.rs` (`a_construct_the_lowering_cannot_express_is_an_error_naming_it`, `a_valid_package_reports_what_the_lowering_cannot_express_in_each_module`) | INT-006 | Planned |
+| module-names | package module names this compiler cannot map to program files until INT-003 resolves modules by `ModulePath` (D-097): not package-relative, a last segment ending in `.d` or holding `.d.`, two names that differ only in case (the pin's fold of file names), or a name of more than 32 segments (the pin's package-scope walk is quadratic in a name's depth). Not a language rule: upstream accepts them | compiler-gap | "this compiler cannot check a module named `<path>` yet" or "this compiler cannot check modules whose names differ only in case yet: `a` and `A`", one error (STC0026) at the start of the module named (of two that differ in case, the later), no check. Test: `crates/submilli-tsc/tests/api.rs` (`module_names_that_the_program_cannot_hold_apart_are_not_checked`) | INT-003 | Planned |
+| module-specifiers | relative import specifiers between a package's modules that upstream's `ModulePath::resolve_relative` accepts and the pin's Bundler resolution over `/<module>.ts` does not, until INT-003 resolves by `ModulePath` (D-101): a `.ts` or `.subm` extension, a trailing `/`. Not a language rule: upstream accepts them (and rejects `./util.js`, which the pin resolves) | compiler-gap | the pin's TS5097 for `.ts`, TS2307 otherwise. Test: `crates/submilli-tsc/tests/api.rs` (`relative_specifiers_resolve_as_the_pin_resolves_them_until_int_003`) | INT-003 | Planned |
 
 ## 3. Feature flags
 

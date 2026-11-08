@@ -24,6 +24,24 @@ ProgramInput ──> load ─────> bind ──────> check ──
 `docs/runtime-contract.md` is the boundary above this: inputs arrive in
 memory, and what leaves a compilation is owned data with no reference into it.
 
+### The API (INT-001)
+
+`compile` (`parse_script`, `typecheck_checked`, `typecheck_to_typed_ast`) and
+`typechecker::infer` (`infer` to `infer_package_checked`) have upstream's
+signatures over the contract's types, except CD-001: they take this
+compiler's `SyntaxTree`, which holds a parse's result (file id, source,
+import specifiers) because a parsed file belongs to its program's `Ast`,
+which is not `Send` (D-093). Each public entry point runs on a compile
+thread of `COMPILE_STACK_BYTES` behind the one `catch_unwind`
+(`compile_thread`, D-091). `front_end` makes one `Program` of the caller's
+sources over an in-memory file system (`memory_fs`, D-006) with `submilli`
+mode's options and, until INT-002, the bundled library (D-092); it checks it
+through the per-program boundary, projects the pin's diagnostics onto the
+contract's `Diagnostic` with the caller's file ids (D-096), and lowers the
+checked program (`lowering`), which until INT-004 expresses no construct and
+names each one it meets (STC0025, D-095). A program failure is one
+`CompileError`.
+
 ## Module layout
 
 ARC-006 merged the Go line-range files into modules by subject; each module's
@@ -70,13 +88,15 @@ directory `crates/<package>` with its own `src/lib.rs`, from the bottom:
 
 | Package | Holds | Depends on |
 |---|---|---|
-| `submilli-tsc-core` | The syntax model (`astdata`), the message catalog (`diagnostics`, `diag`), compiler options and the option kinds of `flags` (`options`, `flags`), `jsnum`, the text of byte strings (`byte_text`), the panic emulation (`panic_value`, with the pin's `debug` checks), `gostd` (Go standard library behavior that std lacks, D-065), and the path and file system layer (`frontend`: `tspath`, `vfs`, `json`, `bundled` with the embedded `libs/`) | nothing of the compiler |
+| `submilli-tsc-contract` | The runtime contract (INT-001, D-022, D-090): this repository's copy of the types upstream's compiler API carries (`TypedAst`, `Type`, `PackageDeclaration`, `Diagnostic`, `CompileError`, `CompilerFailure`, `Span`, `FileId`, `Shape`, `TypeInfoTable`, ...), at upstream's module paths, with `PROVENANCE.tsv` and `NOT-MIRRORED.tsv` | nothing of the compiler |
+| `submilli-tsc-core` | The syntax model (`astdata`), the message catalog (`diagnostics`, `diag`), compiler options and the option kinds of `flags` (`options`, `flags`), `jsnum`, the text of byte strings (`byte_text`), the panic emulation (`panic_value`, with the pin's `debug` checks), `gostd` (Go standard library behavior that std lacks, D-065), and the path and file system layer (`frontend`: `tspath`, `vfs`, `json`, `bundled` with the embedded `libs/`); its `failure` re-exports the contract's failure, stage and span types | contract |
 | `submilli-tsc-syntax` | The node store and `Ast` (`ast`, with the parser-set fields of a file in `ast::file_info`), the handles, symbols and flow data (`core`), the scanner and the parser (`frontend::{scanner, parser}`), the printer (`printer`), the scanner's text helpers (`scanner_util`), the flags of syntax and symbols | core |
 | `submilli-tsc-binder` | The binder (`binder`) and its flags | core, syntax |
 | `submilli-tsc-program` | `Program` and its loader (`frontend::compiler`), module resolution (`frontend::module`, `frontend::packagejson`), module specifiers (`modulespecifiers`), the Go `Program` methods and the bind of a program (`program`) | core, syntax, binder |
 | `submilli-tsc-checker` | The checker with type display (`checker`), `evaluator`, `pseudochecker`, the checker's flags, and the checker pool with the diagnostics pipeline (`program`) | core, syntax, binder, program |
-| `submilli-tsc` | The facade: the command line, its diagnostic writer, and the modules of the crates below at the paths they had before the split (INT-001 adds the API) | all of the above |
+| `submilli-tsc` | The facade: the runtime's API (`compile`, `typechecker::infer` and `SyntaxTree`, at upstream's paths, over the contract's types; behind them `front_end`, `sources` (the caller's sources and the diagnostic projection), `lowering`, `memory_fs` and `compile_thread`), the per-program boundary (`boundary`), the command line, its diagnostic writer, and the modules of the crates below at the paths they had before the split | all of the above |
 | `submilli-tsc-conformance` | The dev harness: the baseline writers (`baseline`) and the `baselines`, `soak`, `multi_program` and `program_drop` tests; nothing of it ships | `submilli-tsc` |
+| `submilli-tsc-contract-parity` | The contract parity harness (D-094), its own Cargo workspace, excluded from this one: `Mirror` conversions of every contract type to and from upstream's, round trips on upstream's output and behavior comparisons; nothing of it ships | contract, `submilli-tsc` (tests), upstream `submilli-engine` at the pin |
 
 What each crate cannot see decided where its shared parts went: a type that a
 lower crate reads moved down to its owner (`SourceFileInfo` and the lazy JSDoc

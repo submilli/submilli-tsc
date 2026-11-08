@@ -7,10 +7,13 @@ members = [
     "crates/submilli-tsc-checker",
     "crates/submilli-tsc",
     "crates/submilli-tsc-conformance",
+    "crates/submilli-tsc-contract",
     "tools/ts_ast_codegen",
     "tools/ts_diagnostics_codegen",
 ]
 resolver = "3"
+# The parity harness has its own workspace: it depends on upstream (D-022).
+exclude = ["crates/submilli-tsc-contract-parity"]
 
 [workspace.package]
 version = "7.0.0-dev"

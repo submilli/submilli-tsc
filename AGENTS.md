@@ -254,7 +254,7 @@ attestation files.
 ## Gates
 
 ```text
-scripts/check.sh                 # plan, selftest, refs, fmt, codegen, clippy, tests, baselines, soak, ratchet, crashes
+scripts/check.sh                 # plan, selftest, refs, contract, fmt, codegen, clippy, tests, baselines, soak, ratchet, crashes, parity
 scripts/check.sh --conformance   # plus the corpus floor (pin mode; submilli mode from PRF-000)
 ```
 

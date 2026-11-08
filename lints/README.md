@@ -232,6 +232,20 @@ counts and is written by `update`. It also runs the counting pass
 on the gate's `violations` fixture, which must count every `// gate:`
 message, and on the `accepted` fixture, which must count nothing.
 
+### Exemptions
+
+`lints/exemptions.tsv` lists audited exemptions from the production lint
+lists: one disallowed method in one file, its exact count, and the decision
+that allows it. The ratchet does not count those sites, and it fails when a
+file has more or fewer of them than the row says, when a row names another
+lint, when a row has no decision, or when two rows name the same site. The self-test checks each of these.
+HRD-003 turns each row into an `allow` with a reason on exactly that call.
+
+The one exemption is the API's compile thread (D-091,
+`crates/submilli-tsc/src/compile_thread.rs`): the one `catch_unwind` the
+product keeps as a backstop (`AGENTS.md`) and the `Builder::stack_size` of
+the thread a compile runs on (D-005, D-043).
+
 ## Crash corpus
 
 `scripts/crash-corpus.py check` runs adversarial inputs through the release

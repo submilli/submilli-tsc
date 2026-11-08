@@ -1,0 +1,24 @@
+# The dev-only parity harness of the runtime contract (INT-001, D-022, D-094):
+# converts every type of `submilli-tsc-contract` to and from upstream's
+# (`submilli-engine` at the contract pin) with exhaustive destructuring, and
+# compares behavior. Its own workspace, so no crate of this repository's
+# workspace depends on upstream; `scripts/check.sh` runs it (`parity`).
+[package]
+name = "submilli-tsc-contract-parity"
+version = "0.0.0"
+edition = "2024"
+license = "MIT AND Apache-2.0"
+publish = false
+
+[workspace]
+
+[dependencies]
+submilli-tsc-contract = { path = "../submilli-tsc-contract" }
+# Upstream at the contract pin (D-081). Keep `rev` equal to
+# `submilli_tsc_contract::UPSTREAM_COMMIT` (the `parity` stage checks it).
+submilli-engine = { git = "https://github.com/submilli/submilli-runtime", rev = "ecfff0c78bfeadcd46b186cc1b4282ce56ba45ff" }
+serde = "=1.0.228"
+serde_json = "=1.0.150"
+
+[dev-dependencies]
+submilli-tsc = { path = "../submilli-tsc" }

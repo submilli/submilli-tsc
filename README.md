@@ -43,8 +43,8 @@ The toolchain is pinned in [rust-toolchain.toml](rust-toolchain.toml). The pinne
 checkout is read-only test data:
 
 ```sh
-scripts/fetch-references.sh          # ~/git/refs/typescript at the pin
-scripts/check.sh                     # plan, selftest, refs, fmt, codegen, clippy, tests, baselines, soak, ratchet, crashes
+scripts/fetch-references.sh          # ~/git/refs/typescript and the submilli-public contract pin
+scripts/check.sh                     # plan, selftest, refs, contract, fmt, codegen, clippy, tests, baselines, soak, ratchet, crashes, parity
 scripts/check.sh --conformance       # plus the corpus floor in pin mode
 ```
 

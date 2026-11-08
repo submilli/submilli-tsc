@@ -10,12 +10,11 @@
 //! return a `Result` yet; the per-program boundary turns it into one
 //! [`CompilerFailure`] with the stage it ran and publishes nothing partial.
 //!
-//! [`CompilerStage`], [`CompilerFailure`], [`FileId`] and [`Span`] have the
-//! runtime's shape, field for field (`compiler_error.rs` and `span.rs` of
-//! the interpreter crate of `submilli-public`, `docs/runtime-contract.md`
-//! §1.3). They are this compiler's own copies until INT-001 moves them into
-//! the contract crate and completes the mirror (the reserved file ids,
-//! `Span::new`, `Span::text`, `Span::first_line_of`, serde, `CompileError`).
+//! [`CompilerStage`], [`CompilerFailure`], [`FileId`] and [`Span`] are the
+//! runtime's, from the contract crate (`submilli_tsc_contract`, INT-001).
+//! Inside a compilation a [`Span`]'s file is the file id of the program's
+//! `Ast`, which means nothing once the program drops; the API maps it onto
+//! the caller's file ids at its boundary (`submilli_tsc::front_end`).
 //! `InternalError`, `LimitExceeded` and `Fatal` are submilli-tsc2's
 //! (`crates/core/src/failure.rs` at `5dd7095`); they are not contract types.
 
@@ -41,73 +40,8 @@ use std::borrow::Cow;
 
 use crate::budget::{Bound, Counter};
 
-/// The runtime's `FileId`: the file a [`Span`] points at. Here it is the file
-/// id of the program's `Ast`, which means nothing once the program drops.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
-pub struct FileId(pub u32);
-
-impl FileId {
-    /// The first id the runtime reserves for files with no source text.
-    pub const FIRST_RESERVED: u32 = u32::MAX - 24;
-    /// The virtual location of a failure that has no source span.
-    pub const COMPILER: FileId = FileId(Self::FIRST_RESERVED);
-}
-
-/// The runtime's `Span`: a byte range of one file.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Span {
-    pub file: FileId,
-    pub start: u32,
-    pub end: u32,
-}
-
-impl Span {
-    /// The runtime's zero-length placeholder anchored to `file`.
-    #[must_use]
-    pub const fn at(file: FileId) -> Self {
-        Self {
-            file,
-            start: 0,
-            end: 0,
-        }
-    }
-}
-
-/// The runtime's compiler stages; this compiler runs `Parse` and `Infer`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CompilerStage {
-    Parse,
-    Infer,
-    Codegen,
-}
-
-/// The runtime's fatal compiler failure, field for field.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CompilerFailure {
-    Limit {
-        stage: CompilerStage,
-        span: Option<Span>,
-        message: String,
-        help: Vec<String>,
-    },
-    Internal {
-        stage: CompilerStage,
-        span: Option<Span>,
-        message: String,
-    },
-}
-
-impl std::fmt::Display for CompilerFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (category, stage, message) = match self {
-            Self::Limit { stage, message, .. } => ("compiler limit", stage, message),
-            Self::Internal { stage, message, .. } => ("internal compiler failure", stage, message),
-        };
-        write!(f, "{category} during {stage:?}: {message}")
-    }
-}
-
-impl std::error::Error for CompilerFailure {}
+pub use submilli_tsc_contract::compiler_error::{CompilerFailure, CompilerStage};
+pub use submilli_tsc_contract::span::{FileId, Span};
 
 /// A broken internal invariant: the compiler met a state the pin asserts is
 /// impossible. Never a source error; the message is for the compiler's

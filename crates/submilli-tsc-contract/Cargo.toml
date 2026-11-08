@@ -1,0 +1,18 @@
+[package]
+name = "submilli-tsc-contract"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The runtime contract: this repository's copy of the types submilli-engine's compiler API carries (D-022)"
+
+[dependencies]
+serde = { version = "=1.0.228", features = ["derive"] }
+# Upstream's versions at the pin: diagnostic rendering and type display.
+unicode-ident = "=1.0.24"
+unicode-width = "=0.2.2"
+
+[dev-dependencies]
+serde_json = "=1.0.150"
+
+[lints]
+workspace = true

@@ -90,10 +90,14 @@ CRLF, U+2028, U+2029).
 - **JSON** (`--json`, and the API): versioned (`"schema": 1`), every field of
   the model, so a tool can apply `Rewrite`s without parsing prose.
 - **Contract projection** onto upstream's `Diagnostic { severity, span,
-  message, help, notes }`, with no field added (CD-002, pending approval):
+  message, help, notes }`, with no field added (CD-002, approved):
   `message` is the message text; the chain lines, then each `Help` rendered
   as one string, become `help` entries in order; each `Related` becomes a
-  note. The code, the rule id and machine-applicable edits stay in this
+  note with its span. Until DIA-001 the API (INT-001) projects the pin's
+  diagnostics as they are (D-096): an error category is `Error` and every
+  other one `Warning`, spans are byte offsets of the caller's file
+  (`Span::at(FileId::COMPILER)` for a diagnostic of no caller's file), the
+  chain in pre-order is `help`, and there is no `Help` yet. The code, the rule id and machine-applicable edits stay in this
   compiler's own text and JSON output; carrying them in upstream's struct
   would be a further contract divergence to propose. (Upstream's server
   JSON drops `help`; INT-009 puts that on the adoption list.)
@@ -149,6 +153,8 @@ introduces them, with the `docs/divergences.md` row.
 | STC0022 | suppression directive (warning here, D11) | `suppression-directives` |
 | STC0023 | retired | — |
 | STC0024 | intrinsic used as a value | `product-intrinsics` |
+| STC0025 | construct not lowered yet: "this compiler cannot lower a `<SyntaxKind>` to the runtime's typed AST yet", one per construct, only when the check reports no error (D-095) | `not-lowered` (temporary, INT-004 to INT-006) |
+| STC0026 | module name not checked yet: "this compiler cannot check a module named `<path>` yet" or "this compiler cannot check modules whose names differ only in case yet: `<a>` and `<b>`", one error at the start of the module named (the later of two), no check; the names: not package-relative, read as a declaration file, more than 32 segments, or differing only in case (D-097) | `module-names` (temporary, INT-003) |
 
 ## Today's output, and the target
 

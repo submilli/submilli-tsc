@@ -12,9 +12,14 @@ microsoft/TypeScript at the pin 3e9236361fa9 (TypeScript 7.1.0-beta), whose
 tsc/ directory holds the Go source (tsc/internal) and the corpus and
 baselines (tsc/testdata). scripts/check.sh reads it through TS_PIN_DIR.
 
-The runtime checkouts (~/git/submilli-public, ~/git/submilli for spec.md) are
-not fetched here; INT-001 pins the submilli-public commit the facade builds
-against.
+Ensures $SUBMILLI_PUBLIC_DIR (default ~/git/submilli-public) holds the
+runtime contract's pin ecfff0c7 (D-081): it clones submilli/submilli-runtime
+there when the directory does not exist, and otherwise fetches only the
+pinned commit's objects (no branch, ref or working tree changes).
+scripts/check.sh reads it with git (`contract`); the parity harness reads its
+fixtures and builds upstream from cargo's own copy (`parity`).
+
+~/git/submilli (spec.md) is not fetched here.
 USAGE
 }
 [[ ${1:-} != -h && ${1:-} != --help ]] || { usage; exit 0; }
@@ -33,3 +38,13 @@ if [[ $(git -C "$dir" rev-parse HEAD 2>/dev/null) != "$PIN" ]]; then
 fi
 [[ -d $dir/tsc/testdata/tests/cases ]] || { echo "$dir/tsc/testdata is missing" >&2; exit 1; }
 echo "typescript: $dir at $(git -C "$dir" rev-parse --short HEAD)"
+
+CONTRACT_PIN=ecfff0c78bfeadcd46b186cc1b4282ce56ba45ff
+CONTRACT_URL=https://github.com/submilli/submilli-runtime.git
+public=${SUBMILLI_PUBLIC_DIR:-$HOME/git/submilli-public}
+if [[ ! -d $public/.git ]]; then
+  git clone --filter=blob:none "$CONTRACT_URL" "$public"
+fi
+git -C "$public" cat-file -e "$CONTRACT_PIN^{commit}" 2>/dev/null ||
+  git -C "$public" fetch --no-tags "$CONTRACT_URL" "$CONTRACT_PIN"
+echo "submilli-public: $public holds $(git -C "$public" rev-parse --short "$CONTRACT_PIN^{commit}")"

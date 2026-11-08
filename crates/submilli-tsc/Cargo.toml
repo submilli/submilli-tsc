@@ -10,6 +10,8 @@ submilli-tsc-syntax = { path = "../submilli-tsc-syntax" }
 submilli-tsc-binder = { path = "../submilli-tsc-binder" }
 submilli-tsc-program = { path = "../submilli-tsc-program" }
 submilli-tsc-checker = { path = "../submilli-tsc-checker" }
+# The runtime contract the API carries (INT-001, D-022).
+submilli-tsc-contract = { path = "../submilli-tsc-contract" }
 rustc-hash = "=2.1.2"
 indexmap = "=2.14.0"
 

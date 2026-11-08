@@ -1,0 +1,1509 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use crate::mangle::MangledName;
+use serde::{Deserialize, Serialize};
+
+/// One member of an enum, as the member literal type `E.A` names it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct EnumMember<V> {
+    pub name: String,
+    pub value: V,
+    /// How many members the enum has, so a union naming them all folds into
+    /// the enum, as TypeScript reduces `E.A | E.B` to `E`.
+    pub member_count: usize,
+}
+
+impl<V> EnumMember<V> {
+    pub fn new(name: &str, value: V, member_count: usize) -> Self {
+        EnumMember {
+            name: name.to_string(),
+            value,
+            member_count,
+        }
+    }
+}
+
+/// The value an enum member holds.
+#[derive(Clone, Debug, PartialEq)]
+pub enum EnumValue {
+    Number(LiteralF64),
+    String(String),
+}
+
+impl EnumValue {
+    /// The plain literal type of this value: `1` or `"a"`.
+    pub fn literal_type(&self) -> Type {
+        match self {
+            EnumValue::Number(value) => Type::NumberLiteral(*value),
+            EnumValue::String(value) => Type::StringLiteral(value.clone()),
+        }
+    }
+}
+
+/// `f64` wrapper for total ordering and bit-pattern equality — bare `f64` lacks `Eq`/`Ord`,
+/// which would break the derived impls on [`Type`]. Construction must canonicalize `-0.0 → 0.0`;
+/// NaN can't appear from source literals so bit-pattern equality is safe.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct LiteralF64(#[serde(with = "crate::artifact_f64")] pub f64);
+
+impl PartialEq for LiteralF64 {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.to_bits() == other.0.to_bits()
+    }
+}
+
+impl Eq for LiteralF64 {}
+
+impl PartialOrd for LiteralF64 {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for LiteralF64 {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.total_cmp(&other.0)
+    }
+}
+
+impl std::hash::Hash for LiteralF64 {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.to_bits().hash(state);
+    }
+}
+
+/// Owning package of a by-name [`Type`] reference (`InterfaceRef`, `AliasRef`, `Alias`,
+/// `NumberEnum`, `StringEnum`). Carried so *structural* resolution of an already-typed
+/// value can find the symbol by FQN in a global registry, independent of what the current
+/// module imported.
+///
+/// **Excluded from identity:** `Eq`/`Ord`/`Hash` treat every `Package` as equal, so the
+/// owning package never drives a by-name type's identity. Identity is the sibling
+/// `mangled` field (the declaring symbol's mangled name, which already encodes the
+/// package and module); `package` only keeps *structural* registry lookup robust to
+/// which construction site stamped it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Package(pub String);
+
+impl Package {
+    pub fn prelude() -> Self {
+        Self(crate::mangle::PRELUDE_PACKAGE.to_string())
+    }
+
+    pub fn user() -> Self {
+        Self(crate::mangle::USER_PACKAGE.to_string())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl PartialEq for Package {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Package {}
+
+impl PartialOrd for Package {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Package {
+    fn cmp(&self, _: &Self) -> std::cmp::Ordering {
+        std::cmp::Ordering::Equal
+    }
+}
+
+impl std::hash::Hash for Package {
+    fn hash<H: std::hash::Hasher>(&self, _: &mut H) {}
+}
+
+/// `optional: true` means reads widen to `ty | undefined` and construction may omit the field.
+/// Distinct from a value-nullable field (`ty: T | null, optional: false`): must be present
+/// but can be null.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ObjectField {
+    pub ty: Type,
+    pub optional: bool,
+    /// `readonly` forbids writes through the field; assignability treats a writable
+    /// target field invariantly (see `assignable.rs`). Inferred object literals and
+    /// freshly-synthesized shapes are writable (`false`); only an explicit `readonly`
+    /// modifier on an object-type/interface property sets this.
+    pub readonly: bool,
+    /// A method rather than a function-typed property. Both compare their
+    /// parameters contravariantly, though `tsc` compares a method's both ways.
+    #[serde(default)]
+    pub method: bool,
+}
+
+impl ObjectField {
+    pub fn required(ty: Type) -> Self {
+        Self {
+            ty,
+            optional: false,
+            readonly: false,
+            method: false,
+        }
+    }
+    pub fn optional(ty: Type) -> Self {
+        Self {
+            ty,
+            optional: true,
+            readonly: false,
+            method: false,
+        }
+    }
+
+    /// The type a *read* of this field yields: an optional field widens to
+    /// `T | undefined`, since an absent property reads as undefined. Every field
+    /// read — object type, interface property, class field, union member, and
+    /// codegen's mirror of all four — goes through this, so the widening rule
+    /// has one definition.
+    pub fn read_ty(&self) -> Type {
+        Self::widen_optional(self.optional, self.ty.clone())
+    }
+
+    /// [`read_ty`](Self::read_ty) for callers holding the two facts separately
+    /// (an interface `PropertySig`, a class `FieldSig`).
+    pub fn widen_optional(optional: bool, ty: Type) -> Type {
+        if optional {
+            Type::union(vec![ty, Type::Undefined])
+        } else {
+            ty
+        }
+    }
+}
+
+/// Values available under arbitrary string property names.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct IndexSignature {
+    #[serde(default)]
+    pub string_keyof_includes_number: bool,
+    #[serde(default = "string_index_key")]
+    pub key: Box<Type>,
+    pub value: Box<Type>,
+    pub readonly: bool,
+}
+
+fn string_index_key() -> Box<Type> {
+    Box::new(Type::String)
+}
+
+impl IndexSignature {
+    pub fn map_types(&self, mut transform: impl FnMut(&Type) -> Type) -> Self {
+        Self {
+            string_keyof_includes_number: self.string_keyof_includes_number,
+            key: Box::new(transform(&self.key)),
+            value: Box::new(transform(&self.value)),
+            readonly: self.readonly,
+        }
+    }
+
+    /// [`map_types`](Self::map_types) with a transform that can fail.
+    pub fn try_map_types<E>(
+        &self,
+        mut transform: impl FnMut(&Type) -> Result<Type, E>,
+    ) -> Result<Self, E> {
+        Ok(Self {
+            string_keyof_includes_number: self.string_keyof_includes_number,
+            key: Box::new(transform(&self.key)?),
+            value: Box::new(transform(&self.value)?),
+            readonly: self.readonly,
+        })
+    }
+
+    pub fn read_ty(&self) -> Type {
+        Type::union(vec![(*self.value).clone(), Type::Undefined])
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct TypePredicate {
+    pub parameter_index: u32,
+    pub asserted_type: Type,
+}
+
+/// Tuple positions and the number of trailing positions that may be omitted.
+/// Optional positions include `Undefined` in their element type.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct TupleType {
+    pub elements: Vec<Type>,
+    pub optional: usize,
+}
+
+impl TupleType {
+    pub fn required_len(&self) -> usize {
+        self.elements.len().saturating_sub(self.optional)
+    }
+
+    pub fn map(&self, transform: impl FnMut(&Type) -> Type) -> Self {
+        Self {
+            elements: self.elements.iter().map(transform).collect(),
+            optional: self.optional,
+        }
+    }
+
+    pub fn try_map<E>(&self, transform: impl FnMut(&Type) -> Result<Type, E>) -> Result<Self, E> {
+        Ok(Self {
+            elements: self
+                .elements
+                .iter()
+                .map(transform)
+                .collect::<Result<_, _>>()?,
+            optional: self.optional,
+        })
+    }
+}
+
+impl From<Vec<Type>> for TupleType {
+    fn from(elements: Vec<Type>) -> Self {
+        Self {
+            elements,
+            optional: 0,
+        }
+    }
+}
+
+impl std::ops::Deref for TupleType {
+    type Target = [Type];
+    fn deref(&self) -> &Self::Target {
+        &self.elements
+    }
+}
+
+impl IntoIterator for TupleType {
+    type Item = Type;
+    type IntoIter = std::vec::IntoIter<Type>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.elements.into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a TupleType {
+    type Item = &'a Type;
+    type IntoIter = std::slice::Iter<'a, Type>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.elements.iter()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Type {
+    Number,
+    /// No distinct runtime representation — codegen widens to `f64` at every emission site.
+    NumberLiteral(LiteralF64),
+    BigInt,
+    /// A bigint literal type: `123n`, `-1n`. Holds the value in decimal, with a
+    /// leading `-` when negative, so each value has one spelling. Like the other
+    /// literal types it lowers exactly as its base, `bigint`.
+    BigIntLiteral(String),
+    String,
+    StringLiteral(String),
+    TemplateLiteral {
+        parts: Vec<String>,
+        substitutions: Vec<Type>,
+    },
+    Uint8Array,
+    Boolean,
+    /// `true` or `false`. Like the other literal types it has no runtime
+    /// representation of its own: it lowers exactly as `boolean`. `Type::union`
+    /// folds `true | false` into `boolean`, which is what `boolean` means.
+    BooleanLiteral(bool),
+    Null,
+    /// The single undefined value, distinct from language null and Wasm null.
+    Undefined,
+    Void,
+    /// Unlike TypeScript's `any`, requires explicit narrowing before use.
+    /// `Unknown | T` collapses to `Unknown`.
+    Unknown,
+    Function {
+        params: Vec<Type>,
+        /// Number of trailing fixed parameters callers may omit.
+        optional: usize,
+        ret: Box<Type>,
+        /// Boxed to break the `Type → Function → TypePredicate → Type` cycle. Guards are
+        /// assignable to plain functions but not vice versa.
+        predicate: Option<Box<TypePredicate>>,
+        /// When true, the last `params` entry holds the rest array type.
+        has_rest: bool,
+    },
+    /// `BTreeMap` gives structural `==`, deterministic iteration, and canonical field order for codegen.
+    Object {
+        fields: BTreeMap<String, ObjectField>,
+        index: Option<IndexSignature>,
+    },
+    Array(Box<Type>),
+    /// Parser rejects empty tuples. Index access requires an integer literal; out-of-range and
+    /// non-literal indices are rejected at typecheck time. Lowers to `(ref $Array)` at runtime.
+    Tuple(TupleType),
+    /// `readonly T[]` (also spelled `ReadonlyArray<T>`) or `readonly [A, B]`. The inner
+    /// type is always a [`Type::Array`] or [`Type::Tuple`]: the wrapper only forbids
+    /// writes, so [`Type::peel`] strips it and every read path sees the plain array.
+    /// Write paths (index assignment, mutating methods) must ask
+    /// [`Type::is_readonly_array`] before peeling. `Eq`/`Ord` keep it distinct from the
+    /// mutable type because a readonly array is not assignable to a mutable one.
+    Readonly(Box<Type>),
+    /// Diagnostic already reported; downstream code must not emit cascading errors.
+    Error,
+    /// No Wasm representation — never values never reach codegen.
+    Never,
+    /// Signature-form generic parameter. Never appears in function bodies — body inference
+    /// replaces each TypeVar with a fresh [`GenericParam`](Type::GenericParam) at body entry.
+    TypeVar(String),
+    /// Body-internal generic placeholder. Identity by `id` — two GPs with different ids are
+    /// distinct even when they share a name, preventing collisions across nested generic scopes.
+    GenericParam {
+        id: u32,
+        name: String,
+    },
+    /// A generic value with a proven runtime shape. Member access and lowering
+    /// use `ty`; assignability also preserves the original generic identity.
+    Refined {
+        original: Box<Type>,
+        ty: Box<Type>,
+    },
+    /// `args` carries already-substituted type arguments; empty for non-generic interfaces.
+    /// `mangled` is the declaring symbol's mangled name — the **nominal identity** (two
+    /// modules' same-named interfaces have distinct mangled names). `package`/`name` are
+    /// kept for diagnostics and import-independent *structural* resolution (see [`Package`]);
+    /// they do not drive identity. `mangled` is listed first so derived `Ord` keys on it.
+    InterfaceRef {
+        mangled: MangledName,
+        package: Package,
+        name: String,
+        args: Vec<Type>,
+    },
+    /// Nominal reference to a `class` declaration. Identity is `mangled` (two modules'
+    /// same-named classes are distinct); `package`/`name` are for diagnostics and
+    /// import-independent structural resolution, mirroring [`Type::InterfaceRef`].
+    /// `args` instantiates the class's type parameters; empty for a
+    /// non-generic class.
+    ClassRef {
+        mangled: MangledName,
+        package: Package,
+        name: String,
+        args: Vec<Type>,
+    },
+    /// Distinct from `StringEnum` so codegen knows the `i32` representation without consulting the type namespace.
+    ///
+    /// `member` narrows the enum to one member's literal type, `E.A`, which is
+    /// what a member read has, as in TypeScript. It shares the enum's runtime
+    /// representation; [`Type::widen_literal`] drops it back to the enum.
+    NumberEnum {
+        mangled: MangledName,
+        package: Package,
+        name: String,
+        member: Option<EnumMember<LiteralF64>>,
+    },
+    StringEnum {
+        mangled: MangledName,
+        package: Package,
+        name: String,
+        member: Option<EnumMember<String>>,
+    },
+    /// Canonical union: sorted, deduplicated, no nested unions, no `Error` members, always ≥2
+    /// members. Build *only* via [`Type::union`].
+    Union(Vec<Type>),
+    /// Every pattern-match site must call [`Type::peel`] first; sole exception is
+    /// [`Display`](fmt::Display). `Eq`/`Ord`/`Hash` are nominal: `Alias { "ID", Number }` ≠
+    /// `Number` at the raw level. `args` carries already-substituted type arguments.
+    Alias {
+        mangled: MangledName,
+        package: Package,
+        name: String,
+        args: Vec<Type>,
+        ty: Box<Type>,
+    },
+    /// Lazy by-name reference to a type alias, used **only at a
+    /// recursion back-edge** — the inner `Json` in
+    /// `type Json = number | string | Json[]`, or the `Node` in
+    /// `type Node = { next: Node | null }`. Unlike [`Type::Alias`] it
+    /// carries no inline body; the body lives in the type namespace and
+    /// is resolved by name on demand (mirroring [`Type::InterfaceRef`]).
+    /// This keeps a recursive alias a *finite* `Type` value — a cyclic
+    /// inline body would infinitely recurse the derived `Eq`/`Ord` and
+    /// [`Type::peel`]. `peel` does **not** expand it (it stops here, the
+    /// same as `InterfaceRef`); the few sites that need the alias's
+    /// structure resolve it by name with cycle-safety.
+    AliasRef {
+        mangled: MangledName,
+        package: Package,
+        name: String,
+        args: Vec<Type>,
+    },
+    /// `object`: any value that isn't a primitive, `null` or `undefined`, as in
+    /// TypeScript. Every object, array, function and class instance is one. It
+    /// has `{}`'s members and, like `{}`, lowers as `unknown`.
+    NonPrimitive,
+}
+
+impl Type {
+    pub fn tuple(elements: Vec<Type>) -> Self {
+        Self::Tuple(elements.into())
+    }
+
+    pub fn is_regexp_match_array(&self) -> bool {
+        matches!(self.peel(), Self::InterfaceRef { mangled, .. }
+            if *mangled == crate::mangle::prelude("RegExpMatchArray")
+                || *mangled == crate::mangle::prelude("RegExpExecArray"))
+    }
+
+    pub fn regexp_element() -> Type {
+        Type::union(vec![Type::String, Type::Undefined])
+    }
+
+    /// A receiver whose computed string keys use the object property carrier.
+    pub fn is_structural_object(&self) -> bool {
+        if self.is_regexp_match_array() {
+            return false;
+        }
+        match self.peel() {
+            Self::Object { .. } | Self::InterfaceRef { .. } => true,
+            Self::Union(members) => members.iter().all(Self::is_structural_object),
+            _ => false,
+        }
+    }
+
+    /// Build an [`Type::InterfaceRef`]. `mangled` is the declaring symbol's mangled
+    /// name (its nominal identity) — pass the symbol's own `mangled_name`, never a
+    /// value recomputed from `package`/`name`, so two construction sites for the same
+    /// type always agree.
+    pub fn interface_ref(
+        package: Package,
+        name: impl Into<String>,
+        mangled: MangledName,
+        args: Vec<Type>,
+    ) -> Type {
+        Type::InterfaceRef {
+            mangled,
+            package,
+            name: name.into(),
+            args,
+        }
+    }
+
+    /// Build a [`Type::ClassRef`]. `mangled` is the class symbol's nominal identity;
+    /// pass the symbol's own `mangled_name`, never one recomputed from `package`/`name`.
+    pub fn class_ref(
+        package: Package,
+        name: impl Into<String>,
+        mangled: MangledName,
+        args: Vec<Type>,
+    ) -> Type {
+        Type::ClassRef {
+            mangled,
+            package,
+            name: name.into(),
+            args,
+        }
+    }
+
+    pub fn number_enum(package: Package, name: impl Into<String>, mangled: MangledName) -> Type {
+        Type::NumberEnum {
+            mangled,
+            package,
+            name: name.into(),
+            member: None,
+        }
+    }
+
+    pub fn string_enum(package: Package, name: impl Into<String>, mangled: MangledName) -> Type {
+        Type::StringEnum {
+            mangled,
+            package,
+            name: name.into(),
+            member: None,
+        }
+    }
+
+    /// The member literal type `E.A` of the enum type `self`, which has
+    /// `member_count` members. `self` must be a `NumberEnum` holding a number
+    /// or a `StringEnum` holding a string. As in TypeScript, the one member of
+    /// an enum has the enum's own type.
+    pub fn with_enum_member(
+        &self,
+        member_name: &str,
+        value: EnumValue,
+        member_count: usize,
+    ) -> Type {
+        if member_count < 2 {
+            return self.without_enum_member();
+        }
+        match (self.clone(), value) {
+            (
+                Type::NumberEnum {
+                    mangled,
+                    package,
+                    name,
+                    ..
+                },
+                EnumValue::Number(value),
+            ) => Type::NumberEnum {
+                mangled,
+                package,
+                name,
+                member: Some(EnumMember::new(member_name, value, member_count)),
+            },
+            (
+                Type::StringEnum {
+                    mangled,
+                    package,
+                    name,
+                    ..
+                },
+                EnumValue::String(value),
+            ) => Type::StringEnum {
+                mangled,
+                package,
+                name,
+                member: Some(EnumMember::new(member_name, value, member_count)),
+            },
+            (ty, _) => ty,
+        }
+    }
+
+    /// The enum a member literal type `E.A` belongs to; any other type unchanged.
+    pub fn without_enum_member(&self) -> Type {
+        match self {
+            Type::NumberEnum {
+                mangled,
+                package,
+                name,
+                member: Some(_),
+            } => Type::number_enum(package.clone(), name.clone(), mangled.clone()),
+            Type::StringEnum {
+                mangled,
+                package,
+                name,
+                member: Some(_),
+            } => Type::string_enum(package.clone(), name.clone(), mangled.clone()),
+            _ => self.clone(),
+        }
+    }
+
+    /// Whether this is one literal type, what TypeScript calls a unit type:
+    /// `1`, `"a"`, `true`, `1n` or an enum member `E.A`.
+    pub fn is_literal_type(&self) -> bool {
+        matches!(
+            self,
+            Type::NumberLiteral(_)
+                | Type::StringLiteral(_)
+                | Type::BooleanLiteral(_)
+                | Type::BigIntLiteral(_)
+        ) || self.is_enum_member()
+    }
+
+    /// Whether this is an enum member literal type `E.A`.
+    pub fn is_enum_member(&self) -> bool {
+        self.enum_member_name().is_some()
+    }
+
+    /// The enum, member name and member count of an enum member literal type `E.A`.
+    pub fn enum_member_name(&self) -> Option<(&MangledName, &str, usize)> {
+        match self {
+            Type::NumberEnum {
+                mangled,
+                member: Some(member),
+                ..
+            } => Some((mangled, &member.name, member.member_count)),
+            Type::StringEnum {
+                mangled,
+                member: Some(member),
+                ..
+            } => Some((mangled, &member.name, member.member_count)),
+            _ => None,
+        }
+    }
+
+    /// The value an enum member literal type `E.A` holds.
+    pub fn enum_member_value(&self) -> Option<EnumValue> {
+        match self.peel() {
+            Type::NumberEnum {
+                member: Some(member),
+                ..
+            } => Some(EnumValue::Number(member.value)),
+            Type::StringEnum {
+                member: Some(member),
+                ..
+            } => Some(EnumValue::String(member.value.clone())),
+            _ => None,
+        }
+    }
+
+    pub fn alias_ref(
+        package: Package,
+        name: impl Into<String>,
+        mangled: MangledName,
+        args: Vec<Type>,
+    ) -> Type {
+        Type::AliasRef {
+            mangled,
+            package,
+            name: name.into(),
+            args,
+        }
+    }
+
+    pub fn alias_ty(
+        package: Package,
+        name: impl Into<String>,
+        mangled: MangledName,
+        args: Vec<Type>,
+        ty: Box<Type>,
+    ) -> Type {
+        Type::Alias {
+            mangled,
+            package,
+            name: name.into(),
+            args,
+            ty,
+        }
+    }
+
+    /// Convenience for a non-namespaced prelude interface (`Error`, `Response`, …):
+    /// the prelude registers these with `mangled_name = prelude(name)`, so this is
+    /// the matching identity. Namespaced prelude types (`Temporal.*`) must instead
+    /// use [`Type::interface_ref`] with `extend(prelude("Temporal"), local)`.
+    pub fn prelude_interface(name: impl Into<String>, args: Vec<Type>) -> Type {
+        let name = name.into();
+        let mangled = crate::mangle::prelude(&name);
+        Type::interface_ref(Package::prelude(), name, mangled, args)
+    }
+
+    /// The built-in `Error` class reference — the type of `throw`/`catch` values
+    /// and the root of user error subclasses.
+    pub fn prelude_error_class() -> Type {
+        Type::class_ref(
+            Package::prelude(),
+            "Error",
+            crate::mangle::prelude("Error"),
+            Vec::new(),
+        )
+    }
+
+    /// The built-in `RangeError` class reference — the host-implemented
+    /// `Error` subclass for out-of-range failures.
+    pub fn prelude_range_error_class() -> Type {
+        Type::class_ref(
+            Package::prelude(),
+            "RangeError",
+            crate::mangle::prelude("RangeError"),
+            Vec::new(),
+        )
+    }
+
+    /// Remove display aliases while retaining generic guard identity.
+    pub fn without_aliases(&self) -> &Type {
+        match self {
+            Type::Alias { ty, .. } => ty.without_aliases(),
+            _ => self,
+        }
+    }
+
+    /// Whether this holds every value: `unknown`, or a union of `{}`, `null`
+    /// and `undefined` (and possibly more). Through aliases only: a refinement
+    /// like `T & unknown` holds only `T`'s values.
+    pub fn holds_every_value(&self) -> bool {
+        let members: &[Type] = match self.without_aliases() {
+            Type::Unknown => return true,
+            Type::Union(members) => members,
+            _ => return false,
+        };
+        // Through aliases only: `T & undefined` holds `undefined` only when `T`
+        // does.
+        members.iter().any(Type::is_empty_object)
+            && members
+                .iter()
+                .any(|m| matches!(m.without_aliases(), Type::Null))
+            && members
+                .iter()
+                .any(|m| matches!(m.without_aliases(), Type::Undefined))
+    }
+
+    /// The pieces of a refinement whose shape is a union: `T & ({} | null)`
+    /// is `T & {}` and `null`. `None` for any other type.
+    pub fn refinement_pieces(&self) -> Option<Vec<Type>> {
+        let Type::Refined { original, ty } = self.without_aliases() else {
+            return None;
+        };
+        let Type::Union(parts) = ty.peel() else {
+            return None;
+        };
+        Some(
+            parts
+                .iter()
+                .map(|part| match part.peel() {
+                    Type::Null | Type::Undefined | Type::Void => part.clone(),
+                    _ => Type::Refined {
+                        original: original.clone(),
+                        ty: Box::new(part.clone()),
+                    },
+                })
+                .collect(),
+        )
+    }
+
+    /// Whether this is a narrowed type parameter, like `T & {}`.
+    pub fn refines_type_parameter(&self) -> bool {
+        matches!(self.without_aliases(), Type::Refined { original, .. }
+            if matches!(original.peel(), Type::GenericParam { .. }))
+    }
+
+    pub fn peel(&self) -> &Type {
+        let mut t = self;
+        while let Type::Alias { ty, .. } | Type::Refined { ty, .. } | Type::Readonly(ty) = t {
+            t = ty;
+        }
+        t
+    }
+
+    /// `{ [key: string]: unknown }`: any object, interface or class instance,
+    /// for host declarations that read a value as an object. Not `{}`, which
+    /// also holds primitives that have no object representation.
+    pub fn any_object() -> Type {
+        Type::Object {
+            index: Some(IndexSignature {
+                string_keyof_includes_number: false,
+                key: Box::new(crate::Type::String),
+                value: Box::new(Type::Unknown),
+                readonly: false,
+            }),
+            fields: BTreeMap::new(),
+        }
+    }
+
+    /// `{}`, the object type with no fields.
+    pub fn empty_object() -> Type {
+        Type::Object {
+            fields: BTreeMap::new(),
+            index: None,
+        }
+    }
+
+    /// Whether this is `{}`: the object type with no fields and no index
+    /// signature. As in TypeScript, it holds every value but `null` and
+    /// `undefined`, primitives included, so codegen lowers it as `unknown`.
+    /// A refinement such as `T & {}` is not `{}`: it holds only `T`'s values.
+    pub fn is_empty_object(&self) -> bool {
+        let mut t = self;
+        while let Type::Alias { ty, .. } | Type::Readonly(ty) = t {
+            t = ty;
+        }
+        matches!(t, Type::Object { fields, index: None } if fields.is_empty())
+    }
+
+    /// [`peel`](Self::peel), with `{}` and `object` read as `unknown`: the type whose
+    /// representation and run-time operations a value of this type uses.
+    /// Codegen matches on this rather than on `peel`, so a `{}` holding a
+    /// number is never treated as an object struct. `peel` reads a refinement
+    /// as its shape, so `T & {}` lowers as `unknown`, like `T` itself.
+    pub fn lowered(&self) -> &Type {
+        let peeled = self.peel();
+        if peeled.is_empty_object() || matches!(peeled, Type::NonPrimitive) {
+            return &Type::Unknown;
+        }
+        peeled
+    }
+
+    /// [`peel`](Self::peel), but stopping at a [`Type::Readonly`] wrapper, for
+    /// sites that carry a type onward and must not drop its readonly-ness.
+    pub fn peel_preserving_readonly(&self) -> &Type {
+        let mut t = self;
+        while let Type::Alias { ty, .. } | Type::Refined { ty, .. } = t {
+            t = ty;
+        }
+        t
+    }
+
+    /// Whether writes through a value of this type are forbidden because it is a
+    /// `readonly` array or tuple, looking through aliases and refinements.
+    pub fn is_readonly_array(&self) -> bool {
+        matches!(self.peel_preserving_readonly(), Type::Readonly(_))
+    }
+
+    /// The element type of a rest parameter's array: `T` for `T[]` or
+    /// `readonly T[]`. Not peeled through aliases, since rest lowering matches the
+    /// parameter type as written.
+    pub fn rest_element(&self) -> Option<&Type> {
+        match self {
+            Type::Array(element) => Some(element),
+            Type::Readonly(inner) => match inner.as_ref() {
+                Type::Array(element) => Some(element),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// A rest parameter's type with any `readonly` removed. Each call packs a
+    /// fresh array for the rest, so whether the callee may write to it is the
+    /// callee's own concern: two function types relate on their rest elements,
+    /// as in tsc.
+    pub fn rest_array_ignoring_readonly(&self) -> &Type {
+        match self {
+            Type::Readonly(inner) if matches!(inner.as_ref(), Type::Array(_)) => inner,
+            _ => self,
+        }
+    }
+
+    /// Whether this is the type of an array that holds no element at any
+    /// depth: `never[]`, `never[][]`, as an empty literal is typed.
+    pub fn holds_no_element(&self) -> bool {
+        match self.peel() {
+            Type::Array(element) => {
+                matches!(element.peel(), Type::Never) || element.holds_no_element()
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether this is a union of only arrays and tuples, which share the `$Array`
+    /// representation.
+    pub fn is_array_like_union(&self) -> bool {
+        match self.peel() {
+            Type::Union(members) => members
+                .iter()
+                .all(|member| matches!(member.peel(), Type::Array(_) | Type::Tuple(_))),
+            _ => false,
+        }
+    }
+
+    /// The element of a union of arrays and tuples read as one array: any
+    /// member's element. `None` for any other type. Only reads may go through
+    /// it; writing a member's element through the joined type could store
+    /// another member's element type.
+    pub fn array_like_union_element(&self) -> Option<Type> {
+        let Type::Union(members) = self.peel() else {
+            return None;
+        };
+        let elements = members
+            .iter()
+            .map(|member| match member.peel() {
+                Type::Array(element) => Some((**element).clone()),
+                Type::Tuple(positions) => Some(Type::union(positions.elements.clone())),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Type::union(elements))
+    }
+
+    /// The arrays and tuples of a union of strings with arrays or tuples, and
+    /// nothing else, as their own union. Such a union has no shared
+    /// representation, so each use tests `typeof` and takes the string's or the
+    /// array's path.
+    pub fn string_or_array_union_arrays(&self) -> Option<Type> {
+        let Type::Union(members) = self.peel() else {
+            return None;
+        };
+        let (strings, arrays): (Vec<Type>, Vec<Type>) = members
+            .iter()
+            .cloned()
+            .partition(|member| member.peel().is_string_shaped());
+        let all_arrays = arrays
+            .iter()
+            .all(|member| matches!(member.peel(), Type::Array(_) | Type::Tuple(_)));
+        (!strings.is_empty() && !arrays.is_empty() && all_arrays).then(|| Type::union(arrays))
+    }
+
+    /// The array a union of arrays and tuples reads as: see
+    /// [`Self::array_like_union_element`].
+    pub fn array_like_union_view(&self) -> Option<Type> {
+        self.array_like_union_element()
+            .map(|element| Type::Array(Box::new(element)))
+    }
+
+    /// Whether this type is `void`, through any depth of alias.
+    ///
+    /// `void` is the one type with no value slot at all, so a gate that tests
+    /// for it decides between "one Wasm result" and "none". Every such gate —
+    /// in the typechecker *and* in codegen — must answer the same way for
+    /// `type V = void` as for `void`: a bare `matches!(ty, Type::Void)` hands an
+    /// aliased `void` a value slot that
+    /// [`SymbolTable::value_type`](crate::codegen::symbol_table::SymbolTable::value_type)
+    /// then refuses to lower. A typecheck gate must not start peeling ahead of
+    /// its codegen counterpart, which turns a clean diagnostic into a panic.
+    pub fn is_void(&self) -> bool {
+        matches!(self.peel(), Type::Void)
+    }
+
+    /// Whether a function taking `actual` parameters can stand where one taking
+    /// `expected` is called. As in TypeScript, it may declare fewer and ignore
+    /// the rest of the arguments; a closure adapter drops them at runtime. Rest
+    /// functions keep an exact arity, since their packed array has a slot of its
+    /// own.
+    pub fn function_arity_fits(actual: usize, expected: usize, has_rest: bool) -> bool {
+        actual == expected || (!has_rest && actual < expected)
+    }
+
+    /// Whether a value of this type would need a `void` slot at runtime:
+    /// `void` itself, or a union that lists it.
+    ///
+    /// Deliberately one level deep — it does **not** descend into a function's
+    /// return type, where `void` is legitimate (`() => void`). Every gate that
+    /// refuses `void` in a value or comparison position wants this, not the
+    /// bare [`is_void`](Self::is_void). `cond ? f() : 1` and `a ?? f()` are
+    /// plain `void`, so no expression builds the union form; a gate that asks
+    /// this still refuses one that did, rather than letting it reach codegen.
+    pub fn carries_void(&self) -> bool {
+        match self.peel() {
+            Type::Void => true,
+            Type::Union(members) => members.iter().any(|m| matches!(m.peel(), Type::Void)),
+            _ => false,
+        }
+    }
+
+    /// Primitive operations shared by enums and homogeneous literal unions,
+    /// without widening their type identity or changing assignability.
+    pub fn primitive_behavior(&self) -> &Type {
+        match self.peel() {
+            Type::NumberEnum { .. } => &Type::Number,
+            Type::StringEnum { .. } | Type::TemplateLiteral { .. } => &Type::String,
+            Type::BooleanLiteral(_) => &Type::Boolean,
+            Type::BigIntLiteral(_) => &Type::BigInt,
+            Type::Union(members)
+                if !members.is_empty()
+                    && members.iter().all(|member| {
+                        matches!(
+                            member.primitive_behavior(),
+                            Type::Number | Type::NumberLiteral(_)
+                        )
+                    }) =>
+            {
+                &Type::Number
+            }
+            Type::Union(members)
+                if !members.is_empty()
+                    && members
+                        .iter()
+                        .all(|member| matches!(member.primitive_behavior(), Type::BigInt)) =>
+            {
+                &Type::BigInt
+            }
+            Type::Union(members)
+                if !members.is_empty() && members.iter().all(Type::is_string_shaped) =>
+            {
+                &Type::String
+            }
+            ty => ty,
+        }
+    }
+
+    /// Whether every value of this type is a bigint: `bigint`, a bigint literal
+    /// type, or a union or alias of those.
+    pub fn is_bigint(&self) -> bool {
+        matches!(self.primitive_behavior(), Type::BigInt)
+    }
+
+    /// This type with literal types replaced by the primitive they are a literal of.
+    ///
+    /// A literal type is only sound where the value cannot change, so inference keeps
+    /// it at a `const` binding and widens here at every position that is mutable or
+    /// whose type is inferred from its contents — a `let` binding, an array element,
+    /// an object-literal property, a generic argument. `const a = 1` is `1`, but
+    /// `let b = a` is `number`, matching TypeScript.
+    ///
+    /// An enum member literal type `E.A` widens to its enum `E`, not to the
+    /// enum's primitive: the enum is a nominal type whose identity its members
+    /// are checked against. Use [`primitive_behavior`](Self::primitive_behavior)
+    /// for the primitive.
+    pub fn widen_literal(&self) -> Type {
+        match self {
+            Type::NumberLiteral(_) => Type::Number,
+            Type::StringLiteral(_) => Type::String,
+            Type::BooleanLiteral(_) => Type::Boolean,
+            Type::BigIntLiteral(_) => Type::BigInt,
+            _ if self.is_enum_member() => self.without_enum_member(),
+            // A union widens memberwise, which also collapses it when the members
+            // share a base: `1 | 2` is `number`, not `number | number`, because
+            // `Type::union` deduplicates.
+            Type::Union(members) => Type::union(without_members_of_empty_object(
+                members.iter().map(Type::widen_literal).collect(),
+            )),
+            _ => self.clone(),
+        }
+    }
+
+    /// The primitive this literal type, or union of literals of one
+    /// primitive, is a literal of: `number` for `1 | 2`, `None` for
+    /// `1 | "a"` or a type that is no literal.
+    pub fn literal_base(&self) -> Option<Type> {
+        let widened = self.widen_literal();
+        (widened != *self && matches!(widened, Type::Number | Type::String | Type::Boolean))
+            .then_some(widened)
+    }
+
+    /// Whether every part of this type is a string — a `string`, a
+    /// string-literal type, or a union of those.
+    ///
+    /// The typechecker, the import collector, and codegen must agree on this
+    /// exactly: a shape accepted by one and not the others emits a `$string`
+    /// into an `f64` slot, which fails Wasm validation rather than type
+    /// checking. Contrast [`contains_string`](Self::contains_string), which
+    /// asks the `any` question.
+    pub fn is_string_shaped(&self) -> bool {
+        match self.peel() {
+            Type::String
+            | Type::TemplateLiteral { .. }
+            | Type::StringLiteral(_)
+            | Type::StringEnum { .. } => true,
+            Type::Union(members) => members.iter().all(Type::is_string_shaped),
+            _ => false,
+        }
+    }
+
+    /// Whether *some* part of this type is a string. Diagnostics-only: it is
+    /// what decides whether a rejected operand still deserves the "convert
+    /// first" help, so `string | null` gets it.
+    pub fn contains_string(&self) -> bool {
+        match self.peel() {
+            Type::String
+            | Type::TemplateLiteral { .. }
+            | Type::StringLiteral(_)
+            | Type::StringEnum { .. } => true,
+            Type::Union(members) => members.iter().any(Type::contains_string),
+            _ => false,
+        }
+    }
+
+    /// Whether any member, through unions, satisfies `leaf`, which sees peeled
+    /// types. Syntactic: an alias reference is a leaf, not expanded; the
+    /// typechecker's `any_resolved_member` follows alias bodies through its
+    /// resolver.
+    pub fn any_member(&self, leaf: &dyn Fn(&Type) -> bool) -> bool {
+        match self.peel() {
+            Type::Union(members) => members.iter().any(|member| member.any_member(leaf)),
+            member => leaf(member),
+        }
+    }
+
+    /// Whether every member, through unions, satisfies `leaf`. Syntactic,
+    /// like [`Type::any_member`].
+    pub fn all_members(&self, leaf: &dyn Fn(&Type) -> bool) -> bool {
+        !self.any_member(&|member| !leaf(member))
+    }
+
+    /// Whether `null` is spelled among the members. Syntactic, unlike the
+    /// typechecker's `type_admits_null`: `unknown` doesn't count.
+    pub fn spells_null(&self) -> bool {
+        self.any_member(&|member| matches!(member, Type::Null))
+    }
+
+    /// Whether `undefined`, or an erased `void` result, is spelled among the
+    /// members. `unknown` and type parameters don't count.
+    pub fn spells_undefined(&self) -> bool {
+        self.any_member(&|member| matches!(member, Type::Undefined | Type::Void))
+    }
+
+    /// Whether a value of the member type `leaf` has no JSON text at the
+    /// document root, so `JSON.stringify` returns `undefined` for it.
+    /// Objects and arrays holding such values still produce a document.
+    pub fn stringifies_to_undefined(leaf: &Type) -> bool {
+        // `{}` may hold a function, as `unknown` may.
+        matches!(
+            leaf.lowered(),
+            Type::Undefined
+                | Type::Void
+                | Type::Unknown
+                | Type::GenericParam { .. }
+                | Type::TypeVar(_)
+                | Type::Function { .. }
+        )
+    }
+
+    /// Normalizes to a flat member list that is unique *by peeled type*.
+    ///
+    /// Both halves peel because a nominal key is unsound here: an alias whose
+    /// body is a union is a nested union in disguise, and every downstream
+    /// per-member probe (`value_type`'s nullability test, narrowing's member
+    /// walk) reads it as one opaque member. Deduping nominally leaves
+    /// `N | number` as a two-member union that no operator is defined on.
+    ///
+    /// The alias label a union displays therefore survives only where it is
+    /// still a single member: an alias of a union is replaced by its members,
+    /// and among duplicates the alias-labelled spelling wins regardless of
+    /// source order, so `N | number` and `number | N` both keep `N`.
+    ///
+    /// `peel` stops at a *recursive* alias (it is a name, not a body), so a
+    /// recursive alias never dedups against its own expansion. Both spellings
+    /// lower the same way, so this costs a redundant member, not correctness.
+    pub fn union(members: Vec<Type>) -> Type {
+        if members.iter().any(|m| matches!(m.peel(), Type::Error)) {
+            return Type::Error;
+        }
+        // `unknown | T` → `unknown`; peels aliases so `type Dyn = unknown` still collapses.
+        if members.iter().any(|m| matches!(m.peel(), Type::Unknown)) {
+            return Type::Unknown;
+        }
+        // `T | never` → `T`. After Error/Unknown checks so cascading-silence wins.
+        let members: Vec<Type> = members
+            .into_iter()
+            .filter(|m| !matches!(m.peel(), Type::Never))
+            .collect();
+        let mut flat: Vec<Type> = Vec::new();
+        for m in members {
+            match m.without_aliases() {
+                Type::Union(inner) => flat.extend(inner.iter().cloned()),
+                _ => flat.push(m),
+            }
+        }
+        // Sorting by the peeled key groups alias-labelled duplicates next to
+        // their body; aliases rank 0 so they sort first within the group, and
+        // `dedup_by` keeps the earlier element — the name the user wrote.
+        let alias_rank = |t: &Type| u8::from(!matches!(t, Type::Alias { .. }));
+        flat.sort_by(|a, b| {
+            a.without_aliases()
+                .cmp(b.without_aliases())
+                .then_with(|| alias_rank(a).cmp(&alias_rank(b)))
+        });
+        flat.dedup_by(|a, b| a.without_aliases() == b.without_aliases());
+        fold_boolean_literals(&mut flat);
+        fold_enum_members(&mut flat);
+        // `T | (T & {})` holds `T`'s values: the refinement adds nothing.
+        let refines_a_member = |member: &Type| {
+            matches!(member, Type::Refined { original, .. }
+                if flat.iter().any(|other| other.without_aliases() == original.without_aliases()))
+        };
+        let kept: Vec<Type> = flat
+            .iter()
+            .filter(|member| !refines_a_member(member))
+            .cloned()
+            .collect();
+        flat = kept;
+        // `object | {}` holds `{}`'s values: `object` adds nothing.
+        if flat.iter().any(Type::is_empty_object) {
+            flat.retain(|member| !matches!(member.peel(), Type::NonPrimitive));
+        }
+        if flat.len() > 1 {
+            return Type::Union(flat);
+        }
+        match flat.into_iter().next() {
+            Some(member) => member,
+            None => Type::Never,
+        }
+    }
+
+    /// For method dispatch. Erased generics route to `Object`. Aliases peel. Returns `None`
+    /// for function, void, null, and error. The first tuple element is the owning package
+    /// for diagnostics; the mangled name is the structural lookup key. Built-in
+    /// interfaces (`Number`, `Array`, `Object`, …) live in the prelude package.
+    pub fn interface_routing(&self) -> Option<(MangledName, &str, &str, Vec<Type>)> {
+        let prelude = crate::mangle::PRELUDE_PACKAGE;
+        match self.primitive_behavior() {
+            // A literal type routes to its base's interface: `"abc".at(0)` resolves the
+            // same members a `string` receiver does. The prelude `Number`/`String`
+            // interfaces expose no mutating members, so routing a literal there cannot
+            // invalidate it.
+            Type::Number | Type::NumberLiteral(_) => Some((
+                crate::mangle::prelude("Number"),
+                prelude,
+                "Number",
+                Vec::new(),
+            )),
+            Type::BigInt => Some((
+                crate::mangle::prelude("BigInt"),
+                prelude,
+                "BigInt",
+                Vec::new(),
+            )),
+            Type::Boolean => Some((
+                crate::mangle::prelude("Boolean"),
+                prelude,
+                "Boolean",
+                Vec::new(),
+            )),
+            Type::String | Type::StringLiteral(_) => Some((
+                crate::mangle::prelude("String"),
+                prelude,
+                "String",
+                Vec::new(),
+            )),
+            Type::Uint8Array => Some((
+                crate::mangle::prelude("Uint8Array"),
+                prelude,
+                "Uint8Array",
+                Vec::new(),
+            )),
+            Type::Array(elem) => Some((
+                crate::mangle::prelude("Array"),
+                prelude,
+                "Array",
+                vec![(**elem).clone()],
+            )),
+            // Tuples are arrays at runtime; route to `Array` with the positions'
+            // union as the element type so reads (`length`, `map`, `at`, …) flow
+            // through. Mutating methods are rejected separately at the call site.
+            Type::Tuple(elements) => Some((
+                crate::mangle::prelude("Array"),
+                prelude,
+                "Array",
+                vec![Type::union(elements.elements.clone())],
+            )),
+            Type::Object { .. }
+            | Type::NonPrimitive
+            | Type::TypeVar(_)
+            | Type::GenericParam { .. } => Some((
+                crate::mangle::prelude("Object"),
+                prelude,
+                "Object",
+                Vec::new(),
+            )),
+            Type::InterfaceRef {
+                mangled,
+                package,
+                name,
+                args,
+                ..
+            }
+            | Type::ClassRef {
+                mangled,
+                package,
+                name,
+                args,
+                ..
+            } => Some((
+                mangled.clone(),
+                package.as_str(),
+                name.as_str(),
+                args.clone(),
+            )),
+            // Enum values route to Object (not Number/String) to keep the API surface minimal.
+            Type::NumberEnum { .. } | Type::StringEnum { .. } => Some((
+                crate::mangle::prelude("Object"),
+                prelude,
+                "Object",
+                Vec::new(),
+            )),
+            // `unknown` routes to Object so vtable methods work.
+            Type::Unknown => Some((
+                crate::mangle::prelude("Object"),
+                prelude,
+                "Object",
+                Vec::new(),
+            )),
+            _ => None,
+        }
+    }
+}
+
+/// `s` escaped for a double-quoted string the way `tsc` prints a string literal
+/// type (`escapeString` in TypeScript's `utilities.ts`): `"G\"HI"`, `"a\nb"`.
+pub(crate) fn escape_string_literal(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = crate::literal_units::literal_chars(s).peekable();
+    while let Some(c) = chars.next() {
+        let c = match c {
+            Ok(c) => c,
+            Err(lone) => {
+                out.push_str(&format!("\\u{lone:04X}"));
+                continue;
+            }
+        };
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{b}' => out.push_str("\\v"),
+            '\u{c}' => out.push_str("\\f"),
+            // `\0` before a digit would read as an octal escape.
+            '\0' if chars
+                .peek()
+                .is_some_and(|next| next.is_ok_and(|d| d.is_ascii_digit())) =>
+            {
+                out.push_str("\\x00");
+            }
+            '\0' => out.push_str("\\0"),
+            '\u{0}'..='\u{1f}' | '\u{85}' | '\u{2028}' | '\u{2029}' => {
+                out.push_str(&format!("\\u{:04X}", u32::from(c)));
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// The [`Type::BigIntLiteral`] of a bigint literal's decimal digits, as the
+/// lexer writes them.
+pub fn bigint_literal_type(digits: &str) -> Type {
+    Type::BigIntLiteral(canonical_bigint_digits(digits))
+}
+
+/// `digits` negated, in [`Type::BigIntLiteral`]'s spelling: `-0n` is `0n`.
+pub fn negate_bigint_digits(digits: &str) -> String {
+    let canonical = canonical_bigint_digits(digits);
+    if canonical == "0" {
+        return canonical;
+    }
+    match canonical.strip_prefix('-') {
+        Some(magnitude) => magnitude.to_string(),
+        None => format!("-{canonical}"),
+    }
+}
+
+/// `digits` without leading zeros, keeping a sign, and `0` for zero.
+fn canonical_bigint_digits(digits: &str) -> String {
+    let (sign, magnitude) = match digits.strip_prefix('-') {
+        Some(magnitude) => ("-", magnitude),
+        None => ("", digits),
+    };
+    match magnitude.trim_start_matches('0') {
+        "" => "0".to_string(),
+        trimmed => format!("{sign}{trimmed}"),
+    }
+}
+
+/// Drops the members a `{}` among `members` already holds: every one that
+/// cannot be `null` or `undefined` and is no bare type parameter. TypeScript
+/// reduces a union this way when it widens a literal, joins flow types and
+/// types `a ?? b`.
+pub fn without_members_of_empty_object(members: Vec<Type>) -> Vec<Type> {
+    if !members.iter().any(Type::is_empty_object) {
+        return members;
+    }
+    members
+        .into_iter()
+        .filter(|member| member.is_empty_object() || may_hold_values_outside_empty_object(member))
+        .collect()
+}
+
+/// Whether `ty` may hold a value `{}` does not: `null` or `undefined` (as
+/// `T & ({} | undefined)` may), or any value of a type parameter.
+fn may_hold_values_outside_empty_object(ty: &Type) -> bool {
+    match ty.peel() {
+        Type::Null
+        | Type::Undefined
+        | Type::Void
+        | Type::Unknown
+        | Type::GenericParam { .. }
+        | Type::TypeVar(_) => true,
+        Type::Union(members) => members.iter().any(may_hold_values_outside_empty_object),
+        _ => false,
+    }
+}
+
+/// `boolean` is `true | false`: a union holding both literals, or `boolean`
+/// and either literal, holds exactly `boolean`. `members` is sorted and
+/// deduplicated, and stays so.
+fn fold_boolean_literals(members: &mut Vec<Type>) {
+    let is_boolean = |m: &Type| matches!(m.without_aliases(), Type::Boolean);
+    let is_literal = |m: &Type| matches!(m.without_aliases(), Type::BooleanLiteral(_));
+    let literals = members.iter().filter(|m| is_literal(m)).count();
+    let has_boolean = members.iter().any(is_boolean);
+    if literals == 0 || (literals == 1 && !has_boolean) {
+        return;
+    }
+    members.retain(|m| !is_literal(m));
+    if !has_boolean {
+        let at = members.partition_point(|m| m.without_aliases() < &Type::Boolean);
+        // `Vec::insert` at `at`, rebuilt without the index precondition.
+        let mut old = std::mem::take(members).into_iter();
+        members.extend(old.by_ref().take(at));
+        members.push(Type::Boolean);
+        members.extend(old);
+    }
+}
+
+/// Reduces enum types as TypeScript does: a member beside its enum is absorbed
+/// by it, members naming every member of their enum are the enum, and an enum
+/// or member beside its primitive (`E | number`) is absorbed by the primitive.
+/// Leaves `members` sorted and deduplicated.
+fn fold_enum_members(members: &mut Vec<Type>) {
+    absorb_enums_into_primitives(members);
+    let complete = complete_enums(members);
+    if complete.is_empty() {
+        return;
+    }
+    for member in members.iter_mut() {
+        if let Type::NumberEnum { mangled, .. } | Type::StringEnum { mangled, .. } =
+            member.without_aliases()
+            && complete.contains(mangled)
+        {
+            *member = member.without_aliases().without_enum_member();
+        }
+    }
+    members.sort_by(|a, b| a.without_aliases().cmp(b.without_aliases()));
+    members.dedup_by(|a, b| a.without_aliases() == b.without_aliases());
+}
+
+/// Drops every enum type and member beside the primitive it holds.
+fn absorb_enums_into_primitives(members: &mut Vec<Type>) {
+    let has = |base: &Type| members.iter().any(|m| m.without_aliases() == base);
+    let (has_number, has_string) = (has(&Type::Number), has(&Type::String));
+    members.retain(|m| match m.without_aliases() {
+        Type::NumberEnum { .. } => !has_number,
+        Type::StringEnum { .. } => !has_string,
+        _ => true,
+    });
+}
+
+/// The enums `members` holds whole: as the enum itself, or by naming every
+/// one of its members.
+fn complete_enums(members: &[Type]) -> BTreeSet<MangledName> {
+    struct NamedMembers<'a> {
+        member_count: usize,
+        names: BTreeSet<&'a str>,
+    }
+    let mut named: BTreeMap<&MangledName, NamedMembers> = BTreeMap::new();
+    let mut whole: BTreeSet<&MangledName> = BTreeSet::new();
+    for member in members {
+        let ty = member.without_aliases();
+        if let Some((mangled, name, member_count)) = ty.enum_member_name() {
+            named
+                .entry(mangled)
+                .or_insert_with(|| NamedMembers {
+                    member_count,
+                    names: BTreeSet::new(),
+                })
+                .names
+                .insert(name);
+        } else if let Type::NumberEnum { mangled, .. } | Type::StringEnum { mangled, .. } = ty {
+            whole.insert(mangled);
+        }
+    }
+    named
+        .into_iter()
+        .filter(|(mangled, named)| {
+            whole.contains(mangled) || named.names.len() >= named.member_count
+        })
+        .map(|(mangled, _)| mangled.clone())
+        .collect()
+}
+
+impl Type {
+    pub fn render_checked(
+        &self,
+        limits: crate::rendering::RenderLimits,
+    ) -> Result<crate::rendering::RenderedText, crate::rendering::RenderError> {
+        crate::type_rendering::render(self, limits)
+    }
+}
+
+/// A union's members in the order they are printed. Members are stored in
+/// canonical order, which puts `null` and `undefined` first; they print last,
+/// as TypeScript prints them: `string | null | undefined`.
+pub fn union_display_order(members: &[Type]) -> Vec<&Type> {
+    let mut ordered: Vec<&Type> = members.iter().collect();
+    ordered.sort_by_key(|m| match m {
+        Type::Null => 1,
+        Type::Undefined => 2,
+        _ => 0,
+    });
+    ordered
+}
+
+impl fmt::Display for Type {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.render_checked(crate::rendering::RenderLimits::default()) {
+            Ok(rendered) => f.write_str(&rendered.text),
+            Err(_) => f.write_str("[diagnostic type unavailable]"),
+        }
+    }
+}

@@ -1,0 +1,6 @@
+# Upstream is fetched with the system git, which has the credentials for it.
+[net]
+git-fetch-with-cli = true
+
+[build]
+target-dir = "../../target/parity"

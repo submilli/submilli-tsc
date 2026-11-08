@@ -13,8 +13,8 @@
 //! renders as one diagnostic (`STC0001`, `STC0002`, `docs/diagnostics.md`).
 //!
 //! A panic is not caught here. It ends the thread that compiles, whose join
-//! is the backstop of the command line; INT-001's API keeps the one
-//! `catch_unwind` (`AGENTS.md`).
+//! is the backstop of the command line; the API's compile thread holds the
+//! one `catch_unwind` (`compile_thread`, D-091).
 
 #![deny(
     clippy::unwrap_used,
@@ -93,12 +93,47 @@ pub fn check_program_with_budget<R>(
     budget: Budget,
     render: impl FnOnce(&Program, &[Diagnostic]) -> R,
 ) -> Result<R, ProgramFailure> {
+    let program = load_program_with_budget(options, budget)?;
+    check_loaded(&program, render)
+}
+
+/// Loads the program of `options` with the product's limits, without
+/// checking it: its files parsed, its modules resolved.
+///
+/// # Errors
+///
+/// The program's one failure, at `Parse`.
+pub fn load_program(options: ProgramOptions) -> Result<Program, ProgramFailure> {
+    load_program_with_budget(options, Budget::new())
+}
+
+fn load_program_with_budget(
+    options: ProgramOptions,
+    budget: Budget,
+) -> Result<Program, ProgramFailure> {
     let program = Program::load_with_budget(options, budget).map_err(|error| ProgramFailure {
         failure: error.into_compiler_failure(CompilerStage::Parse),
         location: None,
     })?;
     checkpoint(program.ast(), CompilerStage::Parse)?;
-    check_loaded(&program, render)
+    Ok(program)
+}
+
+/// `read`'s result on a loaded program, unless a failure is latched in the
+/// program's budget before `read` returns.
+///
+/// # Errors
+///
+/// The program's one failure, at `stage`.
+pub fn read_program<R>(
+    program: &Program,
+    stage: CompilerStage,
+    read: impl FnOnce(&Program) -> R,
+) -> Result<R, ProgramFailure> {
+    checkpoint(program.ast(), stage)?;
+    let result = read(program);
+    checkpoint(program.ast(), stage)?;
+    Ok(result)
 }
 
 /// The check of a loaded program whose load passed its checkpoint: its

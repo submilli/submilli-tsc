@@ -36,6 +36,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 RATCHET = "lints/ratchet.tsv"
 MACROS = "lints/exported-macros.tsv"
+EXEMPTIONS = "lints/exemptions.tsv"
 CONFIG_DIR = "lints/production"
 FIXTURE = "lints/ratchet-fixture"
 VIOLATIONS = "lints/production/fixtures/violations"
@@ -244,6 +245,38 @@ def read_tsv(text):
             raise ValueError(f"line {number}: expected file, lint, item, count: {line!r}")
         counts[(cells[0], cells[1], cells[2])] = int(cells[3])
     return counts
+
+
+def read_exemptions(text):
+    """The audited exemptions (lints/README.md "Exemptions"): exact counts of
+    one disallowed item in one file, each with its decision."""
+    exemptions = {}
+    for number, line in enumerate(text.splitlines(), 1):
+        if not line or line.startswith("#"):
+            continue
+        cells = line.split("\t")
+        if len(cells) != 5 or not cells[3].isdigit() or not re.fullmatch(r"D-\d{3}", cells[4]):
+            raise ValueError(f"line {number}: expected file, lint, item, count, decision: {line!r}")
+        if cells[1] != "disallowed_methods":
+            raise ValueError(f"line {number}: only a disallowed method can be exempt: {line!r}")
+        key = (cells[0], cells[1], cells[2])
+        if key in exemptions:
+            raise ValueError(f"line {number}: a second row for {cells[0]} {cells[2]}: {line!r}")
+        exemptions[key] = int(cells[3])
+    return exemptions
+
+
+def apply_exemptions(counts, exemptions, path=EXEMPTIONS):
+    """`counts` without the exempt sites, and a problem for each exemption
+    (of the file `path`) whose measured count is not its exact count."""
+    problems = []
+    kept = dict(counts)
+    for key, count in sorted(exemptions.items()):
+        file, lint, item = key
+        measured = kept.pop(key, 0)
+        if measured != count:
+            problems.append(f"{file}: {lint} {item}: measured {measured}, {path} exempts exactly {count}")
+    return kept, problems
 
 
 def write_tsv(counts):
@@ -749,13 +782,20 @@ def compare(counts, recorded, base, head):
     return problems
 
 
-def run_check(workspace, measurement, ratchet, macros, head, config_dir, update=False):
-    """All problems of a measurement against the ratchet file `ratchet` and
-    the macro inventory `macros` (both relative to `workspace`) and HEAD.
-    `update` writes both first unless the measurement failed or a count rose."""
+def run_check(workspace, measurement, ratchet, macros, head, config_dir, update=False, exemptions=EXEMPTIONS):
+    """All problems of a measurement against the ratchet file `ratchet`, the
+    macro inventory `macros` and the exemptions `exemptions` (all relative to
+    `workspace`) and HEAD. `update` writes the first two first unless the
+    measurement failed or a count rose."""
     workspace = Path(workspace)
     problems = list(measurement.problems)
-    counts = measurement.counts()
+    exemptions_path = workspace / exemptions
+    try:
+        exempt = read_exemptions(exemptions_path.read_text()) if exemptions_path.exists() else {}
+    except ValueError as error:
+        return problems + [f"{exemptions}: {error}"]
+    counts, exemption_problems = apply_exemptions(measurement.counts(), exempt, exemptions)
+    problems += exemption_problems
     now_macros = exported_macros(workspace, measurement.files)
     path, macros_path = workspace / ratchet, workspace / macros
     try:
@@ -892,7 +932,8 @@ class SelfTest:
         measurement = self.measure(crate)
         try:
             return run_check(
-                crate, measurement, "ratchet.tsv", "exported-macros.tsv", Head(crate), ROOT / CONFIG_DIR, update=update
+                crate, measurement, "ratchet.tsv", "exported-macros.tsv", Head(crate), ROOT / CONFIG_DIR, update=update,
+                exemptions="exemptions.tsv",
             )
         except GitError as error:
             return [f"cannot read HEAD: {error}"]
@@ -930,6 +971,30 @@ class SelfTest:
         (src / "fresh.rs").write_text("pub fn fresh(items: &[u8]) -> u8 {\n    items[0]\n}\n")
         root.write_text(original[root] + "pub mod fresh;\n")
         self.expect("a new file starts at zero", self.check(crate), "fresh.rs: indexing_slicing: 1, above 0 at HEAD (a new file starts at zero)")
+        (src / "fresh.rs").unlink()
+        root.write_text(original[root])
+
+        # Exemptions (lints/README.md "Exemptions"): an exact count of one
+        # disallowed method in one file, with its decision.
+        deny = re.search(r"#!\[deny\([^\]]*\)\]\n", original[src / "clean.rs"]).group(0)
+        call = "    let _ = std::thread::Builder::new().stack_size(1 << 20);\n"
+        exempt = crate / "exemptions.tsv"
+        root.write_text(original[root] + "pub mod fresh;\n")
+        (src / "fresh.rs").write_text(deny + "pub fn fresh() {\n" + call + "}\n")
+        exempt.write_text("src/fresh.rs\tdisallowed_methods\tstd::thread::Builder::stack_size\t1\tD-091\n")
+        self.expect("an exempt site is not counted", self.check(crate), "")
+        (src / "fresh.rs").write_text(deny + "pub fn fresh() {\n" + call + call + "}\n")
+        self.expect("an exemption is exact: one more site fails", self.check(crate), "measured 2, exemptions.tsv exempts exactly 1")
+        (src / "fresh.rs").write_text(deny + "pub fn fresh() {}\n")
+        self.expect("an exemption is exact: a stale one fails", self.check(crate), "measured 0, exemptions.tsv exempts exactly 1")
+        exempt.write_text("src/fresh.rs\tindexing_slicing\t-\t1\tD-091\n")
+        self.expect("only a disallowed method can be exempt", self.check(crate), "only a disallowed method can be exempt")
+        exempt.write_text("src/fresh.rs\tdisallowed_methods\tstd::thread::Builder::stack_size\t1\n")
+        self.expect("an exemption names its decision", self.check(crate), "expected file, lint, item, count, decision")
+        row = "src/fresh.rs\tdisallowed_methods\tstd::thread::Builder::stack_size\t1\tD-091\n"
+        exempt.write_text(row + row)
+        self.expect("an exemption has one row", self.check(crate), "a second row for src/fresh.rs")
+        exempt.unlink()
         (src / "fresh.rs").unlink()
         root.write_text(original[root])
 

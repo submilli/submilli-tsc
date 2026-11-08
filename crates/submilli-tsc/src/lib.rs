@@ -5,7 +5,17 @@
 //! and the conformance harness name the whole compiler at `submilli_tsc::`.
 //! `prelude` and `frontend::prelude` are the preludes of the whole compiler.
 //! `boundary` is the per-program boundary that the command line checks
-//! through; INT-001 adds the runtime's API here.
+//! through.
+//!
+//! The runtime's API (INT-001, `docs/runtime-contract.md` §1.2): `compile`
+//! and `typechecker::infer` hold upstream's front-end entry points at
+//! upstream's paths, over the contract's types (the crate
+//! `submilli_tsc_contract`), and `SyntaxTree` is this compiler's syntax tree
+//! where upstream has its `Ast` (CD-001). Behind them: `front_end` (the
+//! program of the caller's sources, the check, the diagnostic projection),
+//! `lowering` (to the contract's `TypedAst`), `memory_fs` (the sources in
+//! memory, D-006) and `compile_thread` (the compile thread and the one panic
+//! backstop).
 //!
 //! The crates, from the bottom: `submilli_tsc_core`, `submilli_tsc_syntax`,
 //! `submilli_tsc_binder`, `submilli_tsc_program`, `submilli_tsc_checker`
@@ -39,8 +49,20 @@
 )]
 
 pub mod boundary;
+pub mod compile;
+mod compile_thread;
+mod front_end;
 pub mod frontend;
+mod lowering;
+mod memory_fs;
 pub mod prelude;
+mod sources;
+mod syntax_tree;
+pub mod typechecker;
+
+pub use compile::{ParsedScript, ScriptImports, parse_script, typecheck_to_typed_ast};
+pub use syntax_tree::SyntaxTree;
+pub use typechecker::{infer, infer_package};
 
 pub use submilli_tsc_binder::binder;
 pub use submilli_tsc_checker::{checker, evaluator, flags, program, pseudochecker};

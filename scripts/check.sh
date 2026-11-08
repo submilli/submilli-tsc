@@ -12,6 +12,9 @@ Stages, in order:
   plan         docs/plan.md table, owner references, decision ids (scripts/check-plan.py)
   selftest     self-tests of the floor comparison (scripts/conformance-compare-test.py)
   refs         the pinned TypeScript checkout exists at the pin
+  contract     the contract crate's provenance at the upstream pin, and the
+               items it does not mirror (scripts/check-contract.py selftest
+               and check)
   fmt          cargo fmt --check
   codegen      the generated AST files match tools/ts_ast_codegen
   clippy       cargo clippy --workspace --all-targets -D warnings, and the
@@ -26,6 +29,9 @@ Stages, in order:
                (lints/ratchet.tsv, lints/README.md)
   crashes      the crash corpus through the release CLI: scripts/crash-corpus.py
                selftest and check (lints/known-crashes.tsv)
+  parity       the contract parity harness, its own workspace that builds
+               upstream at the pin: fmt, clippy, and its tests (conversions of
+               every mirrored type, round trips on upstream's output, behavior)
   conformance  only with --conformance: the corpus floor in pin mode
                (scripts/conformance.sh; conformance/baseline.tsv.gz, exclusions.tsv)
 
@@ -37,6 +43,8 @@ Options:
 Environment:
   TS_PIN_DIR        tsc/ directory of the pinned TypeScript checkout
                     (default ~/git/refs/typescript/tsc; scripts/fetch-references.sh)
+  SUBMILLI_PUBLIC_DIR  the submilli-public checkout holding the contract pin
+                    (default ~/git/submilli-public; scripts/fetch-references.sh)
   CONFORMANCE_JOBS  child processes for the corpus (default: online cores)
 USAGE
 }
@@ -97,6 +105,9 @@ stage_refs() {
   }
 }
 
+# The contract crate mirrors upstream at a pin (D-022, INT-001).
+stage_contract() { python3 scripts/check-contract.py selftest && python3 scripts/check-contract.py check; }
+
 stage_fmt() { cargo fmt --all --check; }
 
 stage_codegen() {
@@ -132,6 +143,19 @@ stage_crashes() {
     python3 scripts/crash-corpus.py check
 }
 
+# The parity harness (D-022, D-094) is its own workspace: no crate of this
+# one depends on upstream. Release, as upstream's entry points need the
+# stack of an optimized build. It reads upstream's fixtures at the pin from
+# SUBMILLI_PUBLIC_DIR with git.
+stage_parity() {
+  (
+    cd crates/submilli-tsc-contract-parity &&
+      cargo fmt --check &&
+      cargo clippy --release --locked --all-targets -- -D warnings &&
+      cargo test --release --locked --no-fail-fast
+  )
+}
+
 # The soak test has its own stage and target: it measures its whole process.
 stage_soak() { cargo test --release --locked -p submilli-tsc-conformance --test soak; }
 
@@ -143,6 +167,7 @@ stage_conformance() { scripts/conformance.sh check; }
 gate plan stage_plan
 gate selftest stage_selftest
 gate refs stage_refs
+gate contract stage_contract
 gate fmt stage_fmt
 gate codegen stage_codegen
 gate clippy stage_clippy
@@ -151,6 +176,7 @@ gate baselines stage_baselines
 gate soak stage_soak
 gate ratchet stage_ratchet
 gate crashes stage_crashes
+gate parity stage_parity
 gate conformance stage_conformance
 
 if ((${#failures[@]})); then
