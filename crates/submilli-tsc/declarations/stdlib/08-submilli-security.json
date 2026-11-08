@@ -1,0 +1,88 @@
+{
+  "package_name": "submilli:security",
+  "values": {
+    "check": {
+      "name": "check",
+      "mangled_name": "submilli:security#check",
+      "declaration_span": {
+        "file": 4294967289,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [
+            "T"
+          ],
+          "params": [
+            {
+              "name": "capability",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "context",
+              "ty": {
+                "TypeVar": "T"
+              },
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": "Void",
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967289,
+              "start": 0,
+              "end": 365
+            },
+            "summary": "Semantic security check. Invokes the embedder's policy engine; throws a catchable `PermissionDeniedError` if the policy denies the call.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967289,
+                  "start": 147,
+                  "end": 153
+                },
+                "name": "capability",
+                "name_span": {
+                  "file": 4294967289,
+                  "start": 154,
+                  "end": 164
+                },
+                "description": "Dotted capability identifier (e.g. `\"test.com/op\"`)."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967289,
+                  "start": 221,
+                  "end": 227
+                },
+                "name": "context",
+                "name_span": {
+                  "file": 4294967289,
+                  "start": 228,
+                  "end": 235
+                },
+                "description": "Arbitrary value (typically an object) whose fields the policy matches against rules. Serialized to JSON at the host boundary."
+              }
+            ],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    }
+  },
+  "types": {},
+  "shapes": [],
+  "namespaces": {}
+}

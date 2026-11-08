@@ -14,6 +14,8 @@ submilli-tsc-checker = { path = "../submilli-tsc-checker" }
 submilli-tsc-contract = { path = "../submilli-tsc-contract" }
 rustc-hash = "=2.1.2"
 indexmap = "=2.14.0"
+# global_scope: the runtime's declarations, embedded as serde JSON (INT-002).
+serde_json = "=1.0.150"
 
 [dev-dependencies]
 # `Names::next_sequence` for the boundary's tests.

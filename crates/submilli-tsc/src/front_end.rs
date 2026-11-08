@@ -6,9 +6,9 @@
 //!
 //! The program's options are `submilli` mode's: `strict`, and the pin's
 //! defaults at the newest language level for everything else. Its library is
-//! the bundled `lib.esnext.full.d.ts`, as the command line's, until INT-002
-//! builds the global scope from the runtime's declarations (D-092). Each
-//! source is a root file of the program at a path the front end gives it
+//! the global scope rendered from the runtime's declarations
+//! (`global_scope`, INT-002); no `lib.*.d.ts` is loaded. Each source is a
+//! root file of the program at a path the front end gives it
 //! ([`SCRIPT_PATH`], or `/<module>.ts` for a package module), so a
 //! package's relative imports resolve between its modules.
 //!
@@ -42,8 +42,8 @@ use submilli_tsc_contract::{Diagnostic, FileId, ModulePath, Severity, Span, Type
 use crate::ast::Ast;
 use crate::boundary::{self, ProgramFailure};
 use crate::flags::ModuleDetectionKind;
-use crate::frontend::bundled;
 use crate::frontend::compiler::{ProgramInput, ProgramOptions, new_cached_fs_compiler_host};
+use crate::global_scope::{GlobalScope, LIBRARY_DIRECTORY};
 use crate::hashing::KeyedState;
 use crate::memory_fs::MemoryFs;
 use crate::prelude::{CompilerOptions, Node, SyntaxKind, Tristate};
@@ -57,9 +57,6 @@ use submilli_tsc_core::byte_text::{
 
 /// The program path of a script.
 pub const SCRIPT_PATH: &str = "/script.ts";
-
-/// The library of a checked program until INT-002 (the command line's).
-pub const LIBRARY: &str = "lib.esnext.full.d.ts";
 
 /// The most segments a package module's name may have (D-097): the
 /// program reads a file's every ancestor directory (its package scope) and
@@ -136,11 +133,12 @@ pub fn check(
     package_name: &str,
     modules: &[SourceModule<'_>],
     internal_modules: &[&ModulePath],
+    scope: &GlobalScope<'_>,
 ) -> Result<(TypedAst, Vec<Diagnostic>), CompileError> {
-    let options = program_options(modules, Library::Bundled)?;
-    let checked = boundary::check_program(
+    let options = program_options(modules, Library::Declarations(scope))?;
+    let checked = boundary::check_program_with_checker(
         options,
-        |program, diagnostics| -> Result<_, CompilerFailure> {
+        |program, pool, diagnostics| -> Result<_, CompilerFailure> {
             let files = Files::of(program, modules, CompilerStage::Infer)?;
             // With a syntactic diagnostic anywhere, the pin's diagnostics are
             // the syntactic ones only: those of the caller's files are the
@@ -154,6 +152,9 @@ pub fn check(
                 .cloned()
                 .collect();
             let mut projected = files.project_all(&reported)?;
+            if !syntax_errors {
+                projected.extend(crate::unavailable::check(program, pool, &files, scope)?);
+            }
             if syntax_errors || has_errors(&projected) {
                 return Ok((TypedAst::with_package(package_name), projected));
             }
@@ -178,77 +179,78 @@ pub fn has_errors(diagnostics: &[Diagnostic]) -> bool {
 }
 
 /// Which library a program loads.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Library {
+#[derive(Clone, Copy)]
+pub(crate) enum Library<'s, 'd> {
     /// None, and no module resolution: a parse.
     None,
-    /// [`LIBRARY`].
-    Bundled,
+    /// The rendered declarations of a global scope.
+    Declarations(&'s GlobalScope<'d>),
+}
+
+/// The compiler options of `submilli` mode.
+pub(crate) fn submilli_options() -> CompilerOptions {
+    // A Submilli script or module is a module, as upstream's are: its top
+    // level is its own, never the global scope (D-092). The rendered
+    // declarations are the runtime's, which upstream does not check by
+    // TypeScript's rules: the pin reads them as declared and checks only the
+    // caller's sources (`skipDefaultLibCheck`, D-104).
+    CompilerOptions {
+        strict: Tristate::True,
+        module_detection: ModuleDetectionKind::FORCE,
+        skip_default_lib_check: Tristate::True,
+        ..CompilerOptions::default()
+    }
 }
 
 /// The options of a program of `modules` in `submilli` mode.
-fn program_options(
+pub(crate) fn program_options(
     modules: &[SourceModule<'_>],
-    library: Library,
+    library: Library<'_, '_>,
 ) -> Result<ProgramOptions, CompilerFailure> {
-    // The `noembed` build reads the library from files next to the
-    // executable, which an API compile never reads (D-006): it has no
-    // library to check with until INT-002 (D-092).
-    if library == Library::Bundled && !bundled::EMBEDDED {
-        return Err(CompilerFailure::Internal {
-            stage: CompilerStage::Infer,
-            span: None,
-            message: "this build has no embedded library to check with (the `noembed` \
-                      feature); the API checks only in the default build until INT-002"
-                .to_string(),
-        });
-    }
-    let fs = bundled::wrap_fs(Rc::new(MemoryFs::new(
+    program_options_with(modules, library, submilli_options())
+}
+
+/// [`program_options`] with `compiler_options`.
+pub(crate) fn program_options_with(
+    modules: &[SourceModule<'_>],
+    library: Library<'_, '_>,
+    compiler_options: CompilerOptions,
+) -> Result<ProgramOptions, CompilerFailure> {
+    let declarations = match library {
+        Library::None => &[][..],
+        Library::Declarations(scope) => scope.files(),
+    };
+    let fs: Rc<dyn crate::frontend::vfs::Fs> = Rc::new(MemoryFs::new(
         modules
             .iter()
-            .map(|module| (module.path.to_string(), module.text.to_string())),
-    )));
-    // A Submilli script or module is a module, as upstream's are: its top
-    // level is its own, never the global scope (D-092).
-    let compiler_options = CompilerOptions {
-        strict: Tristate::True,
-        module_detection: ModuleDetectionKind::FORCE,
-        ..CompilerOptions::default()
-    };
+            .map(|module| (module.path.to_string(), module.text.to_string()))
+            .chain(declarations.iter().map(|file| {
+                (
+                    format!("{LIBRARY_DIRECTORY}/{}", file.name),
+                    file.text.clone(),
+                )
+            })),
+    ));
     let input = ProgramInput::new(
         Rc::new(compiler_options),
         modules
             .iter()
             .map(|module| module.path.to_string())
             .collect(),
-        Some(match library {
-            Library::None => Vec::new(),
-            Library::Bundled => vec![LIBRARY.to_string()],
-        }),
+        Some(declarations.iter().map(|file| file.name.clone()).collect()),
         "/".to_string(),
     );
     // The host's file system caches hash under keys of their own (D-080).
     let keys = KeyedState::from_entropy()
         .map_err(|error| error.into_compiler_failure(CompilerStage::Parse))?;
     Ok(ProgramOptions {
-        host: new_cached_fs_compiler_host("/", fs, &library_directory(), None, &keys),
+        host: new_cached_fs_compiler_host("/", fs, LIBRARY_DIRECTORY, None, &keys),
         config: Rc::new(input),
         typings_location: String::new(),
         project_name: String::new(),
         create_module_resolver: None,
-        skip_module_resolution: library == Library::None,
+        skip_module_resolution: matches!(library, Library::None),
     })
-}
-
-/// The embedded library's directory, `bundled:///libs`; none in the
-/// `noembed` build, whose directory is the executable's, which an API
-/// compile does not ask the operating system for (D-006).
-fn library_directory() -> String {
-    if bundled::EMBEDDED {
-        bundled::lib_path()
-    } else {
-        String::new()
-    }
 }
 
 /// The module specifiers of the top-level import declarations of `root`
@@ -436,27 +438,6 @@ mod tests {
     fn a_program_offset_is_a_byte_offset_of_the_callers_text() {
         assert_eq!(byte_offset("a\u{FDD0}b", 7), Some(4));
         assert_eq!(byte_offset("a\u{FDD0}b", u32::MAX), None);
-    }
-
-    #[test]
-    fn only_the_embedded_library_is_checked_with() {
-        // The default build checks with the embedded library; the `noembed`
-        // build has none for the API and asks the system for no directory.
-        let options = program_options(&[], Library::Bundled);
-        if bundled::EMBEDDED {
-            assert!(options.is_ok());
-            assert_eq!(library_directory(), "bundled:///libs");
-        } else {
-            assert!(matches!(
-                options,
-                Err(CompilerFailure::Internal {
-                    stage: CompilerStage::Infer,
-                    ..
-                })
-            ));
-            assert_eq!(library_directory(), "");
-        }
-        assert!(program_options(&[], Library::None).is_ok());
     }
 
     #[test]

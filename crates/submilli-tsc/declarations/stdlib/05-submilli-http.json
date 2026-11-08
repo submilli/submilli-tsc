@@ -1,0 +1,2750 @@
+{
+  "package_name": "submilli:http",
+  "values": {
+    "delete": {
+      "name": "delete",
+      "mangled_name": "submilli:http#delete",
+      "declaration_span": {
+        "file": 4294967293,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "url",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "headers",
+              "ty": {
+                "Union": [
+                  {
+                    "Alias": {
+                      "mangled": "submilli:http#Headers",
+                      "package": "submilli:http",
+                      "name": "Headers",
+                      "args": [],
+                      "ty": {
+                        "InterfaceRef": {
+                          "mangled": "submilli:prelude#Map",
+                          "package": "submilli:prelude",
+                          "name": "Map",
+                          "args": [
+                            "String",
+                            "String"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "Undefined"
+                ]
+              },
+              "default": "Undefined",
+              "optional": true,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "InterfaceRef": {
+              "mangled": "submilli:http#Response",
+              "package": "submilli:http",
+              "name": "Response",
+              "args": []
+            }
+          },
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967293,
+              "start": 0,
+              "end": 530
+            },
+            "summary": "Issue a synchronous HTTP DELETE. Returns the full response (status, headers, UTF-8-decoded body). Traps on transport failure (DNS, connect, TLS, timeout) — surfaced as a guest `Error`.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967293,
+                  "start": 197,
+                  "end": 203
+                },
+                "name": "url",
+                "name_span": {
+                  "file": 4294967293,
+                  "start": 204,
+                  "end": 207
+                },
+                "description": "Absolute URL. A path with a `.` or `..` segment, in any spelling such as `%2E%2E`, throws `TypeError` and sends nothing."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967293,
+                  "start": 332,
+                  "end": 338
+                },
+                "name": "headers",
+                "name_span": {
+                  "file": 4294967293,
+                  "start": 339,
+                  "end": 346
+                },
+                "description": "Optional request headers. Omit or pass `undefined` to send no extra headers."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967293,
+                  "start": 427,
+                  "end": 438
+                },
+                "capability": "http.delete",
+                "capability_span": {
+                  "file": 4294967293,
+                  "start": 439,
+                  "end": 450
+                },
+                "bindings": [
+                  {
+                    "field": "host",
+                    "field_span": {
+                      "file": 4294967293,
+                      "start": 453,
+                      "end": 457
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "url",
+                        "path": [
+                          "host"
+                        ],
+                        "span": {
+                          "file": 4294967293,
+                          "start": 459,
+                          "end": 468
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "path",
+                    "field_span": {
+                      "file": 4294967293,
+                      "start": 470,
+                      "end": 474
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "url",
+                        "path": [
+                          "path"
+                        ],
+                        "span": {
+                          "file": 4294967293,
+                          "start": 476,
+                          "end": 485
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "body_size",
+                    "field_span": {
+                      "file": 4294967293,
+                      "start": 487,
+                      "end": 496
+                    },
+                    "kind": {
+                      "Type": {
+                        "name": "number",
+                        "span": {
+                          "file": 4294967293,
+                          "start": 498,
+                          "end": 504
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "timeout_ms",
+                    "field_span": {
+                      "file": 4294967293,
+                      "start": 506,
+                      "end": 516
+                    },
+                    "kind": {
+                      "Type": {
+                        "name": "number",
+                        "span": {
+                          "file": 4294967293,
+                          "start": 518,
+                          "end": 524
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "download": {
+      "name": "download",
+      "mangled_name": "submilli:http#download",
+      "declaration_span": {
+        "file": 4294967293,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "url",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "path",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "options",
+              "ty": {
+                "Union": [
+                  {
+                    "InterfaceRef": {
+                      "mangled": "submilli:http#DownloadOptions",
+                      "package": "submilli:http",
+                      "name": "DownloadOptions",
+                      "args": []
+                    }
+                  },
+                  "Undefined"
+                ]
+              },
+              "default": "Undefined",
+              "optional": true,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "InterfaceRef": {
+              "mangled": "submilli:http#DownloadResult",
+              "package": "submilli:http",
+              "name": "DownloadResult",
+              "args": []
+            }
+          },
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967293,
+              "start": 0,
+              "end": 1134
+            },
+            "summary": "Download a remote file directly to the VFS — wget-style. Streams the response body to disk so memory stays bounded regardless of file size. Atomic: a crash mid-download leaves a `.tmp` sibling rather than a half-written final file. Traps on transport failure (DNS, connect, TLS, timeout), oversize response, refuse-on-exists, or VFS path escape.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967293,
+                  "start": 358,
+                  "end": 364
+                },
+                "name": "url",
+                "name_span": {
+                  "file": 4294967293,
+                  "start": 365,
+                  "end": 368
+                },
+                "description": "Absolute URL. A path with a `.` or `..` segment, in any spelling such as `%2E%2E`, throws `TypeError` and sends nothing."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967293,
+                  "start": 493,
+                  "end": 499
+                },
+                "name": "path",
+                "name_span": {
+                  "file": 4294967293,
+                  "start": 500,
+                  "end": 504
+                },
+                "description": "Destination VFS path (e.g. `\"/workspace/dataset.csv\"`). The parent directory must exist — call `fs.mkdir` first if needed."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967293,
+                  "start": 633,
+                  "end": 639
+                },
+                "name": "options",
+                "name_span": {
+                  "file": 4294967293,
+                  "start": 640,
+                  "end": 647
+                },
+                "description": "Optional `DownloadOptions` bag: `overwrite` (default `false`), `maxBytes` (default and upper bound: tier-configured), `headers`, `timeout` (default and upper bound: 60_000 ms, or a lower operator limit), `decompress` (default `false`). Omit or pass `undefined` to take every default."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967293,
+                  "start": 935,
+                  "end": 946
+                },
+                "capability": "http.download",
+                "capability_span": {
+                  "file": 4294967293,
+                  "start": 947,
+                  "end": 960
+                },
+                "bindings": [
+                  {
+                    "field": "host",
+                    "field_span": {
+                      "file": 4294967293,
+                      "start": 963,
+                      "end": 967
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "url",
+                        "path": [
+                          "host"
+                        ],
+                        "span": {
+                          "file": 4294967293,
+                          "start": 969,
+                          "end": 978
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "url_path",
+                    "field_span": {
+                      "file": 4294967293,
+                      "start": 980,
+                      "end": 988
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "url",
+                        "path": [
+                          "path"
+                        ],
+                        "span": {
+                          "file": 4294967293,
+                          "start": 990,
+                          "end": 999
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "vfs_path",
+                    "field_span": {
+                      "file": 4294967293,
+                      "start": 1001,
+                      "end": 1009
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "path",
+                        "path": [],
+                        "span": {
+                          "file": 4294967293,
+                          "start": 1011,
+                          "end": 1016
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "max_bytes",
+                    "field_span": {
+                      "file": 4294967293,
+                      "start": 1018,
+                      "end": 1027
+                    },
+                    "kind": {
+                      "Type": {
+                        "name": "number",
+                        "span": {
+                          "file": 4294967293,
+                          "start": 1029,
+                          "end": 1035
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "overwrite",
+                    "field_span": {
+                      "file": 4294967293,
+                      "start": 1037,
+                      "end": 1046
+                    },
+                    "kind": {
+                      "Type": {
+                        "name": "boolean",
+                        "span": {
+                          "file": 4294967293,
+                          "start": 1048,
+                          "end": 1055
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "decompress",
+                    "field_span": {
+                      "file": 4294967293,
+                      "start": 1057,
+                      "end": 1067
+                    },
+                    "kind": {
+                      "Type": {
+                        "name": "boolean",
+                        "span": {
+                          "file": 4294967293,
+                          "start": 1069,
+                          "end": 1076
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              },
+              {
+                "tag_span": {
+                  "file": 4294967293,
+                  "start": 1082,
+                  "end": 1093
+                },
+                "capability": "fs.write",
+                "capability_span": {
+                  "file": 4294967293,
+                  "start": 1094,
+                  "end": 1102
+                },
+                "bindings": [
+                  {
+                    "field": "path",
+                    "field_span": {
+                      "file": 4294967293,
+                      "start": 1105,
+                      "end": 1109
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "path",
+                        "path": [],
+                        "span": {
+                          "file": 4294967293,
+                          "start": 1105,
+                          "end": 1109
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "max_bytes",
+                    "field_span": {
+                      "file": 4294967293,
+                      "start": 1111,
+                      "end": 1120
+                    },
+                    "kind": {
+                      "Type": {
+                        "name": "number",
+                        "span": {
+                          "file": 4294967293,
+                          "start": 1122,
+                          "end": 1128
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "get": {
+      "name": "get",
+      "mangled_name": "submilli:http#get",
+      "declaration_span": {
+        "file": 4294967293,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "url",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "headers",
+              "ty": {
+                "Union": [
+                  {
+                    "Alias": {
+                      "mangled": "submilli:http#Headers",
+                      "package": "submilli:http",
+                      "name": "Headers",
+                      "args": [],
+                      "ty": {
+                        "InterfaceRef": {
+                          "mangled": "submilli:prelude#Map",
+                          "package": "submilli:prelude",
+                          "name": "Map",
+                          "args": [
+                            "String",
+                            "String"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "Undefined"
+                ]
+              },
+              "default": "Undefined",
+              "optional": true,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "InterfaceRef": {
+              "mangled": "submilli:http#Response",
+              "package": "submilli:http",
+              "name": "Response",
+              "args": []
+            }
+          },
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967293,
+              "start": 0,
+              "end": 524
+            },
+            "summary": "Issue a synchronous HTTP GET. Returns the full response (status, headers, UTF-8-decoded body). Traps on transport failure (DNS, connect, TLS, timeout) — surfaced as a guest `Error`.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967293,
+                  "start": 194,
+                  "end": 200
+                },
+                "name": "url",
+                "name_span": {
+                  "file": 4294967293,
+                  "start": 201,
+                  "end": 204
+                },
+                "description": "Absolute URL. A path with a `.` or `..` segment, in any spelling such as `%2E%2E`, throws `TypeError` and sends nothing."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967293,
+                  "start": 329,
+                  "end": 335
+                },
+                "name": "headers",
+                "name_span": {
+                  "file": 4294967293,
+                  "start": 336,
+                  "end": 343
+                },
+                "description": "Optional request headers. Omit or pass `undefined` to send no extra headers."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967293,
+                  "start": 424,
+                  "end": 435
+                },
+                "capability": "http.get",
+                "capability_span": {
+                  "file": 4294967293,
+                  "start": 436,
+                  "end": 444
+                },
+                "bindings": [
+                  {
+                    "field": "host",
+                    "field_span": {
+                      "file": 4294967293,
+                      "start": 447,
+                      "end": 451
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "url",
+                        "path": [
+                          "host"
+                        ],
+                        "span": {
+                          "file": 4294967293,
+                          "start": 453,
+                          "end": 462
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "path",
+                    "field_span": {
+                      "file": 4294967293,
+                      "start": 464,
+                      "end": 468
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "url",
+                        "path": [
+                          "path"
+                        ],
+                        "span": {
+                          "file": 4294967293,
+                          "start": 470,
+                          "end": 479
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "body_size",
+                    "field_span": {
+                      "file": 4294967293,
+                      "start": 481,
+                      "end": 490
+                    },
+                    "kind": {
+                      "Type": {
+                        "name": "number",
+                        "span": {
+                          "file": 4294967293,
+                          "start": 492,
+                          "end": 498
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "timeout_ms",
+                    "field_span": {
+                      "file": 4294967293,
+                      "start": 500,
+                      "end": 510
+                    },
+                    "kind": {
+                      "Type": {
+                        "name": "number",
+                        "span": {
+                          "file": 4294967293,
+                          "start": 512,
+                          "end": 518
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "head": {
+      "name": "head",
+      "mangled_name": "submilli:http#head",
+      "declaration_span": {
+        "file": 4294967293,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "url",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "headers",
+              "ty": {
+                "Union": [
+                  {
+                    "Alias": {
+                      "mangled": "submilli:http#Headers",
+                      "package": "submilli:http",
+                      "name": "Headers",
+                      "args": [],
+                      "ty": {
+                        "InterfaceRef": {
+                          "mangled": "submilli:prelude#Map",
+                          "package": "submilli:prelude",
+                          "name": "Map",
+                          "args": [
+                            "String",
+                            "String"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "Undefined"
+                ]
+              },
+              "default": "Undefined",
+              "optional": true,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "InterfaceRef": {
+              "mangled": "submilli:http#Response",
+              "package": "submilli:http",
+              "name": "Response",
+              "args": []
+            }
+          },
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967293,
+              "start": 0,
+              "end": 526
+            },
+            "summary": "Issue a synchronous HTTP HEAD. Returns the full response (status, headers, UTF-8-decoded body). Traps on transport failure (DNS, connect, TLS, timeout) — surfaced as a guest `Error`.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967293,
+                  "start": 195,
+                  "end": 201
+                },
+                "name": "url",
+                "name_span": {
+                  "file": 4294967293,
+                  "start": 202,
+                  "end": 205
+                },
+                "description": "Absolute URL. A path with a `.` or `..` segment, in any spelling such as `%2E%2E`, throws `TypeError` and sends nothing."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967293,
+                  "start": 330,
+                  "end": 336
+                },
+                "name": "headers",
+                "name_span": {
+                  "file": 4294967293,
+                  "start": 337,
+                  "end": 344
+                },
+                "description": "Optional request headers. Omit or pass `undefined` to send no extra headers."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967293,
+                  "start": 425,
+                  "end": 436
+                },
+                "capability": "http.head",
+                "capability_span": {
+                  "file": 4294967293,
+                  "start": 437,
+                  "end": 446
+                },
+                "bindings": [
+                  {
+                    "field": "host",
+                    "field_span": {
+                      "file": 4294967293,
+                      "start": 449,
+                      "end": 453
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "url",
+                        "path": [
+                          "host"
+                        ],
+                        "span": {
+                          "file": 4294967293,
+                          "start": 455,
+                          "end": 464
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "path",
+                    "field_span": {
+                      "file": 4294967293,
+                      "start": 466,
+                      "end": 470
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "url",
+                        "path": [
+                          "path"
+                        ],
+                        "span": {
+                          "file": 4294967293,
+                          "start": 472,
+                          "end": 481
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "body_size",
+                    "field_span": {
+                      "file": 4294967293,
+                      "start": 483,
+                      "end": 492
+                    },
+                    "kind": {
+                      "Type": {
+                        "name": "number",
+                        "span": {
+                          "file": 4294967293,
+                          "start": 494,
+                          "end": 500
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "timeout_ms",
+                    "field_span": {
+                      "file": 4294967293,
+                      "start": 502,
+                      "end": 512
+                    },
+                    "kind": {
+                      "Type": {
+                        "name": "number",
+                        "span": {
+                          "file": 4294967293,
+                          "start": 514,
+                          "end": 520
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "options": {
+      "name": "options",
+      "mangled_name": "submilli:http#options",
+      "declaration_span": {
+        "file": 4294967293,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "url",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "headers",
+              "ty": {
+                "Union": [
+                  {
+                    "Alias": {
+                      "mangled": "submilli:http#Headers",
+                      "package": "submilli:http",
+                      "name": "Headers",
+                      "args": [],
+                      "ty": {
+                        "InterfaceRef": {
+                          "mangled": "submilli:prelude#Map",
+                          "package": "submilli:prelude",
+                          "name": "Map",
+                          "args": [
+                            "String",
+                            "String"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "Undefined"
+                ]
+              },
+              "default": "Undefined",
+              "optional": true,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "InterfaceRef": {
+              "mangled": "submilli:http#Response",
+              "package": "submilli:http",
+              "name": "Response",
+              "args": []
+            }
+          },
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967293,
+              "start": 0,
+              "end": 532
+            },
+            "summary": "Issue a synchronous HTTP OPTIONS. Returns the full response (status, headers, UTF-8-decoded body). Traps on transport failure (DNS, connect, TLS, timeout) — surfaced as a guest `Error`.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967293,
+                  "start": 198,
+                  "end": 204
+                },
+                "name": "url",
+                "name_span": {
+                  "file": 4294967293,
+                  "start": 205,
+                  "end": 208
+                },
+                "description": "Absolute URL. A path with a `.` or `..` segment, in any spelling such as `%2E%2E`, throws `TypeError` and sends nothing."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967293,
+                  "start": 333,
+                  "end": 339
+                },
+                "name": "headers",
+                "name_span": {
+                  "file": 4294967293,
+                  "start": 340,
+                  "end": 347
+                },
+                "description": "Optional request headers. Omit or pass `undefined` to send no extra headers."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967293,
+                  "start": 428,
+                  "end": 439
+                },
+                "capability": "http.options",
+                "capability_span": {
+                  "file": 4294967293,
+                  "start": 440,
+                  "end": 452
+                },
+                "bindings": [
+                  {
+                    "field": "host",
+                    "field_span": {
+                      "file": 4294967293,
+                      "start": 455,
+                      "end": 459
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "url",
+                        "path": [
+                          "host"
+                        ],
+                        "span": {
+                          "file": 4294967293,
+                          "start": 461,
+                          "end": 470
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "path",
+                    "field_span": {
+                      "file": 4294967293,
+                      "start": 472,
+                      "end": 476
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "url",
+                        "path": [
+                          "path"
+                        ],
+                        "span": {
+                          "file": 4294967293,
+                          "start": 478,
+                          "end": 487
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "body_size",
+                    "field_span": {
+                      "file": 4294967293,
+                      "start": 489,
+                      "end": 498
+                    },
+                    "kind": {
+                      "Type": {
+                        "name": "number",
+                        "span": {
+                          "file": 4294967293,
+                          "start": 500,
+                          "end": 506
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "timeout_ms",
+                    "field_span": {
+                      "file": 4294967293,
+                      "start": 508,
+                      "end": 518
+                    },
+                    "kind": {
+                      "Type": {
+                        "name": "number",
+                        "span": {
+                          "file": 4294967293,
+                          "start": 520,
+                          "end": 526
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "patch": {
+      "name": "patch",
+      "mangled_name": "submilli:http#patch",
+      "declaration_span": {
+        "file": 4294967293,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "url",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "body",
+              "ty": {
+                "Union": [
+                  "String",
+                  "Uint8Array",
+                  {
+                    "Object": {
+                      "fields": {},
+                      "index": {
+                        "string_keyof_includes_number": false,
+                        "key": "String",
+                        "value": "Unknown",
+                        "readonly": false
+                      }
+                    }
+                  },
+                  {
+                    "Array": "Unknown"
+                  },
+                  "Null",
+                  "Undefined"
+                ]
+              },
+              "default": "Undefined",
+              "optional": true,
+              "rest": false
+            },
+            {
+              "name": "headers",
+              "ty": {
+                "Union": [
+                  {
+                    "Alias": {
+                      "mangled": "submilli:http#Headers",
+                      "package": "submilli:http",
+                      "name": "Headers",
+                      "args": [],
+                      "ty": {
+                        "InterfaceRef": {
+                          "mangled": "submilli:prelude#Map",
+                          "package": "submilli:prelude",
+                          "name": "Map",
+                          "args": [
+                            "String",
+                            "String"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "Undefined"
+                ]
+              },
+              "default": "Undefined",
+              "optional": true,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "InterfaceRef": {
+              "mangled": "submilli:http#Response",
+              "package": "submilli:http",
+              "name": "Response",
+              "args": []
+            }
+          },
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967293,
+              "start": 0,
+              "end": 1002
+            },
+            "summary": "Issue a synchronous HTTP PATCH. Returns the full response (status, headers, UTF-8-decoded body). Traps on transport failure (DNS, connect, TLS, timeout) — surfaced as a guest `Error`.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967293,
+                  "start": 196,
+                  "end": 202
+                },
+                "name": "url",
+                "name_span": {
+                  "file": 4294967293,
+                  "start": 203,
+                  "end": 206
+                },
+                "description": "Absolute URL. A path with a `.` or `..` segment, in any spelling such as `%2E%2E`, throws `TypeError` and sends nothing."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967293,
+                  "start": 331,
+                  "end": 337
+                },
+                "name": "body",
+                "name_span": {
+                  "file": 4294967293,
+                  "start": 338,
+                  "end": 342
+                },
+                "description": "Optional request body. `string` is UTF-8 encoded and auto-tagged `Content-Type: text/plain; charset=utf-8` unless the caller overrides; a structural object or array is JSON-encoded and auto-tagged `Content-Type: application/json` unless the caller overrides; `Uint8Array` sends the bytes verbatim with no defaulted Content-Type; `null` sends the JSON payload `null` with default `Content-Type: application/json`; `undefined` (or omitted) sends an empty body."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967293,
+                  "start": 805,
+                  "end": 811
+                },
+                "name": "headers",
+                "name_span": {
+                  "file": 4294967293,
+                  "start": 812,
+                  "end": 819
+                },
+                "description": "Optional request headers. Omit or pass `undefined` to send no extra headers."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967293,
+                  "start": 900,
+                  "end": 911
+                },
+                "capability": "http.patch",
+                "capability_span": {
+                  "file": 4294967293,
+                  "start": 912,
+                  "end": 922
+                },
+                "bindings": [
+                  {
+                    "field": "host",
+                    "field_span": {
+                      "file": 4294967293,
+                      "start": 925,
+                      "end": 929
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "url",
+                        "path": [
+                          "host"
+                        ],
+                        "span": {
+                          "file": 4294967293,
+                          "start": 931,
+                          "end": 940
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "path",
+                    "field_span": {
+                      "file": 4294967293,
+                      "start": 942,
+                      "end": 946
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "url",
+                        "path": [
+                          "path"
+                        ],
+                        "span": {
+                          "file": 4294967293,
+                          "start": 948,
+                          "end": 957
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "body_size",
+                    "field_span": {
+                      "file": 4294967293,
+                      "start": 959,
+                      "end": 968
+                    },
+                    "kind": {
+                      "Type": {
+                        "name": "number",
+                        "span": {
+                          "file": 4294967293,
+                          "start": 970,
+                          "end": 976
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "timeout_ms",
+                    "field_span": {
+                      "file": 4294967293,
+                      "start": 978,
+                      "end": 988
+                    },
+                    "kind": {
+                      "Type": {
+                        "name": "number",
+                        "span": {
+                          "file": 4294967293,
+                          "start": 990,
+                          "end": 996
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "post": {
+      "name": "post",
+      "mangled_name": "submilli:http#post",
+      "declaration_span": {
+        "file": 4294967293,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "url",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "body",
+              "ty": {
+                "Union": [
+                  "String",
+                  "Uint8Array",
+                  {
+                    "Object": {
+                      "fields": {},
+                      "index": {
+                        "string_keyof_includes_number": false,
+                        "key": "String",
+                        "value": "Unknown",
+                        "readonly": false
+                      }
+                    }
+                  },
+                  {
+                    "Array": "Unknown"
+                  },
+                  "Null",
+                  "Undefined"
+                ]
+              },
+              "default": "Undefined",
+              "optional": true,
+              "rest": false
+            },
+            {
+              "name": "headers",
+              "ty": {
+                "Union": [
+                  {
+                    "Alias": {
+                      "mangled": "submilli:http#Headers",
+                      "package": "submilli:http",
+                      "name": "Headers",
+                      "args": [],
+                      "ty": {
+                        "InterfaceRef": {
+                          "mangled": "submilli:prelude#Map",
+                          "package": "submilli:prelude",
+                          "name": "Map",
+                          "args": [
+                            "String",
+                            "String"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "Undefined"
+                ]
+              },
+              "default": "Undefined",
+              "optional": true,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "InterfaceRef": {
+              "mangled": "submilli:http#Response",
+              "package": "submilli:http",
+              "name": "Response",
+              "args": []
+            }
+          },
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967293,
+              "start": 0,
+              "end": 1000
+            },
+            "summary": "Issue a synchronous HTTP POST. Returns the full response (status, headers, UTF-8-decoded body). Traps on transport failure (DNS, connect, TLS, timeout) — surfaced as a guest `Error`.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967293,
+                  "start": 195,
+                  "end": 201
+                },
+                "name": "url",
+                "name_span": {
+                  "file": 4294967293,
+                  "start": 202,
+                  "end": 205
+                },
+                "description": "Absolute URL. A path with a `.` or `..` segment, in any spelling such as `%2E%2E`, throws `TypeError` and sends nothing."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967293,
+                  "start": 330,
+                  "end": 336
+                },
+                "name": "body",
+                "name_span": {
+                  "file": 4294967293,
+                  "start": 337,
+                  "end": 341
+                },
+                "description": "Optional request body. `string` is UTF-8 encoded and auto-tagged `Content-Type: text/plain; charset=utf-8` unless the caller overrides; a structural object or array is JSON-encoded and auto-tagged `Content-Type: application/json` unless the caller overrides; `Uint8Array` sends the bytes verbatim with no defaulted Content-Type; `null` sends the JSON payload `null` with default `Content-Type: application/json`; `undefined` (or omitted) sends an empty body."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967293,
+                  "start": 804,
+                  "end": 810
+                },
+                "name": "headers",
+                "name_span": {
+                  "file": 4294967293,
+                  "start": 811,
+                  "end": 818
+                },
+                "description": "Optional request headers. Omit or pass `undefined` to send no extra headers."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967293,
+                  "start": 899,
+                  "end": 910
+                },
+                "capability": "http.post",
+                "capability_span": {
+                  "file": 4294967293,
+                  "start": 911,
+                  "end": 920
+                },
+                "bindings": [
+                  {
+                    "field": "host",
+                    "field_span": {
+                      "file": 4294967293,
+                      "start": 923,
+                      "end": 927
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "url",
+                        "path": [
+                          "host"
+                        ],
+                        "span": {
+                          "file": 4294967293,
+                          "start": 929,
+                          "end": 938
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "path",
+                    "field_span": {
+                      "file": 4294967293,
+                      "start": 940,
+                      "end": 944
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "url",
+                        "path": [
+                          "path"
+                        ],
+                        "span": {
+                          "file": 4294967293,
+                          "start": 946,
+                          "end": 955
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "body_size",
+                    "field_span": {
+                      "file": 4294967293,
+                      "start": 957,
+                      "end": 966
+                    },
+                    "kind": {
+                      "Type": {
+                        "name": "number",
+                        "span": {
+                          "file": 4294967293,
+                          "start": 968,
+                          "end": 974
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "timeout_ms",
+                    "field_span": {
+                      "file": 4294967293,
+                      "start": 976,
+                      "end": 986
+                    },
+                    "kind": {
+                      "Type": {
+                        "name": "number",
+                        "span": {
+                          "file": 4294967293,
+                          "start": 988,
+                          "end": 994
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "put": {
+      "name": "put",
+      "mangled_name": "submilli:http#put",
+      "declaration_span": {
+        "file": 4294967293,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "url",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "body",
+              "ty": {
+                "Union": [
+                  "String",
+                  "Uint8Array",
+                  {
+                    "Object": {
+                      "fields": {},
+                      "index": {
+                        "string_keyof_includes_number": false,
+                        "key": "String",
+                        "value": "Unknown",
+                        "readonly": false
+                      }
+                    }
+                  },
+                  {
+                    "Array": "Unknown"
+                  },
+                  "Null",
+                  "Undefined"
+                ]
+              },
+              "default": "Undefined",
+              "optional": true,
+              "rest": false
+            },
+            {
+              "name": "headers",
+              "ty": {
+                "Union": [
+                  {
+                    "Alias": {
+                      "mangled": "submilli:http#Headers",
+                      "package": "submilli:http",
+                      "name": "Headers",
+                      "args": [],
+                      "ty": {
+                        "InterfaceRef": {
+                          "mangled": "submilli:prelude#Map",
+                          "package": "submilli:prelude",
+                          "name": "Map",
+                          "args": [
+                            "String",
+                            "String"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "Undefined"
+                ]
+              },
+              "default": "Undefined",
+              "optional": true,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "InterfaceRef": {
+              "mangled": "submilli:http#Response",
+              "package": "submilli:http",
+              "name": "Response",
+              "args": []
+            }
+          },
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967293,
+              "start": 0,
+              "end": 998
+            },
+            "summary": "Issue a synchronous HTTP PUT. Returns the full response (status, headers, UTF-8-decoded body). Traps on transport failure (DNS, connect, TLS, timeout) — surfaced as a guest `Error`.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967293,
+                  "start": 194,
+                  "end": 200
+                },
+                "name": "url",
+                "name_span": {
+                  "file": 4294967293,
+                  "start": 201,
+                  "end": 204
+                },
+                "description": "Absolute URL. A path with a `.` or `..` segment, in any spelling such as `%2E%2E`, throws `TypeError` and sends nothing."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967293,
+                  "start": 329,
+                  "end": 335
+                },
+                "name": "body",
+                "name_span": {
+                  "file": 4294967293,
+                  "start": 336,
+                  "end": 340
+                },
+                "description": "Optional request body. `string` is UTF-8 encoded and auto-tagged `Content-Type: text/plain; charset=utf-8` unless the caller overrides; a structural object or array is JSON-encoded and auto-tagged `Content-Type: application/json` unless the caller overrides; `Uint8Array` sends the bytes verbatim with no defaulted Content-Type; `null` sends the JSON payload `null` with default `Content-Type: application/json`; `undefined` (or omitted) sends an empty body."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967293,
+                  "start": 803,
+                  "end": 809
+                },
+                "name": "headers",
+                "name_span": {
+                  "file": 4294967293,
+                  "start": 810,
+                  "end": 817
+                },
+                "description": "Optional request headers. Omit or pass `undefined` to send no extra headers."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967293,
+                  "start": 898,
+                  "end": 909
+                },
+                "capability": "http.put",
+                "capability_span": {
+                  "file": 4294967293,
+                  "start": 910,
+                  "end": 918
+                },
+                "bindings": [
+                  {
+                    "field": "host",
+                    "field_span": {
+                      "file": 4294967293,
+                      "start": 921,
+                      "end": 925
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "url",
+                        "path": [
+                          "host"
+                        ],
+                        "span": {
+                          "file": 4294967293,
+                          "start": 927,
+                          "end": 936
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "path",
+                    "field_span": {
+                      "file": 4294967293,
+                      "start": 938,
+                      "end": 942
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "url",
+                        "path": [
+                          "path"
+                        ],
+                        "span": {
+                          "file": 4294967293,
+                          "start": 944,
+                          "end": 953
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "body_size",
+                    "field_span": {
+                      "file": 4294967293,
+                      "start": 955,
+                      "end": 964
+                    },
+                    "kind": {
+                      "Type": {
+                        "name": "number",
+                        "span": {
+                          "file": 4294967293,
+                          "start": 966,
+                          "end": 972
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "timeout_ms",
+                    "field_span": {
+                      "file": 4294967293,
+                      "start": 974,
+                      "end": 984
+                    },
+                    "kind": {
+                      "Type": {
+                        "name": "number",
+                        "span": {
+                          "file": 4294967293,
+                          "start": 986,
+                          "end": 992
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "request": {
+      "name": "request",
+      "mangled_name": "submilli:http#request",
+      "declaration_span": {
+        "file": 4294967293,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "method",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "url",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "body",
+              "ty": {
+                "Union": [
+                  "String",
+                  "Uint8Array",
+                  {
+                    "Object": {
+                      "fields": {},
+                      "index": {
+                        "string_keyof_includes_number": false,
+                        "key": "String",
+                        "value": "Unknown",
+                        "readonly": false
+                      }
+                    }
+                  },
+                  {
+                    "Array": "Unknown"
+                  },
+                  "Null",
+                  "Undefined"
+                ]
+              },
+              "default": "Undefined",
+              "optional": true,
+              "rest": false
+            },
+            {
+              "name": "headers",
+              "ty": {
+                "Union": [
+                  {
+                    "Alias": {
+                      "mangled": "submilli:http#Headers",
+                      "package": "submilli:http",
+                      "name": "Headers",
+                      "args": [],
+                      "ty": {
+                        "InterfaceRef": {
+                          "mangled": "submilli:prelude#Map",
+                          "package": "submilli:prelude",
+                          "name": "Map",
+                          "args": [
+                            "String",
+                            "String"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "Undefined"
+                ]
+              },
+              "default": "Undefined",
+              "optional": true,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "InterfaceRef": {
+              "mangled": "submilli:http#Response",
+              "package": "submilli:http",
+              "name": "Response",
+              "args": []
+            }
+          },
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967293,
+              "start": 0,
+              "end": 1182
+            },
+            "summary": "Issue an HTTP request with a runtime-chosen verb. Returns the full response (status, headers, UTF-8-decoded body). Traps on transport failure (DNS, connect, TLS, timeout) — surfaced as a guest `Error`.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967293,
+                  "start": 214,
+                  "end": 220
+                },
+                "name": "method",
+                "name_span": {
+                  "file": 4294967293,
+                  "start": 221,
+                  "end": 227
+                },
+                "description": "HTTP method (case-insensitive). Common verbs: `\"GET\"` / `\"POST\"` / `\"PUT\"` / `\"PATCH\"` / `\"DELETE\"` / `\"HEAD\"` / `\"OPTIONS\"`."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967293,
+                  "start": 357,
+                  "end": 363
+                },
+                "name": "url",
+                "name_span": {
+                  "file": 4294967293,
+                  "start": 364,
+                  "end": 367
+                },
+                "description": "Absolute URL. A path with a `.` or `..` segment, in any spelling such as `%2E%2E`, throws `TypeError` and sends nothing."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967293,
+                  "start": 492,
+                  "end": 498
+                },
+                "name": "body",
+                "name_span": {
+                  "file": 4294967293,
+                  "start": 499,
+                  "end": 503
+                },
+                "description": "Optional request body. `string` is UTF-8 encoded and auto-tagged `Content-Type: text/plain; charset=utf-8` unless the caller overrides; a structural object or array is JSON-encoded and auto-tagged `Content-Type: application/json` unless the caller overrides; `Uint8Array` sends the bytes verbatim with no defaulted Content-Type; `null` sends the JSON payload `null` with default `Content-Type: application/json`; `undefined` (or omitted) sends an empty body."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967293,
+                  "start": 966,
+                  "end": 972
+                },
+                "name": "headers",
+                "name_span": {
+                  "file": 4294967293,
+                  "start": 973,
+                  "end": 980
+                },
+                "description": "Optional request headers. Omit or pass `undefined` to send no extra headers."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967293,
+                  "start": 1061,
+                  "end": 1072
+                },
+                "capability": "http.request",
+                "capability_span": {
+                  "file": 4294967293,
+                  "start": 1073,
+                  "end": 1085
+                },
+                "bindings": [
+                  {
+                    "field": "method",
+                    "field_span": {
+                      "file": 4294967293,
+                      "start": 1088,
+                      "end": 1094
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "method",
+                        "path": [],
+                        "span": {
+                          "file": 4294967293,
+                          "start": 1096,
+                          "end": 1103
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "host",
+                    "field_span": {
+                      "file": 4294967293,
+                      "start": 1105,
+                      "end": 1109
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "url",
+                        "path": [
+                          "host"
+                        ],
+                        "span": {
+                          "file": 4294967293,
+                          "start": 1111,
+                          "end": 1120
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "path",
+                    "field_span": {
+                      "file": 4294967293,
+                      "start": 1122,
+                      "end": 1126
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "url",
+                        "path": [
+                          "path"
+                        ],
+                        "span": {
+                          "file": 4294967293,
+                          "start": 1128,
+                          "end": 1137
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "body_size",
+                    "field_span": {
+                      "file": 4294967293,
+                      "start": 1139,
+                      "end": 1148
+                    },
+                    "kind": {
+                      "Type": {
+                        "name": "number",
+                        "span": {
+                          "file": 4294967293,
+                          "start": 1150,
+                          "end": 1156
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "timeout_ms",
+                    "field_span": {
+                      "file": 4294967293,
+                      "start": 1158,
+                      "end": 1168
+                    },
+                    "kind": {
+                      "Type": {
+                        "name": "number",
+                        "span": {
+                          "file": 4294967293,
+                          "start": 1170,
+                          "end": 1176
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    }
+  },
+  "types": {
+    "DownloadOptions": {
+      "name": "DownloadOptions",
+      "mangled_name": "submilli:http#DownloadOptions",
+      "declaration_span": {
+        "file": 4294967293,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Interface": {
+          "generics": [],
+          "methods": {},
+          "properties": {
+            "decompress": {
+              "ty": "Boolean",
+              "readonly": false,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967293,
+                  "start": 0,
+                  "end": 229
+                },
+                "summary": "When `true`, transparently gunzip / unzstd the response if the `Content-Encoding` header (or URL suffix `.gz` / `.zst`) advertises a compressed stream. Default `false`: downloading `data.csv.gz` saves the `.gz` file as-is.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "headers": {
+              "ty": {
+                "Union": [
+                  {
+                    "Alias": {
+                      "mangled": "submilli:http#Headers",
+                      "package": "submilli:http",
+                      "name": "Headers",
+                      "args": [],
+                      "ty": {
+                        "InterfaceRef": {
+                          "mangled": "submilli:prelude#Map",
+                          "package": "submilli:prelude",
+                          "name": "Map",
+                          "args": [
+                            "String",
+                            "String"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "Undefined"
+                ]
+              },
+              "readonly": false,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967293,
+                  "start": 0,
+                  "end": 81
+                },
+                "summary": "Request headers — typically used for auth (`Authorization: Bearer …`).",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "maxBytes": {
+              "ty": "Number",
+              "readonly": false,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967293,
+                  "start": 0,
+                  "end": 194
+                },
+                "summary": "Maximum bytes to write to disk (post-decompression when `decompress` is true). Default: the tier-configured global limit. The download traps with a `response too large` error if exceeded.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "overwrite": {
+              "ty": "Boolean",
+              "readonly": false,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967293,
+                  "start": 0,
+                  "end": 162
+                },
+                "summary": "When `true`, clobber an existing file at `path`. Default `false` — refuse with a trap, since LLMs retry operations and silent overwrites cause data loss.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "timeout": {
+              "ty": "Number",
+              "readonly": false,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967293,
+                  "start": 0,
+                  "end": 130
+                },
+                "summary": "Per-request timeout in milliseconds. Default 60_000 (vs 30_000 for the verb-form helpers — downloads are usually larger).",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            }
+          },
+          "index": null,
+          "dispatch": "VTable",
+          "doc": {
+            "span": {
+              "file": 4294967293,
+              "start": 0,
+              "end": 117
+            },
+            "summary": "Options bag for [`download`]. All fields optional. Pass `undefined` (or omit the param) to take every default.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "DownloadResult": {
+      "name": "DownloadResult",
+      "mangled_name": "submilli:http#DownloadResult",
+      "declaration_span": {
+        "file": 4294967293,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Interface": {
+          "generics": [],
+          "methods": {},
+          "properties": {
+            "bytesWritten": {
+              "ty": "Number",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967293,
+                  "start": 0,
+                  "end": 85
+                },
+                "summary": "Bytes actually written to disk (post-decompression when `decompress` was set).",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "contentType": {
+              "ty": "String",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967293,
+                  "start": 0,
+                  "end": 105
+                },
+                "summary": "`Content-Type` header from the response, lowercased. Empty string when the server didn't send one.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "duration_ms": {
+              "ty": "Number",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967293,
+                  "start": 0,
+                  "end": 111
+                },
+                "summary": "Wall-clock duration of the download in milliseconds, measured from temp-file open through atomic rename.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "finalUrl": {
+              "ty": "String",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967293,
+                  "start": 0,
+                  "end": 89
+                },
+                "summary": "Final URL after any redirects. Equals the original URL if there were no redirects.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "path": {
+              "ty": "String",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967293,
+                  "start": 0,
+                  "end": 75
+                },
+                "summary": "The VFS path the file was written to — echoes the `path` argument.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "status": {
+              "ty": "Number",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967293,
+                  "start": 0,
+                  "end": 229
+                },
+                "summary": "HTTP status code (e.g. `200`). The download does not trap on non-2xx — a 404 still writes the response body to disk, on the theory that an HTML error page is sometimes what an agent wants. Check `status` to discriminate.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            }
+          },
+          "index": null,
+          "dispatch": "VTable",
+          "doc": {
+            "span": {
+              "file": 4294967293,
+              "start": 0,
+              "end": 85
+            },
+            "summary": "Result of [`download`] — what was written, where, and the response metadata.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "Headers": {
+      "name": "Headers",
+      "mangled_name": "submilli:http#Headers",
+      "declaration_span": {
+        "file": 4294967293,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Alias": {
+          "generics": [],
+          "ty": {
+            "InterfaceRef": {
+              "mangled": "submilli:prelude#Map",
+              "package": "submilli:prelude",
+              "name": "Map",
+              "args": [
+                "String",
+                "String"
+              ]
+            }
+          },
+          "doc": {
+            "span": {
+              "file": 4294967293,
+              "start": 0,
+              "end": 126
+            },
+            "summary": "HTTP header bag: `Map<string, string>` with names lowercased on the wire. Future slice may add case-insensitive lookup.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "Response": {
+      "name": "Response",
+      "mangled_name": "submilli:http#Response",
+      "declaration_span": {
+        "file": 4294967293,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Interface": {
+          "generics": [],
+          "methods": {
+            "json": {
+              "optional": false,
+              "generics": [
+                "T"
+              ],
+              "params": [],
+              "ret": {
+                "TypeVar": "T"
+              },
+              "predicate": null,
+              "doc": {
+                "span": {
+                  "file": 4294967293,
+                  "start": 0,
+                  "end": 468
+                },
+                "summary": "Parse the response body as JSON and check it against `T`, for example `r.json<User>()`. The check covers every field, element, and union arm; a body that does not match throws a catchable `TypeError` naming the type, a body that is not JSON throws a `SyntaxError`, and a number past the `number` range throws a `RangeError`. The expected type supplies `T` when none is written (`const user: User = r.json()`); with neither, the result is an unchecked `unknown`.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "throwForStatus": {
+              "optional": false,
+              "generics": [],
+              "params": [],
+              "ret": "Void",
+              "predicate": null,
+              "doc": {
+                "span": {
+                  "file": 4294967293,
+                  "start": 0,
+                  "end": 158
+                },
+                "summary": "Throw if `ok` is `false`. The error message includes the status code, reason phrase, and final URL; catch it with `try`/`catch` like any other `Error`.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "toString": {
+              "optional": false,
+              "generics": [],
+              "params": [],
+              "ret": "String",
+              "predicate": null,
+              "doc": {
+                "span": {
+                  "file": 4294967293,
+                  "start": 0,
+                  "end": 113
+                },
+                "summary": "Concise description of the response — `\"Response(200 OK, https://...)\"`. Built host-side for efficiency.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            }
+          },
+          "properties": {
+            "body": {
+              "ty": "String",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967293,
+                  "start": 0,
+                  "end": 136
+                },
+                "summary": "Response body, decoded as UTF-8. For binary responses, a future `bytes()` method will return `Uint8Array` without lossy decoding.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "headers": {
+              "ty": {
+                "Alias": {
+                  "mangled": "submilli:http#Headers",
+                  "package": "submilli:http",
+                  "name": "Headers",
+                  "args": [],
+                  "ty": {
+                    "InterfaceRef": {
+                      "mangled": "submilli:prelude#Map",
+                      "package": "submilli:prelude",
+                      "name": "Map",
+                      "args": [
+                        "String",
+                        "String"
+                      ]
+                    }
+                  }
+                }
+              },
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967293,
+                  "start": 0,
+                  "end": 132
+                },
+                "summary": "Response headers. Keys lowercased on the wire so `headers.get(\"content-type\")` works regardless of how the server cased them.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "ok": {
+              "ty": "Boolean",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967293,
+                  "start": 0,
+                  "end": 47
+                },
+                "summary": "`true` iff `status` is in the 2xx range.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "status": {
+              "ty": "Number",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967293,
+                  "start": 0,
+                  "end": 44
+                },
+                "summary": "HTTP status code (e.g. `200`, `404`).",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "statusText": {
+              "ty": "String",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967293,
+                  "start": 0,
+                  "end": 92
+                },
+                "summary": "Reason phrase (e.g. `\"OK\"`, `\"Not Found\"`). Empty when the server doesn't supply one.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "url": {
+              "ty": "String",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967293,
+                  "start": 0,
+                  "end": 89
+                },
+                "summary": "Final URL after any redirects. Equals the original URL if there were no redirects.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            }
+          },
+          "index": null,
+          "dispatch": "Direct",
+          "doc": {
+            "span": {
+              "file": 4294967293,
+              "start": 0,
+              "end": 241
+            },
+            "summary": "Result of an HTTP call — status, headers, body, and the final URL after any redirects. Constructed only by the verb-form helpers; user code reads fields via property access and calls `json<T>()`, `throwForStatus()` and `toString()`.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    }
+  },
+  "runtime_generics": [
+    "submilli:http#Response#json"
+  ],
+  "shapes": [],
+  "namespaces": {}
+}

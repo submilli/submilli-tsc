@@ -1,0 +1,340 @@
+{
+  "package_name": "submilli:crypto",
+  "values": {
+    "hmacSha256": {
+      "name": "hmacSha256",
+      "mangled_name": "submilli:crypto#hmacSha256",
+      "declaration_span": {
+        "file": 4294967290,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "key",
+              "ty": "Uint8Array",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "message",
+              "ty": {
+                "Union": [
+                  "String",
+                  "Uint8Array"
+                ]
+              },
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": "Uint8Array",
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967290,
+              "start": 0,
+              "end": 202
+            },
+            "summary": "HMAC-SHA-256 of `message` under `key`. Returns the 32-byte tag as a `Uint8Array`.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967290,
+                  "start": 92,
+                  "end": 98
+                },
+                "name": "key",
+                "name_span": {
+                  "file": 4294967290,
+                  "start": 99,
+                  "end": 102
+                },
+                "description": "Secret key bytes (any length)."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967290,
+                  "start": 137,
+                  "end": 143
+                },
+                "name": "message",
+                "name_span": {
+                  "file": 4294967290,
+                  "start": 144,
+                  "end": 151
+                },
+                "description": "UTF-8 text (string) or raw bytes (Uint8Array)."
+              }
+            ],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "randomBytes": {
+      "name": "randomBytes",
+      "mangled_name": "submilli:crypto#randomBytes",
+      "declaration_span": {
+        "file": 4294967290,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "length",
+              "ty": "Number",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": "Uint8Array",
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967290,
+              "start": 0,
+              "end": 183
+            },
+            "summary": "Cryptographically secure random bytes from the OS entropy source. Traps if `length` is negative or above the per-call cap (1 MiB).",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967290,
+                  "start": 141,
+                  "end": 147
+                },
+                "name": "length",
+                "name_span": {
+                  "file": 4294967290,
+                  "start": 148,
+                  "end": 154
+                },
+                "description": "Number of bytes to draw."
+              }
+            ],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "sha256": {
+      "name": "sha256",
+      "mangled_name": "submilli:crypto#sha256",
+      "declaration_span": {
+        "file": 4294967290,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "input",
+              "ty": {
+                "Union": [
+                  "String",
+                  "Uint8Array"
+                ]
+              },
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": "Uint8Array",
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967290,
+              "start": 0,
+              "end": 209
+            },
+            "summary": "SHA-256 digest of `input`. Returns the 32-byte digest as a `Uint8Array`. Pick `.toHex()` or `.toBase64()` at the call site to get text.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967290,
+                  "start": 146,
+                  "end": 152
+                },
+                "name": "input",
+                "name_span": {
+                  "file": 4294967290,
+                  "start": 153,
+                  "end": 158
+                },
+                "description": "UTF-8 text (string) or raw bytes (Uint8Array)."
+              }
+            ],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "sha512": {
+      "name": "sha512",
+      "mangled_name": "submilli:crypto#sha512",
+      "declaration_span": {
+        "file": 4294967290,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "input",
+              "ty": {
+                "Union": [
+                  "String",
+                  "Uint8Array"
+                ]
+              },
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": "Uint8Array",
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967290,
+              "start": 0,
+              "end": 209
+            },
+            "summary": "SHA-512 digest of `input`. Returns the 64-byte digest as a `Uint8Array`. Pick `.toHex()` or `.toBase64()` at the call site to get text.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967290,
+                  "start": 146,
+                  "end": 152
+                },
+                "name": "input",
+                "name_span": {
+                  "file": 4294967290,
+                  "start": 153,
+                  "end": 158
+                },
+                "description": "UTF-8 text (string) or raw bytes (Uint8Array)."
+              }
+            ],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "timingSafeEqual": {
+      "name": "timingSafeEqual",
+      "mangled_name": "submilli:crypto#timingSafeEqual",
+      "declaration_span": {
+        "file": 4294967290,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "a",
+              "ty": "Uint8Array",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "b",
+              "ty": "Uint8Array",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": "Boolean",
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967290,
+              "start": 0,
+              "end": 230
+            },
+            "summary": "Constant-time byte-array equality, suitable for comparing HMAC tags. Returns `false` for length mismatch without scanning; length is not assumed secret.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967290,
+                  "start": 163,
+                  "end": 169
+                },
+                "name": "a",
+                "name_span": {
+                  "file": 4294967290,
+                  "start": 170,
+                  "end": 171
+                },
+                "description": "First byte sequence."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967290,
+                  "start": 196,
+                  "end": 202
+                },
+                "name": "b",
+                "name_span": {
+                  "file": 4294967290,
+                  "start": 203,
+                  "end": 204
+                },
+                "description": "Second byte sequence."
+              }
+            ],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    }
+  },
+  "types": {},
+  "shapes": [],
+  "namespaces": {}
+}

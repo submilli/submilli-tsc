@@ -1,0 +1,1261 @@
+{
+  "package_name": "submilli:llm",
+  "values": {
+    "batch": {
+      "name": "batch",
+      "mangled_name": "submilli:llm#batch",
+      "declaration_span": {
+        "file": 4294967277,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [
+            "T"
+          ],
+          "params": [
+            {
+              "name": "model",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "prompts",
+              "ty": {
+                "Array": "String"
+              },
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "Array": {
+              "AliasRef": {
+                "mangled": "submilli:llm#Completion",
+                "package": "submilli:llm",
+                "name": "Completion",
+                "args": [
+                  {
+                    "TypeVar": "T"
+                  }
+                ]
+              }
+            }
+          },
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967277,
+              "start": 0,
+              "end": 1325
+            },
+            "summary": "Send every prompt to `model` and return one `Completion` each, positionally: `result[i]` is the outcome of `prompts[i]`, including when that element failed. An empty `prompts` returns `[]`. Fan-out happens host-side at a bounded concurrency, so this is not sugar for a loop — a sequential version would misrepresent its own cost. One failing element never discards the ones that succeeded: each element carries its own `ok`, `reason` and token counts. A type argument names the shape of *one* response: `batch<Verdict>(model, prompts)` returns `Completion<Verdict>[]`, each element parsed and checked on its own, so a response that is not JSON or does not match `Verdict` is `ok: false` with `reason: \"invalid-output\"` for that element only. `T` is required; for the completion text of each prompt call `texts(model, prompts)` instead. The whole slice is checked against the prompt-count and prompt-size bounds, and its tokens reserved, before any bytes leave the process — so an oversized batch is refused without partially dispatching.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967277,
+                  "start": 1070,
+                  "end": 1076
+                },
+                "name": "model",
+                "name_span": {
+                  "file": 4294967277,
+                  "start": 1077,
+                  "end": 1082
+                },
+                "description": "Model name. Call `models()` for the ones this runtime serves."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967277,
+                  "start": 1148,
+                  "end": 1154
+                },
+                "name": "prompts",
+                "name_span": {
+                  "file": 4294967277,
+                  "start": 1155,
+                  "end": 1162
+                },
+                "description": "The prompts, in the order the results come back. Bounded in count, and each in bytes."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967277,
+                  "start": 1252,
+                  "end": 1263
+                },
+                "capability": "llm.call",
+                "capability_span": {
+                  "file": 4294967277,
+                  "start": 1264,
+                  "end": 1272
+                },
+                "bindings": [
+                  {
+                    "field": "model",
+                    "field_span": {
+                      "file": 4294967277,
+                      "start": 1275,
+                      "end": 1280
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "model",
+                        "path": [],
+                        "span": {
+                          "file": 4294967277,
+                          "start": 1282,
+                          "end": 1288
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "prompt_count",
+                    "field_span": {
+                      "file": 4294967277,
+                      "start": 1290,
+                      "end": 1302
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "prompts",
+                        "path": [
+                          "length"
+                        ],
+                        "span": {
+                          "file": 4294967277,
+                          "start": 1304,
+                          "end": 1319
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "call": {
+      "name": "call",
+      "mangled_name": "submilli:llm#call",
+      "declaration_span": {
+        "file": 4294967277,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [
+            "T"
+          ],
+          "params": [
+            {
+              "name": "model",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "prompt",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "AliasRef": {
+              "mangled": "submilli:llm#Completion",
+              "package": "submilli:llm",
+              "name": "Completion",
+              "args": [
+                {
+                  "TypeVar": "T"
+                }
+              ]
+            }
+          },
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967277,
+              "start": 0,
+              "end": 1878
+            },
+            "summary": "Send one prompt to `model` and return its answer checked as a `T`: `{ ok: true, value }` or `{ ok: false, reason, message }`. Check `ok` before reading `value`; the compiler will not let you read it otherwise. `call<Verdict>(model, prompt)` emits a JSON Schema for `Verdict` at compile time and sends it to the provider; the response is parsed as JSON and checked field by field, and `value` is the checked `Verdict`. `T` is required: write it, or let the expected type supply it. For the completion text call `text(model, prompt)` instead. A response that is not JSON, or that does not match, is `ok: false` with `reason: \"invalid-output\"` and a `message` naming the expected type; nothing is coerced, and no error ever quotes the prompt or the completion. `T` must be a type the schema can carry: no functions, no `bigint`, no `Uint8Array`, no `unknown`, and no recursive type — each is rejected at compile time, naming the offending field. A generic may pass its own type parameter (`call<T>` inside `function f<T>`): the caller's type is asked for and checked, and one with no JSON Schema throws a catchable `TypeError` when the call runs. `ok: false` means the model did not produce a clean completion; branch on `reason`, which is a closed set, not on `message`. A completion cut off at the output cap is `reason: \"truncated\"` and carries no text: a typed `value` could never hold it. Throws a `QuotaExceededError` when the execution or server token budget cannot cover the call, a `RangeError` for prompt bounds, and a catchable error naming the model when no provider is configured.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967277,
+                  "start": 1627,
+                  "end": 1633
+                },
+                "name": "model",
+                "name_span": {
+                  "file": 4294967277,
+                  "start": 1634,
+                  "end": 1639
+                },
+                "description": "Model name. Call `models()` for the ones this runtime serves; an undeclared name throws."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967277,
+                  "start": 1732,
+                  "end": 1738
+                },
+                "name": "prompt",
+                "name_span": {
+                  "file": 4294967277,
+                  "start": 1739,
+                  "end": 1745
+                },
+                "description": "The prompt text. Bounded in bytes independently of the token ceiling."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967277,
+                  "start": 1819,
+                  "end": 1830
+                },
+                "capability": "llm.call",
+                "capability_span": {
+                  "file": 4294967277,
+                  "start": 1831,
+                  "end": 1839
+                },
+                "bindings": [
+                  {
+                    "field": "model",
+                    "field_span": {
+                      "file": 4294967277,
+                      "start": 1842,
+                      "end": 1847
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "model",
+                        "path": [],
+                        "span": {
+                          "file": 4294967277,
+                          "start": 1849,
+                          "end": 1855
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "prompt_count",
+                    "field_span": {
+                      "file": 4294967277,
+                      "start": 1857,
+                      "end": 1869
+                    },
+                    "kind": {
+                      "Literal": {
+                        "value": {
+                          "Number": "1"
+                        },
+                        "span": {
+                          "file": 4294967277,
+                          "start": 1871,
+                          "end": 1872
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "models": {
+      "name": "models",
+      "mangled_name": "submilli:llm#models",
+      "declaration_span": {
+        "file": 4294967277,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [],
+          "ret": {
+            "Array": {
+              "InterfaceRef": {
+                "mangled": "submilli:llm#Model",
+                "package": "submilli:llm",
+                "name": "Model",
+                "args": []
+              }
+            }
+          },
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967277,
+              "start": 0,
+              "end": 975
+            },
+            "summary": "The models this runtime serves and this caller may call. Each candidate is filtered under `llm.call` by the same `model` filter that gates calling — so a listing never offers a model the caller would be denied at `call` time. The list can therefore come back short, or empty, and nothing in it reveals how many candidates were filtered out. Choosing a model is the delegation decision — a cheap model for a thousand classifications, a strong one for the synthesis — so branch on `contextWindow`, which is a fact you can compute against. Both `contextWindow` and `description` are absent when the operator declared none; a program filtering on `contextWindow` drops those, which is correct for a chunk-size decision, because you should not size against a number nobody asserted. Treat `description` as advice, not fact: it is operator-authored free text that steers which model your program calls.",
+            "params": [],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967277,
+                  "start": 931,
+                  "end": 942
+                },
+                "capability": "llm.call",
+                "capability_span": {
+                  "file": 4294967277,
+                  "start": 943,
+                  "end": 951
+                },
+                "bindings": [
+                  {
+                    "field": "prompt_count",
+                    "field_span": {
+                      "file": 4294967277,
+                      "start": 954,
+                      "end": 966
+                    },
+                    "kind": {
+                      "Literal": {
+                        "value": {
+                          "Number": "0"
+                        },
+                        "span": {
+                          "file": 4294967277,
+                          "start": 968,
+                          "end": 969
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "text": {
+      "name": "text",
+      "mangled_name": "submilli:llm#text",
+      "declaration_span": {
+        "file": 4294967277,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "model",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "prompt",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "schema",
+              "ty": {
+                "Union": [
+                  "String",
+                  "Undefined"
+                ]
+              },
+              "default": "Undefined",
+              "optional": true,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "AliasRef": {
+              "mangled": "submilli:llm#Completion",
+              "package": "submilli:llm",
+              "name": "Completion",
+              "args": [
+                "String"
+              ]
+            }
+          },
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967277,
+              "start": 0,
+              "end": 1467
+            },
+            "summary": "Send one prompt to `model` and return its completion text as a `Completion<string>`: `{ ok: true, value }` or `{ ok: false, reason, message }`. Check `ok` before reading `value`; the compiler will not let you read it otherwise. `schema`, when given, is a JSON Schema sent to the provider as written, to constrain the output. It must be a JSON object, else a catchable `TypeError`, and it is held to the same byte bound as a prompt. The answer is not parsed or checked against it: `value` is the text, and a program that wants a checked value calls `call<T>` instead, whose schema the compiler emits from `T`. `ok: false` means the model did not produce a clean completion; branch on `reason`, which is a closed set, not on `message`. A completion cut off at the output cap is `reason: \"truncated\"` and still carries the partial `text`, so a loop that only reads `ok` elements discards usable output. Throws a `QuotaExceededError` when the execution or server token budget cannot cover the call, a `RangeError` for prompt bounds, and a catchable error naming the model when no provider is configured.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967277,
+                  "start": 1128,
+                  "end": 1134
+                },
+                "name": "model",
+                "name_span": {
+                  "file": 4294967277,
+                  "start": 1135,
+                  "end": 1140
+                },
+                "description": "Model name. Call `models()` for the ones this runtime serves; an undeclared name throws."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967277,
+                  "start": 1233,
+                  "end": 1239
+                },
+                "name": "prompt",
+                "name_span": {
+                  "file": 4294967277,
+                  "start": 1240,
+                  "end": 1246
+                },
+                "description": "The prompt text. Bounded in bytes independently of the token ceiling."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967277,
+                  "start": 1320,
+                  "end": 1326
+                },
+                "name": "schema",
+                "name_span": {
+                  "file": 4294967277,
+                  "start": 1327,
+                  "end": 1333
+                },
+                "description": "A JSON Schema for the provider, sent unchanged; the result stays text."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967277,
+                  "start": 1408,
+                  "end": 1419
+                },
+                "capability": "llm.call",
+                "capability_span": {
+                  "file": 4294967277,
+                  "start": 1420,
+                  "end": 1428
+                },
+                "bindings": [
+                  {
+                    "field": "model",
+                    "field_span": {
+                      "file": 4294967277,
+                      "start": 1431,
+                      "end": 1436
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "model",
+                        "path": [],
+                        "span": {
+                          "file": 4294967277,
+                          "start": 1438,
+                          "end": 1444
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "prompt_count",
+                    "field_span": {
+                      "file": 4294967277,
+                      "start": 1446,
+                      "end": 1458
+                    },
+                    "kind": {
+                      "Literal": {
+                        "value": {
+                          "Number": "1"
+                        },
+                        "span": {
+                          "file": 4294967277,
+                          "start": 1460,
+                          "end": 1461
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "texts": {
+      "name": "texts",
+      "mangled_name": "submilli:llm#texts",
+      "declaration_span": {
+        "file": 4294967277,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "model",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "prompts",
+              "ty": {
+                "Array": "String"
+              },
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "schema",
+              "ty": {
+                "Union": [
+                  "String",
+                  "Undefined"
+                ]
+              },
+              "default": "Undefined",
+              "optional": true,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "Array": {
+              "AliasRef": {
+                "mangled": "submilli:llm#Completion",
+                "package": "submilli:llm",
+                "name": "Completion",
+                "args": [
+                  "String"
+                ]
+              }
+            }
+          },
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967277,
+              "start": 0,
+              "end": 1108
+            },
+            "summary": "Send every prompt to `model` and return one `Completion<string>` each, positionally: `result[i]` is the text outcome of `prompts[i]`, including when that element failed. An empty `prompts` returns `[]`. Fan-out happens host-side at a bounded concurrency, so this is not sugar for a loop. One failing element never discards the ones that succeeded: each element carries its own `ok`, `reason` and token counts. `schema`, when given, goes to the provider with every prompt and never checks an answer; it must be a JSON object, and it is held to the per-prompt byte bound. For checked values call `batch<T>`. The whole slice is checked against the prompt-count and prompt-size bounds, and its tokens reserved, before any bytes leave the process.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967277,
+                  "start": 765,
+                  "end": 771
+                },
+                "name": "model",
+                "name_span": {
+                  "file": 4294967277,
+                  "start": 772,
+                  "end": 777
+                },
+                "description": "Model name. Call `models()` for the ones this runtime serves."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967277,
+                  "start": 843,
+                  "end": 849
+                },
+                "name": "prompts",
+                "name_span": {
+                  "file": 4294967277,
+                  "start": 850,
+                  "end": 857
+                },
+                "description": "The prompts, in the order the results come back. Bounded in count, and each in bytes."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967277,
+                  "start": 947,
+                  "end": 953
+                },
+                "name": "schema",
+                "name_span": {
+                  "file": 4294967277,
+                  "start": 954,
+                  "end": 960
+                },
+                "description": "A JSON Schema for the provider, sent unchanged; the results stay text."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967277,
+                  "start": 1035,
+                  "end": 1046
+                },
+                "capability": "llm.call",
+                "capability_span": {
+                  "file": 4294967277,
+                  "start": 1047,
+                  "end": 1055
+                },
+                "bindings": [
+                  {
+                    "field": "model",
+                    "field_span": {
+                      "file": 4294967277,
+                      "start": 1058,
+                      "end": 1063
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "model",
+                        "path": [],
+                        "span": {
+                          "file": 4294967277,
+                          "start": 1065,
+                          "end": 1071
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "prompt_count",
+                    "field_span": {
+                      "file": 4294967277,
+                      "start": 1073,
+                      "end": 1085
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "prompts",
+                        "path": [
+                          "length"
+                        ],
+                        "span": {
+                          "file": 4294967277,
+                          "start": 1087,
+                          "end": 1102
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    }
+  },
+  "types": {
+    "Completion": {
+      "name": "Completion",
+      "mangled_name": "submilli:llm#Completion",
+      "declaration_span": {
+        "file": 4294967277,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Alias": {
+          "generics": [
+            "T"
+          ],
+          "ty": {
+            "Union": [
+              {
+                "InterfaceRef": {
+                  "mangled": "submilli:llm#Failure",
+                  "package": "submilli:llm",
+                  "name": "Failure",
+                  "args": []
+                }
+              },
+              {
+                "InterfaceRef": {
+                  "mangled": "submilli:llm#Success",
+                  "package": "submilli:llm",
+                  "name": "Success",
+                  "args": [
+                    {
+                      "TypeVar": "T"
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          "doc": {
+            "span": {
+              "file": 4294967277,
+              "start": 0,
+              "end": 266
+            },
+            "summary": "One prompt's outcome: `Success<T>` when the model stopped naturally, `Failure` otherwise. Narrow on `ok` before reading `value`. `T` is `string` for `text` and `texts`. Constructed only by this package's calls, but a plain object of the same shape is one too.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "Failure": {
+      "name": "Failure",
+      "mangled_name": "submilli:llm#Failure",
+      "declaration_span": {
+        "file": 4294967277,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Interface": {
+          "generics": [],
+          "methods": {},
+          "properties": {
+            "finishReason": {
+              "ty": "String",
+              "readonly": true,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967277,
+                  "start": 0,
+                  "end": 134
+                },
+                "summary": "The provider's own raw stop reason, for diagnosis only. Varies per provider and per SDK version — branch on `reason` instead.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "inputTokens": {
+              "ty": "Number",
+              "readonly": true,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967277,
+                  "start": 0,
+                  "end": 132
+                },
+                "summary": "Prompt tokens the provider reported for this element, absent when indeterminate. A failed element may still have been billed.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "message": {
+              "ty": "String",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967277,
+                  "start": 0,
+                  "end": 171
+                },
+                "summary": "A fixed classification of the failure, or for `\"invalid-output\"` the type the response did not match. Never the prompt, the completion, or a provider response body.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "ok": {
+              "ty": {
+                "BooleanLiteral": false
+              },
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967277,
+                  "start": 0,
+                  "end": 164
+                },
+                "summary": "`false`: this element is not a clean completion. Not \"something threw\": a truncated or content-filtered completion is `ok: false` and may still carry `text`.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "outputTokens": {
+              "ty": "Number",
+              "readonly": true,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967277,
+                  "start": 0,
+                  "end": 91
+                },
+                "summary": "Completion tokens the provider reported for this element, absent when indeterminate.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "reason": {
+              "ty": {
+                "Union": [
+                  {
+                    "StringLiteral": "cancelled"
+                  },
+                  {
+                    "StringLiteral": "content-filtered"
+                  },
+                  {
+                    "StringLiteral": "incomplete"
+                  },
+                  {
+                    "StringLiteral": "invalid-output"
+                  },
+                  {
+                    "StringLiteral": "provider-unavailable"
+                  },
+                  {
+                    "StringLiteral": "rate-limited"
+                  },
+                  {
+                    "StringLiteral": "request-rejected"
+                  },
+                  {
+                    "StringLiteral": "transport"
+                  },
+                  {
+                    "StringLiteral": "truncated"
+                  }
+                ]
+              },
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967277,
+                  "start": 0,
+                  "end": 349
+                },
+                "summary": "Why this element is not a clean completion. One of `\"truncated\"`, `\"content-filtered\"`, `\"invalid-output\"`, `\"rate-limited\"`, `\"request-rejected\"`, `\"provider-unavailable\"`, `\"transport\"`, `\"cancelled\"`, `\"incomplete\"` — branch on this, not on `message`. A typed call's response that is not JSON or does not match `T` is `\"invalid-output\"`.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "retryable": {
+              "ty": "Boolean",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967277,
+                  "start": 0,
+                  "end": 72
+                },
+                "summary": "Whether re-sending this identical prompt could plausibly succeed.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "status": {
+              "ty": "Number",
+              "readonly": true,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967277,
+                  "start": 0,
+                  "end": 175
+                },
+                "summary": "The HTTP status the provider answered with, absent when none was observed — which is what distinguishes a dead connection from a provider that answered with an error.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "text": {
+              "ty": "String",
+              "readonly": true,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967277,
+                  "start": 0,
+                  "end": 238
+                },
+                "summary": "The partial text of a truncated or filtered completion, absent when the model produced none at all. Usable output: a loop that skips every `!ok` element discards it. Only `text` and `texts` carry it: a checked `call<T>` never does.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            }
+          },
+          "index": null,
+          "dispatch": "VTable",
+          "doc": {
+            "span": {
+              "file": 4294967277,
+              "start": 0,
+              "end": 145
+            },
+            "summary": "The `ok: false` arm of a `Completion<T>`: why this element is not a clean completion, and the partial `text` when the model produced some.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "Model": {
+      "name": "Model",
+      "mangled_name": "submilli:llm#Model",
+      "declaration_span": {
+        "file": 4294967277,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Interface": {
+          "generics": [],
+          "methods": {},
+          "properties": {
+            "contextWindow": {
+              "ty": "Number",
+              "readonly": true,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967277,
+                  "start": 0,
+                  "end": 214
+                },
+                "summary": "The model's context window in tokens, absent when the operator declared none. Absent means unknown, not zero, and there is no fallback table — a program sizing chunks should drop a model rather than guess.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "description": {
+              "ty": "String",
+              "readonly": true,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967277,
+                  "start": 0,
+                  "end": 226
+                },
+                "summary": "Operator-authored deployment intent, absent when none was declared. Advice, not fact — it is free text that steers model selection, so weigh it after `contextWindow`. Always a single line, within a fixed length bound.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "name": {
+              "ty": "String",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967277,
+                  "start": 0,
+                  "end": 63
+                },
+                "summary": "The model name, exactly as `call` and `batch` expect it.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            }
+          },
+          "index": null,
+          "dispatch": "VTable",
+          "doc": {
+            "span": {
+              "file": 4294967277,
+              "start": 0,
+              "end": 192
+            },
+            "summary": "One model this caller may call. Constructed only by `models()`, and the list carries nothing — no index, no position, no count — derived from the candidates the policy filtered out.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "Success": {
+      "name": "Success",
+      "mangled_name": "submilli:llm#Success",
+      "declaration_span": {
+        "file": 4294967277,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Interface": {
+          "generics": [
+            "T"
+          ],
+          "methods": {},
+          "properties": {
+            "inputTokens": {
+              "ty": "Number",
+              "readonly": true,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967277,
+                  "start": 0,
+                  "end": 172
+                },
+                "summary": "Prompt tokens the provider reported. Absent means indeterminate, not free: a throttled call may still have been billed, so it is never `0` as a stand-in for unknown.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "ok": {
+              "ty": {
+                "BooleanLiteral": true
+              },
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967277,
+                  "start": 0,
+                  "end": 72
+                },
+                "summary": "`true`: the model stopped naturally and `value` holds its answer.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "outputTokens": {
+              "ty": "Number",
+              "readonly": true,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967277,
+                  "start": 0,
+                  "end": 111
+                },
+                "summary": "Completion tokens the provider reported, with the same absent-means-indeterminate rule as `inputTokens`.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "value": {
+              "ty": {
+                "TypeVar": "T"
+              },
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967277,
+                  "start": 0,
+                  "end": 181
+                },
+                "summary": "The completion text from `text`/`texts`, or from `call<T>`/`batch<T>` the parsed response, checked against `T` field by field. Only what passed the check is ever stored here.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            }
+          },
+          "index": null,
+          "dispatch": "VTable",
+          "doc": {
+            "span": {
+              "file": 4294967277,
+              "start": 0,
+              "end": 135
+            },
+            "summary": "The `ok: true` arm of a `Completion<T>`: the model stopped naturally and `value` is its answer — the text, or the checked `T`.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    }
+  },
+  "runtime_generics": [
+    "submilli:llm#batch",
+    "submilli:llm#call"
+  ],
+  "shapes": [],
+  "namespaces": {}
+}

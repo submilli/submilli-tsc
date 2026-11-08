@@ -1211,7 +1211,16 @@ still resolves:
 - Inputs are prelude, host and stdlib `PackageDeclaration`s rather than
   `lib.d.ts`. The global scope must come from the prelude declaration
   (`Dispatch` per interface, `intrinsic` properties, namespaces), and
-  dependency declarations must pass `check_type_limits`.
+  dependency declarations must pass `check_type_limits`. This compiler
+  renders them as declaration source with a side table back to their
+  entries (INT-002, D-104, D-105). Upstream's inference takes the prelude
+  from the caller's packages (`populate_prelude`, `infer/imports.rs:87`);
+  only `compile.rs` adds the runtime's own. Some of the prelude's types are
+  upstream's checker's rather than its declaration's (`Array#flat`'s
+  result, the callback-predicate narrowing of `filter`/`find`/`findLast`,
+  `Set#intersection`, `JSON`, `assert`, iteration of `Iterator<T>`), and
+  `ReadonlyMap`/`ReadonlySet` are aliases of `readonly Map`/`readonly Set`,
+  which TypeScript cannot write.
 - The TypedAst must not contain general intersection, conditional or mapped
   types, or `any`. Template-literal types (`Type::TemplateLiteral`) and
   `object` (`Type::NonPrimitive`) are representable. Every construct in

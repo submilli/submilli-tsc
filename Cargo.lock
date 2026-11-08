@@ -378,6 +378,7 @@ version = "7.0.0-dev"
 dependencies = [
  "indexmap",
  "rustc-hash 2.1.2",
+ "serde_json",
  "submilli-tsc-binder",
  "submilli-tsc-checker",
  "submilli-tsc-contract",

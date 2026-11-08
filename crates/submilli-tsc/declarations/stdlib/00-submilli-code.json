@@ -1,0 +1,968 @@
+{
+  "package_name": "submilli:code",
+  "values": {
+    "applyPatch": {
+      "name": "applyPatch",
+      "mangled_name": "submilli:code#applyPatch",
+      "declaration_span": {
+        "file": 4294967275,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "path",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "patch",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "Object": {
+              "fields": {
+                "changed": {
+                  "ty": "Boolean",
+                  "optional": false,
+                  "readonly": false,
+                  "method": false
+                },
+                "diagnostics": {
+                  "ty": {
+                    "Array": {
+                      "Object": {
+                        "fields": {
+                          "hunk": {
+                            "ty": "Number",
+                            "optional": false,
+                            "readonly": false,
+                            "method": false
+                          },
+                          "line": {
+                            "ty": "Number",
+                            "optional": false,
+                            "readonly": false,
+                            "method": false
+                          },
+                          "message": {
+                            "ty": "String",
+                            "optional": false,
+                            "readonly": false,
+                            "method": false
+                          }
+                        },
+                        "index": null
+                      }
+                    }
+                  },
+                  "optional": false,
+                  "readonly": false,
+                  "method": false
+                },
+                "diff": {
+                  "ty": "String",
+                  "optional": false,
+                  "readonly": false,
+                  "method": false
+                },
+                "success": {
+                  "ty": "Boolean",
+                  "optional": false,
+                  "readonly": false,
+                  "method": false
+                }
+              },
+              "index": null
+            }
+          },
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967275,
+              "start": 0,
+              "end": 171
+            },
+            "summary": "Apply a single-file unified patch by unique context, ignoring header positions. All hunks must succeed; otherwise nothing is written. Requires fs.read and fs.write.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "diffFiles": {
+      "name": "diffFiles",
+      "mangled_name": "submilli:code#diffFiles",
+      "declaration_span": {
+        "file": 4294967275,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "a",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "b",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": "String",
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967275,
+              "start": 0,
+              "end": 82
+            },
+            "summary": "Unified diff of two strict UTF-8 workspace files. Requires fs.read on both.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "diffText": {
+      "name": "diffText",
+      "mangled_name": "submilli:code#diffText",
+      "declaration_span": {
+        "file": 4294967275,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "a",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "b",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": "String",
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967275,
+              "start": 0,
+              "end": 96
+            },
+            "summary": "Pure UTF-16 text comparison; unified diff with three context lines. No capability needed.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "edit": {
+      "name": "edit",
+      "mangled_name": "submilli:code#edit",
+      "declaration_span": {
+        "file": 4294967275,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "path",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "oldString",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "newString",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "replaceAll",
+              "ty": "Boolean",
+              "default": {
+                "Boolean": false
+              },
+              "optional": true,
+              "rest": false
+            },
+            {
+              "name": "nearLine",
+              "ty": "Number",
+              "default": {
+                "Number": 0.0
+              },
+              "optional": true,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "Object": {
+              "fields": {
+                "changed": {
+                  "ty": "Boolean",
+                  "optional": false,
+                  "readonly": false,
+                  "method": false
+                },
+                "diagnostics": {
+                  "ty": {
+                    "Array": {
+                      "Object": {
+                        "fields": {
+                          "hunk": {
+                            "ty": "Number",
+                            "optional": false,
+                            "readonly": false,
+                            "method": false
+                          },
+                          "line": {
+                            "ty": "Number",
+                            "optional": false,
+                            "readonly": false,
+                            "method": false
+                          },
+                          "message": {
+                            "ty": "String",
+                            "optional": false,
+                            "readonly": false,
+                            "method": false
+                          }
+                        },
+                        "index": null
+                      }
+                    }
+                  },
+                  "optional": false,
+                  "readonly": false,
+                  "method": false
+                },
+                "diff": {
+                  "ty": "String",
+                  "optional": false,
+                  "readonly": false,
+                  "method": false
+                },
+                "success": {
+                  "ty": "Boolean",
+                  "optional": false,
+                  "readonly": false,
+                  "method": false
+                }
+              },
+              "index": null
+            }
+          },
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967275,
+              "start": 0,
+              "end": 234
+            },
+            "summary": "Replace a unique exact anchor; replaceAll selects every occurrence. nearLine chooses the uniquely nearest anchor (0 means absent). Whitespace-only whole-line near matches may preserve indentation. Requires fs.read and fs.write.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "glob": {
+      "name": "glob",
+      "mangled_name": "submilli:code#glob",
+      "declaration_span": {
+        "file": 4294967275,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "pattern",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "Object": {
+              "fields": {
+                "entries": {
+                  "ty": {
+                    "Array": {
+                      "Object": {
+                        "fields": {
+                          "depth": {
+                            "ty": "Number",
+                            "optional": false,
+                            "readonly": false,
+                            "method": false
+                          },
+                          "kind": {
+                            "ty": "String",
+                            "optional": false,
+                            "readonly": false,
+                            "method": false
+                          },
+                          "modifiedAt": {
+                            "ty": "Number",
+                            "optional": false,
+                            "readonly": false,
+                            "method": false
+                          },
+                          "path": {
+                            "ty": "String",
+                            "optional": false,
+                            "readonly": false,
+                            "method": false
+                          }
+                        },
+                        "index": null
+                      }
+                    }
+                  },
+                  "optional": false,
+                  "readonly": false,
+                  "method": false
+                },
+                "truncated": {
+                  "ty": "Boolean",
+                  "optional": false,
+                  "readonly": false,
+                  "method": false
+                }
+              },
+              "index": null
+            }
+          },
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967275,
+              "start": 0,
+              "end": 161
+            },
+            "summary": "Match file paths relative to /; newest modification first, path breaks ties. Maximum 1000 results. Requires fs.list, fs.stat and fs.read for ignore files.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "insertAt": {
+      "name": "insertAt",
+      "mangled_name": "submilli:code#insertAt",
+      "declaration_span": {
+        "file": 4294967275,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "path",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "line",
+              "ty": "Number",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "text",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "Object": {
+              "fields": {
+                "changed": {
+                  "ty": "Boolean",
+                  "optional": false,
+                  "readonly": false,
+                  "method": false
+                },
+                "diagnostics": {
+                  "ty": {
+                    "Array": {
+                      "Object": {
+                        "fields": {
+                          "hunk": {
+                            "ty": "Number",
+                            "optional": false,
+                            "readonly": false,
+                            "method": false
+                          },
+                          "line": {
+                            "ty": "Number",
+                            "optional": false,
+                            "readonly": false,
+                            "method": false
+                          },
+                          "message": {
+                            "ty": "String",
+                            "optional": false,
+                            "readonly": false,
+                            "method": false
+                          }
+                        },
+                        "index": null
+                      }
+                    }
+                  },
+                  "optional": false,
+                  "readonly": false,
+                  "method": false
+                },
+                "diff": {
+                  "ty": "String",
+                  "optional": false,
+                  "readonly": false,
+                  "method": false
+                },
+                "success": {
+                  "ty": "Boolean",
+                  "optional": false,
+                  "readonly": false,
+                  "method": false
+                }
+              },
+              "index": null
+            }
+          },
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967275,
+              "start": 0,
+              "end": 116
+            },
+            "summary": "Insert text literally before a one-based line; one past the last line appends. Requires fs.read and fs.write.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "read": {
+      "name": "read",
+      "mangled_name": "submilli:code#read",
+      "declaration_span": {
+        "file": 4294967275,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "path",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "offset",
+              "ty": "Number",
+              "default": {
+                "Number": 1.0
+              },
+              "optional": true,
+              "rest": false
+            },
+            {
+              "name": "limit",
+              "ty": "Number",
+              "default": {
+                "Number": 200.0
+              },
+              "optional": true,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "Object": {
+              "fields": {
+                "lines": {
+                  "ty": {
+                    "Array": {
+                      "Object": {
+                        "fields": {
+                          "line": {
+                            "ty": "Number",
+                            "optional": false,
+                            "readonly": false,
+                            "method": false
+                          },
+                          "text": {
+                            "ty": "String",
+                            "optional": false,
+                            "readonly": false,
+                            "method": false
+                          }
+                        },
+                        "index": null
+                      }
+                    }
+                  },
+                  "optional": false,
+                  "readonly": false,
+                  "method": false
+                },
+                "path": {
+                  "ty": "String",
+                  "optional": false,
+                  "readonly": false,
+                  "method": false
+                },
+                "truncated": {
+                  "ty": "Boolean",
+                  "optional": false,
+                  "readonly": false,
+                  "method": false
+                }
+              },
+              "index": null
+            }
+          },
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967275,
+              "start": 0,
+              "end": 83
+            },
+            "summary": "Numbered UTF-8 lines; one-based offset, default 200 lines. Requires fs.read.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "search": {
+      "name": "search",
+      "mangled_name": "submilli:code#search",
+      "declaration_span": {
+        "file": 4294967275,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "pattern",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "options",
+              "ty": {
+                "Union": [
+                  "Undefined",
+                  {
+                    "Object": {
+                      "fields": {
+                        "caseSensitive": {
+                          "ty": "Boolean",
+                          "optional": true,
+                          "readonly": false,
+                          "method": false
+                        },
+                        "context": {
+                          "ty": "Number",
+                          "optional": true,
+                          "readonly": false,
+                          "method": false
+                        },
+                        "exclude": {
+                          "ty": {
+                            "Array": "String"
+                          },
+                          "optional": true,
+                          "readonly": false,
+                          "method": false
+                        },
+                        "include": {
+                          "ty": {
+                            "Array": "String"
+                          },
+                          "optional": true,
+                          "readonly": false,
+                          "method": false
+                        },
+                        "limit": {
+                          "ty": "Number",
+                          "optional": true,
+                          "readonly": false,
+                          "method": false
+                        },
+                        "mode": {
+                          "ty": "String",
+                          "optional": true,
+                          "readonly": false,
+                          "method": false
+                        },
+                        "path": {
+                          "ty": "String",
+                          "optional": true,
+                          "readonly": false,
+                          "method": false
+                        }
+                      },
+                      "index": null
+                    }
+                  }
+                ]
+              },
+              "default": "Undefined",
+              "optional": true,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "Object": {
+              "fields": {
+                "counts": {
+                  "ty": {
+                    "Array": {
+                      "Object": {
+                        "fields": {
+                          "count": {
+                            "ty": "Number",
+                            "optional": false,
+                            "readonly": false,
+                            "method": false
+                          },
+                          "path": {
+                            "ty": "String",
+                            "optional": false,
+                            "readonly": false,
+                            "method": false
+                          }
+                        },
+                        "index": null
+                      }
+                    }
+                  },
+                  "optional": false,
+                  "readonly": false,
+                  "method": false
+                },
+                "files": {
+                  "ty": {
+                    "Array": "String"
+                  },
+                  "optional": false,
+                  "readonly": false,
+                  "method": false
+                },
+                "matches": {
+                  "ty": {
+                    "Array": {
+                      "Object": {
+                        "fields": {
+                          "after": {
+                            "ty": {
+                              "Array": {
+                                "Object": {
+                                  "fields": {
+                                    "line": {
+                                      "ty": "Number",
+                                      "optional": false,
+                                      "readonly": false,
+                                      "method": false
+                                    },
+                                    "text": {
+                                      "ty": "String",
+                                      "optional": false,
+                                      "readonly": false,
+                                      "method": false
+                                    }
+                                  },
+                                  "index": null
+                                }
+                              }
+                            },
+                            "optional": false,
+                            "readonly": false,
+                            "method": false
+                          },
+                          "before": {
+                            "ty": {
+                              "Array": {
+                                "Object": {
+                                  "fields": {
+                                    "line": {
+                                      "ty": "Number",
+                                      "optional": false,
+                                      "readonly": false,
+                                      "method": false
+                                    },
+                                    "text": {
+                                      "ty": "String",
+                                      "optional": false,
+                                      "readonly": false,
+                                      "method": false
+                                    }
+                                  },
+                                  "index": null
+                                }
+                              }
+                            },
+                            "optional": false,
+                            "readonly": false,
+                            "method": false
+                          },
+                          "line": {
+                            "ty": "Number",
+                            "optional": false,
+                            "readonly": false,
+                            "method": false
+                          },
+                          "path": {
+                            "ty": "String",
+                            "optional": false,
+                            "readonly": false,
+                            "method": false
+                          },
+                          "text": {
+                            "ty": "String",
+                            "optional": false,
+                            "readonly": false,
+                            "method": false
+                          }
+                        },
+                        "index": null
+                      }
+                    }
+                  },
+                  "optional": false,
+                  "readonly": false,
+                  "method": false
+                },
+                "truncated": {
+                  "ty": "Boolean",
+                  "optional": false,
+                  "readonly": false,
+                  "method": false
+                }
+              },
+              "index": null
+            }
+          },
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967275,
+              "start": 0,
+              "end": 280
+            },
+            "summary": "Regex search, ignoring hidden and ignored paths. Modes: matches (default), files, counts. Root defaults to /; context 0; caseSensitive true; limit 1000. Requires fs.list, fs.stat and fs.read, including ignore files; those above the root are skipped where fs.read is denied.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "tree": {
+      "name": "tree",
+      "mangled_name": "submilli:code#tree",
+      "declaration_span": {
+        "file": 4294967275,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "path",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "depth",
+              "ty": "Number",
+              "default": {
+                "Number": 3.0
+              },
+              "optional": true,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "Object": {
+              "fields": {
+                "entries": {
+                  "ty": {
+                    "Array": {
+                      "Object": {
+                        "fields": {
+                          "depth": {
+                            "ty": "Number",
+                            "optional": false,
+                            "readonly": false,
+                            "method": false
+                          },
+                          "kind": {
+                            "ty": "String",
+                            "optional": false,
+                            "readonly": false,
+                            "method": false
+                          },
+                          "modifiedAt": {
+                            "ty": "Number",
+                            "optional": false,
+                            "readonly": false,
+                            "method": false
+                          },
+                          "path": {
+                            "ty": "String",
+                            "optional": false,
+                            "readonly": false,
+                            "method": false
+                          }
+                        },
+                        "index": null
+                      }
+                    }
+                  },
+                  "optional": false,
+                  "readonly": false,
+                  "method": false
+                },
+                "truncated": {
+                  "ty": "Boolean",
+                  "optional": false,
+                  "readonly": false,
+                  "method": false
+                }
+              },
+              "index": null
+            }
+          },
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967275,
+              "start": 0,
+              "end": 230
+            },
+            "summary": "Ignored/hidden paths omitted; symlinks listed but never traversed. Depth defaults to 3; maximum 1000 entries. Requires fs.list, fs.stat and fs.read for ignore files; those above the root are skipped where fs.read is denied.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    }
+  },
+  "types": {},
+  "shapes": [],
+  "namespaces": {}
+}

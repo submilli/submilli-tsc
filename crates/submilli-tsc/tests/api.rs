@@ -1,5 +1,7 @@
 //! The runtime's API through the facade (INT-001): a script and a
-//! two-module package check in `submilli` mode against stub declarations,
+//! two-module package check in `submilli` mode against the runtime's
+//! declarations and stub ones (the global scope's own tests are
+//! `tests/global_scope.rs`),
 //! the pin's diagnostics project onto the contract's `Diagnostic`, failures
 //! are one `CompileError`, and what the lowering cannot express yet is a
 //! lowering error naming it (D-087). Expected messages are the pin's.
@@ -9,8 +11,11 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
+mod common;
+
 use std::collections::BTreeMap;
 
+use common::runtime;
 use submilli_tsc::SyntaxTree;
 use submilli_tsc::compile::{
     ScriptImports, parse_script, typecheck_checked, typecheck_to_typed_ast,
@@ -79,6 +84,14 @@ fn not_lowered(span: Span, kind: &str) -> Diagnostic {
         ],
         Vec::new(),
     )
+}
+
+/// [`runtime`] keyed by package name, as `infer_package` takes it.
+fn runtime_by_name() -> BTreeMap<String, PackageDeclaration> {
+    runtime()
+        .into_iter()
+        .map(|declaration| (declaration.package_name.clone(), declaration))
+        .collect()
 }
 
 /// A stub declaration: a package with one interface.
@@ -156,7 +169,10 @@ fn a_script_checks_through_infer_against_stub_declarations() {
     let source = "const n: number = \"a\";";
     let (tree, parse_diagnostics) = SyntaxTree::parse(source, FILE).unwrap();
     assert_eq!(parse_diagnostics, []);
-    let declarations = [stub("@acme/geometry")];
+    let declarations: Vec<PackageDeclaration> = runtime()
+        .into_iter()
+        .chain([stub("@acme/geometry")])
+        .collect();
     let packages: Vec<&PackageDeclaration> = declarations.iter().collect();
     let (typed_ast, diagnostics) = infer(source, "main", &tree, &packages);
     no_panic(&diagnostics);
@@ -198,7 +214,9 @@ fn a_script_without_statements_lowers_to_the_empty_typed_ast_of_its_package() {
     let source = "// nothing to run\n";
     assert_eq!(typecheck_checked(source, FILE), Ok(Vec::new()));
     let (tree, _) = SyntaxTree::parse(source, FILE).unwrap();
-    let (typed_ast, diagnostics) = infer(source, "@acme/empty", &tree, &[]);
+    let runtime = runtime();
+    let packages: Vec<&PackageDeclaration> = runtime.iter().collect();
+    let (typed_ast, diagnostics) = infer(source, "@acme/empty", &tree, &packages);
     assert_eq!(diagnostics, []);
     assert_eq!(typed_ast.package_name, "@acme/empty");
     assert!(typed_ast.top_level_statements.is_empty());
@@ -222,7 +240,9 @@ fn syntax_errors_are_the_parses_and_are_reported_once() {
     assert_eq!(diagnostics, expected);
     // Inference adds nothing to a tree with syntax errors (the pin checks
     // nothing then), and its typed AST is empty, not partial.
-    let (typed_ast, diagnostics) = infer(source, "main", &tree, &[]);
+    let runtime = runtime();
+    let packages: Vec<&PackageDeclaration> = runtime.iter().collect();
+    let (typed_ast, diagnostics) = infer(source, "main", &tree, &packages);
     assert_eq!(diagnostics, []);
     assert_eq!(typed_ast.exprs_len(), 0);
 }
@@ -340,7 +360,10 @@ fn declarations_the_caller_gives_away_drop_on_the_compile_thread() {
 fn stub_declarations_are_checked_against_the_type_limits() {
     let source = "// empty\n";
     let (tree, _) = SyntaxTree::parse(source, FILE).unwrap();
-    let ok = [stub("@acme/geometry")];
+    let ok: Vec<PackageDeclaration> = runtime()
+        .into_iter()
+        .chain([stub("@acme/geometry")])
+        .collect();
     let ok: Vec<&PackageDeclaration> = ok.iter().collect();
     assert!(infer_with_transitive_checked(source, "main", &tree, &ok, &ok).is_ok());
     let deep = [oversized("@acme/deep")];
@@ -427,7 +450,8 @@ fn a_two_module_package_checks_through_the_facade_against_stub_declarations() {
     let mut sources = Sources::new();
     let modules = package(&mut sources, lib, util);
     let lib_file = modules[0].1;
-    let external = BTreeMap::from([("@acme/geometry".to_string(), stub("@acme/geometry"))]);
+    let mut external = runtime_by_name();
+    external.insert("@acme/geometry".to_string(), stub("@acme/geometry"));
     let (typed_ast, declaration, diagnostics) = infer_package_checked(
         "@acme/app",
         ModulePath::from("lib"),
@@ -472,7 +496,7 @@ fn a_valid_package_reports_what_the_lowering_cannot_express_in_each_module() {
         ModulePath::from("lib"),
         borrowed(&modules),
         &sources,
-        BTreeMap::new(),
+        runtime_by_name(),
         BTreeMap::new(),
     );
     assert_eq!(
@@ -513,7 +537,7 @@ fn a_package_needs_its_root_module_and_its_sources() {
         ModulePath::from("main"),
         borrowed(&modules),
         &sources,
-        BTreeMap::new(),
+        runtime_by_name(),
         BTreeMap::new(),
     )
     .unwrap();
@@ -583,7 +607,7 @@ fn check_package(
         ModulePath::from("lib"),
         borrowed(&parsed),
         &sources,
-        BTreeMap::new(),
+        runtime_by_name(),
         BTreeMap::new(),
     )
     .unwrap();
@@ -870,7 +894,7 @@ fn a_package_records_its_modules_but_the_root_as_upstream_does() {
         ModulePath::from("a/b"),
         borrowed(&parsed),
         &sources,
-        BTreeMap::new(),
+        runtime_by_name(),
         BTreeMap::new(),
     )
     .unwrap();
@@ -885,7 +909,9 @@ fn a_package_records_its_modules_but_the_root_as_upstream_does() {
     assert_eq!(declaration, PackageDeclaration::with_package("@acme/p"));
     // A script has no other module.
     let (tree, _) = SyntaxTree::parse("", FILE).unwrap();
-    let (typed_ast, diagnostics) = infer("", "main", &tree, &[]);
+    let runtime = runtime();
+    let packages: Vec<&PackageDeclaration> = runtime.iter().collect();
+    let (typed_ast, diagnostics) = infer("", "main", &tree, &packages);
     assert_eq!(diagnostics, []);
     assert!(typed_ast.internal_modules.is_empty());
 }

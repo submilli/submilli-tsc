@@ -1,0 +1,141 @@
+{
+  "package_name": "submilli:number",
+  "values": {
+    "parseFloat": {
+      "name": "parseFloat",
+      "mangled_name": "submilli:number#parseFloat",
+      "declaration_span": {
+        "file": 4294967284,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "string",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": "Number",
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967284,
+              "start": 0,
+              "end": 170
+            },
+            "summary": "Parses `string` as a floating-point number. Stops at the first non-numeric character. Returns `NaN` if no digits are found.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967284,
+                  "start": 134,
+                  "end": 140
+                },
+                "name": "string",
+                "name_span": {
+                  "file": 4294967284,
+                  "start": 141,
+                  "end": 147
+                },
+                "description": "The text to parse."
+              }
+            ],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "parseInt": {
+      "name": "parseInt",
+      "mangled_name": "submilli:number#parseInt",
+      "declaration_span": {
+        "file": 4294967284,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "string",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "radix",
+              "ty": "Number",
+              "default": {
+                "Number": 0.0
+              },
+              "optional": true,
+              "rest": false
+            }
+          ],
+          "ret": "Number",
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967284,
+              "start": 0,
+              "end": 294
+            },
+            "summary": "Parses `string` as an integer in the given `radix`. Stops at the first non-digit character. Returns `NaN` if no digits are found.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967284,
+                  "start": 140,
+                  "end": 146
+                },
+                "name": "string",
+                "name_span": {
+                  "file": 4294967284,
+                  "start": 147,
+                  "end": 153
+                },
+                "description": "The text to parse."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967284,
+                  "start": 176,
+                  "end": 182
+                },
+                "name": "radix",
+                "name_span": {
+                  "file": 4294967284,
+                  "start": 183,
+                  "end": 188
+                },
+                "description": "The base (2-36). Omitted or `undefined`, a `0x` prefix reads as base 16 and anything else as base 10."
+              }
+            ],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    }
+  },
+  "types": {},
+  "shapes": [],
+  "namespaces": {}
+}

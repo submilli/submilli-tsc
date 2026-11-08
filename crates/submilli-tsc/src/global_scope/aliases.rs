@@ -1,0 +1,268 @@
+//! Whether a reference carrying an alias's body may be written as a
+//! reference to the alias's declaration (D-108): [`same`] compares the
+//! declaration's body, its type parameters bound to the reference's
+//! arguments, with the body the reference carries, in step, never building
+//! the instance.
+
+use std::cell::Cell;
+use std::collections::BTreeMap;
+
+use submilli_tsc_contract::compiler_error::{CompilerFailure, CompilerStage};
+use submilli_tsc_contract::{ObjectField, Type};
+
+use super::render::deeper;
+
+/// The comparison steps one compile's renderer may take: a comparison is
+/// linear in the carried body, but a nest of aliases compares each level
+/// again, so the steps are counted across the compile (upstream counts its
+/// type work alike, `MAX_TYPE_WORK`).
+pub(super) const MAX_COMPARISON_STEPS: usize = 1 << 24;
+
+/// Whether `declared`, each type variable `bindings` names standing for
+/// its binding, is `carried`. Each step consumes a node of `carried` (a
+/// binding is compared with the carried type it stands for, unbound), so
+/// one comparison is linear in `carried`; it is depth-bounded, and its
+/// steps count in `steps` against [`MAX_COMPARISON_STEPS`].
+///
+/// # Errors
+///
+/// A limit past the renderer's depth bound or the step allowance.
+pub(super) fn same(
+    declared: &Type,
+    carried: &Type,
+    bindings: &BTreeMap<&str, &Type>,
+    steps: &Cell<usize>,
+    depth: usize,
+) -> Result<bool, CompilerFailure> {
+    let depth = deeper(depth)?;
+    let taken = steps.get().saturating_add(1);
+    if taken > MAX_COMPARISON_STEPS {
+        return Err(CompilerFailure::Limit {
+            stage: CompilerStage::Infer,
+            span: None,
+            message: format!(
+                "the declarations of this compile compare more than {MAX_COMPARISON_STEPS} alias bodies' types"
+            ),
+            help: vec!["flatten the nesting of aliases in the declarations".to_string()],
+        });
+    }
+    steps.set(taken);
+    let unbound = BTreeMap::new();
+    let all = |declared: &[Type], carried: &[Type]| -> Result<bool, CompilerFailure> {
+        if declared.len() != carried.len() {
+            return Ok(false);
+        }
+        for (declared, carried) in declared.iter().zip(carried) {
+            if !same(declared, carried, bindings, steps, depth)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    let one = |declared: &Type, carried: &Type| same(declared, carried, bindings, steps, depth);
+    Ok(match (declared, carried) {
+        (Type::TypeVar(name) | Type::GenericParam { name, .. }, _)
+            if bindings.contains_key(name.as_str()) =>
+        {
+            match bindings.get(name.as_str()) {
+                Some(binding) => same(binding, carried, &unbound, steps, depth)?,
+                None => false,
+            }
+        }
+        (
+            Type::TemplateLiteral {
+                parts,
+                substitutions,
+            },
+            Type::TemplateLiteral {
+                parts: carried_parts,
+                substitutions: carried_substitutions,
+            },
+        ) => parts == carried_parts && all(substitutions, carried_substitutions)?,
+        (
+            Type::Function {
+                params,
+                optional,
+                ret,
+                predicate,
+                has_rest,
+            },
+            Type::Function {
+                params: carried_params,
+                optional: carried_optional,
+                ret: carried_ret,
+                predicate: carried_predicate,
+                has_rest: carried_has_rest,
+            },
+        ) => {
+            optional == carried_optional
+                && has_rest == carried_has_rest
+                && all(params, carried_params)?
+                && one(ret, carried_ret)?
+                && match (predicate, carried_predicate) {
+                    (None, None) => true,
+                    (Some(predicate), Some(carried)) => {
+                        predicate.parameter_index == carried.parameter_index
+                            && one(&predicate.asserted_type, &carried.asserted_type)?
+                    }
+                    _ => false,
+                }
+        }
+        (
+            Type::Object { fields, index },
+            Type::Object {
+                fields: carried_fields,
+                index: carried_index,
+            },
+        ) => {
+            if fields.len() != carried_fields.len() {
+                return Ok(false);
+            }
+            for ((name, field), (carried_name, carried_field)) in fields.iter().zip(carried_fields)
+            {
+                if name != carried_name
+                    || !same_field(field, carried_field, bindings, steps, depth)?
+                {
+                    return Ok(false);
+                }
+            }
+            match (index, carried_index) {
+                (None, None) => true,
+                (Some(index), Some(carried)) => {
+                    index.string_keyof_includes_number == carried.string_keyof_includes_number
+                        && index.readonly == carried.readonly
+                        && one(&index.key, &carried.key)?
+                        && one(&index.value, &carried.value)?
+                }
+                _ => false,
+            }
+        }
+        (Type::Array(element), Type::Array(carried))
+        | (Type::Readonly(element), Type::Readonly(carried)) => one(element, carried)?,
+        (Type::Tuple(tuple), Type::Tuple(carried)) => {
+            tuple.optional == carried.optional && all(&tuple.elements, &carried.elements)?
+        }
+        (
+            Type::Refined { original, ty },
+            Type::Refined {
+                original: carried_original,
+                ty: carried_ty,
+            },
+        ) => one(original, carried_original)? && one(ty, carried_ty)?,
+        (
+            Type::InterfaceRef {
+                mangled,
+                package,
+                name,
+                args,
+            },
+            Type::InterfaceRef {
+                mangled: carried_mangled,
+                package: carried_package,
+                name: carried_name,
+                args: carried_args,
+            },
+        )
+        | (
+            Type::ClassRef {
+                mangled,
+                package,
+                name,
+                args,
+            },
+            Type::ClassRef {
+                mangled: carried_mangled,
+                package: carried_package,
+                name: carried_name,
+                args: carried_args,
+            },
+        )
+        | (
+            Type::AliasRef {
+                mangled,
+                package,
+                name,
+                args,
+            },
+            Type::AliasRef {
+                mangled: carried_mangled,
+                package: carried_package,
+                name: carried_name,
+                args: carried_args,
+            },
+        ) => {
+            mangled == carried_mangled
+                && package == carried_package
+                && name == carried_name
+                && all(args, carried_args)?
+        }
+        (
+            Type::Alias {
+                mangled,
+                package,
+                name,
+                args,
+                ty,
+            },
+            Type::Alias {
+                mangled: carried_mangled,
+                package: carried_package,
+                name: carried_name,
+                args: carried_args,
+                ty: carried_ty,
+            },
+        ) => {
+            mangled == carried_mangled
+                && package == carried_package
+                && name == carried_name
+                && all(args, carried_args)?
+                && one(ty, carried_ty)?
+        }
+        (Type::Union(members), Type::Union(carried)) => all(members, carried)?,
+        // A type of no inner types compares as a whole; a pair of other
+        // kinds differs at its tag, before any inner type is read.
+        (declared, carried) if is_leaf(declared) => declared == carried,
+        _ => false,
+    })
+}
+
+/// [`same`] of two object fields.
+fn same_field(
+    declared: &ObjectField,
+    carried: &ObjectField,
+    bindings: &BTreeMap<&str, &Type>,
+    steps: &Cell<usize>,
+    depth: usize,
+) -> Result<bool, CompilerFailure> {
+    Ok(declared.optional == carried.optional
+        && declared.readonly == carried.readonly
+        && declared.method == carried.method
+        && same(&declared.ty, &carried.ty, bindings, steps, depth)?)
+}
+
+/// Whether `ty` holds no type.
+fn is_leaf(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Number
+            | Type::NumberLiteral(_)
+            | Type::BigInt
+            | Type::BigIntLiteral(_)
+            | Type::String
+            | Type::StringLiteral(_)
+            | Type::Uint8Array
+            | Type::Boolean
+            | Type::BooleanLiteral(_)
+            | Type::Null
+            | Type::Undefined
+            | Type::Void
+            | Type::Unknown
+            | Type::Error
+            | Type::Never
+            | Type::TypeVar(_)
+            | Type::GenericParam { .. }
+            | Type::NumberEnum { .. }
+            | Type::StringEnum { .. }
+            | Type::NonPrimitive
+    )
+}

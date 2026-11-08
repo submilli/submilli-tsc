@@ -8,7 +8,8 @@
 //! its diagnostics. The options are fixed: `strict`, and the pin's defaults
 //! at the newest language level for everything else; there is no
 //! configuration file. The library is the bundled `lib.esnext.full.d.ts`
-//! until INT-002 replaces it with the runtime's prelude. The text
+//! until INT-011 replaces it with the runtime's declarations, as the API
+//! checks with them since INT-002 (D-103). The text
 //! output is the pin's `--pretty false` form (`file(line,col): error TS1234:
 //! message`, Go `diagnosticwriter.WriteFormatDiagnostic`). `--json` prints
 //! one JSON object instead (see `write_json`); `docs/diagnostics.md` is the
@@ -191,7 +192,7 @@ fn run_check(check: &Check) -> Result<Report, String> {
         ..CompilerOptions::default()
     };
     // The library is the bundled one at the checker's language level until
-    // INT-002 replaces it with the runtime's prelude.
+    // INT-011 replaces it with the runtime's declarations (D-103).
     let input = ProgramInput::new(
         Rc::new(options),
         check.paths.clone(),

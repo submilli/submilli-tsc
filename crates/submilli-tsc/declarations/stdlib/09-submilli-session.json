@@ -1,0 +1,919 @@
+{
+  "package_name": "submilli:session",
+  "values": {
+    "get": {
+      "name": "get",
+      "mangled_name": "submilli:session#get",
+      "declaration_span": {
+        "file": 4294967278,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [
+            "T"
+          ],
+          "params": [
+            {
+              "name": "key",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "Union": [
+              "Undefined",
+              {
+                "TypeVar": "T"
+              }
+            ]
+          },
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967278,
+              "start": 0,
+              "end": 980
+            },
+            "summary": "Read a session value, checked against `T`. The stored value is tested structurally — every field, element, and union arm — and a mismatch throws a catchable `TypeError` rather than handing back a wrongly-typed value, so `get<Progress>(\"progress\")` returns a real `Progress`, `undefined` for a missing key, or throws. Returns `T | undefined`: a missing key returns `undefined`; a stored `null` is preserved when `T` permits it and otherwise throws a `TypeError`. `T` must be a type the runtime can verify: object, array, tuple, union, and primitive shapes. A bare `unknown`, a class, or an interface with methods is rejected at compile time. A generic may pass its own type parameter, or a type built from it (`get<T>` or `get<T[]>` inside `function load<T>`): the stored value is checked against the type its caller names.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967278,
+                  "start": 849,
+                  "end": 855
+                },
+                "name": "key",
+                "name_span": {
+                  "file": 4294967278,
+                  "start": 856,
+                  "end": 859
+                },
+                "description": "Session key. Exact UTF-16 code units; no normalization, no path semantics."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967278,
+                  "start": 938,
+                  "end": 949
+                },
+                "capability": "session.read",
+                "capability_span": {
+                  "file": 4294967278,
+                  "start": 950,
+                  "end": 962
+                },
+                "bindings": [
+                  {
+                    "field": "key",
+                    "field_span": {
+                      "file": 4294967278,
+                      "start": 965,
+                      "end": 968
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "key",
+                        "path": [],
+                        "span": {
+                          "file": 4294967278,
+                          "start": 970,
+                          "end": 974
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "has": {
+      "name": "has",
+      "mangled_name": "submilli:session#has",
+      "declaration_span": {
+        "file": 4294967278,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "key",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": "Boolean",
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967278,
+              "start": 0,
+              "end": 173
+            },
+            "summary": "Whether the session holds an entry for `key`. A stored `null` is an entry and answers `true`.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967278,
+                  "start": 104,
+                  "end": 110
+                },
+                "name": "key",
+                "name_span": {
+                  "file": 4294967278,
+                  "start": 111,
+                  "end": 114
+                },
+                "description": "Session key."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967278,
+                  "start": 131,
+                  "end": 142
+                },
+                "capability": "session.read",
+                "capability_span": {
+                  "file": 4294967278,
+                  "start": 143,
+                  "end": 155
+                },
+                "bindings": [
+                  {
+                    "field": "key",
+                    "field_span": {
+                      "file": 4294967278,
+                      "start": 158,
+                      "end": 161
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "key",
+                        "path": [],
+                        "span": {
+                          "file": 4294967278,
+                          "start": 163,
+                          "end": 167
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "list": {
+      "name": "list",
+      "mangled_name": "submilli:session#list",
+      "declaration_span": {
+        "file": 4294967278,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "prefix",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "limit",
+              "ty": "Number",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "cursor",
+              "ty": {
+                "Union": [
+                  "String",
+                  "Undefined"
+                ]
+              },
+              "default": "Undefined",
+              "optional": true,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "InterfaceRef": {
+              "mangled": "submilli:session#Page",
+              "package": "submilli:session",
+              "name": "Page",
+              "args": []
+            }
+          },
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967278,
+              "start": 0,
+              "end": 1340
+            },
+            "summary": "Enumerate session keys starting with `prefix`, in UTF-16 code-unit order. Returns metadata only — `key` and `sizeBytes` — never the stored values; read one with `get`. Pass `\"\"` to list every key. Each page holds at most `limit` entries. `nextCursor` is a `string` when the listing is unfinished and `undefined` only when no further matching key remains, so page until it is `undefined` rather than until a page is short: a page can be short because the scan bound was reached, not because the keys ran out. Pass the previous page's `nextCursor` back unchanged; a cursor minted for a different prefix, or one this runtime did not issue, throws. Each page reflects the store as it is when the page is read, not a snapshot: a key written behind a cursor is not seen until the listing restarts. Keys the policy does not permit reading are omitted, and neither the entry count nor the cursor reveals them.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967278,
+                  "start": 934,
+                  "end": 940
+                },
+                "name": "prefix",
+                "name_span": {
+                  "file": 4294967278,
+                  "start": 941,
+                  "end": 947
+                },
+                "description": "Key prefix, matched as exact UTF-16 code units — no normalization, no path semantics. `\"\"` matches every key."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967278,
+                  "start": 1063,
+                  "end": 1069
+                },
+                "name": "limit",
+                "name_span": {
+                  "file": 4294967278,
+                  "start": 1070,
+                  "end": 1075
+                },
+                "description": "Maximum entries in the page; 1 to 1000. Outside that range throws."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967278,
+                  "start": 1146,
+                  "end": 1152
+                },
+                "name": "cursor",
+                "name_span": {
+                  "file": 4294967278,
+                  "start": 1153,
+                  "end": 1159
+                },
+                "description": "The previous page's `nextCursor`; omit it to start at the first key."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967278,
+                  "start": 1232,
+                  "end": 1243
+                },
+                "capability": "session.list",
+                "capability_span": {
+                  "file": 4294967278,
+                  "start": 1244,
+                  "end": 1256
+                },
+                "bindings": [
+                  {
+                    "field": "prefix",
+                    "field_span": {
+                      "file": 4294967278,
+                      "start": 1259,
+                      "end": 1265
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "prefix",
+                        "path": [],
+                        "span": {
+                          "file": 4294967278,
+                          "start": 1267,
+                          "end": 1274
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              },
+              {
+                "tag_span": {
+                  "file": 4294967278,
+                  "start": 1280,
+                  "end": 1291
+                },
+                "capability": "session.read",
+                "capability_span": {
+                  "file": 4294967278,
+                  "start": 1292,
+                  "end": 1304
+                },
+                "bindings": [
+                  {
+                    "field": "key",
+                    "field_span": {
+                      "file": 4294967278,
+                      "start": 1307,
+                      "end": 1310
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "key",
+                        "path": [],
+                        "span": {
+                          "file": 4294967278,
+                          "start": 1312,
+                          "end": 1316
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "per candidate key",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "registerFinalizer": {
+      "name": "registerFinalizer",
+      "mangled_name": "submilli:session#registerFinalizer",
+      "declaration_span": {
+        "file": 4294967278,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "key",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "value",
+              "ty": "Unknown",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": "Void",
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967278,
+              "start": 0,
+              "end": 220
+            },
+            "summary": "Register durable cleanup using this package's finalizer(key, value). Packages only. Keys are automatically namespaced by the engine; duplicate live keys are rejected.",
+            "params": [],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967278,
+                  "start": 174,
+                  "end": 185
+                },
+                "capability": "session.finalize",
+                "capability_span": {
+                  "file": 4294967278,
+                  "start": 186,
+                  "end": 202
+                },
+                "bindings": [
+                  {
+                    "field": "key",
+                    "field_span": {
+                      "file": 4294967278,
+                      "start": 205,
+                      "end": 208
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "key",
+                        "path": [],
+                        "span": {
+                          "file": 4294967278,
+                          "start": 210,
+                          "end": 214
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "remove": {
+      "name": "remove",
+      "mangled_name": "submilli:session#remove",
+      "declaration_span": {
+        "file": 4294967278,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "key",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": "Boolean",
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967278,
+              "start": 0,
+              "end": 133
+            },
+            "summary": "Delete `key`. Returns `true` when an entry existed.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967278,
+                  "start": 62,
+                  "end": 68
+                },
+                "name": "key",
+                "name_span": {
+                  "file": 4294967278,
+                  "start": 69,
+                  "end": 72
+                },
+                "description": "Session key."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967278,
+                  "start": 89,
+                  "end": 100
+                },
+                "capability": "session.remove",
+                "capability_span": {
+                  "file": 4294967278,
+                  "start": 101,
+                  "end": 115
+                },
+                "bindings": [
+                  {
+                    "field": "key",
+                    "field_span": {
+                      "file": 4294967278,
+                      "start": 118,
+                      "end": 121
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "key",
+                        "path": [],
+                        "span": {
+                          "file": 4294967278,
+                          "start": 123,
+                          "end": 127
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "set": {
+      "name": "set",
+      "mangled_name": "submilli:session#set",
+      "declaration_span": {
+        "file": 4294967278,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "key",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "value",
+              "ty": "Unknown",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": "Void",
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967278,
+              "start": 0,
+              "end": 493
+            },
+            "summary": "Store `value` under `key`, replacing any previous entry. `value` must be JSON-compatible data — `null`, a boolean, a finite number, a string, an array, or a plain object of those. A function, a `Map`/`Set`, a host handle, or a value reachable from itself is rejected and the previous entry is left intact. Traps if the value or the session exceeds its configured size limits.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967278,
+                  "start": 388,
+                  "end": 394
+                },
+                "name": "key",
+                "name_span": {
+                  "file": 4294967278,
+                  "start": 395,
+                  "end": 398
+                },
+                "description": "Session key."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967278,
+                  "start": 415,
+                  "end": 421
+                },
+                "name": "value",
+                "name_span": {
+                  "file": 4294967278,
+                  "start": 422,
+                  "end": 427
+                },
+                "description": "The data to store."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967278,
+                  "start": 450,
+                  "end": 461
+                },
+                "capability": "session.write",
+                "capability_span": {
+                  "file": 4294967278,
+                  "start": 462,
+                  "end": 475
+                },
+                "bindings": [
+                  {
+                    "field": "key",
+                    "field_span": {
+                      "file": 4294967278,
+                      "start": 478,
+                      "end": 481
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "key",
+                        "path": [],
+                        "span": {
+                          "file": 4294967278,
+                          "start": 483,
+                          "end": 487
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "unregisterFinalizer": {
+      "name": "unregisterFinalizer",
+      "mangled_name": "submilli:session#unregisterFinalizer",
+      "declaration_span": {
+        "file": 4294967278,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "key",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": "Void",
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967278,
+              "start": 0,
+              "end": 152
+            },
+            "summary": "Forget cleanup after releasing the resource. Packages only; keys are local to the calling package.",
+            "params": [],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967278,
+                  "start": 106,
+                  "end": 117
+                },
+                "capability": "session.finalize",
+                "capability_span": {
+                  "file": 4294967278,
+                  "start": 118,
+                  "end": 134
+                },
+                "bindings": [
+                  {
+                    "field": "key",
+                    "field_span": {
+                      "file": 4294967278,
+                      "start": 137,
+                      "end": 140
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "key",
+                        "path": [],
+                        "span": {
+                          "file": 4294967278,
+                          "start": 142,
+                          "end": 146
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    }
+  },
+  "types": {
+    "Entry": {
+      "name": "Entry",
+      "mangled_name": "submilli:session#Entry",
+      "declaration_span": {
+        "file": 4294967278,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Interface": {
+          "generics": [],
+          "methods": {},
+          "properties": {
+            "key": {
+              "ty": "String",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967278,
+                  "start": 0,
+                  "end": 68
+                },
+                "summary": "The session key, in the exact code units it was stored under.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "sizeBytes": {
+              "ty": "Number",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967278,
+                  "start": 0,
+                  "end": 124
+                },
+                "summary": "Serialized size of the stored value in bytes — the value alone, not the key and not the store's per-entry overhead.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            }
+          },
+          "index": null,
+          "dispatch": "VTable",
+          "doc": {
+            "span": {
+              "file": 4294967278,
+              "start": 0,
+              "end": 155
+            },
+            "summary": "One key a `list` page discloses. Carries the key and the value's size; the value itself is never part of a listing — call `get(entry.key)` for it.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "Page": {
+      "name": "Page",
+      "mangled_name": "submilli:session#Page",
+      "declaration_span": {
+        "file": 4294967278,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Interface": {
+          "generics": [],
+          "methods": {},
+          "properties": {
+            "entries": {
+              "ty": {
+                "Array": {
+                  "InterfaceRef": {
+                    "mangled": "submilli:session#Entry",
+                    "package": "submilli:session",
+                    "name": "Entry",
+                    "args": []
+                  }
+                }
+              },
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967278,
+                  "start": 0,
+                  "end": 139
+                },
+                "summary": "The keys this page discloses, in UTF-16 code-unit order. May be shorter than `limit`, or empty, while `nextCursor` is still defined.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "nextCursor": {
+              "ty": {
+                "Union": [
+                  "String",
+                  "Undefined"
+                ]
+              },
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967278,
+                  "start": 0,
+                  "end": 148
+                },
+                "summary": "Opaque cursor for the next page, or `undefined` when no further matching key remains. Pass it back to `list` unchanged, with the same prefix.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            }
+          },
+          "index": null,
+          "dispatch": "VTable",
+          "doc": {
+            "span": {
+              "file": 4294967278,
+              "start": 0,
+              "end": 120
+            },
+            "summary": "One page of a `list` call: the `entries` it discloses and the `nextCursor` that continues it. Returned by `list`.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    }
+  },
+  "runtime_generics": [
+    "submilli:session#get"
+  ],
+  "shapes": [],
+  "namespaces": {}
+}

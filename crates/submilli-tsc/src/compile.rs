@@ -8,8 +8,9 @@
 //!
 //! Each entry point runs its compile on a compile thread behind the one
 //! panic backstop (`compile_thread`); callers need not give it a big stack.
-//! Until INT-002 the global scope is the bundled library, not the runtime's
-//! prelude, host and standard-library declarations (D-092), and until
+//! The global scope is the runtime's prelude, host and standard-library
+//! declarations at the contract pin (`global_scope::RuntimeDeclarations`),
+//! as upstream's `front_end_with_transitive` infers with them; until
 //! INT-008 no Submilli rule runs after the check.
 
 #![deny(
@@ -36,31 +37,16 @@ use submilli_tsc_contract::compiler_error::{CompileError, CompilerFailure, Compi
 use submilli_tsc_contract::{Diagnostic, FileId, PackageDeclaration, Severity, TypedAst};
 
 use crate::front_end::has_errors;
+use crate::global_scope::RuntimeDeclarations;
 use crate::syntax_tree::SyntaxTree;
 
 /// Upstream's `runtime::TOOLS_PACKAGE` (`runtime/tools.rs:36`): the package
 /// of the session's application tools.
 const TOOLS_PACKAGE: &str = "@tools";
 
-/// The package names of upstream's core standard library,
-/// `stdlib_package_declarations()` (`stdlib/mod.rs:201-217` at the pin),
-/// and of its optional packages (`OptionalPackage::ALL`). INT-002 replaces
-/// them with the declarations themselves.
-const STDLIB_PACKAGES: [&str; 13] = [
-    "submilli:code",
-    "submilli:crypto",
-    "submilli:embedding",
-    "submilli:fs",
-    "submilli:git",
-    "submilli:http",
-    "submilli:llm",
-    "submilli:secrets",
-    "submilli:security",
-    "submilli:session",
-    "submilli:url",
-    "submilli:uuid",
-    "submilli:variables",
-];
+/// The package names of upstream's optional standard-library packages
+/// (`OptionalPackage::ALL` at the pin); the core ones are the runtime's
+/// declarations (`global_scope::RuntimeDeclarations`).
 const OPTIONAL_PACKAGES: [&str; 2] = ["submilli:agents", "submilli:skills"];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -83,10 +69,7 @@ pub struct ParsedScript {
 
 impl ParsedScript {
     pub fn external_imports(&self) -> Result<ScriptImports, CompileError> {
-        let stdlib: Vec<PackageDeclaration> = STDLIB_PACKAGES
-            .iter()
-            .map(|name| PackageDeclaration::with_package(*name))
-            .collect();
+        let stdlib = crate::global_scope::stdlib()?;
         self.external_imports_with_stdlib(&stdlib)
     }
 
@@ -185,11 +168,15 @@ fn front_end(
         return Err(error.clone());
     }
     let mut diags = parsed.diagnostics.clone();
+    let runtime = RuntimeDeclarations::read()
+        .map_err(|failure| CompileError::from(failure).with_prior_diagnostics(&diags))?;
+    let mut infer_refs = runtime.packages();
+    infer_refs.extend_from_slice(packages);
     let (ta, infer_diags) = crate::typechecker::infer::infer_script(
         source,
         submilli_tsc_contract::mangle::USER_PACKAGE,
         &parsed.ast,
-        packages,
+        &infer_refs,
         &[],
     )
     .map_err(|error| error.with_prior_diagnostics(&diags))?;

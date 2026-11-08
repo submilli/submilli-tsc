@@ -35,6 +35,15 @@ agent proposes instead of deciding.
   for the same input: success versus `CompileError`, `Limit` versus
   `Internal`, warnings versus errors.
 
+Resource limits are not divergences. A budget this compiler places on its
+own work (the rendered-declaration budget, depth bounds, step counts), which
+fails a compile as `CompilerFailure::Limit` on a pathological input, is of
+the kind upstream has itself (`docs/runtime-contract.md` §7) and is no
+"success versus `Limit`" difference (the operator's ruling, 2026-11-08, in
+conversation, on D-114; recorded by the agent at that request). A limit
+that rejects an input both compilers bound alike, or an input of ordinary
+size, is still a divergence.
+
 Language differences (what Submilli accepts) are not contract divergences;
 they are in `docs/divergences.md` under the ordinary decision policy. When a
 language row changes what the contract produces for a program both accept,

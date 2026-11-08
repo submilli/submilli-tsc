@@ -6,9 +6,9 @@
 //! sensitive; a directory exists when a file is below it, and an index of
 //! the directories, built once, answers every directory query without a
 //! scan of the files (a package of n modules in n directories asks about
-//! each of them). The bundled library is added over it by
-//! `bundled::wrap_fs`, as the command line adds it over the OS file system,
-//! until INT-002 replaces the library.
+//! each of them). The library files of the global scope, rendered from the
+//! runtime's declarations (`global_scope`), are files of it too, under a
+//! directory no module name reaches.
 
 #![deny(
     clippy::unwrap_used,

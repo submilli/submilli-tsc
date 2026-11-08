@@ -1,0 +1,105 @@
+{
+  "package_name": "submilli:variables",
+  "values": {
+    "get": {
+      "name": "get",
+      "mangled_name": "submilli:variables#get",
+      "declaration_span": {
+        "file": 4294967271,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "name",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "Union": [
+              "String",
+              "Undefined"
+            ]
+          },
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967271,
+              "start": 0,
+              "end": 270
+            },
+            "summary": "Read immutable Blueprint/session configuration. Packages only; main-module reads are always denied. Authorized missing names return undefined.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967271,
+                  "start": 153,
+                  "end": 159
+                },
+                "name": "name",
+                "name_span": {
+                  "file": 4294967271,
+                  "start": 160,
+                  "end": 164
+                },
+                "description": "Variable name declared in the Blueprint variables block."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967271,
+                  "start": 225,
+                  "end": 236
+                },
+                "capability": "variables.get",
+                "capability_span": {
+                  "file": 4294967271,
+                  "start": 237,
+                  "end": 250
+                },
+                "bindings": [
+                  {
+                    "field": "name",
+                    "field_span": {
+                      "file": 4294967271,
+                      "start": 253,
+                      "end": 257
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "name",
+                        "path": [],
+                        "span": {
+                          "file": 4294967271,
+                          "start": 259,
+                          "end": 264
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    }
+  },
+  "types": {},
+  "shapes": [],
+  "namespaces": {}
+}

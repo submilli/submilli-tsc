@@ -1,0 +1,743 @@
+{
+  "package_name": "submilli:url",
+  "values": {
+    "build": {
+      "name": "build",
+      "mangled_name": "submilli:url#build",
+      "declaration_span": {
+        "file": 4294967292,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "protocol",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "host",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "port",
+              "ty": {
+                "Union": [
+                  "Number",
+                  "Undefined"
+                ]
+              },
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "path",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "query",
+              "ty": {
+                "Alias": {
+                  "mangled": "submilli:url#Query",
+                  "package": "submilli:url",
+                  "name": "Query",
+                  "args": [],
+                  "ty": {
+                    "InterfaceRef": {
+                      "mangled": "submilli:prelude#Map",
+                      "package": "submilli:prelude",
+                      "name": "Map",
+                      "args": [
+                        "String",
+                        "String"
+                      ]
+                    }
+                  }
+                }
+              },
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "fragment",
+              "ty": {
+                "Union": [
+                  "String",
+                  "Undefined"
+                ]
+              },
+              "default": "Undefined",
+              "optional": true,
+              "rest": false
+            }
+          ],
+          "ret": "String",
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967292,
+              "start": 0,
+              "end": 720
+            },
+            "summary": "Serialise URL parts to an absolute URL string. Inverse of `parse`.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967292,
+                  "start": 77,
+                  "end": 83
+                },
+                "name": "protocol",
+                "name_span": {
+                  "file": 4294967292,
+                  "start": 84,
+                  "end": 92
+                },
+                "description": "Scheme (e.g. `\"https\"`), without `:`."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967292,
+                  "start": 134,
+                  "end": 140
+                },
+                "name": "host",
+                "name_span": {
+                  "file": 4294967292,
+                  "start": 141,
+                  "end": 145
+                },
+                "description": "Host name (e.g. `\"api.pied-piper.example\"`), optionally with userinfo or a port. A `/`, `\\`, `?` or `#` in it throws `TypeError`; pass those parts as their own arguments."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967292,
+                  "start": 320,
+                  "end": 326
+                },
+                "name": "port",
+                "name_span": {
+                  "file": 4294967292,
+                  "start": 327,
+                  "end": 331
+                },
+                "description": "Port number, or `undefined` to omit the `:port` segment."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967292,
+                  "start": 392,
+                  "end": 398
+                },
+                "name": "path",
+                "name_span": {
+                  "file": 4294967292,
+                  "start": 399,
+                  "end": 403
+                },
+                "description": "Path component (typically starts with `/`). A `.` or `..` segment, in any spelling such as `%2E%2E`, throws `TypeError`."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967292,
+                  "start": 528,
+                  "end": 534
+                },
+                "name": "query",
+                "name_span": {
+                  "file": 4294967292,
+                  "start": 535,
+                  "end": 540
+                },
+                "description": "Query parameters as a `Query` (`Map<string, string>`). Empty map omits the `?` segment."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967292,
+                  "start": 632,
+                  "end": 638
+                },
+                "name": "fragment",
+                "name_span": {
+                  "file": 4294967292,
+                  "start": 639,
+                  "end": 647
+                },
+                "description": "Fragment string (without `#`); omit it or pass `undefined` for none."
+              }
+            ],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "decodeComponent": {
+      "name": "decodeComponent",
+      "mangled_name": "submilli:url#decodeComponent",
+      "declaration_span": {
+        "file": 4294967292,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "s",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": "String",
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967292,
+              "start": 0,
+              "end": 127
+            },
+            "summary": "Percent-decode `s`. Traps on invalid `%HH` escapes or non-UTF-8 byte sequences.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967292,
+                  "start": 90,
+                  "end": 96
+                },
+                "name": "s",
+                "name_span": {
+                  "file": 4294967292,
+                  "start": 97,
+                  "end": 98
+                },
+                "description": "The component to decode."
+              }
+            ],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "decodeQuery": {
+      "name": "decodeQuery",
+      "mangled_name": "submilli:url#decodeQuery",
+      "declaration_span": {
+        "file": 4294967292,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "s",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "Alias": {
+              "mangled": "submilli:url#Query",
+              "package": "submilli:url",
+              "name": "Query",
+              "args": [],
+              "ty": {
+                "InterfaceRef": {
+                  "mangled": "submilli:prelude#Map",
+                  "package": "submilli:prelude",
+                  "name": "Map",
+                  "args": [
+                    "String",
+                    "String"
+                  ]
+                }
+              }
+            }
+          },
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967292,
+              "start": 0,
+              "end": 201
+            },
+            "summary": "Parse a URL-encoded query string into a `Query` (`Map<string, string>`). For multi-value parameters (`?tag=a&tag=b`), the last value wins.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967292,
+                  "start": 149,
+                  "end": 155
+                },
+                "name": "s",
+                "name_span": {
+                  "file": 4294967292,
+                  "start": 156,
+                  "end": 157
+                },
+                "description": "The query string (without leading `?`)."
+              }
+            ],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "encodeComponent": {
+      "name": "encodeComponent",
+      "mangled_name": "submilli:url#encodeComponent",
+      "declaration_span": {
+        "file": 4294967292,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "s",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": "String",
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967292,
+              "start": 0,
+              "end": 397
+            },
+            "summary": "Percent-encode `s` per RFC 3986 (UTF-8 then `%HH` for every byte that isn't an ASCII alphanumeric or one of `-`, `.`, `_`, `~`). It encodes and does not validate: `encodeComponent(\"..\")` is `..`. `submilli:http` and `build` refuse a path with a `.` or `..` segment, so check a value you put in a path when you want a clearer error than that refusal.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967292,
+                  "start": 360,
+                  "end": 366
+                },
+                "name": "s",
+                "name_span": {
+                  "file": 4294967292,
+                  "start": 367,
+                  "end": 368
+                },
+                "description": "The component to encode."
+              }
+            ],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "encodeQuery": {
+      "name": "encodeQuery",
+      "mangled_name": "submilli:url#encodeQuery",
+      "declaration_span": {
+        "file": 4294967292,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "query",
+              "ty": {
+                "Alias": {
+                  "mangled": "submilli:url#Query",
+                  "package": "submilli:url",
+                  "name": "Query",
+                  "args": [],
+                  "ty": {
+                    "InterfaceRef": {
+                      "mangled": "submilli:prelude#Map",
+                      "package": "submilli:prelude",
+                      "name": "Map",
+                      "args": [
+                        "String",
+                        "String"
+                      ]
+                    }
+                  }
+                }
+              },
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": "String",
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967292,
+              "start": 0,
+              "end": 188
+            },
+            "summary": "Serialise a `Query` (`Map<string, string>`) to a URL-encoded query string (`k=v&k=v`). Pairs are emitted in the map's insertion order.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967292,
+                  "start": 145,
+                  "end": 151
+                },
+                "name": "query",
+                "name_span": {
+                  "file": 4294967292,
+                  "start": 152,
+                  "end": 157
+                },
+                "description": "Key-value pairs to encode."
+              }
+            ],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "parse": {
+      "name": "parse",
+      "mangled_name": "submilli:url#parse",
+      "declaration_span": {
+        "file": 4294967292,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "url",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "InterfaceRef": {
+              "mangled": "submilli:url#URL",
+              "package": "submilli:url",
+              "name": "URL",
+              "args": []
+            }
+          },
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967292,
+              "start": 0,
+              "end": 246
+            },
+            "summary": "Parse an absolute URL string into its parts. Throws a catchable `TypeError` on malformed input (matches Rust's `url::Url::parse`).",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967292,
+                  "start": 141,
+                  "end": 147
+                },
+                "name": "url",
+                "name_span": {
+                  "file": 4294967292,
+                  "start": 148,
+                  "end": 151
+                },
+                "description": "Absolute URL (e.g. `\"https://api.pied-piper.example:8443/v1/orders?status=paid#section\"`)."
+              }
+            ],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    }
+  },
+  "types": {
+    "Query": {
+      "name": "Query",
+      "mangled_name": "submilli:url#Query",
+      "declaration_span": {
+        "file": 4294967292,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Alias": {
+          "generics": [],
+          "ty": {
+            "InterfaceRef": {
+              "mangled": "submilli:prelude#Map",
+              "package": "submilli:prelude",
+              "name": "Map",
+              "args": [
+                "String",
+                "String"
+              ]
+            }
+          },
+          "doc": {
+            "span": {
+              "file": 4294967292,
+              "start": 0,
+              "end": 148
+            },
+            "summary": "Query-string parameter map. `Map<string, string>` with the URL-shaped role baked into the name — same semantics, more readable diagnostics.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "URL": {
+      "name": "URL",
+      "mangled_name": "submilli:url#URL",
+      "declaration_span": {
+        "file": 4294967292,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Interface": {
+          "generics": [],
+          "methods": {},
+          "properties": {
+            "fragment": {
+              "ty": {
+                "Union": [
+                  "String",
+                  "Undefined"
+                ]
+              },
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967292,
+                  "start": 0,
+                  "end": 96
+                },
+                "summary": "Fragment string (without the `#` prefix), or `undefined` when the URL has no `#` segment.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "host": {
+              "ty": "String",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967292,
+                  "start": 0,
+                  "end": 261
+                },
+                "summary": "Host name, e.g. `\"api.pied-piper.example\"`. Lower-case, without the port or a trailing dot: `\"https://api.pied-piper.example./\"` gives `\"api.pied-piper.example\"`. A host that would be empty or invalid without its trailing dots, such as `\".\"`, keeps them.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "path": {
+              "ty": "String",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967292,
+                  "start": 0,
+                  "end": 75
+                },
+                "summary": "Path component, including the leading `/`. Empty string when absent.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "port": {
+              "ty": {
+                "Union": [
+                  "Number",
+                  "Undefined"
+                ]
+              },
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967292,
+                  "start": 0,
+                  "end": 127
+                },
+                "summary": "Port number, or `undefined` when the URL omits one. Common scheme defaults (80 for http, 443 for https) are NOT applied.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "protocol": {
+              "ty": "String",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967292,
+                  "start": 0,
+                  "end": 49
+                },
+                "summary": "Scheme, e.g. `\"https\"`. Always lower-case.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "query": {
+              "ty": {
+                "Alias": {
+                  "mangled": "submilli:url#Query",
+                  "package": "submilli:url",
+                  "name": "Query",
+                  "args": [],
+                  "ty": {
+                    "InterfaceRef": {
+                      "mangled": "submilli:prelude#Map",
+                      "package": "submilli:prelude",
+                      "name": "Map",
+                      "args": [
+                        "String",
+                        "String"
+                      ]
+                    }
+                  }
+                }
+              },
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967292,
+                  "start": 0,
+                  "end": 152
+                },
+                "summary": "Query parameters as a `Query` (`Map<string, string>`). Empty map when no `?` segment is present. Multi-value parameters keep the last occurrence.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            }
+          },
+          "index": null,
+          "dispatch": "Direct",
+          "doc": {
+            "span": {
+              "file": 4294967292,
+              "start": 0,
+              "end": 128
+            },
+            "summary": "Parsed URL parts — the return type of `parse`. Constructed only by `parse`; user code reads fields via property access.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    }
+  },
+  "shapes": [],
+  "namespaces": {}
+}

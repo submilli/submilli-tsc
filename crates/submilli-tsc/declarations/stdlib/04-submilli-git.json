@@ -1,0 +1,1304 @@
+{
+  "package_name": "submilli:git",
+  "values": {},
+  "types": {
+    "Repository": {
+      "name": "Repository",
+      "mangled_name": "submilli:git#Repository",
+      "declaration_span": {
+        "file": 4294967276,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Class": {
+          "generics": [],
+          "fields": {
+            "path": {
+              "ty": "String",
+              "visibility": "Private",
+              "readonly": true,
+              "optional": false,
+              "doc": null
+            }
+          },
+          "methods": {
+            "add": {
+              "optional": false,
+              "generics": [],
+              "params": [
+                {
+                  "name": "paths",
+                  "ty": {
+                    "Array": "String"
+                  },
+                  "default": null,
+                  "optional": false,
+                  "rest": false
+                }
+              ],
+              "ret": "Void",
+              "predicate": null,
+              "doc": {
+                "span": {
+                  "file": 4294967276,
+                  "start": 0,
+                  "end": 92
+                },
+                "summary": "Stage explicit files or directories, including deletions. Use . for the working tree.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "addRemote": {
+              "optional": false,
+              "generics": [],
+              "params": [
+                {
+                  "name": "name",
+                  "ty": "String",
+                  "default": null,
+                  "optional": false,
+                  "rest": false
+                },
+                {
+                  "name": "url",
+                  "ty": "String",
+                  "default": null,
+                  "optional": false,
+                  "rest": false
+                }
+              ],
+              "ret": "Void",
+              "predicate": null,
+              "doc": {
+                "span": {
+                  "file": 4294967276,
+                  "start": 0,
+                  "end": 64
+                },
+                "summary": "Add a named HTTPS remote, for example origin or upstream.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "branches": {
+              "optional": false,
+              "generics": [],
+              "params": [],
+              "ret": {
+                "Array": {
+                  "Object": {
+                    "fields": {
+                      "current": {
+                        "ty": "Boolean",
+                        "optional": false,
+                        "readonly": false,
+                        "method": false
+                      },
+                      "id": {
+                        "ty": "String",
+                        "optional": false,
+                        "readonly": false,
+                        "method": false
+                      },
+                      "name": {
+                        "ty": "String",
+                        "optional": false,
+                        "readonly": false,
+                        "method": false
+                      }
+                    },
+                    "index": null
+                  }
+                }
+              },
+              "predicate": null,
+              "doc": {
+                "span": {
+                  "file": 4294967276,
+                  "start": 0,
+                  "end": 27
+                },
+                "summary": "List local branches.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "commit": {
+              "optional": false,
+              "generics": [],
+              "params": [
+                {
+                  "name": "message",
+                  "ty": "String",
+                  "default": null,
+                  "optional": false,
+                  "rest": false
+                }
+              ],
+              "ret": "String",
+              "predicate": null,
+              "doc": {
+                "span": {
+                  "file": 4294967276,
+                  "start": 0,
+                  "end": 165
+                },
+                "summary": "Commit staged changes with Blueprint identity and return the commit ID. Empty commits are refused.",
+                "params": [],
+                "returns": null,
+                "capabilities": [
+                  {
+                    "tag_span": {
+                      "file": 4294967276,
+                      "start": 106,
+                      "end": 117
+                    },
+                    "capability": "git.commit",
+                    "capability_span": {
+                      "file": 4294967276,
+                      "start": 118,
+                      "end": 128
+                    },
+                    "bindings": [
+                      {
+                        "field": "path",
+                        "field_span": {
+                          "file": 4294967276,
+                          "start": 131,
+                          "end": 135
+                        },
+                        "kind": {
+                          "Type": {
+                            "name": "string",
+                            "span": {
+                              "file": 4294967276,
+                              "start": 137,
+                              "end": 143
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "field": "branch",
+                        "field_span": {
+                          "file": 4294967276,
+                          "start": 145,
+                          "end": 151
+                        },
+                        "kind": {
+                          "Type": {
+                            "name": "string",
+                            "span": {
+                              "file": 4294967276,
+                              "start": 153,
+                              "end": 159
+                            }
+                          }
+                        }
+                      }
+                    ],
+                    "description": "",
+                    "diagnostics": []
+                  }
+                ],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "createBranch": {
+              "optional": false,
+              "generics": [],
+              "params": [
+                {
+                  "name": "name",
+                  "ty": "String",
+                  "default": null,
+                  "optional": false,
+                  "rest": false
+                },
+                {
+                  "name": "start",
+                  "ty": "String",
+                  "default": {
+                    "String": "HEAD"
+                  },
+                  "optional": true,
+                  "rest": false
+                }
+              ],
+              "ret": "Void",
+              "predicate": null,
+              "doc": {
+                "span": {
+                  "file": 4294967276,
+                  "start": 0,
+                  "end": 62
+                },
+                "summary": "Create a branch without overwriting an existing branch.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "diff": {
+              "optional": false,
+              "generics": [],
+              "params": [
+                {
+                  "name": "options",
+                  "ty": {
+                    "Union": [
+                      "Undefined",
+                      {
+                        "Object": {
+                          "fields": {
+                            "from": {
+                              "ty": "String",
+                              "optional": true,
+                              "readonly": false,
+                              "method": false
+                            },
+                            "mode": {
+                              "ty": "String",
+                              "optional": true,
+                              "readonly": false,
+                              "method": false
+                            },
+                            "to": {
+                              "ty": "String",
+                              "optional": true,
+                              "readonly": false,
+                              "method": false
+                            }
+                          },
+                          "index": null
+                        }
+                      }
+                    ]
+                  },
+                  "default": "Undefined",
+                  "optional": true,
+                  "rest": false
+                }
+              ],
+              "ret": {
+                "Object": {
+                  "fields": {
+                    "binaryPaths": {
+                      "ty": {
+                        "Array": "String"
+                      },
+                      "optional": false,
+                      "readonly": false,
+                      "method": false
+                    },
+                    "patch": {
+                      "ty": "String",
+                      "optional": false,
+                      "readonly": false,
+                      "method": false
+                    }
+                  },
+                  "index": null
+                }
+              },
+              "predicate": null,
+              "doc": {
+                "span": {
+                  "file": 4294967276,
+                  "start": 0,
+                  "end": 114
+                },
+                "summary": "Compare working (default), staged, or refs (requires from and to). Bounded patches and binary path markers.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "fetch": {
+              "optional": false,
+              "generics": [],
+              "params": [
+                {
+                  "name": "remote",
+                  "ty": "String",
+                  "default": {
+                    "String": "origin"
+                  },
+                  "optional": true,
+                  "rest": false
+                },
+                {
+                  "name": "branch",
+                  "ty": "String",
+                  "default": {
+                    "String": ""
+                  },
+                  "optional": true,
+                  "rest": false
+                }
+              ],
+              "ret": {
+                "Object": {
+                  "fields": {
+                    "branches": {
+                      "ty": {
+                        "Array": "String"
+                      },
+                      "optional": false,
+                      "readonly": false,
+                      "method": false
+                    }
+                  },
+                  "index": null
+                }
+              },
+              "predicate": null,
+              "doc": {
+                "span": {
+                  "file": 4294967276,
+                  "start": 0,
+                  "end": 266
+                },
+                "summary": "Fetch remote-tracking branches. Empty branch requests every remote branch; every selected branch must be authorized. GIT_TOKEN is optional for public repositories.",
+                "params": [],
+                "returns": null,
+                "capabilities": [
+                  {
+                    "tag_span": {
+                      "file": 4294967276,
+                      "start": 171,
+                      "end": 182
+                    },
+                    "capability": "git.fetch",
+                    "capability_span": {
+                      "file": 4294967276,
+                      "start": 183,
+                      "end": 192
+                    },
+                    "bindings": [
+                      {
+                        "field": "path",
+                        "field_span": {
+                          "file": 4294967276,
+                          "start": 195,
+                          "end": 199
+                        },
+                        "kind": {
+                          "Type": {
+                            "name": "string",
+                            "span": {
+                              "file": 4294967276,
+                              "start": 201,
+                              "end": 207
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "field": "remoteName",
+                        "field_span": {
+                          "file": 4294967276,
+                          "start": 209,
+                          "end": 219
+                        },
+                        "kind": {
+                          "Parameter": {
+                            "param": "remote",
+                            "path": [],
+                            "span": {
+                              "file": 4294967276,
+                              "start": 221,
+                              "end": 228
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "field": "remote",
+                        "field_span": {
+                          "file": 4294967276,
+                          "start": 230,
+                          "end": 236
+                        },
+                        "kind": {
+                          "Type": {
+                            "name": "string",
+                            "span": {
+                              "file": 4294967276,
+                              "start": 238,
+                              "end": 244
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "field": "branch",
+                        "field_span": {
+                          "file": 4294967276,
+                          "start": 246,
+                          "end": 252
+                        },
+                        "kind": {
+                          "Type": {
+                            "name": "string",
+                            "span": {
+                              "file": 4294967276,
+                              "start": 254,
+                              "end": 260
+                            }
+                          }
+                        }
+                      }
+                    ],
+                    "description": "",
+                    "diagnostics": []
+                  }
+                ],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "log": {
+              "optional": false,
+              "generics": [],
+              "params": [
+                {
+                  "name": "options",
+                  "ty": {
+                    "Union": [
+                      "Undefined",
+                      {
+                        "Object": {
+                          "fields": {
+                            "limit": {
+                              "ty": "Number",
+                              "optional": true,
+                              "readonly": false,
+                              "method": false
+                            },
+                            "offset": {
+                              "ty": "Number",
+                              "optional": true,
+                              "readonly": false,
+                              "method": false
+                            }
+                          },
+                          "index": null
+                        }
+                      }
+                    ]
+                  },
+                  "default": "Undefined",
+                  "optional": true,
+                  "rest": false
+                }
+              ],
+              "ret": {
+                "Object": {
+                  "fields": {
+                    "commits": {
+                      "ty": {
+                        "Array": {
+                          "Object": {
+                            "fields": {
+                              "authorEmail": {
+                                "ty": "String",
+                                "optional": false,
+                                "readonly": false,
+                                "method": false
+                              },
+                              "authorName": {
+                                "ty": "String",
+                                "optional": false,
+                                "readonly": false,
+                                "method": false
+                              },
+                              "id": {
+                                "ty": "String",
+                                "optional": false,
+                                "readonly": false,
+                                "method": false
+                              },
+                              "message": {
+                                "ty": "String",
+                                "optional": false,
+                                "readonly": false,
+                                "method": false
+                              }
+                            },
+                            "index": null
+                          }
+                        }
+                      },
+                      "optional": false,
+                      "readonly": false,
+                      "method": false
+                    },
+                    "nextOffset": {
+                      "ty": "Number",
+                      "optional": true,
+                      "readonly": false,
+                      "method": false
+                    }
+                  },
+                  "index": null
+                }
+              },
+              "predicate": null,
+              "doc": {
+                "span": {
+                  "file": 4294967276,
+                  "start": 0,
+                  "end": 114
+                },
+                "summary": "Read history, default 50 commits; limit 1..1000, nonnegative integer offset. Traversal is resource-bounded.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "pull": {
+              "optional": false,
+              "generics": [],
+              "params": [
+                {
+                  "name": "remote",
+                  "ty": "String",
+                  "default": {
+                    "String": "origin"
+                  },
+                  "optional": true,
+                  "rest": false
+                },
+                {
+                  "name": "branch",
+                  "ty": "String",
+                  "default": {
+                    "String": ""
+                  },
+                  "optional": true,
+                  "rest": false
+                }
+              ],
+              "ret": {
+                "Object": {
+                  "fields": {
+                    "current": {
+                      "ty": "String",
+                      "optional": false,
+                      "readonly": false,
+                      "method": false
+                    },
+                    "previous": {
+                      "ty": "String",
+                      "optional": false,
+                      "readonly": false,
+                      "method": false
+                    }
+                  },
+                  "index": null
+                }
+              },
+              "predicate": null,
+              "doc": {
+                "span": {
+                  "file": 4294967276,
+                  "start": 0,
+                  "end": 205
+                },
+                "summary": "Fetch and fast-forward the current branch under git.fetch. Divergence and dirty worktrees are refused.",
+                "params": [],
+                "returns": null,
+                "capabilities": [
+                  {
+                    "tag_span": {
+                      "file": 4294967276,
+                      "start": 110,
+                      "end": 121
+                    },
+                    "capability": "git.fetch",
+                    "capability_span": {
+                      "file": 4294967276,
+                      "start": 122,
+                      "end": 131
+                    },
+                    "bindings": [
+                      {
+                        "field": "path",
+                        "field_span": {
+                          "file": 4294967276,
+                          "start": 134,
+                          "end": 138
+                        },
+                        "kind": {
+                          "Type": {
+                            "name": "string",
+                            "span": {
+                              "file": 4294967276,
+                              "start": 140,
+                              "end": 146
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "field": "remoteName",
+                        "field_span": {
+                          "file": 4294967276,
+                          "start": 148,
+                          "end": 158
+                        },
+                        "kind": {
+                          "Parameter": {
+                            "param": "remote",
+                            "path": [],
+                            "span": {
+                              "file": 4294967276,
+                              "start": 160,
+                              "end": 167
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "field": "remote",
+                        "field_span": {
+                          "file": 4294967276,
+                          "start": 169,
+                          "end": 175
+                        },
+                        "kind": {
+                          "Type": {
+                            "name": "string",
+                            "span": {
+                              "file": 4294967276,
+                              "start": 177,
+                              "end": 183
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "field": "branch",
+                        "field_span": {
+                          "file": 4294967276,
+                          "start": 185,
+                          "end": 191
+                        },
+                        "kind": {
+                          "Type": {
+                            "name": "string",
+                            "span": {
+                              "file": 4294967276,
+                              "start": 193,
+                              "end": 199
+                            }
+                          }
+                        }
+                      }
+                    ],
+                    "description": "",
+                    "diagnostics": []
+                  }
+                ],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "remotes": {
+              "optional": false,
+              "generics": [],
+              "params": [],
+              "ret": {
+                "Array": {
+                  "Object": {
+                    "fields": {
+                      "name": {
+                        "ty": "String",
+                        "optional": false,
+                        "readonly": false,
+                        "method": false
+                      },
+                      "url": {
+                        "ty": "String",
+                        "optional": false,
+                        "readonly": false,
+                        "method": false
+                      }
+                    },
+                    "index": null
+                  }
+                }
+              },
+              "predicate": null,
+              "doc": {
+                "span": {
+                  "file": 4294967276,
+                  "start": 0,
+                  "end": 46
+                },
+                "summary": "List named remotes without credentials.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "setRemoteUrl": {
+              "optional": false,
+              "generics": [],
+              "params": [
+                {
+                  "name": "name",
+                  "ty": "String",
+                  "default": null,
+                  "optional": false,
+                  "rest": false
+                },
+                {
+                  "name": "url",
+                  "ty": "String",
+                  "default": null,
+                  "optional": false,
+                  "rest": false
+                }
+              ],
+              "ret": "Void",
+              "predicate": null,
+              "doc": {
+                "span": {
+                  "file": 4294967276,
+                  "start": 0,
+                  "end": 45
+                },
+                "summary": "Update an existing remote's HTTPS URL.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "show": {
+              "optional": false,
+              "generics": [],
+              "params": [
+                {
+                  "name": "ref",
+                  "ty": "String",
+                  "default": null,
+                  "optional": false,
+                  "rest": false
+                },
+                {
+                  "name": "path",
+                  "ty": "String",
+                  "default": null,
+                  "optional": false,
+                  "rest": false
+                }
+              ],
+              "ret": "Uint8Array",
+              "predicate": null,
+              "doc": {
+                "span": {
+                  "file": 4294967276,
+                  "start": 0,
+                  "end": 37
+                },
+                "summary": "Read file bytes from a commit.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "status": {
+              "optional": false,
+              "generics": [],
+              "params": [],
+              "ret": {
+                "Object": {
+                  "fields": {
+                    "branch": {
+                      "ty": "String",
+                      "optional": true,
+                      "readonly": false,
+                      "method": false
+                    },
+                    "clean": {
+                      "ty": "Boolean",
+                      "optional": false,
+                      "readonly": false,
+                      "method": false
+                    },
+                    "entries": {
+                      "ty": {
+                        "Array": {
+                          "Object": {
+                            "fields": {
+                              "path": {
+                                "ty": "String",
+                                "optional": false,
+                                "readonly": false,
+                                "method": false
+                              },
+                              "staged": {
+                                "ty": "String",
+                                "optional": false,
+                                "readonly": false,
+                                "method": false
+                              },
+                              "unstaged": {
+                                "ty": "String",
+                                "optional": false,
+                                "readonly": false,
+                                "method": false
+                              },
+                              "untracked": {
+                                "ty": "Boolean",
+                                "optional": false,
+                                "readonly": false,
+                                "method": false
+                              }
+                            },
+                            "index": null
+                          }
+                        }
+                      },
+                      "optional": false,
+                      "readonly": false,
+                      "method": false
+                    }
+                  },
+                  "index": null
+                }
+              },
+              "predicate": null,
+              "doc": {
+                "span": {
+                  "file": 4294967276,
+                  "start": 0,
+                  "end": 52
+                },
+                "summary": "Inspect staged, unstaged and untracked paths.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "switchBranch": {
+              "optional": false,
+              "generics": [],
+              "params": [
+                {
+                  "name": "name",
+                  "ty": "String",
+                  "default": null,
+                  "optional": false,
+                  "rest": false
+                }
+              ],
+              "ret": "Void",
+              "predicate": null,
+              "doc": {
+                "span": {
+                  "file": 4294967276,
+                  "start": 0,
+                  "end": 71
+                },
+                "summary": "Switch local branches; requires a completely clean working tree.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            }
+          },
+          "method_visibility": {},
+          "accessors": [],
+          "constructor": [
+            {
+              "name": "path",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "statics": {
+            "clone": {
+              "optional": false,
+              "generics": [],
+              "params": [
+                {
+                  "name": "url",
+                  "ty": "String",
+                  "default": null,
+                  "optional": false,
+                  "rest": false
+                },
+                {
+                  "name": "path",
+                  "ty": "String",
+                  "default": null,
+                  "optional": false,
+                  "rest": false
+                },
+                {
+                  "name": "options",
+                  "ty": {
+                    "Union": [
+                      "Undefined",
+                      {
+                        "Object": {
+                          "fields": {
+                            "branch": {
+                              "ty": "String",
+                              "optional": true,
+                              "readonly": false,
+                              "method": false
+                            }
+                          },
+                          "index": null
+                        }
+                      }
+                    ]
+                  },
+                  "default": "Undefined",
+                  "optional": true,
+                  "rest": false
+                }
+              ],
+              "ret": {
+                "ClassRef": {
+                  "mangled": "submilli:git#Repository",
+                  "package": "submilli:git",
+                  "name": "Repository",
+                  "args": []
+                }
+              },
+              "predicate": null,
+              "doc": {
+                "span": {
+                  "file": 4294967276,
+                  "start": 0,
+                  "end": 262
+                },
+                "summary": "Clone HTTPS into an empty VFS directory, following remote HEAD unless branch is specified. Requires only git.clone; authentication uses host-only GIT_TOKEN when needed.",
+                "params": [],
+                "returns": null,
+                "capabilities": [
+                  {
+                    "tag_span": {
+                      "file": 4294967276,
+                      "start": 176,
+                      "end": 187
+                    },
+                    "capability": "git.clone",
+                    "capability_span": {
+                      "file": 4294967276,
+                      "start": 188,
+                      "end": 197
+                    },
+                    "bindings": [
+                      {
+                        "field": "path",
+                        "field_span": {
+                          "file": 4294967276,
+                          "start": 200,
+                          "end": 204
+                        },
+                        "kind": {
+                          "Parameter": {
+                            "param": "path",
+                            "path": [],
+                            "span": {
+                              "file": 4294967276,
+                              "start": 200,
+                              "end": 204
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "field": "remote",
+                        "field_span": {
+                          "file": 4294967276,
+                          "start": 206,
+                          "end": 212
+                        },
+                        "kind": {
+                          "Parameter": {
+                            "param": "url",
+                            "path": [],
+                            "span": {
+                              "file": 4294967276,
+                              "start": 214,
+                              "end": 218
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "field": "remoteName",
+                        "field_span": {
+                          "file": 4294967276,
+                          "start": 220,
+                          "end": 230
+                        },
+                        "kind": {
+                          "Literal": {
+                            "value": {
+                              "String": "origin"
+                            },
+                            "span": {
+                              "file": 4294967276,
+                              "start": 232,
+                              "end": 240
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "field": "branch",
+                        "field_span": {
+                          "file": 4294967276,
+                          "start": 242,
+                          "end": 248
+                        },
+                        "kind": {
+                          "Type": {
+                            "name": "string",
+                            "span": {
+                              "file": 4294967276,
+                              "start": 250,
+                              "end": 256
+                            }
+                          }
+                        }
+                      }
+                    ],
+                    "description": "",
+                    "diagnostics": []
+                  }
+                ],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "init": {
+              "optional": false,
+              "generics": [],
+              "params": [
+                {
+                  "name": "path",
+                  "ty": "String",
+                  "default": null,
+                  "optional": false,
+                  "rest": false
+                },
+                {
+                  "name": "options",
+                  "ty": {
+                    "Union": [
+                      "Undefined",
+                      {
+                        "Object": {
+                          "fields": {
+                            "branch": {
+                              "ty": "String",
+                              "optional": true,
+                              "readonly": false,
+                              "method": false
+                            }
+                          },
+                          "index": null
+                        }
+                      }
+                    ]
+                  },
+                  "default": "Undefined",
+                  "optional": true,
+                  "rest": false
+                }
+              ],
+              "ret": {
+                "ClassRef": {
+                  "mangled": "submilli:git#Repository",
+                  "package": "submilli:git",
+                  "name": "Repository",
+                  "args": []
+                }
+              },
+              "predicate": null,
+              "doc": {
+                "span": {
+                  "file": 4294967276,
+                  "start": 0,
+                  "end": 119
+                },
+                "summary": "Initialize a repository, default branch main. Requires blueprint Git identity.",
+                "params": [],
+                "returns": null,
+                "capabilities": [
+                  {
+                    "tag_span": {
+                      "file": 4294967276,
+                      "start": 86,
+                      "end": 97
+                    },
+                    "capability": "git.init",
+                    "capability_span": {
+                      "file": 4294967276,
+                      "start": 98,
+                      "end": 106
+                    },
+                    "bindings": [
+                      {
+                        "field": "path",
+                        "field_span": {
+                          "file": 4294967276,
+                          "start": 109,
+                          "end": 113
+                        },
+                        "kind": {
+                          "Parameter": {
+                            "param": "path",
+                            "path": [],
+                            "span": {
+                              "file": 4294967276,
+                              "start": 109,
+                              "end": 113
+                            }
+                          }
+                        }
+                      }
+                    ],
+                    "description": "",
+                    "diagnostics": []
+                  }
+                ],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "open": {
+              "optional": false,
+              "generics": [],
+              "params": [
+                {
+                  "name": "path",
+                  "ty": "String",
+                  "default": null,
+                  "optional": false,
+                  "rest": false
+                }
+              ],
+              "ret": {
+                "ClassRef": {
+                  "mangled": "submilli:git#Repository",
+                  "package": "submilli:git",
+                  "name": "Repository",
+                  "args": []
+                }
+              },
+              "predicate": null,
+              "doc": {
+                "span": {
+                  "file": 4294967276,
+                  "start": 0,
+                  "end": 106
+                },
+                "summary": "Open an ordinary repository under the VFS root. Gated operations check the current caller's grants.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            }
+          },
+          "static_visibility": {},
+          "static_fields": {},
+          "extends": null,
+          "implements": [],
+          "doc": {
+            "span": {
+              "file": 4294967276,
+              "start": 0,
+              "end": 142
+            },
+            "summary": "A repository under the VFS root. Construct to open an existing repository, or use Repository.open, Repository.init or Repository.clone.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    }
+  },
+  "shapes": [],
+  "namespaces": {}
+}

@@ -1,0 +1,2242 @@
+//! The round trip of the runtime's declarations (INT-002 acceptance): every
+//! value, type and namespace of the prelude, the host packages and the
+//! standard library is rendered, read by the pin's checker, found again
+//! through the side table, and its checker types are lowered back to the
+//! contract's `Type`, which must equal the declaration's. What the checker
+//! cannot carry (parameter defaults, dispatch, `intrinsic`, doc comments,
+//! spans, a class's `implements` and narrowing checks) stays in the side
+//! table and is not compared.
+//!
+//! The lowering here reads checker types by their structure: flags,
+//! literals, unions, type references (to arrays, tuples, and the rendered
+//! interfaces and classes, named by the side table), aliases (an alias
+//! being expanded is an `AliasRef` below itself, as upstream writes a
+//! recursion back-edge), function and object types.
+
+use std::collections::BTreeMap;
+
+use submilli_tsc_contract::types::LiteralF64;
+use submilli_tsc_contract::{
+    ClassExtends, IndexSignature, MangledName, MethodSig, ObjectField, Package, PackageDeclaration,
+    Param, PropertySig, TupleType, Type, TypeKind, TypePredicate, ValueKind,
+};
+
+use super::{Entry, GlobalScope, RuntimeDeclarations, Symbol, path_of};
+use crate::ast::Ast;
+use crate::boundary;
+use crate::checker::Checker;
+use crate::front_end::{Library, literal_text, program_options};
+use crate::prelude::{Node, SignatureKind, SymbolId, SyntaxKind, TypeFlags, TypeId};
+use crate::program::{self, CheckerPool, Program};
+
+/// A lowered member signature: generics, parameters (name, type, optional,
+/// rest), return type and predicate.
+type Lowered = (
+    Vec<String>,
+    Vec<(String, Type, bool, bool)>,
+    Type,
+    Option<TypePredicate>,
+);
+
+struct Lowerer<'s, 'd, 'c, 'a> {
+    scope: &'s GlobalScope<'d>,
+    ast: &'a Ast,
+    checker: &'c mut Checker<'a>,
+    /// The file index of each rendered file's syntax tree.
+    files: BTreeMap<Node, usize>,
+    /// Aliases being expanded.
+    expanding: Vec<SymbolId>,
+}
+
+impl<'s, 'd, 'c, 'a> Lowerer<'s, 'd, 'c, 'a> {
+    /// The entry a symbol's first rendered declaration stands for, and the
+    /// file it is in.
+    fn entry_of_symbol(&mut self, symbol: SymbolId) -> Option<(usize, Vec<String>, Entry<'d>)> {
+        let symbol = self.checker.get_merged_symbol(symbol);
+        let declarations = self.checker.sym(symbol).declarations.clone();
+        for declaration in declarations {
+            let file = crate::ast::get_source_file_of_node(self.ast, declaration);
+            let Some(&index) = self.files.get(&file) else {
+                continue;
+            };
+            let Some((path, meaning)) = path_of(self.ast, declaration) else {
+                continue;
+            };
+            if let Some(entry) = self.scope.entries().at(index, &path, meaning) {
+                return Some((index, path, *entry));
+            }
+        }
+        None
+    }
+
+    fn named(&mut self, symbol: SymbolId) -> Option<(MangledName, Package, String, bool, bool)> {
+        let (_, _, entry) = self.entry_of_symbol(symbol)?;
+        let Symbol::Type(type_symbol) = entry.symbol else {
+            return None;
+        };
+        let class = matches!(type_symbol.kind, TypeKind::Class { .. });
+        let alias = matches!(type_symbol.kind, TypeKind::Alias { .. });
+        Some((
+            type_symbol.mangled_name.clone(),
+            Package(entry.package.to_string()),
+            type_symbol.name.clone(),
+            class,
+            alias,
+        ))
+    }
+
+    fn lower(&mut self, t: TypeId) -> Type {
+        if let Some(alias) = self.checker.ty(t).alias.clone() {
+            let args: Vec<Type> = alias
+                .type_arguments
+                .iter()
+                .map(|arg| self.lower(*arg))
+                .collect();
+            if let Some((mangled, package, name, _, true)) = self.named(alias.symbol) {
+                if self.expanding.contains(&alias.symbol) {
+                    return Type::AliasRef {
+                        mangled,
+                        package,
+                        name,
+                        args,
+                    };
+                }
+                self.expanding.push(alias.symbol);
+                let ty = self.lower_structure(t);
+                self.expanding.pop();
+                return Type::Alias {
+                    mangled,
+                    package,
+                    name,
+                    args,
+                    ty: Box::new(ty),
+                };
+            }
+        }
+        self.lower_structure(t)
+    }
+
+    fn lower_structure(&mut self, t: TypeId) -> Type {
+        let flags = self.checker.ty(t).flags;
+        if flags.intersects(TypeFlags::ANY) {
+            return Type::Error;
+        }
+        if flags.intersects(TypeFlags::UNKNOWN) {
+            return Type::Unknown;
+        }
+        if flags.intersects(TypeFlags::STRING) {
+            return Type::String;
+        }
+        if flags.intersects(TypeFlags::NUMBER) {
+            return Type::Number;
+        }
+        if flags.intersects(TypeFlags::BIG_INT) {
+            return Type::BigInt;
+        }
+        if flags.intersects(TypeFlags::BOOLEAN) {
+            return Type::Boolean;
+        }
+        if flags.intersects(TypeFlags::VOID) {
+            return Type::Void;
+        }
+        if flags.intersects(TypeFlags::UNDEFINED) {
+            return Type::Undefined;
+        }
+        if flags.intersects(TypeFlags::NULL) {
+            return Type::Null;
+        }
+        if flags.intersects(TypeFlags::NEVER) {
+            return Type::Never;
+        }
+        if flags.intersects(TypeFlags::NON_PRIMITIVE) {
+            return Type::NonPrimitive;
+        }
+        if flags.intersects(TypeFlags::ENUM | TypeFlags::ENUM_LITERAL) {
+            return self.lower_enum(t);
+        }
+        if flags.intersects(TypeFlags::BOOLEAN_LITERAL) {
+            return Type::BooleanLiteral(
+                t == self.checker.true_type || t == self.checker.regular_true_type,
+            );
+        }
+        if flags.intersects(
+            TypeFlags::STRING_LITERAL | TypeFlags::NUMBER_LITERAL | TypeFlags::BIG_INT_LITERAL,
+        ) {
+            return match self.checker.ty(t).as_literal_type().value.clone() {
+                Some(crate::checker::LiteralValue::String(text)) => {
+                    Type::StringLiteral(literal_text(&text))
+                }
+                Some(crate::checker::LiteralValue::Number(number)) => {
+                    Type::NumberLiteral(LiteralF64(number.0))
+                }
+                Some(crate::checker::LiteralValue::PseudoBigInt(value)) => {
+                    Type::BigIntLiteral(value.to_string())
+                }
+                other => panic!("literal {other:?}"),
+            };
+        }
+        if flags.intersects(TypeFlags::TYPE_PARAMETER) {
+            let symbol = self.checker.ty(t).symbol;
+            return Type::TypeVar(
+                self.ast
+                    .names
+                    .text(&self.checker.sym(symbol).name)
+                    .to_string(),
+            );
+        }
+        if flags.intersects(TypeFlags::UNION) {
+            let members = self
+                .checker
+                .ty(t)
+                .as_union_type()
+                .union_or_intersection
+                .types()
+                .to_vec();
+            return Type::union(
+                members
+                    .into_iter()
+                    .map(|member| self.lower(member))
+                    .collect(),
+            );
+        }
+        if flags.intersects(TypeFlags::TEMPLATE_LITERAL) {
+            let template = self.checker.ty(t).as_template_literal_type().clone();
+            return Type::TemplateLiteral {
+                parts: template
+                    .texts()
+                    .iter()
+                    .map(|text| literal_text(text))
+                    .collect(),
+                substitutions: template.types.iter().map(|ty| self.lower(*ty)).collect(),
+            };
+        }
+        if flags.intersects(TypeFlags::OBJECT) {
+            return self.lower_object(t);
+        }
+        if flags.intersects(TypeFlags::INTERSECTION) {
+            // `{ fields } & { [key in string]: V }` (`render::object_type`).
+            let members = self
+                .checker
+                .ty(t)
+                .as_intersection_type()
+                .union_or_intersection
+                .types()
+                .to_vec();
+            let mut fields = BTreeMap::new();
+            let mut index = None;
+            for member in members {
+                match self.lower(member) {
+                    Type::Object {
+                        fields: own,
+                        index: own_index,
+                    } => {
+                        fields.extend(own);
+                        index = own_index.or(index);
+                    }
+                    other => panic!("an intersection with {other:?}"),
+                }
+            }
+            return Type::Object { fields, index };
+        }
+        panic!("a type of flags {flags:?}");
+    }
+
+    /// An enum (`E`) or one of its members (`E.A`).
+    fn lower_enum(&mut self, t: TypeId) -> Type {
+        let symbol = self.checker.ty(t).symbol;
+        let member = self
+            .checker
+            .sym(symbol)
+            .flags
+            .intersects(crate::prelude::SymbolFlags::ENUM_MEMBER);
+        let enum_symbol = if member {
+            self.checker.sym(symbol).parent
+        } else {
+            symbol
+        };
+        let (_, _, entry) = self.entry_of_symbol(enum_symbol).expect("a rendered enum");
+        let Symbol::Type(enum_type) = entry.symbol else {
+            panic!("an enum entry");
+        };
+        let mangled = enum_type.mangled_name.clone();
+        let package = Package(entry.package.to_string());
+        let name = enum_type.name.clone();
+        let member_name = || {
+            self.ast
+                .names
+                .text(&self.checker.sym(symbol).name)
+                .to_string()
+        };
+        match &enum_type.kind {
+            TypeKind::NumberEnum { variants, .. } => Type::NumberEnum {
+                member: member.then(|| {
+                    let name = member_name();
+                    let value = variants
+                        .iter()
+                        .find(|(variant, _)| *variant == name)
+                        .map_or(f64::NAN, |(_, value)| *value);
+                    submilli_tsc_contract::types::EnumMember::new(
+                        &name,
+                        LiteralF64(value),
+                        variants.len(),
+                    )
+                }),
+                mangled,
+                package,
+                name,
+            },
+            TypeKind::StringEnum { variants, .. } => Type::StringEnum {
+                member: member.then(|| {
+                    let name = member_name();
+                    let value = variants
+                        .iter()
+                        .find(|(variant, _)| *variant == name)
+                        .map_or(String::new(), |(_, value)| value.clone());
+                    submilli_tsc_contract::types::EnumMember::new(&name, value, variants.len())
+                }),
+                mangled,
+                package,
+                name,
+            },
+            other => panic!("an enum's kind {other:?}"),
+        }
+    }
+
+    fn lower_object(&mut self, t: TypeId) -> Type {
+        let object_flags = self.checker.ty(t).object_flags;
+        if object_flags.intersects(crate::prelude::ObjectFlags::REFERENCE) {
+            let target = self.checker.ty(t).target();
+            let args: Vec<TypeId> = self.checker.get_type_arguments(t).to_vec();
+            if target == self.checker.global_array_type {
+                return Type::Array(Box::new(self.lower(args[0])));
+            }
+            if target == self.checker.global_readonly_array_type {
+                return Type::Readonly(Box::new(Type::Array(Box::new(self.lower(args[0])))));
+            }
+            if self
+                .checker
+                .ty(target)
+                .object_flags
+                .intersects(crate::prelude::ObjectFlags::TUPLE)
+            {
+                let tuple = self.checker.ty(target).as_tuple_type().clone();
+                let elements: Vec<Type> = args
+                    .iter()
+                    .take(tuple.element_infos.len())
+                    .map(|arg| self.lower(*arg))
+                    .collect();
+                let optional = tuple
+                    .element_infos
+                    .iter()
+                    .filter(|info| {
+                        info.flags
+                            .intersects(crate::prelude::ElementFlags::OPTIONAL)
+                    })
+                    .count();
+                let lowered = Type::Tuple(TupleType { elements, optional });
+                return if tuple.readonly {
+                    Type::Readonly(Box::new(lowered))
+                } else {
+                    lowered
+                };
+            }
+            return self.lower_named(target, &args);
+        }
+        if object_flags.intersects(crate::prelude::ObjectFlags::CLASS_OR_INTERFACE) {
+            return self.lower_named(t, &[]);
+        }
+        // An anonymous object or function type, or a mapped type.
+        let calls = self
+            .checker
+            .get_signatures_of_type(t, SignatureKind::CALL)
+            .to_vec();
+        let properties = self.checker.get_properties_of_type(t).to_vec();
+        let indexes = self.checker.get_index_infos_of_type(t).to_vec();
+        if properties.is_empty() && indexes.is_empty() && calls.len() == 1 {
+            let declaration = self.checker.sig(calls[0]).declaration;
+            return self.function_type(declaration);
+        }
+        let mapped = object_flags.intersects(crate::prelude::ObjectFlags::MAPPED);
+        let mut fields = BTreeMap::new();
+        for property in properties {
+            let (name, field) = self.object_field(property);
+            fields.insert(name, field);
+        }
+        let index = indexes.first().map(|index| {
+            let info = self.checker.index_info(*index).clone();
+            let key = self.lower(info.key_type);
+            IndexSignature {
+                string_keyof_includes_number: !mapped && key == Type::String,
+                key: Box::new(key),
+                value: Box::new(self.lower(info.value_type)),
+                readonly: info.is_readonly,
+            }
+        });
+        Type::Object { fields, index }
+    }
+
+    /// A reference to a rendered interface or class, by the side table.
+    fn lower_named(&mut self, target: TypeId, args: &[TypeId]) -> Type {
+        let symbol = self.checker.ty(target).symbol;
+        let name = self
+            .ast
+            .names
+            .text(&self.checker.sym(symbol).name)
+            .to_string();
+        let mut lowered_args: Vec<Type> = args.iter().map(|arg| self.lower(*arg)).collect();
+        // The views of read-only collections (`internal`).
+        if let Some((collection, _, _)) = super::render::READONLY_VIEWS
+            .iter()
+            .find(|(_, view, _)| *view == name)
+        {
+            let declarations = self.checker.sym(symbol).declarations.clone();
+            let internal = declarations.iter().all(|declaration| {
+                self.files
+                    .get(&crate::ast::get_source_file_of_node(self.ast, *declaration))
+                    == Some(&1)
+            });
+            if internal {
+                let generics = self.type_parameter_count(target);
+                lowered_args.truncate(generics);
+                let inner = Type::InterfaceRef {
+                    mangled: submilli_tsc_contract::mangle::prelude(collection),
+                    package: Package::prelude(),
+                    name: (*collection).to_string(),
+                    args: lowered_args,
+                };
+                return if *collection == "Array" {
+                    match inner {
+                        Type::InterfaceRef { mut args, .. } => {
+                            Type::Readonly(Box::new(Type::Array(Box::new(args.remove(0)))))
+                        }
+                        other => other,
+                    }
+                } else {
+                    Type::Readonly(Box::new(inner))
+                };
+            }
+        }
+        let Some((mangled, package, name, class, _)) = self.named(symbol) else {
+            panic!("a reference to `{name}`, which no entry declares");
+        };
+        if mangled == submilli_tsc_contract::mangle::prelude("Uint8Array") {
+            return Type::Uint8Array;
+        }
+        let generics = self.type_parameter_count(target);
+        // `Iterable`'s two parameters for the pin (`render::ITERABLE`).
+        let generics = if name == super::render::ITERABLE {
+            1
+        } else {
+            generics
+        };
+        lowered_args.truncate(generics);
+        if class {
+            Type::ClassRef {
+                mangled,
+                package,
+                name,
+                args: lowered_args,
+            }
+        } else {
+            Type::InterfaceRef {
+                mangled,
+                package,
+                name,
+                args: lowered_args,
+            }
+        }
+    }
+
+    fn type_parameter_count(&mut self, target: TypeId) -> usize {
+        let symbol = self.checker.ty(target).symbol;
+        let declarations = self.checker.sym(symbol).declarations.clone();
+        declarations
+            .first()
+            .map_or(0, |declaration| declaration.type_parameters(self.ast).len())
+    }
+
+    /// A property of an object type: its name and field, from its
+    /// declaration.
+    fn object_field(&mut self, property: SymbolId) -> (String, ObjectField) {
+        let name = self
+            .ast
+            .names
+            .text(&self.checker.sym(property).name)
+            .to_string();
+        let declaration = self.checker.sym(property).declarations[0];
+        let optional = declaration.question_token(self.ast).is_some();
+        let readonly = has_readonly(self.ast, declaration);
+        match declaration.kind(self.ast) {
+            SyntaxKind::MethodSignature => (
+                name,
+                ObjectField {
+                    ty: self.function_type(declaration),
+                    optional,
+                    readonly,
+                    method: true,
+                },
+            ),
+            _ => {
+                let ty = self.type_of_node(declaration.type_(self.ast));
+                (
+                    name,
+                    ObjectField {
+                        ty,
+                        optional,
+                        readonly,
+                        method: false,
+                    },
+                )
+            }
+        }
+    }
+
+    fn type_of_node(&mut self, node: Node) -> Type {
+        let t = self.checker.get_type_from_type_node(node);
+        self.lower(t)
+    }
+
+    /// The `Type::Function` of a signature declaration.
+    fn function_type(&mut self, declaration: Node) -> Type {
+        let (_, params, ret, predicate) = self.signature(declaration);
+        let has_rest = params.last().is_some_and(|(_, _, _, rest)| *rest);
+        let optional = params
+            .iter()
+            .filter(|(_, _, optional, _)| *optional)
+            .count();
+        Type::Function {
+            params: params.into_iter().map(|(_, ty, _, _)| ty).collect(),
+            optional,
+            ret: Box::new(ret),
+            predicate: predicate.map(Box::new),
+            has_rest,
+        }
+    }
+
+    /// A signature declaration's generics, parameters, return type and
+    /// predicate, from its syntax resolved by the checker.
+    fn signature(&mut self, declaration: Node) -> Lowered {
+        let generics = declaration
+            .type_parameters(self.ast)
+            .iter()
+            .map(|parameter| text_of_name(self.ast, parameter))
+            .collect();
+        let parameter_nodes: Vec<Node> = declaration.parameters(self.ast).iter().collect();
+        let mut params = Vec::new();
+        for parameter in &parameter_nodes {
+            let name = text_of_name(self.ast, *parameter);
+            let ty = self.type_of_node(parameter.type_(self.ast));
+            let rest = parameter.dot_dot_dot_token(self.ast).is_some();
+            let optional = parameter.question_token(self.ast).is_some();
+            params.push((name, ty, optional, rest));
+        }
+        let return_node = declaration.type_(self.ast);
+        let (ret, predicate) = if return_node.kind(self.ast) == SyntaxKind::TypePredicate {
+            let subject = text_of(self.ast, return_node.parameter_name(self.ast));
+            let index = parameter_nodes
+                .iter()
+                .position(|parameter| text_of_name(self.ast, *parameter) == subject)
+                .expect("the predicate names a parameter");
+            let asserted = self.type_of_node(return_node.type_(self.ast));
+            (
+                Type::Boolean,
+                Some(TypePredicate {
+                    parameter_index: u32::try_from(index).unwrap(),
+                    asserted_type: asserted,
+                }),
+            )
+        } else if return_node.is_some() {
+            (self.type_of_node(return_node), None)
+        } else {
+            (Type::Void, None)
+        };
+        (generics, params, ret, predicate)
+    }
+}
+
+fn text_of(ast: &Ast, node: Node) -> String {
+    crate::sources::text_of(node.text(ast))
+}
+
+fn text_of_name(ast: &Ast, node: Node) -> String {
+    let name = node.name(ast);
+    if name.kind(ast) == SyntaxKind::StringLiteral {
+        literal_text(name.text(ast))
+    } else {
+        text_of(ast, name)
+    }
+}
+
+fn has_readonly(ast: &Ast, node: Node) -> bool {
+    has_modifier(ast, node, SyntaxKind::ReadonlyKeyword)
+}
+
+fn has_modifier(ast: &Ast, node: Node, kind: SyntaxKind) -> bool {
+    node.modifiers(ast)
+        .nodes(ast)
+        .iter()
+        .any(|modifier| modifier.kind(ast) == kind)
+}
+
+/// `params` without what the checker cannot carry: a default is the side
+/// table's, and a parameter with one renders optional (`is_omittable`).
+fn expected_params(params: &[Param]) -> Vec<(String, Type, bool, bool)> {
+    params
+        .iter()
+        .map(|param| {
+            (
+                param.name.clone(),
+                param.ty.clone(),
+                param.is_omittable() && !param.rest,
+                param.rest,
+            )
+        })
+        .collect()
+}
+
+fn expected_method(sig: &MethodSig) -> Lowered {
+    (
+        sig.generics.clone(),
+        expected_params(&sig.params),
+        sig.ret.clone(),
+        sig.predicate.clone(),
+    )
+}
+
+/// `ty` with what names one type in two ways made one: a union's members
+/// sorted (a set; the runtime's hand-written declarations do not always
+/// build them through `Type::union`), and an alias as its name and
+/// arguments (its body is compared at the alias's own declaration).
+fn normalized(ty: &Type) -> Type {
+    let all = |types: &[Type]| types.iter().map(normalized).collect::<Vec<_>>();
+    match ty {
+        Type::Union(members) => {
+            let mut members = all(members);
+            members.sort();
+            members.dedup();
+            Type::Union(members)
+        }
+        Type::Alias {
+            mangled,
+            package,
+            name,
+            args,
+            ..
+        }
+        | Type::AliasRef {
+            mangled,
+            package,
+            name,
+            args,
+        } => Type::AliasRef {
+            mangled: mangled.clone(),
+            package: package.clone(),
+            name: name.clone(),
+            args: all(args),
+        },
+        Type::InterfaceRef {
+            mangled,
+            package,
+            name,
+            args,
+        } => Type::InterfaceRef {
+            mangled: mangled.clone(),
+            package: package.clone(),
+            name: name.clone(),
+            args: all(args),
+        },
+        Type::ClassRef {
+            mangled,
+            package,
+            name,
+            args,
+        } => Type::ClassRef {
+            mangled: mangled.clone(),
+            package: package.clone(),
+            name: name.clone(),
+            args: all(args),
+        },
+        Type::Array(element) => Type::Array(Box::new(normalized(element))),
+        Type::Readonly(inner) => Type::Readonly(Box::new(normalized(inner))),
+        Type::Tuple(tuple) => Type::Tuple(TupleType {
+            elements: all(&tuple.elements),
+            optional: tuple.optional,
+        }),
+        Type::Function {
+            params,
+            optional,
+            ret,
+            predicate,
+            has_rest,
+        } => Type::Function {
+            params: all(params),
+            optional: *optional,
+            ret: Box::new(normalized(ret)),
+            predicate: predicate.as_ref().map(|predicate| {
+                Box::new(TypePredicate {
+                    parameter_index: predicate.parameter_index,
+                    asserted_type: normalized(&predicate.asserted_type),
+                })
+            }),
+            has_rest: *has_rest,
+        },
+        Type::Object { fields, index } => Type::Object {
+            fields: fields
+                .iter()
+                .map(|(name, field)| {
+                    (
+                        name.clone(),
+                        ObjectField {
+                            ty: normalized(&field.ty),
+                            ..field.clone()
+                        },
+                    )
+                })
+                .collect(),
+            index: index.as_ref().map(|index| IndexSignature {
+                key: Box::new(normalized(&index.key)),
+                value: Box::new(normalized(&index.value)),
+                ..index.clone()
+            }),
+        },
+        Type::TemplateLiteral {
+            parts,
+            substitutions,
+        } => Type::TemplateLiteral {
+            parts: parts.clone(),
+            substitutions: all(substitutions),
+        },
+        other => other.clone(),
+    }
+}
+
+/// `value`'s `Debug` with every type in it normalized ([`normalized`]).
+trait Normalize {
+    fn normalize(&self) -> Self;
+}
+
+impl Normalize for Type {
+    fn normalize(&self) -> Self {
+        normalized(self)
+    }
+}
+
+impl<A: Normalize, B: Normalize> Normalize for (A, B) {
+    fn normalize(&self) -> Self {
+        (self.0.normalize(), self.1.normalize())
+    }
+}
+
+impl<A: Normalize, B: Normalize, C: Normalize> Normalize for (A, B, C) {
+    fn normalize(&self) -> Self {
+        (self.0.normalize(), self.1.normalize(), self.2.normalize())
+    }
+}
+
+impl<A: Normalize, B: Normalize, C: Normalize, D: Normalize> Normalize for (A, B, C, D) {
+    fn normalize(&self) -> Self {
+        (
+            self.0.normalize(),
+            self.1.normalize(),
+            self.2.normalize(),
+            self.3.normalize(),
+        )
+    }
+}
+
+impl Normalize for bool {
+    fn normalize(&self) -> Self {
+        *self
+    }
+}
+
+impl Normalize for String {
+    fn normalize(&self) -> Self {
+        self.clone()
+    }
+}
+
+impl<T: Normalize> Normalize for Vec<T> {
+    fn normalize(&self) -> Self {
+        self.iter().map(Normalize::normalize).collect()
+    }
+}
+
+impl<T: Normalize> Normalize for Option<T> {
+    fn normalize(&self) -> Self {
+        self.as_ref().map(Normalize::normalize)
+    }
+}
+
+impl<T: Normalize> Normalize for BTreeMap<String, T> {
+    fn normalize(&self) -> Self {
+        self.iter()
+            .map(|(name, value)| (name.clone(), value.normalize()))
+            .collect()
+    }
+}
+
+impl Normalize for TypePredicate {
+    fn normalize(&self) -> Self {
+        TypePredicate {
+            parameter_index: self.parameter_index,
+            asserted_type: normalized(&self.asserted_type),
+        }
+    }
+}
+
+impl Normalize for IndexSignature {
+    fn normalize(&self) -> Self {
+        IndexSignature {
+            key: Box::new(normalized(&self.key)),
+            value: Box::new(normalized(&self.value)),
+            ..self.clone()
+        }
+    }
+}
+
+impl Normalize for ClassExtends {
+    fn normalize(&self) -> Self {
+        ClassExtends {
+            parent: self.parent.clone(),
+            args: self.args.iter().map(normalized).collect(),
+        }
+    }
+}
+
+/// The differences of one entry, as lines.
+fn compare<T: PartialEq + std::fmt::Debug + Normalize>(
+    problems: &mut Vec<String>,
+    label: &str,
+    what: &str,
+    ours: &T,
+    theirs: &T,
+) {
+    let (ours, theirs) = (ours.normalize(), theirs.normalize());
+    if ours != theirs {
+        problems.push(format!(
+            "{label}: {what}:\n  checker:     {ours:?}\n  declaration: {theirs:?}"
+        ));
+    }
+}
+
+/// Lowers the rendered declaration of one entry and compares it.
+fn round_trip_entry(
+    lowerer: &mut Lowerer<'_, '_, '_, '_>,
+    declaration: Node,
+    entry: &Entry<'_>,
+    label: &str,
+    problems: &mut Vec<String>,
+) {
+    let ast = lowerer.ast;
+    match entry.symbol {
+        Symbol::Namespace(_) => {}
+        Symbol::Value(value) => match &value.kind {
+            ValueKind::Function {
+                generics,
+                params,
+                ret,
+                type_predicate,
+                ..
+            } => {
+                let lowered = lowerer.signature(declaration);
+                let expected = (
+                    generics.clone(),
+                    expected_params(params),
+                    ret.clone(),
+                    type_predicate.clone(),
+                );
+                compare(problems, label, "function", &lowered, &expected);
+            }
+            ValueKind::Const { ty, .. } | ValueKind::Let { ty, .. } => {
+                let lowered = lowerer.type_of_node(declaration.type_(ast));
+                compare(problems, label, "type", &lowered, ty);
+            }
+        },
+        Symbol::Type(symbol) => match &symbol.kind {
+            TypeKind::Alias { generics, ty, .. } => {
+                if declaration.kind(ast) == SyntaxKind::InterfaceDeclaration {
+                    // A read-only collection's view (`internal`): the type of
+                    // a reference to it with its own parameters.
+                    let view = lowerer.checker.get_symbol_of_declaration(declaration);
+                    let declared = lowerer.checker.get_declared_type_of_symbol(view);
+                    let lowered = lowerer.lower(declared);
+                    compare(problems, label, "view", &lowered, ty);
+                    return;
+                }
+                let names: Vec<String> = declaration
+                    .type_parameters(ast)
+                    .iter()
+                    .map(|parameter| text_of_name(ast, parameter))
+                    .collect();
+                compare(problems, label, "generics", &names, generics);
+                let symbol_id = lowerer.checker.get_symbol_of_declaration(declaration);
+                lowerer.expanding.push(symbol_id);
+                let t = lowerer
+                    .checker
+                    .get_type_from_type_node(declaration.type_(ast));
+                let lowered = lowerer.lower_structure(t);
+                lowerer.expanding.pop();
+                compare(problems, label, "alias body", &lowered, ty);
+            }
+            TypeKind::Interface {
+                generics,
+                methods,
+                properties,
+                index,
+                ..
+            } => {
+                let mut names: Vec<String> = declaration
+                    .type_parameters(ast)
+                    .iter()
+                    .map(|parameter| text_of_name(ast, parameter))
+                    .collect();
+                if symbol.name == super::render::ITERABLE {
+                    names.truncate(1);
+                }
+                compare(problems, label, "generics", &names, generics);
+                let mut lowered_methods = BTreeMap::new();
+                let mut lowered_properties = BTreeMap::new();
+                let mut lowered_index = None;
+                let mut construct = None;
+                for member in declaration.members(ast).iter() {
+                    match member.kind(ast) {
+                        SyntaxKind::PropertySignature => {
+                            let name = text_of_name(ast, member);
+                            let ty = lowerer.type_of_node(member.type_(ast));
+                            lowered_properties.insert(
+                                name,
+                                (
+                                    ty,
+                                    has_readonly(ast, member),
+                                    member.question_token(ast).is_some(),
+                                ),
+                            );
+                        }
+                        SyntaxKind::MethodSignature => {
+                            let name = text_of_name(ast, member);
+                            let (generics, params, ret, predicate) = lowerer.signature(member);
+                            lowered_methods.insert(
+                                name,
+                                (
+                                    member.question_token(ast).is_some(),
+                                    (generics, params, ret, predicate),
+                                ),
+                            );
+                        }
+                        SyntaxKind::CallSignature => {
+                            lowered_methods
+                                .insert("@call".to_string(), (false, lowerer.signature(member)));
+                        }
+                        SyntaxKind::ConstructSignature => {
+                            construct = Some(lowerer.signature(member));
+                        }
+                        SyntaxKind::IndexSignature => {
+                            let key_parameter =
+                                member.parameters(ast).iter().next().expect("a key");
+                            let key = lowerer.type_of_node(key_parameter.type_(ast));
+                            lowered_index = Some(IndexSignature {
+                                string_keyof_includes_number: key == Type::String,
+                                key: Box::new(key),
+                                value: Box::new(lowerer.type_of_node(member.type_(ast))),
+                                readonly: has_readonly(ast, member),
+                            });
+                        }
+                        other => problems.push(format!("{label}: unexpected member {other:?}")),
+                    }
+                }
+                if let Some(construct) = construct {
+                    compare(
+                        problems,
+                        label,
+                        "construct signature",
+                        &construct,
+                        &lowered_methods
+                            .get("new")
+                            .map(|(_, sig)| sig.clone())
+                            .unwrap_or_else(|| construct.clone()),
+                    );
+                }
+                // A method upstream's checker types is the internal file's.
+                let expected_methods: BTreeMap<String, (bool, Lowered)> = methods
+                    .iter()
+                    .filter(|(name, _)| {
+                        entry.package != submilli_tsc_contract::mangle::PRELUDE_PACKAGE
+                            || !super::render::is_checker_typed(&symbol.name, name)
+                    })
+                    .map(|(name, sig)| (name.clone(), (sig.optional, expected_method(sig))))
+                    .collect();
+                compare(
+                    problems,
+                    label,
+                    "methods",
+                    &lowered_methods,
+                    &expected_methods,
+                );
+                let expected_properties: BTreeMap<String, (Type, bool, bool)> = properties
+                    .iter()
+                    .map(
+                        |(
+                            name,
+                            PropertySig {
+                                ty,
+                                readonly,
+                                optional,
+                                ..
+                            },
+                        )| {
+                            (name.clone(), (ty.clone(), *readonly, *optional))
+                        },
+                    )
+                    .collect();
+                compare(
+                    problems,
+                    label,
+                    "properties",
+                    &lowered_properties,
+                    &expected_properties,
+                );
+                compare(problems, label, "index", &lowered_index, index);
+            }
+            TypeKind::Class {
+                generics,
+                fields,
+                methods,
+                method_visibility,
+                accessors,
+                constructor,
+                constructor_visibility,
+                statics,
+                static_visibility,
+                static_fields,
+                extends,
+                ..
+            } => {
+                let names: Vec<String> = declaration
+                    .type_parameters(ast)
+                    .iter()
+                    .map(|parameter| text_of_name(ast, parameter))
+                    .collect();
+                compare(problems, label, "generics", &names, generics);
+                let accessor_names: Vec<&str> = accessors
+                    .iter()
+                    .map(|accessor| match accessor {
+                        submilli_tsc_contract::AccessorSig::Getter { name, .. }
+                        | submilli_tsc_contract::AccessorSig::Setter { name, .. } => name.as_str(),
+                    })
+                    .collect();
+                let mut lowered_fields = BTreeMap::new();
+                let mut lowered_statics = BTreeMap::new();
+                let mut lowered_static_fields = BTreeMap::new();
+                let mut lowered_methods = BTreeMap::new();
+                let mut lowered_constructor = None;
+                let mut lowered_accessors: Vec<(String, &str, Type, bool)> = Vec::new();
+                for member in declaration.members(ast).iter() {
+                    let name = || text_of_name(ast, member);
+                    let private = has_modifier(ast, member, SyntaxKind::PrivateKeyword);
+                    let is_static = has_modifier(ast, member, SyntaxKind::StaticKeyword);
+                    match member.kind(ast) {
+                        SyntaxKind::Constructor => {
+                            let (_, params, _, _) = lowerer.signature(member);
+                            lowered_constructor = Some((params, private));
+                        }
+                        SyntaxKind::PropertyDeclaration => {
+                            let ty = lowerer.type_of_node(member.type_(ast));
+                            let field = (
+                                ty,
+                                private,
+                                has_readonly(ast, member),
+                                member.question_token(ast).is_some(),
+                            );
+                            if is_static {
+                                lowered_static_fields.insert(name(), field);
+                            } else {
+                                lowered_fields.insert(name(), field);
+                            }
+                        }
+                        // A bodyless optional method is a field (`FieldSig.method`).
+                        SyntaxKind::MethodDeclaration
+                            if !is_static && member.question_token(ast).is_some() =>
+                        {
+                            let ty = lowerer.function_type(member);
+                            lowered_fields.insert(name(), (ty, private, false, true));
+                        }
+                        SyntaxKind::MethodDeclaration => {
+                            let sig = lowerer.signature(member);
+                            if is_static {
+                                lowered_statics.insert(name(), (private, sig));
+                            } else {
+                                lowered_methods.insert(name(), (private, sig));
+                            }
+                        }
+                        SyntaxKind::GetAccessor => {
+                            let ty = lowerer.type_of_node(member.type_(ast));
+                            lowered_accessors.push((name(), "get", ty, private));
+                        }
+                        SyntaxKind::SetAccessor => {
+                            let parameter = member.parameters(ast).iter().next().expect("a value");
+                            let ty = lowerer.type_of_node(parameter.type_(ast));
+                            lowered_accessors.push((name(), "set", ty, private));
+                        }
+                        other => problems.push(format!("{label}: unexpected member {other:?}")),
+                    }
+                }
+                let expected_constructor = Some((
+                    expected_params(constructor),
+                    !constructor_visibility.is_public(),
+                ));
+                compare(
+                    problems,
+                    label,
+                    "constructor",
+                    &lowered_constructor,
+                    &expected_constructor,
+                );
+                let expected_fields: BTreeMap<String, (Type, bool, bool, bool)> = fields
+                    .iter()
+                    .filter(|(name, _)| !accessor_names.contains(&name.as_str()))
+                    .map(|(name, sig)| {
+                        (
+                            name.clone(),
+                            (
+                                sig.ty.clone(),
+                                !sig.visibility.is_public(),
+                                sig.readonly,
+                                sig.optional,
+                            ),
+                        )
+                    })
+                    .collect();
+                compare(problems, label, "fields", &lowered_fields, &expected_fields);
+                let visibility = |table: &BTreeMap<String, submilli_tsc_contract::Visibility>,
+                                  name: &str| {
+                    table
+                        .get(name)
+                        .is_some_and(|visibility| !visibility.is_public())
+                };
+                let expected_methods: BTreeMap<String, (bool, Lowered)> = methods
+                    .iter()
+                    .map(|(name, sig)| {
+                        (
+                            name.clone(),
+                            (visibility(method_visibility, name), expected_method(sig)),
+                        )
+                    })
+                    .collect();
+                compare(
+                    problems,
+                    label,
+                    "methods",
+                    &lowered_methods,
+                    &expected_methods,
+                );
+                let expected_statics: BTreeMap<String, (bool, Lowered)> = statics
+                    .iter()
+                    .map(|(name, sig)| {
+                        (
+                            name.clone(),
+                            (visibility(static_visibility, name), expected_method(sig)),
+                        )
+                    })
+                    .collect();
+                compare(
+                    problems,
+                    label,
+                    "statics",
+                    &lowered_statics,
+                    &expected_statics,
+                );
+                let expected_static_fields: BTreeMap<String, (Type, bool, bool, bool)> =
+                    static_fields
+                        .iter()
+                        .map(|(name, sig)| {
+                            (
+                                name.clone(),
+                                (
+                                    sig.ty.clone(),
+                                    !sig.visibility.is_public(),
+                                    sig.readonly,
+                                    sig.optional,
+                                ),
+                            )
+                        })
+                        .collect();
+                compare(
+                    problems,
+                    label,
+                    "static fields",
+                    &lowered_static_fields,
+                    &expected_static_fields,
+                );
+                // The base the checker computes from the `extends` value.
+                let class_symbol = lowerer.checker.get_symbol_of_declaration(declaration);
+                let declared = lowerer.checker.get_declared_type_of_symbol(class_symbol);
+                let lowered_extends = lowerer
+                    .checker
+                    .get_base_types(declared)
+                    .first()
+                    .copied()
+                    .map(|base| match lowerer.lower(base) {
+                        Type::ClassRef { mangled, args, .. } => ClassExtends {
+                            parent: mangled,
+                            args,
+                        },
+                        other => panic!("{label}: extends {other:?}"),
+                    });
+                compare(problems, label, "extends", &lowered_extends, extends);
+                // An accessor's visibility is its property's.
+                let mut expected_accessors: Vec<(String, &str, Type, bool)> = accessors
+                    .iter()
+                    .map(|accessor| {
+                        let (name, kind, ty) = match accessor {
+                            submilli_tsc_contract::AccessorSig::Getter { name, ret_ty } => {
+                                (name, "get", ret_ty.clone())
+                            }
+                            submilli_tsc_contract::AccessorSig::Setter { name, param } => {
+                                (name, "set", param.ty.clone())
+                            }
+                        };
+                        let private = fields
+                            .get(name)
+                            .is_some_and(|field| !field.visibility.is_public());
+                        (name.clone(), kind, ty, private)
+                    })
+                    .collect();
+                expected_accessors.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
+                lowered_accessors.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
+                let summary = |list: &[(String, &str, Type, bool)]| -> Vec<(String, Type, bool)> {
+                    list.iter()
+                        .map(|(name, kind, ty, private)| {
+                            (format!("{kind} {name}"), ty.clone(), *private)
+                        })
+                        .collect()
+                };
+                compare(
+                    problems,
+                    label,
+                    "accessors",
+                    &summary(&lowered_accessors),
+                    &summary(&expected_accessors),
+                );
+            }
+            TypeKind::NumberEnum { variants, .. } => {
+                let lowered: Vec<(String, f64)> = declaration
+                    .members(ast)
+                    .iter()
+                    .map(|member| {
+                        let value = match lowerer.checker.get_enum_member_value(member).value {
+                            Some(crate::checker::LiteralValue::Number(number)) => number.0,
+                            other => panic!("{label}: {other:?}"),
+                        };
+                        (text_of_name(ast, member), value)
+                    })
+                    .collect();
+                let same = lowered.len() == variants.len()
+                    && lowered
+                        .iter()
+                        .zip(variants)
+                        .all(|((a, x), (b, y))| a == b && x.to_bits() == y.to_bits());
+                if !same {
+                    problems.push(format!("{label}: variants {lowered:?} != {variants:?}"));
+                }
+            }
+            TypeKind::StringEnum { variants, .. } => {
+                let lowered: Vec<(String, String)> = declaration
+                    .members(ast)
+                    .iter()
+                    .map(|member| {
+                        let value = match lowerer.checker.get_enum_member_value(member).value {
+                            Some(crate::checker::LiteralValue::String(text)) => literal_text(&text),
+                            other => panic!("{label}: {other:?}"),
+                        };
+                        (text_of_name(ast, member), value)
+                    })
+                    .collect();
+                if lowered != *variants {
+                    problems.push(format!("{label}: variants {lowered:?} != {variants:?}"));
+                }
+            }
+        },
+    }
+}
+
+/// Every rendered declaration of `declarations` (the prelude among them),
+/// round-tripped; the problems, one line each.
+fn round_trip(declarations: &[&PackageDeclaration]) -> (usize, Vec<String>) {
+    round_trip_with(declarations, &[])
+}
+
+/// [`round_trip`] with type-only `transitive` packages.
+fn round_trip_with(
+    declarations: &[&PackageDeclaration],
+    transitive: &[&PackageDeclaration],
+) -> (usize, Vec<String>) {
+    let scope = GlobalScope::new(declarations, transitive).unwrap();
+    // The loader adds the library to a program of at least one root file.
+    let script = crate::sources::SourceModule {
+        path: crate::front_end::SCRIPT_PATH,
+        file: submilli_tsc_contract::FileId(0),
+        text: "export {};",
+    };
+    let options = program_options(&[script], Library::Declarations(&scope)).unwrap();
+    let program: Program = boundary::load_program(options).unwrap();
+    let ast = program.ast();
+    let mut pool = CheckerPool::new(&program);
+    let checker = pool.checker();
+    let mut files = BTreeMap::new();
+    for file in program::source_files(&program) {
+        let name = crate::frontend::diagnosticwriter::FileLike::Source(file).file_name(ast);
+        if let Some(index) = scope.file_index(&name) {
+            files.insert(file, index);
+        }
+    }
+    assert_eq!(
+        files.len(),
+        scope.files().len(),
+        "every rendered file is loaded: {:?}",
+        program::source_files(&program)
+            .into_iter()
+            .map(
+                |file| crate::frontend::diagnosticwriter::FileLike::Source(file)
+                    .file_name(ast)
+                    .to_string()
+            )
+            .collect::<Vec<_>>()
+    );
+    let mut lowerer = Lowerer {
+        scope: &scope,
+        ast,
+        checker,
+        files: files.clone(),
+        expanding: Vec::new(),
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    let mut problems = Vec::new();
+    for (&root, &index) in &files {
+        let mut stack = vec![root];
+        while let Some(node) = stack.pop() {
+            node.for_each_child(ast, |child| {
+                stack.push(child);
+                false
+            });
+            let Some((path, meaning)) = path_of(ast, node) else {
+                continue;
+            };
+            let Some(entry) = scope.entries().at(index, &path, meaning) else {
+                continue;
+            };
+            seen.insert((index, path.clone(), meaning));
+            let label = format!("{} {}", entry.package, path.join("."));
+            round_trip_entry(&mut lowerer, node, entry, &label, &mut problems);
+        }
+    }
+    for (key, entry) in scope.entries().iter() {
+        let (_, path, _) = &key;
+        if !seen.contains(&key) {
+            problems.push(format!(
+                "{} {}: no rendered declaration",
+                entry.package,
+                path.join(".")
+            ));
+        }
+    }
+    (seen.len(), problems)
+}
+
+/// The entries of the runtime's declarations (the prelude's globals and
+/// namespaces, the host packages' globals and modules, the standard
+/// library's modules): a rendered declaration with no entry, or an entry
+/// with no declaration, changes the count.
+const RUNTIME_ENTRIES: usize = 263;
+
+/// The entries of the alias namespaces the kitchen package's aliases add.
+const ALIAS_NAMESPACE_ENTRIES: usize = 2;
+
+#[test]
+fn every_prelude_and_stdlib_declaration_round_trips_through_the_checker() {
+    let runtime = RuntimeDeclarations::read().unwrap();
+    let (count, problems) = round_trip(&runtime.packages());
+    // The prelude's globals and namespaces, the host packages (globals and
+    // modules) and the standard library's modules.
+    assert_eq!(
+        count, RUNTIME_ENTRIES,
+        "the entries of the runtime declarations"
+    );
+    assert!(
+        problems.is_empty(),
+        "{} of {count} entries differ:\n{}",
+        problems.len(),
+        problems.join("\n")
+    );
+}
+
+/// A package with every form a caller's declaration can hold that the
+/// runtime's do not: enums and their members, a recursive alias, a template
+/// literal, literal types, `never` and `object`, optional and read-only
+/// tuples, a function type with a predicate and a rest parameter, objects
+/// with a method field and with mapped and signature indexes, a class with
+/// a transitive parent, private, static, optional-method and accessor
+/// members, a type of another module, a value named by a reserved word, a
+/// namespace, and a type that shadows a global it also names.
+fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
+    use submilli_tsc_contract::types::EnumMember;
+    use submilli_tsc_contract::{
+        AccessorSig, Dispatch, FieldSig, FileId, NamespaceSymbol, Span, TypeSymbol, ValueSymbol,
+        Visibility,
+    };
+    const KITCHEN: &str = "@acme/kitchen";
+    const BASE: &str = "@acme/base";
+    let mangled =
+        |package: &str, name: &str| submilli_tsc_contract::mangle::package_symbol(package, name);
+    let span = Span::at(FileId(0));
+    let reference = |package: &str, name: &str, args: Vec<Type>| Type::InterfaceRef {
+        mangled: mangled(package, name),
+        package: Package(package.to_string()),
+        name: name.to_string(),
+        args,
+    };
+    let class_ref = |package: &str, name: &str, args: Vec<Type>| Type::ClassRef {
+        mangled: mangled(package, name),
+        package: Package(package.to_string()),
+        name: name.to_string(),
+        args,
+    };
+    let property = |ty: Type, readonly: bool, optional: bool| PropertySig {
+        ty,
+        readonly,
+        optional,
+        intrinsic: false,
+        doc: None,
+    };
+    let interface = |package: &str,
+                     name: &str,
+                     properties: Vec<(&str, PropertySig)>,
+                     methods: Vec<(&str, MethodSig)>| TypeSymbol {
+        name: name.to_string(),
+        mangled_name: mangled(package, name),
+        declaration_span: span,
+        kind: TypeKind::Interface {
+            generics: Vec::new(),
+            methods: methods
+                .into_iter()
+                .map(|(name, sig)| (name.to_string(), sig))
+                .collect(),
+            properties: properties
+                .into_iter()
+                .map(|(name, sig)| (name.to_string(), sig))
+                .collect(),
+            index: None,
+            dispatch: Dispatch::VTable,
+            doc: None,
+        },
+    };
+    let field =
+        |ty: Type, visibility: Visibility, readonly: bool, optional: bool, method: bool| FieldSig {
+            ty,
+            visibility,
+            readonly,
+            optional,
+            method,
+            doc: None,
+        };
+    let method = |generics: Vec<&str>, params: Vec<Param>, ret: Type| MethodSig {
+        optional: false,
+        generics: generics.into_iter().map(str::to_string).collect(),
+        params,
+        ret,
+        predicate: None,
+        doc: None,
+    };
+    let function = |name: &str, generics: Vec<&str>, params: Vec<Param>, ret: Type| ValueSymbol {
+        name: name.to_string(),
+        mangled_name: mangled(KITCHEN, name),
+        declaration_span: span,
+        kind: ValueKind::Function {
+            generics: generics.into_iter().map(str::to_string).collect(),
+            params,
+            ret,
+            type_predicate: None,
+            doc: None,
+        },
+    };
+    let rest = |name: &str, ty: Type| Param {
+        name: name.to_string(),
+        ty,
+        default: None,
+        optional: false,
+        rest: true,
+    };
+    let optional = |name: &str, ty: Type| Param {
+        name: name.to_string(),
+        ty,
+        default: None,
+        optional: true,
+        rest: false,
+    };
+
+    let mut base = PackageDeclaration::with_package(BASE);
+    base.types.insert(
+        "Base".to_string(),
+        TypeSymbol {
+            name: "Base".to_string(),
+            mangled_name: mangled(BASE, "Base"),
+            declaration_span: span,
+            kind: TypeKind::Class {
+                generics: Vec::new(),
+                fields: BTreeMap::from([(
+                    "id".to_string(),
+                    field(Type::String, Visibility::Public, true, false, false),
+                )]),
+                narrowing_checks: BTreeMap::new(),
+                methods: BTreeMap::new(),
+                method_visibility: BTreeMap::new(),
+                accessors: Vec::new(),
+                constructor: Vec::new(),
+                constructor_visibility: Visibility::Public,
+                statics: BTreeMap::new(),
+                static_visibility: BTreeMap::new(),
+                static_fields: BTreeMap::new(),
+                extends: None,
+                implements: Vec::new(),
+                doc: None,
+            },
+        },
+    );
+
+    let mut kitchen = PackageDeclaration::with_package(KITCHEN);
+    let color = Type::StringEnum {
+        mangled: mangled(KITCHEN, "Color"),
+        package: Package(KITCHEN.to_string()),
+        name: "Color".to_string(),
+        member: Some(EnumMember::new("Red", "red".to_string(), 3)),
+    };
+    let level = Type::NumberEnum {
+        mangled: mangled(KITCHEN, "Level"),
+        package: Package(KITCHEN.to_string()),
+        name: "Level".to_string(),
+        member: None,
+    };
+    kitchen.types.insert(
+        "Color".to_string(),
+        TypeSymbol {
+            name: "Color".to_string(),
+            mangled_name: mangled(KITCHEN, "Color"),
+            declaration_span: span,
+            kind: TypeKind::StringEnum {
+                variants: vec![
+                    ("Red".to_string(), "red".to_string()),
+                    ("Blue".to_string(), "blue".to_string()),
+                    ("my-key".to_string(), "mine".to_string()),
+                ],
+                doc: None,
+            },
+        },
+    );
+    kitchen.types.insert(
+        "Level".to_string(),
+        TypeSymbol {
+            name: "Level".to_string(),
+            mangled_name: mangled(KITCHEN, "Level"),
+            declaration_span: span,
+            kind: TypeKind::NumberEnum {
+                variants: vec![("Low".to_string(), 1.0), ("High".to_string(), 2.5)],
+                doc: None,
+            },
+        },
+    );
+    let tree_ref = Type::AliasRef {
+        mangled: mangled(KITCHEN, "Tree"),
+        package: Package(KITCHEN.to_string()),
+        name: "Tree".to_string(),
+        args: Vec::new(),
+    };
+    kitchen.types.insert(
+        "Tree".to_string(),
+        TypeSymbol {
+            name: "Tree".to_string(),
+            mangled_name: mangled(KITCHEN, "Tree"),
+            declaration_span: span,
+            kind: TypeKind::Alias {
+                generics: Vec::new(),
+                ty: Type::Object {
+                    fields: BTreeMap::from([
+                        (
+                            "value".to_string(),
+                            ObjectField {
+                                ty: Type::Number,
+                                optional: false,
+                                readonly: false,
+                                method: false,
+                            },
+                        ),
+                        (
+                            "children".to_string(),
+                            ObjectField {
+                                ty: Type::Array(Box::new(tree_ref)),
+                                optional: false,
+                                readonly: false,
+                                method: false,
+                            },
+                        ),
+                    ]),
+                    index: None,
+                },
+                doc: None,
+            },
+        },
+    );
+    kitchen.types.insert(
+        "Id".to_string(),
+        TypeSymbol {
+            name: "Id".to_string(),
+            mangled_name: mangled(KITCHEN, "Id"),
+            declaration_span: span,
+            kind: TypeKind::Alias {
+                generics: Vec::new(),
+                ty: Type::TemplateLiteral {
+                    parts: vec!["user-".to_string(), "/`${x}".to_string()],
+                    substitutions: vec![Type::Number],
+                },
+                doc: None,
+            },
+        },
+    );
+    kitchen.types.insert(
+        "Map".to_string(),
+        interface(
+            KITCHEN,
+            "Map",
+            vec![("size", property(Type::String, false, false))],
+            Vec::new(),
+        ),
+    );
+    kitchen.runtime_types.insert(
+        "Secret".to_string(),
+        interface(
+            KITCHEN,
+            "Secret",
+            vec![("code", property(Type::Number, true, false))],
+            Vec::new(),
+        ),
+    );
+    kitchen.types.insert(
+        "Shape".to_string(),
+        interface(
+            KITCHEN,
+            "Shape",
+            vec![
+                (
+                    "kind",
+                    property(
+                        Type::union(vec![
+                            Type::StringLiteral("circle".to_string()),
+                            Type::StringLiteral("sq\"uare\u{2028}".to_string()),
+                        ]),
+                        true,
+                        false,
+                    ),
+                ),
+                (
+                    "big",
+                    property(Type::BigIntLiteral("-12".to_string()), false, false),
+                ),
+                (
+                    "n",
+                    property(Type::NumberLiteral(LiteralF64(1.5)), false, true),
+                ),
+                ("nothing", property(Type::Never, false, false)),
+                ("object", property(Type::NonPrimitive, false, false)),
+                (
+                    "pair",
+                    property(
+                        Type::Tuple(TupleType {
+                            elements: vec![
+                                Type::String,
+                                Type::union(vec![Type::Number, Type::Undefined]),
+                            ],
+                            optional: 1,
+                        }),
+                        false,
+                        false,
+                    ),
+                ),
+                (
+                    "frozen",
+                    property(
+                        Type::Readonly(Box::new(Type::Tuple(TupleType {
+                            elements: vec![Type::Boolean],
+                            optional: 0,
+                        }))),
+                        false,
+                        false,
+                    ),
+                ),
+                (
+                    "check",
+                    property(
+                        Type::Function {
+                            params: vec![Type::Unknown, Type::Array(Box::new(Type::Unknown))],
+                            optional: 0,
+                            ret: Box::new(Type::Boolean),
+                            predicate: Some(Box::new(TypePredicate {
+                                parameter_index: 0,
+                                asserted_type: Type::String,
+                            })),
+                            has_rest: true,
+                        },
+                        false,
+                        false,
+                    ),
+                ),
+                (
+                    "record",
+                    property(
+                        Type::Object {
+                            fields: BTreeMap::from([(
+                                "get".to_string(),
+                                ObjectField {
+                                    ty: Type::Function {
+                                        params: vec![Type::String],
+                                        optional: 0,
+                                        ret: Box::new(Type::Unknown),
+                                        predicate: None,
+                                        has_rest: false,
+                                    },
+                                    optional: false,
+                                    readonly: false,
+                                    method: true,
+                                },
+                            )]),
+                            index: Some(IndexSignature {
+                                string_keyof_includes_number: false,
+                                key: Box::new(Type::String),
+                                value: Box::new(Type::Number),
+                                readonly: true,
+                            }),
+                        },
+                        false,
+                        false,
+                    ),
+                ),
+                (
+                    "dict",
+                    property(
+                        Type::Object {
+                            fields: BTreeMap::new(),
+                            index: Some(IndexSignature {
+                                string_keyof_includes_number: true,
+                                key: Box::new(Type::String),
+                                value: Box::new(Type::Boolean),
+                                readonly: false,
+                            }),
+                        },
+                        false,
+                        false,
+                    ),
+                ),
+                ("color", property(color, false, false)),
+                (
+                    "odd",
+                    property(
+                        Type::StringEnum {
+                            mangled: mangled(KITCHEN, "Color"),
+                            package: Package(KITCHEN.to_string()),
+                            name: "Color".to_string(),
+                            member: Some(EnumMember::new("my-key", "mine".to_string(), 3)),
+                        },
+                        false,
+                        false,
+                    ),
+                ),
+                ("level", property(level, false, false)),
+                (
+                    "local",
+                    property(reference(KITCHEN, "Map", Vec::new()), false, false),
+                ),
+                (
+                    "global",
+                    property(
+                        Type::InterfaceRef {
+                            mangled: submilli_tsc_contract::mangle::prelude("Map"),
+                            package: Package::prelude(),
+                            name: "Map".to_string(),
+                            args: vec![Type::String, Type::Number],
+                        },
+                        false,
+                        false,
+                    ),
+                ),
+                (
+                    "hidden",
+                    property(reference(KITCHEN, "Secret", Vec::new()), false, false),
+                ),
+                (
+                    "tree",
+                    property(
+                        Type::AliasRef {
+                            mangled: mangled(KITCHEN, "Tree"),
+                            package: Package(KITCHEN.to_string()),
+                            name: "Tree".to_string(),
+                            args: Vec::new(),
+                        },
+                        false,
+                        false,
+                    ),
+                ),
+            ],
+            vec![(
+                "describe",
+                MethodSig {
+                    optional: true,
+                    ..method(
+                        vec!["T"],
+                        vec![
+                            Param::new("x", Type::TypeVar("T".to_string())),
+                            rest("rest", Type::Array(Box::new(Type::String))),
+                        ],
+                        Type::String,
+                    )
+                },
+            )],
+        ),
+    );
+    let widget_t = Type::TypeVar("T".to_string());
+    kitchen.types.insert(
+        "Widget".to_string(),
+        TypeSymbol {
+            name: "Widget".to_string(),
+            mangled_name: mangled(KITCHEN, "Widget"),
+            declaration_span: span,
+            kind: TypeKind::Class {
+                generics: vec!["T".to_string()],
+                fields: BTreeMap::from([
+                    (
+                        "value".to_string(),
+                        field(widget_t.clone(), Visibility::Public, false, false, false),
+                    ),
+                    (
+                        "secret".to_string(),
+                        field(Type::Number, Visibility::Private, true, false, false),
+                    ),
+                    (
+                        "maybe".to_string(),
+                        field(Type::Number, Visibility::Public, false, true, false),
+                    ),
+                    (
+                        "callback".to_string(),
+                        field(
+                            Type::Function {
+                                params: Vec::new(),
+                                optional: 0,
+                                ret: Box::new(Type::Void),
+                                predicate: None,
+                                has_rest: false,
+                            },
+                            Visibility::Public,
+                            false,
+                            true,
+                            true,
+                        ),
+                    ),
+                    (
+                        "label".to_string(),
+                        field(Type::String, Visibility::Private, false, false, false),
+                    ),
+                ]),
+                narrowing_checks: BTreeMap::new(),
+                methods: BTreeMap::from([(
+                    "run".to_string(),
+                    method(
+                        Vec::new(),
+                        vec![optional("times", Type::Number)],
+                        Type::Void,
+                    ),
+                )]),
+                method_visibility: BTreeMap::from([("run".to_string(), Visibility::Private)]),
+                accessors: vec![
+                    AccessorSig::Getter {
+                        name: "label".to_string(),
+                        ret_ty: Type::String,
+                    },
+                    AccessorSig::Setter {
+                        name: "label".to_string(),
+                        param: Param::new("label", Type::String),
+                    },
+                ],
+                constructor: vec![Param::new("value", widget_t)],
+                constructor_visibility: Visibility::Public,
+                statics: BTreeMap::from([(
+                    "make".to_string(),
+                    method(
+                        vec!["U"],
+                        vec![Param::new("v", Type::TypeVar("U".to_string()))],
+                        class_ref(KITCHEN, "Widget", vec![Type::TypeVar("U".to_string())]),
+                    ),
+                )]),
+                static_visibility: BTreeMap::new(),
+                static_fields: BTreeMap::from([(
+                    "count".to_string(),
+                    field(Type::Number, Visibility::Public, true, false, false),
+                )]),
+                extends: Some(ClassExtends::plain(mangled(BASE, "Base"))),
+                implements: Vec::new(),
+                doc: None,
+            },
+        },
+    );
+    kitchen.values.insert(
+        "delete".to_string(),
+        function(
+            "delete",
+            Vec::new(),
+            vec![Param::new("id", Type::String)],
+            Type::Void,
+        ),
+    );
+    kitchen.values.insert(
+        "make".to_string(),
+        function(
+            "make",
+            vec!["T"],
+            vec![Param::new("x", Type::TypeVar("T".to_string()))],
+            class_ref(KITCHEN, "Widget", vec![Type::TypeVar("T".to_string())]),
+        ),
+    );
+    kitchen.values.insert(
+        "VERSION".to_string(),
+        ValueSymbol {
+            name: "VERSION".to_string(),
+            mangled_name: mangled(KITCHEN, "VERSION"),
+            declaration_span: span,
+            kind: ValueKind::Const {
+                ty: Type::String,
+                doc: None,
+            },
+        },
+    );
+    kitchen.values.insert(
+        "counter".to_string(),
+        ValueSymbol {
+            name: "counter".to_string(),
+            mangled_name: mangled(KITCHEN, "counter"),
+            declaration_span: span,
+            kind: ValueKind::Let {
+                ty: Type::Number,
+                doc: None,
+            },
+        },
+    );
+    let opts = interface(
+        KITCHEN,
+        "util.Opts",
+        vec![("deep", property(Type::Boolean, false, true))],
+        Vec::new(),
+    );
+    kitchen.types.insert("util.Opts".to_string(), opts.clone());
+    // A type whose key is no identifier, and a namespace's type that names
+    // it and a type of no package's surface (both hidden globals, D-108).
+    kitchen.types.insert(
+        "my-type".to_string(),
+        interface(
+            KITCHEN,
+            "my-type",
+            vec![("tag", property(Type::String, true, false))],
+            Vec::new(),
+        ),
+    );
+    let holder = interface(
+        KITCHEN,
+        "util.Holder",
+        vec![
+            (
+                "mine",
+                property(reference(KITCHEN, "my-type", Vec::new()), false, false),
+            ),
+            (
+                "secret",
+                property(reference(KITCHEN, "Secret", Vec::new()), false, false),
+            ),
+        ],
+        Vec::new(),
+    );
+    kitchen
+        .types
+        .insert("util.Holder".to_string(), holder.clone());
+    kitchen.namespaces.insert(
+        "util".to_string(),
+        NamespaceSymbol {
+            name: "util".to_string(),
+            mangled_prefix: mangled(KITCHEN, "util"),
+            declaration_span: span,
+            values: BTreeMap::from([(
+                "twice".to_string(),
+                function(
+                    "twice",
+                    Vec::new(),
+                    vec![Param::new("n", Type::Number)],
+                    Type::Number,
+                ),
+            )]),
+            types: BTreeMap::from([("Opts".to_string(), opts), ("Holder".to_string(), holder)]),
+            namespaces: BTreeMap::new(),
+            doc: None,
+        },
+    );
+    (kitchen, base)
+}
+
+#[test]
+fn every_form_of_a_callers_declaration_round_trips_through_the_checker() {
+    let runtime = RuntimeDeclarations::read().unwrap();
+    let (kitchen, base) = kitchen();
+    let mut packages = runtime.packages();
+    packages.push(&kitchen);
+    let (count, problems) = round_trip_with(&packages, &[&base]);
+    let kitchen_entries = 18;
+    assert_eq!(
+        count,
+        RUNTIME_ENTRIES + kitchen_entries + ALIAS_NAMESPACE_ENTRIES,
+        "entries"
+    );
+    assert!(
+        problems.is_empty(),
+        "{} of {count} entries differ:\n{}",
+        problems.len(),
+        problems.join("\n")
+    );
+}
+
+/// The diagnostics the pin reports in the rendered files when it checks
+/// them by TypeScript's rules, by file name and message.
+fn library_diagnostics(
+    declarations: &[&PackageDeclaration],
+    transitive: &[&PackageDeclaration],
+) -> Vec<(String, String)> {
+    let scope = GlobalScope::new(declarations, transitive).unwrap();
+    let script = crate::sources::SourceModule {
+        path: crate::front_end::SCRIPT_PATH,
+        file: submilli_tsc_contract::FileId(0),
+        text: "export {};",
+    };
+    let options = crate::front_end::program_options_with(
+        &[script],
+        Library::Declarations(&scope),
+        crate::prelude::CompilerOptions {
+            skip_default_lib_check: crate::prelude::Tristate::False,
+            ..crate::front_end::submilli_options()
+        },
+    )
+    .unwrap();
+    boundary::check_program(options, |program, diagnostics| {
+        let ast = program.ast();
+        diagnostics
+            .iter()
+            .map(|diagnostic| {
+                let file = if diagnostic.file.is_some() {
+                    crate::frontend::diagnosticwriter::FileLike::Source(diagnostic.file)
+                        .file_name(ast)
+                        .to_string()
+                } else {
+                    String::new()
+                };
+                (
+                    file,
+                    crate::sources::text_of(&diagnostic.formatted_text_or_fail(ast)),
+                )
+            })
+            .collect()
+    })
+    .unwrap()
+}
+
+#[test]
+fn the_rendered_declarations_are_typescript_but_where_upstreams_rules_differ() {
+    // The one declaration of the runtime's that TypeScript rejects:
+    // `Array.isArray<T>(value: T): value is unknown[]`, whose predicate
+    // type is not assignable to `T`; upstream narrows by it all the same.
+    // The internal file's overload of it (`ARRAY_CONSTRUCTOR_IS_ARRAY`, which
+    // narrows a read-only array to itself) is rejected for the same reason.
+    // `skipDefaultLibCheck` leaves both to the declarations.
+    let runtime = RuntimeDeclarations::read().unwrap();
+    let rejected = "A type predicate's type must be assignable to its parameter's type.";
+    let expected: Vec<(String, String)> = [super::GLOBALS_FILE, super::INTERNAL_FILE]
+        .iter()
+        .map(|file| {
+            (
+                format!("{}/{file}", super::LIBRARY_DIRECTORY),
+                rejected.to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(library_diagnostics(&runtime.packages(), &[]), expected);
+    // Every form of a caller's declaration renders to clean TypeScript.
+    let (kitchen, base) = kitchen();
+    let mut packages = runtime.packages();
+    packages.push(&kitchen);
+    let found = library_diagnostics(&packages, &[&base]);
+    assert_eq!(found, expected, "the predicates only: {found:?}");
+}
+
+#[test]
+fn types_past_the_depth_limit_fail_internally() {
+    // `check_declaration_types` admits 512 levels but does not measure an
+    // index signature's key; the renderer's own bound (`MAX_DEPTH`) is a
+    // limit past 1,024, and its
+    // recursion at the bound fits 16 MiB, the API's documented target stack
+    // (D-043; the compile thread runs on `COMPILE_STACK_BYTES`, 1 GiB, until
+    // every recursion is bounded for it).
+    std::thread::Builder::new()
+        .stack_size(16 << 20)
+        .spawn(types_past_the_depth_limit)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn types_past_the_depth_limit() {
+    let nest = |levels: usize, wrap: fn(Type) -> Type| {
+        let mut ty = Type::String;
+        for _ in 0..levels {
+            ty = wrap(ty);
+        }
+        ty
+    };
+    let array = |ty: Type| Type::Array(Box::new(ty));
+    let union = |ty: Type| Type::Union(vec![ty]);
+    let mut renderer = super::render::Renderer::new();
+    let ctx = super::render::Context::global(0);
+    let mut out = String::new();
+    let deep = nest(super::render::MAX_DEPTH + 1, array);
+    assert!(matches!(
+        renderer.ty(&mut out, &deep, &ctx, super::render::Position::Top, 0),
+        Err(submilli_tsc_contract::compiler_error::CompilerFailure::Limit { .. })
+    ));
+    let mut out = String::new();
+    let shallow = nest(super::render::MAX_DEPTH - 1, array);
+    assert!(
+        renderer
+            .ty(&mut out, &shallow, &ctx, super::render::Position::Top, 0)
+            .is_ok()
+    );
+    assert!(super::render::is_index_key(&nest(10, union)));
+    assert!(!super::render::is_index_key(&nest(
+        super::render::MAX_DEPTH + 1,
+        union
+    )));
+}
+
+/// The global scope of the runtime's declarations and `extra`, on a thread
+/// of `stack` bytes; whether it is a limit.
+fn renders_to_a_limit(extra: PackageDeclaration, stack: usize) -> bool {
+    std::thread::Builder::new()
+        .stack_size(stack)
+        .spawn(move || {
+            let runtime = RuntimeDeclarations::read().unwrap();
+            let mut packages = runtime.packages();
+            packages.push(&extra);
+            let limited = matches!(
+                GlobalScope::new(&packages, &[]),
+                Err(submilli_tsc_contract::compiler_error::CompilerFailure::Limit { .. })
+            );
+            drop(packages);
+            drop(runtime);
+            // A deep declaration is dropped level by level by its own
+            // recursion; its depth here is the test's, not the renderer's.
+            drop(extra);
+            limited
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+fn package_alias(name: &str, ty: Type) -> submilli_tsc_contract::TypeSymbol {
+    submilli_tsc_contract::TypeSymbol {
+        name: name.to_string(),
+        mangled_name: submilli_tsc_contract::mangle::package_symbol("@acme/deep", name),
+        declaration_span: submilli_tsc_contract::Span::at(submilli_tsc_contract::FileId(0)),
+        kind: TypeKind::Alias {
+            generics: Vec::new(),
+            ty,
+            doc: None,
+        },
+    }
+}
+
+#[test]
+fn a_template_over_a_long_alias_chain_is_a_limit() {
+    // `` `${A0}` `` of `A0 = A1 = ... = A99999 = string`: judging the
+    // substitution follows the chain alias by alias, each a level of the
+    // depth bound, on the API's documented 16 MiB stack.
+    let mut deep = PackageDeclaration::with_package("@acme/deep");
+    let link = |index: usize| Type::AliasRef {
+        mangled: submilli_tsc_contract::mangle::package_symbol("@acme/deep", &format!("A{index}")),
+        package: Package("@acme/deep".to_string()),
+        name: format!("A{index}"),
+        args: Vec::new(),
+    };
+    for index in 0..100_000 {
+        let name = format!("A{index}");
+        let body = if index == 99_999 {
+            Type::String
+        } else {
+            link(index + 1)
+        };
+        deep.types.insert(name.clone(), package_alias(&name, body));
+    }
+    deep.types.insert(
+        "T".to_string(),
+        package_alias(
+            "T",
+            Type::TemplateLiteral {
+                parts: vec![String::new(), String::new()],
+                substitutions: vec![link(0)],
+            },
+        ),
+    );
+    assert!(renders_to_a_limit(deep, 16 << 20));
+}
+
+#[test]
+fn twin_declarations_of_a_deep_key_are_told_apart_by_identity() {
+    // Two keys that are no identifiers, each a copy of one interface whose
+    // index key nests 300,000 levels (no limit measures an index key):
+    // comparing their contents would recurse past any stack.
+    let deep_key = || {
+        let mut key = Type::String;
+        for _ in 0..300_000 {
+            key = Type::Union(vec![key]);
+        }
+        key
+    };
+    let interface = |key: Type| submilli_tsc_contract::TypeSymbol {
+        name: "I".to_string(),
+        mangled_name: submilli_tsc_contract::mangle::package_symbol("@acme/deep", "I"),
+        declaration_span: submilli_tsc_contract::Span::at(submilli_tsc_contract::FileId(0)),
+        kind: TypeKind::Interface {
+            generics: Vec::new(),
+            methods: BTreeMap::new(),
+            properties: BTreeMap::new(),
+            index: Some(IndexSignature {
+                string_keyof_includes_number: true,
+                key: Box::new(key),
+                value: Box::new(Type::Number),
+                readonly: false,
+            }),
+            dispatch: submilli_tsc_contract::Dispatch::VTable,
+            doc: None,
+        },
+    };
+    let limited = std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || {
+            let mut deep = PackageDeclaration::with_package("@acme/deep");
+            deep.types.insert("a-b".to_string(), interface(deep_key()));
+            deep.types.insert("c-d".to_string(), interface(deep_key()));
+            renders_to_a_limit(deep, 64 << 20)
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(limited);
+}

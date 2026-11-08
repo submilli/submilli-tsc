@@ -1,0 +1,3461 @@
+{
+  "package_name": "submilli:fs",
+  "values": {
+    "append": {
+      "name": "append",
+      "mangled_name": "submilli:fs#append",
+      "declaration_span": {
+        "file": 4294967294,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "path",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "content",
+              "ty": "Uint8Array",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": "Void",
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967294,
+              "start": 0,
+              "end": 285
+            },
+            "summary": "Append `content` to `path`. Creates the file if missing; throws when the parent directory does not exist. NOT atomic — concurrent writers race.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 156,
+                  "end": 162
+                },
+                "name": "path",
+                "name_span": {
+                  "file": 4294967294,
+                  "start": 163,
+                  "end": 167
+                },
+                "description": "File path under the VFS root."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 201,
+                  "end": 207
+                },
+                "name": "content",
+                "name_span": {
+                  "file": 4294967294,
+                  "start": 208,
+                  "end": 215
+                },
+                "description": "Bytes to append."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 236,
+                  "end": 247
+                },
+                "capability": "fs.write",
+                "capability_span": {
+                  "file": 4294967294,
+                  "start": 248,
+                  "end": 256
+                },
+                "bindings": [
+                  {
+                    "field": "path",
+                    "field_span": {
+                      "file": 4294967294,
+                      "start": 259,
+                      "end": 263
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "path",
+                        "path": [],
+                        "span": {
+                          "file": 4294967294,
+                          "start": 259,
+                          "end": 263
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "length",
+                    "field_span": {
+                      "file": 4294967294,
+                      "start": 265,
+                      "end": 271
+                    },
+                    "kind": {
+                      "Type": {
+                        "name": "number",
+                        "span": {
+                          "file": 4294967294,
+                          "start": 273,
+                          "end": 279
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "appendText": {
+      "name": "appendText",
+      "mangled_name": "submilli:fs#appendText",
+      "declaration_span": {
+        "file": 4294967294,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "path",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "content",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": "Void",
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967294,
+              "start": 0,
+              "end": 201
+            },
+            "summary": "UTF-8 append. Same parent-directory rule as `append`.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 64,
+                  "end": 70
+                },
+                "name": "path",
+                "name_span": {
+                  "file": 4294967294,
+                  "start": 71,
+                  "end": 75
+                },
+                "description": "File path under the VFS root."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 109,
+                  "end": 115
+                },
+                "name": "content",
+                "name_span": {
+                  "file": 4294967294,
+                  "start": 116,
+                  "end": 123
+                },
+                "description": "Text to append as UTF-8."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 152,
+                  "end": 163
+                },
+                "capability": "fs.write",
+                "capability_span": {
+                  "file": 4294967294,
+                  "start": 164,
+                  "end": 172
+                },
+                "bindings": [
+                  {
+                    "field": "path",
+                    "field_span": {
+                      "file": 4294967294,
+                      "start": 175,
+                      "end": 179
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "path",
+                        "path": [],
+                        "span": {
+                          "file": 4294967294,
+                          "start": 175,
+                          "end": 179
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "length",
+                    "field_span": {
+                      "file": 4294967294,
+                      "start": 181,
+                      "end": 187
+                    },
+                    "kind": {
+                      "Type": {
+                        "name": "number",
+                        "span": {
+                          "file": 4294967294,
+                          "start": 189,
+                          "end": 195
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "bytes": {
+      "name": "bytes",
+      "mangled_name": "submilli:fs#bytes",
+      "declaration_span": {
+        "file": 4294967294,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "path",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "chunkSize",
+              "ty": "Number",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "InterfaceRef": {
+              "mangled": "submilli:prelude#Iterator",
+              "package": "submilli:prelude",
+              "name": "Iterator",
+              "args": [
+                "Uint8Array"
+              ]
+            }
+          },
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967294,
+              "start": 0,
+              "end": 352
+            },
+            "summary": "Stream the file at `path` as a constant-memory byte iterator. Each `next()` returns up to `chunkSize` bytes; the last chunk may be shorter. Sized for large binary inputs that don't fit `maxReadSize`.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 210,
+                  "end": 216
+                },
+                "name": "path",
+                "name_span": {
+                  "file": 4294967294,
+                  "start": 217,
+                  "end": 221
+                },
+                "description": "File path under the VFS root."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 255,
+                  "end": 261
+                },
+                "name": "chunkSize",
+                "name_span": {
+                  "file": 4294967294,
+                  "start": 262,
+                  "end": 271
+                },
+                "description": "Maximum bytes per iterator chunk."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 309,
+                  "end": 320
+                },
+                "capability": "fs.read",
+                "capability_span": {
+                  "file": 4294967294,
+                  "start": 321,
+                  "end": 328
+                },
+                "bindings": [
+                  {
+                    "field": "path",
+                    "field_span": {
+                      "file": 4294967294,
+                      "start": 331,
+                      "end": 335
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "path",
+                        "path": [],
+                        "span": {
+                          "file": 4294967294,
+                          "start": 331,
+                          "end": 335
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "chunkSize",
+                    "field_span": {
+                      "file": 4294967294,
+                      "start": 337,
+                      "end": 346
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "chunkSize",
+                        "path": [],
+                        "span": {
+                          "file": 4294967294,
+                          "start": 337,
+                          "end": 346
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "copy": {
+      "name": "copy",
+      "mangled_name": "submilli:fs#copy",
+      "declaration_span": {
+        "file": 4294967294,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "from",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "to",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "recursive",
+              "ty": "Boolean",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": "Void",
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967294,
+              "start": 0,
+              "end": 436
+            },
+            "summary": "Copy `from` to `to`. Directories require `recursive=true`. Symlinks are copied as links (the link target is preserved; the file it points at is not followed) so a writable VFS area can't be used to exfiltrate the target.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 231,
+                  "end": 237
+                },
+                "name": "from",
+                "name_span": {
+                  "file": 4294967294,
+                  "start": 238,
+                  "end": 242
+                },
+                "description": "Source path under the VFS root."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 278,
+                  "end": 284
+                },
+                "name": "to",
+                "name_span": {
+                  "file": 4294967294,
+                  "start": 285,
+                  "end": 287
+                },
+                "description": "Destination path under the VFS root."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 328,
+                  "end": 334
+                },
+                "name": "recursive",
+                "name_span": {
+                  "file": 4294967294,
+                  "start": 335,
+                  "end": 344
+                },
+                "description": "Whether to copy directories recursively."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 389,
+                  "end": 400
+                },
+                "capability": "fs.copy",
+                "capability_span": {
+                  "file": 4294967294,
+                  "start": 401,
+                  "end": 408
+                },
+                "bindings": [
+                  {
+                    "field": "from",
+                    "field_span": {
+                      "file": 4294967294,
+                      "start": 411,
+                      "end": 415
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "from",
+                        "path": [],
+                        "span": {
+                          "file": 4294967294,
+                          "start": 411,
+                          "end": 415
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "to",
+                    "field_span": {
+                      "file": 4294967294,
+                      "start": 417,
+                      "end": 419
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "to",
+                        "path": [],
+                        "span": {
+                          "file": 4294967294,
+                          "start": 417,
+                          "end": 419
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "recursive",
+                    "field_span": {
+                      "file": 4294967294,
+                      "start": 421,
+                      "end": 430
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "recursive",
+                        "path": [],
+                        "span": {
+                          "file": 4294967294,
+                          "start": 421,
+                          "end": 430
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "cwd": {
+      "name": "cwd",
+      "mangled_name": "submilli:fs#cwd",
+      "declaration_span": {
+        "file": 4294967294,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [],
+          "ret": "String",
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967294,
+              "start": 0,
+              "end": 144
+            },
+            "summary": "The absolute guest working directory used by relative paths. Shared by the program and packages; no capability required. Defaults to `/`.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "exists": {
+      "name": "exists",
+      "mangled_name": "submilli:fs#exists",
+      "declaration_span": {
+        "file": 4294967294,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "path",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": "Boolean",
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967294,
+              "start": 0,
+              "end": 261
+            },
+            "summary": "Returns `true` iff `path` resolves to a filesystem entry under the VFS root. Symlinks count as existing; broken symlinks count as not existing (mirrors `std::path::exists`).",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 184,
+                  "end": 190
+                },
+                "name": "path",
+                "name_span": {
+                  "file": 4294967294,
+                  "start": 191,
+                  "end": 195
+                },
+                "description": "File path under the VFS root."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 229,
+                  "end": 240
+                },
+                "capability": "fs.stat",
+                "capability_span": {
+                  "file": 4294967294,
+                  "start": 241,
+                  "end": 248
+                },
+                "bindings": [
+                  {
+                    "field": "path",
+                    "field_span": {
+                      "file": 4294967294,
+                      "start": 251,
+                      "end": 255
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "path",
+                        "path": [],
+                        "span": {
+                          "file": 4294967294,
+                          "start": 251,
+                          "end": 255
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "info": {
+      "name": "info",
+      "mangled_name": "submilli:fs#info",
+      "declaration_span": {
+        "file": 4294967294,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [],
+          "ret": {
+            "InterfaceRef": {
+              "mangled": "submilli:fs#Info",
+              "package": "submilli:fs",
+              "name": "Info",
+              "args": []
+            }
+          },
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967294,
+              "start": 0,
+              "end": 373
+            },
+            "summary": "The active VFS configuration: the root's `mode` (`\"none\"` / `\"ephemeral\"` / `\"per_session\"` / `\"named\"`), `access`, `volume` and `sizeLimit` (the cap on the bytes its files may hold, or `-1` when none applies), plus `mounts`, the named volumes grafted below the root. Deterministic; no capability required. The host directories backing the VFS are never exposed.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "isEmpty": {
+      "name": "isEmpty",
+      "mangled_name": "submilli:fs#isEmpty",
+      "declaration_span": {
+        "file": 4294967294,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "path",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": "Boolean",
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967294,
+              "start": 0,
+              "end": 288
+            },
+            "summary": "Returns `true` when the directory at `path` has no entries, or the file at `path` has zero bytes. Throws when `path` does not exist — call `exists(path)` first if it may not.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 187,
+                  "end": 193
+                },
+                "name": "path",
+                "name_span": {
+                  "file": 4294967294,
+                  "start": 194,
+                  "end": 198
+                },
+                "description": "File or directory path under the VFS root."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 245,
+                  "end": 256
+                },
+                "capability": "fs.list",
+                "capability_span": {
+                  "file": 4294967294,
+                  "start": 257,
+                  "end": 264
+                },
+                "bindings": [
+                  {
+                    "field": "path",
+                    "field_span": {
+                      "file": 4294967294,
+                      "start": 267,
+                      "end": 271
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "path",
+                        "path": [],
+                        "span": {
+                          "file": 4294967294,
+                          "start": 267,
+                          "end": 271
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "recursive",
+                    "field_span": {
+                      "file": 4294967294,
+                      "start": 273,
+                      "end": 282
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "recursive",
+                        "path": [],
+                        "span": {
+                          "file": 4294967294,
+                          "start": 273,
+                          "end": 282
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "lines": {
+      "name": "lines",
+      "mangled_name": "submilli:fs#lines",
+      "declaration_span": {
+        "file": 4294967294,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "path",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "InterfaceRef": {
+              "mangled": "submilli:prelude#Iterator",
+              "package": "submilli:prelude",
+              "name": "Iterator",
+              "args": [
+                "String"
+              ]
+            }
+          },
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967294,
+              "start": 0,
+              "end": 435
+            },
+            "summary": "Stream the file at `path` as a constant-memory line iterator. Each `next()` returns one line stripped of its trailing CR/LF. A leading UTF-8 BOM on the first line is dropped. The file descriptor is released when the iterator is closed (a `for...of` loop closes it on exit, including `break`/`throw`) or, failing that, when it is garbage-collected.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 358,
+                  "end": 364
+                },
+                "name": "path",
+                "name_span": {
+                  "file": 4294967294,
+                  "start": 365,
+                  "end": 369
+                },
+                "description": "File path under the VFS root."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 403,
+                  "end": 414
+                },
+                "capability": "fs.read",
+                "capability_span": {
+                  "file": 4294967294,
+                  "start": 415,
+                  "end": 422
+                },
+                "bindings": [
+                  {
+                    "field": "path",
+                    "field_span": {
+                      "file": 4294967294,
+                      "start": 425,
+                      "end": 429
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "path",
+                        "path": [],
+                        "span": {
+                          "file": 4294967294,
+                          "start": 425,
+                          "end": 429
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "list": {
+      "name": "list",
+      "mangled_name": "submilli:fs#list",
+      "declaration_span": {
+        "file": 4294967294,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "path",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "options",
+              "ty": {
+                "Union": [
+                  "Undefined",
+                  {
+                    "InterfaceRef": {
+                      "mangled": "submilli:fs#RecursiveOptions",
+                      "package": "submilli:fs",
+                      "name": "RecursiveOptions",
+                      "args": []
+                    }
+                  }
+                ]
+              },
+              "default": "Undefined",
+              "optional": true,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "InterfaceRef": {
+              "mangled": "submilli:prelude#Iterator",
+              "package": "submilli:prelude",
+              "name": "Iterator",
+              "args": [
+                {
+                  "InterfaceRef": {
+                    "mangled": "submilli:fs#DirEntry",
+                    "package": "submilli:fs",
+                    "name": "DirEntry",
+                    "args": []
+                  }
+                }
+              ]
+            }
+          },
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967294,
+              "start": 0,
+              "end": 1250
+            },
+            "summary": "List the children of the directory at `path` as a constant-memory iterator of `DirEntry`. `options.recursive=true` walks descendants as well; `options.recursive=false` yields only direct children. Order: a directory is always yielded before its contents, and a directory's whole subtree is yielded as one consecutive run — no entry from outside a subtree is interleaved into it. Down to 32 levels of nesting that is exactly depth-first (matching `find` / `os.walk`); deeper than that the walk runs out of directory handles and a subdirectory's contents follow the rest of its parent's entries instead of coming directly after it, so don't depend on strict depth-first order past that depth. Siblings come in whatever order the filesystem reports — not sorted. Symlinks surface as `kind=\"symlink\"` and are not followed. A recursive walk is best-effort: a subdirectory it cannot read — or, past a fixed ceiling on how many postponed descents one walk holds, cannot afford to remember — is skipped and the walk continues, so a listing is not proof that a path is absent.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 1098,
+                  "end": 1104
+                },
+                "name": "path",
+                "name_span": {
+                  "file": 4294967294,
+                  "start": 1105,
+                  "end": 1109
+                },
+                "description": "Directory path under the VFS root."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 1148,
+                  "end": 1154
+                },
+                "name": "options",
+                "name_span": {
+                  "file": 4294967294,
+                  "start": 1155,
+                  "end": 1162
+                },
+                "description": "Whether to walk descendants recursively."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 1207,
+                  "end": 1218
+                },
+                "capability": "fs.list",
+                "capability_span": {
+                  "file": 4294967294,
+                  "start": 1219,
+                  "end": 1226
+                },
+                "bindings": [
+                  {
+                    "field": "path",
+                    "field_span": {
+                      "file": 4294967294,
+                      "start": 1229,
+                      "end": 1233
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "path",
+                        "path": [],
+                        "span": {
+                          "file": 4294967294,
+                          "start": 1229,
+                          "end": 1233
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "recursive",
+                    "field_span": {
+                      "file": 4294967294,
+                      "start": 1235,
+                      "end": 1244
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "recursive",
+                        "path": [],
+                        "span": {
+                          "file": 4294967294,
+                          "start": 1235,
+                          "end": 1244
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "maxReadSize": {
+      "name": "maxReadSize",
+      "mangled_name": "submilli:fs#maxReadSize",
+      "declaration_span": {
+        "file": 4294967294,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [],
+          "ret": "Number",
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967294,
+              "start": 0,
+              "end": 239
+            },
+            "summary": "Maximum number of bytes `read` / `readText` will load whole; past this they throw. Also the upper bound on `readBytes(path, offset, length)`'s `length`. Configured by the harness per Store; defaults to the 50 MB tier memory cap.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "mkdir": {
+      "name": "mkdir",
+      "mangled_name": "submilli:fs#mkdir",
+      "declaration_span": {
+        "file": 4294967294,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "path",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "options",
+              "ty": {
+                "Union": [
+                  "Undefined",
+                  {
+                    "InterfaceRef": {
+                      "mangled": "submilli:fs#RecursiveOptions",
+                      "package": "submilli:fs",
+                      "name": "RecursiveOptions",
+                      "args": []
+                    }
+                  }
+                ]
+              },
+              "default": "Undefined",
+              "optional": true,
+              "rest": false
+            }
+          ],
+          "ret": "Void",
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967294,
+              "start": 0,
+              "end": 429
+            },
+            "summary": "Create the directory at `path`. `options.recursive=true` creates intermediate directories (like `mkdir -p`); `options.recursive=false` throws when the parent is missing or the target already exists. Pass `{ recursive: true }` to recurse; omitted options default to false.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 282,
+                  "end": 288
+                },
+                "name": "path",
+                "name_span": {
+                  "file": 4294967294,
+                  "start": 289,
+                  "end": 293
+                },
+                "description": "Directory path under the VFS root."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 332,
+                  "end": 338
+                },
+                "name": "options",
+                "name_span": {
+                  "file": 4294967294,
+                  "start": 339,
+                  "end": 346
+                },
+                "description": "Whether to create missing parents."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 385,
+                  "end": 396
+                },
+                "capability": "fs.mkdir",
+                "capability_span": {
+                  "file": 4294967294,
+                  "start": 397,
+                  "end": 405
+                },
+                "bindings": [
+                  {
+                    "field": "path",
+                    "field_span": {
+                      "file": 4294967294,
+                      "start": 408,
+                      "end": 412
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "path",
+                        "path": [],
+                        "span": {
+                          "file": 4294967294,
+                          "start": 408,
+                          "end": 412
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "recursive",
+                    "field_span": {
+                      "file": 4294967294,
+                      "start": 414,
+                      "end": 423
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "recursive",
+                        "path": [],
+                        "span": {
+                          "file": 4294967294,
+                          "start": 414,
+                          "end": 423
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "move": {
+      "name": "move",
+      "mangled_name": "submilli:fs#move",
+      "declaration_span": {
+        "file": 4294967294,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "from",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "to",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": "Void",
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967294,
+              "start": 0,
+              "end": 597
+            },
+            "summary": "Move / rename. Atomic within one volume. Between volumes (the root and a mount, or two mounts — see `info().mounts`) it copies, then removes the source, so it is not atomic: if removing the source fails, the destination is kept and the call throws with both copies present. Replacing a file in another volume needs room there for both versions until the move completes, and a link the copy cannot reproduce fails the move before the source is touched.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 464,
+                  "end": 470
+                },
+                "name": "from",
+                "name_span": {
+                  "file": 4294967294,
+                  "start": 471,
+                  "end": 475
+                },
+                "description": "Source path under the VFS root."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 511,
+                  "end": 517
+                },
+                "name": "to",
+                "name_span": {
+                  "file": 4294967294,
+                  "start": 518,
+                  "end": 520
+                },
+                "description": "Destination path under the VFS root."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 561,
+                  "end": 572
+                },
+                "capability": "fs.move",
+                "capability_span": {
+                  "file": 4294967294,
+                  "start": 573,
+                  "end": 580
+                },
+                "bindings": [
+                  {
+                    "field": "from",
+                    "field_span": {
+                      "file": 4294967294,
+                      "start": 583,
+                      "end": 587
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "from",
+                        "path": [],
+                        "span": {
+                          "file": 4294967294,
+                          "start": 583,
+                          "end": 587
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "to",
+                    "field_span": {
+                      "file": 4294967294,
+                      "start": 589,
+                      "end": 591
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "to",
+                        "path": [],
+                        "span": {
+                          "file": 4294967294,
+                          "start": 589,
+                          "end": 591
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "peek": {
+      "name": "peek",
+      "mangled_name": "submilli:fs#peek",
+      "declaration_span": {
+        "file": 4294967294,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "path",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "InterfaceRef": {
+              "mangled": "submilli:fs#Peek",
+              "package": "submilli:fs",
+              "name": "Peek",
+              "args": []
+            }
+          },
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967294,
+              "start": 0,
+              "end": 317
+            },
+            "summary": "Quick file-only inspection: preview (first ~256 bytes decoded UTF-8 lossy), detected `encoding` (`utf-8` / `utf-16le` / `utf-16be` / `latin1`), `lineEnding` (`lf` / `crlf`), and total `size`. Traps on directories / missing paths.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 240,
+                  "end": 246
+                },
+                "name": "path",
+                "name_span": {
+                  "file": 4294967294,
+                  "start": 247,
+                  "end": 251
+                },
+                "description": "File path under the VFS root."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 285,
+                  "end": 296
+                },
+                "capability": "fs.stat",
+                "capability_span": {
+                  "file": 4294967294,
+                  "start": 297,
+                  "end": 304
+                },
+                "bindings": [
+                  {
+                    "field": "path",
+                    "field_span": {
+                      "file": 4294967294,
+                      "start": 307,
+                      "end": 311
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "path",
+                        "path": [],
+                        "span": {
+                          "file": 4294967294,
+                          "start": 307,
+                          "end": 311
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "read": {
+      "name": "read",
+      "mangled_name": "submilli:fs#read",
+      "declaration_span": {
+        "file": 4294967294,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "path",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": "Uint8Array",
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967294,
+              "start": 0,
+              "end": 218
+            },
+            "summary": "Read the whole file as a `Uint8Array`. Throws when the file is larger than `maxReadSize()`. Traps on missing paths or directories.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 141,
+                  "end": 147
+                },
+                "name": "path",
+                "name_span": {
+                  "file": 4294967294,
+                  "start": 148,
+                  "end": 152
+                },
+                "description": "File path under the VFS root."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 186,
+                  "end": 197
+                },
+                "capability": "fs.read",
+                "capability_span": {
+                  "file": 4294967294,
+                  "start": 198,
+                  "end": 205
+                },
+                "bindings": [
+                  {
+                    "field": "path",
+                    "field_span": {
+                      "file": 4294967294,
+                      "start": 208,
+                      "end": 212
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "path",
+                        "path": [],
+                        "span": {
+                          "file": 4294967294,
+                          "start": 208,
+                          "end": 212
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "readBytes": {
+      "name": "readBytes",
+      "mangled_name": "submilli:fs#readBytes",
+      "declaration_span": {
+        "file": 4294967294,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "path",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "offset",
+              "ty": "Number",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "length",
+              "ty": "Number",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": "Uint8Array",
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967294,
+              "start": 0,
+              "end": 380
+            },
+            "summary": "Random-access byte-range read. Traps if `length > maxReadSize()`, if `offset` is negative, or on I/O errors. The returned `Uint8Array` may be shorter than `length` if the request runs past EOF.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 204,
+                  "end": 210
+                },
+                "name": "path",
+                "name_span": {
+                  "file": 4294967294,
+                  "start": 211,
+                  "end": 215
+                },
+                "description": "File path under the VFS root."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 249,
+                  "end": 255
+                },
+                "name": "offset",
+                "name_span": {
+                  "file": 4294967294,
+                  "start": 256,
+                  "end": 262
+                },
+                "description": "Zero-based byte offset."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 290,
+                  "end": 296
+                },
+                "name": "length",
+                "name_span": {
+                  "file": 4294967294,
+                  "start": 297,
+                  "end": 303
+                },
+                "description": "Maximum number of bytes to read."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 340,
+                  "end": 351
+                },
+                "capability": "fs.read",
+                "capability_span": {
+                  "file": 4294967294,
+                  "start": 352,
+                  "end": 359
+                },
+                "bindings": [
+                  {
+                    "field": "path",
+                    "field_span": {
+                      "file": 4294967294,
+                      "start": 362,
+                      "end": 366
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "path",
+                        "path": [],
+                        "span": {
+                          "file": 4294967294,
+                          "start": 362,
+                          "end": 366
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "length",
+                    "field_span": {
+                      "file": 4294967294,
+                      "start": 368,
+                      "end": 374
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "length",
+                        "path": [],
+                        "span": {
+                          "file": 4294967294,
+                          "start": 368,
+                          "end": 374
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "readText": {
+      "name": "readText",
+      "mangled_name": "submilli:fs#readText",
+      "declaration_span": {
+        "file": 4294967294,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "path",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": "String",
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967294,
+              "start": 0,
+              "end": 256
+            },
+            "summary": "Read the whole file as a UTF-8 string. Throws when the file is larger than `maxReadSize()`. Strips a leading UTF-8 BOM by default; invalid bytes are replaced by U+FFFD.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 179,
+                  "end": 185
+                },
+                "name": "path",
+                "name_span": {
+                  "file": 4294967294,
+                  "start": 186,
+                  "end": 190
+                },
+                "description": "File path under the VFS root."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 224,
+                  "end": 235
+                },
+                "capability": "fs.read",
+                "capability_span": {
+                  "file": 4294967294,
+                  "start": 236,
+                  "end": 243
+                },
+                "bindings": [
+                  {
+                    "field": "path",
+                    "field_span": {
+                      "file": 4294967294,
+                      "start": 246,
+                      "end": 250
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "path",
+                        "path": [],
+                        "span": {
+                          "file": 4294967294,
+                          "start": 246,
+                          "end": 250
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "remove": {
+      "name": "remove",
+      "mangled_name": "submilli:fs#remove",
+      "declaration_span": {
+        "file": 4294967294,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "path",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "options",
+              "ty": {
+                "Union": [
+                  "Undefined",
+                  {
+                    "InterfaceRef": {
+                      "mangled": "submilli:fs#RecursiveOptions",
+                      "package": "submilli:fs",
+                      "name": "RecursiveOptions",
+                      "args": []
+                    }
+                  }
+                ]
+              },
+              "default": "Undefined",
+              "optional": true,
+              "rest": false
+            }
+          ],
+          "ret": "Void",
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967294,
+              "start": 0,
+              "end": 338
+            },
+            "summary": "Remove the entry at `path`. Files unconditionally; directories require `options.recursive=true` (matches `rm -rf`). Without the flag, a non-empty directory throws.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 174,
+                  "end": 180
+                },
+                "name": "path",
+                "name_span": {
+                  "file": 4294967294,
+                  "start": 181,
+                  "end": 185
+                },
+                "description": "File or directory path under the VFS root."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 232,
+                  "end": 238
+                },
+                "name": "options",
+                "name_span": {
+                  "file": 4294967294,
+                  "start": 239,
+                  "end": 246
+                },
+                "description": "Whether to remove directories recursively."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 293,
+                  "end": 304
+                },
+                "capability": "fs.remove",
+                "capability_span": {
+                  "file": 4294967294,
+                  "start": 305,
+                  "end": 314
+                },
+                "bindings": [
+                  {
+                    "field": "path",
+                    "field_span": {
+                      "file": 4294967294,
+                      "start": 317,
+                      "end": 321
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "path",
+                        "path": [],
+                        "span": {
+                          "file": 4294967294,
+                          "start": 317,
+                          "end": 321
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "recursive",
+                    "field_span": {
+                      "file": 4294967294,
+                      "start": 323,
+                      "end": 332
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "recursive",
+                        "path": [],
+                        "span": {
+                          "file": 4294967294,
+                          "start": 323,
+                          "end": 332
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "size": {
+      "name": "size",
+      "mangled_name": "submilli:fs#size",
+      "declaration_span": {
+        "file": 4294967294,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "path",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": "Number",
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967294,
+              "start": 0,
+              "end": 226
+            },
+            "summary": "File size in bytes. Traps on directories or missing paths — call `exists(path)` first or use `stat(path)` if you need to handle absence.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 149,
+                  "end": 155
+                },
+                "name": "path",
+                "name_span": {
+                  "file": 4294967294,
+                  "start": 156,
+                  "end": 160
+                },
+                "description": "File path under the VFS root."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 194,
+                  "end": 205
+                },
+                "capability": "fs.stat",
+                "capability_span": {
+                  "file": 4294967294,
+                  "start": 206,
+                  "end": 213
+                },
+                "bindings": [
+                  {
+                    "field": "path",
+                    "field_span": {
+                      "file": 4294967294,
+                      "start": 216,
+                      "end": 220
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "path",
+                        "path": [],
+                        "span": {
+                          "file": 4294967294,
+                          "start": 216,
+                          "end": 220
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "stat": {
+      "name": "stat",
+      "mangled_name": "submilli:fs#stat",
+      "declaration_span": {
+        "file": 4294967294,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "path",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "InterfaceRef": {
+              "mangled": "submilli:fs#Stat",
+              "package": "submilli:fs",
+              "name": "Stat",
+              "args": []
+            }
+          },
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967294,
+              "start": 0,
+              "end": 236
+            },
+            "summary": "Metadata about an entry under the VFS root. Throws when the path does not exist; otherwise returns a `Stat` carrying `kind` / `size` / `modifiedAt`.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 159,
+                  "end": 165
+                },
+                "name": "path",
+                "name_span": {
+                  "file": 4294967294,
+                  "start": 166,
+                  "end": 170
+                },
+                "description": "File path under the VFS root."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 204,
+                  "end": 215
+                },
+                "capability": "fs.stat",
+                "capability_span": {
+                  "file": 4294967294,
+                  "start": 216,
+                  "end": 223
+                },
+                "bindings": [
+                  {
+                    "field": "path",
+                    "field_span": {
+                      "file": 4294967294,
+                      "start": 226,
+                      "end": 230
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "path",
+                        "path": [],
+                        "span": {
+                          "file": 4294967294,
+                          "start": 226,
+                          "end": 230
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "summary": {
+      "name": "summary",
+      "mangled_name": "submilli:fs#summary",
+      "declaration_span": {
+        "file": 4294967294,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "path",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": "String",
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967294,
+              "start": 0,
+              "end": 616
+            },
+            "summary": "Describe `path` in a few lines of text, for a program that needs to see what is there before deciding what to read. A directory lists its direct children — directories first, then by name — each with its kind, size and modification time, under a count line; an empty directory says `empty directory`. A file reports its size and modification time, and a missing path says `does not exist` rather than throwing. Shows at most 100 entries and counts the rest; iterate `list(path)` to visit all of them.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 515,
+                  "end": 521
+                },
+                "name": "path",
+                "name_span": {
+                  "file": 4294967294,
+                  "start": 522,
+                  "end": 526
+                },
+                "description": "File or directory path under the VFS root."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 573,
+                  "end": 584
+                },
+                "capability": "fs.list",
+                "capability_span": {
+                  "file": 4294967294,
+                  "start": 585,
+                  "end": 592
+                },
+                "bindings": [
+                  {
+                    "field": "path",
+                    "field_span": {
+                      "file": 4294967294,
+                      "start": 595,
+                      "end": 599
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "path",
+                        "path": [],
+                        "span": {
+                          "file": 4294967294,
+                          "start": 595,
+                          "end": 599
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "recursive",
+                    "field_span": {
+                      "file": 4294967294,
+                      "start": 601,
+                      "end": 610
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "recursive",
+                        "path": [],
+                        "span": {
+                          "file": 4294967294,
+                          "start": 601,
+                          "end": 610
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "write": {
+      "name": "write",
+      "mangled_name": "submilli:fs#write",
+      "declaration_span": {
+        "file": 4294967294,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "path",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "content",
+              "ty": "Uint8Array",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": "Void",
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967294,
+              "start": 0,
+              "end": 305
+            },
+            "summary": "Write `content` to `path` atomically (temp-file + rename). Throws when the parent directory does not exist — agents must `mkdir(parent, { recursive: true })` first.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 177,
+                  "end": 183
+                },
+                "name": "path",
+                "name_span": {
+                  "file": 4294967294,
+                  "start": 184,
+                  "end": 188
+                },
+                "description": "File path under the VFS root."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 222,
+                  "end": 228
+                },
+                "name": "content",
+                "name_span": {
+                  "file": 4294967294,
+                  "start": 229,
+                  "end": 236
+                },
+                "description": "Bytes to write."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 256,
+                  "end": 267
+                },
+                "capability": "fs.write",
+                "capability_span": {
+                  "file": 4294967294,
+                  "start": 268,
+                  "end": 276
+                },
+                "bindings": [
+                  {
+                    "field": "path",
+                    "field_span": {
+                      "file": 4294967294,
+                      "start": 279,
+                      "end": 283
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "path",
+                        "path": [],
+                        "span": {
+                          "file": 4294967294,
+                          "start": 279,
+                          "end": 283
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "length",
+                    "field_span": {
+                      "file": 4294967294,
+                      "start": 285,
+                      "end": 291
+                    },
+                    "kind": {
+                      "Type": {
+                        "name": "number",
+                        "span": {
+                          "file": 4294967294,
+                          "start": 293,
+                          "end": 299
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "writeText": {
+      "name": "writeText",
+      "mangled_name": "submilli:fs#writeText",
+      "declaration_span": {
+        "file": 4294967294,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "path",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "content",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": "Void",
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967294,
+              "start": 0,
+              "end": 205
+            },
+            "summary": "UTF-8 atomic write. Same parent-directory rule as `write`.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 69,
+                  "end": 75
+                },
+                "name": "path",
+                "name_span": {
+                  "file": 4294967294,
+                  "start": 76,
+                  "end": 80
+                },
+                "description": "File path under the VFS root."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 114,
+                  "end": 120
+                },
+                "name": "content",
+                "name_span": {
+                  "file": 4294967294,
+                  "start": 121,
+                  "end": 128
+                },
+                "description": "Text to write as UTF-8."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 156,
+                  "end": 167
+                },
+                "capability": "fs.write",
+                "capability_span": {
+                  "file": 4294967294,
+                  "start": 168,
+                  "end": 176
+                },
+                "bindings": [
+                  {
+                    "field": "path",
+                    "field_span": {
+                      "file": 4294967294,
+                      "start": 179,
+                      "end": 183
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "path",
+                        "path": [],
+                        "span": {
+                          "file": 4294967294,
+                          "start": 179,
+                          "end": 183
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "length",
+                    "field_span": {
+                      "file": 4294967294,
+                      "start": 185,
+                      "end": 191
+                    },
+                    "kind": {
+                      "Type": {
+                        "name": "number",
+                        "span": {
+                          "file": 4294967294,
+                          "start": 193,
+                          "end": 199
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "writer": {
+      "name": "writer",
+      "mangled_name": "submilli:fs#writer",
+      "declaration_span": {
+        "file": 4294967294,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "path",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "InterfaceRef": {
+              "mangled": "submilli:fs#FileWriter",
+              "package": "submilli:fs",
+              "name": "FileWriter",
+              "args": []
+            }
+          },
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967294,
+              "start": 0,
+              "end": 338
+            },
+            "summary": "Open `path` as an append-only `FileWriter`. The writer buffers internally and only commits on `close()` (atomic temp-file + rename) — half-written outputs from a crashed transform don't leak. Throws when the parent directory does not exist.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 253,
+                  "end": 259
+                },
+                "name": "path",
+                "name_span": {
+                  "file": 4294967294,
+                  "start": 260,
+                  "end": 264
+                },
+                "description": "Destination path under the VFS root."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967294,
+                  "start": 305,
+                  "end": 316
+                },
+                "capability": "fs.write",
+                "capability_span": {
+                  "file": 4294967294,
+                  "start": 317,
+                  "end": 325
+                },
+                "bindings": [
+                  {
+                    "field": "path",
+                    "field_span": {
+                      "file": 4294967294,
+                      "start": 328,
+                      "end": 332
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "path",
+                        "path": [],
+                        "span": {
+                          "file": 4294967294,
+                          "start": 328,
+                          "end": 332
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    }
+  },
+  "types": {
+    "DirEntry": {
+      "name": "DirEntry",
+      "mangled_name": "submilli:fs#DirEntry",
+      "declaration_span": {
+        "file": 4294967294,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Interface": {
+          "generics": [],
+          "methods": {},
+          "properties": {
+            "kind": {
+              "ty": "String",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967294,
+                  "start": 0,
+                  "end": 58
+                },
+                "summary": "`\"file\"` / `\"directory\"` / `\"symlink\"` / `\"other\"`.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "name": {
+              "ty": "String",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967294,
+                  "start": 0,
+                  "end": 46
+                },
+                "summary": "Basename of the entry (no parent path).",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "path": {
+              "ty": "String",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967294,
+                  "start": 0,
+                  "end": 70
+                },
+                "summary": "Full guest-visible path under the VFS root, with a leading `/`.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "size": {
+              "ty": "Number",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967294,
+                  "start": 0,
+                  "end": 45
+                },
+                "summary": "File size in bytes; `0` for non-files.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            }
+          },
+          "index": null,
+          "dispatch": "VTable",
+          "doc": {
+            "span": {
+              "file": 4294967294,
+              "start": 0,
+              "end": 129
+            },
+            "summary": "Directory entry yielded by `list(path, options)`. Properties: `kind` / `name` / `path` / `size`. Returned by the iterator.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "FileWriter": {
+      "name": "FileWriter",
+      "mangled_name": "submilli:fs#FileWriter",
+      "declaration_span": {
+        "file": 4294967294,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Interface": {
+          "generics": [],
+          "methods": {
+            "close": {
+              "optional": false,
+              "generics": [],
+              "params": [],
+              "ret": "Void",
+              "predicate": null,
+              "doc": {
+                "span": {
+                  "file": 4294967294,
+                  "start": 0,
+                  "end": 161
+                },
+                "summary": "Flush the internal buffer, fsync the temp file, and atomically rename it over the destination. Subsequent method calls on this writer trap — close once.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "writeBytes": {
+              "optional": false,
+              "generics": [],
+              "params": [
+                {
+                  "name": "bytes",
+                  "ty": "Uint8Array",
+                  "default": null,
+                  "optional": false,
+                  "rest": false
+                }
+              ],
+              "ret": "Void",
+              "predicate": null,
+              "doc": {
+                "span": {
+                  "file": 4294967294,
+                  "start": 0,
+                  "end": 95
+                },
+                "summary": "Append `bytes` to the buffer. Crash before `close()` means nothing reaches `final_path`.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "writeLine": {
+              "optional": false,
+              "generics": [],
+              "params": [
+                {
+                  "name": "line",
+                  "ty": "String",
+                  "default": null,
+                  "optional": false,
+                  "rest": false
+                }
+              ],
+              "ret": "Void",
+              "predicate": null,
+              "doc": {
+                "span": {
+                  "file": 4294967294,
+                  "start": 0,
+                  "end": 89
+                },
+                "summary": "Append `line` followed by `\\n` (LF). Pair with `appendText` for CRLF-aware output.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            }
+          },
+          "properties": {},
+          "index": null,
+          "dispatch": "Direct",
+          "doc": {
+            "span": {
+              "file": 4294967294,
+              "start": 0,
+              "end": 193
+            },
+            "summary": "Append-only writer returned by `writer(path)`. Internal buffer + atomic temp-file + rename on `close()`. Construct only via `writer`; user code uses `writeLine` / `writeBytes` / `close`.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "Info": {
+      "name": "Info",
+      "mangled_name": "submilli:fs#Info",
+      "declaration_span": {
+        "file": 4294967294,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Interface": {
+          "generics": [],
+          "methods": {},
+          "properties": {
+            "access": {
+              "ty": "String",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967294,
+                  "start": 0,
+                  "end": 102
+                },
+                "summary": "`\"read_write\"`, or `\"read_only\"` when every write to the root throws a `PermissionDeniedError`.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "mode": {
+              "ty": "String",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967294,
+                  "start": 0,
+                  "end": 79
+                },
+                "summary": "The root's mode: `\"none\"` / `\"ephemeral\"` / `\"per_session\"` / `\"named\"`.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "mounts": {
+              "ty": {
+                "Array": {
+                  "InterfaceRef": {
+                    "mangled": "submilli:fs#MountInfo",
+                    "package": "submilli:fs",
+                    "name": "MountInfo",
+                    "args": []
+                  }
+                }
+              },
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967294,
+                  "start": 0,
+                  "end": 148
+                },
+                "summary": "The named volumes mounted below the root, sorted by path; empty when there are none. Paths under a mount's `path` read and write that volume.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "sizeLimit": {
+              "ty": "Number",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967294,
+                  "start": 0,
+                  "end": 222
+                },
+                "summary": "The most bytes the files in the root may hold, or `-1` when no limit applies. A write that would pass it throws a `QuotaExceededError`. A named volume's limit is shared with every session and blueprint that uses it.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "volume": {
+              "ty": "String",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967294,
+                  "start": 0,
+                  "end": 129
+                },
+                "summary": "The named volume backing the root under `mode: \"named\"`; `\"\"` otherwise, and for a directory `submilli run --vfs` exposes.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            }
+          },
+          "index": null,
+          "dispatch": "VTable",
+          "doc": {
+            "span": {
+              "file": 4294967294,
+              "start": 0,
+              "end": 176
+            },
+            "summary": "VFS configuration returned by `info()`: the root's `mode`, `access`, `volume` and `sizeLimit` (`-1` when no limit applies), plus its `mounts`. Never carries a host path.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "MountInfo": {
+      "name": "MountInfo",
+      "mangled_name": "submilli:fs#MountInfo",
+      "declaration_span": {
+        "file": 4294967294,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Interface": {
+          "generics": [],
+          "methods": {},
+          "properties": {
+            "access": {
+              "ty": "String",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967294,
+                  "start": 0,
+                  "end": 103
+                },
+                "summary": "`\"read_write\"`, or `\"read_only\"` when every write under `path` throws a `PermissionDeniedError`.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "mode": {
+              "ty": "String",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967294,
+                  "start": 0,
+                  "end": 70
+                },
+                "summary": "Always `\"named\"`: mounts are named volumes the server declares.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "path": {
+              "ty": "String",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967294,
+                  "start": 0,
+                  "end": 66
+                },
+                "summary": "The guest path the volume is mounted at, such as `/memory`.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "sizeLimit": {
+              "ty": "Number",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967294,
+                  "start": 0,
+                  "end": 109
+                },
+                "summary": "The most bytes the volume may hold, shared with everyone who mounts it, or `-1` when no limit applies.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "volume": {
+              "ty": "String",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967294,
+                  "start": 0,
+                  "end": 114
+                },
+                "summary": "The volume's name. Its files persist across runs and sessions, and other blueprints that mount it see them.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            }
+          },
+          "index": null,
+          "dispatch": "VTable",
+          "doc": {
+            "span": {
+              "file": 4294967294,
+              "start": 0,
+              "end": 142
+            },
+            "summary": "One volume mounted below the VFS root, as `info().mounts` lists it. Mount points cannot be removed or moved. Never carries a host path.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "Peek": {
+      "name": "Peek",
+      "mangled_name": "submilli:fs#Peek",
+      "declaration_span": {
+        "file": 4294967294,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Interface": {
+          "generics": [],
+          "methods": {},
+          "properties": {
+            "encoding": {
+              "ty": "String",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967294,
+                  "start": 0,
+                  "end": 170
+                },
+                "summary": "Detected text encoding: `\"utf-8\"` / `\"utf-16le\"` / `\"utf-16be\"` / `\"latin1\"`. BOM-driven when a BOM is present; falls back to a UTF-8 validity check then `latin1`.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "lineEnding": {
+              "ty": "String",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967294,
+                  "start": 0,
+                  "end": 123
+                },
+                "summary": "`\"crlf\"` if a CRLF sequence appears in the preview; `\"lf\"` otherwise (including files with no line terminators yet).",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "preview": {
+              "ty": "String",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967294,
+                  "start": 0,
+                  "end": 98
+                },
+                "summary": "First ~256 bytes of the file decoded as UTF-8 lossy. Use `lines` / `read` for full content.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "size": {
+              "ty": "Number",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967294,
+                  "start": 0,
+                  "end": 63
+                },
+                "summary": "Total file size in bytes — same value as `size(path)`.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            }
+          },
+          "index": null,
+          "dispatch": "VTable",
+          "doc": {
+            "span": {
+              "file": 4294967294,
+              "start": 0,
+              "end": 137
+            },
+            "summary": "Lightweight file-only inspection — preview + transport metadata. Returned by `peek`; user code reads fields via property access.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "RecursiveOptions": {
+      "name": "RecursiveOptions",
+      "mangled_name": "submilli:fs#RecursiveOptions",
+      "declaration_span": {
+        "file": 4294967294,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Interface": {
+          "generics": [],
+          "methods": {},
+          "properties": {
+            "recursive": {
+              "ty": "Boolean",
+              "readonly": false,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967294,
+                  "start": 0,
+                  "end": 72
+                },
+                "summary": "Include descendants or create missing parents. Defaults to false.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            }
+          },
+          "index": null,
+          "dispatch": "VTable",
+          "doc": {
+            "span": {
+              "file": 4294967294,
+              "start": 0,
+              "end": 42
+            },
+            "summary": "Options for mkdir, remove and list.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "Stat": {
+      "name": "Stat",
+      "mangled_name": "submilli:fs#Stat",
+      "declaration_span": {
+        "file": 4294967294,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Interface": {
+          "generics": [],
+          "methods": {},
+          "properties": {
+            "kind": {
+              "ty": "String",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967294,
+                  "start": 0,
+                  "end": 125
+                },
+                "summary": "One of `\"file\"` / `\"directory\"` / `\"symlink\"` / `\"other\"`. Symlinks are reported as `\"symlink\"` without dereferencing.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "modifiedAt": {
+              "ty": "Number",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967294,
+                  "start": 0,
+                  "end": 123
+                },
+                "summary": "Last-modified timestamp in milliseconds since the Unix epoch. `0` when the underlying filesystem doesn't report one.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "size": {
+              "ty": "Number",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967294,
+                  "start": 0,
+                  "end": 76
+                },
+                "summary": "File size in bytes. `0` for non-files (directories, symlinks, other).",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            }
+          },
+          "index": null,
+          "dispatch": "VTable",
+          "doc": {
+            "span": {
+              "file": 4294967294,
+              "start": 0,
+              "end": 140
+            },
+            "summary": "Filesystem metadata returned by `stat(path)`. Returned by `stat`; user code reads `kind` / `size` / `modifiedAt` via property access.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    }
+  },
+  "shapes": [],
+  "namespaces": {}
+}

@@ -161,6 +161,11 @@ impl<'p> Files<'p> {
         })
     }
 
+    /// The program's syntax trees.
+    pub fn ast(&self) -> &'p Ast {
+        self.ast
+    }
+
     /// The caller's files, in the caller's order.
     pub fn roots(&self) -> impl Iterator<Item = Node> + '_ {
         self.sources.iter().map(|source| source.root)

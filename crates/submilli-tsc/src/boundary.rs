@@ -67,6 +67,20 @@ pub struct ProgramFailure {
     pub location: Option<FailureLocation>,
 }
 
+/// [`check_program`] whose `render` also reads the checker
+/// ([`check_loaded_with_checker`]).
+///
+/// # Errors
+///
+/// The program's one failure.
+pub fn check_program_with_checker<R>(
+    options: ProgramOptions,
+    render: impl FnOnce(&Program, &mut CheckerPool<'_>, &[Diagnostic]) -> R,
+) -> Result<R, ProgramFailure> {
+    let program = load_program_with_budget(options, Budget::new())?;
+    check_loaded_with_checker(&program, render)
+}
+
 /// Loads the program of `options` with the product's limits, checks it and
 /// gives `render` its diagnostics (the pin's `GetDiagnosticsOfAnyProgram`,
 /// sorted and deduplicated). `render`'s result is the program's, unless a
@@ -146,6 +160,22 @@ pub fn check_loaded<R>(
     program: &Program,
     render: impl FnOnce(&Program, &[Diagnostic]) -> R,
 ) -> Result<R, ProgramFailure> {
+    check_loaded_with_checker(program, |program, _, diagnostics| {
+        render(program, diagnostics)
+    })
+}
+
+/// [`check_loaded`] whose `render` also reads the checker that checked the
+/// program (a query after the check, such as the API's names that only the
+/// checker may use).
+///
+/// # Errors
+///
+/// The program's one failure.
+pub fn check_loaded_with_checker<R>(
+    program: &Program,
+    render: impl FnOnce(&Program, &mut CheckerPool<'_>, &[Diagnostic]) -> R,
+) -> Result<R, ProgramFailure> {
     let ast = program.ast();
     let pool = RefCell::new(CheckerPool::new(program));
     // Go: execute/tsc/emit.go:74 EmitFilesAndReportErrors without the emit:
@@ -166,7 +196,9 @@ pub fn check_loaded<R>(
     // Before the sort: a program that failed publishes none of them.
     checkpoint(ast, CompilerStage::Infer)?;
     let diagnostics = program::sort_and_deduplicate_diagnostics(ast, diagnostics);
-    let rendered = render(program, &diagnostics);
+    // Every reader of the pool above has returned its borrow.
+    let mut pool = pool.into_inner();
+    let rendered = render(program, &mut pool, &diagnostics);
     checkpoint(ast, CompilerStage::Infer)?;
     Ok(rendered)
 }

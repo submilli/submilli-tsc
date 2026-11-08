@@ -9,11 +9,13 @@
 //! (`front_end`), then the lowering to the contract's `TypedAst`
 //! (`lowering`). Each public entry point runs it on a compile thread behind
 //! the one panic backstop (`compile_thread`). The declarations a caller
-//! passes are checked against the type limits, as upstream checks them, but
-//! until INT-002 they do not reach the global scope (D-092); until INT-003
-//! a package's modules import each other through this compiler's module
-//! resolution, and until INT-007 a package's declaration is the empty one of
-//! its name.
+//! passes are checked against the type limits, as upstream checks them, and
+//! are the global scope (`global_scope`): the prelude and the host packages
+//! among them are global, every other is importable by its name, and the
+//! transitive ones resolve as types; as upstream's, inference fails without
+//! `submilli:prelude`. Until INT-003 a package's modules import each other
+//! through this compiler's module resolution, and until INT-007 a package's
+//! declaration is the empty one of its name.
 
 #![deny(
     clippy::unwrap_used,
@@ -43,6 +45,7 @@ use submilli_tsc_contract::{
 
 use crate::front_end::{self, SCRIPT_PATH, SourceModule};
 use crate::frontend::tspath::to_file_name_lower_case;
+use crate::global_scope::GlobalScope;
 use crate::syntax_tree::SyntaxTree;
 
 pub use submilli_tsc_contract::typechecker::infer::narrowing;
@@ -97,6 +100,7 @@ pub(crate) fn infer_script(
     ast.validate_source(source, file)
         .map_err(|error| error.into_compiler_failure(CompilerStage::Infer))?;
     check_declaration_types(packages.iter().chain(transitive).copied())?;
+    let scope = GlobalScope::new(packages, transitive)?;
     front_end::check(
         package_name,
         &[SourceModule {
@@ -105,6 +109,7 @@ pub(crate) fn infer_script(
             text: ast.source(),
         }],
         &[],
+        &scope,
     )
 }
 
@@ -266,8 +271,11 @@ fn infer_modules(
         .map(|(path, _, _)| *path)
         .filter(|path| *path != root_module)
         .collect();
+    let packages: Vec<&PackageDeclaration> = external_packages.values().collect();
+    let transitive: Vec<&PackageDeclaration> = transitive_packages.values().collect();
+    let scope = GlobalScope::new(&packages, &transitive)?;
     let (typed_ast, diagnostics) =
-        front_end::check(package_name, &source_modules, &internal_modules)?;
+        front_end::check(package_name, &source_modules, &internal_modules, &scope)?;
     Ok((
         typed_ast,
         PackageDeclaration::with_package(package_name),

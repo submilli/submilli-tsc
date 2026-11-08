@@ -1,0 +1,687 @@
+{
+  "package_name": "submilli:embedding",
+  "values": {
+    "embed": {
+      "name": "embed",
+      "mangled_name": "submilli:embedding#embed",
+      "declaration_span": {
+        "file": 4294967274,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [
+            {
+              "name": "model",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "texts",
+              "ty": {
+                "Array": "String"
+              },
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "purpose",
+              "ty": {
+                "Union": [
+                  {
+                    "StringLiteral": "document"
+                  },
+                  {
+                    "StringLiteral": "query"
+                  }
+                ]
+              },
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "InterfaceRef": {
+              "mangled": "submilli:embedding#Embeddings",
+              "package": "submilli:embedding",
+              "name": "Embeddings",
+              "args": []
+            }
+          },
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967274,
+              "start": 0,
+              "end": 1547
+            },
+            "summary": "Embed `texts` with the alias `model` and return one sealed `Embeddings`: `result.vector(i)` is the vector of `texts[i]`, in input order. `purpose` is `\"query\"` for text you will search with and `\"document\"` for text you will search over. Some providers embed the two differently; where the model has no notion of purpose it has no effect. Results from one alias share an `identity` whichever purpose they used. The batch either fully succeeds or throws: there are no per-text outcomes. An empty `texts` throws a `RangeError`. Every vector is unit length. Nothing is truncated. A text longer than the alias's `maxInputBytes` (see `models()`) throws a `RangeError` naming its index (numbered from 0) before anything is sent and before any budget is charged, and so does a call over the per-call limits of 128 texts and 2 MiB of text. Throws a `QuotaExceededError` when the execution or server embedding budget cannot cover the call, a `TypeError` when the provider returns an unusable response, and a catchable `Error` with a fixed reason such as `rate-limited` or `transport` for other provider failures. An unknown alias throws an error naming the aliases this caller may use. No error ever quotes the input text or a vector.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967274,
+                  "start": 1254,
+                  "end": 1260
+                },
+                "name": "model",
+                "name_span": {
+                  "file": 4294967274,
+                  "start": 1261,
+                  "end": 1266
+                },
+                "description": "Alias name. Call `models()` for the ones this runtime serves."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967274,
+                  "start": 1332,
+                  "end": 1338
+                },
+                "name": "texts",
+                "name_span": {
+                  "file": 4294967274,
+                  "start": 1339,
+                  "end": 1344
+                },
+                "description": "The texts to embed, each at most the alias's `maxInputBytes` in UTF-8 bytes."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967274,
+                  "start": 1425,
+                  "end": 1431
+                },
+                "name": "purpose",
+                "name_span": {
+                  "file": 4294967274,
+                  "start": 1432,
+                  "end": 1439
+                },
+                "description": "`\"query\"` or `\"document\"`."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967274,
+                  "start": 1470,
+                  "end": 1481
+                },
+                "capability": "embedding.embed",
+                "capability_span": {
+                  "file": 4294967274,
+                  "start": 1482,
+                  "end": 1497
+                },
+                "bindings": [
+                  {
+                    "field": "model",
+                    "field_span": {
+                      "file": 4294967274,
+                      "start": 1500,
+                      "end": 1505
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "model",
+                        "path": [],
+                        "span": {
+                          "file": 4294967274,
+                          "start": 1507,
+                          "end": 1513
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "input_count",
+                    "field_span": {
+                      "file": 4294967274,
+                      "start": 1515,
+                      "end": 1526
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "texts",
+                        "path": [
+                          "length"
+                        ],
+                        "span": {
+                          "file": 4294967274,
+                          "start": 1528,
+                          "end": 1541
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "models": {
+      "name": "models",
+      "mangled_name": "submilli:embedding#models",
+      "declaration_span": {
+        "file": 4294967274,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": [],
+          "params": [],
+          "ret": {
+            "Array": {
+              "InterfaceRef": {
+                "mangled": "submilli:embedding#EmbeddingModel",
+                "package": "submilli:embedding",
+                "name": "EmbeddingModel",
+                "args": []
+              }
+            }
+          },
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967274,
+              "start": 0,
+              "end": 683
+            },
+            "summary": "The embedding aliases this runtime serves and this caller may use. Each candidate is filtered under `embedding.embed` by the same `model` filter that gates `embed`, so a listing never offers an alias the caller would be denied at `embed` time. The list can therefore come back short, or empty, and nothing in it reveals how many candidates were filtered out. Size inputs by `maxInputBytes`: an input within it is never refused for length before sending. Compare `identity` before mixing vectors from two results; vectors from different identities are not comparable even when `dimensions` match.",
+            "params": [],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967274,
+                  "start": 618,
+                  "end": 629
+                },
+                "capability": "embedding.embed",
+                "capability_span": {
+                  "file": 4294967274,
+                  "start": 630,
+                  "end": 645
+                },
+                "bindings": [
+                  {
+                    "field": "model",
+                    "field_span": {
+                      "file": 4294967274,
+                      "start": 648,
+                      "end": 653
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "model",
+                        "path": [],
+                        "span": {
+                          "file": 4294967274,
+                          "start": 655,
+                          "end": 661
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "field": "input_count",
+                    "field_span": {
+                      "file": 4294967274,
+                      "start": 663,
+                      "end": 674
+                    },
+                    "kind": {
+                      "Literal": {
+                        "value": {
+                          "Number": "0"
+                        },
+                        "span": {
+                          "file": 4294967274,
+                          "start": 676,
+                          "end": 677
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    }
+  },
+  "types": {
+    "EmbeddingModel": {
+      "name": "EmbeddingModel",
+      "mangled_name": "submilli:embedding#EmbeddingModel",
+      "declaration_span": {
+        "file": 4294967274,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Interface": {
+          "generics": [],
+          "methods": {},
+          "properties": {
+            "description": {
+              "ty": {
+                "Union": [
+                  "String",
+                  "Undefined"
+                ]
+              },
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967274,
+                  "start": 0,
+                  "end": 168
+                },
+                "summary": "Operator-authored deployment intent, or `undefined` when none was declared. Advice, not fact: it is free text. Always a single line, within a fixed length bound.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "dimensions": {
+              "ty": "Number",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967274,
+                  "start": 0,
+                  "end": 53
+                },
+                "summary": "The length of every vector this alias returns.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "identity": {
+              "ty": "String",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967274,
+                  "start": 0,
+                  "end": 101
+                },
+                "summary": "The embedding-space identity results from this alias carry. Opaque: compare for equality only.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "maxInputBytes": {
+              "ty": "Number",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967274,
+                  "start": 0,
+                  "end": 158
+                },
+                "summary": "The UTF-8 byte length above which one text is refused before sending. Size chunks by this, not by tokens: a text within it is never refused for length.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "maxInputTokens": {
+              "ty": {
+                "Union": [
+                  "Number",
+                  "Undefined"
+                ]
+              },
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967274,
+                  "start": 0,
+                  "end": 76
+                },
+                "summary": "The alias's input limit in tokens, or `undefined` when none is known.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "name": {
+              "ty": "String",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967274,
+                  "start": 0,
+                  "end": 53
+                },
+                "summary": "The alias name, exactly as `embed` expects it.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            }
+          },
+          "index": null,
+          "dispatch": "VTable",
+          "doc": {
+            "span": {
+              "file": 4294967274,
+              "start": 0,
+              "end": 150
+            },
+            "summary": "One alias this caller may embed with. Returned by `models()`, and the list carries nothing derived from the candidates the policy filtered out.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "Embeddings": {
+      "name": "Embeddings",
+      "mangled_name": "submilli:embedding#Embeddings",
+      "declaration_span": {
+        "file": 4294967274,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Interface": {
+          "generics": [],
+          "methods": {
+            "bytes": {
+              "optional": false,
+              "generics": [],
+              "params": [
+                {
+                  "name": "index",
+                  "ty": "Number",
+                  "default": null,
+                  "optional": false,
+                  "rest": false
+                }
+              ],
+              "ret": "Uint8Array",
+              "predicate": null,
+              "doc": {
+                "span": {
+                  "file": 4294967274,
+                  "start": 0,
+                  "end": 232
+                },
+                "summary": "The vector of `texts[index]` as little-endian 32-bit floats: `dimensions * 4` bytes, the compact form for storing a vector.",
+                "params": [
+                  {
+                    "tag_span": {
+                      "file": 4294967274,
+                      "start": 134,
+                      "end": 140
+                    },
+                    "name": "index",
+                    "name_span": {
+                      "file": 4294967274,
+                      "start": 141,
+                      "end": 146
+                    },
+                    "description": "Zero-based position; throws a `RangeError` unless it is an integer below `count`."
+                  }
+                ],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "vector": {
+              "optional": false,
+              "generics": [],
+              "params": [
+                {
+                  "name": "index",
+                  "ty": "Number",
+                  "default": null,
+                  "optional": false,
+                  "rest": false
+                }
+              ],
+              "ret": {
+                "Array": "Number"
+              },
+              "predicate": null,
+              "doc": {
+                "span": {
+                  "file": 4294967274,
+                  "start": 0,
+                  "end": 316
+                },
+                "summary": "The vector of `texts[index]` as a `number[]` of `dimensions` numbers. Built on demand, so read the ones you need rather than every vector: a plain array costs far more run memory than the sealed result does.",
+                "params": [
+                  {
+                    "tag_span": {
+                      "file": 4294967274,
+                      "start": 218,
+                      "end": 224
+                    },
+                    "name": "index",
+                    "name_span": {
+                      "file": 4294967274,
+                      "start": 225,
+                      "end": 230
+                    },
+                    "description": "Zero-based position; throws a `RangeError` unless it is an integer below `count`."
+                  }
+                ],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            }
+          },
+          "properties": {
+            "count": {
+              "ty": "Number",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967274,
+                  "start": 0,
+                  "end": 68
+                },
+                "summary": "The number of vectors, equal to the number of texts embedded.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "dimensions": {
+              "ty": "Number",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967274,
+                  "start": 0,
+                  "end": 34
+                },
+                "summary": "The length of every vector.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "identity": {
+              "ty": "String",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967274,
+                  "start": 0,
+                  "end": 367
+                },
+                "summary": "The embedding-space identity of every vector here. Opaque: compare the whole string for equality and never parse it. Vectors with different identities are not comparable. It covers what the blueprint configures for the alias (provider, model id, dimensions, normalization, purpose handling); it cannot detect a vendor changing a model behind an unchanged name.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "inputTokens": {
+              "ty": {
+                "Union": [
+                  "Number",
+                  "Undefined"
+                ]
+              },
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967274,
+                  "start": 0,
+                  "end": 173
+                },
+                "summary": "Input tokens the provider reported for the whole call, or `undefined` when it reported none. `undefined` means unknown, not free: the call may still have been billed.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "model": {
+              "ty": "String",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967274,
+                  "start": 0,
+                  "end": 50
+                },
+                "summary": "The alias these vectors were embedded with.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            }
+          },
+          "index": null,
+          "dispatch": "Direct",
+          "doc": {
+            "span": {
+              "file": 4294967274,
+              "start": 0,
+              "end": 223
+            },
+            "summary": "The sealed result of `embed`: vectors held by the runtime at 4 bytes per number, in input order, labeled with the embedding-space `identity`. Returned by `embed`. Memory is released when the program drops the result.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    }
+  },
+  "shapes": [],
+  "namespaces": {}
+}

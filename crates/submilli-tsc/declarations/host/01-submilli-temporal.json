@@ -1,0 +1,21 @@
+{
+  "package_name": "submilli:temporal",
+  "values": {},
+  "types": {},
+  "shapes": [],
+  "namespaces": {
+    "Temporal": {
+      "name": "Temporal",
+      "mangled_prefix": "submilli:temporal#Temporal",
+      "declaration_span": {
+        "file": 4294967286,
+        "start": 0,
+        "end": 0
+      },
+      "values": {},
+      "types": {},
+      "namespaces": {},
+      "doc": null
+    }
+  }
+}

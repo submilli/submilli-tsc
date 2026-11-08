@@ -35,12 +35,29 @@ which is not `Send` (D-093). Each public entry point runs on a compile
 thread of `COMPILE_STACK_BYTES` behind the one `catch_unwind`
 (`compile_thread`, D-091). `front_end` makes one `Program` of the caller's
 sources over an in-memory file system (`memory_fs`, D-006) with `submilli`
-mode's options and, until INT-002, the bundled library (D-092); it checks it
-through the per-program boundary, projects the pin's diagnostics onto the
-contract's `Diagnostic` with the caller's file ids (D-096), and lowers the
-checked program (`lowering`), which until INT-004 expresses no construct and
-names each one it meets (STC0025, D-095). A program failure is one
-`CompileError`.
+mode's options and the global scope rendered from the runtime's
+`PackageDeclaration`s (`global_scope`, INT-002, D-104): the caller's for
+`infer*`, the runtime's own (embedded, `declarations/`) for `compile`'s;
+it checks it through the per-program boundary, reports the names only the
+checker may use (`unavailable`, STC0027, D-106), projects the pin's
+diagnostics onto the contract's `Diagnostic` with the caller's file ids
+(D-096), and lowers the checked program (`lowering`), which until INT-004
+expresses no construct and names each one it meets (STC0025, D-095). A
+program failure is one `CompileError`.
+
+### The global scope (INT-002)
+
+`global_scope` renders declarations as declaration source the pin's checker
+reads (D-009, D-104): a global file of what upstream's `populate_prelude`
+puts in scope, an internal file of what the checker requires and what
+upstream's checker knows of the prelude without a declaration (D-105), and
+one ambient module per importable or type-only package. They are library
+files under `submilli:///declarations`, checked with `skipDefaultLibCheck`.
+Its side table (`entries`) leads from a rendered declaration, by file, path
+of names and meaning, back to the declaration entry it stands for, for what
+the checker cannot carry (mangled names, dispatch, defaults); a round-trip
+test lowers every rendered entry's checker types back to the contract's
+`Type`. The command line keeps the bundled library until INT-011 (D-103).
 
 ## Module layout
 
