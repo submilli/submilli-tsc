@@ -358,23 +358,36 @@ Listed so help text and generated documentation can state them. Rows marked
 
 ## 13. Submilli rules
 
-Checks after type checking over the typed AST (INT-008). They are ported from
-upstream's `typechecker/rules/` with its wording and order (D-022); a rule
-that differs from upstream's needs an approved row in
+Upstream's post-check rules (`typechecker/rules/`) split by kind (D-125,
+operator review O-116). **TypeScript rules**, which the pin reports, are this
+checker's: submilli mode sets the option that makes each an error, upstream
+deletes its copy after the switch, and each difference from upstream's rule is
+a row here. **Submilli rules** stay in submilli-runtime and run on the
+`TypedAst` this compiler records, which must carry everything they read (doc
+comments, the mangled names of `check()` and `registerFinalizer` calls,
+`exports`, `unparsed_main`, the named declarations); INT-008 runs them on our
+output through the parity crate (upstream's public package entry point:
+SUB-2163). A Submilli rule upstream reports during inference is this
+checker's, since that inference is replaced; its wording follows upstream's
+(D-022), and a rule that differs needs an approved row in
 `docs/contract-divergences.md`.
 
 | ID | Rule | Severity | Owner | Status |
 |---|---|---|---|---|
-| main-required | a script declares exactly one `function main()` with no parameters; a package declares no `main`. The return type may be omitted and is inferred as for any function (D-084, O-06); the runtime encodes the result by that inferred type (spec §1.9), which lowering hands it | error | INT-008 | Planned |
-| no-fallthrough | every non-final `case` ends with `break`, `return`, `throw` or `continue` | error | INT-008 | Planned |
-| exhaustive-switch | a `switch` over literals without `default` covers every value | error | INT-008 | Planned |
-| unreachable-code | TS7027 is an error (`allowUnreachableCode: false`) | error | INT-008 | Planned |
-| super-call | a subclass constructor calls `super(...)` on every path, before any `return` | error | INT-008 | Planned |
+| main-required | a script declares exactly one `function main()` with no parameters; a package declares no `main`. The return type may be omitted and is inferred as for any function (D-084, O-06); the runtime encodes the result by that inferred type (spec §1.9), which lowering hands it. The script part is upstream's `main_required`, run on our `TypedAst`; upstream reports a package's `main` during inference, so that part is this checker's (D-125) | error | runtime (scripts); INT-008 (packages) | Planned |
+| missing-return | TS2366, and TS7030 under `noImplicitReturns`; upstream's `missing_return`, deleted upstream after the switch (D-125) | error | INT-008 | Planned |
+| no-fallthrough | TS7029 as an error (`noFallthroughCasesInSwitch`). Upstream's `fallthrough` also rejects an empty `case` grouped with the next and a final case without `break`, which tsc accepts: INT-008 records that difference, unless the runtime's codegen cannot lower a fallthrough, in which case upstream keeps `fallthrough` as a Submilli rule (D-125, SUB-2163) | error | INT-008 | Planned |
+| exhaustive-switch | a `switch` without `default` whose cases leave values of its literal, enum or discriminated-union type unmatched: "non-exhaustive `switch`" (upstream's inference, `infer/switch_stmt.rs`, from the narrowed residual; no TypeScript equivalent). This checker's, since upstream's inference is replaced (D-125) | error | INT-008 | Planned |
+| unreachable-code | TS7027 is an error (`allowUnreachableCode: false`); upstream deletes `unreachable` (D-125) | error | INT-008 | Planned |
+| return-outside-function | a top-level `return` is TS1108, as the pin reports it in both modes; upstream deletes `return_outside_function` (D-125) | error | INT-008 | Planned |
+| definite-assignment | TS2564 (`strictPropertyInitialization`, part of `strict`); upstream deletes `definite_assignment` (D-125) | error | INT-008 | Planned |
+| super-call | a subclass constructor calls `super(...)` on every path, before any `return` | error | runtime | Not in this compiler (operator, D-125): upstream's `super_call` runs on our `TypedAst`; this checker reports TS2377 and TS17009 |
 | capability-consistency | `@capability` doc tags agree with `check()` calls; capability strings are literals | error/warning | runtime | Not in this compiler (operator, O-104): submilli-runtime runs it on the `TypedAst` this compiler produces, which must carry doc comments and resolved `check()` calls |
 | security-check-discipline | a value that reaches `submilli:security` `check()` is read once | warning | runtime | Not in this compiler (operator, O-105): submilli-runtime runs it on our `TypedAst` |
-| exported-docs | exported declarations and exported interface members have doc comments | warning | INT-008 | Planned |
-| exported-signature-types | exported signatures use exported types only | error | INT-008 | Planned |
-| doc-consistency | `@param` tags match the parameters, in order; no unknown tags | warning | INT-008 | Planned |
+| exported-docs | exported declarations and exported interface members have doc comments | warning | runtime | Not in this compiler (operator, D-125): upstream's `exported_docs` runs on our `TypedAst` |
+| exported-signature-types | exported signatures use exported types only | error | runtime | Not in this compiler (operator, D-125): upstream's `exported_signature_types` runs on our `TypedAst` and declarations (SUB-2163) |
+| doc-consistency | `@param` tags match the parameters, in order; no unknown tags | warning | runtime | Not in this compiler (operator, D-125): upstream's `doc_consistency` runs on our `TypedAst` |
+| finalizers | a `finalizer` export has the signature `finalizer(key: string, value: T): void`; `registerFinalizer` is called directly with a value assignable to `T` | error | runtime | Not in this compiler (operator, D-125): upstream's `finalizers` runs on our `TypedAst` and declarations (SUB-2163) |
 
 ## 14. Limits
 
@@ -649,10 +662,11 @@ changed says so with its `O-` number.
 | O-112 | no-reflection-members, no-coercing-apis, array-api, string-api, collections-api, absent-globals, curated-prelude | — | Follow the runtime's prelude and standard-library declarations; no separate checker rules; hints name the replacements |
 
 | O-114 | typed-json-slot | unsound in TypeScript (`any`) | Allowed, 2026-11-07 (D-085): a direct `JSON.parse` or `response.json()` call written into a typed slot is a checked cast, as the runtime's SUB-1898 |
+| O-116 | §13 split | — | The operator, 2026-11-08 (D-125): TypeScript rules are this checker's and upstream deletes them; Submilli rules stay in submilli-runtime and run on our `TypedAst`. Revises O-99 to O-108 where they say where a rule runs |
 | O-115 | regex-features | sound | Cargo feature `regex-features`, off, 2026-11-07 (D-086); on once the runtime's engine supports the constructs (SUB-2078) |
 | O-113 | `target`, `lib.*.d.ts` | — | No JavaScript target; the Submilli prelude and `PackageDeclaration`s are the truth (D-025) |
 
-Review complete on 2026-10-28 (O-01 to O-112; O-113 to O-115 added after it). Rows not asked about, and why:
+Review complete on 2026-10-28 (O-01 to O-112; O-113 to O-116 added after it). Rows not asked about, and why:
 `jsdoc-types`, `with`, `mutable-function-binding` and `dynamic-object-index`
 (TypeScript already reports an error); `script-export` (TypeScript accepts it
 too, so there is no divergence); `default-import-namespace` (follows O-74);

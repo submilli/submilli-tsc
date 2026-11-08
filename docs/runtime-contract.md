@@ -897,6 +897,15 @@ during inference with Submilli wording and no TS codes.
 | `exported_docs` (124, packages) | exported symbol or interface member without a doc comment | TypedAst, `PD`, exports | Warning | Submilli-only |
 | `check_discipline/` (about 4,900 + tests, packages) | values that reach `check()` must be read once (TOCTOU): re-reads, reads in loops, captures, passing a caller value on after the check, conditional multi-source | TypedAst | Warning | Submilli-only (security) |
 
+After the switch (D-125, upstream SUB-2163): upstream deletes the five
+TypeScript rules (`missing_return`, `unreachable`, `return_outside_function`,
+`fallthrough`, `definite_assignment`), which this checker reports under
+submilli mode's options, and runs the Submilli rules (`super_call` and the
+rows marked Submilli-only or like TS4xxx) on the `TypedAst` this compiler
+produces. `check_package` needs a public form over the `TypedAst` and the
+declarations alone first: today it also takes a `TypeResolver` and each
+module's `ModuleSymbols`.
+
 Shared infrastructure: `body_walk.rs` (378), `control_flow.rs` (312),
 `declarations.rs` (860), `check_calls.rs` (480).
 
