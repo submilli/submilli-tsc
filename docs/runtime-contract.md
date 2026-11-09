@@ -7,25 +7,22 @@ needs the operator's approval in docs/contract-divergences.md. Moving the pin
 to a newer upstream commit is its own change: re-survey, update this file and
 the contract crate's provenance, and propose a row for anything that cannot
 follow upstream.
-PIN: ecfff0c7 (upstream main, 2026-11-07), the operator's choice (D-081).
-Sections 1 to 9 describe the pin ecfff0c7. They were first surveyed at
-e983a4f3 and re-surveyed at the pin on 2026-11-07 for INT-001, starting from
-section 10, which lists every contract change from e983a4f3 to ecfff0c7
-(read with `git show ecfff0c7:<path>`).
-NEXT PIN (2026-11-09, D-126, D-130): INT-012 moves the pin to 88625380
-(upstream main, SUB-2167). Section 11 lists every contract change from
-ecfff0c7 to 57029ce4 and 11.9 the rest; INT-012 folds them into sections 1
-to 9. SUB-2148 shipped in a9892b55 as retyping
-plus side tables, not the `on_missing`, `may_be_missing` and `LocalRef.missing`
-fields it planned; spread arguments execute since 6deaa4a9 (SUB-2138), so the
-adoption-time correction about them no longer holds.
+PIN: 88625380 (upstream main, 2026-11-09, "SUB-2167: Preserve missing reads
+through updates and optional chains"), the operator's choice (D-081, D-126,
+D-130). Sections 1 to 7 and 9 describe the pin 88625380 (read with
+`git show 88625380:<path>`). They were first surveyed at e983a4f3,
+re-surveyed at ecfff0c7 on 2026-11-07 for INT-001 from section 10, and
+moved to the pin on 2026-11-09 for INT-012 from section 11, which lists
+every contract change from ecfff0c7 to 88625380; its last subsection says
+what INT-012 changed here. Section 8 is history.
 -->
-# Submilli compiler/runtime contract (submilli-public, pin ecfff0c7)
+# Submilli compiler/runtime contract (submilli-public, pin 88625380)
 
-Read-only survey. Repository: `~/git/submilli-public` at the pin `ecfff0c7`
-(2026-11-07, "SUB-2132: Type whole regex matches as string (#351)"). The
-original survey (2026-10-28) was at `e983a4f3`; sections 1 to 9 were
-re-surveyed at the pin on 2026-11-07 for INT-001. Paths below are under
+Read-only survey. Repository: `~/git/submilli-public` at the pin `88625380`
+(2026-11-09, "SUB-2167: Preserve missing reads through updates and optional
+chains (#368)"). The original survey (2026-10-28) was at `e983a4f3`;
+sections 1 to 9 were re-surveyed at `ecfff0c7` on 2026-11-07 for INT-001
+and moved to the pin on 2026-11-09 for INT-012 (§11.10). Paths below are under
 `crates/interpreter/src/` unless they name another crate. Line numbers are at
 the pin. Signatures are abbreviated (`PD` = `PackageDeclaration`).
 
@@ -36,7 +33,7 @@ Headline facts:
   pipeline runs in the host process: source -> tokens -> AST -> TypedAst ->
   capture -> desugar -> codegen -> **WebAssembly module bytes** (Wasm GC +
   function references + exceptions). No TypedAst is ever serialized; `TypedAst`
-  has no serde derives (`typed_ast.rs:911`).
+  has no serde derives (`typed_ast.rs:931`).
 - What crosses into execution is a Wasm binary (`Vec<u8>`) plus a
   `TypeInfoTable` (serde), and, for packages, a serde-JSON `PackageDeclaration`.
   The host compiles the bytes with `submilli-wasm` (a wasmtime fork, aliased as
@@ -46,8 +43,9 @@ Headline facts:
   that `capture`/`desugar`/`codegen` consume, or (b) produce Wasm directly. Seam
   (a) is what `submilli-tsc2` targeted (INT-002) and is the only realistic one.
 - History: between `submilli-tsc2`'s checkout `60f2a857` and `e983a4f3` the
-  compiler side did not change (section 8). Between `e983a4f3` and the pin it
-  did; section 10 records every change.
+  compiler side did not change (section 8). Between `e983a4f3` and
+  `ecfff0c7` it did (section 10), and again from `ecfff0c7` to the pin
+  (section 11).
 
 ---
 
@@ -68,7 +66,7 @@ Script (`compile_parsed_script`, `compile.rs:711-791`):
    declarations, caller packages/MCP packages; calls the `pub(crate)`
    `typechecker::infer::infer_with_transitive_for_owner_checked(owning_package,
    source, "main", &ast, &infer_refs, transitive, test_modules)`
-   (`infer/mod.rs:116`), then `rules::check_script(&ta, &infer_refs)`. The
+   (`infer/mod.rs:120`), then `rules::check_script(&ta, &infer_refs)`. The
    owner decides whether a dependency's reserved `finalizer` export is
    visible.
 3. If any `Severity::Error` -> `Err(diags.into())` (`compile.rs:731`).
@@ -91,7 +89,7 @@ Package (`compile_package_sources`, `compile.rs:889-1036`):
 3. `infer::infer_package_checked(name, root_module, modules, sources,
    external_packages, transitive_packages)` -> `(TypedAst, PD, diags)`. The
    package rule pass (`rules::check_package`) runs **inside** this function
-   (`typechecker/infer/mod.rs:759`), not in `compile.rs`.
+   (`typechecker/infer/mod.rs:781`), not in `compile.rs`.
 4. `TypedAst.internal_modules` is taken; for `PackageSurface::WithTestModules`
    it becomes the `PackageTestSurface`.
 5. `compile_capabilities::derive_package_requirements(&decl, &ta, stdlib,
@@ -145,20 +143,25 @@ Package surface types (`compile.rs`, re-exported in `lib.rs`):
 Phase APIs (public):
 
 - `typechecker::infer::infer(source, package_name, &Ast, packages:&[&PD]) ->
-  (TypedAst, Vec<Diagnostic>)` (`infer/mod.rs:69`); `infer_with_transitive`
-  (78); `infer_with_transitive_checked(...) -> Result<(TypedAst,
-  Vec<Diagnostic>), CompileError>` (94). The owner-aware variant
-  `infer_with_transitive_for_owner_checked` (116) is `pub(crate)`.
-- `infer_package` (339) / `infer_package_checked(name, root:ModulePath,
+  (TypedAst, Vec<Diagnostic>)` (`infer/mod.rs:73`); `infer_with_transitive`
+  (82); `infer_with_transitive_checked(...) -> Result<(TypedAst,
+  Vec<Diagnostic>), CompileError>` (98). The owner-aware variant
+  `infer_with_transitive_for_owner_checked` (120) is `pub(crate)`.
+- `infer_package` (355) / `infer_package_checked(name, root:ModulePath,
   modules: Vec<(ModulePath, FileId, &Ast)>, &Sources, external:
   BTreeMap<String, PD>, transitive: BTreeMap<String, PD>) -> Result<(TypedAst,
-  PD, Vec<Diagnostic>), CompileError>` (364).
-- `typechecker::rules::check(&TypedAst)` (`rules/mod.rs:31`),
+  PD, Vec<Diagnostic>), CompileError>` (380).
+- `typechecker::rules::check(&TypedAst)` (`rules/mod.rs:30`),
   `check_script(&TypedAst, deps:&[&PD]) -> Result<Vec<Diagnostic>,
-  CompileError>` (41), `capability_binding_type(pkg, deps, ty, path) ->
-  Option<Type>` (62, used by `submilli-build/src/capabilities.rs`).
-  `check_package` (83) is `pub(in crate::typechecker)`: not callable from
-  outside the crate.
+  CompileError>` (40), `capability_binding_type(pkg, deps, ty, path) ->
+  Option<Type>` (81, used by `submilli-build/src/capabilities.rs`). Since
+  7fb0831e (SUB-2163) the package rules are public too, over a supplied
+  `TypedAst`: `check_package(&TypedAst, &PD, deps) -> Result<Vec<Diagnostic>,
+  CompileError>` (97), and `check_script_submilli` (58) and
+  `check_package_submilli` (112), which run only the rules specific to
+  Submilli (`run_rules`' `include_typescript: false`), for a tree typed by
+  either front end. They read the root module from
+  `TypedAst.package_root_module` (§2.1).
 - `capture(TypedAst) -> Result<TypedAst, CompilerFailure>`
   (`capture.rs:20`); `desugar(TypedAst, FileId) -> Result<TypedAst,
   CompilerFailure>` (`desugar/mod.rs:214`).
@@ -168,20 +171,21 @@ Phase APIs (public):
   file, &TypedAst, deps)` (766); all but the first return `GeneratedModule {
   wasm, type_info: TypeInfoTable, runtime_functions, runtime_globals,
   closure_caches }` (740).
-- `compile_capabilities::derive_package_requirements` and `authority::analyse`
-  are `pub(crate)`.
+- `compile_capabilities::derive_package_requirements` (`compile_capabilities.rs:42`,
+  a `pub mod` since 7fb0831e) and `authority::analyse` (`authority.rs:178`)
+  are public.
 - Declaration providers: `runtime::stdlib_package_declarations()`
-  (`runtime/host.rs:2005` -> `stdlib/mod.rs:193`, core list at 201-217:
+  (`runtime/host.rs:2031` -> `stdlib/mod.rs:193`, core list at 201-217:
   code, crypto, embedding, fs, git, http, llm, secrets, security, session, url,
   uuid, variables, alphabetical, "codegen import-emission relies on this
   order"); `runtime::prelude::cached_runtime_package_declarations() -> (&[PD]
-  prelude, &[PD] host, &[PD] internal)` (`runtime/prelude/declaration.rs:206`):
+  prelude, &[PD] host, &[PD] internal)` (`runtime/prelude/declaration.rs:213`):
   prelude = one merged `submilli:prelude`; host = `submilli:number`,
-  `submilli:temporal` (`runtime/host.rs:1988`); internal
-  (`runtime/host.rs:1996`) = `submilli:json`, `submilli:mcp`,
+  `submilli:temporal` (`runtime/host.rs:2014`); internal
+  (`runtime/host.rs:2022`) = `submilli:json`, `submilli:mcp`,
   `submilli:tools` (`runtime/tools.rs:216`) and a second declaration named
   `submilli:number` holding `toNumber(string)` (`number_coercion_definitions`,
-  `host.rs:2036`);
+  `host.rs:2062`);
   `Stdlib::core()` / `OptionalPackage::{Agents, Skills}` (`stdlib/mod.rs:52`);
   `submilli:test` (`stdlib/test.rs`).
 
@@ -231,7 +235,7 @@ restores a stored finalizer argument through the package's
 | Server execute | `crates/submilli-server/src/runner.rs:81` `parse_script`; :64 `external_imports()`; :310-318 `compile_parsed_script_timed` inside `compiler_thread::run` (`compiler_thread.rs:26`, thread of `COMPILER_STACK_BYTES`, panics caught as `CompilerThreadError::Panicked`); :365 `data.install_type_info` before store creation; :387 `Module::new(engine, &compiled.wasm)`; :427 `instantiate_program_async`; :436 `dispatch_main_async` |
 | Server package prep | `crates/submilli-server/src/app.rs:1269` `Module::new` per artifact; `PreparedBlueprintPackages{import_suggestions, stdlib_declarations, script_declarations, modules}` (:1288); `selected_stdlib_declarations` (:1620) |
 | MCP and tool virtual packages | `crates/submilli-shared/src/mcp/catalog.rs` maps `tools/list` to a `PD` with `virtual_dispatch = Some(VirtualDispatch::Mcp{server})` (:88, from `build_mcp_definitions` :64); application tools get `VirtualDispatch::Tools` (`build_tools_definitions`, :76); `discovery.rs:190` `defs_refs()` "as the slice `compile_script` wants" |
-| Conformance | `crates/conformance/tests/support/case_errors.rs:151` `typecheck_to_typed_ast`; :192 `typecheck_package_to_typed_ast` |
+| Conformance | `crates/conformance/tests/support/case_errors.rs:140` `typecheck_to_typed_ast`; :181 `typecheck_package_to_typed_ast` |
 | `submilli-blueprint` | does not depend on the engine |
 
 Discovery/LLM tools (CLI and server) also use `packages::{docs, search,
@@ -260,7 +264,7 @@ catalog_filtered}` (`packages.rs:52-1149`).
 - Per-request scripts: `CompiledScript.wasm` goes to `Module::new` immediately
   (never cached); `type_info` goes to `StoreData::install_type_info`.
 - Packages: artifact directory (`crates/submilli-build/src/artifact.rs:42-50`,
-  `ARTIFACT_SCHEMA_VERSION = 16`, bumped on every runtime release):
+  `ARTIFACT_SCHEMA_VERSION = 17`, bumped on every runtime release):
   `pkg.wasm`, `package-declaration.json` (serde JSON of `PD`),
   `type-info.json` (`TypeInfoTable`), `capabilities.yaml`, `metadata.json`
   (`ArtifactMetadata`, which carries the install-time `config:
@@ -278,12 +282,14 @@ catalog_filtered}` (`packages.rs:52-1149`).
 
 ## 2. TypedAst
 
-Files: `typed_ast.rs` (1,827 lines), `types.rs` (2,255), `shape.rs` (239),
-`typechecker/infer/narrowing.rs` (2,326), `ast.rs` (1,159; `ExprId(u32)`,
+Files: `typed_ast.rs` (1,965 lines), `types.rs` (2,394), `shape.rs` (239),
+`typechecker/infer/narrowing.rs` (2,342), `ast.rs` (1,188; `ExprId(u32)`,
 `StmtId(u32)`, `Ident{name, span}`, `BinOp`, `UnOp`, `PostfixOp`,
-`BindingKind`), `arena.rs` (304).
+`BindingKind`), `arena.rs` (304), and the identities of the utility types in
+`typechecker/infer/utility_types.rs` (1,420; `utility`, `deferred_application`,
+which `Type::is_utility_application` and `is_type_operator` call).
 
-### 2.1 Container (`typed_ast.rs:911-1013`)
+### 2.1 Container (`typed_ast.rs:931-1071`)
 
 `TypedAst` (Default, Clone, Debug; **not** serde). Private arenas `exprs:
 Vec<TypedExpr>`, `stmts: Vec<TypedStmt>`, accessed by `try_push_expr/stmt`,
@@ -292,8 +298,11 @@ fields:
 
 - Program: `package_name` (default `"main"`), `globals: Vec<TypedGlobal{name,
   mangled_name, ty, kind: Let|Const, doc, span}>`, `functions:
-  Vec<TypedFunction{name, mangled_name, generics, params: Vec<TypedParam>,
-  return_type, type_predicate, body: StmtId, doc, span}>`,
+  Vec<TypedFunction{name, mangled_name, generics: GenericParameters, params:
+  Vec<TypedParam>, return_type, type_predicate, body: StmtId, doc, span}>`
+  (`GenericParameters` is `PackageDeclaration`'s, §3.1, as are the generics
+  of `TypedClassMethod`, `TypedInterfaceDecl`, `TypedInterfaceMember::Method`
+  and `TypedTypeAliasDecl`),
   `top_level_statements` (the `_start` body; global initializers as
   `AssignGlobal`), `types: Vec<TypedTypeDecl::{Interface, Class, NumberEnum,
   StringEnum, Alias}>`, `shapes: Vec<Shape>`, `exports: Vec<ExportEntry{
@@ -305,11 +314,32 @@ fields:
   InternalModuleExports{values, types, unexported}>` (non-entry modules'
   exports; filled by package inference and taken by
   `compile_package_sources` before capture, `compile.rs:960`),
+  `package_root_module: Option<ModulePath>` (`typed_ast.rs:1045`, 7fb0831e:
+  the root module of a package, `None` for a script; the public package
+  rules report module diagnostics in path order with it),
   `test_exports: Vec<ExportEntry>` (extra Wasm exports of a
   `WithTestModules` build), `finalizer_argument:
   Option<FinalizerArgumentCheck{target, check}>` (the check codegen emits in
   the hidden export that restores the finalizer argument;
-  `typed_ast.rs:1018-1037`).
+  `typed_ast.rs:1076-1095`).
+- Missing reads (SUB-2148, a9892b55; ordered since 73fe802c), at the head
+  of the struct with the spread tables below: `maybe_missing_locals: BTreeMap<Span, MaybeMissingLocal{message,
+  has_present_flag}>` (function-local `let`/`const` declarations, by name
+  span, and assignment temporaries, that hold a read which may have found no
+  value: stored as `T | undefined`, a use left at `T` throws
+  `MissingValueError` with `message`), `widened_missing_reads:
+  BTreeMap<ExprId, Type>` (each such read that reaches a check or a place
+  holding `undefined`, with its written type), `missing_reads_undefined:
+  BTreeSet<ExprId>` (generic `o[k]` reads typed `T[K]` whose missing key
+  reads `undefined`, 57029ce4) and `widened_bindings: BTreeSet<Span>`
+  (declarations and assignment targets whose recorded type is the `T |
+  undefined` storage). Methods `written_type(id)` and
+  `written_binding_type(span, ty)` give the types as written.
+- Spread arguments (SUB-2138, 6deaa4a9): `call_spread_index_reads`,
+  `call_spread_values` (operands written as `...x` to a rest parameter) and
+  `tuple_call_spread_sources` (tuples expanded into positional arguments,
+  evaluated once), each a `BTreeSet<ExprId>`; inference builds a synthetic
+  `ArrayLiteral` and `IndexAccess` reads of it.
 - Side tables: `parameter_default_prologues`, `closure_this`,
   `closure_names`, `nested_function_names`, `placeholder_closures`,
   `authored_arguments` (keyed by call span `(file, start, end)`),
@@ -334,9 +364,9 @@ fields:
   Representation}, minimal_test_target, message }` (serde, also stored in
   `PD`); `InterfaceCarrier` enumerates host carriers (Number, ..., RegExp,
   RegExpMatch, RegExpMatchArray, Temporal*, Fs*, HttpResponse, SessionEntry,
-  ...; `typed_ast.rs:1285`). `TypedClassField.method_signature` marks a
+  ...; `typed_ast.rs:1343`). `TypedClassField.method_signature` marks a
   bodyless optional method `f?(): T;`, which emits nothing
-  (`typed_ast.rs:1192`).
+  (`typed_ast.rs:1250`).
 
 ### 2.2 Expressions: `TypedExprKind` (43 variants, `typed_ast.rs:15-271`)
 
@@ -359,16 +389,19 @@ fields:
   Object|Function}`, `InstanceOf{value, class: ClassRef}`.
 - Dispatch kinds:
   - `Call{mangled, args, type_predicate}`: direct `call`. `new C(...)`
-    lowers to `Call` of `<C>#constructor` (`infer/expr.rs:3711-3918`).
+    lowers to `Call` of `<C>#constructor` (`infer/expr.rs:3952-4159`).
   - `CallClosure{callee, args}`: `call_ref` through a value.
   - `VirtualCall{target: VirtualDispatch, tool: String, args}`
     (`typed_ast.rs:96-100`): `@mcp/<server>` and `@tools` calls, through the
     package's single host fn (`submilli:mcp.call` or `submilli:tools.call`).
     The typechecker wraps a known-return call in an ordinary `Cast`.
   - `GenericCall{mangled, type_args, args: Vec<GenericArgument{expr,
-    is_generic}>, return_cast, type_predicate}`.
+    is_generic}>, return_cast, type_predicate}`. Since 57029ce4 `is_generic`
+    is `Type::lowers_to_erased_slot` of the parameter (was a bare `TypeVar`)
+    and `return_cast` is set by `return_erases_to_object_slot`
+    (`generic.rs:358`); `GenericMethodCall` alike.
   - `IntrinsicCall{kind: Intrinsic::{Assert, JsonStringify, JsonParse,
-    BigIntFromString, ToString, ToObject}, args}`. `ToObject` (`typed_ast.rs:577`)
+    BigIntFromString, ToString, ToObject}, args}`. `ToObject` (`typed_ast.rs:583`)
     marks a `{}` value flowing into an object type.
   - `MethodCall{receiver, iface: MangledName, name, args, type_predicate}`:
     codegen composes `<iface>#<name>` (direct thunk, else vtable).
@@ -384,10 +417,13 @@ fields:
   fallback}, optional, ty}> (canonical layout)}`, `ArrayLiteral{elements:
   Value|Spread, element_ty}`, `TupleLiteral{elements, element_types}`,
   `FieldAccess{receiver, name}`, `InterfacePropertyAccess{receiver, iface,
-  name}`, `IndexAccess`, `OptionalChain{base, parts:
-  Vec<TypedChainPart::{Field, InterfaceProperty, Index, Call{..,
-  union_signature}, MethodCall{iface, ..}, NonNull}>}` (each part has
-  `optional` and `result_ty`).
+  name}`, `IndexAccess` (legal on an erased generic receiver since
+  57029ce4), `OptionalChain{base, parts: Vec<TypedChainPart::{Constraint,
+  Field, InterfaceProperty, Index, Call{.., union_signature}, MethodCall{iface,
+  ..}, NonNull}>}` (each part has `result_ty`; all but `Constraint` and
+  `NonNull` have `optional`). `Constraint{result_ty, span}` (8e1bf74f,
+  SUB-2145) is a view through a proven generic constraint which, unlike
+  `NonNull`, keeps nullish values for a following `?.`.
 - Functions: `Closure{runtime_generics, params, return_type, body:
   Expr|Block, captured: Vec<CapturedVar{name, ty, boxed}>}` (`captured` is
   empty until `capture`).
@@ -396,12 +432,12 @@ fields:
   Option<Box<Type>>}` (`check` = structural runtime test; `None` = proven
   upcast).
 
-### 2.3 Statements: `TypedStmtKind` (21 variants, `typed_ast.rs:652-785`)
+### 2.3 Statements: `TypedStmtKind` (21 variants, `typed_ast.rs:658-791`)
 
 `Let{name, ty, value, boxed, doc}` (function-local; top-level lets are
 globals), `ReboxLocal`, `Const`, `If`, `While`, `For{init: Vec<StmtId>,
 condition, update, body}` (pre-desugar; one `init` statement per declarator,
-`typed_ast.rs:694`),
+`typed_ast.rs:700`),
 `ForOf{binding_kind, name, element_ty, iter, body, kind: ForOfKind::{Array,
 Iterator, Iterable}}` (pre-desugar), `DoWhile` (pre-desugar), `Switch{
 discriminant, discriminant_ty, cases: Vec<TypedSwitchCase{values:
@@ -415,7 +451,7 @@ narrowed_shadow_ty}`, `AssignGlobal{ident, mangled, target_ty, value}`,
 `AssignField`, `AssignIndex{.., elem_ty}`, `NarrowRegion{path, source,
 binding, cast_info, body}`.
 
-### 2.4 `Type` (`types.rs:297-444`, 32 variants; Clone, Ord, Hash, serde)
+### 2.4 `Type` (`types.rs:302-462`, 34 variants; Clone, Ord, Hash, serde)
 
 `Number`, `NumberLiteral(LiteralF64)`, `BigInt`, `BigIntLiteral(String)`,
 `String`, `StringLiteral`, `TemplateLiteral{parts: Vec<String>,
@@ -431,30 +467,46 @@ package, name, args}`, `ClassRef{..}`, `NumberEnum{.., member}`,
 `StringEnum{.., member}`, `Union(Vec)` (canonical: sorted, deduplicated,
 flat, no `Error`, at least 2 members; build only via `Type::union`),
 `Alias{mangled, package, name, args, ty}` (callers must `peel()`),
-`AliasRef{..}` (recursion back-edge only), `NonPrimitive` (TypeScript's
-`object`).
+`AliasRef{..}` (a recursion back-edge, or, since 57029ce4, a utility type
+applied over a type parameter, `AliasRef{mangled: prelude("Partial"), ..}`),
+`NonPrimitive` (TypeScript's `object`), `KeyOf(Box<Type>)` and
+`IndexedAccess{object, index}` (tsc's IndexType and IndexedAccessType, only
+while an operand mentions a type parameter; both lower like a type
+parameter, SUB-2142).
+
+- A concrete utility application evaluates (`utility_types.rs`): the object
+  results of `Partial`, `Required`, `Readonly`, `Pick` and `Omit` are
+  labelled `Alias`, the others bare (`Uppercase<string>` is `Alias {
+  Uppercase, [string], ty: string }`).
+- Methods added at 57029ce4: `holds_undefined`, `has_type_parameter_member`,
+  `names_undefined`, `indexed_access`, `indexes_by_name`,
+  `lowers_to_erased_slot`, `is_utility_application`, `is_type_operator`.
 
 - `IndexSignature { string_keyof_includes_number: bool, key: Box<Type>,
   value: Box<Type>, readonly: bool }` (`types.rs:185-192`). `key` and the
   flag are `#[serde(default)]` (`Type::String` and `false`). `key` is the
   key domain: `string`, `number`, a template literal with an infinite part,
-  or a union of these (`infer/records.rs:1351-1360`). An annotated index
+  or a union of these (`infer/records.rs:1387-1396`). An annotated index
   signature sets the flag, so `keyof` gives `string | number`.
+  `IndexSignature::read_ty` is `V`, as in tsc's `--strict`: a missing key
+  is a missing value (row `missing-value`), not `V | undefined`.
 - `TemplateLiteral` behaves as a string (`primitive_behavior` is `String`).
   Construction normalizes it through `property_keys::normalize_template`:
   literal holes collapse and union holes distribute.
-- `{}` and `object` lower as `unknown` (`Type::lowered`, `types.rs:806`);
+- `{}` and `object` lower as `unknown` (`Type::lowered`, `types.rs:945`);
   codegen matches on `lowered()`. `object` has `{}`'s members and dispatches
   methods to prelude `Object`.
-- `Type::union` (`types.rs:1135`) also drops a refinement `T & {}` next to
+- `Type::union` (`types.rs:1274`) also drops a refinement `T & {}` next to
   `T`, drops `object` next to `{}`, and `widen_literal` drops union members
   that `{}` already holds.
 
 Identity: `Package` compares equal always, so the mangled name is the
 identity. `LiteralF64` uses bit equality and canonicalizes `-0`. There are
-no general intersection, conditional, mapped, indexed-access or `symbol`
-types; `keyof` is resolved eagerly to a union. Map, Set, RegExp, Error,
-Iterator and Temporal are prelude `InterfaceRef`/`ClassRef`s.
+no general intersection, conditional, mapped or `symbol` types; `keyof` and
+`T[K]` over concrete operands resolve to a union or the property type, and
+user-written mapped and conditional types stay out (CD-004). Map, Set,
+RegExp, Error, `MissingValueError`, Iterator and Temporal are prelude
+`InterfaceRef`/`ClassRef`s.
 
 `Shape::{Object{fields, index}, Array, Tuple, Union}` (`shape.rs:9`) is the
 set of anonymous structural types that need Wasm GC subtypes. It is deduped
@@ -481,7 +533,14 @@ Codegen "never re-infers". The producer must supply all of the following.
   per-argument `is_generic` boxing flags, and `return_cast`.
 - Arguments: defaults are already spliced (`DefaultValue` materialized per
   call), the rest argument is packed into an array, and `args.len() ==
-  params.len()`. The originals are kept in `authored_arguments`.
+  params.len()`. The originals are kept in `authored_arguments`. A spread
+  argument is a synthetic array and its index reads, listed in
+  `call_spread_values`, `tuple_call_spread_sources` and
+  `call_spread_index_reads` (§2.1).
+- Missing reads: the retyped reads and bindings and their tables
+  (`widened_missing_reads`, `widened_bindings`, `maybe_missing_locals`,
+  `missing_reads_undefined`); codegen decides each read from
+  `source_type` and these.
 - Element and slot types: `element_ty` and `element_types` on literals,
   `elem_ty` and `target_ty` on assignments, `result_ty` per chain part, and
   `discriminant_ty` on `Switch`.
@@ -529,12 +588,12 @@ Codegen "never re-infers". The producer must supply all of the following.
 There is no full TypedAst validator.
 
 - Before inference, `infer_with_transitive_checked` (through
-  `infer_with_transitive_for_owner_checked`, `infer/mod.rs:116-138`)
+  `infer_with_transitive_for_owner_checked`, `infer/mod.rs:120-142`)
   validates the input AST: `ast.validate_source` (`source_validation.rs`,
   spans), `tree_height::check_syntax` (height at most 256),
-  `validate_lowered_patterns` (`infer/mod.rs:1451`: no `LetPattern`,
+  `validate_lowered_patterns` (`infer/mod.rs:1505`: no `LetPattern`,
   `ConstPattern`, `ForOfPattern` or pattern params remain),
-  `validate_lowered_local_types` (`infer/mod.rs:1426`: an `Ast` that declares
+  `validate_lowered_local_types` (`infer/mod.rs:1480`: an `Ast` that declares
   an `interface`, `type` or `enum` in a block must carry
   `lowered_local_types`, else `CompilerFailure::Internal`), and
   `check_declaration_types` on every dependency.
@@ -544,18 +603,18 @@ There is no full TypedAst validator.
 - Arena reads are checked. A bad id is `CompilerFailure::Internal`, and so is
   a missing codegen registration (`codegen/invariant_tests.rs`,
   `tests/checked_typed_phases.rs`).
-- Phase input contract (`typed_ast.rs:885-910`; Q02, "Fixed on branch" in
+- Phase input contract (`typed_ast.rs:905-930`; Q02, "Fixed on branch" in
   `plans/sub-633-panic-inventory.md:73`): public phase APIs accept only
   compiler-produced trees at the right stage; hand-built trees are not
   supported inputs. Every embedded `Type` must stay within `MAX_TYPE_DEPTH`
   and `MAX_TYPE_NODES`, which the arena check does not verify. Phase work
   and destruction must run on a `COMPILER_STACK_BYTES` stack.
 - The codegen runtime-testable allowlist is `runtime_type_is_testable`
-  (`pub(crate)`, `typed_ast.rs:1325`; body at 1337-1373).
+  (`pub(crate)`, `typed_ast.rs:1383`; body at 1395-1431).
 
 ---
 
-## 3. PackageDeclaration (`package_declaration.rs`, 1,464 lines)
+## 3. PackageDeclaration (`package_declaration.rs`, 1,561 lines)
 
 ### 3.1 Structure (serde; `:49-84`)
 
@@ -571,15 +630,20 @@ PD { runtime_functions: BTreeMap<Mangled, RuntimeFunction{params, ret}>,
      closure_caches: BTreeSet<Mangled> }
 VirtualDispatch::{ Mcp{server: String}, Tools }   // :17-22; package_name(), host_module()
 ValueSymbol { name, mangled_name, declaration_span, kind: ValueKind }
-ValueKind::{ Function{generics, params: Vec<Param>, ret, type_predicate, doc},
+ValueKind::{ Function{generics: GenericParameters, params: Vec<Param>, ret,
+               type_predicate, doc},
              Let{ty, doc}, Const{ty, doc} }
+GenericParameters { names: Vec<String>,                  // :897, SUB-2145
+                    constraints: Box<BTreeMap<String, Type>> } // bounds by name
+  // Deref<Target = [String]>, IntoIterator over &names, unconstrained(names);
+  // serializes as an object, not an array
 Param { name, ty, default: Option<DefaultValue>, optional, rest }
 DefaultValue::{Undefined, Number, OmittedNumber{omitted, undefined},
                OmittedString(String), String, Boolean, Null, EmptyArray,
                EmptyObject, GlobalConst(Mangled),
-               EnumVariant{enum_mangled, variant, value}}   // :804-842
+               EnumVariant{enum_mangled, variant, value}}   // :819-857
 TypeSymbol { name, mangled_name, declaration_span, kind: TypeKind }
-TypeKind::{ Interface{generics, methods: BTreeMap<_, MethodSig>, properties:  // :893
+TypeKind::{ Interface{generics, methods: BTreeMap<_, MethodSig>, properties:  // :959
               BTreeMap<_, PropertySig{ty, readonly, optional, intrinsic, doc}>,
               index: Option<IndexSignature>, dispatch: Dispatch::{Direct, Static,
               VTable}, doc},
@@ -590,7 +654,8 @@ TypeKind::{ Interface{generics, methods: BTreeMap<_, MethodSig>, properties:  //
               accessors: Vec<AccessorSig::{Getter, Setter}>, constructor: Vec<Param>,
               constructor_visibility, statics, static_visibility, static_fields,
               extends: Option<ClassExtends{parent, args}>, implements, doc} }
-MethodSig { optional, generics, params, ret, predicate, doc }
+MethodSig { optional, generics: GenericParameters, params, ret, predicate, doc }
+  // Interface, Alias and Class `generics` are GenericParameters too
 NamespaceSymbol { name, mangled_prefix, declaration_span, values, types, namespaces, doc }
 ```
 
@@ -606,39 +671,45 @@ Serialization notes:
   `@mcp/<server>` or `@tools`; `host_module()` gives `submilli:mcp` or
   `submilli:tools`.
 - `DefaultValue::OmittedString` replaces only an omitted argument, not an
-  explicit `undefined` (`DefaultValue::replaces_undefined()`, `:844`).
-- `FieldSig.method` (`:1068`, skipped when `false`) marks a bodyless optional
+  explicit `undefined` (`DefaultValue::replaces_undefined()`, `:859`).
+- `FieldSig.method` (`:1134`, skipped when `false`) marks a bodyless optional
   method that a subclass may override with a method.
 - `IndexSignature` (with `key` and `string_keyof_includes_number`, §2.4)
-  is serialized in `TypeKind::Interface.index` (`:902`), `Type::Object.index`
+  is serialized in `TypeKind::Interface.index` (`:968`), `Type::Object.index`
   and `Shape::Object`. `Type::TemplateLiteral` and `Type::NonPrimitive` can
   appear wherever a `Type` is serialized, and `InterfaceCarrier::
   RegExpMatchArray` in a `FieldNarrowingCheck`.
-- `TypeKind::Interface` has no `extends` ("no `extends` in v1", `:894`).
+- `TypeKind::Interface` has no `extends` ("no `extends` in v1", `:960`).
+- `GenericParameters` keeps a bound beside each name, so an exported
+  signature keeps its parameters' bounds, unused ones included (8e1bf74f).
+  The type visitors (`value_types`, `type_symbol_types`, `method_types`,
+  `PackageShapeCollector`) walk the bounds and `KeyOf`/`IndexedAccess`
+  operands, so `check_type_limits` and `collect_shapes` see them. Exported
+  signatures keep `KeyOf`, `IndexedAccess` and utility `AliasRef`s.
 
 ### 3.2 Production
 
 - Scripts produce no declaration. `PD::from_typed_ast` exists (`:113`) for
   single-file use.
-- Packages (`infer_package_checked`, `infer/mod.rs:364-777`): external
+- Packages (`infer_package_checked`, `infer/mod.rs:380-796`): external
   packages lose their `finalizer` export first (`PD::without_finalizer`,
-  `package_declaration.rs:107`; `infer/mod.rs:377-380`); modules are
+  `package_declaration.rs:107`; `infer/mod.rs:393-396`); modules are
   inferred in `import_graph::topo_order`.
   - Every module's types go to `runtime_types`, with class statics stripped
-    (`:674-690`).
-  - Only the root module's exports become `values`/`types` (`:692-697`), and
+    (`:702-718`).
+  - Only the root module's exports become `values`/`types` (`:720-725`), and
     `TypedAst.exports` holds the root public exports. A root `finalizer`
     export stays in the package's own `values`; its argument check is
     recorded in `TypedAst.finalizer_argument` (`record_finalizer_argument`,
-    `:696`).
+    `:724`).
   - Each non-entry module's exports go to `TypedAst.internal_modules`
-    (`:704-707`).
+    (`:732-735`).
   - `runtime_generics` collects generic functions and re-exports.
-  - `refresh_shapes()` (`:747`).
+  - `refresh_shapes()` (`:774`).
   - Codegen later fills `runtime_functions`, `runtime_globals` and
     `closure_caches` (`compile.rs:1024-1026`).
 - Hand-written producers: the prelude (`runtime/prelude/declaration.rs`,
-  merged with Rust-side value symbols at `:231`), host and internal packages
+  merged with Rust-side value symbols at `:238`), host and internal packages
   (including `submilli:tools`), stdlib modules
   (`stdlib/*/package_declaration()`, including `submilli:variables`),
   `submilli:test`, and the MCP and `@tools` catalog
@@ -647,11 +718,11 @@ Serialization notes:
 ### 3.3 Consumption
 
 - Inference: `packages_by_name` (importable) and `type_only_packages`
-  (transitive; `import` from them is an error) (`infer/mod.rs:152-155,
+  (transitive; `import` from them is an error) (`infer/mod.rs:156-159,
   249-258, 451-462`). `populate_prelude` puts prelude globals in scope, and
   `populate_imports` resolves bare specifiers (`infer/imports.rs:225+`). A
   dependency's reserved `finalizer` export is hidden from every consumer but
-  its owner (`infer/mod.rs:139-149, 377-380`).
+  its owner (`infer/mod.rs:143-153, 393-396`).
 - Codegen: every dependency declaration, to build Wasm imports and to
   reconstruct imported class layouts. Missing transitive declarations show up
   at link time as "imported global type mismatch" (`compile.rs:802-812`).
@@ -665,13 +736,14 @@ Serialization notes:
 - Serde JSON in artifacts (`package-declaration.json`). f64 values use
   `artifact_f64` encoding. The `ARTIFACT_SCHEMA_VERSION` history is at
   `artifact.rs:13-41` (v12: the finalizer argument export; v15:
-  `RegExpMatchArray` narrowing metadata).
+  `RegExpMatchArray` narrowing metadata; v17, 8e1bf74f: `generics` as
+  `GenericParameters`, an object).
 - `check_type_limits()` (`:214`) runs `check_namespace_limits`
   (`MAX_NAMESPACE_DEPTH` 128, `MAX_NAMESPACE_NODES` 65,536,
   `MAX_NAMESPACE_PATH_BYTES` 1 MiB) and `type_size::check` on every contained
   type (nodes at most 65,536, depth at most 512; a template literal with
   inconsistent parts and substitutions is `TypeTooLarge::InvalidTemplate`).
-- `infer::check_declaration_types` (`infer/mod.rs:1942-1971`) maps a failure
+- `infer::check_declaration_types` (`infer/mod.rs:1987-2016`) maps a failure
   to `CompilerFailure::Limit` ("package `X` declares a type beyond a compiler
   limit", help "rebuild the package with a compiler that enforces the same
   limits"), or to `Internal` on allocation failure. It runs at the start of
@@ -764,14 +836,32 @@ struct Diagnostic { severity, span: Span{file: FileId, start: u32, end: u32},
   available packages, including ones left out of the compiler's import
   table; the server applies it to compile errors (`runner.rs:319-325`).
 - **Cast-failure explanations** (`codegen/cast_diagnostics.rs`): a failed
-  runtime `as` names what it expected and the failing `Record` key. These
-  are run-time error messages, not compile diagnostics.
+  runtime `as` names what it expected and the failing `Record` key, and a
+  failed cast of `null` suggests adding `| null` (f8b559ec). These are
+  run-time error messages, not compile diagnostics.
+- **Missing values** (SUB-2148): a read that finds no value throws
+  `MissingValueError` with the repair in its message: "index 5 is out of
+  range for `parts` (length 1); use `parts[5] ?? …` for a default, or
+  `parts.at(5)` to count from the end", "key \"u42\" is missing from
+  `byId`; use `byId[key] ?? …` or check `key in byId` first", "group N of
+  `m` did not take part in the match; use `m[N] ?? …`", and for a local
+  that held one, "`v` is missing: `byId[id]` on line L found no value"
+  (row `missing-value` of `docs/divergences.md`).
+- **Prompt guidance in messages** (f8b559ec): what the execute prompt used
+  to say is in the messages (`parsed_json_read_help`, remedies in host
+  errors). New checks use tsc's wording (TS2344 for a bound, TS2536,
+  TS2502, TS2556 "A spread argument must either have a tuple type or be
+  passed to a rest parameter").
 - **Error budget**: the parser stops after `MAX_ERRORS = 20`
   (`parser.rs:10`) and the lexer after `MAX_LEXER_DIAGNOSTICS = 20`.
 
 ### 4.4 Verbatim examples (snapshots, `crates/interpreter/tests/snapshots/`)
 
-The 12 snapshots below are byte-identical at `e983a4f3` and at the pin.
+The 12 snapshots below are byte-identical at `e983a4f3`, `ecfff0c7` and the
+pin. The pin deleted five others with the behavior they showed: the `for…in`
+suggestion of `Object.keys` (`for…in` is supported since 00868ded), the
+three record-read explanations of `V | undefined` and the regex-capture help
+(SUB-2148: a read is `V`, a missing one a run-time `MissingValueError`).
 
 1. `diagnostic_snapshots__b3_unresolved_identifier_suggests_close_local`:
    `error: unresolved identifier \`pi2\`` / `help: did you mean \`pi\`?`
@@ -831,7 +921,7 @@ Observed with the installed `submilli 0.3.0` binary (Oct 6, older than
   — an object shape like \`{ id: string }\`, a named \`interface\`, or
   \`unknown\` (a safe dynamic type you narrow before use)`
 - `error: the \`delete\` operator is not supported` / help (pin,
-  `infer/expr.rs:2300-2306`): "keep runtime keys in a `Map` and remove one
+  `infer/expr.rs:2452-2458`): "keep runtime keys in a `Map` and remove one
   with `map.delete(key)`" or "declare the field optional (`x?: T`) and assign
   `undefined` to clear it"
 
@@ -857,7 +947,9 @@ Observed with the installed `submilli 0.3.0` binary (Oct 6, older than
 
 ## 5. The runtime's own typechecker
 
-Size: `typechecker/` is 95,079 lines in 93 `.rs` files.
+Size (measured at `ecfff0c7`; the pin adds `infer/utility_types.rs`, 1,420
+lines, `infer/missing_reads.rs` and the bound checks): `typechecker/` is
+95,079 lines in 93 `.rs` files.
 
 - `infer/`: 56 files. The largest are `expr.rs` 18,078, `classes.rs`
   5,707, `stmt.rs` 4,249, `generic.rs` 4,176, `predicate_envs.rs` 3,487,
@@ -870,8 +962,8 @@ Size: `typechecker/` is 95,079 lines in 93 `.rs` files.
   `json_strategy.rs` 621.
 - `rules/`: 13,939 lines including 3,042 lines of check-discipline tests.
 
-Inference is a single `Inferer` (struct at `infer/mod.rs:848`; the script
-phases run at `infer/mod.rs:282-328`) with these phases:
+Inference is a single `Inferer` (struct at `infer/mod.rs:867`; the script
+phases run at `infer/mod.rs:298-344`) with these phases:
 `populate_prelude`, `populate_type_registry`, `populate_imports`,
 `signatures`, `infer_global_variables`, `infer_functions`, `infer_classes`,
 `collect_exports`, `check_typed`, `shapes::collect`. Type-level and TS-like
@@ -879,7 +971,7 @@ diagnostics (assignability, arity, unresolved names, narrowing, excess
 properties, literal freshness, variance, generic inference) are emitted
 during inference with Submilli wording and no TS codes.
 
-### 5.1 Post-check rules (`typechecker/rules/`; order in `run_rules`, `rules/mod.rs:122-141`)
+### 5.1 Post-check rules (`typechecker/rules/`; order in `run_rules`, `rules/mod.rs:206-228`)
 
 | Rule (lines) | Checks | Inputs | Severity | TS-equivalent? |
 |---|---|---|---|---|
@@ -892,7 +984,7 @@ during inference with Submilli wording and no TS codes.
 | `main_required` (97, scripts only) | missing `main`, `main` with parameters, duplicate `main` | TypedAst | Error | Submilli-only |
 | `doc_consistency` (630) | `@param` names, order and coverage, `@returns` on void or properties, unknown tags | TypedAst + `DocComment`s | Warning | Submilli-only |
 | `capability_consistency` (856) | `@capability` tags against `check()` calls of `submilli:security`: literal capability string, binding keys present, extra or missing tags | TypedAst, decls, `check_calls` | Error / Warning | Submilli-only |
-| `finalizers` (171, packages; runs first in `check_package`, `rules/mod.rs:93`) | a `finalizer` export has the signature `finalizer(key: string, value: T): void`; `submilli:session#registerFinalizer` is called directly, with a value assignable to `T` | TypedAst, `PD`, resolver | Error | Submilli-only |
+| `finalizers` (171, packages; runs first in `check_package`, `rules/mod.rs:162`) | a `finalizer` export has the signature `finalizer(key: string, value: T): void`; `submilli:session#registerFinalizer` is called directly, with a value assignable to `T` | TypedAst, `PD`, resolver | Error | Submilli-only |
 | `exported_signature_types` (367, packages) | exported symbol uses a private (non-exported) type, per module and package | `ModuleSymbols`, `PD`, exports | Error | Like TS4xxx declaration-emit privacy errors |
 | `exported_docs` (124, packages) | exported symbol or interface member without a doc comment | TypedAst, `PD`, exports | Warning | Submilli-only |
 | `check_discipline/` (about 4,900 + tests, packages) | values that reach `check()` must be read once (TOCTOU): re-reads, reads in loops, captures, passing a caller value on after the check, conditional multi-source | TypedAst | Warning | Submilli-only (security) |
@@ -902,9 +994,11 @@ TypeScript rules (`missing_return`, `unreachable`, `return_outside_function`,
 `fallthrough`, `definite_assignment`), which this checker reports under
 submilli mode's options, and runs the Submilli rules (`super_call` and the
 rows marked Submilli-only or like TS4xxx) on the `TypedAst` this compiler
-produces. `check_package` needs a public form over the `TypedAst` and the
-declarations alone first: today it also takes a `TypeResolver` and each
-module's `ModuleSymbols`.
+produces. The pin has the public forms over a supplied `TypedAst` and the
+declarations alone (7fb0831e, §1.2): `check_script_submilli` and
+`check_package_submilli` run only these rules (`run_rules` with
+`include_typescript: false`), and read a package's root module from
+`TypedAst.package_root_module`.
 
 Shared infrastructure: `body_walk.rs` (378), `control_flow.rs` (312),
 `declarations.rs` (860), `check_calls.rs` (480).
@@ -921,15 +1015,15 @@ Submilli-only diagnostics at inference level include:
 
 - `any` rejected (parser);
 - `delete`, `Date`, `WeakMap`, `WeakSet` and `Promise` rejected
-  (`infer/expr.rs:1335-1380, 2306`; `resolve_type.rs:508-555`);
+  (`infer/expr.rs:1411-1456, 2458`; `resolve_type.rs:512-559`);
 - `==`/`!=` against `null`/`undefined` is an error (`language.md:110`);
 - mandatory return types on declarations and methods;
 - `let x: T;` requires an initializer unless `T` admits `undefined`;
 - `main` in a package is an error (`diagnose_package_main_since`);
 - unresolved generic `Record` keys;
 - tuple index writes ("indexed write on tuple not supported",
-  `infer/stmt.rs:1940`);
-- `as` to class types not yet supported (`infer/expr.rs:13112`);
+  `infer/stmt.rs:2142`);
+- `as` to class types not yet supported (`infer/expr.rs:14110`);
 - JSON.stringify replacers;
 - generic `super.m()`;
 - postfix operators on accessors.
@@ -941,7 +1035,8 @@ Submilli-only diagnostics at inference level include:
 Sources: AST and token enums (`ast.rs`, `token.rs`), parser messages, infer
 messages, `crates/submilli-shared/llm-prompt.md:111-147`,
 `docs/part-6-reference/language.md`, conformance `typescript/EXCLUDED.md`
-(at the pin: 3,478 entries, 3,207 "not supported"), and probes with
+(at the pin: 3,421 entries, 3,122 "not supported"; 3,478 and 3,207 at
+`ecfff0c7`), and probes with
 `submilli 0.3.0` (made during the original survey).
 
 **Executable** (has TypedAst and codegen support):
@@ -971,8 +1066,10 @@ messages, `crates/submilli-shared/llm-prompt.md:111-147`,
   - array and object patterns in `let`/`const` and parameters, including
     object rest;
   - array patterns in `for-of`;
-  - spread in arrays and objects (not in call arguments: spec.md:975),
-    including spreads of any iterable into arrays (7023e652); computed
+  - spread in arrays and objects, including spreads of any iterable into
+    arrays (7023e652), and in call arguments (6deaa4a9, SUB-2138: an array
+    or tuple into a rest parameter or fixed parameters, through the spread
+    tables of §2.1; spec.md:975 still says otherwise); computed
     string keys in object literals; numeric literal property names
     (aa95aef0); object-literal method shorthand.
 - Classes:
@@ -988,21 +1085,35 @@ messages, `crates/submilli-shared/llm-prompt.md:111-147`,
     ones;
   - `interface`, `type` and `enum` declared in a block, scoped to it
     (cd3cc487);
-  - generics; unions; literal types; template-literal types (aa95aef0); the
-    `object` type (62205022); tuples with optional elements; readonly
-    arrays and tuples;
+  - generics, with `extends` bounds on type parameters kept in signatures
+    and declarations (8e1bf74f, SUB-2145; `GenericParameters`); unions;
+    literal types; template-literal types (aa95aef0); the `object` type
+    (62205022); tuples with optional elements; readonly arrays and tuples;
   - `Record<K, V>` (an infinite key domain gives an index signature);
-    `keyof` (limited); `typeof` type queries; type predicates (`x is T`).
+    `keyof T` and `T[K]`, kept as `Type::KeyOf` and `IndexedAccess` over a
+    type parameter (57029ce4); the utility types `Partial`, `Required`,
+    `Readonly`, `Pick`, `Omit`, `Exclude`, `Extract`, `NonNullable`,
+    `Parameters`, `ReturnType`, `NoInfer` and the four string mappings,
+    prelude aliases evaluated in Rust (SUB-2142); `typeof` type queries;
+    type predicates (`x is T`).
 - Control flow:
   - `if`, `while`, `do-while`, `for`;
   - `for-of` over arrays, `Iterator<T>`, `Iterable<T>`, Map and Set;
+  - `for…in` (00868ded), lowered by the parser to a `for-of` over
+    `held === undefined || held === null ? [] : Object.keys(held)`, the
+    object held in a `let` and the key copied to an outer variable when the
+    loop names one: no `TypedAst` node;
   - `switch` (no fallthrough; exhaustiveness);
   - unlabeled `break`/`continue`; `return`; `throw` (an `Error` value);
   - `try`/`catch`/`finally`, including Submilli's **multiple typed catch
     clauses** `catch (e: Sub) {} catch (e: Base) {}`.
-- Built-ins: Map, Set, Uint8Array, TextEncoder/TextDecoder, Temporal, Math,
-  JSON (as intrinsics), Error classes, `Object.fromEntries`, `Object.assign`
-  and `Object.groupBy` (02581c65). The iterator protocol is Submilli's
+- Built-ins: Map, Set, Uint8Array, TextEncoder/TextDecoder, Temporal (whose
+  `from`, `compare` and `equals` take fields bags, `from` an overflow
+  option, f8d3e19a), Math, JSON (as intrinsics), Error classes and
+  `MissingValueError` (`error.rs:68`), `RegExp` called without `new`
+  (`RegExpConstructor`'s `@call`, 1b4bb4bc), `console.log(...rest:
+  unknown[])`, `Object.fromEntries`, `Object.assign` and `Object.groupBy`
+  (02581c65). The iterator protocol is Submilli's
   own: prelude `Iterable<T> { iterator(): Iterator<T> }` and `Iterator<T> {
   next(): IteratorResult<T>; close?(): void }`, VTable dispatch
   (`runtime/prelude/iterator/mod.rs:740-818`). There is no `Symbol.iterator`.
@@ -1019,33 +1130,36 @@ messages, `crates/submilli-shared/llm-prompt.md:111-147`,
 
 | Feature | Where | Message |
 |---|---|---|
-| `async`/`await`, `for await`, `Promise`, `setTimeout` | No token or AST node. The parser reports "`async` functions are not supported" (`parser.rs:4711`), "`await` is not supported" (`parser.rs:4751`) and "`for await` is not supported" (`parser.rs:2706`), each with the help "calls return their value(s) directly" and a rewrite; `Promise` gets "`Promise` is not supported" in types and values (`resolve_type.rs:547`, `infer/expr.rs:1374`); `setTimeout` is an unresolved identifier | Specific + help (except `setTimeout`) |
-| Generators (`function*`, `yield`) | Parser: "expected function name"; `yield` is in `STRICT_MODE_RESERVED_WORDS` (`parser.rs:6880`) | Generic |
+| `async`/`await`, `for await`, `Promise`, `setTimeout` | No token or AST node. The parser reports "`async` functions are not supported" (`parser.rs:4926`), "`await` is not supported" (`parser.rs:4966`) and "`for await` is not supported" (`parser.rs:2723`), each with the help "calls return their value(s) directly" and a rewrite; `Promise` gets "`Promise` is not supported" in types and values (`resolve_type.rs:551`, `infer/expr.rs:1450`); `setTimeout` is an unresolved identifier | Specific + help (except `setTimeout`) |
+| Generators (`function*`, `yield`) | Parser: "expected function name"; `yield` is in `STRICT_MODE_RESERVED_WORDS` (`parser.rs:7110`) | Generic |
 | `var` | No token; "expected `;` after expression" | Generic |
 | Labeled statements | No AST node; "expected `;` after expression" | Generic |
-| `for-in` | "`for…in` is not supported" (`parser.rs:2726`) | Specific |
 | Prefix `++x` / `--x` | `token.rs:84` ("Postfix-only (no prefix `++x`)"); "expected expression" | Generic |
 | Comma operator | `parse_expression` is assignment-level only | Generic |
 | Class expressions; classes not at top level | "expected expression"; "a `class` must be declared at the top level of the module" (`parser.rs:815`) | Specific for nested |
 | `abstract`, `protected`, static accessors, static blocks, `#private` | `parser.rs:916, 907, 941`; `#` gives "unexpected character `#`" (`lexer.rs:247`) | Specific (except `#`) |
-| Getters and setters in object literals; computed methods | "expected `,` or `}`"; `parser.rs:6027` | Partial |
-| Generic function expressions or arrows; generic call signatures in interfaces; construct signatures | `parser.rs:5041, 1404, 4258` | Specific |
-| `any` | `parser.rs:3433, 3598` | Specific + help |
-| `delete` | `infer/expr.rs:2306` | Specific + help |
-| `Symbol`, `Proxy`, `Reflect`, `Date`, `WeakMap`, `WeakSet`, `Intl`, other typed arrays | Unresolved identifiers; `Date`/`WeakMap`/`WeakSet` get specific messages (`infer/expr.rs:1335-1368`, `resolve_type.rs:508-537`) | Mixed |
+| Getters and setters in object literals; computed methods | "expected `,` or `}`"; `parser.rs:6257` | Partial |
+| Generic function expressions or arrows; generic call signatures in interfaces; construct signatures | `parser.rs:5264, 1404, 4473` | Specific |
+| `any` | `parser.rs:3633, 3798` | Specific + help |
+| `delete` | `infer/expr.rs:2458` | Specific + help |
+| `Symbol`, `Proxy`, `Reflect`, `Date`, `WeakMap`, `WeakSet`, `Intl`, other typed arrays | Unresolved identifiers; `Date`/`WeakMap`/`WeakSet` get specific messages (`infer/expr.rs:1411-1444`, `resolve_type.rs:512-541`) | Mixed |
 | `namespace`/`module`/`declare`, decorators, overloads (bodiless signatures), `export default`, side-effect imports, default+named imports | `namespace` is reserved (prompt); "expected `;`"; `parser.rs:1792, 1979, 1949`; overloads give "expected `{`" | Mixed |
-| Intersection `&`, conditional types, mapped types, `satisfies`, `unique symbol` | Not in `TypeAnnotationKind`; generic parse errors ("expected `:` after index parameter name" for mapped types, `parser.rs:4113`) | Generic |
+| Intersection `&`, conditional types, mapped types, `satisfies`, `unique symbol` | Not in `TypeAnnotationKind`; generic parse errors ("expected `:` after index parameter name" for mapped types, `parser.rs:4328`) | Generic |
 | Nested destructuring; object destructuring in `for-of`; rest elements in tuple types; empty tuples | `parser.rs:555/676, 2951, 3970, 3961` | Specific |
-| Index keys other than `string`, `number` or a template literal with an infinite part; several index signatures in one type | `infer/records.rs:129, 1351-1360`; "duplicate string index signature" (`parser.rs:4155`) | Specific |
+| Index keys other than `string`, `number` or a template literal with an infinite part; several index signatures in one type | `infer/records.rs:129, 1387-1396`; "duplicate string index signature" (`parser.rs:4370`) | Specific |
 | Sparse arrays `[1, , 3]` | "expected expression" | Generic |
-| Tuple index writes; generic namespace functions; `as` to class types | `infer/stmt.rs:1940`, `infer/namespace_symbol.rs:296`, `infer/expr.rs:13112` | Specific |
+| Tuple index writes; generic namespace functions; `as` to class types | `infer/stmt.rs:2142`, `infer/namespace_symbol.rs:296`, `infer/expr.rs:14110` | Specific |
 | Mixed numeric/string enums; `const enum`/`declare enum` | `parser.rs:1663` | Specific |
 | `==`/`!=` with null/undefined | Inference (documented `language.md:110`; not reported by 0.3.0) | Specific |
 
 Runtime-only semantics a compiler must respect:
 
-- `arr[i]` out of range throws `RangeError` (at the pin; SUB-2148 plans
-  `MissingValueError`, decided where the read is checked or read, D-098).
+- A read of a missing element or key (an array, tuple, string, `Record` or
+  index signature, a match group that did not take part) throws
+  `MissingValueError`, unless it reaches a check or a place whose type
+  names `undefined` (SUB-2148; row `missing-value`); a write out of range
+  keeps `RangeError`. Generic `o[k]` reads and writes go through the record
+  path.
 - `x!` throws `TypeError`.
 - `as` validates the structure at run time.
 - Missing values are `undefined`, distinct from `null`.
@@ -1084,8 +1198,10 @@ Elsewhere:
 - `doc_comment.rs`: per-comment work allowance.
 - Engine: about 8.4M expanded locals per module (N13).
 - Artifacts: 256 MiB per file, 512 MiB total, 4,096 packages.
-- `type_size.rs` (911 lines): `TypeTooLarge::{InvalidTemplate, Allocation,
-  Nodes, Depth, NamespaceMetadata, Work}` (`type_size.rs:24-34`).
+- `type_size.rs` (924 lines): `TypeTooLarge::{InvalidTemplate, Allocation,
+  Nodes, Depth, NamespaceMetadata, Work}` (`type_size.rs:24-34`); it counts
+  `KeyOf` and `IndexedAccess` as other types, and `tree_height.rs` counts
+  bound annotations; `substitute_bounds` builds under the type budget.
 - Exceeding a limit gives `CompilerFailure::Limit`, a located error with a
   help line.
 
@@ -1213,10 +1329,12 @@ still resolves:
   - `internal_modules` for non-entry modules, `finalizer_argument` for a
     valid `finalizer` export;
   - `runtime_functions`/`runtime_globals`/`closure_caches` left for codegen.
-- The package path is still not drivable through public API:
-  `check_package`, capability derivation and authority analysis stay
-  crate-private. `typecheck_package_to_typed_ast` exists for inspection
-  only.
+- The package path is drivable through public API since 7fb0831e: the
+  rules over a supplied `TypedAst` (`check_package`,
+  `check_package_submilli`), capability derivation
+  (`compile_capabilities::derive_package_requirements`) and authority
+  analysis (`authority::analyse`); `package_root_module` names the root
+  module. `typecheck_package_to_typed_ast` exists for inspection only.
 - Inputs are prelude, host and stdlib `PackageDeclaration`s rather than
   `lib.d.ts`. The global scope must come from the prelude declaration
   (`Dispatch` per interface, `intrinsic` properties, namespaces), and
@@ -1229,10 +1347,16 @@ still resolves:
   result, the callback-predicate narrowing of `filter`/`find`/`findLast`,
   `Set#intersection`, `JSON`, `assert`, iteration of `Iterator<T>`), and
   `ReadonlyMap`/`ReadonlySet` are aliases of `readonly Map`/`readonly Set`,
-  which TypeScript cannot write.
+  which TypeScript cannot write. The utility types are prelude aliases
+  whose bodies apply themselves, which upstream evaluates in Rust; this
+  compiler writes TypeScript's own text in their place (D-111, D-127).
+  Bounds come from `GenericParameters`; an index read of a match array is
+  `string` (the missing group a run-time `MissingValueError`).
 - The TypedAst must not contain general intersection, conditional or mapped
-  types, or `any`. Template-literal types (`Type::TemplateLiteral`) and
-  `object` (`Type::NonPrimitive`) are representable. Every construct in
+  types, or `any`. Template-literal types (`Type::TemplateLiteral`),
+  `object` (`Type::NonPrimitive`), and over a type parameter `keyof T`
+  (`KeyOf`), `T[K]` (`IndexedAccess`) and the utility types (`AliasRef` to
+  the prelude's) are representable (CD-004 covers the rest). Every construct in
   section 6 that the runtime cannot run must be rejected with a diagnostic.
 - Codegen trusts the tree: the phase input contract accepts only
   compiler-produced trees (Q02, §2.7). Shape errors surface as `Internal`
@@ -2041,7 +2165,11 @@ number checked again at the pin (the bullets' "§9.1" to "§9.7" mean §10.1 to
   `Type` variants, `RegExpMatchArray`) and the new `TypedAst` fields and
   variants.
 
-## 11. Drift, ecfff0c7 to 57029ce4 (surveyed 2026-11-09)
+## 11. Drift, ecfff0c7 to 88625380 (surveyed 2026-11-09)
+
+Surveyed to `57029ce4` first (11.1 to 11.8, D-126) and to the pin after
+(11.9, D-130); INT-012 moved the pin and folded both into sections 1 to 9
+(11.10).
 
 `ecfff0c7` is an ancestor of `57029ce4` (2026-11-09, "SUB-2142: Support
 TypeScript utility types (#364)", upstream main): 12 commits, no merges.
@@ -2158,10 +2286,12 @@ SUB-2166), 88625380 (SUB-2167). Of the mirrored files only `span.rs` and
   7fb0831e), the root module of a package (`None` for a script), which
   package rule checking uses to report module diagnostics in path order.
 - `span.rs`: `Span` and `FileId` derive `PartialOrd` and `Ord` (73fe802c).
-- `lib.rs`: `pub mod compile_capabilities` (7fb0831e). The rules gain public
-  entry points over a supplied `TypedAst` and declarations (`rules::analyse`,
-  `check_script_submilli`, `check_package`, `check_package_submilli`), which
-  INT-008's parity tests call; not part of the mirror.
+- `lib.rs`: `pub mod compile_capabilities` (7fb0831e), with
+  `derive_package_requirements` public, and `authority::analyse` public. The
+  rules gain public entry points over a supplied `TypedAst` and declarations
+  (`check_script_submilli`, `check_package`, `check_package_submilli`),
+  which INT-008's parity tests call; not part of the mirror. (The first
+  survey of this range named a `rules::analyse`; there is none.)
 - `for…in` (00868ded) lowers in the parser to a `for-of` over
   `held === undefined || held === null ? [] : Object.keys(held)`, with the
   object held in a `let` and the key copied to an outer variable when the
@@ -2170,3 +2300,41 @@ SUB-2166), 88625380 (SUB-2167). Of the mirrored files only `span.rs` and
   through an index signature, presence through an optional chain into a
   generic local, the group message under `?.`, and a use whose type names
   `undefined` retyped as a check (the answer to SUB-2155's open question).
+
+**11.10 Sections updated by the re-survey (INT-012).** On 2026-11-09, at
+`88625380`:
+
+- Every line number in sections 1 to 7 that names an upstream file was
+  mapped from `ecfff0c7` to the pin through the two versions' diff
+  (unchanged lines exactly, implicit `:N` references by the file their
+  paragraph names; the bare `(N)` numbers of §1.2's phase APIs after review
+  round 1), and by hand where a cited line itself changed
+  (`artifact.rs:42`, the version; `case_errors.rs`'s package entry; the
+  body of `runtime_type_is_testable`; the `for…in` row, removed);
+  `discovery.rs` did not change. Section 8 keeps its own commits' numbers.
+- Header comment, title, opening paragraph and the history headline: the
+  pin.
+- §1.2: the public rules over a supplied `TypedAst` (`check_package`,
+  `check_script_submilli`, `check_package_submilli`, 7fb0831e), and
+  `derive_package_requirements` and `authority::analyse` public.
+- §1.5: `ARTIFACT_SCHEMA_VERSION` 17.
+- §2: file sizes; `GenericParameters` in the typed declarations; the
+  missing-read and spread side tables, `package_root_module`,
+  `MaybeMissingLocal`, `written_type` and `written_binding_type` (§2.1);
+  `TypedChainPart::Constraint`, `is_generic` and `return_cast` by erased
+  slot, `IndexAccess` on an erased receiver (§2.2); 34 `Type` variants,
+  `KeyOf`, `IndexedAccess`, utility `AliasRef`s, the new methods and
+  `read_ty` (§2.4); spread and missing-read pre-resolution (§2.6).
+- §3: `GenericParameters`, its serialization and the visitors that walk
+  bounds; artifact v17.
+- §4: the snapshots the pin deleted, `MissingValueError` messages, prompt
+  guidance in messages and tsc's wording for the new checks.
+- §5: the public package rules; sizes marked as `ecfff0c7`'s.
+- §6: `EXCLUDED.md` counts; spread arguments, `for…in`, bounds, `keyof`,
+  `T[K]` and the utility types, Temporal like bags, callable `RegExp` and
+  `MissingValueError` executable; the `for-in` rejection row removed;
+  missing reads at run time.
+- §7: `type_size.rs` and `tree_height.rs`.
+- §9: the package path is public; the utility types, bounds and match reads
+  in the global scope; `KeyOf`, `IndexedAccess` and utility `AliasRef`s
+  representable.

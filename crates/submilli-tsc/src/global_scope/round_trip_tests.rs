@@ -17,8 +17,8 @@ use std::collections::BTreeMap;
 
 use submilli_tsc_contract::types::LiteralF64;
 use submilli_tsc_contract::{
-    ClassExtends, IndexSignature, MangledName, MethodSig, ObjectField, Package, PackageDeclaration,
-    Param, PropertySig, TupleType, Type, TypeKind, TypePredicate, ValueKind,
+    ClassExtends, GenericParameters, IndexSignature, MangledName, MethodSig, ObjectField, Package,
+    PackageDeclaration, Param, PropertySig, TupleType, Type, TypeKind, TypePredicate, ValueKind,
 };
 
 use super::{Entry, GlobalScope, RuntimeDeclarations, Symbol, path_of};
@@ -32,7 +32,7 @@ use crate::program::{self, CheckerPool, Program};
 /// A lowered member signature: generics, parameters (name, type, optional,
 /// rest), return type and predicate.
 type Lowered = (
-    Vec<String>,
+    GenericParameters,
     Vec<(String, Type, bool, bool)>,
     Type,
     Option<TypePredicate>,
@@ -174,6 +174,57 @@ impl<'s, 'd, 'c, 'a> Lowerer<'s, 'd, 'c, 'a> {
                 }
                 other => panic!("literal {other:?}"),
             };
+        }
+        if flags.intersects(TypeFlags::STRING_MAPPING) {
+            // `Uppercase<S>` over a type parameter: the intrinsic alias's
+            // mapping, named by its symbol.
+            let (symbol, target) = {
+                let ty = self.checker.ty(t);
+                (ty.symbol, ty.as_string_mapping_type().target())
+            };
+            let (mangled, package, name, _, _) = self
+                .named(symbol)
+                .expect("a string mapping of the internal file's");
+            return Type::AliasRef {
+                mangled,
+                package,
+                name,
+                args: vec![self.lower(target)],
+            };
+        }
+        if flags.intersects(TypeFlags::SUBSTITUTION) {
+            // `NoInfer<T>` (`getNoInferType`), the one substitution a
+            // declaration writes: no symbol names it, so the internal
+            // file's `NoInfer` entry does.
+            let (base, constraint) = {
+                let substitution = self.checker.ty(t).as_substitution_type();
+                (substitution.base_type(), substitution.constraint)
+            };
+            assert_eq!(constraint, self.checker.unknown_type, "a NoInfer type");
+            let path = ["NoInfer".to_string()];
+            let entry = self
+                .scope
+                .entries()
+                .at(super::INTERNAL_INDEX, &path, super::entries::Meaning::Type)
+                .expect("the internal file's NoInfer");
+            let Symbol::Type(symbol) = entry.symbol else {
+                panic!("NoInfer is a type");
+            };
+            return Type::AliasRef {
+                mangled: symbol.mangled_name.clone(),
+                package: Package(entry.package.to_string()),
+                name: symbol.name.clone(),
+                args: vec![self.lower(base)],
+            };
+        }
+        if flags.intersects(TypeFlags::INDEX) {
+            let operand = self.checker.ty(t).as_index_type().target();
+            return Type::KeyOf(Box::new(self.lower(operand)));
+        }
+        if flags.intersects(TypeFlags::INDEXED_ACCESS) {
+            let access = self.checker.ty(t).as_indexed_access_type();
+            let (object, index) = (access.object_type(), access.index_type());
+            return Type::indexed_access(self.lower(object), self.lower(index));
         }
         if flags.intersects(TypeFlags::TYPE_PARAMETER) {
             let symbol = self.checker.ty(t).symbol;
@@ -516,11 +567,7 @@ impl<'s, 'd, 'c, 'a> Lowerer<'s, 'd, 'c, 'a> {
     /// A signature declaration's generics, parameters, return type and
     /// predicate, from its syntax resolved by the checker.
     fn signature(&mut self, declaration: Node) -> Lowered {
-        let generics = declaration
-            .type_parameters(self.ast)
-            .iter()
-            .map(|parameter| text_of_name(self.ast, parameter))
-            .collect();
+        let generics = self.type_parameters(declaration);
         let parameter_nodes: Vec<Node> = declaration.parameters(self.ast).iter().collect();
         let mut params = Vec::new();
         for parameter in &parameter_nodes {
@@ -551,6 +598,25 @@ impl<'s, 'd, 'c, 'a> Lowerer<'s, 'd, 'c, 'a> {
             (Type::Void, None)
         };
         (generics, params, ret, predicate)
+    }
+}
+
+impl Lowerer<'_, '_, '_, '_> {
+    /// A declaration's type parameters, each with its `extends` constraint
+    /// as the checker resolves it.
+    fn type_parameters(&mut self, declaration: Node) -> GenericParameters {
+        let mut generics = GenericParameters::default();
+        let parameters: Vec<Node> = declaration.type_parameters(self.ast).iter().collect();
+        for parameter in parameters {
+            let name = text_of_name(self.ast, parameter);
+            let constraint = parameter.constraint(self.ast);
+            if constraint.is_some() {
+                let bound = self.type_of_node(constraint);
+                generics.constraints.insert(name.clone(), bound);
+            }
+            generics.names.push(name);
+        }
+        generics
     }
 }
 
@@ -604,14 +670,22 @@ fn expected_method(sig: &MethodSig) -> Lowered {
 }
 
 /// `ty` with what names one type in two ways made one: a union's members
-/// sorted (a set; the runtime's hand-written declarations do not always
-/// build them through `Type::union`), and an alias as its name and
-/// arguments (its body is compared at the alias's own declaration).
+/// flattened and sorted (a set; the runtime's hand-written declarations do
+/// not always build them through `Type::union`: at `88625380` the
+/// prelude's `Temporal.PlainDate#toZonedDateTime` takes `A | (string | B)`),
+/// and an alias as its name and arguments (its body is compared at the
+/// alias's own declaration).
 fn normalized(ty: &Type) -> Type {
     let all = |types: &[Type]| types.iter().map(normalized).collect::<Vec<_>>();
     match ty {
         Type::Union(members) => {
-            let mut members = all(members);
+            let mut members: Vec<Type> = all(members)
+                .into_iter()
+                .flat_map(|member| match member {
+                    Type::Union(nested) => nested,
+                    member => vec![member],
+                })
+                .collect();
             members.sort();
             members.dedup();
             Type::Union(members)
@@ -658,6 +732,10 @@ fn normalized(ty: &Type) -> Type {
         },
         Type::Array(element) => Type::Array(Box::new(normalized(element))),
         Type::Readonly(inner) => Type::Readonly(Box::new(normalized(inner))),
+        Type::KeyOf(operand) => Type::KeyOf(Box::new(normalized(operand))),
+        Type::IndexedAccess { object, index } => {
+            Type::indexed_access(normalized(object), normalized(index))
+        }
         Type::Tuple(tuple) => Type::Tuple(TupleType {
             elements: all(&tuple.elements),
             optional: tuple.optional,
@@ -776,6 +854,15 @@ impl<T: Normalize> Normalize for BTreeMap<String, T> {
     }
 }
 
+impl Normalize for GenericParameters {
+    fn normalize(&self) -> Self {
+        GenericParameters {
+            names: self.names.clone(),
+            constraints: Box::new(self.constraints.normalize()),
+        }
+    }
+}
+
 impl Normalize for TypePredicate {
     fn normalize(&self) -> Self {
         TypePredicate {
@@ -819,6 +906,12 @@ fn compare<T: PartialEq + std::fmt::Debug + Normalize>(
         ));
     }
 }
+
+/// The utility types whose bounds in TypeScript's text are wider than the
+/// prelude's: `Omit<T, K extends keyof any>` (upstream `string | number`),
+/// `Parameters` and `ReturnType` over `(...args: any) => any` (upstream
+/// `(...args: never[]) => unknown`), which accept the same function types.
+const WIDER_UTILITY_BOUNDS: [&str; 3] = ["Omit", "Parameters", "ReturnType"];
 
 /// Lowers the rendered declaration of one entry and compares it.
 fn round_trip_entry(
@@ -864,12 +957,38 @@ fn round_trip_entry(
                     compare(problems, label, "view", &lowered, ty);
                     return;
                 }
-                let names: Vec<String> = declaration
-                    .type_parameters(ast)
-                    .iter()
-                    .map(|parameter| text_of_name(ast, parameter))
-                    .collect();
-                compare(problems, label, "generics", &names, generics);
+                if super::internal::is_utility_alias(&symbol.name, symbol) {
+                    // TypeScript's text in the prelude alias's place
+                    // (`internal`): a reference to it with its own
+                    // parameters is the application the prelude declares,
+                    // and its bounds are the prelude's but where
+                    // TypeScript's are wider (D-111, D-127).
+                    let names = declaration
+                        .type_parameters(ast)
+                        .iter()
+                        .map(|parameter| text_of_name(ast, parameter))
+                        .collect::<Vec<_>>();
+                    compare(problems, label, "generics", &names, &generics.names);
+                    if !WIDER_UTILITY_BOUNDS.contains(&symbol.name.as_str()) {
+                        let lowered_generics = lowerer.type_parameters(declaration);
+                        compare(problems, label, "bounds", &lowered_generics, generics);
+                    }
+                    let alias = lowerer.checker.get_symbol_of_declaration(declaration);
+                    let parameters = lowerer
+                        .checker
+                        .get_local_type_parameters_of_class_or_interface_or_type_alias(alias);
+                    lowerer.expanding.push(alias);
+                    let applied =
+                        lowerer
+                            .checker
+                            .get_type_alias_instantiation(alias, &parameters, None);
+                    let lowered = lowerer.lower(applied);
+                    lowerer.expanding.pop();
+                    compare(problems, label, "application", &lowered, ty);
+                    return;
+                }
+                let lowered_generics = lowerer.type_parameters(declaration);
+                compare(problems, label, "generics", &lowered_generics, generics);
                 let symbol_id = lowerer.checker.get_symbol_of_declaration(declaration);
                 lowerer.expanding.push(symbol_id);
                 let t = lowerer
@@ -886,15 +1005,14 @@ fn round_trip_entry(
                 index,
                 ..
             } => {
-                let mut names: Vec<String> = declaration
-                    .type_parameters(ast)
-                    .iter()
-                    .map(|parameter| text_of_name(ast, parameter))
-                    .collect();
+                let mut lowered_generics = lowerer.type_parameters(declaration);
                 if symbol.name == super::render::ITERABLE {
-                    names.truncate(1);
+                    // The two the pin's protocol adds (`render`) are unused.
+                    for added in lowered_generics.names.split_off(1) {
+                        lowered_generics.constraints.remove(&added);
+                    }
                 }
-                compare(problems, label, "generics", &names, generics);
+                compare(problems, label, "generics", &lowered_generics, generics);
                 let mut lowered_methods = BTreeMap::new();
                 let mut lowered_properties = BTreeMap::new();
                 let mut lowered_index = None;
@@ -1012,12 +1130,8 @@ fn round_trip_entry(
                 extends,
                 ..
             } => {
-                let names: Vec<String> = declaration
-                    .type_parameters(ast)
-                    .iter()
-                    .map(|parameter| text_of_name(ast, parameter))
-                    .collect();
-                compare(problems, label, "generics", &names, generics);
+                let lowered_generics = lowerer.type_parameters(declaration);
+                compare(problems, label, "generics", &lowered_generics, generics);
                 let accessor_names: Vec<&str> = accessors
                     .iter()
                     .map(|accessor| match accessor {
@@ -1346,11 +1460,13 @@ fn round_trip_with(
 /// The entries of the runtime's declarations (the prelude's globals and
 /// namespaces, the host packages' globals and modules, the standard
 /// library's modules): a rendered declaration with no entry, or an entry
-/// with no declaration, changes the count.
-const RUNTIME_ENTRIES: usize = 263;
+/// with no declaration, changes the count. 263 at `ecfff0c7`; the prelude
+/// at `88625380` adds its 15 utility aliases and `MissingValueError`.
+const RUNTIME_ENTRIES: usize = 279;
 
-/// The entries of the alias namespaces the kitchen package's aliases add.
-const ALIAS_NAMESPACE_ENTRIES: usize = 2;
+/// The entries of the alias namespaces the kitchen package's aliases add
+/// (`Keys`, bounded, among them).
+const ALIAS_NAMESPACE_ENTRIES: usize = 3;
 
 #[test]
 fn every_prelude_and_stdlib_declaration_round_trips_through_the_checker() {
@@ -1416,7 +1532,7 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
         mangled_name: mangled(package, name),
         declaration_span: span,
         kind: TypeKind::Interface {
-            generics: Vec::new(),
+            generics: GenericParameters::default(),
             methods: methods
                 .into_iter()
                 .map(|(name, sig)| (name.to_string(), sig))
@@ -1441,7 +1557,9 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
         };
     let method = |generics: Vec<&str>, params: Vec<Param>, ret: Type| MethodSig {
         optional: false,
-        generics: generics.into_iter().map(str::to_string).collect(),
+        generics: GenericParameters::unconstrained(
+            generics.into_iter().map(str::to_string).collect(),
+        ),
         params,
         ret,
         predicate: None,
@@ -1452,7 +1570,9 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
         mangled_name: mangled(KITCHEN, name),
         declaration_span: span,
         kind: ValueKind::Function {
-            generics: generics.into_iter().map(str::to_string).collect(),
+            generics: GenericParameters::unconstrained(
+                generics.into_iter().map(str::to_string).collect(),
+            ),
             params,
             ret,
             type_predicate: None,
@@ -1482,7 +1602,7 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
             mangled_name: mangled(BASE, "Base"),
             declaration_span: span,
             kind: TypeKind::Class {
-                generics: Vec::new(),
+                generics: GenericParameters::default(),
                 fields: BTreeMap::from([(
                     "id".to_string(),
                     field(Type::String, Visibility::Public, true, false, false),
@@ -1557,7 +1677,7 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
             mangled_name: mangled(KITCHEN, "Tree"),
             declaration_span: span,
             kind: TypeKind::Alias {
-                generics: Vec::new(),
+                generics: GenericParameters::default(),
                 ty: Type::Object {
                     fields: BTreeMap::from([
                         (
@@ -1592,7 +1712,7 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
             mangled_name: mangled(KITCHEN, "Id"),
             declaration_span: span,
             kind: TypeKind::Alias {
-                generics: Vec::new(),
+                generics: GenericParameters::default(),
                 ty: Type::TemplateLiteral {
                     parts: vec!["user-".to_string(), "/`${x}".to_string()],
                     substitutions: vec![Type::Number],
@@ -1808,7 +1928,7 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
             mangled_name: mangled(KITCHEN, "Widget"),
             declaration_span: span,
             kind: TypeKind::Class {
-                generics: vec!["T".to_string()],
+                generics: GenericParameters::unconstrained(vec!["T".to_string()]),
                 fields: BTreeMap::from([
                     (
                         "value".to_string(),
@@ -1926,6 +2046,62 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
             },
         },
     );
+    // Bounds (`GenericParameters`) and upstream's type operators:
+    // `pick<T extends object, K extends keyof T>(object: T, key: K): T[K]`,
+    // `type Keys<T extends object> = keyof T`, and an interface's bound named
+    // by its method's (`Ranked<T extends number>#best<U extends T>`).
+    let var = |name: &str| Type::TypeVar(name.to_string());
+    let bounded = |pairs: &[(&str, Type)]| -> Box<BTreeMap<String, Type>> {
+        Box::new(
+            pairs
+                .iter()
+                .map(|(name, bound)| ((*name).to_string(), bound.clone()))
+                .collect(),
+        )
+    };
+    let mut pick = function(
+        "pick",
+        vec!["T", "K"],
+        vec![Param::new("object", var("T")), Param::new("key", var("K"))],
+        Type::indexed_access(var("T"), var("K")),
+    );
+    if let ValueKind::Function { generics, .. } = &mut pick.kind {
+        generics.constraints = bounded(&[
+            ("T", Type::NonPrimitive),
+            ("K", Type::KeyOf(Box::new(var("T")))),
+        ]);
+    }
+    kitchen.values.insert("pick".to_string(), pick);
+    kitchen.types.insert(
+        "Keys".to_string(),
+        TypeSymbol {
+            name: "Keys".to_string(),
+            mangled_name: mangled(KITCHEN, "Keys"),
+            declaration_span: span,
+            kind: TypeKind::Alias {
+                generics: GenericParameters {
+                    names: vec!["T".to_string()],
+                    constraints: bounded(&[("T", Type::NonPrimitive)]),
+                },
+                ty: Type::KeyOf(Box::new(var("T"))),
+                doc: None,
+            },
+        },
+    );
+    let mut best = method(
+        vec!["U"],
+        vec![Param::new("values", Type::Array(Box::new(var("U"))))],
+        var("U"),
+    );
+    best.generics.constraints = bounded(&[("U", var("T"))]);
+    let mut ranked = interface(KITCHEN, "Ranked", Vec::new(), vec![("best", best)]);
+    if let TypeKind::Interface { generics, .. } = &mut ranked.kind {
+        *generics = GenericParameters {
+            names: vec!["T".to_string()],
+            constraints: bounded(&[("T", Type::Number)]),
+        };
+    }
+    kitchen.types.insert("Ranked".to_string(), ranked);
     let opts = interface(
         KITCHEN,
         "util.Opts",
@@ -1992,7 +2168,8 @@ fn every_form_of_a_callers_declaration_round_trips_through_the_checker() {
     let mut packages = runtime.packages();
     packages.push(&kitchen);
     let (count, problems) = round_trip_with(&packages, &[&base]);
-    let kitchen_entries = 18;
+    // 18, and `pick`, `Keys` and `Ranked` (INT-012).
+    let kitchen_entries = 21;
     assert_eq!(
         count,
         RUNTIME_ENTRIES + kitchen_entries + ALIAS_NAMESPACE_ENTRIES,
@@ -2078,6 +2255,57 @@ fn the_rendered_declarations_are_typescript_but_where_upstreams_rules_differ() {
 }
 
 #[test]
+fn a_prelude_whose_collections_bound_their_parameters_renders_clean_typescript() {
+    // The internal file's `Array`, `Set` and iterable receivers augment the
+    // bounded declarations without the bounds, which TypeScript merges
+    // (`areTypeParametersIdentical`, TS2428), and its read-only views, each
+    // an interface of its own, declare them (by `unknown`, which every use
+    // meets).
+    let runtime = RuntimeDeclarations::read().unwrap();
+    let mut prelude = runtime
+        .packages()
+        .into_iter()
+        .find(|declaration| {
+            declaration.package_name == submilli_tsc_contract::mangle::PRELUDE_PACKAGE
+        })
+        .unwrap()
+        .clone();
+    for collection in ["Array", "Set", "Map"] {
+        if let Some(TypeKind::Interface { generics, .. }) = prelude
+            .types
+            .get_mut(collection)
+            .map(|symbol| &mut symbol.kind)
+        {
+            for name in generics.names.clone() {
+                generics.constraints.insert(name, Type::Unknown);
+            }
+        }
+    }
+    let packages: Vec<&PackageDeclaration> = runtime
+        .packages()
+        .into_iter()
+        .map(|declaration| {
+            if declaration.package_name == submilli_tsc_contract::mangle::PRELUDE_PACKAGE {
+                &prelude
+            } else {
+                declaration
+            }
+        })
+        .collect();
+    let rejected = "A type predicate's type must be assignable to its parameter's type.";
+    let expected: Vec<(String, String)> = [super::GLOBALS_FILE, super::INTERNAL_FILE]
+        .iter()
+        .map(|file| {
+            (
+                format!("{}/{file}", super::LIBRARY_DIRECTORY),
+                rejected.to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(library_diagnostics(&packages, &[]), expected);
+}
+
+#[test]
 fn types_past_the_depth_limit_fail_internally() {
     // `check_declaration_types` admits 512 levels but does not measure an
     // index signature's key; the renderer's own bound (`MAX_DEPTH`) is a
@@ -2125,6 +2353,28 @@ fn types_past_the_depth_limit() {
     )));
 }
 
+/// The global scope of the runtime's declarations and `extra`, borrowed,
+/// on a thread of `stack` bytes; whether it is a limit. `extra` is dropped
+/// by its owner, on the owner's stack.
+fn renders_borrowed_to_a_limit(extra: &PackageDeclaration, stack: usize) -> bool {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(stack)
+            .spawn_scoped(scope, || {
+                let runtime = RuntimeDeclarations::read().unwrap();
+                let mut packages = runtime.packages();
+                packages.push(extra);
+                matches!(
+                    GlobalScope::new(&packages, &[]),
+                    Err(submilli_tsc_contract::compiler_error::CompilerFailure::Limit { .. })
+                )
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    })
+}
+
 /// The global scope of the runtime's declarations and `extra`, on a thread
 /// of `stack` bytes; whether it is a limit.
 fn renders_to_a_limit(extra: PackageDeclaration, stack: usize) -> bool {
@@ -2156,7 +2406,7 @@ fn package_alias(name: &str, ty: Type) -> submilli_tsc_contract::TypeSymbol {
         mangled_name: submilli_tsc_contract::mangle::package_symbol("@acme/deep", name),
         declaration_span: submilli_tsc_contract::Span::at(submilli_tsc_contract::FileId(0)),
         kind: TypeKind::Alias {
-            generics: Vec::new(),
+            generics: GenericParameters::default(),
             ty,
             doc: None,
         },
@@ -2214,7 +2464,7 @@ fn twin_declarations_of_a_deep_key_are_told_apart_by_identity() {
         mangled_name: submilli_tsc_contract::mangle::package_symbol("@acme/deep", "I"),
         declaration_span: submilli_tsc_contract::Span::at(submilli_tsc_contract::FileId(0)),
         kind: TypeKind::Interface {
-            generics: Vec::new(),
+            generics: GenericParameters::default(),
             methods: BTreeMap::new(),
             properties: BTreeMap::new(),
             index: Some(IndexSignature {
@@ -2233,7 +2483,11 @@ fn twin_declarations_of_a_deep_key_are_told_apart_by_identity() {
             let mut deep = PackageDeclaration::with_package("@acme/deep");
             deep.types.insert("a-b".to_string(), interface(deep_key()));
             deep.types.insert("c-d".to_string(), interface(deep_key()));
-            renders_to_a_limit(deep, 64 << 20)
+            // The renderer on 64 MiB; the declaration's drop, level by
+            // level by its own recursion, on this thread's 256 MiB.
+            let limited = renders_borrowed_to_a_limit(&deep, 64 << 20);
+            drop(deep);
+            limited
         })
         .unwrap()
         .join()

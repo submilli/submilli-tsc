@@ -18,8 +18,8 @@ docs/decisions.md headlines.
 Sources: the pin's Go source and baselines in {{REFS_DIR}}/typescript; the
 runtime's spec ~/git/submilli/spec.md and upstream's source
 ~/git/submilli-public (at the contract pin: `UPSTREAM_COMMIT` in
-`crates/submilli-tsc-contract/src/lib.rs`, ecfff0c7 since D-081 until INT-012
-moves it, D-126; read it with `git show <pin>:<path>`). An installed `submilli`
+`crates/submilli-tsc-contract/src/lib.rs`, 88625380 since INT-012, D-130;
+read it with `git show <pin>:<path>`). An installed `submilli`
 CLI may be older than that commit; prefer the source.
 
 Check, in this order:

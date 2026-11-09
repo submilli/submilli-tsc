@@ -11,7 +11,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "path",
@@ -142,7 +145,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "path",
@@ -273,7 +279,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "path",
@@ -414,7 +423,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "from",
@@ -586,7 +598,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [],
           "ret": "String",
           "type_predicate": null,
@@ -618,7 +633,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "path",
@@ -710,7 +728,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [],
           "ret": {
             "InterfaceRef": {
@@ -749,7 +770,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "path",
@@ -860,7 +884,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "path",
@@ -961,7 +988,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "path",
@@ -1121,7 +1151,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [],
           "ret": "Number",
           "type_predicate": null,
@@ -1153,7 +1186,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "path",
@@ -1297,7 +1333,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "from",
@@ -1429,7 +1468,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "path",
@@ -1528,7 +1570,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "path",
@@ -1620,7 +1665,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "path",
@@ -1773,7 +1821,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "path",
@@ -1865,7 +1916,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "path",
@@ -2009,7 +2063,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "path",
@@ -2101,7 +2158,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "path",
@@ -2200,7 +2260,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "path",
@@ -2311,7 +2374,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "path",
@@ -2442,7 +2508,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "path",
@@ -2573,7 +2642,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "path",
@@ -2674,7 +2746,10 @@
       },
       "kind": {
         "Interface": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "methods": {},
           "properties": {
             "kind": {
@@ -2792,11 +2867,17 @@
       },
       "kind": {
         "Interface": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "methods": {
             "close": {
               "optional": false,
-              "generics": [],
+              "generics": {
+                "names": [],
+                "constraints": {}
+              },
               "params": [],
               "ret": "Void",
               "predicate": null,
@@ -2818,7 +2899,10 @@
             },
             "writeBytes": {
               "optional": false,
-              "generics": [],
+              "generics": {
+                "names": [],
+                "constraints": {}
+              },
               "params": [
                 {
                   "name": "bytes",
@@ -2848,7 +2932,10 @@
             },
             "writeLine": {
               "optional": false,
-              "generics": [],
+              "generics": {
+                "names": [],
+                "constraints": {}
+              },
               "params": [
                 {
                   "name": "line",
@@ -2908,7 +2995,10 @@
       },
       "kind": {
         "Interface": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "methods": {},
           "properties": {
             "access": {
@@ -3056,7 +3146,10 @@
       },
       "kind": {
         "Interface": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "methods": {},
           "properties": {
             "access": {
@@ -3195,7 +3288,10 @@
       },
       "kind": {
         "Interface": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "methods": {},
           "properties": {
             "encoding": {
@@ -3313,7 +3409,10 @@
       },
       "kind": {
         "Interface": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "methods": {},
           "properties": {
             "recursive": {
@@ -3368,7 +3467,10 @@
       },
       "kind": {
         "Interface": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "methods": {},
           "properties": {
             "kind": {

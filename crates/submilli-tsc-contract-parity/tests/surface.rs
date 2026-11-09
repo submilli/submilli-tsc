@@ -58,6 +58,26 @@ fn types_behave(label: &str, o: &ours::Type, u: &up::Type) {
     same!(label, o.enum_member_value(), u.enum_member_value());
     same!(label, o.without_aliases(), u.without_aliases());
     same!(label, o.holds_every_value(), u.holds_every_value());
+    same!(label, o.holds_undefined(), u.holds_undefined());
+    same!(
+        label,
+        o.has_type_parameter_member(),
+        u.has_type_parameter_member()
+    );
+    same!(label, o.names_undefined(), u.names_undefined());
+    same!(label, o.indexes_by_name(), u.indexes_by_name());
+    same!(label, o.lowers_to_erased_slot(), u.lowers_to_erased_slot());
+    same!(
+        label,
+        o.is_utility_application(),
+        u.is_utility_application()
+    );
+    same!(label, o.is_type_operator(), u.is_type_operator());
+    same!(
+        label,
+        ours::Type::indexed_access(o.clone(), ours::Type::String),
+        up::Type::indexed_access(u.clone(), up::Type::String)
+    );
     same!(label, o.refinement_pieces(), u.refinement_pieces());
     same!(
         label,
@@ -231,8 +251,14 @@ fn typed_ast_behaves(label: &str, o: &ours::TypedAst, u: &up::TypedAst) {
     }
     for (id, id_up) in o.expr_ids().unwrap().zip(u.expr_ids().unwrap()) {
         same!(label, o.source_type(id), u.source_type(id_up));
-        same!(label, o.is_effect_free(id), u.is_effect_free(id_up));
+        same!(label, o.written_type(id), u.written_type(id_up));
         let (expr, expr_up) = (o.try_expr(id).unwrap(), u.try_expr(id_up).unwrap());
+        same!(
+            label,
+            o.written_binding_type(expr.span, &expr.ty),
+            u.written_binding_type(expr_up.span, &expr_up.ty)
+        );
+        same!(label, o.is_effect_free(id), u.is_effect_free(id_up));
         match (&expr.kind, &expr_up.kind) {
             (
                 ours::TypedExprKind::OptionalChain { parts, .. },
@@ -326,6 +352,15 @@ fn typed_ast_behaves(label: &str, o: &ours::TypedAst, u: &up::TypedAst) {
                 same!(label, accessor.visibility(), accessor_up.visibility());
             }
         }
+    }
+    for (span, span_up) in o.widened_bindings.iter().zip(&u.widened_bindings) {
+        let ty = ours::Type::union(vec![ours::Type::Number, ours::Type::Undefined]);
+        let ty_up = up::Type::union(vec![up::Type::Number, up::Type::Undefined]);
+        same!(
+            label,
+            o.written_binding_type(*span, &ty),
+            u.written_binding_type(*span_up, &ty_up)
+        );
     }
     let (mut recorded, mut recorded_up) = (o.clone(), u.clone());
     recorded.record_authored_arguments(ours::Span::at(ours::FileId(9)), vec![ours::ExprId(0)]);
@@ -859,6 +894,63 @@ fn the_small_constructors_behave_as_upstreams() {
     };
     let index_up = index.clone().to_upstream();
     same!("index", index.read_ty(), index_up.read_ty());
+    let generics = ours::GenericParameters::unconstrained(vec!["T".into(), "U".into()]);
+    let generics_up = up::GenericParameters::unconstrained(vec!["T".into(), "U".into()]);
+    same!("generics", generics, generics_up);
+    same!("generics deref", generics.len(), generics_up.len());
+    same!("generics slice", &generics[..], &generics_up[..]);
+    same!(
+        "generics iter",
+        (&generics).into_iter().collect::<Vec<_>>(),
+        (&generics_up).into_iter().collect::<Vec<_>>()
+    );
+    same!(
+        "generics default",
+        ours::GenericParameters::default(),
+        up::GenericParameters::default()
+    );
+    let constrained = ours::GenericParameters {
+        names: vec!["K".into()],
+        constraints: Box::new([("K".to_string(), ours::Type::String)].into()),
+    };
+    same!(
+        "generics json",
+        serde_json::to_string(&constrained).unwrap(),
+        serde_json::to_string(&constrained.clone().to_upstream()).unwrap()
+    );
+    let spans = [
+        ours::Span::at(ours::FileId(1)),
+        ours::Span::new(ours::FileId(0), 4, 4).unwrap(),
+        ours::Span::new(ours::FileId(0), 1, 3).unwrap(),
+        ours::Span::new(ours::FileId(0), 1, 2).unwrap(),
+    ];
+    for left in spans {
+        for right in spans {
+            same!(
+                "span order",
+                left.cmp(&right),
+                left.to_upstream().cmp(&right.to_upstream())
+            );
+            same!(
+                "file order",
+                left.file.partial_cmp(&right.file),
+                left.file
+                    .to_upstream()
+                    .partial_cmp(&right.file.to_upstream())
+            );
+        }
+    }
+    same!(
+        "maybe missing",
+        ours::MaybeMissingLocal {
+            message: "m".into(),
+            has_present_flag: true
+        },
+        up::MaybeMissingLocal {
+            message: "m".into(),
+            has_present_flag: true
+        }
+    );
     same!(
         "index map",
         index.map_types(ours::Type::widen_literal),

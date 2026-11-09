@@ -26,8 +26,8 @@ use submilli_tsc::typechecker::infer::{
 use submilli_tsc_contract::compiler_error::{CompileError, CompilerFailure, CompilerStage};
 use submilli_tsc_contract::typed_ast::InternalModuleExports;
 use submilli_tsc_contract::{
-    Diagnostic, FileId, ModulePath, PackageDeclaration, Severity, Sources, Span, Type, TypeKind,
-    TypeSymbol, TypedAst,
+    Diagnostic, FileId, GenericParameters, ModulePath, PackageDeclaration, Severity, Sources, Span,
+    Type, TypeKind, TypeSymbol, TypedAst,
 };
 
 const FILE: FileId = FileId(7);
@@ -104,7 +104,7 @@ fn stub(name: &str) -> PackageDeclaration {
             mangled_name: submilli_tsc_contract::mangle::package_symbol(name, "Point"),
             declaration_span: Span::at(FileId(0)),
             kind: TypeKind::Alias {
-                generics: Vec::new(),
+                generics: GenericParameters::default(),
                 ty: Type::Number,
                 doc: None,
             },
@@ -127,7 +127,7 @@ fn nested(name: &str, depth: usize) -> PackageDeclaration {
     }
     if let Some(symbol) = declaration.types.get_mut("Point") {
         symbol.kind = TypeKind::Alias {
-            generics: Vec::new(),
+            generics: GenericParameters::default(),
             ty,
             doc: None,
         };

@@ -23,8 +23,8 @@ use submilli_tsc::typechecker::infer::infer_with_transitive_checked;
 use submilli_tsc_contract::NamespaceSymbol;
 use submilli_tsc_contract::compiler_error::{CompileError, CompilerFailure, CompilerStage};
 use submilli_tsc_contract::{
-    Diagnostic, Dispatch, FileId, MethodSig, Package, PackageDeclaration, Param, PropertySig,
-    Severity, Span, Type, TypeKind, TypeSymbol, ValueKind, ValueSymbol,
+    Diagnostic, Dispatch, FileId, GenericParameters, MethodSig, Package, PackageDeclaration, Param,
+    PropertySig, Severity, Span, Type, TypeKind, TypeSymbol, ValueKind, ValueSymbol,
 };
 
 const FILE: FileId = FileId(3);
@@ -394,7 +394,7 @@ fn interface(package: &str, name: &str, properties: &[(&str, Type)]) -> TypeSymb
         mangled_name: mangled(package, name),
         declaration_span: Span::at(FileId(0)),
         kind: TypeKind::Interface {
-            generics: Vec::new(),
+            generics: GenericParameters::default(),
             methods: BTreeMap::new(),
             properties: properties
                 .iter()
@@ -433,7 +433,7 @@ fn function(package: &str, name: &str, params: Vec<Param>, ret: Type) -> ValueSy
         mangled_name: mangled(package, name),
         declaration_span: Span::at(FileId(0)),
         kind: ValueKind::Function {
-            generics: Vec::new(),
+            generics: GenericParameters::default(),
             params,
             ret,
             type_predicate: None,
@@ -548,7 +548,7 @@ fn a_dependency_method_and_its_parameters_check_as_declared() {
         "pad".to_string(),
         MethodSig {
             optional: false,
-            generics: Vec::new(),
+            generics: GenericParameters::default(),
             params: vec![
                 Param::new("width", Type::Number),
                 Param {
@@ -571,7 +571,7 @@ fn a_dependency_method_and_its_parameters_check_as_declared() {
             mangled_name: mangled("@acme/text", "Text"),
             declaration_span: Span::at(FileId(0)),
             kind: TypeKind::Interface {
-                generics: Vec::new(),
+                generics: GenericParameters::default(),
                 methods,
                 properties: BTreeMap::new(),
                 index: None,
@@ -852,7 +852,7 @@ fn a_class_extends_a_class_in_another_packages_namespace() {
         mangled_name: mangled(package, local),
         declaration_span: Span::at(FileId(0)),
         kind: TypeKind::Class {
-            generics: Vec::new(),
+            generics: GenericParameters::default(),
             fields: BTreeMap::new(),
             narrowing_checks: BTreeMap::new(),
             methods: methods
@@ -873,7 +873,7 @@ fn a_class_extends_a_class_in_another_packages_namespace() {
     };
     let hello = MethodSig {
         optional: false,
-        generics: Vec::new(),
+        generics: GenericParameters::default(),
         params: Vec::new(),
         ret: Type::String,
         predicate: None,
@@ -930,7 +930,7 @@ fn a_callers_names_reach_the_declarations_only_as_names() {
     let evil = "T>(): void; global { interface Array<T> { evil(): number; } } export function g<U";
     let mut sig = function("@acme/evil", "f", Vec::new(), Type::Void);
     if let ValueKind::Function { generics, .. } = &mut sig.kind {
-        generics.push(evil.to_string());
+        generics.names.push(evil.to_string());
     }
     let found = infer_with(
         "import { f } from \"@acme/evil\";\nconst n: number = [1].evil();\nconsole.log(f);\n",
@@ -1038,7 +1038,8 @@ fn generic_function(
 ) -> ValueSymbol {
     let mut value = function(package, name, params, ret);
     if let ValueKind::Function { generics: own, .. } = &mut value.kind {
-        own.extend(generics.iter().map(|generic| (*generic).to_string()));
+        own.names
+            .extend(generics.iter().map(|generic| (*generic).to_string()));
     }
     value
 }
@@ -1166,7 +1167,7 @@ fn a_type_parameter_does_not_capture_a_module_type() {
             mangled_name: mangled("@acme/k", "K"),
             declaration_span: Span::at(FileId(0)),
             kind: TypeKind::Alias {
-                generics: Vec::new(),
+                generics: GenericParameters::default(),
                 ty: Type::String,
                 doc: None,
             },
@@ -1525,7 +1526,7 @@ fn plain_class(
     extends: Option<submilli_tsc_contract::ClassExtends>,
 ) -> TypeKind {
     TypeKind::Class {
-        generics: Vec::new(),
+        generics: GenericParameters::default(),
         fields,
         narrowing_checks: BTreeMap::new(),
         methods,
@@ -1657,7 +1658,7 @@ fn a_callers_names_parse_as_the_names_they_are() {
         ..
     } = &mut boxed.kind
     {
-        generics.push("keyof".to_string());
+        generics.names.push("keyof".to_string());
         properties.insert(
             "value".to_string(),
             PropertySig {
@@ -1753,7 +1754,7 @@ fn parameters_and_members_name_only_themselves() {
     // A class method named `constructor` is no constructor.
     let method = MethodSig {
         optional: false,
-        generics: Vec::new(),
+        generics: GenericParameters::default(),
         params: vec![Param::new("s", Type::String)],
         ret: Type::Number,
         predicate: None,
@@ -1893,7 +1894,7 @@ fn a_preludes_own_type_parameter_names_are_the_merged_ones() {
             )
             .unwrap()
         };
-        *generics = vec!["S".to_string()];
+        *generics = GenericParameters::unconstrained(vec!["S".to_string()]);
         for sig in methods.values_mut() {
             for param in &mut sig.params {
                 param.ty = rename(&param.ty);
@@ -1963,7 +1964,7 @@ fn a_static_member_does_not_see_the_class_type_parameters() {
         ..
     } = &mut kind
     {
-        generics.push("T".to_string());
+        generics.names.push("T".to_string());
         static_fields.insert(
             "s".to_string(),
             submilli_tsc_contract::FieldSig {
@@ -2314,7 +2315,7 @@ fn declarations_sharing_a_mangled_name_are_each_their_own() {
     );
     let mut kind = plain_class(BTreeMap::new(), BTreeMap::new(), Vec::new(), None);
     if let TypeKind::Class { generics, .. } = &mut kind {
-        generics.extend(["T".to_string(), "U".to_string()]);
+        generics.names.extend(["T".to_string(), "U".to_string()]);
     }
     let mut y = class_symbol("@acme/b", "Y", kind);
     y.mangled_name = shared.clone();
@@ -2382,7 +2383,7 @@ fn an_index_key_of_an_alias_indexes_by_its_body() {
             mangled_name: mangled("@acme/ix", "S"),
             declaration_span: Span::at(FileId(0)),
             kind: TypeKind::Alias {
-                generics: Vec::new(),
+                generics: GenericParameters::default(),
                 ty: Type::String,
                 doc: None,
             },
@@ -2580,10 +2581,12 @@ fn alias_symbol(package: &str, name: &str, generics: &[&str], ty: Type) -> TypeS
         mangled_name: mangled(package, name),
         declaration_span: Span::at(FileId(0)),
         kind: TypeKind::Alias {
-            generics: generics
-                .iter()
-                .map(|generic| (*generic).to_string())
-                .collect(),
+            generics: GenericParameters::unconstrained(
+                generics
+                    .iter()
+                    .map(|generic| (*generic).to_string())
+                    .collect(),
+            ),
             ty,
             doc: None,
         },
@@ -2809,11 +2812,11 @@ fn a_recursive_alias_through_type_arguments_is_never_any() {
     // `Box` and `Cell` of another package, imported by `dep:t`'s module.
     let mut boxed = interface("dep:box", "Box", &[("v", Type::TypeVar("T".to_string()))]);
     if let TypeKind::Interface { generics, .. } = &mut boxed.kind {
-        generics.push("T".to_string());
+        generics.names.push("T".to_string());
     }
     let mut class_kind = plain_class(BTreeMap::new(), BTreeMap::new(), Vec::new(), None);
     if let TypeKind::Class { generics, .. } = &mut class_kind {
-        generics.push("T".to_string());
+        generics.names.push("T".to_string());
     }
     let wrap = alias_symbol(
         "dep:t",
@@ -3115,12 +3118,12 @@ fn a_static_member_names_its_modules_type_past_the_class_parameter() {
         generics, statics, ..
     } = &mut kind
     {
-        generics.push("T".to_string());
+        generics.names.push("T".to_string());
         statics.insert(
             "make".to_string(),
             MethodSig {
                 optional: false,
-                generics: Vec::new(),
+                generics: GenericParameters::default(),
                 params: Vec::new(),
                 ret: reference("acme", "T"),
                 predicate: None,
@@ -3334,7 +3337,7 @@ fn with_changed_prelude(
 }
 
 /// A change of the prelude's `ArrayConstructor` members and type parameters.
-type IsArrayChange = fn(&mut BTreeMap<String, MethodSig>, &mut Vec<String>);
+type IsArrayChange = fn(&mut BTreeMap<String, MethodSig>, &mut GenericParameters);
 
 /// A change of the prelude.
 type PreludeChange = fn(&mut PackageDeclaration);
@@ -3344,7 +3347,7 @@ fn interface_mut<'a>(
     prelude: &'a mut PackageDeclaration,
     name: &str,
 ) -> (
-    &'a mut Vec<String>,
+    &'a mut GenericParameters,
     &'a mut BTreeMap<String, MethodSig>,
     &'a mut Dispatch,
 ) {
@@ -3371,7 +3374,7 @@ fn the_is_array_overload_is_written_only_where_the_prelude_declares_it() {
     assert_eq!(base, []);
     let changes: [(&str, IsArrayChange); 9] = [
         ("a generic constructor", |_, generics| {
-            generics.push("X".to_string());
+            generics.names.push("X".to_string());
         }),
         ("a parameter of another type", |methods, _| {
             if let Some(param) = methods
@@ -3415,7 +3418,7 @@ fn the_is_array_overload_is_written_only_where_the_prelude_declares_it() {
         }),
         ("a second type parameter", |methods, _| {
             if let Some(sig) = methods.get_mut("isArray") {
-                sig.generics.push("U".to_string());
+                sig.generics.names.push("U".to_string());
             }
         }),
         ("a second parameter", |methods, _| {
@@ -3463,6 +3466,7 @@ fn the_array_from_overload_is_written_only_for_a_plain_constructor() {
     let found = with_changed_prelude(source, |prelude| {
         interface_mut(prelude, "ArrayConstructor")
             .0
+            .names
             .push("X".to_string());
     });
     // A generic constructor is an unresolved reference (a placeholder), so
@@ -3492,7 +3496,10 @@ fn a_built_in_iterates_only_by_the_protocol_the_prelude_declares() {
     // `Iterator` of two type parameters is no protocol: nothing iterates.
     for source in [arrays, maps] {
         let found = with_changed_prelude(source, |prelude| {
-            interface_mut(prelude, "Iterator").0.push("U".to_string());
+            interface_mut(prelude, "Iterator")
+                .0
+                .names
+                .push("U".to_string());
         });
         assert!(
             found
@@ -3509,7 +3516,7 @@ fn a_built_in_iterates_only_by_the_protocol_the_prelude_declares() {
         }),
         ("a generic `iterator`", |prelude| {
             if let Some(sig) = interface_mut(prelude, "Map").1.get_mut("iterator") {
-                sig.generics.push("Z".to_string());
+                sig.generics.names.push("Z".to_string());
             }
         }),
         ("an `Iterator` of two arguments", |prelude| {
@@ -3596,5 +3603,485 @@ fn statics_upstream_types_by_their_arguments_check_as_upstream() {
         "const xs: readonly (number | string)[] = [1, \"a\"];\nif (xs.every((x): x is number => typeof x === \"number\")) {\n  xs.push(1);\n}\n",
         "push",
         "push",
+    );
+}
+
+// ---- the prelude and contract at `88625380` (INT-012) -----------------
+
+#[test]
+fn the_utility_types_are_typescripts_in_place_of_the_preludes_aliases() {
+    // The prelude declares them as aliases applying themselves, which
+    // upstream evaluates in Rust; TypeScript's text stands in their place
+    // (D-111, D-127), under the prelude's names.
+    checks(
+        r#"type Point = { x: number; y: string };
+const partial: Partial<Point> = {};
+const required: Required<Partial<Point>> = { x: 1, y: "a" };
+const frozen: Readonly<Point> = { x: 1, y: "a" };
+const picked: Pick<Point, "x"> = { x: 1 };
+const omitted: Omit<Point, "x"> = { y: "a" };
+const excluded: Exclude<"a" | "b", "a"> = "b";
+const extracted: Extract<"a" | "b", "a"> = "a";
+const present: NonNullable<string | undefined> = "a";
+const params: Parameters<(a: number, b: string) => void> = [1, "a"];
+const returned: ReturnType<() => boolean> = true;
+const upper: Uppercase<"ab"> = "AB";
+const lower: Lowercase<"AB"> = "ab";
+const capital: Capitalize<"ab"> = "Ab";
+const small: Uncapitalize<"AB"> = "aB";
+function keep<T>(value: NoInfer<T>, fallback: T): Partial<T> { return value ?? fallback; }
+console.log(partial, required, frozen, picked, omitted, excluded, extracted, present, params, returned, upper, lower, capital, small, keep(1, 2));
+"#,
+    );
+    // A caller's declaration names the prelude's: an application over a
+    // type parameter (`AliasRef`) and a concrete one, labelled (`Alias`).
+    let prelude_utility = |name: &str, args: Vec<Type>| Type::AliasRef {
+        mangled: submilli_tsc_contract::mangle::prelude(name),
+        package: Package::prelude(),
+        name: name.to_string(),
+        args,
+    };
+    let point = Type::Object {
+        fields: BTreeMap::from([
+            (
+                "x".to_string(),
+                submilli_tsc_contract::ObjectField::required(Type::Number),
+            ),
+            (
+                "y".to_string(),
+                submilli_tsc_contract::ObjectField::required(Type::String),
+            ),
+        ]),
+        index: None,
+    };
+    let loosen = generic_function(
+        "@acme/util",
+        "loosen",
+        &["T"],
+        vec![Param::new("value", Type::TypeVar("T".to_string()))],
+        prelude_utility("Partial", vec![Type::TypeVar("T".to_string())]),
+    );
+    let picked = Type::Alias {
+        mangled: submilli_tsc_contract::mangle::prelude("Pick"),
+        package: Package::prelude(),
+        name: "Pick".to_string(),
+        args: vec![point, Type::StringLiteral("x".to_string())],
+        ty: Box::new(Type::Object {
+            fields: BTreeMap::from([(
+                "x".to_string(),
+                submilli_tsc_contract::ObjectField::required(Type::Number),
+            )]),
+            index: None,
+        }),
+    };
+    let found = infer_with(
+        "import { loosen, picked } from \"@acme/util\";\nconst p: { x?: number } = loosen({ x: 1 });\nconst q: { x: number } = picked;\nconst r: {} = loosen(1);\nconsole.log(p, q, r);\n",
+        vec![package_of(
+            "@acme/util",
+            vec![loosen, constant("@acme/util", "picked", picked)],
+        )],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(found, []);
+    // Their bounds are TypeScript's (`Pick`'s keys of `T`).
+    rejects(
+        "type Point = { x: number };\nconst p: Pick<Point, \"z\"> = { x: 1 };\nconsole.log(p);\n",
+        "Type '\"z\"' does not satisfy the constraint '\"x\"'.",
+        "\"z\"",
+    );
+    rejects(
+        "const u: Uppercase<\"ab\"> = \"ab\";\nconsole.log(u);\n",
+        "Type '\"ab\"' is not assignable to type '\"AB\"'.",
+        "u",
+    );
+}
+
+#[test]
+fn a_bound_of_a_callers_declaration_is_its_extends_clause() {
+    // `pick<T, K extends keyof T>(object: T, key: K): T[K]`, a class
+    // `Box<T extends string>` and an alias `Keys<T extends object> = keyof T`:
+    // the bounds of `GenericParameters`, and upstream's `KeyOf` and
+    // `IndexedAccess` in a signature.
+    let t = || Type::TypeVar("T".to_string());
+    let k = || Type::TypeVar("K".to_string());
+    let mut pick = generic_function(
+        "@acme/bounds",
+        "pick",
+        &["T", "K"],
+        vec![Param::new("object", t()), Param::new("key", k())],
+        Type::indexed_access(t(), k()),
+    );
+    if let ValueKind::Function { generics, .. } = &mut pick.kind {
+        generics
+            .constraints
+            .insert("K".to_string(), Type::KeyOf(Box::new(t())));
+    }
+    let mut declaration = package_of("@acme/bounds", vec![pick]);
+    let mut box_kind = plain_class(BTreeMap::new(), BTreeMap::new(), Vec::new(), None);
+    if let TypeKind::Class { generics, .. } = &mut box_kind {
+        generics.names.push("T".to_string());
+        generics.constraints.insert("T".to_string(), Type::String);
+    }
+    declaration.types.insert(
+        "Box".to_string(),
+        class_symbol("@acme/bounds", "Box", box_kind),
+    );
+    declaration.types.insert(
+        "Keys".to_string(),
+        TypeSymbol {
+            name: "Keys".to_string(),
+            mangled_name: mangled("@acme/bounds", "Keys"),
+            declaration_span: Span::at(FileId(0)),
+            kind: TypeKind::Alias {
+                generics: GenericParameters {
+                    names: vec!["T".to_string()],
+                    constraints: Box::new([("T".to_string(), Type::NonPrimitive)].into()),
+                },
+                ty: Type::KeyOf(Box::new(t())),
+                doc: None,
+            },
+        },
+    );
+    let found = infer_with(
+        "import { pick, Box, Keys } from \"@acme/bounds\";\nconst n: number = pick({ a: 1, b: \"x\" }, \"a\");\nconst s: string = pick({ a: 1, b: \"x\" }, \"b\");\nconst box: Box<\"a\"> = new Box();\nconst key: Keys<{ a: number }> = \"a\";\nconsole.log(n, s, box, key);\n",
+        vec![declaration.clone()],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(found, []);
+    let found = infer_with(
+        "import { pick, Box, Keys } from \"@acme/bounds\";\nconst n = pick({ a: 1 }, \"z\");\nconst box: Box<number> = new Box();\ntype K = Keys<number>;\nconsole.log(n, box);\n",
+        vec![declaration],
+        &[],
+    )
+    .unwrap();
+    assert!(
+        has(
+            &found,
+            "Argument of type '\"z\"' is not assignable to parameter of type '\"a\"'.",
+            "\"z\""
+        ),
+        "{found:?}"
+    );
+    assert!(
+        has(
+            &found,
+            "Type 'number' does not satisfy the constraint 'string'.",
+            "number"
+        ),
+        "{found:?}"
+    );
+    assert!(
+        has(
+            &found,
+            "Type 'number' does not satisfy the constraint 'object'.",
+            "number"
+        ),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn missing_value_error_is_the_preludes_error_class() {
+    // Upstream's run time throws it for a read of a missing element or key
+    // (row `missing-value`); a program may catch and construct it.
+    checks(
+        r#"function read(xs: number[]): number {
+    try {
+        return xs[5];
+    } catch (error) {
+        if (error instanceof MissingValueError) {
+            const message: string = error.message;
+            console.log(message);
+        }
+        return 0;
+    }
+}
+const made: Error = new MissingValueError("gone");
+console.log(read([1]), made.name);
+"#,
+    );
+}
+
+#[test]
+fn temporal_takes_like_bags_with_an_overflow_option() {
+    // f8d3e19a (SUB-2133): `from`, `compare` and `equals` take a fields
+    // bag, and `from` an overflow option.
+    checks(
+        r#"const date = Temporal.PlainDate.from({ year: 2026, month: 11, day: 9 }, { overflow: "reject" });
+const order: number = Temporal.PlainDate.compare(date, { year: 2026, month: 1, day: 1 });
+const same: boolean = date.equals({ year: 2026, month: 11, day: 9 });
+const time = Temporal.PlainTime.from({ hour: 9, minute: 30 });
+console.log(order, same, time.toString());
+"#,
+    );
+    rejects(
+        "const date = Temporal.PlainDate.from({ year: 2026, month: 11 });\nconsole.log(date);\n",
+        "Argument of type '{ year: number; month: number; }' is not assignable to parameter of type",
+        "{ year: 2026, month: 11 }",
+    );
+}
+
+#[test]
+fn reg_exp_is_callable_without_new() {
+    // 1b4bb4bc (SUB-2140): `RegExpConstructor` has a call signature.
+    checks(
+        "const r = RegExp(\"a+\", \"g\");\nconst again = RegExp(r);\nconst hit: boolean = r.test(\"aa\") && again.test(\"a\");\nconsole.log(hit);\n",
+    );
+    rejects(
+        "const r = RegExp(1);\nconsole.log(r);\n",
+        "Argument of type 'number' is not assignable to parameter of type 'string | RegExp'.",
+        "1",
+    );
+}
+
+#[test]
+fn a_match_group_reads_as_a_string_and_iterates_maybe_undefined() {
+    // SUB-2148 (`numeric_key_element`, `index_read_may_miss`): an index read
+    // of a match array is `string`, a group that did not take part a missing
+    // value; iteration, spread and the array methods keep `string |
+    // undefined`, a real element there.
+    checks(
+        r#"const match = "a1".match(/(\d)(x)?/);
+if (match !== null) {
+    const whole: string = match[0];
+    const digit: string = match[1];
+    const optional: string = match[2] ?? "none";
+    const index: string = match[Number("1")];
+    for (const group of match) { const g: string | undefined = group; console.log(g); }
+    console.log(whole, digit, optional, index, [...match].length);
+}
+const exec = /(\d)/.exec("a1");
+if (exec !== null) { const digit: string = exec[1]; console.log(digit); }
+"#,
+    );
+    // Upstream rejects a write into one (row `match-array-write`).
+    rejects(
+        "const match = \"a1\".match(/(\\d)/);\nif (match !== null) { match[1] = \"x\"; console.log(match); }\n",
+        "Index signature in type 'RegExpMatchArray' only permits reading.",
+        "match[1]",
+    );
+    rejects(
+        "const match = \"a1\".match(/(\\d)/);\nif (match !== null) { for (const group of match) { const g: string = group; console.log(g); } }\n",
+        "Type 'string | undefined' is not assignable to type 'string'.",
+        "g",
+    );
+}
+
+#[test]
+fn keyof_and_an_indexed_access_bind_as_typescript_reads_them() {
+    // `keys<T extends object>(o: T): (keyof T)[]` and
+    // `values<T extends { a: number }, U extends { a: number }, K extends "a">
+    // (first: T, second: U, key: K): (T | U)[K][]`: `keyof T[]` would be the
+    // keys of an array, and `T | U[K]` a union with `T`.
+    let t = || Type::TypeVar("T".to_string());
+    let u = || Type::TypeVar("U".to_string());
+    let k = || Type::TypeVar("K".to_string());
+    let mut keys = generic_function(
+        "@acme/ops",
+        "keys",
+        &["T"],
+        vec![Param::new("object", t())],
+        Type::Array(Box::new(Type::KeyOf(Box::new(t())))),
+    );
+    if let ValueKind::Function { generics, .. } = &mut keys.kind {
+        generics
+            .constraints
+            .insert("T".to_string(), Type::NonPrimitive);
+    }
+    let with_a = || Type::Object {
+        fields: BTreeMap::from([(
+            "a".to_string(),
+            submilli_tsc_contract::ObjectField::required(Type::Number),
+        )]),
+        index: None,
+    };
+    let mut values = generic_function(
+        "@acme/ops",
+        "values",
+        &["T", "U", "K"],
+        vec![
+            Param::new("first", t()),
+            Param::new("second", u()),
+            Param::new("key", k()),
+        ],
+        Type::Array(Box::new(Type::indexed_access(
+            Type::Union(vec![t(), u()]),
+            k(),
+        ))),
+    );
+    if let ValueKind::Function { generics, .. } = &mut values.kind {
+        *generics.constraints = [
+            ("T".to_string(), with_a()),
+            ("U".to_string(), with_a()),
+            ("K".to_string(), Type::StringLiteral("a".to_string())),
+        ]
+        .into();
+    }
+    let declaration = package_of("@acme/ops", vec![keys, values]);
+    let found = infer_with(
+        "import { keys, values } from \"@acme/ops\";\nconst ks: \"a\"[] = keys({ a: 1 });\nconst vs: number[] = values({ a: 1 }, { a: 2 }, \"a\");\nconsole.log(ks, vs);\n",
+        vec![declaration],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(found, []);
+}
+
+#[test]
+fn an_alias_reaching_itself_through_keyof_or_an_index_is_unknown() {
+    // TypeScript resolves `keyof X` and `X[K]` at once, so each of these is
+    // circular, which it would read as `any`; the renderer writes an unknown
+    // type instead.
+    let back = || alias_ref("dep:loop", "L", Vec::new());
+    let package = |body: Type| {
+        let mut dep = package_of(
+            "dep:loop",
+            vec![function("dep:loop", "get", Vec::new(), back())],
+        );
+        dep.types
+            .insert("L".to_string(), alias_symbol("dep:loop", "L", &[], body));
+        dep
+    };
+    for body in [
+        Type::KeyOf(Box::new(back())),
+        Type::indexed_access(back(), Type::StringLiteral("a".to_string())),
+        Type::indexed_access(
+            Type::Object {
+                fields: BTreeMap::new(),
+                index: None,
+            },
+            back(),
+        ),
+    ] {
+        let found = infer_with(
+            "import { get } from \"dep:loop\";\nconst n: number = get();\nconsole.log(n);\n",
+            vec![package(body.clone())],
+            &[],
+        )
+        .unwrap();
+        assert!(
+            has(&found, "is not assignable to type 'number'", "n"),
+            "{body:?}: {found:?}"
+        );
+    }
+    // `(keyof X)[]`, whose element may name an alias (`mayResolveTypeAlias`
+    // of a type operator), is deferred (`isDeferredTypeReferenceNode`): an
+    // array, of the keys of an array.
+    let found = infer_with(
+        "import { get } from \"dep:loop\";\nconst n: number = get().length;\nconsole.log(n);\n",
+        vec![package(Type::Array(Box::new(Type::KeyOf(
+            Box::new(back()),
+        ))))],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(found, []);
+}
+
+#[test]
+fn only_the_preludes_utility_identity_of_typescripts_arity_is_typescripts_text() {
+    // Each clause of `is_utility_alias`, one at a time; the prelude's own
+    // utility alias otherwise stands, an application of itself, which is
+    // circular for TypeScript: an unknown type.
+    let source = "const p: Partial<{ a: number }> = {};\nconsole.log(p);\n";
+    assert_eq!(with_changed_prelude(source, |_| {}), []);
+    // Another arity than TypeScript's text declares.
+    let found = with_changed_prelude(
+        "const p: Partial<{ a: number }, 1> = {};\nconsole.log(p);\n",
+        |prelude| {
+            if let Some(TypeKind::Alias { generics, .. }) = prelude
+                .types
+                .get_mut("Partial")
+                .map(|symbol| &mut symbol.kind)
+            {
+                generics.names.push("U".to_string());
+            }
+        },
+    );
+    assert!(
+        has(&found, "is not assignable to type", "p"),
+        "the prelude's own alias of two parameters: {found:?}"
+    );
+    // Another identity: upstream evaluates the name only as its
+    // `submilli:prelude#Partial`; this one's body is the meaning.
+    let found = with_changed_prelude(
+        "const p: Partial<number> = { a: 1 };\nconsole.log(p);\n",
+        |prelude| {
+            if let Some(symbol) = prelude.types.get_mut("Partial") {
+                symbol.mangled_name = submilli_tsc_contract::mangle::prelude("MyPartial");
+                if let TypeKind::Alias { ty, .. } = &mut symbol.kind {
+                    *ty = Type::Object {
+                        fields: BTreeMap::from([(
+                            "a".to_string(),
+                            submilli_tsc_contract::ObjectField::required(Type::Number),
+                        )]),
+                        index: None,
+                    };
+                }
+            }
+        },
+    );
+    assert_eq!(found, [], "the prelude's own body");
+    // Another key than the utility's name: in scope by its key, as the
+    // prelude's own alias; TypeScript's `Partial` is the internal file's.
+    let found = with_changed_prelude(
+        "const p: Partial<{ a: number }> = {};\nconst q: Halves<{ a: number }> = {};\nconsole.log(p, q);\n",
+        |prelude| {
+            if let Some(symbol) = prelude.types.remove("Partial") {
+                prelude.types.insert("Halves".to_string(), symbol);
+            }
+        },
+    );
+    assert!(
+        has(&found, "is not assignable to type", "q") && found.len() == 1,
+        "the prelude's own alias under its key: {found:?}"
+    );
+}
+
+#[test]
+fn keyof_a_union_is_wrapped() {
+    // `common<T, U>(first: T, second: U): (keyof (T | U))[]`: the keys both
+    // have; `keyof T | U` would be `T`'s keys or `U`.
+    let t = || Type::TypeVar("T".to_string());
+    let u = || Type::TypeVar("U".to_string());
+    let common = generic_function(
+        "@acme/ops",
+        "common",
+        &["T", "U"],
+        vec![Param::new("first", t()), Param::new("second", u())],
+        Type::Array(Box::new(Type::KeyOf(Box::new(Type::Union(vec![t(), u()]))))),
+    );
+    let found = infer_with(
+        "import { common } from \"@acme/ops\";\nconst ks: \"a\"[] = common({ a: 1, b: 2 }, { a: 1, c: 3 });\nconsole.log(ks);\n",
+        vec![package_of("@acme/ops", vec![common])],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(found, []);
+}
+
+#[test]
+fn a_read_only_view_has_its_collections_bounds() {
+    // A view is an interface of its own (`internal::readonly_view`): a
+    // prelude whose `Map` bounds its key bounds `ReadonlyMap`'s.
+    let source = "function size(m: ReadonlyMap<number, string>): number { return m.size; }\nconsole.log(size);\n";
+    assert_eq!(with_changed_prelude(source, |_| {}), []);
+    let found = with_changed_prelude(source, |prelude| {
+        if let Some(TypeKind::Interface { generics, .. }) =
+            prelude.types.get_mut("Map").map(|symbol| &mut symbol.kind)
+            && let Some(key) = generics.names.first().cloned()
+        {
+            generics.constraints.insert(key, Type::String);
+        }
+    });
+    assert!(
+        has(
+            &found,
+            "Type 'number' does not satisfy the constraint 'string'.",
+            "number"
+        ),
+        "{found:?}"
     );
 }

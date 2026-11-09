@@ -11,7 +11,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "path",
@@ -114,7 +117,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "a",
@@ -161,7 +167,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "a",
@@ -208,7 +217,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "path",
@@ -336,7 +348,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "pattern",
@@ -426,7 +441,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "path",
@@ -536,7 +554,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "path",
@@ -638,7 +659,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "pattern",
@@ -872,7 +896,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "path",

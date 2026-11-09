@@ -11,7 +11,8 @@
 use std::collections::BTreeMap;
 
 use submilli_tsc_contract::{
-    MangledName, MethodSig, PackageDeclaration, PropertySig, Type, TypeKind,
+    GenericParameters, MangledName, MethodSig, PackageDeclaration, PropertySig, Type, TypeKind,
+    TypeSymbol,
 };
 
 use super::names;
@@ -83,9 +84,14 @@ declare var Symbol: SymbolConstructor;
 interface String { readonly [n: number]: string; }
 interface Uint8Array { [n: number]: number; }
 // A regex match is an array of `string | undefined` (types.rs
-// `is_regexp_match_array`, `Type::regexp_element`).
-interface RegExpMatchArray extends Array<string | undefined> {}
-interface RegExpExecArray extends Array<string | undefined> {}
+// `is_regexp_match_array`, `Type::regexp_element`), which iteration, spread
+// and the array methods see; an index read of one is `string`, a group that
+// did not take part a missing value (expr.rs `numeric_key_element`,
+// `index_read_may_miss`; row `missing-value`); upstream rejects an index
+// write ("cannot assign to index of `RegExpMatchArray`", stmt.rs; row
+// `match-array-write`).
+interface RegExpMatchArray extends Array<string | undefined> { readonly [n: number]: string; }
+interface RegExpExecArray extends Array<string | undefined> { readonly [n: number]: string; }
 // The intrinsics (typed_ast.rs `Intrinsic::params` and `ret`; the replacer
 // and space of `infer_json_stringify_call`).
 declare const JSON: {
@@ -115,11 +121,14 @@ interface ImportMeta {}
 /// The utility types, as TypeScript's library declares them, by name:
 /// `Record`, which upstream resolves itself (resolve_type.rs
 /// `resolve_record`), and the type operators the operator allows without a
-/// feature wherever they are sound (`docs/divergences.md` §3, O-51; D-111),
-/// which upstream does not know yet ("unknown type"; spec.md lists them as
-/// deferred). The pin's checker also loads `Extract` for a `for-in` key over
-/// a generic object and `Omit` (with `Pick` and `Exclude`) for a generic
-/// object rest. A name the prelude declares itself is the prelude's.
+/// feature wherever they are sound (`docs/divergences.md` §3, O-51; D-111).
+/// The pin's checker also loads `Extract` for a `for-in` key over a generic
+/// object and `Omit` (with `Pick` and `Exclude`) for a generic object rest.
+/// Upstream's prelude declares the others ([`UPSTREAM_UTILITIES`]) as
+/// aliases whose bodies apply themselves (`runtime/prelude/utility_types.rs`),
+/// which its checker evaluates in Rust (`typechecker/infer/utility_types.rs`);
+/// such an alias is written as this text, in its place ([`is_utility_alias`],
+/// D-111, D-127). A name the prelude declares otherwise is the prelude's.
 const UTILITY_TYPES: [(&str, &str); 16] = [
     (
         "Record",
@@ -172,6 +181,42 @@ const UTILITY_TYPES: [(&str, &str); 16] = [
     ("NoInfer", "type NoInfer<T> = intrinsic;\n"),
 ];
 
+/// The utility types upstream's checker evaluates itself, by the identity of
+/// their prelude aliases (`utility_types::Utility::ALL`, `utility`), with the
+/// number of type parameters TypeScript's text of each declares.
+const UPSTREAM_UTILITIES: [(&str, usize); 15] = [
+    ("Partial", 1),
+    ("Required", 1),
+    ("Readonly", 1),
+    ("Pick", 2),
+    ("Omit", 2),
+    ("Exclude", 2),
+    ("Extract", 2),
+    ("NonNullable", 1),
+    ("Parameters", 1),
+    ("ReturnType", 1),
+    ("NoInfer", 1),
+    ("Uppercase", 1),
+    ("Lowercase", 1),
+    ("Capitalize", 1),
+    ("Uncapitalize", 1),
+];
+
+/// Whether the prelude's `key` is one of upstream's utility types
+/// ([`UPSTREAM_UTILITIES`]): an alias of the prelude's identity for that
+/// name (upstream matches `submilli:prelude#Partial`, never a body), with
+/// the type parameters TypeScript's text declares. The internal file writes
+/// it as that text, recorded as the prelude's entry, and a reference to it
+/// names that declaration; the prelude's own body, an application of
+/// itself, would be circular for TypeScript.
+pub(super) fn is_utility_alias(key: &str, symbol: &TypeSymbol) -> bool {
+    UPSTREAM_UTILITIES.iter().any(|&(name, arity)| {
+        name == key
+            && symbol.mangled_name == submilli_tsc_contract::mangle::prelude(name)
+            && matches!(&symbol.kind, TypeKind::Alias { generics, .. } if generics.len() == arity)
+    })
+}
+
 /// What arrays have beyond the prelude's `Array` declaration, of the
 /// element type `ELEMENT` (the prelude's own type parameter, as the merged
 /// declaration must name it): indexed by number and iterable
@@ -222,7 +267,7 @@ fn of_element(members: &str, element: &str) -> String {
 /// The one type parameter of the prelude's `collection`, declarable.
 fn element_of(prelude: &PackageDeclaration, collection: &str) -> Option<String> {
     match prelude.types.get(collection).map(|symbol| &symbol.kind) {
-        Some(TypeKind::Interface { generics, .. }) => match generics.as_slice() {
+        Some(TypeKind::Interface { generics, .. }) => match generics.names.as_slice() {
             [element] => Some(names::binding(element)),
             _ => None,
         },
@@ -241,8 +286,13 @@ pub(crate) fn render<'d>(
     let iterates = iterates(prelude);
     let mut out = String::from(FIXED);
     for (name, declaration) in UTILITY_TYPES {
-        if !prelude.types.contains_key(name) {
-            out.push_str(declaration);
+        match prelude.types.get(name) {
+            None => out.push_str(declaration),
+            Some(symbol) if is_utility_alias(name, symbol) => {
+                out.push_str(declaration);
+                renderer.record(file, vec![name.to_string()], &prelude.package_name, symbol)?;
+            }
+            Some(_) => {}
         }
     }
     renderer.render_module_namespaces(&mut out, file)?;
@@ -322,7 +372,18 @@ fn constructor_statics(
     {
         let sig = MethodSig {
             optional: false,
-            generics: vec![element.clone()],
+            // The element's bound, if the prelude gives it one, with it.
+            generics: GenericParameters {
+                names: vec![element.clone()],
+                constraints: Box::new(
+                    from.generics
+                        .constraints
+                        .get(element)
+                        .map(|bound| (element.clone(), bound.clone()))
+                        .into_iter()
+                        .collect(),
+                ),
+            },
             params: vec![source.clone()],
             ret: Type::Array(Box::new(Type::TypeVar(element.clone()))),
             predicate: None,
@@ -366,7 +427,7 @@ fn is_array_predicate(prelude: &PackageDeclaration) -> bool {
     let Some(is_array) = methods.get("isArray") else {
         return false;
     };
-    matches!(is_array.generics.as_slice(), [only] if matches!(
+    matches!(is_array.generics.names.as_slice(), [only] if matches!(
         is_array.params.as_slice(),
         [param] if param.ty == Type::TypeVar(only.clone()) && !param.optional && !param.rest
     )) && matches!(
@@ -477,6 +538,8 @@ fn iterables(
         let Some(element) = methods.get("iterator").and_then(iterated_element) else {
             continue;
         };
+        // An augmentation without the bounds merges with the bounded
+        // declaration (`areTypeParametersIdentical`).
         out.push_str("interface ");
         out.push_str(name);
         generic_list(out, generics);
@@ -519,27 +582,29 @@ fn readonly_view(
     else {
         return Ok(());
     };
+    // A view is an interface of its own: the collection's bounds are its.
     out.push_str("interface ");
     out.push_str(view);
-    generic_list(out, generics);
-    out.push_str(" {\n");
     let element = generics
         .first()
         .map_or_else(|| "unknown".to_string(), |name| names::binding(name));
     let depth = renderer.enter_generics(generics);
-    let rendered = readonly_members(
-        renderer,
-        out,
-        &element,
-        collection,
-        ViewParts {
-            methods,
-            properties,
-            excluded,
-            iterates,
-        },
-        ctx,
-    );
+    let rendered = renderer.type_parameters(out, generics, ctx).and_then(|()| {
+        out.push_str(" {\n");
+        readonly_members(
+            renderer,
+            out,
+            &element,
+            collection,
+            ViewParts {
+                methods,
+                properties,
+                excluded,
+                iterates,
+            },
+            ctx,
+        )
+    });
     renderer.leave_generics(depth);
     rendered?;
     out.push_str("}\n");

@@ -13,7 +13,7 @@ tsc/ directory holds the Go source (tsc/internal) and the corpus and
 baselines (tsc/testdata). scripts/check.sh reads it through TS_PIN_DIR.
 
 Ensures $SUBMILLI_PUBLIC_DIR (default ~/git/submilli-public) holds the
-runtime contract's pin ecfff0c7 (D-081): it clones submilli/submilli-runtime
+runtime contract's pin 88625380 (D-081, D-130): it clones submilli/submilli-runtime
 there when the directory does not exist, and otherwise fetches only the
 pinned commit's objects (no branch, ref or working tree changes).
 scripts/check.sh reads it with git (`contract`); the parity harness reads its
@@ -39,7 +39,7 @@ fi
 [[ -d $dir/tsc/testdata/tests/cases ]] || { echo "$dir/tsc/testdata is missing" >&2; exit 1; }
 echo "typescript: $dir at $(git -C "$dir" rev-parse --short HEAD)"
 
-CONTRACT_PIN=ecfff0c78bfeadcd46b186cc1b4282ce56ba45ff
+CONTRACT_PIN=88625380c7c95264f7195a5ad46015ff696f0e42
 CONTRACT_URL=https://github.com/submilli/submilli-runtime.git
 public=${SUBMILLI_PUBLIC_DIR:-$HOME/git/submilli-public}
 if [[ ! -d $public/.git ]]; then

@@ -57,7 +57,11 @@ Its side table (`entries`) leads from a rendered declaration, by file, path
 of names and meaning, back to the declaration entry it stands for, for what
 the checker cannot carry (mangled names, dispatch, defaults); a round-trip
 test lowers every rendered entry's checker types back to the contract's
-`Type`. The command line checks with the same global scope (`command_line`,
+`Type`. A type parameter's bound (`GenericParameters`) is its `extends`
+clause, and upstream's `KeyOf` and `IndexedAccess` are `keyof T` and `T[K]`;
+the prelude's utility aliases, which upstream evaluates in Rust, are written
+as TypeScript's text in the internal file and recorded as the prelude's
+entries (INT-012, D-111, D-127). The command line checks with the same global scope (`command_line`,
 INT-011, D-129): its library files in memory over the file system it reads.
 No product crate holds a `lib.*.d.ts` (D-128); `pin` mode's are test data the
 dev harness reads from the pinned checkout (`frontend::bundled`, built only

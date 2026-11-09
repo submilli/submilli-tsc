@@ -38,9 +38,10 @@
     clippy::cast_precision_loss
 )]
 
-/// The upstream commit this crate mirrors (D-081): `submilli/submilli-runtime`
-/// main of 2026-11-07, "SUB-2132: Type whole regex matches as string".
-pub const UPSTREAM_COMMIT: &str = "ecfff0c78bfeadcd46b186cc1b4282ce56ba45ff";
+/// The upstream commit this crate mirrors (D-081, D-126, D-130):
+/// `submilli/submilli-runtime` main of 2026-11-09, "SUB-2167: Preserve missing
+/// reads through updates and optional chains".
+pub const UPSTREAM_COMMIT: &str = "88625380c7c95264f7195a5ad46015ff696f0e42";
 
 pub mod arena;
 pub(crate) mod artifact_f64;
@@ -75,9 +76,9 @@ pub use doc_comment::{
 };
 pub use mangle::MangledName;
 pub use package_declaration::{
-    AccessorSig, ClassExtends, DefaultValue, Dispatch, EnumVariantValue, FieldSig, MethodSig,
-    NamespaceSymbol, PackageDeclaration, Param, PropertySig, RuntimeFunction, TypeKind, TypeSymbol,
-    ValueKind, ValueSymbol, VirtualDispatch,
+    AccessorSig, ClassExtends, DefaultValue, Dispatch, EnumVariantValue, FieldSig,
+    GenericParameters, MethodSig, NamespaceSymbol, PackageDeclaration, Param, PropertySig,
+    RuntimeFunction, TypeKind, TypeSymbol, ValueKind, ValueSymbol, VirtualDispatch,
 };
 pub use shape::Shape;
 pub use source::{ModulePath, SourceFile, Sources};
@@ -86,10 +87,10 @@ pub use type_info::{FieldInfo, TypeInfo, TypeInfoId, TypeInfoIndex, TypeInfoKind
 pub use typed_ast::{
     CapturedVar, ClosureBody, EnumVariantPayload, ExportEntry, ExportKind, FieldNarrowingCheck,
     FieldNarrowingTest, FinalizerArgumentCheck, ForOfKind, GenericArgument, GlobalKind,
-    InterfaceCarrier, InterfaceNarrowingTest, InternalModuleExports, Intrinsic, PostfixTarget,
-    TypedArrayElement, TypedAst, TypedCatchClause, TypedChainPart, TypedClassAccessor,
-    TypedClassConstructor, TypedClassDecl, TypedClassField, TypedClassMethod, TypedExpr,
-    TypedExprKind, TypedFunction, TypedGlobal, TypedInterfaceDecl, TypedInterfaceMember,
+    InterfaceCarrier, InterfaceNarrowingTest, InternalModuleExports, Intrinsic, MaybeMissingLocal,
+    PostfixTarget, TypedArrayElement, TypedAst, TypedCatchClause, TypedChainPart,
+    TypedClassAccessor, TypedClassConstructor, TypedClassDecl, TypedClassField, TypedClassMethod,
+    TypedExpr, TypedExprKind, TypedFunction, TypedGlobal, TypedInterfaceDecl, TypedInterfaceMember,
     TypedNumberEnumDecl, TypedNumberEnumMember, TypedObjectFieldOrigin, TypedObjectFieldSource,
     TypedObjectLiteralField, TypedObjectMember, TypedParam, TypedStmt, TypedStmtKind,
     TypedStringEnumDecl, TypedStringEnumMember, TypedSwitchCase, TypedSwitchValue,

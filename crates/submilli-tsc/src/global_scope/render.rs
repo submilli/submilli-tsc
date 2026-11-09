@@ -37,9 +37,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use submilli_tsc_contract::compiler_error::{CompilerFailure, CompilerStage};
 use submilli_tsc_contract::{
-    AccessorSig, FieldSig, IndexSignature, MangledName, MethodSig, NamespaceSymbol, ObjectField,
-    PackageDeclaration, Param, Type, TypeKind, TypePredicate, TypeSymbol, ValueKind, ValueSymbol,
-    Visibility,
+    AccessorSig, FieldSig, GenericParameters, IndexSignature, MangledName, MethodSig,
+    NamespaceSymbol, ObjectField, PackageDeclaration, Param, Type, TypeKind, TypePredicate,
+    TypeSymbol, ValueKind, ValueSymbol, Visibility,
 };
 
 use super::entries::{Entries, Symbol};
@@ -521,7 +521,11 @@ impl<'d> Renderer<'d> {
         // where it declares the view with the alias's type parameters.
         let package = prelude.package_name.as_str();
         for (key, symbol) in &prelude.types {
-            if self.is_declared_view_alias(key, symbol) {
+            // The utility aliases the internal file writes as TypeScript's
+            // text, by their names, too.
+            if self.is_declared_view_alias(key, symbol)
+                || super::internal::is_utility_alias(key, symbol)
+            {
                 self.add_global(symbol, vec![key.clone()])?;
             } else if !key.contains(['.', '#'])
                 && !is_view_alias(key, symbol)
@@ -897,11 +901,11 @@ impl<'d> Renderer<'d> {
                     // `Iterable` of three type parameters
                     // (`getGlobalIterableType`); the two it adds are unused.
                     out.push('<');
-                    generic_names(out, generics);
+                    self.type_parameter_list(out, generics, ctx)?;
                     out.push_str(ITERABLE_PIN_PARAMETERS);
                     out.push('>');
                 } else {
-                    generic_list(out, generics);
+                    self.type_parameters(out, generics, ctx)?;
                 }
                 out.push_str(" {\n");
                 for (property, sig) in properties {
@@ -923,7 +927,7 @@ impl<'d> Renderer<'d> {
                 out.push_str(scope.type_prefix());
                 out.push_str("type ");
                 out.push_str(name);
-                generic_list(out, generics);
+                self.type_parameters(out, generics, ctx)?;
                 out.push_str(" = ");
                 if self.reaches_circular(ty, ctx)? {
                     // TypeScript would resolve it to `any`; upstream relates
@@ -983,7 +987,7 @@ impl<'d> Renderer<'d> {
                 out.push_str(scope.value_prefix());
                 out.push_str("class ");
                 out.push_str(name);
-                generic_list(out, generics);
+                self.type_parameters(out, generics, ctx)?;
                 if let Some(extends) = extends {
                     self.extends_clause(out, &extends.parent, &extends.args, ctx)?;
                 }
@@ -1310,18 +1314,21 @@ impl<'d> Renderer<'d> {
     fn signature(
         &mut self,
         out: &mut String,
-        generics: &[String],
+        generics: &GenericParameters,
         params: &[Param],
         ret: &Type,
         predicate: Option<&TypePredicate>,
         ctx: &Context,
     ) -> Result<(), CompilerFailure> {
-        generic_list(out, generics);
+        // Entered first: a bound may name any of them (`U extends T`).
         let depth = self.enter_generics(generics);
-        let result = self.parameters(out, params, ctx).and_then(|names| {
-            out.push_str(": ");
-            self.return_type(out, ret, predicate, &names, ctx, 0)
-        });
+        let result = self
+            .type_parameters(out, generics, ctx)
+            .and_then(|()| self.parameters(out, params, ctx))
+            .and_then(|names| {
+                out.push_str(": ");
+                self.return_type(out, ret, predicate, &names, ctx, 0)
+            });
         self.leave_generics(depth);
         result
     }
@@ -1485,6 +1492,28 @@ impl<'d> Renderer<'d> {
                 }
             }
             Type::Refined { original, .. } => self.ty(out, original, ctx, position, depth)?,
+            // `keyof T` and `T[K]` over a type parameter (upstream's
+            // `KeyOf` and `IndexedAccess`, present only while an operand
+            // mentions one): TypeScript's own operators. The operand of
+            // `keyof` and the object of `T[K]` bind as an array element
+            // does, so a union or function there is wrapped.
+            Type::KeyOf(operand) => {
+                let wrap = position == Position::Element;
+                if wrap {
+                    out.push('(');
+                }
+                out.push_str("keyof ");
+                self.ty(out, operand, ctx, Position::Element, depth)?;
+                if wrap {
+                    out.push(')');
+                }
+            }
+            Type::IndexedAccess { object, index } => {
+                self.ty(out, object, ctx, Position::Element, depth)?;
+                out.push('[');
+                self.ty(out, index, ctx, Position::Top, depth)?;
+                out.push(']');
+            }
             Type::Function { .. } => {
                 let wrap = position != Position::Top;
                 if wrap {
@@ -1770,8 +1799,9 @@ impl<'d> Renderer<'d> {
 
     /// Pushes the aliases `ty`, as rendered in `ctx`, names where
     /// TypeScript resolves a reference at once: at the top, as a union
-    /// member or a template's substitution, a refinement's original, an
-    /// alias reference's arguments and an `import()` type's; an array's or
+    /// member or a template's substitution, a refinement's original, the
+    /// operand of `keyof` and both of `T[K]`, an alias reference's
+    /// arguments and an `import()` type's; an array's or
     /// tuple's elements and a class or interface reference's arguments
     /// unless one may name an alias ([`Self::may_name_alias`]), which
     /// defers them all (`isDeferredTypeReferenceNode`); never inside a
@@ -1791,6 +1821,13 @@ impl<'d> Renderer<'d> {
                 }
             }
             Type::Refined { original, .. } => self.eager(original, ctx, out, depth)?,
+            // `getIndexType` and `getIndexedAccessType` of the operands'
+            // types, at once.
+            Type::KeyOf(operand) => self.eager(operand, ctx, out, depth)?,
+            Type::IndexedAccess { object, index } => {
+                self.eager(object, ctx, out, depth)?;
+                self.eager(index, ctx, out, depth)?;
+            }
             Type::TemplateLiteral { substitutions, .. } => {
                 if self.takes_substitutions(substitutions, ctx, depth)? {
                     for substitution in substitutions {
@@ -1916,6 +1953,11 @@ impl<'d> Renderer<'d> {
                 any
             }
             Type::Refined { original, .. } => self.may_name_alias(original, ctx, depth)?,
+            Type::KeyOf(operand) => self.may_name_alias(operand, ctx, depth)?,
+            Type::IndexedAccess { object, index } => {
+                self.may_name_alias(object, ctx, depth)?
+                    || self.may_name_alias(index, ctx, depth)?
+            }
             Type::Readonly(inner) => match self.readonly_target(inner) {
                 ReadonlyTarget::Itself => self.may_name_alias(inner, ctx, depth)?,
                 _ => false,
@@ -2103,9 +2145,10 @@ impl<'d> Renderer<'d> {
                 package,
                 Symbol::Type(symbol),
             )?;
-            let generics: &[String] = match &symbol.kind {
+            let unconstrained = GenericParameters::default();
+            let generics = match &symbol.kind {
                 TypeKind::Alias { generics, .. } => generics,
-                _ => &[],
+                _ => &unconstrained,
             };
             if open_file != Some(file) {
                 if open_file.is_some() {
@@ -2117,17 +2160,21 @@ impl<'d> Renderer<'d> {
                 open_file = Some(file);
             }
             // The alias's own type parameter names: its body names nothing
-            // else they could capture.
-            let mut parameters = String::new();
-            generic_list(&mut parameters, generics);
+            // else they could capture. Its bounds are repeated, as the
+            // reference must meet them; they are written in this file.
+            let mut arguments = String::new();
+            generic_list(&mut arguments, generics);
             out.push_str("type ");
             out.push_str(key);
-            out.push_str(&parameters);
+            let depth = self.enter_generics(generics);
+            let bounds = self.type_parameters(out, generics, &Context::global(in_file));
+            self.leave_generics(depth);
+            bounds?;
             out.push_str(" = import(");
             names::string_literal(out, package);
             out.push_str(").");
             out.push_str(key);
-            out.push_str(&parameters);
+            out.push_str(&arguments);
             out.push_str(";\n");
         }
         if open_file.is_some() {
@@ -2509,6 +2556,45 @@ impl<'d> Renderer<'d> {
         Ok(())
     }
 
+    /// `<T extends C, U>` of `generics`, which [`Self::enter_generics`] has
+    /// put in scope (a bound may name any of them), each name declarable
+    /// ([`names::binding`]) and each bound (`GenericParameters::constraints`)
+    /// as `ctx` writes types; nothing for none.
+    pub(super) fn type_parameters(
+        &mut self,
+        out: &mut String,
+        generics: &GenericParameters,
+        ctx: &Context,
+    ) -> Result<(), CompilerFailure> {
+        if generics.is_empty() {
+            return Ok(());
+        }
+        out.push('<');
+        self.type_parameter_list(out, generics, ctx)?;
+        out.push('>');
+        Ok(())
+    }
+
+    /// `T extends C, U` of `generics`, as [`Self::type_parameters`].
+    fn type_parameter_list(
+        &mut self,
+        out: &mut String,
+        generics: &GenericParameters,
+        ctx: &Context,
+    ) -> Result<(), CompilerFailure> {
+        for (index, name) in generics.iter().enumerate() {
+            if index > 0 {
+                out.push_str(", ");
+            }
+            out.push_str(&names::binding(name));
+            if let Some(bound) = generics.constraints.get(name) {
+                out.push_str(" extends ");
+                self.ty(out, bound, ctx, Position::Top, 0)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Puts the type parameters `generics` in scope until
     /// [`Self::leave_generics`] with the depth it returns.
     pub(super) fn enter_generics(&mut self, generics: &[String]) -> usize {
@@ -2729,16 +2815,19 @@ pub(super) fn global_prelude_types(
 }
 
 /// Whether the prelude's `key` is one of [`global_prelude_types`]: an
-/// interface, alias or class of a plain name, no view's alias, and none of
-/// the names the pin's checker gives its own meaning
-/// ([`super::internal::is_checkers_name`]: `Function`, `Symbol`, ...), which
-/// the runtime's prelude does not declare (D-117).
+/// interface, alias or class of a plain name, no view's alias, no utility
+/// alias the internal file writes as TypeScript's text
+/// ([`super::internal::is_utility_alias`]), and none of the names the pin's
+/// checker gives its own meaning ([`super::internal::is_checkers_name`]:
+/// `Function`, `Symbol`, ...), which the runtime's prelude does not declare
+/// (D-117).
 fn is_global_prelude_type(key: &str, symbol: &TypeSymbol) -> bool {
     matches!(
         symbol.kind,
         TypeKind::Interface { .. } | TypeKind::Alias { .. } | TypeKind::Class { .. }
     ) && names::binding(key) == *key
         && !is_view_alias(key, symbol)
+        && !super::internal::is_utility_alias(key, symbol)
         && !super::internal::is_checkers_name(key)
 }
 
@@ -2945,7 +3034,9 @@ fn local_name(name: &str) -> &str {
     name.rsplit('.').next().unwrap_or(name)
 }
 
-/// `<T, U>`, each name declarable ([`names::binding`]); nothing for none.
+/// `<T, U>`: the names as type arguments, each declarable
+/// ([`names::binding`]); nothing for none. A declaration's list, with its
+/// bounds, is [`Renderer::type_parameters`].
 pub(super) fn generic_list(out: &mut String, generics: &[String]) {
     if generics.is_empty() {
         return;

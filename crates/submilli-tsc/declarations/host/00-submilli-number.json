@@ -11,7 +11,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "string",
@@ -66,7 +69,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "string",

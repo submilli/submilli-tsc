@@ -301,6 +301,9 @@ pub enum PostfixTarget {
 /// `optional` drives short-circuit codegen; `result_ty` is the type after this part, without `| null`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TypedChainPart {
+    /// Representation-only view through a proven generic constraint. Unlike
+    /// `NonNull`, this preserves nullish values for a following optional step.
+    Constraint { result_ty: Type, span: Span },
     Field {
         name: Ident,
         optional: bool,
@@ -353,7 +356,8 @@ impl TypedChainPart {
             | TypedChainPart::Index { result_ty, .. }
             | TypedChainPart::Call { result_ty, .. }
             | TypedChainPart::MethodCall { result_ty, .. }
-            | TypedChainPart::NonNull { result_ty, .. } => result_ty,
+            | TypedChainPart::NonNull { result_ty, .. }
+            | TypedChainPart::Constraint { result_ty, .. } => result_ty,
         }
     }
 
@@ -367,7 +371,8 @@ impl TypedChainPart {
             | TypedChainPart::Index { result_ty, .. }
             | TypedChainPart::Call { result_ty, .. }
             | TypedChainPart::MethodCall { result_ty, .. }
-            | TypedChainPart::NonNull { result_ty, .. } => *result_ty = ty,
+            | TypedChainPart::NonNull { result_ty, .. }
+            | TypedChainPart::Constraint { result_ty, .. } => *result_ty = ty,
         }
     }
 
@@ -379,7 +384,8 @@ impl TypedChainPart {
             | TypedChainPart::Index { span, .. }
             | TypedChainPart::Call { span, .. }
             | TypedChainPart::MethodCall { span, .. }
-            | TypedChainPart::NonNull { span, .. } => *span,
+            | TypedChainPart::NonNull { span, .. }
+            | TypedChainPart::Constraint { span, .. } => *span,
         }
     }
 
@@ -391,7 +397,7 @@ impl TypedChainPart {
             | TypedChainPart::Index { optional, .. }
             | TypedChainPart::Call { optional, .. }
             | TypedChainPart::MethodCall { optional, .. } => *optional,
-            TypedChainPart::NonNull { .. } => false,
+            TypedChainPart::NonNull { .. } | TypedChainPart::Constraint { .. } => false,
         }
     }
 }
@@ -882,6 +888,20 @@ pub struct TypedParam {
     pub default: Option<crate::DefaultValue>,
 }
 
+/// A function-local binding that holds a read which may have found no value;
+/// see [`TypedAst::maybe_missing_locals`].
+#[derive(Clone, Debug)]
+pub struct MaybeMissingLocal {
+    /// What a use at `T` throws when the value is missing; it names the read.
+    pub message: String,
+    /// Whether codegen keeps a present flag beside the binding: one typed
+    /// with a type parameter, whose instantiation may hold `undefined`, can't
+    /// tell a missing read from a present `undefined` by its value. Recorded
+    /// here because wide-slot erasure may type the binding `unknown` before
+    /// codegen sees it.
+    pub has_present_flag: bool,
+}
+
 /// Compiler intermediate representation, produced by type inference and consumed
 /// by checking, capture analysis, desugaring, and code generation.
 ///
@@ -909,6 +929,41 @@ pub struct TypedParam {
 /// destruction on a [`crate::compiler_limits::COMPILER_STACK_BYTES`] stack.
 #[derive(Default, Clone, Debug)]
 pub struct TypedAst {
+    /// Positional reads from a collected call-argument array return undefined for missing slots.
+    pub call_spread_index_reads: std::collections::BTreeSet<ExprId>,
+    /// Function-local `let`/`const` declarations, by name span, that hold a
+    /// read which may have found no value, from their initializer or a later
+    /// assignment, and the temporaries of assignment expressions that pass
+    /// such a read on. The binding is stored as `T | undefined`, and a read
+    /// of it that the typechecker left at `T` throws `MissingValueError` when
+    /// the value is missing.
+    pub maybe_missing_locals: std::collections::BTreeMap<Span, MaybeMissingLocal>,
+    /// Every read that may find no value and reaches a check or a place
+    /// that holds `undefined`, with its written type: the type tsc reports,
+    /// before the typechecker widened it with `undefined` (unchanged where it
+    /// already held `undefined`). Tools show the written type (see
+    /// [`TypedAst::written_type`]); codegen takes a read listed here as a
+    /// check of a maybe-missing local, and as a value that may clear a
+    /// present flag. A use not listed tests the value, except a use of a
+    /// local without a present flag typed with room for `undefined`, which
+    /// takes the value as it is.
+    pub widened_missing_reads: std::collections::BTreeMap<ExprId, Type>,
+    /// Generic reads (`o[k]` typed `T[K]`) whose missing key reads
+    /// `undefined`: every instantiation's property holds it (an optional
+    /// field among `K`'s, or an unbounded `T`). Their type stays tsc's;
+    /// codegen reads `undefined` for a missing key, as for a read typed with
+    /// room for it.
+    pub missing_reads_undefined: std::collections::BTreeSet<ExprId>,
+    /// Declarations and assignment targets, by span, whose recorded type is
+    /// the `T | undefined` storage of an unannotated local holding a
+    /// maybe-missing read, though the local has the type `T`. Only tools that
+    /// show types read it, the conformance harness among them; see
+    /// [`TypedAst::written_binding_type`].
+    pub widened_bindings: std::collections::BTreeSet<Span>,
+    /// Typed operands written as spread arguments to a rest parameter.
+    pub call_spread_values: std::collections::BTreeSet<ExprId>,
+    /// Tuple sources expanded into positional call arguments; codegen evaluates each once.
+    pub tuple_call_spread_sources: std::collections::BTreeSet<ExprId>,
     /// Number of parameter-initialization statements before a wrapped body.
     pub parameter_default_prologues: std::collections::BTreeMap<StmtId, usize>,
     /// Receiver types for ordinary function expressions; arrows capture their receiver.
@@ -985,6 +1040,9 @@ pub struct TypedAst {
     /// truth for visibility — `TypedFunction`/`TypedGlobal` carry no `is_exported`
     /// flag. Built but not yet consumed for surface projection in single-file mode.
     pub exports: Vec<ExportEntry>,
+    /// Root module path. Package rule checking requires it to report module
+    /// diagnostics in path order; a script has `None`.
+    pub package_root_module: Option<crate::ModulePath>,
     /// External package names that were resolved from explicit imports in this
     /// module. This is deliberately package-level, not symbol-level: embedders
     /// use it to install only the package modules the typed program imports.
@@ -1077,7 +1135,7 @@ pub struct TypedFunction {
     pub mangled_name: MangledName,
     /// Body is type-checked under `Type::GenericParam` instantiations then erased
     /// to `Type::TypeVar` for the external view.
-    pub generics: Vec<String>,
+    pub generics: crate::GenericParameters,
     pub params: Vec<TypedParam>,
     pub return_type: Type,
     /// Type guard predicate. When set, `return_type` is always `Type::Boolean`.
@@ -1343,7 +1401,7 @@ pub struct TypedClassConstructor {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TypedClassMethod {
     pub name: Ident,
-    pub generics: Vec<String>,
+    pub generics: crate::GenericParameters,
     pub params: Vec<TypedParam>,
     pub return_type: Type,
     pub body: StmtId,
@@ -1357,7 +1415,7 @@ pub struct TypedInterfaceDecl {
     pub property_names: std::collections::BTreeSet<String>,
     pub index: Option<crate::IndexSignature>,
     pub name: Ident,
-    pub generics: Vec<String>,
+    pub generics: crate::GenericParameters,
     pub members: Vec<TypedInterfaceMember>,
     pub doc: Option<crate::DocComment>,
 }
@@ -1366,7 +1424,7 @@ pub struct TypedInterfaceDecl {
 pub enum TypedInterfaceMember {
     Method {
         name: Ident,
-        generics: Vec<String>,
+        generics: crate::GenericParameters,
         params: Vec<TypedParam>,
         return_type: Type,
         doc: Option<crate::DocComment>,
@@ -1413,7 +1471,7 @@ pub struct TypedStringEnumMember {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TypedTypeAliasDecl {
     pub name: Ident,
-    pub generics: Vec<String>,
+    pub generics: crate::GenericParameters,
     pub ty: Type,
     pub doc: Option<crate::DocComment>,
 }
@@ -1506,6 +1564,33 @@ impl TypedAst {
             }
         }
         inits
+    }
+
+    /// The type `id` has as written, before the typechecker widened a read
+    /// that may find no value with `undefined` (see
+    /// [`TypedAst::widened_missing_reads`]).
+    pub fn written_type(&self, id: ExprId) -> Result<&Type, ArenaError> {
+        let expr = self.try_expr(id)?;
+        Ok(self.widened_missing_reads.get(&id).unwrap_or(&expr.ty))
+    }
+
+    /// The type a binding declared or assigned at `span` has as written, given
+    /// the type its statement records: an unannotated local holding a
+    /// maybe-missing read is stored as `T | undefined` but has the type `T`.
+    pub fn written_binding_type(&self, span: Span, ty: &Type) -> Type {
+        if !self.widened_bindings.contains(&span) {
+            return ty.clone();
+        }
+        match ty.peel() {
+            Type::Union(members) => Type::union(
+                members
+                    .iter()
+                    .filter(|member| !matches!(member.peel(), Type::Undefined))
+                    .cloned()
+                    .collect(),
+            ),
+            _ => ty.clone(),
+        }
     }
 
     pub fn source_type(&self, id: ExprId) -> Result<&Type, ArenaError> {

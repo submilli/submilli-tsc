@@ -138,7 +138,15 @@ pub(super) fn same(
             }
         }
         (Type::Array(element), Type::Array(carried))
-        | (Type::Readonly(element), Type::Readonly(carried)) => one(element, carried)?,
+        | (Type::Readonly(element), Type::Readonly(carried))
+        | (Type::KeyOf(element), Type::KeyOf(carried)) => one(element, carried)?,
+        (
+            Type::IndexedAccess { object, index },
+            Type::IndexedAccess {
+                object: carried_object,
+                index: carried_index,
+            },
+        ) => one(object, carried_object)? && one(index, carried_index)?,
         (Type::Tuple(tuple), Type::Tuple(carried)) => {
             tuple.optional == carried.optional && all(&tuple.elements, &carried.elements)?
         }

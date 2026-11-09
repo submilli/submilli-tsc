@@ -27,16 +27,73 @@ fn script_fixtures() -> Vec<String> {
         .collect()
 }
 
+/// The fields, variants and constraints that the pin added to the typed
+/// AST (D-126, D-130), by the label each is counted under: the fixtures
+/// must reach each of them, so the round trips convert them.
+fn added_at_the_pin(typed_ast: &up::TypedAst) -> Vec<&'static str> {
+    let printed = format!("{typed_ast:?}");
+    let mut found = Vec::new();
+    for (label, present) in [
+        (
+            "call_spread_index_reads",
+            !typed_ast.call_spread_index_reads.is_empty(),
+        ),
+        (
+            "maybe_missing_locals",
+            !typed_ast.maybe_missing_locals.is_empty(),
+        ),
+        (
+            "widened_missing_reads",
+            !typed_ast.widened_missing_reads.is_empty(),
+        ),
+        (
+            "missing_reads_undefined",
+            !typed_ast.missing_reads_undefined.is_empty(),
+        ),
+        ("widened_bindings", !typed_ast.widened_bindings.is_empty()),
+        (
+            "call_spread_values",
+            !typed_ast.call_spread_values.is_empty(),
+        ),
+        (
+            "tuple_call_spread_sources",
+            !typed_ast.tuple_call_spread_sources.is_empty(),
+        ),
+        ("Type::KeyOf", printed.contains("KeyOf(")),
+        ("Type::IndexedAccess", printed.contains("IndexedAccess {")),
+        (
+            "TypedChainPart::Constraint",
+            printed.contains("Constraint {"),
+        ),
+        (
+            "GenericParameters::constraints",
+            typed_ast
+                .functions
+                .iter()
+                .any(|function| !function.generics.constraints.is_empty()),
+        ),
+    ] {
+        if present {
+            found.push(label);
+        }
+    }
+    found
+}
+
 #[test]
 fn typed_asts_and_diagnostics_of_upstreams_fixtures_round_trip() {
     let fixtures = script_fixtures();
     assert!(fixtures.len() > 500, "only {} fixtures", fixtures.len());
     let mut with_statements = 0;
+    let mut added: BTreeMap<&'static str, usize> = BTreeMap::new();
     for (path, source) in fixtures.iter().zip(show_all(&fixtures)) {
         on_big_stack(|| {
             let (typed_ast, diagnostics) = up::typecheck_to_typed_ast(&source, up::FileId(0));
             if typed_ast.stmts_len() > 0 {
                 with_statements += 1;
+            }
+            for label in added_at_the_pin(&typed_ast) {
+                *added.entry(label).or_default() += 1;
             }
             round_trip::<ours::TypedAst>(path, typed_ast);
             round_trip::<Vec<ours::Diagnostic>>(path, diagnostics);
@@ -45,6 +102,11 @@ fn typed_asts_and_diagnostics_of_upstreams_fixtures_round_trip() {
     assert!(
         with_statements > 500,
         "only {with_statements} typed ASTs with statements"
+    );
+    assert_eq!(
+        added.len(),
+        11,
+        "fixtures reach only these additions of the pin: {added:?}"
     );
 }
 
@@ -89,6 +151,7 @@ fn the_declarations_and_type_info_of_upstreams_fixture_packages_round_trip() {
         manifests.len()
     );
     let mut compiled = 0;
+    let mut with_root_module = 0;
     for manifest_path in manifests {
         let dir = manifest_path.trim_end_matches("/packages.manifest");
         let mut declarations: BTreeMap<String, up::PackageDeclaration> = BTreeMap::new();
@@ -135,6 +198,9 @@ fn the_declarations_and_type_info_of_upstreams_fixture_packages_round_trip() {
                     up::ModulePath::from("lib"),
                     &modules,
                 );
+                if typed_ast.package_root_module.is_some() {
+                    with_root_module += 1;
+                }
                 round_trip::<ours::TypedAst>(&label, typed_ast);
                 round_trip::<Vec<ours::Diagnostic>>(&label, diagnostics);
                 let package_result = up::compile::compile_package_checked(
@@ -165,6 +231,10 @@ fn the_declarations_and_type_info_of_upstreams_fixture_packages_round_trip() {
         }
     }
     assert!(compiled > 20, "only {compiled} packages compiled");
+    assert!(
+        with_root_module > 20,
+        "only {with_root_module} typed ASTs name their root module"
+    );
 }
 
 #[test]

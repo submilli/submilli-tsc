@@ -3,30 +3,31 @@
 # scripts/check-contract.py checks every blob with `git rev-parse <pin>:<path>`
 # in $SUBMILLI_PUBLIC_DIR (default ~/git/submilli-public).
 # repository	https://github.com/submilli/submilli-runtime
-# pin	ecfff0c78bfeadcd46b186cc1b4282ce56ba45ff
+# pin	88625380c7c95264f7195a5ad46015ff696f0e42
 # file	upstream	blob
 src/arena.rs	crates/interpreter/src/arena.rs	bf7f661fcb3220a9e1fb590cf3e255de205f1dd2
 src/artifact_f64.rs	crates/interpreter/src/artifact_f64.rs	5a389a578a713a8840ab74b26082a5a2f65ec6f4
-src/ast.rs	crates/interpreter/src/ast.rs	b3d65eafe2129911e1ebab52ab7fbbd1bdb2f040
+src/ast.rs	crates/interpreter/src/ast.rs	e9201b4d004fc2f8be7fe9cdea3d899c37f78c24
 src/compiler_error.rs	crates/interpreter/src/compiler_error.rs	3b8870e483415acb1fe6a89fa430452c6b8c5846
 src/compiler_limits.rs	crates/interpreter/src/compiler_limits.rs	59458663c34d81b6433bb5323a33f2c5a771af48
 src/diagnostics.rs	crates/interpreter/src/diagnostics.rs	81248a16353d8c1faaa9d8ed9a451546afa07a58
 src/doc_comment.rs	crates/interpreter/src/doc_comment.rs	f4b436f9cdc39e55561311bf59ef735d87068803
 src/literal_units.rs	crates/interpreter/src/literal_units.rs	249acb0024c6462c0a5cf891ead0b5c06aa1b05d
-src/lower_local_types.rs	crates/interpreter/src/lower_local_types.rs	b85f1d1a1913d0ccf159a120eb7ae2befdf7bca4
+src/lower_local_types.rs	crates/interpreter/src/lower_local_types.rs	24834f46bce9484e4d90dd91fc0079968f550ddb
 src/mangle.rs	crates/interpreter/src/mangle.rs	51e038f50f62020b5bbdb1953d3ab4dc01ed75d4
-src/package_declaration.rs	crates/interpreter/src/package_declaration.rs	e73242ecd4726b05ea8fc910f23b79ad095c740b
+src/package_declaration.rs	crates/interpreter/src/package_declaration.rs	881ce8e10b1419397f055fab31584f06715719d8
 src/rendering.rs	crates/interpreter/src/rendering.rs	8f55ef1179f8953c01b8d89e7e5ec869ffbf8e32
-src/runtime/mcp.rs	crates/interpreter/src/runtime/mcp.rs	c409c49741988fe08288c1472567b7d862367af2
+src/runtime/mcp.rs	crates/interpreter/src/runtime/mcp.rs	d65467603480d2f1b80c8557040d6d33f00e0fec
 src/runtime/number.rs	crates/interpreter/src/runtime/number.rs	59812b36b014308565247d5c74638e2218a00674
-src/runtime/tools.rs	crates/interpreter/src/runtime/tools.rs	d31504be20fc319cd3091c9038188080f87ad428
+src/runtime/tools.rs	crates/interpreter/src/runtime/tools.rs	8cce63252d10a6efe2ce169652e26e16113898b8
 src/shape.rs	crates/interpreter/src/shape.rs	7ee6105cf94e6d6e129deb0667303acf4057a91c
 src/source.rs	crates/interpreter/src/source.rs	930e65623222564b6a2a3282c2a2d7729434094d
-src/span.rs	crates/interpreter/src/span.rs	b378f9e55c2d42de74215e5e47dbb2cf365a05b5
+src/span.rs	crates/interpreter/src/span.rs	5eb20cc2ada96c0a709af83eed3aed38d086bef8
 src/type_info.rs	crates/interpreter/src/type_info.rs	c531e9222711b934909dfc228ff47150f868fbe3
-src/type_rendering.rs	crates/interpreter/src/type_rendering.rs	aefa2bfece34f677c37e8dc4c2d76fd5ae60ad36
-src/type_size.rs	crates/interpreter/src/type_size.rs	8ad8d66acaf91d749db8fc3e395fe55468067907
+src/type_rendering.rs	crates/interpreter/src/type_rendering.rs	6658ad3acaef51b909a38a3f63bc9d6e40dafd8e
+src/type_size.rs	crates/interpreter/src/type_size.rs	4c29d3fc2ead37c5df71629602e4d29fd4e008f7
 src/type_walk.rs	crates/interpreter/src/type_walk.rs	a594052a2811df6cc76ffcdf161a902a2d1a051b
-src/typechecker/infer/narrowing.rs	crates/interpreter/src/typechecker/infer/narrowing.rs	d618400d66bb1dff62607652c1b35d07507aac53
-src/typed_ast.rs	crates/interpreter/src/typed_ast.rs	8458e608fbd16edbdcb899379d3efa0628643b93
-src/types.rs	crates/interpreter/src/types.rs	7e4bdaa0f6d125b9098da79a3a6226d2d573d55b
+src/typechecker/infer/narrowing.rs	crates/interpreter/src/typechecker/infer/narrowing.rs	2461444f76284ac494b569494fc7a8fa80d5ab55
+src/typechecker/infer/utility_types.rs	crates/interpreter/src/typechecker/infer/utility_types.rs	ad056b328b1c06d3b6674b81ad61a5f17474882e
+src/typed_ast.rs	crates/interpreter/src/typed_ast.rs	ee7c8355eada0159dcbf827936cf2deb2f09ce79
+src/types.rs	crates/interpreter/src/types.rs	3e1b95bfbfd8f5f327ada10d715d9e94d3c6ebd7

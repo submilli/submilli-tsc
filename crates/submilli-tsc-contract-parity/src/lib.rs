@@ -374,6 +374,7 @@ mirror_enum!(ours::package_declaration::ValueKind => up::package_declaration::Va
     Let { ty, doc },
     Const { ty, doc },
 });
+mirror_struct!(ours::package_declaration::GenericParameters => up::package_declaration::GenericParameters { names, constraints });
 mirror_struct!(ours::package_declaration::TypeSymbol => up::package_declaration::TypeSymbol { name, mangled_name, declaration_span, kind });
 mirror_enum!(ours::package_declaration::TypeKind => up::package_declaration::TypeKind {
     Interface { generics, methods, properties, index, dispatch, doc },
@@ -527,6 +528,7 @@ mirror_enum!(ours::typed_ast::PostfixTarget => up::typed_ast::PostfixTarget {
     Index { receiver, index, elem_ty },
 });
 mirror_enum!(ours::typed_ast::TypedChainPart => up::typed_ast::TypedChainPart {
+    Constraint { result_ty, span },
     Field { name, optional, result_ty, span },
     InterfaceProperty { iface, name, optional, result_ty, span },
     Index { idx, optional, result_ty, span },
@@ -703,6 +705,7 @@ mirror_struct!(ours::typed_ast::TypedNumberEnumDecl => up::typed_ast::TypedNumbe
 mirror_struct!(ours::typed_ast::TypedNumberEnumMember => up::typed_ast::TypedNumberEnumMember { name, value, doc });
 mirror_struct!(ours::typed_ast::TypedStringEnumDecl => up::typed_ast::TypedStringEnumDecl { name, members, doc });
 mirror_struct!(ours::typed_ast::TypedStringEnumMember => up::typed_ast::TypedStringEnumMember { name, value, doc });
+mirror_struct!(ours::typed_ast::MaybeMissingLocal => up::typed_ast::MaybeMissingLocal { message, has_present_flag });
 mirror_struct!(ours::typed_ast::TypedTypeAliasDecl => up::typed_ast::TypedTypeAliasDecl { name, generics, ty, doc });
 mirror_enum!(ours::types::EnumValue => up::types::EnumValue {
     Number(f0),
@@ -747,6 +750,8 @@ mirror_enum!(ours::types::Type => up::types::Type {
     Alias { mangled, package, name, args, ty },
     AliasRef { mangled, package, name, args },
     NonPrimitive,
+    KeyOf(f0),
+    IndexedAccess { object, index },
 });
 
 mirror_struct!(ours::rendering::RenderLimits => up::rendering::RenderLimits { bytes, steps, type_depth });
@@ -871,6 +876,13 @@ impl Mirror for ours::typed_ast::TypedAst {
                 .expect("room for the statement");
         }
         let ours::typed_ast::TypedAst {
+            call_spread_index_reads,
+            maybe_missing_locals,
+            widened_missing_reads,
+            missing_reads_undefined,
+            widened_bindings,
+            call_spread_values,
+            tuple_call_spread_sources,
             parameter_default_prologues,
             closure_this,
             closure_names,
@@ -897,6 +909,7 @@ impl Mirror for ours::typed_ast::TypedAst {
             types,
             shapes,
             exports,
+            package_root_module,
             imported_packages,
             internal_modules,
             test_exports,
@@ -908,6 +921,13 @@ impl Mirror for ours::typed_ast::TypedAst {
             runtime_field_guards,
             ..
         } = self;
+        target.call_spread_index_reads = call_spread_index_reads.to_upstream();
+        target.maybe_missing_locals = maybe_missing_locals.to_upstream();
+        target.widened_missing_reads = widened_missing_reads.to_upstream();
+        target.missing_reads_undefined = missing_reads_undefined.to_upstream();
+        target.widened_bindings = widened_bindings.to_upstream();
+        target.call_spread_values = call_spread_values.to_upstream();
+        target.tuple_call_spread_sources = tuple_call_spread_sources.to_upstream();
         target.parameter_default_prologues = parameter_default_prologues.to_upstream();
         target.closure_this = closure_this.to_upstream();
         target.closure_names = closure_names.to_upstream();
@@ -934,6 +954,7 @@ impl Mirror for ours::typed_ast::TypedAst {
         target.types = types.to_upstream();
         target.shapes = shapes.to_upstream();
         target.exports = exports.to_upstream();
+        target.package_root_module = package_root_module.to_upstream();
         target.imported_packages = imported_packages.to_upstream();
         target.internal_modules = internal_modules.to_upstream();
         target.test_exports = test_exports.to_upstream();
@@ -966,6 +987,13 @@ impl Mirror for ours::typed_ast::TypedAst {
                 .expect("room for the statement");
         }
         let up::typed_ast::TypedAst {
+            call_spread_index_reads,
+            maybe_missing_locals,
+            widened_missing_reads,
+            missing_reads_undefined,
+            widened_bindings,
+            call_spread_values,
+            tuple_call_spread_sources,
             parameter_default_prologues,
             closure_this,
             closure_names,
@@ -992,6 +1020,7 @@ impl Mirror for ours::typed_ast::TypedAst {
             types,
             shapes,
             exports,
+            package_root_module,
             imported_packages,
             internal_modules,
             test_exports,
@@ -1003,6 +1032,13 @@ impl Mirror for ours::typed_ast::TypedAst {
             runtime_field_guards,
             ..
         } = upstream;
+        target.call_spread_index_reads = Mirror::from_upstream(call_spread_index_reads);
+        target.maybe_missing_locals = Mirror::from_upstream(maybe_missing_locals);
+        target.widened_missing_reads = Mirror::from_upstream(widened_missing_reads);
+        target.missing_reads_undefined = Mirror::from_upstream(missing_reads_undefined);
+        target.widened_bindings = Mirror::from_upstream(widened_bindings);
+        target.call_spread_values = Mirror::from_upstream(call_spread_values);
+        target.tuple_call_spread_sources = Mirror::from_upstream(tuple_call_spread_sources);
         target.parameter_default_prologues = Mirror::from_upstream(parameter_default_prologues);
         target.closure_this = Mirror::from_upstream(closure_this);
         target.closure_names = Mirror::from_upstream(closure_names);
@@ -1029,6 +1065,7 @@ impl Mirror for ours::typed_ast::TypedAst {
         target.types = Mirror::from_upstream(types);
         target.shapes = Mirror::from_upstream(shapes);
         target.exports = Mirror::from_upstream(exports);
+        target.package_root_module = Mirror::from_upstream(package_root_module);
         target.imported_packages = Mirror::from_upstream(imported_packages);
         target.internal_modules = Mirror::from_upstream(internal_modules);
         target.test_exports = Mirror::from_upstream(test_exports);

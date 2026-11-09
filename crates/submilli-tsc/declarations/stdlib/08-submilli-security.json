@@ -11,9 +11,12 @@
       },
       "kind": {
         "Function": {
-          "generics": [
-            "T"
-          ],
+          "generics": {
+            "names": [
+              "T"
+            ],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "capability",

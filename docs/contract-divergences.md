@@ -4,16 +4,17 @@ The runtime contract is the compiler API, `PackageDeclaration` and `TypedAst`
 (with the types they carry: `Type`, `Diagnostic`, `CompileError`,
 `CompilerFailure`, `Span`, `FileId`, `Shape`, `TypeInfoTable`, ...). Here,
 "upstream" means the runtime that defines it: `~/git/submilli-public`, crate
-`submilli-engine`, at the pinned commit: `ecfff0c7` (upstream main on
-2026-11-07, D-081). INT-001 recorded the pin in the contract crate
-(`crates/submilli-tsc-contract`: `UPSTREAM_COMMIT`, `PROVENANCE.tsv`, D-090). The survey in `docs/runtime-contract.md`
-was taken at `e983a4f3`; its §9 lists the drift to `ecfff0c7`, and INT-001
-re-surveys at the pin. Moving the pin again is the operator's call, recorded
-as a decision. The "Upstream at the pin" citations of the rows below were
-taken at `e983a4f3`; a row's owner re-verifies them at `ecfff0c7` before the
-row goes to the operator. D-126 and D-130 move the pin to `88625380`
-(`docs/runtime-contract.md` §11 and §11.9); INT-012 makes the move, and rows
-cite `ecfff0c7` until then.
+`submilli-engine`, at the pinned commit: `88625380` (upstream main on
+2026-11-09, D-081, D-126, D-130). The contract crate records the pin
+(`crates/submilli-tsc-contract`: `UPSTREAM_COMMIT`, `PROVENANCE.tsv`, D-090;
+INT-001 at `ecfff0c7`, INT-012 at `88625380`). The survey in
+`docs/runtime-contract.md` was taken at `e983a4f3`, re-surveyed at
+`ecfff0c7` (its §10) and moved to the pin (its §11). Moving the pin again
+is the operator's call, recorded as a decision. The "Upstream at the pin"
+citations of the rows below were taken at `e983a4f3` or `ecfff0c7`, as
+each row says; a row's owner re-verifies them at `88625380` before the row
+goes to the operator. INT-012's re-pin needed no new row (D-130), and no row
+changed status with it.
 
 This repository does not depend on upstream. It keeps its own copy of the
 contract (D-022). That copy stays as true to upstream as possible:

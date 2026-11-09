@@ -11,7 +11,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "model",
@@ -184,7 +187,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [],
           "ret": {
             "Array": {
@@ -284,7 +290,10 @@
       },
       "kind": {
         "Interface": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "methods": {},
           "properties": {
             "description": {
@@ -454,11 +463,17 @@
       },
       "kind": {
         "Interface": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "methods": {
             "bytes": {
               "optional": false,
-              "generics": [],
+              "generics": {
+                "names": [],
+                "constraints": {}
+              },
               "params": [
                 {
                   "name": "index",
@@ -503,7 +518,10 @@
             },
             "vector": {
               "optional": false,
-              "generics": [],
+              "generics": {
+                "names": [],
+                "constraints": {}
+              },
               "params": [
                 {
                   "name": "index",

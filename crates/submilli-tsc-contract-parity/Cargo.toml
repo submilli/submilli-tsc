@@ -14,9 +14,9 @@ publish = false
 
 [dependencies]
 submilli-tsc-contract = { path = "../submilli-tsc-contract" }
-# Upstream at the contract pin (D-081). Keep `rev` equal to
+# Upstream at the contract pin (D-081, D-130). Keep `rev` equal to
 # `submilli_tsc_contract::UPSTREAM_COMMIT` (the `parity` stage checks it).
-submilli-engine = { git = "https://github.com/submilli/submilli-runtime", rev = "ecfff0c78bfeadcd46b186cc1b4282ce56ba45ff" }
+submilli-engine = { git = "https://github.com/submilli/submilli-runtime", rev = "88625380c7c95264f7195a5ad46015ff696f0e42" }
 serde = "=1.0.228"
 serde_json = "=1.0.150"
 

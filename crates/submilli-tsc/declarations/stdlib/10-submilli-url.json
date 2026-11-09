@@ -11,7 +11,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "protocol",
@@ -199,7 +202,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "s",
@@ -254,7 +260,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "s",
@@ -327,7 +336,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "s",
@@ -382,7 +394,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "query",
@@ -455,7 +470,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "url",
@@ -519,7 +537,10 @@
       },
       "kind": {
         "Alias": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "ty": {
             "InterfaceRef": {
               "mangled": "submilli:prelude#Map",
@@ -559,7 +580,10 @@
       },
       "kind": {
         "Interface": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "methods": {},
           "properties": {
             "fragment": {

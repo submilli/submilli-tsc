@@ -11,9 +11,12 @@
       },
       "kind": {
         "Function": {
-          "generics": [
-            "T"
-          ],
+          "generics": {
+            "names": [
+              "T"
+            ],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "key",
@@ -112,7 +115,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "key",
@@ -204,7 +210,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "prefix",
@@ -386,7 +395,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "key",
@@ -470,7 +482,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "key",
@@ -562,7 +577,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "key",
@@ -675,7 +693,10 @@
       },
       "kind": {
         "Function": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "params": [
             {
               "name": "key",
@@ -754,7 +775,10 @@
       },
       "kind": {
         "Interface": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "methods": {},
           "properties": {
             "key": {
@@ -830,7 +854,10 @@
       },
       "kind": {
         "Interface": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "methods": {},
           "properties": {
             "entries": {

@@ -359,7 +359,7 @@ def selftest(upstream):
     mutations = {
         "a changed blob": lambda d: edit(d / "PROVENANCE.tsv", lambda t: re.sub(r"\t[0-9a-f]{40}\n", "\t" + "0" * 40 + "\n", t, count=1)),
         "a missing row": lambda d: edit(d / "PROVENANCE.tsv", lambda t: "\n".join(l for l in t.split("\n") if not l.startswith("src/span.rs"))),
-        "another pin": lambda d: edit(d / "src" / "lib.rs", lambda t: t.replace("ecfff0c7", "e983a4f3", 1)),
+        "another pin": lambda d: edit(d / "src" / "lib.rs", lambda t: t.replace("88625380", "ecfff0c7", 1)),
         "a stale not-mirrored row": lambda d: edit(d / "NOT-MIRRORED.tsv", lambda t: t + "span.rs\tfn nothing\t—\tselftest\n"),
         "an unlisted item": lambda d: edit(d / "NOT-MIRRORED.tsv", lambda t: "\n".join(l for l in t.split("\n") if not l.startswith("types.rs\tType::primitive_union_members\t"))),
         "a removed item left unlisted": lambda d: edit(d / "src" / "mangle.rs", lambda t: t.replace("pub fn host(", "pub fn host_gone(", 1)),

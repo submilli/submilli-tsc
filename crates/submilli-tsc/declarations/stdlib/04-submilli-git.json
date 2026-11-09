@@ -12,7 +12,10 @@
       },
       "kind": {
         "Class": {
-          "generics": [],
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
           "fields": {
             "path": {
               "ty": "String",
@@ -25,7 +28,10 @@
           "methods": {
             "add": {
               "optional": false,
-              "generics": [],
+              "generics": {
+                "names": [],
+                "constraints": {}
+              },
               "params": [
                 {
                   "name": "paths",
@@ -57,7 +63,10 @@
             },
             "addRemote": {
               "optional": false,
-              "generics": [],
+              "generics": {
+                "names": [],
+                "constraints": {}
+              },
               "params": [
                 {
                   "name": "name",
@@ -94,7 +103,10 @@
             },
             "branches": {
               "optional": false,
-              "generics": [],
+              "generics": {
+                "names": [],
+                "constraints": {}
+              },
               "params": [],
               "ret": {
                 "Array": {
@@ -142,7 +154,10 @@
             },
             "commit": {
               "optional": false,
-              "generics": [],
+              "generics": {
+                "names": [],
+                "constraints": {}
+              },
               "params": [
                 {
                   "name": "message",
@@ -226,7 +241,10 @@
             },
             "createBranch": {
               "optional": false,
-              "generics": [],
+              "generics": {
+                "names": [],
+                "constraints": {}
+              },
               "params": [
                 {
                   "name": "name",
@@ -265,7 +283,10 @@
             },
             "diff": {
               "optional": false,
-              "generics": [],
+              "generics": {
+                "names": [],
+                "constraints": {}
+              },
               "params": [
                 {
                   "name": "options",
@@ -344,7 +365,10 @@
             },
             "fetch": {
               "optional": false,
-              "generics": [],
+              "generics": {
+                "names": [],
+                "constraints": {}
+              },
               "params": [
                 {
                   "name": "remote",
@@ -490,7 +514,10 @@
             },
             "log": {
               "optional": false,
-              "generics": [],
+              "generics": {
+                "names": [],
+                "constraints": {}
+              },
               "params": [
                 {
                   "name": "options",
@@ -593,7 +620,10 @@
             },
             "pull": {
               "optional": false,
-              "generics": [],
+              "generics": {
+                "names": [],
+                "constraints": {}
+              },
               "params": [
                 {
                   "name": "remote",
@@ -743,7 +773,10 @@
             },
             "remotes": {
               "optional": false,
-              "generics": [],
+              "generics": {
+                "names": [],
+                "constraints": {}
+              },
               "params": [],
               "ret": {
                 "Array": {
@@ -785,7 +818,10 @@
             },
             "setRemoteUrl": {
               "optional": false,
-              "generics": [],
+              "generics": {
+                "names": [],
+                "constraints": {}
+              },
               "params": [
                 {
                   "name": "name",
@@ -822,7 +858,10 @@
             },
             "show": {
               "optional": false,
-              "generics": [],
+              "generics": {
+                "names": [],
+                "constraints": {}
+              },
               "params": [
                 {
                   "name": "ref",
@@ -859,7 +898,10 @@
             },
             "status": {
               "optional": false,
-              "generics": [],
+              "generics": {
+                "names": [],
+                "constraints": {}
+              },
               "params": [],
               "ret": {
                 "Object": {
@@ -937,7 +979,10 @@
             },
             "switchBranch": {
               "optional": false,
-              "generics": [],
+              "generics": {
+                "names": [],
+                "constraints": {}
+              },
               "params": [
                 {
                   "name": "name",
@@ -980,7 +1025,10 @@
           "statics": {
             "clone": {
               "optional": false,
-              "generics": [],
+              "generics": {
+                "names": [],
+                "constraints": {}
+              },
               "params": [
                 {
                   "name": "url",
@@ -1142,7 +1190,10 @@
             },
             "init": {
               "optional": false,
-              "generics": [],
+              "generics": {
+                "names": [],
+                "constraints": {}
+              },
               "params": [
                 {
                   "name": "path",
@@ -1240,7 +1291,10 @@
             },
             "open": {
               "optional": false,
-              "generics": [],
+              "generics": {
+                "names": [],
+                "constraints": {}
+              },
               "params": [
                 {
                   "name": "path",

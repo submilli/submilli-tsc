@@ -2891,7 +2891,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 [[package]]
 name = "submilli-engine"
 version = "0.6.1"
-source = "git+https://github.com/submilli/submilli-runtime?rev=ecfff0c78bfeadcd46b186cc1b4282ce56ba45ff#ecfff0c78bfeadcd46b186cc1b4282ce56ba45ff"
+source = "git+https://github.com/submilli/submilli-runtime?rev=88625380c7c95264f7195a5ad46015ff696f0e42#88625380c7c95264f7195a5ad46015ff696f0e42"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
