@@ -13,7 +13,9 @@ Options:
   -a, --agent AGENT    claude or codex (default: claude)
   -n, --max N          Maximum sessions this run (default: 5)
   -m, --model MODEL    Model (default: claude-opus-5-5 for claude,
+                       global.anthropic.claude-opus-5-5 with --bedrock,
                        gpt-6-astra for codex)
+      --bedrock        Claude on Amazon Bedrock (see "Bedrock" below)
   -e, --effort LEVEL   Reasoning effort (default: high)
   -p, --permission M   Permission mode. Claude default: auto.
                        Codex default: auto (--approve-for-me: on-request
@@ -66,6 +68,19 @@ workspace-write the session may also write the Git directory (to commit) and
 the cargo home; the network stays off (pass
 `-- -c sandbox_workspace_write.network_access=true` to allow it).
 
+Bedrock: --bedrock sets, for the loop's sessions only,
+CLAUDE_CODE_USE_BEDROCK=1, the global cross-region inference profiles
+ANTHROPIC_DEFAULT_OPUS_MODEL=global.anthropic.claude-opus-5-5,
+ANTHROPIC_DEFAULT_SONNET_MODEL=global.anthropic.claude-sonnet-5-5 and
+ANTHROPIC_DEFAULT_HAIKU_MODEL=global.anthropic.claude-haiku-5-5 (so subagents
+and background tasks get the current models, not Bedrock's older defaults),
+and CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK=1 (a refused model fails the
+session instead of switching models). Each of these that is already set in
+the environment is kept. Credentials and region come from the AWS
+environment as usual (AWS_PROFILE, AWS_REGION, AWS_BEARER_TOKEN_BEDROCK, ...);
+with an SSO profile, run `aws sso login` first, since a session cannot answer
+a login prompt. Claude only.
+
 Exit codes: 0 = plan complete or limit reached; 2 = bad arguments; 3 = stopped.
 USAGE
 }
@@ -80,6 +95,7 @@ effort=high
 permission=
 max_resumes=2
 quick=false
+bedrock=false
 heartbeat_minutes=5
 stall_minutes=20
 extra_args=()
@@ -99,11 +115,21 @@ while (($#)); do
       esac
       shift 2 ;;
     --quick) quick=true; shift ;;
+    --bedrock) bedrock=true; shift ;;
     -h | --help) usage; exit 0 ;;
     --) shift; extra_args=("$@"); break ;;
     *) argument_error "unknown argument: $1 (use --help)" ;;
   esac
 done
+if $bedrock; then
+  [[ $agent == claude ]] || argument_error '--bedrock needs --agent claude'
+  export CLAUDE_CODE_USE_BEDROCK=1
+  export ANTHROPIC_DEFAULT_OPUS_MODEL=${ANTHROPIC_DEFAULT_OPUS_MODEL:-global.anthropic.claude-opus-5-5}
+  export ANTHROPIC_DEFAULT_SONNET_MODEL=${ANTHROPIC_DEFAULT_SONNET_MODEL:-global.anthropic.claude-sonnet-5-5}
+  export ANTHROPIC_DEFAULT_HAIKU_MODEL=${ANTHROPIC_DEFAULT_HAIKU_MODEL:-global.anthropic.claude-haiku-5-5}
+  export CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK=${CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK:-1}
+  model=${model:-$ANTHROPIC_DEFAULT_OPUS_MODEL}
+fi
 case $agent in
   claude) model=${model:-claude-opus-5-5}; permission=${permission:-auto} ;;
   codex)
