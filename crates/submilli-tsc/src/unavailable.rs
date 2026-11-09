@@ -8,6 +8,10 @@
 //! after the check, which only adds it: a name the caller declares itself
 //! resolves to the caller's declaration and is not reported, while a
 //! global augmentation of a checker-only name is still the checker's.
+//!
+//! `find` gives the references; `check` projects them onto the contract's
+//! diagnostics for the API, and the command line renders them itself
+//! (`command_line`, D-129).
 
 #![deny(
     clippy::unwrap_used,
@@ -53,6 +57,46 @@ pub fn check(
     files: &Files<'_>,
     scope: &GlobalScope<'_>,
 ) -> Result<Vec<Diagnostic>, CompilerFailure> {
+    find(program, pool, files.roots(), scope)
+        .into_iter()
+        .map(|reference| unavailable(files, &reference))
+        .collect()
+}
+
+/// A reference that resolves to a name only the checker may use.
+pub(crate) struct Reference {
+    /// The file of the reference.
+    pub(crate) root: Node,
+    /// The program's range of the name, from its token's start.
+    pub(crate) start: i32,
+    pub(crate) end: i32,
+    /// The name, decoded from the port form (`sources::text_of`).
+    pub(crate) name: String,
+}
+
+impl Reference {
+    /// The STC0027 message.
+    pub(crate) fn message(&self) -> String {
+        format!("`{}` is not available in Submilli", self.name)
+    }
+}
+
+/// The STC0027 help.
+pub(crate) fn help() -> Vec<String> {
+    vec![
+        "the runtime has no such global; the type checker declares it for its own use only"
+            .to_string(),
+    ]
+}
+
+/// The references of `roots` to names only the checker may use, in the
+/// order of `roots` and by position in each.
+pub(crate) fn find(
+    program: &Program,
+    pool: &mut CheckerPool<'_>,
+    roots: impl IntoIterator<Item = Node>,
+    scope: &GlobalScope<'_>,
+) -> Vec<Reference> {
     let ast = program.ast();
     let internal =
         program::get_source_file(program, &format!("{LIBRARY_DIRECTORY}/{INTERNAL_FILE}"));
@@ -69,7 +113,7 @@ pub fn check(
     // library file does: a symbol merged from many declarations is read
     // once.
     let mut verdicts: BTreeMap<SymbolId, (bool, bool)> = BTreeMap::new();
-    for root in files.roots() {
+    for root in roots {
         let first = found.len();
         // An explicit stack: a source nests as deep as the parser allows.
         let mut stack = vec![root];
@@ -140,32 +184,28 @@ pub fn check(
             let checker_only =
                 symbol == checker.global_this_symbol || in_internal || renderers_name;
             if checker_only {
-                found.push(unavailable(files, root, node, &name)?);
+                found.push(Reference {
+                    root,
+                    start: get_token_pos_of_node(ast, node, root, false),
+                    end: node.end(ast),
+                    name,
+                });
             }
         }
         if let Some(of_root) = found.get_mut(first..) {
-            of_root.sort_by_key(|diagnostic| diagnostic.span.start);
+            of_root.sort_by_key(|reference| reference.start);
         }
     }
-    Ok(found)
+    found
 }
 
-fn unavailable(
-    files: &Files<'_>,
-    root: Node,
-    node: Node,
-    name: &str,
-) -> Result<Diagnostic, CompilerFailure> {
-    let ast = files.ast();
-    let start = get_token_pos_of_node(ast, node, root, false);
+/// The contract's STC0027 error of `reference`, in the caller's file.
+fn unavailable(files: &Files<'_>, reference: &Reference) -> Result<Diagnostic, CompilerFailure> {
     Ok(Diagnostic {
         severity: Severity::Error,
-        span: files.span(root, start, node.end(ast))?,
-        message: format!("`{name}` is not available in Submilli"),
-        help: vec![
-            "the runtime has no such global; the type checker declares it for its own use only"
-                .to_string(),
-        ],
+        span: files.span(reference.root, reference.start, reference.end)?,
+        message: reference.message(),
+        help: help(),
         notes: Vec::new(),
     })
 }

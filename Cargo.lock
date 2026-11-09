@@ -418,6 +418,8 @@ dependencies = [
  "indexmap",
  "rustc-hash 2.1.2",
  "submilli-tsc",
+ "submilli-tsc-core",
+ "submilli-tsc-program",
  "submilli-tsc-syntax",
 ]
 

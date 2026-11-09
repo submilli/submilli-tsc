@@ -1,7 +1,8 @@
 //! `submilli_tsc`: the facade of the compiler. It holds the command line
-//! (`src/bin/submilli-tsc.rs`) and its diagnostic writer
-//! (`frontend::diagnosticwriter`), and re-exports the modules of the crates
-//! below at the paths they had before the crate split, so the command line
+//! (`src/bin/submilli-tsc.rs`, whose check is `command_line`'s) and its
+//! diagnostic writer (`frontend::diagnosticwriter`), and re-exports the
+//! modules of the crates below at the paths they had before the crate
+//! split, so the command line
 //! and the conformance harness name the whole compiler at `submilli_tsc::`.
 //! `prelude` and `frontend::prelude` are the preludes of the whole compiler.
 //! `boundary` is the per-program boundary that the command line checks
@@ -51,6 +52,7 @@
 )]
 
 pub mod boundary;
+pub mod command_line;
 pub mod compile;
 mod compile_thread;
 mod front_end;

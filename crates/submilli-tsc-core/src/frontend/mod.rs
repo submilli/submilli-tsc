@@ -1,5 +1,6 @@
 //! The file system and path layer of the Go frontend: paths (`tspath`), file
-//! systems (`vfs`), JSON, the bundled lib files and small Go `core` helpers.
+//! systems (`vfs`), JSON, the names of TypeScript's lib files (`bundled`;
+//! the files are test data) and small Go `core` helpers.
 //! The syntax and program crates extend this module with the parser, the
 //! scanner and the loader.
 

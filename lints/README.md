@@ -117,7 +117,8 @@ compiled, so it is not counted; the dev harness (`submilli-tsc-conformance`)
 and the generators under `tools/` are test infrastructure and not counted
 either. The pass runs once per configuration, with fixed target triples so
 every host counts the same code: `aarch64-apple-darwin`,
-`aarch64-unknown-linux-musl` with every feature (the `noembed` branch) and
+`aarch64-unknown-linux-musl` with every feature (the `test-support` code
+the other crates' tests use, which is held to the same counts) and
 `x86_64-pc-windows-msvc` (`rust-toolchain.toml` installs the three). Between
 them they compile every platform and feature branch of the production
 crates.

@@ -71,7 +71,7 @@ COUNTED = RESTRICTION + DISALLOWED
 
 # Target triples, each with extra cargo arguments. Together they compile every
 # platform and feature branch of the production crates: macOS (unix, not
-# Linux, aarch64), Linux with every feature (the `noembed` branch), Windows on
+# Linux, aarch64), Linux with every feature (the `test-support` code), Windows on
 # x86_64. rust-toolchain.toml installs the three targets.
 CONFIGURATIONS = [
     ("aarch64-apple-darwin", []),

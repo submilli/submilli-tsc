@@ -636,8 +636,8 @@ fixes an entry removes it in the same change. IDs are never reused.
   files are not checked, so no diagnostic reaches a user.
 - Why: one local carries both meanings so that one export specifier
   exports both (two specifiers of one name are a duplicate export).
-- Owner: none needed unless the library is ever checked (an INT-011
-  question for the command line's `skipDefaultLibCheck`); the renderer
+- Owner: none needed unless the library is ever checked (the command line
+  checks with `skipDefaultLibCheck` too since INT-011, D-129); the renderer
   would export a namespace-merged local, or a reserved local per meaning
   with a re-export TypeScript accepts. The rendered-declaration check
   (`the_rendered_declarations_are_typescript_but_where_upstreams_rules_differ`)
@@ -775,21 +775,56 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Observed: TS2688 "Cannot find type definition file for 'node'", TS6053
   "File './x.d.ts' not found".
 - Pin behavior: the same; upstream ignores them as comments.
+- Also `/// <reference lib="es2015.core" />` (found by INT-011, 2026-11-09,
+  through the command line and the API alike): a known name names a file of
+  the library directory, which the runtime's declarations do not have, and
+  the pin loads nothing and reports nothing; an unknown name is TS2727 with
+  the pin's lib-name suggestion.
 - Owner: PRF-001 (the syntax gate): a directive is a comment in `submilli`
   mode, or an error naming the gate; decided with the gate's row.
 
-## I-051 — The `noembed` build fails 12 library tests and the command line's tests
+## I-052 — The command line does not run the lowering
 
-- Repro: `cargo test --release -p submilli-tsc --features noembed` (found
-  by the INT-002 review, round 12, 2026-11-08; the base fails the same).
-- Observed: 12 tests of the library (`boundary::tests::*`: TS2318 for the
-  missing `Array` and the like) and 17 of `tests/submilli_tsc.rs` (the
-  command line) fail; `tests/api.rs` (28) and `tests/global_scope.rs` pass
-  (at the base `tests/api.rs` failed 20 of 28; the API no longer reads the
-  bundled library).
-- Cause: the command line and the boundary's tests check against the
-  bundled `lib.*.d.ts`, which `noembed` leaves out.
-- Owner: INT-011 (the embed's removal and the command line in `submilli`
-  mode): the tests read their library from the declarations or the pinned
-  checkout, so that both builds pass.
+- Repro: `submilli-tsc check a.ts` of a script the API's `typecheck_checked`
+  rejects only in the lowering (today any script with a statement, STC0025;
+  after INT-006, a construct the typed AST cannot express); found by INT-011
+  (D-129), 2026-11-09.
+- Observed: the command line reports the check's diagnostics only, where
+  the API's `typecheck_checked` (upstream's `submilli check`) also reports
+  the lowering's errors.
+- Pin behavior: not applicable (the lowering is the product's).
+- Owner: INT-006 (full lowering): once the lowering expresses what the check
+  accepts, the command line runs it and prints its errors, so that `check`
+  rejects what the runtime cannot compile.
+
+## I-053 — The command line admits imports the API cannot reach
+
+- Repro: `node_modules/foo/` with `index.d.ts` (`export declare function
+  h(): number;`) and `package.json` (`{"name":"foo","types":"index.d.ts"}`),
+  `d.json` = `{"a":1}`, and `a.ts` = `import { h } from "foo";` `import d
+  from "./d.json";` `const n: number = h() + d.a;` `console.log(n);`; then
+  `submilli-tsc check a.ts` (found by the INT-011 review, round 1,
+  2026-11-09). Also `check b.ts g.d.ts` where `g.d.ts` declares a global
+  the runtime lacks (`declare function setTimeout(...)`).
+- Observed: exit 0. The API reports TS2307 for `'foo'` and `'./d.json'`
+  (its sources are in memory); the command line resolves them through the
+  pin's Node resolution on the file system (D-129). STC0027 is reported in
+  a `node_modules` `.d.ts` too, as in every non-library file.
+- Pin behavior: the same as the command line (Bundler resolution).
+- Owner: INT-003 (Submilli module resolution, R-15, row `static-esm`): the
+  command line resolves as the API does, by `ModulePath` and the package
+  map, so these imports are rejected in both.
+
+## I-054 — `--json` spans count each U+FDD0 twice
+
+- Repro: `a.ts` = `const s = "\u{FDD0}\u{FDD0}"; const n: number = "x";` as
+  UTF-8 text, then `submilli-tsc check --json a.ts` (found by the INT-011
+  review, round 1, 2026-11-09; the base gives the same TS2322 offsets).
+- Observed: `span.start` and `span.end` are the program's offsets in the
+  port form (`byte_text::UNIT_MARKER`), where each U+FDD0 counts 6 bytes,
+  not 3; STC0027 inherits it since INT-011. The API's spans are the
+  caller's byte offsets (`sources::Source::byte_offset`).
+- Pin behavior: Go's offsets are the file's bytes, with no port form.
+- Owner: DIA-001 (structured diagnostics: "primary span (byte range, ...)"),
+  whose renderers give byte offsets of the caller's text.
 

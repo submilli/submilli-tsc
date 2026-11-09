@@ -34,6 +34,10 @@ harness = false
 [dev-dependencies]
 # `Ast::for_tests` for the unit suites that parse with no program.
 submilli-tsc-syntax = { path = "../submilli-tsc-syntax", features = ["test-support"] }
+# `pin` mode's library: the pin's `lib.*.d.ts` read from its checkout
+# (`frontend::bundled`, D-128), and `program::load_input`.
+submilli-tsc-core = { path = "../submilli-tsc-core", features = ["test-support"] }
+submilli-tsc-program = { path = "../submilli-tsc-program", features = ["test-support"] }
 # `tests/program_drop.rs` and `tests/soak.rs` count the live heap; a counting
 # allocator needs `unsafe`, which this workspace forbids, so they take dhat's.
 dhat = "=0.3.3"

@@ -6178,7 +6178,7 @@ impl<'l> ListIds<'l> {
 
 /// The text of a file: Go `file.Text()`.
 ///
-/// - `Static`: an embedded text (a bundled lib) or a literal in a test.
+/// - `Static`: a `'static` text: a literal (the empty text, a test's).
 /// - `Shared`: any other text. The store, the parse and the program inputs
 ///   share it, and it goes with the last of them.
 ///
@@ -6198,7 +6198,7 @@ impl FileText {
         FileText::Shared(Rc::new(text))
     }
 
-    /// The `'static` text of an embedded file, or `None` for a shared text.
+    /// The `'static` text, or `None` for a shared text.
     #[inline]
     #[must_use]
     pub fn as_static(&self) -> Option<&'static str> {

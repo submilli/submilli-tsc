@@ -1,5 +1,5 @@
-//! The boundary on real programs: files on disk, the bundled library, the
-//! command line's options.
+//! The boundary on real programs: files on disk, the command line's options
+//! and library (`submilli` mode, the runtime's declarations).
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -9,11 +9,8 @@ use submilli_tsc_core::budget::{Bound, Counter, Limits};
 use submilli_tsc_core::failure::{FileId, InternalError};
 
 use super::*;
-use crate::frontend::bundled;
-use crate::frontend::compiler::{ProgramInput, new_cached_fs_compiler_host};
 use crate::frontend::tspath::normalize_path;
 use crate::frontend::vfs::osvfs::osvfs_fs;
-use crate::prelude::{CompilerOptions, Tristate};
 
 /// A new directory holding `a.ts` with `text`, removed when the value drops.
 struct Source(PathBuf);
@@ -46,31 +43,13 @@ fn source(text: &str) -> Source {
 /// The options the command line makes for `dir/a.ts`.
 fn options(dir: &std::path::Path) -> ProgramOptions {
     let current_directory = normalize_path(dir.to_str().unwrap());
-    let fs = bundled::wrap_fs(osvfs_fs());
-    let compiler_options = CompilerOptions {
-        strict: Tristate::True,
-        ..CompilerOptions::default()
-    };
-    let input = ProgramInput::new(
-        Rc::new(compiler_options),
+    crate::command_line::runtime_program_options(
         vec![format!("{current_directory}/a.ts")],
-        Some(vec!["lib.esnext.full.d.ts".to_string()]),
-        current_directory.clone(),
-    );
-    ProgramOptions {
-        host: new_cached_fs_compiler_host(
-            &current_directory,
-            fs,
-            &bundled::lib_path(),
-            None,
-            &submilli_tsc_core::hashing::KeyedState::for_tests(),
-        ),
-        config: Rc::new(input),
-        typings_location: String::new(),
-        project_name: String::new(),
-        create_module_resolver: None,
-        skip_module_resolution: false,
-    }
+        &current_directory,
+        osvfs_fs(),
+        &submilli_tsc_core::hashing::KeyedState::for_tests(),
+    )
+    .unwrap()
 }
 
 /// The codes of `diagnostics`.

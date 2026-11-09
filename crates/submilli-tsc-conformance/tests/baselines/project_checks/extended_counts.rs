@@ -38,7 +38,7 @@ fn add_real_lib(name: &str, files: &mut Vec<(String, String)>) {
     let file = path.rsplit('/').next().expect("a lib file name");
     let text = bundled::bundled_text(&format!("{}/{file}", bundled::lib_path()))
         .unwrap_or_else(|| panic!("no bundled {file}"));
-    files.push((path, text.to_string()));
+    files.push((path, text.clone()));
     for reference in text
         .lines()
         .filter_map(|line| line.strip_prefix("/// <reference lib=\""))

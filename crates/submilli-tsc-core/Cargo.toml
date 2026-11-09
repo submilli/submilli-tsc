@@ -27,11 +27,8 @@ siphasher = "=1.0.4"
 nix = { version = "=0.31.3", default-features = false }
 
 [features]
-# Go build tag `noembed`: the lib files are read from next to the binary, not
-# embedded (src/frontend/bundled.rs). Build it through the `submilli-tsc`
-# package's feature.
-noembed = []
-# Test fixtures that the tests of the crates above use (`KeyedState::for_tests`).
+# Test fixtures that the tests of the crates above use (`KeyedState::for_tests`,
+# and the pin's library files read from its checkout, `frontend::bundled`).
 # Only `[dev-dependencies]` and the other crates' `test-support` turn it on.
 test-support = []
 

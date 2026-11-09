@@ -4,14 +4,19 @@
 //! submilli-tsc check <paths>... [--json]
 //! ```
 //!
-//! `check` makes one program of the given source files, checks it and prints
-//! its diagnostics. The options are fixed: `strict`, and the pin's defaults
-//! at the newest language level for everything else; there is no
-//! configuration file. The library is the bundled `lib.esnext.full.d.ts`
-//! until INT-011 replaces it with the runtime's declarations, as the API
-//! checks with them since INT-002 (D-103). The text
+//! `check` makes one program of the given source files and what they import,
+//! checks it in `submilli` mode with the runtime's declarations, as the API
+//! checks a script (`submilli_tsc::command_line`, D-129), and prints its
+//! diagnostics: the options are `submilli` mode's (`strict`, every file a
+//! module, the library not checked), the library is the global scope
+//! rendered from the runtime's prelude, host and standard-library
+//! declarations (no `lib.*.d.ts`, D-025), and after the pin's diagnostics
+//! come the STC0027 errors of the names only the checker may use. There is
+//! no configuration file. The text
 //! output is the pin's `--pretty false` form (`file(line,col): error TS1234:
-//! message`, Go `diagnosticwriter.WriteFormatDiagnostic`). `--json` prints
+//! message`, Go `diagnosticwriter.WriteFormatDiagnostic`), and an STC
+//! diagnostic is `file(line,col): error STC0027: message` with a `help:`
+//! line per help. `--json` prints
 //! one JSON object instead (see `write_json`); `docs/diagnostics.md` is the
 //! specification DIA-001 extends.
 //!
@@ -26,9 +31,9 @@
 //! (an internal error, or the compile thread cannot start or panics). On a
 //! panic nothing is printed on stdout.
 //!
-//! The diagnostics are those of the pin's `tsc --noEmit --target esnext` on
-//! the same files and options (Go `execute/tsc/emit.go` `EmitFilesAndReportErrors`, through
-//! `GetDiagnosticsOfAnyProgram`), sorted and deduplicated.
+//! The pin's diagnostics are those of `tsc --noEmit` on the same files,
+//! options and library (Go `execute/tsc/emit.go` `EmitFilesAndReportErrors`,
+//! through `GetDiagnosticsOfAnyProgram`), sorted and deduplicated.
 
 #![deny(
     clippy::unwrap_used,
@@ -51,10 +56,9 @@ use std::process::ExitCode;
 use std::rc::Rc;
 
 use submilli_tsc::ast::Ast;
-use submilli_tsc::boundary::{self, FailureLocation, ProgramFailure};
+use submilli_tsc::boundary::{FailureLocation, ProgramFailure};
+use submilli_tsc::command_line::{self, Unavailable};
 use submilli_tsc::diagnostics::Category;
-use submilli_tsc::frontend::bundled;
-use submilli_tsc::frontend::compiler::{ProgramInput, ProgramOptions, new_cached_fs_compiler_host};
 use submilli_tsc::frontend::diagnosticwriter::{
     AstDiagnostic, FormattingOptions, Writer, get_ecma_line_and_utf16_character_of_file_position,
     write_format_diagnostics_to,
@@ -64,13 +68,11 @@ use submilli_tsc::frontend::tspath::{
 };
 use submilli_tsc::frontend::vfs::os_current_dir;
 use submilli_tsc::frontend::vfs::osvfs::osvfs_fs;
-use submilli_tsc::prelude::{CompilerOptions, Diagnostic, Tristate};
+use submilli_tsc::prelude::Diagnostic;
 use submilli_tsc::program::{self, Program};
 use submilli_tsc::scanner_util::text_bytes;
 use submilli_tsc_core::failure::CompilerFailure;
 use submilli_tsc_core::hashing::KeyedState;
-
-const CHECK_LIBRARY: &str = "lib.esnext.full.d.ts";
 
 const USAGE: &str = "usage: submilli-tsc check <paths>... [--json]\n";
 
@@ -160,6 +162,10 @@ fn parse_args(args: &[String]) -> Result<Check, String> {
             check.format = Format::Json;
         } else if arg.starts_with('-') {
             return Err(format!("unknown option '{arg}'"));
+        } else if command_line::is_library_path(arg) {
+            return Err(format!(
+                "'{arg}' names the runtime's declarations, not a file to check"
+            ));
         } else {
             check.paths.push(arg.clone());
         }
@@ -182,66 +188,61 @@ fn run_check(check: &Check) -> Result<Report, String> {
                 submilli_tsc::frontend::syscall::io_error_text(&err)
             )
         })?;
-    let fs = bundled::wrap_fs(osvfs_fs());
+    let fs = osvfs_fs();
     let compare_paths_options = ComparePathsOptions {
         current_directory: current_directory.clone(),
         use_case_sensitive_file_names: fs.use_case_sensitive_file_names(),
     };
-    let options = CompilerOptions {
-        strict: Tristate::True,
-        ..CompilerOptions::default()
-    };
-    // The library is the bundled one at the checker's language level until
-    // INT-011 replaces it with the runtime's declarations (D-103).
-    let input = ProgramInput::new(
-        Rc::new(options),
-        check.paths.clone(),
-        Some(vec![CHECK_LIBRARY.to_string()]),
-        current_directory.clone(),
-    );
-    // Go: execute/tsc.go:293 NewCachedFSCompilerHost and :321 NewProgram,
-    // as `tsc` makes the program of a command line with file names.
     // The host's file system caches hash under keys of its own (D-080).
     let host_keys = KeyedState::from_entropy().map_err(|err| err.to_string())?;
-    let host = new_cached_fs_compiler_host(
-        &current_directory,
-        fs,
-        &bundled::lib_path(),
-        None,
-        &host_keys,
-    );
-    let options = ProgramOptions {
-        host,
-        config: Rc::new(input),
-        typings_location: String::new(),
-        project_name: String::new(),
-        create_module_resolver: None,
-        skip_module_resolution: false,
-    };
     let format_options = FormattingOptions {
         new_line: "\n".to_string(),
         compare_paths_options,
     };
-    let checked = boundary::check_program(options, |program, diagnostics| {
-        render_diagnostics(program, diagnostics, check.format, &format_options)
-    });
+    let checked = command_line::check(
+        check.paths.clone(),
+        &current_directory,
+        fs,
+        &host_keys,
+        |program, diagnostics, unavailable| {
+            render_diagnostics(
+                program,
+                diagnostics,
+                unavailable,
+                check.format,
+                &format_options,
+            )
+        },
+    );
     Ok(match checked {
         Ok(report) => report,
         Err(failure) => render_failure(&failure, check.format, &format_options),
     })
 }
 
-/// The output of a check that completed with `diagnostics`.
+/// The output of a check that completed with `diagnostics` and the STC0027
+/// errors `unavailable`, in that order.
 fn render_diagnostics(
     program: &Program,
     diagnostics: &[Diagnostic],
+    unavailable: &[Unavailable],
     format: Format,
     format_options: &FormattingOptions,
 ) -> Report {
     let ast = program.ast();
-    let has_errors = diagnostics
+    let has_errors = !unavailable.is_empty()
+        || diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.category() == Category::Error);
+    let unavailable: Vec<StcDiagnostic<'_>> = unavailable
         .iter()
-        .any(|diagnostic| diagnostic.category() == Category::Error);
+        .map(|error| StcDiagnostic {
+            code: "STC0027",
+            location: Some(located(&error.location, format_options)),
+            message: &error.message,
+            help: &error.help,
+        })
+        .collect();
     let output = match format {
         Format::Text => {
             let buffer = Rc::new(RefCell::new(Vec::<u8>::new()));
@@ -249,18 +250,82 @@ fn render_diagnostics(
             write_format_diagnostics_to(ast, &writer, diagnostics, format_options);
             drop(writer);
             let text = buffer.take();
+            let mut stc = String::new();
+            for error in &unavailable {
+                push_stc_text(&mut stc, error);
+            }
             // The writer keeps the port form (`scanner_util::UNIT_MARKER`).
-            match String::from_utf8(text) {
+            let mut output = match String::from_utf8(text) {
                 Ok(text) => text_bytes(&text).into_owned(),
                 Err(err) => err.into_bytes(),
-            }
+            };
+            output.extend_from_slice(&text_bytes(&stc));
+            output
         }
-        Format::Json => write_json(ast, diagnostics, format_options).into_bytes(),
+        Format::Json => write_json(ast, diagnostics, &unavailable, format_options).into_bytes(),
     };
     Report {
         output,
         status: if has_errors { EXIT_ERRORS } else { 0 },
     }
+}
+
+/// One STC diagnostic (`docs/diagnostics.md`): its code, its location (the
+/// file name as the text output names it), its message and its help.
+struct StcDiagnostic<'a> {
+    code: &'a str,
+    location: Option<(String, &'a FailureLocation)>,
+    message: &'a str,
+    help: &'a [String],
+}
+
+/// `location` with its file name as the text output names it.
+fn located<'a>(
+    location: &'a FailureLocation,
+    format_options: &FormattingOptions,
+) -> (String, &'a FailureLocation) {
+    let file_name =
+        convert_to_relative_path(&location.file_name, &format_options.compare_paths_options);
+    (file_name, location)
+}
+
+/// Appends `diagnostic` in the text form: `file(line,col): error CODE:
+/// message` and a `help:` line per help.
+fn push_stc_text(out: &mut String, diagnostic: &StcDiagnostic<'_>) {
+    if let Some((file_name, location)) = &diagnostic.location {
+        let _ = write!(
+            out,
+            "{file_name}({},{}): ",
+            i64::from(location.line).saturating_add(1),
+            i64::from(location.column).saturating_add(1)
+        );
+    }
+    let _ = writeln!(out, "error {}: {}", diagnostic.code, diagnostic.message);
+    for line in diagnostic.help {
+        let _ = writeln!(out, "  help: {line}");
+    }
+}
+
+/// Appends `diagnostic` as one JSON object of `--json`'s list, with a
+/// `help` list.
+fn push_stc_json(out: &mut String, diagnostic: &StcDiagnostic<'_>) {
+    out.push_str("{\"code\":");
+    push_json_string(out, diagnostic.code);
+    out.push_str(",\"severity\":\"error\",");
+    match &diagnostic.location {
+        Some((file_name, location)) => push_failure_location(out, file_name, location),
+        None => out.push_str("\"span\":null,\"line\":null,\"column\":null"),
+    }
+    out.push_str(",\"message\":");
+    push_json_string(out, diagnostic.message);
+    out.push_str(",\"chain\":[],\"related\":[],\"help\":[");
+    for (index, line) in diagnostic.help.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        push_json_string(out, line);
+    }
+    out.push_str("]}");
 }
 
 /// The output of a program that failed at its boundary: one diagnostic, as
@@ -285,45 +350,22 @@ fn render_failure(
             EXIT_INTERNAL,
         ),
     };
-    let location = failure.location.as_ref().map(|location| {
-        let file_name =
-            convert_to_relative_path(&location.file_name, &format_options.compare_paths_options);
-        (file_name, location)
-    });
+    let diagnostic = StcDiagnostic {
+        code,
+        location: failure
+            .location
+            .as_ref()
+            .map(|location| located(location, format_options)),
+        message: &message,
+        help: &help,
+    };
     let mut out = String::new();
     match format {
-        Format::Text => {
-            if let Some((file_name, location)) = &location {
-                let _ = write!(
-                    out,
-                    "{file_name}({},{}): ",
-                    i64::from(location.line).saturating_add(1),
-                    i64::from(location.column).saturating_add(1)
-                );
-            }
-            let _ = writeln!(out, "error {code}: {message}");
-            for line in &help {
-                let _ = writeln!(out, "  help: {line}");
-            }
-        }
+        Format::Text => push_stc_text(&mut out, &diagnostic),
         Format::Json => {
-            out.push_str("{\"diagnostics\":[{\"code\":");
-            push_json_string(&mut out, code);
-            out.push_str(",\"severity\":\"error\",");
-            match &location {
-                Some((file_name, location)) => push_failure_location(&mut out, file_name, location),
-                None => out.push_str("\"span\":null,\"line\":null,\"column\":null"),
-            }
-            out.push_str(",\"message\":");
-            push_json_string(&mut out, &message);
-            out.push_str(",\"chain\":[],\"related\":[],\"help\":[");
-            for (index, line) in help.iter().enumerate() {
-                if index > 0 {
-                    out.push(',');
-                }
-                push_json_string(&mut out, line);
-            }
-            out.push_str("]}]}\n");
+            out.push_str("{\"diagnostics\":[");
+            push_stc_json(&mut out, &diagnostic);
+            out.push_str("]}\n");
         }
     }
     Report {
@@ -356,8 +398,16 @@ fn push_failure_location(out: &mut String, file_name: &str, location: &FailureLo
 /// - `line`, `column`: 1-based, the column in UTF-16 code units, or `null`;
 /// - `message`: the pin's message text;
 /// - `chain`: the pin's message chain, flattened depth first;
-/// - `related`: `[{"span", "line", "column", "message"}]`.
-fn write_json(ast: &Ast, diagnostics: &[Diagnostic], format_options: &FormattingOptions) -> String {
+/// - `related`: `[{"span", "line", "column", "message"}]`;
+///
+/// then one object per STC diagnostic (`push_stc_json`), with the same
+/// fields and a `help` list of strings.
+fn write_json(
+    ast: &Ast,
+    diagnostics: &[Diagnostic],
+    stc: &[StcDiagnostic<'_>],
+    format_options: &FormattingOptions,
+) -> String {
     let mut out = String::from("{\"diagnostics\":[");
     for (index, diagnostic) in diagnostics.iter().enumerate() {
         if index > 0 {
@@ -396,6 +446,12 @@ fn write_json(ast: &Ast, diagnostics: &[Diagnostic], format_options: &Formatting
             out.push('}');
         }
         out.push_str("]}");
+    }
+    for (index, diagnostic) in stc.iter().enumerate() {
+        if index > 0 || !diagnostics.is_empty() {
+            out.push(',');
+        }
+        push_stc_json(&mut out, diagnostic);
     }
     out.push_str("]}\n");
     out
@@ -607,6 +663,7 @@ mod tests {
             &["build", "a.ts"][..],
             &["check"][..],
             &["check", "--pretty", "a.ts"][..],
+            &["check", "submilli:///declarations/submilli.globals.d.ts"][..],
         ] {
             assert!(parse_args(&args(bad)).is_err(), "{bad:?}");
         }

@@ -21,6 +21,7 @@ use submilli_tsc_core::hashing::{KeyedHashMap, KeyedHashSet, KeyedIndexMap, Keye
 
 /// `load_input` (program.rs): `check_include_diagnostics` checks the include
 /// processor diagnostics of the new program.
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn load_input(
     input: ProgramInput,
     check_include_diagnostics: bool,
@@ -86,6 +87,7 @@ fn assert_include_diagnostics(program: &Program, diagnostics: &FxHashMap<usize, 
 
 /// The process current directory, normalized. The error is Go's
 /// `os.Getwd` text (`*os.SyscallError` "getwd: <errno text>").
+#[cfg(any(test, feature = "test-support"))]
 pub fn current_directory() -> Result<String, String> {
     let cwd = crate::frontend::vfs::os_current_dir()
         .map_err(|e| format!("getwd: {}", crate::frontend::syscall::io_error_text(&e)))?;
@@ -98,6 +100,7 @@ pub fn current_directory() -> Result<String, String> {
 /// # Errors
 ///
 /// An internal error when the OS gives no keys.
+#[cfg(any(test, feature = "test-support"))]
 pub fn program_options_of(input: ProgramInput, cwd: &str) -> Result<ProgramOptions, InternalError> {
     // Go: sys.FS() is bundled.WrapFS(osvfs.FS()).
     let fs = bundled::wrap_fs(osvfs_fs());
@@ -271,6 +274,7 @@ impl TableParts {
 // PORT: the write error is dropped, as Go's `fmt.Fprintln` result is. The
 // writer was the command line's stdout (`execute::tsc::stdio::CliStdout`)
 // until DEL-004 deleted the command line; it is std's stdout now.
+#[cfg(any(test, feature = "test-support"))]
 fn trace_from_sys() -> TraceFn {
     Rc::new(|msg: &'static Message, args: Vec<String>| {
         // A placeholder past the arguments (Go panics): the message text, for

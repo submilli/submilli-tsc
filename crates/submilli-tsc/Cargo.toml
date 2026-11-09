@@ -21,12 +21,5 @@ serde_json = "=1.0.150"
 # `Names::next_sequence` for the boundary's tests.
 submilli-tsc-syntax = { path = "../submilli-tsc-syntax", features = ["test-support"] }
 
-[features]
-# Go build tag `noembed`, as in Go's release builds and npm packages: the
-# lib files are not in the binary. The binary reads them from its own
-# directory and prints their real paths, not `bundled:///libs/...`. Put them
-# there with crates/submilli-tsc-core/scripts/copy-libs.sh.
-noembed = ["submilli-tsc-core/noembed"]
-
 [lints]
 workspace = true

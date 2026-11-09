@@ -3,7 +3,9 @@
 //! typescript-go reference baseline.
 //!
 //! Environment:
-//! - `TS_PIN_DIR`: the Go checkout (default `$HOME/` + `DEFAULT_PIN_DIR`), in either
+//! - `TS_PIN_DIR`: the Go checkout (default `$HOME/git/refs/typescript/tsc`,
+//!   `submilli_tsc_core::frontend::bundled::pin_dir`, which also finds the
+//!   pin's library files there), in either
 //!   layout (`is_merged_layout`). The reference root is
 //!   `testdata/baselines/reference`. At the typescript-go layout the
 //!   submodule reference root is
@@ -32,12 +34,8 @@ use submilli_tsc::scanner_util::{port_form_from_bytes, text_bytes};
 
 use super::patience;
 
-/// The pinned checkout's `tsc/` directory, relative to `$HOME`
-/// (`scripts/fetch-references.sh` makes it).
-pub const DEFAULT_PIN_DIR: &str = "git/refs/typescript/tsc";
 /// The local baseline root for `TS_BASELINE_LOCAL=1`.
 pub const DEFAULT_LOCAL_ROOT: &str = "/tmp/ts-rust-go-baseline-tests/local";
-pub const PIN_DIR_ENV: &str = "TS_PIN_DIR";
 pub const LOCAL_ENV: &str = "TS_BASELINE_LOCAL";
 pub const TRACK_ENV: &str = "TS_BASELINE_TRACK";
 
@@ -62,12 +60,11 @@ pub struct Options {
 // Go: testutil/baseline/baseline.go:21 NoContent
 pub const NO_CONTENT: &str = "<no content>";
 
-/// The Go checkout: `TS_PIN_DIR`, or `DEFAULT_PIN_DIR` under `$HOME`.
+/// The Go checkout: `TS_PIN_DIR`, or `git/refs/typescript/tsc` under
+/// `$HOME` (`scripts/fetch-references.sh` makes it), where the harness also
+/// reads the pin's library files.
 pub fn pin_dir() -> PathBuf {
-    match std::env::var_os(PIN_DIR_ENV) {
-        Some(repo) if !repo.is_empty() => PathBuf::from(repo),
-        _ => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(DEFAULT_PIN_DIR),
-    }
+    submilli_tsc_core::frontend::bundled::pin_dir()
 }
 
 /// Whether the Go checkout has the microsoft/TypeScript `tsc/` layout

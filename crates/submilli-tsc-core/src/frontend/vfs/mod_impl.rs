@@ -28,14 +28,6 @@ pub trait Fs {
     // If the file fails to be read, ok will be false.
     fn read_file(&self, path: &str) -> (String, bool);
 
-    /// The text of `path` with no copy, when the file system holds it for
-    /// the life of the process: a lib embedded in the binary. `None` says
-    /// only to take `read_file`.
-    // PORT: not in Go, whose strings share their bytes.
-    fn static_text(&self, _path: &str) -> Option<&'static str> {
-        None
-    }
-
     fn write_file(&self, path: &str, data: &str) -> Result<(), FsError>;
 
     // AppendFile appends data to the file at path, creating it if it does not exist.

@@ -154,11 +154,6 @@ impl Fs for CachedFs {
         self.fs.read_file(path)
     }
 
-    // PORT: not in Go (`Fs::static_text`). Like `read_file`, it has no cache.
-    fn static_text(&self, path: &str) -> Option<&'static str> {
-        self.fs.static_text(path)
-    }
-
     // Go: cachedvfs.go:101 Realpath
     fn realpath(&self, path: &str) -> String {
         if self.enabled.get() {

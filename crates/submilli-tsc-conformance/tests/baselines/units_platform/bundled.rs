@@ -1,6 +1,7 @@
 //! Go: `internal/bundled/bundled_test.go`.
 //!
-//! These tests run only on the default (embed) build.
+//! The pin's library files are test data here, read from the pinned checkout
+//! (`submilli_tsc_core::frontend::bundled`, D-128).
 //!
 //! Blocked: `TestTestingLibPath`. Go `bundled.TestingLibPath` is for Go tests
 //! only and is not ported (see `src/frontend/bundled.rs`).
@@ -25,31 +26,33 @@ fn test_embedded_libs() {
     assert_eq!(files, want);
 }
 
-// PORT: no Go test (`Fs::static_text`). A wrapped file system gives an embedded
-// lib with no copy, on any inner file system and behind the cache, and the text
-// is what `read_file` copies.
+// PORT: no Go test. A wrapped file system gives a lib from the pinned
+// checkout on any inner file system and behind the cache, and a compiler
+// host parses that text and reads the rest from the inner file system.
 #[test]
-fn a_wrapped_file_system_gives_a_lib_with_no_copy() {
+fn a_wrapped_file_system_gives_a_lib_from_the_pinned_checkout() {
     let lib = format!("{}/lib.es5.d.ts", bundled::lib_path());
     let map_fs = MapFs::from_map([("/a.ts", "export {};\n")], true);
     let wrapped = bundled::wrap_fs(map_fs.fs());
 
-    let text = wrapped.static_text(&lib).expect("the embedded lib");
-    assert_eq!(wrapped.read_file(&lib), (text.to_string(), true));
+    let text = bundled::bundled_text(&lib).expect("the pin's lib");
+    assert_eq!(
+        std::fs::read_to_string(bundled::libs_dir().join("lib.es5.d.ts")).ok(),
+        Some(text.clone())
+    );
+    assert_eq!(wrapped.read_file(&lib), (text.clone(), true));
     let cached = cachedvfs_from(
         wrapped.clone(),
         &submilli_tsc::hashing::KeyedState::for_tests(),
     );
-    assert_eq!(cached.static_text(&lib), Some(text));
-    assert_eq!(bundled::wrap_fs(osvfs_fs()).static_text(&lib), Some(text));
+    assert_eq!(cached.read_file(&lib), (text.clone(), true));
 
-    // What the file system does not embed has no static text.
-    assert_eq!(wrapped.static_text("/a.ts"), None);
-    assert_eq!(wrapped.static_text("bundled:///libs/lib.none.d.ts"), None);
-    assert_eq!(map_fs.fs().static_text(&lib), None);
-    assert_eq!(osvfs_fs().static_text(&lib), None);
+    // The inner file systems have no lib.
+    assert!(!map_fs.fs().file_exists(&lib));
+    assert!(!osvfs_fs().file_exists(&lib));
+    assert_eq!(bundled::bundled_text("/a.ts"), None);
+    assert_eq!(bundled::bundled_text("bundled:///libs/lib.none.d.ts"), None);
 
-    // A compiler host parses that text, not a copy of it, and reads the rest.
     let hosts = [
         new_compiler_host("/", wrapped.clone(), &bundled::lib_path(), None),
         new_cached_fs_compiler_host(
@@ -70,10 +73,7 @@ fn a_wrapped_file_system_gives_a_lib_with_no_copy() {
             };
             host.get_source_file(ast, &options).expect("the file").root
         };
-        let lib_text = source_file_text(ast, parse(&lib));
-        assert_eq!(lib_text.as_static(), Some(text));
-        let file_text = source_file_text(ast, parse("/a.ts"));
-        assert_eq!(file_text.as_static(), None);
-        assert_eq!(&*file_text, "export {};\n");
+        assert_eq!(&*source_file_text(ast, parse(&lib)), text);
+        assert_eq!(&*source_file_text(ast, parse("/a.ts")), "export {};\n");
     }
 }

@@ -129,18 +129,15 @@ impl CompilerHost for CompilerHostImpl {
         opts: &SourceFileParseOptions,
     ) -> Option<Rc<ParsedSourceFile>> {
         let script_kind = ensure_script_kind_from_file_name(&opts.file_name);
-        // A bundled lib is its embedded text (what `WrappedFs::read_file`
-        // copies).
-        let text: FileText = match self.fs.static_text(&opts.file_name) {
-            Some(text) => text.into(),
-            None => {
-                let (text, ok) = CompilerHost::fs(self).read_file(&opts.file_name);
-                if !ok {
-                    return None;
-                }
-                FileText::new(text)
-            }
-        };
-        Some(Rc::new(parse_source_file(ast, opts, text, script_kind)))
+        let (text, ok) = CompilerHost::fs(self).read_file(&opts.file_name);
+        if !ok {
+            return None;
+        }
+        Some(Rc::new(parse_source_file(
+            ast,
+            opts,
+            FileText::new(text),
+            script_kind,
+        )))
     }
 }

@@ -1,9 +1,6 @@
 # Force LF in the working tree on every platform, where a checkout would
-# otherwise rewrite text to CRLF (Windows core.autocrlf=true): the bundled
-# libs are embedded with include_str!, so their text and the positions of
-# diagnostics in them stay the pin's, and the Rust sources stay as the index
-# holds them (LF).
+# otherwise rewrite text to CRLF (Windows core.autocrlf=true): the Rust
+# sources stay as the index holds them (LF).
 *.rs text eol=lf
-crates/submilli-tsc-core/libs/*.d.ts text eol=lf
 # Bash stops at a CRLF line (`$'\r': command not found`). Git Bash runs these scripts on Windows.
 *.sh text eol=lf

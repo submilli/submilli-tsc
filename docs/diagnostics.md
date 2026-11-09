@@ -155,13 +155,14 @@ introduces them, with the `docs/divergences.md` row.
 | STC0024 | intrinsic used as a value | `product-intrinsics` |
 | STC0025 | construct not lowered yet: "this compiler cannot lower a `<SyntaxKind>` to the runtime's typed AST yet", one per construct, only when the check reports no error (D-095) | `not-lowered` (temporary, INT-004 to INT-006) |
 | STC0026 | module name not checked yet: "this compiler cannot check a module named `<path>` yet" or "this compiler cannot check modules whose names differ only in case yet: `<a>` and `<b>`", one error at the start of the module named (the later of two), no check; the names: not package-relative, read as a declaration file, more than 32 segments, or differing only in case (D-097) | `module-names` (temporary, INT-003) |
-| STC0027 | a name only the type checker may use: "`<name>` is not available in Submilli", with help "the runtime has no such global; the type checker declares it for its own use only", at the reference, after the check; the names: `Function`, `CallableFunction`, `NewableFunction`, `IArguments`, `Symbol`, `SymbolConstructor`, `globalThis`, `FlatArray`, `FlatDepth`, `TemplateStringsArray`, `ImportMeta` and every name the renderer makes (prefix `__submilli_`: placeholders, hidden types, module namespaces, encoded names), where they resolve to a symbol declared in the internal file or the checker's `globalThis`, or (a name the renderer makes) to one any library file declares under that name and that is no caller's member, through a shorthand property, an export specifier or a string element access too (D-106, D-108) | `absent-globals` |
+| STC0027 | a name only the type checker may use: "`<name>` is not available in Submilli", with help "the runtime has no such global; the type checker declares it for its own use only", at the reference, after the check; the names: `Function`, `CallableFunction`, `NewableFunction`, `IArguments`, `Symbol`, `SymbolConstructor`, `globalThis`, `FlatArray`, `FlatDepth`, `TemplateStringsArray`, `ImportMeta` and every name the renderer makes (prefix `__submilli_`: placeholders, hidden types, module namespaces, encoded names), where they resolve to a symbol declared in the internal file or the checker's `globalThis`, or (a name the renderer makes) to one any library file declares under that name and that is no caller's member, through a shorthand property, an export specifier or a string element access too (D-106, D-108); the command line prints it after the pin's diagnostics, by file name and position, as `file(line,col): error STC0027: <message>` with a `help:` line, or a JSON object with a `help` list (D-129) | `absent-globals` |
 
 ## Today's output, and the target
 
 The pinned checker on a typical model-written mistake list (probe of
 2026-10-28, `--pretty false`; since DEL-004 `submilli-tsc check probe.ts`
-prints the same lines, `tests/submilli_tsc.rs`):
+prints the same lines, and since INT-011 it does so in `submilli` mode with
+the runtime's declarations, as the API reports them, `tests/submilli_tsc.rs`):
 
 ```ts
 interface User { id: number; name: string; email?: string }

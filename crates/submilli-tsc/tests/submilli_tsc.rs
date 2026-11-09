@@ -1,12 +1,19 @@
 //! `submilli-tsc check` (DEL-004, D-040) on the probe of
-//! `docs/diagnostics.md` and on small projects. The expected text is the
-//! pinned checker's `--strict --noEmit --pretty false` output on the same
-//! files (the `tsgo` bin of the fork point printed the same bytes); the
-//! JSON is the same diagnostics in the fields `check` documents.
+//! `docs/diagnostics.md` and on small projects. Since INT-011 (D-129) it
+//! checks in `submilli` mode with the runtime's declarations, as the API
+//! does: the expected text is the pinned checker's `--noEmit --pretty false`
+//! output on the same files with `submilli` mode's options and library (the
+//! fork point's `tsgo` printed the same bytes with its own library, where
+//! that library does not matter), then the STC0027 errors; the JSON is the
+//! same diagnostics in the fields `check` documents. On a single file the
+//! diagnostics are the API's: each single-file test also runs
+//! `assert_api_agrees`.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+use submilli_tsc_contract::{FileId, Severity, Span};
 
 /// The probe of `docs/diagnostics.md` ("Today's output, and the target").
 const PROBE: &str = r#"interface User { id: number; name: string; email?: string }
@@ -66,6 +73,115 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8(bytes.to_vec()).expect("UTF-8 output")
 }
 
+/// One diagnostic as the CLI and the API both give it: the severity, the
+/// range in the checked file (`None` elsewhere: in the library, or no
+/// file), the message, the flattened chain and help, and the related
+/// locations as (range, message).
+type Compared = (
+    String,
+    Option<(u64, u64)>,
+    String,
+    Vec<String>,
+    Vec<(Option<(u64, u64)>, String)>,
+);
+
+/// The range of a CLI JSON `span` when it is in `file`.
+fn cli_range(span: &serde_json::Value, file: &str) -> Option<(u64, u64)> {
+    (span["file"] == file).then(|| {
+        (
+            span["start"].as_u64().expect("a start"),
+            span["end"].as_u64().expect("an end"),
+        )
+    })
+}
+
+/// Asserts that `submilli-tsc check --json <file>` in `dir` gives the
+/// diagnostics the API gives for the file's text as a script
+/// (`typecheck_to_typed_ast`), but for the lowering's STC0025, which the
+/// command line does not run (D-129). The file must be ASCII, so that the
+/// pin's offsets are the API's byte offsets.
+fn assert_api_agrees(dir: &Path, file: &str) {
+    let source = std::fs::read_to_string(dir.join(file)).expect("the file");
+    assert!(source.is_ascii(), "{file}");
+    let output = run(dir, &["check", "--json", file]);
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON output");
+    let strings = |value: &serde_json::Value| -> Vec<String> {
+        value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|text| text.as_str().expect("a string").to_string())
+            .collect()
+    };
+    let cli: Vec<Compared> = json["diagnostics"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|diagnostic| {
+            let mut help = strings(&diagnostic["chain"]);
+            help.extend(strings(&diagnostic["help"]));
+            (
+                diagnostic["severity"]
+                    .as_str()
+                    .expect("a severity")
+                    .to_string(),
+                cli_range(&diagnostic["span"], file),
+                diagnostic["message"]
+                    .as_str()
+                    .expect("a message")
+                    .to_string(),
+                help,
+                diagnostic["related"]
+                    .as_array()
+                    .expect("a list")
+                    .iter()
+                    .map(|related| {
+                        (
+                            cli_range(&related["span"], file),
+                            related["message"].as_str().expect("a message").to_string(),
+                        )
+                    })
+                    .collect(),
+            )
+        })
+        .collect();
+    let script = FileId(0);
+    let range =
+        |span: Span| (span.file == script).then(|| (u64::from(span.start), u64::from(span.end)));
+    let (_, diagnostics) = submilli_tsc::typecheck_to_typed_ast(&source, script);
+    let api: Vec<Compared> = diagnostics
+        .iter()
+        .filter(|diagnostic| !diagnostic.message.starts_with(LOWERING_ERROR))
+        .map(|diagnostic| {
+            (
+                match diagnostic.severity {
+                    Severity::Error => "error".to_string(),
+                    Severity::Warning => "warning".to_string(),
+                },
+                range(diagnostic.span),
+                diagnostic.message.clone(),
+                diagnostic.help.clone(),
+                diagnostic
+                    .notes
+                    .iter()
+                    .map(|(span, message)| (range(*span), message.clone()))
+                    .collect(),
+            )
+        })
+        .collect();
+    assert_eq!(cli, api, "{file}: {source}");
+    assert_eq!(
+        output.status.code(),
+        Some(i32::from(
+            api.iter().any(|(severity, ..)| severity == "error")
+        )),
+        "{file}"
+    );
+}
+
+/// The start of the lowering's STC0025 message (`lowering`).
+const LOWERING_ERROR: &str = "this compiler cannot lower a `";
+
 #[test]
 fn check_prints_the_probe_diagnostics_as_the_pin_does() {
     let dir = project(&[("probe.ts", PROBE)]);
@@ -73,6 +189,7 @@ fn check_prints_the_probe_diagnostics_as_the_pin_does() {
     assert_eq!(text(&output.stdout), PROBE_TEXT);
     assert_eq!(text(&output.stderr), "");
     assert_eq!(output.status.code(), Some(1));
+    assert_api_agrees(&dir, "probe.ts");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -94,10 +211,11 @@ fn check_prints_json_with_the_spans_chain_and_related_locations() {
     );
     assert!(json.ends_with("]}\n"), "{json}");
     // The first probe diagnostic: TS2551 at line 3, column 7, bytes 112 to
-    // 117, with the related location of `push` in the bundled lib.
+    // 117, with the related location of `push` in the prelude's `Array`,
+    // which the global file of the rendered library declares.
     assert!(
         json.contains(
-            "{\"code\":\"TS2551\",\"severity\":\"error\",\"span\":{\"file\":\"probe.ts\",\"start\":112,\"end\":117},\"line\":3,\"column\":7,\"message\":\"Property 'pussh' does not exist on type 'User[]'. Did you mean 'push'?\",\"chain\":[],\"related\":[{\"span\":{\"file\":\"bundled:///libs/lib.es5.d.ts\""
+            "{\"code\":\"TS2551\",\"severity\":\"error\",\"span\":{\"file\":\"probe.ts\",\"start\":112,\"end\":117},\"line\":3,\"column\":7,\"message\":\"Property 'pussh' does not exist on type 'User[]'. Did you mean 'push'?\",\"chain\":[],\"related\":[{\"span\":{\"file\":\"submilli:///declarations/submilli.globals.d.ts\""
         ),
         "{json}"
     );
@@ -112,6 +230,8 @@ fn check_prints_json_with_the_spans_chain_and_related_locations() {
         "{json}"
     );
     assert_eq!(json.matches("\"code\":").count(), 8, "{json}");
+    assert_api_agrees(&dir, "probe.ts");
+    assert_api_agrees(&dir, "chain.ts");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -134,6 +254,7 @@ fn check_flattens_a_message_chain_in_json() {
         "{\"diagnostics\":[{\"code\":\"TS2322\",\"severity\":\"error\",\"span\":{\"file\":\"c.ts\",\"start\":41,\"end\":42},\"line\":2,\"column\":5,\"message\":\"Type '{ x: { y: number; }; }' is not assignable to type '{ x: { y: string; }; }'.\",\"chain\":[\"The types of 'x.y' are incompatible between these types.\",\"Type 'number' is not assignable to type 'string'.\"],\"related\":[]}]}\n"
     );
     assert_eq!(output.status.code(), Some(1));
+    assert_api_agrees(&dir, "c.ts");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -152,6 +273,7 @@ fn check_of_a_clean_file_prints_nothing_and_exits_0() {
     let output = run(&dir, &["check", "--json", "b.ts"]);
     assert_eq!(text(&output.stdout), "{\"diagnostics\":[]}\n");
     assert_eq!(output.status.code(), Some(0));
+    assert_api_agrees(&dir, "a.ts");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -210,6 +332,7 @@ fn check_rejects_a_tsx_root_file() {
     );
     assert_eq!(text(&output.stderr), "");
     assert_eq!(output.status.code(), Some(1));
+    assert_api_agrees(&dir, "b.ts");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -232,6 +355,7 @@ fn check_rejects_a_js_root_file() {
             )
         );
         assert_eq!(output.status.code(), Some(1));
+        assert_api_agrees(&dir, "b.ts");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -274,6 +398,7 @@ fn check_keeps_typescript_expandos() {
         .filter_map(|rest| rest.split(':').next())
         .collect();
     assert_eq!(codes, ["TS2322", "TS2591", "TS2591"], "{stdout}");
+    assert_api_agrees(&dir, "e.ts");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -326,6 +451,7 @@ fn check_does_not_check_decorators() {
         "a.ts(15,14): error TS2322: Type 'string' is not assignable to type 'number'.\n"
     );
     assert_eq!(output.status.code(), Some(1));
+    assert_api_agrees(&dir, "a.ts");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -340,6 +466,7 @@ fn check_counts_a_decorator_where_no_modifier_may_stand() {
         "a.ts(1,1): error TS1193: An export declaration cannot have modifiers.\n"
     );
     assert_eq!(output.status.code(), Some(1));
+    assert_api_agrees(&dir, "a.ts");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -354,6 +481,7 @@ fn check_reports_a_dangling_decorator_once() {
         "a.ts(1,9): error TS1146: Declaration expected.\n"
     );
     assert_eq!(output.status.code(), Some(1));
+    assert_api_agrees(&dir, "a.ts");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -397,12 +525,15 @@ fn check_reads_no_configuration_file() {
             "a.ts(1,19): error TS7006: Parameter 'x' implicitly has an 'any' type.\n"
         );
         assert_eq!(output.status.code(), Some(1));
+        assert_api_agrees(&dir, "a.ts");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
 // DEL-011 (D-025): the checker runs at the newest language level, so no
-// syntax here needs a target; each line is an error below some target.
+// syntax here needs a target; each line is an error below some target. The
+// one error is the library's: the runtime has no `Promise` (INT-011), and
+// the pin's text still suggests its `lib` option (I-028).
 #[test]
 fn check_runs_at_the_newest_language_level() {
     let dir = project(&[(
@@ -410,8 +541,12 @@ fn check_runs_at_the_newest_language_level() {
         "export const big = 2n ** 3n;\nexport const set = /[a]/v;\nexport const dup = /(?<y>a)|(?<y>b)/;\nexport const mod = /(?i:a)/;\nexport class A { static name = \"a\"; }\nexport const n = await Promise.resolve(1);\n",
     )]);
     let output = run(&dir, &["check", "a.ts"]);
-    assert_eq!(text(&output.stdout), "");
-    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        text(&output.stdout),
+        "a.ts(6,24): error TS2583: Cannot find name 'Promise'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2015' or later.\n"
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert_api_agrees(&dir, "a.ts");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -429,6 +564,7 @@ fn check_defines_class_fields() {
         "a.ts(2,12): error TS2729: Property 'y' is used before its initialization.\n"
     );
     assert_eq!(output.status.code(), Some(1));
+    assert_api_agrees(&dir, "a.ts");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -451,8 +587,11 @@ fn check_treats_modules_as_es_modules() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// DEL-011 (D-049): a lib reference still finds its file by name, and an
-// unknown name is still TS2727, with the pin's suggestion.
+// DEL-011 (D-049): an unknown lib name is still TS2727, with the pin's
+// suggestion. A known name names a file of the library directory, which
+// the runtime's declarations do not have, and the pin loads nothing for it
+// and reports nothing (INT-011; I-050 decides directives in `submilli`
+// mode).
 #[test]
 fn check_keeps_lib_references() {
     let dir = project(&[(
@@ -463,6 +602,201 @@ fn check_keeps_lib_references() {
     assert_eq!(
         text(&output.stdout),
         "a.ts(2,21): error TS2727: Cannot find lib definition for 'es2015.cor'. Did you mean 'es2015.core'?\n"
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert_api_agrees(&dir, "a.ts");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// INT-011 (D-129): the library is the runtime's declarations, as the API
+// checks with them (INT-002): the acceptance script of INT-002, which uses
+// `console`, `Math`, `Map`, `Temporal`, `JSON`, `assert` and two
+// standard-library imports, checks clean. The base reported TS2307 for both
+// imports and TS2304 for `assert`.
+#[test]
+fn check_uses_the_runtimes_declarations() {
+    let dir = project(&[(
+        "s.ts",
+        r#"import { readText } from "submilli:fs";
+import * as http from "submilli:http";
+const counts = new Map<string, number>();
+counts.set("a", Math.max(1, Math.abs(-2)));
+const now: Temporal.Instant = Temporal.Now.instant();
+const date = Temporal.PlainDate.from("2026-11-08");
+const text: string = JSON.stringify({ at: now.toString(), day: date.day });
+const parsed: unknown = JSON.parse(text);
+const body: string = readText("notes.txt");
+const response = http.get("https://example.com");
+console.log(counts.get("a"), parsed, body.length, response.status);
+assert(counts.size === 1, "one count");
+"#,
+    )]);
+    let output = run(&dir, &["check", "s.ts"]);
+    assert_eq!(text(&output.stdout), "");
+    assert_eq!(text(&output.stderr), "");
+    assert_eq!(output.status.code(), Some(0));
+    assert_api_agrees(&dir, "s.ts");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// INT-011: no TypeScript library is loaded: what only `lib.*.d.ts` declares
+// (the DOM, `Promise`, a `lib.es5` member) is not found. The base found all
+// three in `lib.esnext.full.d.ts`.
+#[test]
+fn check_loads_no_typescript_library() {
+    let dir = project(&[(
+        "a.ts",
+        "export const w = window;\nexport const p = Promise.resolve(1);\nexport const s = \"a\".toLocaleUpperCase();\n",
+    )]);
+    let output = run(&dir, &["check", "a.ts"]);
+    let stdout = text(&output.stdout);
+    let codes: Vec<&str> = stdout
+        .lines()
+        .filter_map(|line| line.split(": error ").nth(1))
+        .filter_map(|rest| rest.split(':').next())
+        .collect();
+    assert_eq!(codes, ["TS2304", "TS2583", "TS2339"], "{stdout}");
+    assert!(!stdout.contains("bundled:"), "{stdout}");
+    assert_eq!(output.status.code(), Some(1));
+    assert_api_agrees(&dir, "a.ts");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// INT-011 (row `absent-globals`, D-106): a name only the checker may use is
+// STC0027 after the pin's diagnostics, with its help, in the text and the
+// JSON, in every file of the program (here an imported one too), and it
+// makes the check fail. The base reported nothing for `Function`.
+#[test]
+fn check_reports_names_only_the_checker_may_use() {
+    let dir = project(&[
+        (
+            "a.ts",
+            "import { g } from \"./b\";\nconst f: Function = g;\nconst n: number = \"s\";\nexport {};\n",
+        ),
+        ("b.ts", "export const g = () => globalThis;\n"),
+    ]);
+    let output = run(&dir, &["check", "a.ts"]);
+    assert_eq!(
+        text(&output.stdout),
+        "a.ts(3,7): error TS2322: Type 'string' is not assignable to type 'number'.\n\
+         a.ts(2,10): error STC0027: `Function` is not available in Submilli\n\
+         \x20 help: the runtime has no such global; the type checker declares it for its own use only\n\
+         b.ts(1,24): error STC0027: `globalThis` is not available in Submilli\n\
+         \x20 help: the runtime has no such global; the type checker declares it for its own use only\n"
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let output = run(&dir, &["check", "--json", "b.ts"]);
+    assert_eq!(
+        text(&output.stdout),
+        "{\"diagnostics\":[{\"code\":\"STC0027\",\"severity\":\"error\",\"span\":{\"file\":\"b.ts\",\"start\":23,\"end\":33},\"line\":1,\"column\":24,\"message\":\"`globalThis` is not available in Submilli\",\"chain\":[],\"related\":[],\"help\":[\"the runtime has no such global; the type checker declares it for its own use only\"]}]}\n"
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert_api_agrees(&dir, "b.ts");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// INT-011: as the API, no STC0027 is reported when a file has a syntax
+// error; the pin's diagnostics are then the syntactic ones only.
+#[test]
+fn check_reports_no_unavailable_name_after_a_syntax_error() {
+    let dir = project(&[("a.ts", "const f: Function = () => 1;\nconst x = (;\n")]);
+    let output = run(&dir, &["check", "a.ts"]);
+    assert_eq!(
+        text(&output.stdout),
+        "a.ts(2,12): error TS1109: Expression expected.\n"
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert_api_agrees(&dir, "a.ts");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// INT-011: `submilli` mode makes every file a module (D-092), as the API
+// does: two files' top-level names do not clash, and a script's name is not
+// global.
+#[test]
+fn check_makes_every_file_a_module() {
+    let dir = project(&[
+        ("a.ts", "const name = 1;\nconst shared = \"a\";\n"),
+        ("b.ts", "const shared = 2;\nconst n: number = shared;\n"),
+    ]);
+    let output = run(&dir, &["check", "a.ts", "b.ts"]);
+    assert_eq!(text(&output.stdout), "");
+    assert_eq!(output.status.code(), Some(0));
+    assert_api_agrees(&dir, "a.ts");
+    assert_api_agrees(&dir, "b.ts");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// INT-011: in the JSON the STC0027 objects follow the pin's in one list,
+// each separated from the one before (two STC0027 after a TS2322 here).
+#[test]
+fn check_lists_pin_and_stc_diagnostics_in_one_json_list() {
+    let dir = project(&[(
+        "a.ts",
+        "const n: number = \"s\";\nconst f: Function = () => globalThis;\nexport {};\n",
+    )]);
+    let output = run(&dir, &["check", "--json", "a.ts"]);
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON output");
+    let codes: Vec<&str> = json["diagnostics"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|diagnostic| diagnostic["code"].as_str().expect("a code"))
+        .collect();
+    assert_eq!(codes, ["TS2322", "STC0027", "STC0027"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_api_agrees(&dir, "a.ts");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// INT-011 (D-129): a program diagnostic makes the pin skip its semantic
+// phase (Go `GetDiagnosticsOfAnyProgram`), and STC0027, a query of the
+// checker, is not reported then either: a root it cannot read, or a root
+// of an unsupported extension.
+#[test]
+fn check_reports_no_unavailable_name_after_a_program_diagnostic() {
+    let dir = project(&[
+        ("a.ts", "const f: Function = () => 1;\nexport {};\n"),
+        ("c.tsx", "export {};\n"),
+    ]);
+    for (other, code) in [("missing.ts", "TS6053"), ("c.tsx", "TS6054")] {
+        let output = run(&dir, &["check", "a.ts", other]);
+        let stdout = text(&output.stdout);
+        assert!(stdout.starts_with(&format!("error {code}: ")), "{stdout}");
+        assert!(!stdout.contains("STC0027"), "{stdout}");
+        assert_eq!(output.status.code(), Some(1));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// INT-011: a path under the library's scheme names the runtime's
+// declarations, which the command line does not check as a root.
+#[test]
+fn check_refuses_a_path_of_the_library() {
+    let dir = project(&[]);
+    let output = run(
+        &dir,
+        &["check", "submilli:///declarations/submilli.globals.d.ts"],
+    );
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(text(&output.stdout), "");
+    assert!(
+        text(&output.stderr).starts_with(
+            "submilli-tsc: 'submilli:///declarations/submilli.globals.d.ts' names the runtime's declarations"
+        ),
+        "{}",
+        text(&output.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    // A relative name that begins with the scheme is a file of the current
+    // directory, read from the file system (STC0027 shows it was checked).
+    let dir = project(&[("submilli:x.ts", "export const g = globalThis;\n")]);
+    let output = run(&dir, &["check", "submilli:x.ts"]);
+    assert!(
+        text(&output.stdout).starts_with("submilli:x.ts(1,18): error STC0027: "),
+        "{}{}",
+        text(&output.stdout),
+        text(&output.stderr)
     );
     assert_eq!(output.status.code(), Some(1));
     let _ = std::fs::remove_dir_all(&dir);

@@ -339,6 +339,7 @@ fn file_meta_by_path<'p>(program: &'p Program, path: &str) -> Option<&'p FilePro
 /// # Errors
 ///
 /// `Program::load`'s, and the OS's when it gives no current directory.
+#[cfg(any(test, feature = "test-support"))]
 pub fn load_input(
     input: crate::frontend::compiler::ProgramInput,
 ) -> Result<Program, InternalError> {
@@ -352,6 +353,7 @@ pub fn load_input(
 /// # Errors
 ///
 /// `load_input`'s.
+#[cfg(any(test, feature = "test-support"))]
 pub fn load_input_checked(
     input: crate::frontend::compiler::ProgramInput,
 ) -> Result<Program, InternalError> {

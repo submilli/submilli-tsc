@@ -16,9 +16,10 @@ memchr = "=2.8.2"
 xxhash-rust = { version = "=0.8.15", features = ["xxh3"] }
 
 [features]
-# Test fixtures that the tests of the crates above use (`test_config`). Only
+# Test fixtures that the tests of the crates above use (`test_config`,
+# `program::load_input` with the pin's library files from its checkout). Only
 # `[dev-dependencies]` turn it on.
-test-support = []
+test-support = ["submilli-tsc-core/test-support"]
 
 [dev-dependencies]
 submilli-tsc-syntax = { path = "../submilli-tsc-syntax", features = ["test-support"] }

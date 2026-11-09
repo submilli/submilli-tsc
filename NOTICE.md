@@ -13,7 +13,8 @@ Copyright (c) Microsoft Corporation. Licensed under the Apache License, Version 
   [microsoft/TypeScript](https://github.com/microsoft/TypeScript) and
   [microsoft/typescript-go](https://github.com/microsoft/typescript-go). We changed it: it is
   rewritten in Rust. [docs/upstream.md](docs/upstream.md) records the upstream revision.
-- The lib files (`crates/submilli-tsc-core/libs`) are copied from TypeScript without change.
+- TypeScript's lib files are not in this repository: the dev harness reads them from the pinned
+  TypeScript checkout as test data (`crates/submilli-tsc-core/src/frontend/bundled`).
 
 - The AST schema (`tools/ts_ast_codegen/spec`) is copied from TypeScript, with edits for the Rust
   code generator ([PROVENANCE.md](tools/ts_ast_codegen/spec/PROVENANCE.md)).

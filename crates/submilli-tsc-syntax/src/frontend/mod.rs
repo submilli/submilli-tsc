@@ -1,6 +1,6 @@
 //! The scanner and the parser of the Go frontend, with the factory and
 //! text-change helpers they share. It re-exports the core crate's
-//! `frontend` (paths, file systems, JSON, the bundled libs), so
+//! `frontend` (paths, file systems, JSON, the lib names), so
 //! `crate::frontend::` names both; the program crate adds the loader and
 //! module resolution.
 

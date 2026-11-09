@@ -57,7 +57,11 @@ Its side table (`entries`) leads from a rendered declaration, by file, path
 of names and meaning, back to the declaration entry it stands for, for what
 the checker cannot carry (mangled names, dispatch, defaults); a round-trip
 test lowers every rendered entry's checker types back to the contract's
-`Type`. The command line keeps the bundled library until INT-011 (D-103).
+`Type`. The command line checks with the same global scope (`command_line`,
+INT-011, D-129): its library files in memory over the file system it reads.
+No product crate holds a `lib.*.d.ts` (D-128); `pin` mode's are test data the
+dev harness reads from the pinned checkout (`frontend::bundled`, built only
+with `test-support`).
 
 ## Module layout
 
@@ -326,7 +330,7 @@ in `docs/work-items/ARC-001-inventory.md` with its owner and issue.
 | State | Today | Owner | Issue |
 |---|---|---|---|
 | Immutable tables | Unicode tables, keyword maps, the diagnostic catalog and its keys, regular expression aliases, finders of constants | Stay: constants, no program data | The inventory lists them |
-| Facts of the process | The case rule of the OS, whether `/proc/self/fd` exists, the directory of the executable with `noembed` | Stay: each read once from the OS, no program data | The inventory lists them |
+| Facts of the process | The case rule of the OS, whether `/proc/self/fd` exists | Stay: each read once from the OS, no program data | The inventory lists them |
 
 `LoadedFile` and the binder's per-file data are in the file's block. Node ids keep
 their shape: file id in the high half, slot + 1 in the low half.
@@ -334,8 +338,7 @@ their shape: file id in the high half, slot + 1 in the low half.
 A program reads files only through the host in its `ProgramOptions`, its case rule
 included. `osvfs_fs()` makes a value with no state, and a host over it is a choice of
 the caller (`program::load_input`, the CLI), not a default that a test replaces, so a
-process can hold programs on different file systems. `Fs::static_text` gives an
-embedded lib with no copy.
+process can hold programs on different file systems.
 
 `tests/soak.rs` guards this on a slice of the corpus, in the `soak` stage of
 `scripts/check.sh`: a program's memory goes with it, on the paths that slice takes,
