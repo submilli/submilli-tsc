@@ -12,10 +12,10 @@ Sections 1 to 9 describe the pin ecfff0c7. They were first surveyed at
 e983a4f3 and re-surveyed at the pin on 2026-11-07 for INT-001, starting from
 section 10, which lists every contract change from e983a4f3 to ecfff0c7
 (read with `git show ecfff0c7:<path>`).
-NEXT PIN (2026-11-09, D-126): INT-012 moves the pin to the first upstream
-commit that has SUB-2164 (ordered `TypedAst` side tables). Section 11 lists
-every contract change from ecfff0c7 to 57029ce4; INT-012 surveys the rest and
-folds them into sections 1 to 9. SUB-2148 shipped in a9892b55 as retyping
+NEXT PIN (2026-11-09, D-126, D-130): INT-012 moves the pin to 88625380
+(upstream main, SUB-2167). Section 11 lists every contract change from
+ecfff0c7 to 57029ce4 and 11.9 the rest; INT-012 folds them into sections 1
+to 9. SUB-2148 shipped in a9892b55 as retyping
 plus side tables, not the `on_missing`, `may_be_missing` and `LocalRef.missing`
 fields it planned; spread arguments execute since 6deaa4a9 (SUB-2138), so the
 adoption-time correction about them no longer holds.
@@ -2146,3 +2146,27 @@ files and moves the parity crate, the declarations and the global scope.
 CD-004 narrows to what `Type` still cannot express; CD-007 keeps the comma
 only. INT-004 to INT-007 lower to the new shapes; INT-010 lowers missing
 reads to the shipped tables.
+
+**11.9 To `88625380`** (surveyed 2026-11-09, D-130). Four commits after
+`57029ce4`: 7fb0831e (SUB-2163), 73fe802c (SUB-2164), 00868ded (SUB-2165,
+SUB-2166), 88625380 (SUB-2167). Of the mirrored files only `span.rs` and
+`typed_ast.rs` change, and `lib.rs` exports one more module.
+
+- `typed_ast.rs`: `maybe_missing_locals`, `widened_missing_reads` and
+  `widened_bindings` are `BTreeMap`/`BTreeSet` (73fe802c), so the mirror needs
+  no divergence; new field `package_root_module: Option<ModulePath>` (:1045,
+  7fb0831e), the root module of a package (`None` for a script), which
+  package rule checking uses to report module diagnostics in path order.
+- `span.rs`: `Span` and `FileId` derive `PartialOrd` and `Ord` (73fe802c).
+- `lib.rs`: `pub mod compile_capabilities` (7fb0831e). The rules gain public
+  entry points over a supplied `TypedAst` and declarations (`rules::analyse`,
+  `check_script_submilli`, `check_package`, `check_package_submilli`), which
+  INT-008's parity tests call; not part of the mirror.
+- `for…in` (00868ded) lowers in the parser to a `for-of` over
+  `held === undefined || held === null ? [] : Object.keys(held)`, with the
+  object held in a `let` and the key copied to an outer variable when the
+  loop names one: no `TypedAst` node.
+- SUB-2167 (88625380) changes codegen and the type checker only: updates
+  through an index signature, presence through an optional chain into a
+  generic local, the group message under `?.`, and a use whose type names
+  `undefined` retyped as a check (the answer to SUB-2155's open question).

@@ -10,7 +10,7 @@ Sources, in authority order (D-007):
 1. The runtime: `~/git/submilli/spec.md` (language spec, read 2026-11-07) and
    the behavior of `~/git/submilli-public` at `ecfff0c7` (`RT`; the contract
    pin since D-081, `e983a4f3` before), and at `57029ce4` for the rows D-127
-   revised (INT-012 moves the pin there, D-126). Compiled programs run there.
+   revised (INT-012 moves the pin to `88625380`, D-126, D-130). Compiled programs run there.
 2. Operator decisions recorded in `docs/decisions.md`.
 3. submilli-tsc2's profile (`T2`: `~/git/submilli-tsc2/docs/typescript-differences.md`,
    `language-profile.md`) where the runtime is silent.
@@ -105,7 +105,7 @@ STC0004 to STC0024 continue submilli-tsc2's catalog.
 | template-index | template-pattern index signatures `[k: \`a${string}\`]` and template-pattern `Record` keys | keep | allowed as TypeScript: the runtime accepts and executes them since `aa95aef0` (D-082, revises O-89); no `TypedAst` extension (upstream's `IndexSignature` carries the key domain) | INT-006 | Dropped |
 | number-index | `number` index signatures, `string \| number` signatures, `Record<number, V>`, numeric-enum and numeric-literal keys | keep | allowed as TypeScript: the runtime accepts them since `aa95aef0`, converting a number key to its JavaScript property name (D-082, revises O-46). Generic `Record<K, V>` keys that do not resolve stay rejected: row record-key-normalization | INT-006 | Dropped |
 | labels | labeled statements, `break`/`continue` with a label | runtime-gap | Cargo feature `labels`, off, with its `TypedAst` extension (operator, O-56; CD-008); help when off: extract a function and `return` | PRF-001 | Planned |
-| for-in | `for (k in o)` | keep | allowed, lowered to `for (const k of Object.keys(o))` in the runtime's key order (operator, O-57) | INT-006 | Dropped |
+| for-in | `for (k in o)` | keep | allowed, lowered to a `for-of` over `Object.keys(o)` in the runtime's key order, with nothing iterated for a nullish `o`, as upstream's parser lowers it since `00868ded` (operator, O-57; D-130). `for…in` over a primitive keeps tsc's TS2407, which upstream accepts like `Object.keys`, and a destructuring head keeps TS2491 | INT-006 | Dropped |
 | comma | comma operator | keep | allowed, lowered to `Sequence`/`EffectThen`; a `TypedAst` extension only if needed (operator, O-53; CD-007) | INT-006 | Dropped |
 | prefix-update | prefix `++x`, `--x` | keep | allowed, lowered to an assignment (operator, O-52) | INT-006 | Dropped |
 | tagged-templates | tagged templates, `String.raw` | runtime-gap | Cargo feature `tagged-templates`, off, with its `TypedAst` extension gated by the same feature (operator, O-55; CD-008) | PRF-001 | Planned |
@@ -533,7 +533,7 @@ Resolutions of the 26 conflicts between submilli-tsc2 (T2) and the runtime
 | D4 | `exactOptionalPropertyTypes` | Off, as the runtime (optional properties accept `undefined`). T2's hooks that depend on it are dropped or re-evaluated in PRF-004 | optional-member-width |
 | D5 | `==` | Runtime: `==` is `===`. Reject `x == null`; check other `==` as `===` | eq-null, loose-eq-as-strict |
 | D6 | object equality | Runtime structural `===`; drop T2's object-equality narrowing rule | §7 |
-| D7 | key order | Runtime sorted order; no compile change | sorted-keys |
+| D7 | key order | Runtime sorted order; no compile change (upstream plans JavaScript's order: declaration order for object literals and class instances, SUB-2168; integer-like keys first for records, SUB-2125) | sorted-keys |
 | D8 | catch and throw | Runtime: `throw` only `Error`, `catch (e)` binds `Error` | throw-error-only, catch-binding-error |
 | D9 | reassigning a function | TypeScript and the runtime both reject (TS2630); T2's relaxation dropped | mutable-function-binding |
 | D10 | `n++` on a literal type | T2's rejection (sound); the runtime's widening is a checker quirk, reported upstream | update-write-soundness |

@@ -11,9 +11,9 @@ was taken at `e983a4f3`; its §9 lists the drift to `ecfff0c7`, and INT-001
 re-surveys at the pin. Moving the pin again is the operator's call, recorded
 as a decision. The "Upstream at the pin" citations of the rows below were
 taken at `e983a4f3`; a row's owner re-verifies them at `ecfff0c7` before the
-row goes to the operator. D-126 moves the pin to the first upstream commit
-with SUB-2164, surveyed through `57029ce4` (`docs/runtime-contract.md` §11);
-INT-012 makes the move, and rows cite `ecfff0c7` until then.
+row goes to the operator. D-126 and D-130 move the pin to `88625380`
+(`docs/runtime-contract.md` §11 and §11.9); INT-012 makes the move, and rows
+cite `ecfff0c7` until then.
 
 This repository does not depend on upstream. It keeps its own copy of the
 contract (D-022). That copy stays as true to upstream as possible:
