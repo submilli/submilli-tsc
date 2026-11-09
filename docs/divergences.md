@@ -567,7 +567,7 @@ changed says so with its `O-` number.
 | O-02 | required-initializer | unsound | Reject unless the type includes `undefined`. Revised 2026-11-07 by the operator (D-083): module level only; locals use TypeScript's definite assignment, as the runtime |
 | O-03 | definite-assignment-assertion | unsound | Reject |
 | O-04 | any-ban | unsound | Ban everywhere (explicit, implicit, contextual, declarations) |
-| O-05 | no-evolving-any | sound | Allow evolving types when the type is provable; otherwise `unknown[]` for `[]` and `null` for `null` |
+| O-05 | no-evolving-any | sound | Allow evolving types when the type is provable; otherwise `unknown[]` for `[]` and `null` for `null`. Reaffirmed 2026-11-09 by the operator after the `57029ce4` survey: upstream (SUB-2147, "cannot infer the type of `xs` at this read") and tsc's strict mode (TS7034, TS7005) reject a read whose type cannot be determined; this compiler keeps the `unknown[]` fallback, which is sound and accepts more |
 | O-06 | annotations-required | sound | Dropped: infer as TypeScript |
 | O-07 | void-position | sound | `void` only as a return type |
 | O-08 | static-field-init | unsound | Require an initializer; no optional statics |
