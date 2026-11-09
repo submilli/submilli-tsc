@@ -412,24 +412,6 @@ fixes an entry removes it in the same change. IDs are never reused.
   and generators today. Owner: DIA-002 (locate or drop the diagnostic with
   the gate in place), with PRF-001.
 
-## I-031 — A package name with `*`, or relative or rooted, is not importable
-
-- Repro: through `infer`, a dependency named `pkg:s*` exporting `sv`, then
-  `import { sv } from "pkg:sANYTHING";` (found by the INT-002 review,
-  round 2, 2026-11-08).
-- Observed (since review round 3): the global scope does not render a
-  package whose name the pin finds no ambient module of: a pattern, or a
-  name relative or rooted (`tryFindAmbientModule` skips what
-  `tspath.IsExternalModuleNameRelative` holds, `^/x` among them; `a:b` and
-  `web://host/x` are neither, and are rendered, round 4). Importing such a
-  package, even by its exact name, is TS2307; a reference to its types is
-  an unknown type (D-108).
-- Pin behavior: the same for such an ambient module declaration (a
-  pattern one matches as a pattern); upstream resolves only the exact name
-  ("package `pkg:sANYTHING` not found").
-- Owner: INT-003 (row `static-esm`: bare specifiers as exact package-map
-  entries), which resolves packages by name instead of ambient modules.
-
 ## I-033 — `Object`'s members are accepted on every object type
 
 - Repro: through the API, `interface Point { x: number }` and
@@ -559,8 +541,8 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Upstream: a default import binds the package's namespace (row
   `default-import-namespace`, "namespace `d` cannot be used as a value");
   the named import of `default` reads the value.
-- Owner: INT-003 (row `default-import-namespace`, imports by package map),
-  which binds imports itself.
+- Owner: INT-013 (row `default-import-namespace`, split from INT-003 by
+  D-133), which binds imports itself.
 
 ## I-038 — STC0027 comes with the pin's error at the same reference
 
@@ -704,7 +686,8 @@ fixes an entry removes it in the same change. IDs are never reused.
     prelude's `Map`), a spread's context, `x && y` for `x: {}`, TS2839,
     narrowing by an initializer, `typeof t[0]` on tuple unions, lone
     surrogates joined by a template, TS2869 as a warning (PRF-001, 002,
-    003, 005, 007, 008, 009, INT-003).
+    003, 005, 007, 008, 009, INT-013; `import type` moved from INT-003 by
+    D-133).
   - Rejections upstream makes that the pin does not: setter-only
     relations, override compatibility, assigning a method, `instanceof`
     of unrelated types, a closure capturing a `for` head's pattern
@@ -753,19 +736,88 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Owner: INT-006 (class and interface metadata) and INT-005 (the enum),
   both rows' acceptance now say so.
 
-## I-049 — Two forms of imports between a package's modules are rejected
+## I-056 — An encoded module path is printed in messages
+
+- Repro: through `infer_package_checked`, modules `lib`, `a` and `A`, and
+  `lib` = `import * as m from "./A"; const q: number = m;` (found by the
+  INT-003 review, round 3, 2026-11-09).
+- Observed: `Type 'typeof import("/__submilli_modules/2")' is not
+  assignable to type 'number'.`: a module whose name the program cannot
+  read as written (here, one that folds into an earlier one's) has the
+  program path `/__submilli_modules/<n>.ts` (D-135), which the pin's type
+  printer writes where it names the module.
+- Pin behavior: the pin prints the file's specifier; upstream names the
+  module by its `ModulePath`.
+- Owner: DIA-002 (member and name hints): a message naming a module's
+  program path names its `ModulePath` instead.
+
+## I-057 — Content-mapper residue of the pin's resolver has no owner
+
+- Repro: `rg extra_extensions crates/submilli-tsc-program/src` and the
+  `package.json` `typescript.contentMapper` fields (found by the INT-003
+  review, round 3, 2026-11-09).
+- Observed: D-034 left the resolver's and file matcher's
+  `extra_extensions` and the `contentMapper` fields to INT-003, "the issue
+  that deletes" Node resolution; INT-003 keeps it for `pin` mode (D-134),
+  so they stay, always empty (the facade's resolver passes the program's
+  empty list through).
+- Pin behavior: content mappers are deleted (DEL-001), so the fields carry
+  nothing.
+- Owner: CLN-004 (callerless code), which deletes them with their tests.
+
+## I-058 — The command line checks roots of other extensions
+
+- Repro: `submilli-tsc check d.json` (exit 0, nothing printed),
+  `check bad.json` (JSON parse errors), `check m.mts` (checked as a
+  source) (found by the INT-003 review, round 4, 2026-11-09; the base does
+  the same).
+- Observed: the pin's loader takes any supported extension as a root; an
+  import reaches only `.ts` files since INT-003 (D-139).
+- Pin behavior: the same.
+- Owner: PRF-001 (the syntax gate decides what a Submilli source is):
+  refuse a root that is not a `.ts` source, as the command line refuses a
+  declaration file (D-142).
+
+## I-059 — TS2307 and TS6137 do not say why or point at the fix
+
+- Repro: through the command line, `import { b } from "./B"` beside `b.ts`,
+  or `import { r } from "./l/r"` where `l` is a symbolic link; through the
+  API, `import { g } from "@types/x"` of a package named `@types/x` (found
+  by the INT-003 review, round 4, 2026-11-09).
+- Observed: the pin's TS2307 "Cannot find module './B'…" with no word of
+  the case or the link (D-139); TS6137 "Consider importing 'x' instead of
+  '@types/x'", which names a package the compile need not have (row
+  `types-scope`).
+- Pin behavior: the same messages (TS6137's suggestion is TypeScript's for
+  `@types` packages).
+- Owner: DIA-002 (name hints): the hint says the file exists in another
+  case or behind a link, and for `@types/…` that the scope is TypeScript's.
+
+## I-055 — A re-export from a package is dropped upstream
+
+- Repro: a package module `export { origin } from "@acme/geometry";`
+  through `infer_package_checked` (found by the INT-003 review, round 1,
+  2026-11-09).
+- Observed: the pin re-exports `origin` (the module's export).
+- Upstream (`typechecker/infer/exports.rs` at `88625380`,
+  `resolve_package_export_statements`): a non-relative `export … from`
+  source is skipped, with no export entry and no diagnostic, so the
+  package's declaration lacks `origin`.
+- Owner: INT-007 (`PackageDeclaration` export), which decides it with the
+  produced exports (a contract content difference if this compiler
+  exported it; of a type-only package it is STC0028 since INT-003, D-136).
+
+## I-049 — A default import of a relative module is rejected
 
 - Repro: through `infer_package_checked` (found by the INT-002 review,
   round 12, 2026-11-08): `import util from "./util"` (a default import of
-  a relative module: `multi/namespace_import`) and `import { answer } from
-  "./wrap.ts"` (`multi/ts_mixed`).
-- Observed: TS1192 "Module has no default export"; TS5097 "An import path
-  can only end with a '.ts' extension when 'allowImportingTsExtensions' is
-  enabled".
-- Upstream accepts both (a default import binds the module's namespace; a
-  `.ts` extension names the module).
-- Owner: INT-003 (module resolution): row `default-import-namespace`
-  extended; the extension is accepted in `submilli` mode.
+  a relative module: `multi/namespace_import`).
+- Observed: TS1192 "Module has no default export". (The other form found
+  with it, `import { answer } from "./wrap.ts"`, `multi/ts_mixed`, resolves
+  since INT-003, D-135.)
+- Upstream accepts it (a default import binds the module's namespace).
+- Owner: INT-013 (row `default-import-namespace` extended; split by
+  D-133).
 
 ## I-050 — Triple-slash directives are resolved as files
 
@@ -780,6 +832,22 @@ fixes an entry removes it in the same change. IDs are never reused.
   the library directory, which the runtime's declarations do not have, and
   the pin loads nothing and reports nothing; an unknown name is TS2727 with
   the pin's lib-name suggestion.
+- Through the command line a `/// <reference path>` to a declaration file
+  is refused since INT-003 (exit 2, D-139, D-142); one to a `.ts` file
+  still loads it (found by the INT-003 review, round 1, 2026-11-09).
+- On a file system that ignores case, `/// <reference path="./G.D.TS" />`
+  loads `g.d.ts` under the name `G.D.TS`, which the pin reads as a source,
+  not a declaration file: neither refused nor reported (found by the
+  INT-003 review, round 5, 2026-11-09).
+- Unbounded through symbolic links (found by the INT-003 review, round 4,
+  2026-11-09; the base does the same): `ln -s . l; ln -s . m` and `a.ts` =
+  `/// <reference path="./l/a.ts" />` and `/// <reference path="./m/a.ts" />`,
+  then `submilli-tsc check a.ts`: the pin's loader reads `{l,m}^k/a.ts` for
+  every k up to the system's link limit (3.9 GB after 30 s). Imports no
+  longer follow a link (D-139); reference paths are the pin's loader's, so
+  the gate's decision of directives settles it: until then a reference path
+  is the one way a Submilli program makes the command line read files
+  without bound.
 - Owner: PRF-001 (the syntax gate): a directive is a comment in `submilli`
   mode, or an error naming the gate; decided with the gate's row.
 
@@ -796,24 +864,6 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Owner: INT-006 (full lowering): once the lowering expresses what the check
   accepts, the command line runs it and prints its errors, so that `check`
   rejects what the runtime cannot compile.
-
-## I-053 — The command line admits imports the API cannot reach
-
-- Repro: `node_modules/foo/` with `index.d.ts` (`export declare function
-  h(): number;`) and `package.json` (`{"name":"foo","types":"index.d.ts"}`),
-  `d.json` = `{"a":1}`, and `a.ts` = `import { h } from "foo";` `import d
-  from "./d.json";` `const n: number = h() + d.a;` `console.log(n);`; then
-  `submilli-tsc check a.ts` (found by the INT-011 review, round 1,
-  2026-11-09). Also `check b.ts g.d.ts` where `g.d.ts` declares a global
-  the runtime lacks (`declare function setTimeout(...)`).
-- Observed: exit 0. The API reports TS2307 for `'foo'` and `'./d.json'`
-  (its sources are in memory); the command line resolves them through the
-  pin's Node resolution on the file system (D-129). STC0027 is reported in
-  a `node_modules` `.d.ts` too, as in every non-library file.
-- Pin behavior: the same as the command line (Bundler resolution).
-- Owner: INT-003 (Submilli module resolution, R-15, row `static-esm`): the
-  command line resolves as the API does, by `ModulePath` and the package
-  map, so these imports are rejected in both.
 
 ## I-054 — `--json` spans count each U+FDD0 twice
 

@@ -4,9 +4,11 @@
 //! submilli-tsc check <paths>... [--json]
 //! ```
 //!
-//! `check` makes one program of the given source files and what they import,
-//! checks it in `submilli` mode with the runtime's declarations, as the API
-//! checks a script (`submilli_tsc::command_line`, D-129), and prints its
+//! `check` makes one program of the given source files, which import each
+//! other by relative paths and the runtime's packages by name (Submilli's
+//! module resolution, I-053), checks it in `submilli` mode with the
+//! runtime's declarations, as the API checks a script
+//! (`submilli_tsc::command_line`, D-129), and prints its
 //! diagnostics: the options are `submilli` mode's (`strict`, every file a
 //! module, the library not checked), the library is the global scope
 //! rendered from the runtime's prelude, host and standard-library
@@ -27,7 +29,9 @@
 //! runtime's `CompileError::into_diagnostics` (`docs/diagnostics.md`).
 //!
 //! Exit status: 0 when no diagnostic is an error, 1 when one is (a limit
-//! included), 2 for a command line it cannot read, 3 when the compiler fails
+//! included), 2 for a command line it cannot read (a path of the library
+//! included) or a program it does not check (one holding a file the program
+//! reads as a declaration file, D-139, D-142), 3 when the compiler fails
 //! (an internal error, or the compile thread cannot start or panics). On a
 //! panic nothing is printed on stdout.
 //!
@@ -99,6 +103,14 @@ struct Report {
     status: u8,
 }
 
+/// What `check` ends in: a report on stdout, or a program it does not
+/// check (one holding a declaration file), with the message for stderr
+/// (in the port form, as the program names files).
+enum Outcome {
+    Report(Report),
+    Refused(String),
+}
+
 fn main() -> ExitCode {
     // Port form strings (Go `osutil.Args`), as the program reads paths.
     let args = submilli_tsc::frontend::osutil::args();
@@ -127,7 +139,14 @@ fn main() -> ExitCode {
         }
     };
     match report {
-        Ok(Ok(report)) => {
+        Ok(Ok(Outcome::Refused(message))) => {
+            let mut stderr = std::io::stderr().lock();
+            let _ = stderr.write_all(b"submilli-tsc: ");
+            let _ = stderr.write_all(&text_bytes(&message));
+            let _ = stderr.write_all(b"\n");
+            ExitCode::from(EXIT_USAGE)
+        }
+        Ok(Ok(Outcome::Report(report))) => {
             // A closed stdout does not change the result.
             let mut stdout = std::io::stdout().lock();
             let _ = stdout.write_all(&report.output);
@@ -179,7 +198,7 @@ fn parse_args(args: &[String]) -> Result<Check, String> {
 /// Loads the program of `check.paths`, checks it and renders its
 /// diagnostics, or its one failure. `Err` when the current directory cannot
 /// be read or the OS gives no hash keys for the host.
-fn run_check(check: &Check) -> Result<Report, String> {
+fn run_check(check: &Check) -> Result<Outcome, String> {
     let current_directory = os_current_dir()
         .map(|dir| normalize_path(&dir))
         .map_err(|err| {
@@ -215,8 +234,31 @@ fn run_check(check: &Check) -> Result<Report, String> {
         },
     );
     Ok(match checked {
-        Ok(report) => report,
-        Err(failure) => render_failure(&failure, check.format, &format_options),
+        Ok(Ok(report)) => Outcome::Report(report),
+        Ok(Err(declaration)) => {
+            let relative =
+                |name: &str| convert_to_relative_path(name, &format_options.compare_paths_options);
+            let file_name = relative(&declaration.file_name);
+            let directive = declaration.referenced_by.as_ref().map(|reference| {
+                format!(
+                    "remove the `/// <reference path>` at {}({},{})",
+                    relative(&reference.file_name),
+                    i64::from(reference.line).saturating_add(1),
+                    i64::from(reference.column).saturating_add(1)
+                )
+            });
+            let fix = match (declaration.root, directive) {
+                (true, Some(directive)) => {
+                    format!("check Submilli sources (`.ts`), and {directive}")
+                }
+                (false, Some(directive)) => directive,
+                (_, None) => "check Submilli sources (`.ts`)".to_string(),
+            };
+            Outcome::Refused(format!(
+                "'{file_name}' is a declaration file, which no Submilli source is: {fix}"
+            ))
+        }
+        Err(failure) => Outcome::Report(render_failure(&failure, check.format, &format_options)),
     })
 }
 

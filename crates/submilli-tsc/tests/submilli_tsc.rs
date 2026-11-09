@@ -362,18 +362,17 @@ fn check_rejects_a_js_root_file() {
 
 #[test]
 fn check_does_not_load_an_imported_js_file() {
+    // Since INT-003 (I-053) `./c` names the module `c`, the file `c.ts`,
+    // only: `c.js` is not found (the pin's TS7016 for it is `pin` mode's,
+    // `boundary::tests`).
     let dir = project(&[
         ("i.ts", "import { c } from \"./c\";\nexport const d = c;\n"),
         ("c.js", "export const c: number = \"x\";\n"),
     ]);
     let output = run(&dir, &["check", "i.ts"]);
-    let stdout = text(&output.stdout);
-    assert_eq!(stdout.lines().count(), 1, "{stdout}");
-    assert!(
-        stdout.starts_with(
-            "i.ts(1,19): error TS7016: Could not find a declaration file for module './c'. '"
-        ),
-        "{stdout}"
+    assert_eq!(
+        text(&output.stdout),
+        "i.ts(1,19): error TS2307: Cannot find module './c' or its corresponding type declarations.\n"
     );
     assert_eq!(output.status.code(), Some(1));
     let _ = std::fs::remove_dir_all(&dir);
@@ -403,11 +402,11 @@ fn check_keeps_typescript_expandos() {
 }
 
 // DEL-010 (R-13): a JSON file keeps the synthetic default rule it shared
-// with JS files (Go `canHaveSyntheticDefault`): an `__esModule` key takes the
-// default away, where a TypeScript file with `export =` keeps it. The base
-// printed the same.
+// with JS files; since INT-003 (I-053) no Submilli program imports one, so
+// the rule is `pin` mode's (`boundary::tests`), and `./d.json` names the
+// module `d.json`, the file `d.json.ts`.
 #[test]
-fn check_keeps_the_json_synthetic_default_rule() {
+fn check_imports_no_json_file() {
     let dir = project(&[
         (
             "i.ts",
@@ -416,8 +415,10 @@ fn check_keeps_the_json_synthetic_default_rule() {
         ("d.json", "{ \"__esModule\": true, \"a\": 1 }\n"),
     ]);
     let output = run(&dir, &["check", "i.ts"]);
-    let stdout = text(&output.stdout);
-    assert!(stdout.contains("i.ts(1,8): error TS1192:"), "{stdout}");
+    assert_eq!(
+        text(&output.stdout),
+        "i.ts(1,15): error TS2307: Cannot find module './d.json' or its corresponding type declarations.\n"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -485,9 +486,9 @@ fn check_reports_a_dangling_decorator_once() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// DEL-008 (D-046): module resolution still finds `c.tsx`, which the
-// pin reports with TS6142 when `jsx` is unset, and does not add to the
-// program: its type error is not reported. The base printed the same.
+// DEL-008 (D-046): `c.tsx` is not added to the program, and its type error
+// is not reported. Since INT-003 (I-053) `./c` names `c.ts` only (the pin's
+// TS6142 for `c.tsx` is `pin` mode's, `boundary::tests`).
 #[test]
 fn check_does_not_load_an_imported_tsx_file() {
     let dir = project(&[
@@ -495,15 +496,9 @@ fn check_does_not_load_an_imported_tsx_file() {
         ("c.tsx", "export const c: number = \"x\";\n"),
     ]);
     let output = run(&dir, &["check", "i.ts"]);
-    let stdout = text(&output.stdout);
-    assert_eq!(stdout.lines().count(), 1, "{stdout}");
-    assert!(
-        stdout.starts_with("i.ts(1,19): error TS6142: Module './c' was resolved to '"),
-        "{stdout}"
-    );
-    assert!(
-        stdout.ends_with("/c.tsx', but '--jsx' is not set.\n"),
-        "{stdout}"
+    assert_eq!(
+        text(&output.stdout),
+        "i.ts(1,19): error TS2307: Cannot find module './c' or its corresponding type declarations.\n"
     );
     assert_eq!(output.status.code(), Some(1));
     let _ = std::fs::remove_dir_all(&dir);
@@ -799,5 +794,234 @@ fn check_refuses_a_path_of_the_library() {
         text(&output.stderr)
     );
     assert_eq!(output.status.code(), Some(1));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// INT-003 (I-053): the command line resolves as the API does. A relative
+// import names the `.ts` file of the module `resolve_relative` gives, by the
+// exact case of its name, with a `.ts` or `.subm` extension or a trailing
+// `/` dropped; a bare one names a package of the runtime's declarations. No
+// `node_modules`, `package.json`, directory index, other extension or JSON
+// file is read. The base resolved `foo`, `./d.json`, `./lib` and `./c.js`
+// through the pin's Node resolution, and refused `./b.ts`, `./b.subm` and
+// `./b/`.
+#[test]
+fn check_resolves_imports_by_module_path_and_package_name() {
+    let dir = project(&[
+        (
+            "a.ts",
+            "import { b } from \"./b.ts\";\nimport { b as b2 } from \"./b.subm\";\nimport { b as b3 } from \"./b/\";\nimport { d } from \"./sub/d\";\nimport { readText } from \"submilli:fs\";\nconst n: number = b + b2 + b3 + d;\nconsole.log(n, readText);\nexport {};\n",
+        ),
+        ("b.ts", "export const b: number = 1;\n"),
+        (
+            "sub/d.ts",
+            "import { b } from \"../b\";\nexport const d: number = b;\n",
+        ),
+    ]);
+    let output = run(&dir, &["check", "a.ts"]);
+    assert_eq!(text(&output.stdout), "", "{}", text(&output.stderr));
+    assert_eq!(output.status.code(), Some(0));
+    let _ = std::fs::remove_dir_all(&dir);
+    let dir = project(&[
+        (
+            "a.ts",
+            "import { h } from \"foo\";\nimport { l } from \"./lib\";\nimport { c } from \"./c.js\";\nimport { e } from \"./E\";\nimport { u } from \"../../../../../../../../../../../../../../../../../../../../../../../../../u\";\nconsole.log(h, l, c, e, u);\nexport {};\n",
+        ),
+        (
+            "node_modules/foo/index.d.ts",
+            "export declare function h(): number;\n",
+        ),
+        (
+            "node_modules/foo/package.json",
+            "{\"name\":\"foo\",\"types\":\"index.d.ts\"}\n",
+        ),
+        ("lib/index.ts", "export const l = 1;\n"),
+        ("c.ts", "export const c = 1;\n"),
+        ("e.ts", "export const e = 1;\n"),
+    ]);
+    let output = run(&dir, &["check", "a.ts"]);
+    let stdout = text(&output.stdout);
+    let missing: Vec<&str> = stdout
+        .lines()
+        .map(|line| {
+            assert!(
+                line.contains(": error TS2307: Cannot find module '"),
+                "{line}"
+            );
+            line.split('\'').nth(1).unwrap_or("")
+        })
+        .collect();
+    assert_eq!(missing.len(), 5, "{stdout}");
+    assert_eq!(&missing[..4], ["foo", "./lib", "./c.js", "./E"], "{stdout}");
+    assert_eq!(output.status.code(), Some(1));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// INT-003 (I-053): a declaration file is no Submilli source: it would declare
+// globals and ambient modules the runtime lacks. The command line refuses
+// it as a command line it cannot read; the base checked it.
+#[test]
+fn check_refuses_a_declaration_file() {
+    // The program's own reading decides (review round 3): every spelling of
+    // a declaration file's path, and one a `/// <reference path>` names.
+    let dir = project(&[
+        ("b.ts", "setTimeout(() => {}, 1);\nexport {};\n"),
+        (
+            "g.d.ts",
+            "declare function setTimeout(f: () => void, ms: number): void;\n",
+        ),
+        ("x.d.mts", "export {};\n"),
+        ("x.d.css.ts", "export {};\n"),
+        (
+            "r.ts",
+            "/// <reference path=\"./g.d.ts\" />\nsetTimeout(() => {}, 1);\nexport {};\n",
+        ),
+        ("x.D.ts", "export const v: number = \"s\";\n"),
+    ]);
+    let absolute = format!("{}/g.d.ts/.", dir.display());
+    for (args, file) in [
+        (vec!["b.ts", "g.d.ts"], "g.d.ts"),
+        (vec!["b.ts", "x.d.mts"], "x.d.mts"),
+        (vec!["b.ts", "x.d.css.ts"], "x.d.css.ts"),
+        (vec!["b.ts", "./g.d.ts/."], "g.d.ts"),
+        (vec!["b.ts", "g.d.ts//"], "g.d.ts"),
+        (vec!["b.ts", absolute.as_str()], "g.d.ts"),
+        (vec!["r.ts"], "g.d.ts"),
+        (vec!["g.d.ts", "r.ts"], "g.d.ts"),
+    ] {
+        let mut all = vec!["check"];
+        all.extend(&args);
+        let output = run(&dir, &all);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert_eq!(text(&output.stdout), "", "{args:?}");
+        let stderr = text(&output.stderr);
+        let fix = if args == ["r.ts"] {
+            "remove the `/// <reference path>` at r.ts(1,22)"
+        } else if args == ["g.d.ts", "r.ts"] {
+            "check Submilli sources (`.ts`), and remove the `/// <reference path>` at r.ts(1,22)"
+        } else {
+            "check Submilli sources (`.ts`)"
+        };
+        assert!(
+            stderr.starts_with("submilli-tsc: '")
+                && stderr.contains(&format!(
+                    "{file}' is a declaration file, which no Submilli source is: {fix}\n"
+                )),
+            "{args:?}: {stderr}"
+        );
+    }
+    // `x.D.ts` is no declaration file to the pin: it is checked.
+    let output = run(&dir, &["check", "x.D.ts"]);
+    assert!(
+        text(&output.stdout).contains("error TS2322"),
+        "{}",
+        text(&output.stdout)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// INT-003 (D-139, review round 3): an import through a symbolic link the
+// specifier writes names nothing: `l -> .` made `./l/a`, `./l/l/a`, ... modules
+// without end (two links: about 2^33 paths); the base did the same through
+// the pin's resolver.
+#[cfg(unix)]
+#[test]
+fn check_follows_no_symbolic_link_an_import_writes() {
+    let dir = project(&[
+        (
+            "a.ts",
+            "import \"./l/a\";\nimport \"./m/a\";\nimport { b } from \"./k\";\nexport const x = b;\n",
+        ),
+        ("b.ts", "export const b = 1;\n"),
+    ]);
+    std::os::unix::fs::symlink(".", dir.join("l")).unwrap();
+    std::os::unix::fs::symlink(".", dir.join("m")).unwrap();
+    std::os::unix::fs::symlink("b.ts", dir.join("k.ts")).unwrap();
+    let started = std::time::Instant::now();
+    let output = run(&dir, &["check", "a.ts"]);
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
+    let stdout = text(&output.stdout);
+    let missing: Vec<&str> = stdout
+        .lines()
+        .filter(|line| line.contains("Cannot find module"))
+        .map(|line| line.split('\'').nth(1).unwrap_or(""))
+        .collect();
+    assert_eq!(missing, ["./l/a", "./m/a", "./k"], "{stdout}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// INT-003 (D-139, review round 1): an import does not reach what the command
+// line refuses as a root, a declaration file, nor a path the program reads as
+// another (`\` is `/` to it); a directory the specifier writes has the case
+// of the file system's. The base resolved `./c.d`, `./c.d.ts` and `./Sub/z`
+// (on a file system that ignores case).
+#[test]
+fn check_imports_no_declaration_file_and_writes_directories_in_their_case() {
+    let dir = project(&[
+        (
+            "a.ts",
+            "import { f } from \"./c.d\";\nimport { g } from \"./c.d.ts\";\nimport { h } from \"./x.d.css\";\nimport { z } from \"./Sub/z\";\nimport { v } from \"./a\\\\b\";\nconsole.log(f, g, h, z, v);\nexport {};\n",
+        ),
+        (
+            "c.d.ts",
+            "export function f(): number;\nexport const g: number;\n",
+        ),
+        ("x.d.css.ts", "export const h: number;\n"),
+        ("sub/z.ts", "export const z = 1;\n"),
+        ("a/b.ts", "export const v = 1;\n"),
+    ]);
+    let output = run(&dir, &["check", "a.ts"]);
+    let stdout = text(&output.stdout);
+    let missing: Vec<&str> = stdout
+        .lines()
+        .map(|line| {
+            assert!(
+                line.contains(": error TS2307: Cannot find module '"),
+                "{line}"
+            );
+            line.split('\'').nth(1).unwrap_or("")
+        })
+        .collect();
+    assert_eq!(
+        missing,
+        ["./c.d", "./c.d.ts", "./x.d.css", "./Sub/z", "./a\\b"],
+        "{stdout}"
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// INT-003 (D-139, review round 2): the target's file name is the
+// specifier's even where it names the importer's directory (`../w` of
+// `w/a.ts`), so a file of another case (`W.ts`) or a declaration file read
+// under another case (`c.d.ts` as `../c.D`) is not reached.
+#[test]
+fn check_writes_a_file_that_names_the_importers_directory_in_its_case() {
+    let dir = project(&[
+        ("W.ts", "export const W: number = 1;\n"),
+        (
+            "w/a.ts",
+            "import { W } from \"../w\";\nconsole.log(W);\nexport {};\n",
+        ),
+        (
+            "c.d.ts",
+            "declare global { var GG: number; }\nexport declare const g: number;\n",
+        ),
+        (
+            "c.D/a.ts",
+            "import { g } from \"../c.D\";\nconsole.log(g);\nexport {};\n",
+        ),
+    ]);
+    for (root, specifier) in [("w/a.ts", "../w"), ("c.D/a.ts", "../c.D")] {
+        let output = run(&dir, &["check", root]);
+        let stdout = text(&output.stdout);
+        assert!(
+            stdout.contains(&format!(
+                "error TS2307: Cannot find module '{specifier}' or its corresponding type declarations."
+            )),
+            "{root}: {stdout}"
+        );
+        assert_eq!(output.status.code(), Some(1), "{root}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

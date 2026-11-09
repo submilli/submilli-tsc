@@ -16,9 +16,10 @@
 //! program of the caller's sources, the check, the diagnostic projection),
 //! `global_scope` (the global scope rendered from the runtime's
 //! `PackageDeclaration`s, INT-002), `unavailable` (the names only the
-//! checker may use), `lowering` (to the contract's `TypedAst`), `memory_fs`
-//! (the sources in memory, D-006) and `compile_thread` (the compile thread
-//! and the one panic backstop).
+//! checker may use), `modules` (Submilli's module resolution and the
+//! import checks, INT-003), `lowering` (to the contract's `TypedAst`),
+//! `memory_fs` (the sources in memory, D-006) and `compile_thread` (the
+//! compile thread and the one panic backstop).
 //!
 //! The crates, from the bottom: `submilli_tsc_core`, `submilli_tsc_syntax`,
 //! `submilli_tsc_binder`, `submilli_tsc_program`, `submilli_tsc_checker`
@@ -60,6 +61,7 @@ pub mod frontend;
 mod global_scope;
 mod lowering;
 mod memory_fs;
+mod modules;
 pub mod prelude;
 mod sources;
 mod syntax_tree;

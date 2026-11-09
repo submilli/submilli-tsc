@@ -121,7 +121,13 @@ pub fn load_program(options: ProgramOptions) -> Result<Program, ProgramFailure> 
     load_program_with_budget(options, Budget::new())
 }
 
-fn load_program_with_budget(
+/// [`load_program`] with `budget`, whose limits may be lower than the
+/// product's.
+///
+/// # Errors
+///
+/// The program's one failure, at `Parse`.
+pub(crate) fn load_program_with_budget(
     options: ProgramOptions,
     budget: Budget,
 ) -> Result<Program, ProgramFailure> {

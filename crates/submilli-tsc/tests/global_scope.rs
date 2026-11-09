@@ -2102,9 +2102,11 @@ fn a_read_only_collection_without_its_view_is_an_unknown_type() {
 
 #[test]
 fn packages_are_ambient_modules_as_the_pin_finds_them() {
-    // `^/x` is rooted for the pin, which finds no ambient module of it: its
-    // types are unknown. `a:b` and `web://host/x` are neither relative nor
-    // rooted: they are modules a program imports.
+    // `^/x` is rooted for the pin, which finds no ambient module of it: it
+    // is a module file the resolver names by its exact name (INT-003, D-138;
+    // its types were unknown before, I-031), and so is the module that
+    // imports from it. `a:b` and `web://host/x` are neither relative nor
+    // rooted: they are ambient modules a program imports.
     let mut rooted = PackageDeclaration::with_package("^/x");
     rooted.types.insert(
         "T".to_string(),
@@ -2120,14 +2122,17 @@ fn packages_are_ambient_modules_as_the_pin_finds_them() {
         )],
     );
     let found = infer_with(
-        "import { f } from \"@acme/uses\";\nf(5);\n",
+        "import { f } from \"@acme/uses\";\nf(5);\nf({ a: 1 });\n",
         vec![uses],
         &[rooted],
     )
     .unwrap();
-    assert!(
-        has(&found, "is not assignable to parameter", "5"),
-        "{found:?}"
+    assert_eq!(
+        found,
+        [(
+            "Argument of type 'number' is not assignable to parameter of type 'T'.".to_string(),
+            "5".to_string()
+        )]
     );
     for name in ["a:b", "web://host/x"] {
         let package = package_of(name, vec![function(name, "g", Vec::new(), Type::Number)]);

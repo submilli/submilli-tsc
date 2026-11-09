@@ -14,11 +14,19 @@
 //!   what upstream's checker knows without a declaration (`internal`);
 //! - `package.<nnn>.<name>.d.ts`: one ambient module per importable package (the
 //!   caller's packages but the prelude) and per type-only transitive one,
-//!   in the order of their names.
+//!   in the order of their names; for a name the pin finds no ambient module
+//!   of (a pattern, a rooted path), or a module that imports from a package
+//!   of a rooted name (the pin resolves no relative import of an ambient
+//!   module), a module file instead, which the program's resolver names by
+//!   the package's exact name ([`GlobalScope::package_files`], `modules`,
+//!   D-138). A name upstream
+//!   reads as a relative specifier (`./x`), which no program imports, and the
+//!   empty name, which the pin never resolves, are not rendered.
 //!
 //! The side table (`entries`) leads from a rendered declaration back to its
-//! entry. Importing a type-only package, or `submilli:prelude`, is INT-003's
-//! (rows `type-only-transitive`, `static-esm`).
+//! entry. An import of a type-only package is STC0028 and `submilli:prelude`
+//! is no module a program imports (`modules`, INT-003; rows
+//! `type-only-transitive`, `static-esm`).
 
 #![deny(
     clippy::unwrap_used,
@@ -54,7 +62,7 @@ mod render;
 mod round_trip_tests;
 mod runtime;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use submilli_tsc_contract::PackageDeclaration;
 use submilli_tsc_contract::compiler_error::{CompilerFailure, CompilerStage};
@@ -65,7 +73,7 @@ pub(crate) use internal::{CHECKER_ONLY, PLACEHOLDER_PREFIX};
 pub(crate) use names::RESERVED_PREFIX;
 pub(crate) use runtime::{RuntimeDeclarations, stdlib};
 
-use render::{HOST_PACKAGES, Renderer};
+use render::{HOST_PACKAGES, ModuleForm, Renderer};
 
 /// The directory of the rendered library files.
 pub(crate) const LIBRARY_DIRECTORY: &str = "submilli:///declarations";
@@ -96,6 +104,11 @@ pub(crate) struct DeclarationFile {
 pub(crate) struct GlobalScope<'d> {
     files: Vec<DeclarationFile>,
     entries: Entries<'d>,
+    /// The packages rendered as module files, by exact name, with their
+    /// files' program paths (in the port form).
+    package_files: BTreeMap<String, String>,
+    /// The type-only packages' names.
+    type_only: Vec<&'d str>,
 }
 
 impl<'d> GlobalScope<'d> {
@@ -135,18 +148,17 @@ impl<'d> GlobalScope<'d> {
             .iter()
             .filter_map(|name| by_name.get(name).copied())
             .collect();
-        // A name the pin finds no ambient module of (relative, rooted or a
-        // pattern) is not rendered, and a reference to its types is an
-        // unknown type.
+        // A name upstream reads as a relative specifier, or the empty one,
+        // is not rendered, and a reference to its types is an unknown type.
         // A type-only package's module declares its types only: no program
-        // imports its values (upstream: "not a dependency"; importing its
-        // types is INT-003's, row `type-only-transitive`).
+        // imports its values (upstream: "not a dependency"; an import of it
+        // is STC0028, `modules`).
         let modules: Vec<(&'d PackageDeclaration, bool)> = by_name
             .values()
             .map(|declaration| (*declaration, false))
             .filter(|(declaration, _)| declaration.package_name != PRELUDE_PACKAGE)
             .chain(type_only.values().map(|declaration| (*declaration, true)))
-            .filter(|(declaration, _)| is_ambient_module_name(&declaration.package_name))
+            .filter(|(declaration, _)| is_importable_name(&declaration.package_name))
             .collect();
 
         let mut renderer = Renderer::new();
@@ -164,16 +176,21 @@ impl<'d> GlobalScope<'d> {
         let globals = renderer.render_globals(GLOBALS_INDEX, prelude, &host)?;
         renderer.charge_file(&globals)?;
         let mut module_files = Vec::with_capacity(plans.len());
+        let mut package_files = BTreeMap::new();
         for (index, plan) in plans.iter().enumerate() {
-            let text = renderer.render_module(plan)?;
+            let package = plan.declaration.package_name.as_str();
+            let (text, form) = renderer.render_module(plan)?;
             renderer.charge_file(&text)?;
-            module_files.push(DeclarationFile {
-                name: format!(
-                    "package.{index:03}.{}.d.ts",
-                    file_safe(&plan.declaration.package_name)
-                ),
-                text,
-            });
+            let name = format!("package.{index:03}.{}.d.ts", file_safe(package));
+            if form == ModuleForm::File {
+                package_files.insert(
+                    package.to_string(),
+                    submilli_tsc_core::byte_text::port_form_from_utf8(format!(
+                        "{LIBRARY_DIRECTORY}/{name}"
+                    )),
+                );
+            }
+            module_files.push(DeclarationFile { name, text });
         }
         let mut internal = internal::render(&mut renderer, INTERNAL_INDEX, prelude)?;
         renderer.append_placeholders(&mut internal);
@@ -191,7 +208,30 @@ impl<'d> GlobalScope<'d> {
             },
         ];
         files.extend(module_files);
-        Ok(Self { files, entries })
+        Ok(Self {
+            files,
+            entries,
+            package_files,
+            type_only: type_only
+                .keys()
+                .copied()
+                .filter(|name| is_importable_name(name))
+                .collect(),
+        })
+    }
+
+    /// The packages rendered as module files (a name the pin finds no
+    /// ambient module of), by exact name, with their files' program paths:
+    /// what the program's resolver names by a package's name (`modules`).
+    pub(crate) fn package_files(&self) -> &BTreeMap<String, String> {
+        &self.package_files
+    }
+
+    /// The names of the type-only transitive packages a program can
+    /// import (`is_importable_name`): those of the transitive packages that
+    /// no direct package names.
+    pub(crate) fn type_only_packages(&self) -> BTreeSet<&'d str> {
+        self.type_only.iter().copied().collect()
     }
 
     /// The rendered files; a file's index in this list is its index in the
@@ -214,6 +254,13 @@ impl<'d> GlobalScope<'d> {
             .strip_prefix('/')?;
         self.files.iter().position(|file| file.name == name)
     }
+}
+
+/// Whether a program can import a package named `name`: upstream reads a
+/// relative specifier (`./x`, `../x`) as a module of the package, and the
+/// pin never resolves an empty one.
+fn is_importable_name(name: &str) -> bool {
+    !name.is_empty() && !submilli_tsc_contract::source::is_relative_specifier(name)
 }
 
 /// Whether the pin finds an ambient module declared as `name`: not empty,

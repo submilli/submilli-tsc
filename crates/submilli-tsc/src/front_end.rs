@@ -9,8 +9,11 @@
 //! the global scope rendered from the runtime's declarations
 //! (`global_scope`, INT-002); no `lib.*.d.ts` is loaded. Each source is a
 //! root file of the program at a path the front end gives it
-//! ([`SCRIPT_PATH`], or `/<module>.ts` for a package module), so a
-//! package's relative imports resolve between its modules.
+//! ([`SCRIPT_PATH`], or the module table's for a package module,
+//! `modules::ModuleTable`), and the program resolves its imports by
+//! Submilli's rules (`modules`, INT-003): relative ones between a package's
+//! modules by `ModulePath`, any other to a package of the compile by its
+//! exact name.
 //!
 //! The projection of the pin's diagnostics is `sources`' (D-096). A
 //! program that fails at its boundary gives one [`CompileError`] with the
@@ -46,44 +49,16 @@ use crate::frontend::compiler::{ProgramInput, ProgramOptions, new_cached_fs_comp
 use crate::global_scope::{GlobalScope, LIBRARY_DIRECTORY};
 use crate::hashing::KeyedState;
 use crate::memory_fs::MemoryFs;
+use crate::modules::{ModuleTable, Modules, Resolution};
 use crate::prelude::{CompilerOptions, Node, SyntaxKind, Tristate};
 use crate::program::{self, Program};
-use crate::sources::Files;
 pub use crate::sources::SourceModule;
+use crate::sources::{Files, literal_text};
 use crate::syntax_tree::SyntaxTree;
-use submilli_tsc_core::byte_text::{
-    decode_js_string_rune_with_byte_len, port_form_from_utf8, text_byte_offset,
-};
+use submilli_tsc_core::byte_text::{port_form_from_utf8, text_byte_offset};
 
 /// The program path of a script.
 pub const SCRIPT_PATH: &str = "/script.ts";
-
-/// The most segments a package module's name may have (D-097): the
-/// program reads a file's every ancestor directory (its package scope) and
-/// keeps each one's path, work quadratic in a name's depth.
-pub const MAX_MODULE_SEGMENTS: usize = 32;
-
-/// The program path of the package module `module` (`util`,
-/// `internal/math`): `/<module>.ts`. `None` for a module this mapping cannot
-/// give a path of its own until INT-003 resolves modules by `ModulePath`
-/// (D-097): a path that is not package-relative (empty, with an empty, `.`
-/// or `..` segment, a `\` or a `:`), and a name the program would read as a
-/// TypeScript declaration file (a last segment ending in `.d` or holding
-/// `.d.`, as `types.d` or `x.d.css`), or a name of more than
-/// [`MAX_MODULE_SEGMENTS`] segments. The path is in the port form, as a
-/// program names its files (`byte_text::UNIT_MARKER`): an import of the
-/// module, read from the importer's text in that form, finds it.
-pub fn module_path(module: &str) -> Option<String> {
-    let relative = !module.is_empty()
-        && !module.contains(['\\', ':'])
-        && module
-            .split('/')
-            .all(|segment| !matches!(segment, "" | "." | ".."));
-    let shallow = module.split('/').nth(MAX_MODULE_SEGMENTS).is_none();
-    let last = module.rsplit('/').next().unwrap_or(module);
-    let declaration = last.ends_with(".d") || last.contains(".d.");
-    (relative && shallow && !declaration).then(|| port_form_from_utf8(format!("/{module}.ts")))
-}
 
 /// Parses `source` alone: its syntactic diagnostics and the module
 /// specifiers of its top-level import declarations, in order.
@@ -98,7 +73,7 @@ pub fn parse(source: &str, file: FileId) -> Result<(SyntaxTree, Vec<Diagnostic>)
         text: source,
     };
     let modules = [module];
-    let options = program_options(&modules, Library::None)?;
+    let options = program_options(&modules, Library::None, &Rc::default())?;
     let program = boundary::load_program(options).map_err(|failure| located(failure, &modules))?;
     let read = boundary::read_program(&program, CompilerStage::Parse, |program| {
         parsed_facts(program, &modules)
@@ -121,10 +96,12 @@ fn parsed_facts(
 }
 
 /// Checks `modules` as one program and lowers it for `package_name`, whose
-/// modules other than the root are `internal_modules` (none for a script):
-/// the diagnostics of the check (not the syntactic ones, which are the
-/// parse's), and the typed AST, which is empty, never partial, when the
-/// check or the lowering reports an error.
+/// modules other than the root are `internal_modules` (none for a script),
+/// with `table` the modules' program paths (empty for a script): the
+/// diagnostics of the check (not the syntactic ones, which are the
+/// parse's), then the STC0027 errors and the import checks (`modules`),
+/// and the typed AST, which is empty, never partial, when the check or the
+/// lowering reports an error.
 ///
 /// # Errors
 ///
@@ -134,8 +111,10 @@ pub fn check(
     modules: &[SourceModule<'_>],
     internal_modules: &[&ModulePath],
     scope: &GlobalScope<'_>,
+    table: ModuleTable,
 ) -> Result<(TypedAst, Vec<Diagnostic>), CompileError> {
-    let options = program_options(modules, Library::Declarations(scope))?;
+    let resolution = Resolution::new(Modules::Package(table), scope);
+    let options = program_options(modules, Library::Declarations(scope), &resolution)?;
     let checked = boundary::check_program_with_checker(
         options,
         |program, pool, diagnostics| -> Result<_, CompilerFailure> {
@@ -154,6 +133,14 @@ pub fn check(
             let mut projected = files.project_all(&reported)?;
             if !syntax_errors {
                 projected.extend(crate::unavailable::check(program, pool, &files, scope)?);
+                projected.extend(crate::modules::type_only_imports(
+                    &files,
+                    package_name,
+                    &scope.type_only_packages(),
+                )?);
+                if let Some(table) = resolution.table() {
+                    projected.extend(crate::modules::cycle(&files, table)?);
+                }
             }
             if syntax_errors || has_errors(&projected) {
                 return Ok((TypedAst::with_package(package_name), projected));
@@ -202,12 +189,14 @@ pub(crate) fn submilli_options() -> CompilerOptions {
     }
 }
 
-/// The options of a program of `modules` in `submilli` mode.
+/// The options of a program of `modules` in `submilli` mode, which
+/// resolves its imports through `resolution` (`modules`).
 pub(crate) fn program_options(
     modules: &[SourceModule<'_>],
     library: Library<'_, '_>,
+    resolution: &Rc<Resolution>,
 ) -> Result<ProgramOptions, CompilerFailure> {
-    program_options_with(modules, library, submilli_options())
+    program_options_with(modules, library, submilli_options(), resolution)
 }
 
 /// [`program_options`] with `compiler_options`.
@@ -215,6 +204,7 @@ pub(crate) fn program_options_with(
     modules: &[SourceModule<'_>],
     library: Library<'_, '_>,
     compiler_options: CompilerOptions,
+    resolution: &Rc<Resolution>,
 ) -> Result<ProgramOptions, CompilerFailure> {
     let declarations = match library {
         Library::None => &[][..],
@@ -248,7 +238,7 @@ pub(crate) fn program_options_with(
         config: Rc::new(input),
         typings_location: String::new(),
         project_name: String::new(),
-        create_module_resolver: None,
+        create_module_resolver: Some(resolution.factory()),
         skip_module_resolution: matches!(library, Library::None),
     })
 }
@@ -264,94 +254,6 @@ fn import_specifiers(ast: &Ast, root: Node) -> Vec<String> {
         .filter(|specifier| specifier.kind(ast) == SyntaxKind::StringLiteral)
         .map(|specifier| literal_text(specifier.text(ast)))
         .collect()
-}
-
-/// Upstream's escape of a lone surrogate in literal text (its
-/// `literal_units`): the marker, then the code point naming the surrogate.
-const LITERAL_MARKER: char = '\u{10FFFE}';
-/// The code point after [`LITERAL_MARKER`] that names U+D800.
-const LITERAL_SURROGATE_BASE: u32 = 0x10_0000;
-const SURROGATES: std::ops::RangeInclusive<u32> = 0xD800..=0xDFFF;
-const HIGH_SURROGATES: std::ops::RangeInclusive<u32> = 0xD800..=0xDBFF;
-const LOW_SURROGATES: std::ops::RangeInclusive<u32> = 0xDC00..=0xDFFF;
-
-/// The value of a string literal, given in the port form, as upstream's
-/// lexer writes literal text: each lone surrogate as [`LITERAL_MARKER`] and
-/// the code point naming it, a low half after a lone high half joined into
-/// one character, and a genuine [`LITERAL_MARKER`] written twice (upstream's
-/// `push_lone_surrogate` and `push_literal_char`). An import specifier is
-/// this text, so the facade classifies imports as upstream does.
-pub fn literal_text(port: &str) -> String {
-    let mut out = String::with_capacity(port.len());
-    let mut rest = port;
-    while !rest.is_empty() {
-        let (rune, size, _) = decode_js_string_rune_with_byte_len(rest);
-        let Some(after) = rest.get(size..).filter(|_| size > 0) else {
-            break;
-        };
-        rest = after;
-        if SURROGATES.contains(&rune) {
-            push_lone_surrogate(&mut out, rune);
-        } else {
-            push_literal_char(
-                &mut out,
-                char::from_u32(rune).unwrap_or(char::REPLACEMENT_CHARACTER),
-            );
-        }
-    }
-    out
-}
-
-/// Upstream's `push_lone_surrogate` for the surrogate `unit`.
-fn push_lone_surrogate(out: &mut String, unit: u32) {
-    let named = unit
-        .checked_sub(0xD800)
-        .and_then(|offset| LITERAL_SURROGATE_BASE.checked_add(offset))
-        .and_then(char::from_u32)
-        .unwrap_or(char::REPLACEMENT_CHARACTER);
-    if LOW_SURROGATES.contains(&unit)
-        && let Some(high) = trailing_high_surrogate(out)
-        && let Ok(low) = u16::try_from(unit)
-        && let Some(Ok(pair)) = char::decode_utf16([high, low]).next()
-    {
-        // Drop the marker and the name the high half was written as.
-        out.pop();
-        out.pop();
-        push_literal_char(out, pair);
-        return;
-    }
-    out.push(LITERAL_MARKER);
-    out.push(named);
-}
-
-/// Upstream's `trailing_high_surrogate`: the lone high surrogate that ends
-/// `out`, named after an odd run of markers.
-fn trailing_high_surrogate(out: &str) -> Option<u16> {
-    let mut tail = out.chars().rev();
-    let high = tail.next().and_then(named_surrogate)?;
-    if !HIGH_SURROGATES.contains(&u32::from(high)) {
-        return None;
-    }
-    let markers = tail.take_while(|c| *c == LITERAL_MARKER).count();
-    (markers & 1 == 1).then_some(high)
-}
-
-/// Upstream's `push_literal_char`: `c`, with [`LITERAL_MARKER`] escaped.
-fn push_literal_char(out: &mut String, c: char) {
-    out.push(c);
-    if c == LITERAL_MARKER {
-        out.push(LITERAL_MARKER);
-    }
-}
-
-/// Upstream's `named_surrogate`: the surrogate a code point after
-/// [`LITERAL_MARKER`] names.
-fn named_surrogate(named: char) -> Option<u16> {
-    u32::from(named)
-        .checked_sub(LITERAL_SURROGATE_BASE)
-        .and_then(|offset| offset.checked_add(0xD800))
-        .filter(|unit| SURROGATES.contains(unit))
-        .and_then(|unit| u16::try_from(unit).ok())
 }
 
 /// A program failure as the caller's: its span, which names a file of the
@@ -401,40 +303,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_package_module_has_a_path_below_the_root() {
-        assert_eq!(module_path("lib").as_deref(), Some("/lib.ts"));
-        assert_eq!(
-            module_path("internal/math").as_deref(),
-            Some("/internal/math.ts")
-        );
-        assert_eq!(module_path("a.d/b").as_deref(), Some("/a.d/b.ts"));
-        assert_eq!(module_path("data.json").as_deref(), Some("/data.json.ts"));
-        let deepest = vec!["d"; MAX_MODULE_SEGMENTS].join("/");
-        assert_eq!(module_path(&deepest), Some(format!("/{deepest}.ts")));
-        assert_eq!(module_path(&format!("{deepest}/m")), None);
-        assert_eq!(
-            module_path("a\u{FDD0}b").as_deref(),
-            Some("/a\u{FDD0}\u{FDD0}b.ts")
-        );
-        for unsupported in [
-            "",
-            "/lib",
-            "lib/",
-            "a//b",
-            "./lib",
-            "../lib",
-            "a/../b",
-            "a\\b",
-            "c:lib",
-            "types.d",
-            "x/types.d",
-            "x.d.css",
-        ] {
-            assert_eq!(module_path(unsupported), None, "{unsupported:?}");
-        }
-    }
-
-    #[test]
     fn a_program_offset_is_a_byte_offset_of_the_callers_text() {
         assert_eq!(byte_offset("a\u{FDD0}b", 7), Some(4));
         assert_eq!(byte_offset("a\u{FDD0}b", u32::MAX), None);
@@ -448,8 +316,10 @@ mod tests {
             text: "export {};",
         };
         let modules = [module];
-        let program =
-            boundary::load_program(program_options(&modules, Library::None).unwrap()).unwrap();
+        let program = boundary::load_program(
+            program_options(&modules, Library::None, &Rc::default()).unwrap(),
+        )
+        .unwrap();
         assert!(Files::of(&program, &modules, CompilerStage::Parse).is_ok());
         let missing = SourceModule {
             path: "/missing.ts",
@@ -468,31 +338,5 @@ mod tests {
             ),
             "{failure:?}"
         );
-    }
-
-    #[test]
-    fn literal_text_is_upstreams() {
-        // Upstream's lexer: `"\uD800x"` is the marker, the name of U+D800
-        // and `x`; a genuine marker is doubled; halves join.
-        let lone = format!(
-            "{}x",
-            submilli_tsc_core::byte_text::encode_js_string_rune(0xD800)
-        );
-        assert_eq!(literal_text(&lone), "\u{10FFFE}\u{100000}x");
-        let low = submilli_tsc_core::byte_text::encode_js_string_rune(0xDFFF);
-        assert_eq!(literal_text(&low), "\u{10FFFE}\u{1007FF}");
-        let halves = format!(
-            "{}{}",
-            submilli_tsc_core::byte_text::encode_js_string_rune(0xD83D),
-            submilli_tsc_core::byte_text::encode_js_string_rune(0xDE00)
-        );
-        assert_eq!(literal_text(&halves), "\u{1F600}");
-        assert_eq!(literal_text("a\u{10FFFE}"), "a\u{10FFFE}\u{10FFFE}");
-        assert_eq!(
-            literal_text(&port_form_from_utf8("\u{FDD0}".to_string())),
-            "\u{FDD0}"
-        );
-        assert_eq!(literal_text("submilli:fs"), "submilli:fs");
-        assert_eq!(literal_text(""), "");
     }
 }

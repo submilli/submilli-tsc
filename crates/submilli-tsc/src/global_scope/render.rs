@@ -308,6 +308,10 @@ pub(super) struct Renderer<'d> {
     imported: BTreeMap<&'d str, String>,
     imports: String,
     import_count: usize,
+    /// Whether the module being rendered imports from a package whose name
+    /// the pin reads as relative (a rooted path), which an ambient module
+    /// cannot (the pin collects no relative import of an ambient module).
+    imports_relative: bool,
     /// Whether an alias's body is a template substitution TypeScript takes,
     /// per placed alias, as many templates may name one.
     template_aliases: BTreeMap<AliasNode<'d>, bool>,
@@ -316,6 +320,16 @@ pub(super) struct Renderer<'d> {
     entries: Entries<'d>,
     /// Bytes of the files rendered so far and of the side table's paths.
     charged: usize,
+}
+
+/// How a package's module is rendered ([`Renderer::render_module`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ModuleForm {
+    /// `declare module "<name>" { … }`, which the checker finds by name.
+    Ambient,
+    /// A module file, which the program's resolver names by the package's
+    /// exact name.
+    File,
 }
 
 /// The ambient module of one package: its file, its declaration, whether
@@ -348,6 +362,7 @@ impl<'d> Renderer<'d> {
             imported: BTreeMap::new(),
             imports: String::new(),
             import_count: 0,
+            imports_relative: false,
             template_aliases: BTreeMap::new(),
             comparison_steps: std::cell::Cell::new(0),
             entries: Entries::default(),
@@ -672,16 +687,22 @@ impl<'d> Renderer<'d> {
         Ok(out)
     }
 
-    /// The file of the ambient module `plan`.
+    /// The file of the module `plan`, and its form: an ambient module of
+    /// the package's name where the pin finds an ambient module of the name
+    /// and the module imports from no package whose name the pin reads as
+    /// relative, else a module file of the same declarations, which the
+    /// program's resolver names by the package's exact name (`modules`,
+    /// D-138).
     pub(super) fn render_module(
         &mut self,
         plan: &ModulePlan<'d>,
-    ) -> Result<String, CompilerFailure> {
+    ) -> Result<(String, ModuleForm), CompilerFailure> {
         let declaration = plan.declaration;
         let package = declaration.package_name.as_str();
         let ctx = Context::module(plan.file);
         self.imported.clear();
         self.imports.clear();
+        self.imports_relative = false;
         let mut out = String::new();
         for (key, symbol) in module_types(declaration) {
             if !exported_as_is(key, symbol, plan.types_only) {
@@ -738,14 +759,26 @@ impl<'d> Renderer<'d> {
             self.value_declaration(&mut out, &local, symbol, scope, &ctx)?;
             export_alias(&mut out, &local, name);
         }
-        let mut module = String::from("declare module ");
-        names::string_literal(&mut module, package);
         // Not an export context: only what is marked `export` is exported.
-        module.push_str(" {\nexport {};\n");
+        let form = if super::is_ambient_module_name(package) && !self.imports_relative {
+            ModuleForm::Ambient
+        } else {
+            ModuleForm::File
+        };
+        let ambient = form == ModuleForm::Ambient;
+        let mut module = String::new();
+        if ambient {
+            module.push_str("declare module ");
+            names::string_literal(&mut module, package);
+            module.push_str(" {\n");
+        }
+        module.push_str("export {};\n");
         module.push_str(&self.imports);
         module.push_str(&out);
-        module.push_str("}\n");
-        Ok(module)
+        if ambient {
+            module.push_str("}\n");
+        }
+        Ok((module, form))
     }
 
     /// The global namespace rendered as `local` (see
@@ -2450,6 +2483,7 @@ impl<'d> Renderer<'d> {
         line.push_str(" } from ");
         names::string_literal(&mut line, package);
         line.push_str(";\n");
+        self.imports_relative |= crate::frontend::tspath::is_external_module_name_relative(package);
         self.import_count = self.import_count.saturating_add(1);
         self.charge(line.len())?;
         self.imports.push_str(&line);
@@ -2930,7 +2964,7 @@ fn exported_as_is(key: &str, symbol: &TypeSymbol, types_only: bool) -> bool {
 /// `export { local as "name" };` when a declaration exported as `local`
 /// has another name of its own. A name `default` is not exported: it would
 /// be the module's default export, which a caller's name is not (row
-/// `default-import-namespace`, INT-003; I-039).
+/// `default-import-namespace`, INT-013; I-039).
 fn export_alias(out: &mut String, local: &str, name: &str) {
     if local == name || name == "default" {
         return;

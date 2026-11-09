@@ -25,9 +25,10 @@ use super::{Entry, GlobalScope, RuntimeDeclarations, Symbol, path_of};
 use crate::ast::Ast;
 use crate::boundary;
 use crate::checker::Checker;
-use crate::front_end::{Library, literal_text, program_options};
+use crate::front_end::{Library, program_options};
 use crate::prelude::{Node, SignatureKind, SymbolId, SyntaxKind, TypeFlags, TypeId};
 use crate::program::{self, CheckerPool, Program};
+use crate::sources::literal_text;
 
 /// A lowered member signature: generics, parameters (name, type, optional,
 /// rest), return type and predicate.
@@ -1392,7 +1393,8 @@ fn round_trip_with(
         file: submilli_tsc_contract::FileId(0),
         text: "export {};",
     };
-    let options = program_options(&[script], Library::Declarations(&scope)).unwrap();
+    let resolution = crate::modules::Resolution::new(crate::modules::Modules::default(), &scope);
+    let options = program_options(&[script], Library::Declarations(&scope), &resolution).unwrap();
     let program: Program = boundary::load_program(options).unwrap();
     let ast = program.ast();
     let mut pool = CheckerPool::new(&program);
@@ -2202,6 +2204,7 @@ fn library_diagnostics(
             skip_default_lib_check: crate::prelude::Tristate::False,
             ..crate::front_end::submilli_options()
         },
+        &crate::modules::Resolution::new(crate::modules::Modules::default(), &scope),
     )
     .unwrap();
     boundary::check_program(options, |program, diagnostics| {

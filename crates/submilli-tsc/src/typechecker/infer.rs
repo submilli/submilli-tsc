@@ -13,8 +13,8 @@
 //! are the global scope (`global_scope`): the prelude and the host packages
 //! among them are global, every other is importable by its name, and the
 //! transitive ones resolve as types; as upstream's, inference fails without
-//! `submilli:prelude`. Until INT-003 a package's modules import each other
-//! through this compiler's module resolution, and until INT-007 a package's
+//! `submilli:prelude`. A package's modules import each other by
+//! `ModulePath` (`modules`, INT-003), and until INT-007 a package's
 //! declaration is the empty one of its name.
 
 #![deny(
@@ -44,8 +44,8 @@ use submilli_tsc_contract::{
 };
 
 use crate::front_end::{self, SCRIPT_PATH, SourceModule};
-use crate::frontend::tspath::to_file_name_lower_case;
 use crate::global_scope::GlobalScope;
+use crate::modules::ModuleTable;
 use crate::syntax_tree::SyntaxTree;
 
 pub use submilli_tsc_contract::typechecker::infer::narrowing;
@@ -110,6 +110,7 @@ pub(crate) fn infer_script(
         }],
         &[],
         &scope,
+        ModuleTable::default(),
     )
 }
 
@@ -213,44 +214,8 @@ fn infer_modules(
                 .map_err(|error| error.into_compiler_failure(CompilerStage::Infer))?;
         }
     }
-    // The program reports names that differ only in case (D-097, STC0026),
-    // by the pin's fold of file names.
-    let mut folded: BTreeMap<String, &ModulePath> = BTreeMap::new();
-    for (path, file, _) in &ordered {
-        if let Some(other) = folded.insert(to_file_name_lower_case(path.as_str()), path) {
-            return Ok(package_diagnostic(
-                package_name,
-                Span::at(*file),
-                format!(
-                    "this compiler cannot check modules whose names differ only in case yet: `{}` and `{}`",
-                    other.as_str(),
-                    path.as_str()
-                ),
-                vec![
-                    "give each module a name that differs from the others in more than case"
-                        .to_string(),
-                ],
-            ));
-        }
-    }
-    let mut paths = Vec::with_capacity(ordered.len());
-    for (path, file, _) in &ordered {
-        let Some(program_path) = front_end::module_path(path.as_str()) else {
-            return Ok(package_diagnostic(
-                package_name,
-                Span::at(*file),
-                format!(
-                    "this compiler cannot check a module named `{}` yet",
-                    path.as_str()
-                ),
-                vec![format!(
-                    "name modules with package-relative paths of at most {} segments whose last segment does not end in `.d` or hold `.d.`",
-                    front_end::MAX_MODULE_SEGMENTS
-                )],
-            ));
-        };
-        paths.push(program_path);
-    }
+    // Every module's program path, by Submilli's rules (`modules`, D-135).
+    let (table, paths) = ModuleTable::package_with_paths(ordered.iter().map(|(path, _, _)| *path));
     let mut source_modules = Vec::with_capacity(ordered.len());
     for (path, (_, file, _)) in paths.iter().zip(&ordered) {
         let source = sources
@@ -274,8 +239,13 @@ fn infer_modules(
     let packages: Vec<&PackageDeclaration> = external_packages.values().collect();
     let transitive: Vec<&PackageDeclaration> = transitive_packages.values().collect();
     let scope = GlobalScope::new(&packages, &transitive)?;
-    let (typed_ast, diagnostics) =
-        front_end::check(package_name, &source_modules, &internal_modules, &scope)?;
+    let (typed_ast, diagnostics) = front_end::check(
+        package_name,
+        &source_modules,
+        &internal_modules,
+        &scope,
+        table,
+    )?;
     Ok((
         typed_ast,
         PackageDeclaration::with_package(package_name),
@@ -284,9 +254,7 @@ fn infer_modules(
 }
 
 /// The result of a package that fails before it is checked: one error at
-/// `span`, `Span::at(FileId(0))` as upstream reports a missing root module,
-/// or the start of the module whose name this compiler cannot check
-/// (STC0026, D-097).
+/// `span`, `Span::at(FileId(0))` as upstream reports a missing root module.
 fn package_diagnostic(
     package_name: &str,
     span: Span,

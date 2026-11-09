@@ -1,5 +1,11 @@
 //! The boundary on real programs: files on disk, the command line's options
-//! and library (`submilli` mode, the runtime's declarations).
+//! and library (`submilli` mode, the runtime's declarations). The tests of
+//! module resolution put the pin's Node resolution in place of the command
+//! line's own (`modules`, `pin_options`): they bound the pin's resolver,
+//! which `pin` mode keeps (R-15, D-134), on `node_modules` and
+//! `package.json` files on disk, and show what it keeps of features deleted
+//! elsewhere (`.tsx`, JavaScript and JSON imports), which the command line
+//! showed before INT-003.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -50,6 +56,15 @@ fn options(dir: &std::path::Path) -> ProgramOptions {
         &submilli_tsc_core::hashing::KeyedState::for_tests(),
     )
     .unwrap()
+}
+
+/// [`options`] resolving with the pin's Node resolution in place of the
+/// command line's own (see the module documentation).
+fn pin_options(dir: &std::path::Path) -> ProgramOptions {
+    ProgramOptions {
+        create_module_resolver: None,
+        ..options(dir)
+    }
 }
 
 /// The codes of `diagnostics`.
@@ -359,16 +374,31 @@ fn limit_of<R: std::fmt::Debug>(result: Result<R, ProgramFailure>) -> (CompilerS
 /// stack (`docs/architecture.md`), with the rendered text of the
 /// diagnostics, which locates each one.
 fn check_on_compile_stack(dir: &Source, budget: Budget) -> Result<String, ProgramFailure> {
-    check_on_stack(dir, budget, 16 << 20)
+    check_on_stack_with(dir, budget, 16 << 20, options)
+}
+
+/// [`check_on_compile_stack`] with the pin's resolver ([`pin_options`]).
+fn pin_check_on_compile_stack(dir: &Source, budget: Budget) -> Result<String, ProgramFailure> {
+    check_on_stack_with(dir, budget, 16 << 20, pin_options)
 }
 
 /// `check_on_compile_stack` on a thread of `stack` bytes.
 fn check_on_stack(dir: &Source, budget: Budget, stack: usize) -> Result<String, ProgramFailure> {
+    check_on_stack_with(dir, budget, stack, options)
+}
+
+/// [`check_on_stack`] with the options `make` makes.
+fn check_on_stack_with(
+    dir: &Source,
+    budget: Budget,
+    stack: usize,
+    make: fn(&std::path::Path) -> ProgramOptions,
+) -> Result<String, ProgramFailure> {
     let dir = dir.to_path_buf();
     std::thread::Builder::new()
         .stack_size(stack)
         .spawn(move || {
-            check_program_with_budget(options(&dir), budget, |program, diagnostics| {
+            check_program_with_budget(make(&dir), budget, |program, diagnostics| {
                 let bytes: Rc<RefCell<Vec<u8>>> = Rc::default();
                 let writer: crate::frontend::diagnosticwriter::Writer = bytes.clone();
                 crate::frontend::diagnosticwriter::write_format_diagnostics_to(
@@ -404,7 +434,7 @@ fn a_cycle_of_imports_targets_ends_in_the_nested_resolution_bound() {
         r##"{"name": "p", "imports": {"#a": "#a"}}"##,
     )
     .unwrap();
-    let result = check_on_compile_stack(&dir, Budget::new());
+    let result = pin_check_on_compile_stack(&dir, Budget::new());
     assert_eq!(limit_of(result), (CompilerStage::Parse, message.clone()));
 
     let chain = |length: usize| {
@@ -426,11 +456,11 @@ fn a_cycle_of_imports_targets_ends_in_the_nested_resolution_bound() {
     };
     let long = chain(300);
     assert_eq!(
-        limit_of(check_on_compile_stack(&long, Budget::new())),
+        limit_of(pin_check_on_compile_stack(&long, Budget::new())),
         (CompilerStage::Parse, message)
     );
     let short = chain(20);
-    let text = check_on_compile_stack(&short, Budget::new()).unwrap();
+    let text = pin_check_on_compile_stack(&short, Budget::new()).unwrap();
     assert!(!text.contains("TS2307"), "{text}");
 
     // Each resolution leaves its levels: 30 specifiers that each resolve
@@ -450,7 +480,7 @@ fn a_cycle_of_imports_targets_ends_in_the_nested_resolution_bound() {
         .map(|i| format!("import {{ v as v{i} }} from \"#c{i}\";\n"))
         .collect();
     std::fs::write(many.join("a.ts"), imports).unwrap();
-    let text = check_on_compile_stack(&many, Budget::new()).unwrap();
+    let text = pin_check_on_compile_stack(&many, Budget::new()).unwrap();
     assert!(!text.contains("TS2307"), "{text}");
 }
 
@@ -514,11 +544,11 @@ fn a_fan_out_of_imports_targets_ends_in_the_nested_resolution_bound() {
     };
     let maximum = Bound::NestedModuleResolutions.maximum();
     let message = Bound::NestedModuleResolutions.message(maximum);
-    let text = check_on_compile_stack(&fan_out(3), Budget::new()).unwrap();
+    let text = pin_check_on_compile_stack(&fan_out(3), Budget::new()).unwrap();
     assert!(text.contains("TS2307"), "{text}");
     for steps in [5, 40] {
         assert_eq!(
-            limit_of(check_on_compile_stack(&fan_out(steps), Budget::new())),
+            limit_of(pin_check_on_compile_stack(&fan_out(steps), Budget::new())),
             (CompilerStage::Parse, message.clone())
         );
     }
@@ -544,11 +574,11 @@ fn nested_conditions_meet_the_module_resolution_depth() {
         .unwrap();
         dir
     };
-    let text = check_on_compile_stack(&nested(200), Budget::new()).unwrap();
+    let text = pin_check_on_compile_stack(&nested(200), Budget::new()).unwrap();
     assert!(!text.contains("TS2307"), "{text}");
     let maximum = Bound::ModuleResolutionDepth.maximum();
     assert_eq!(
-        limit_of(check_on_compile_stack(&nested(300), Budget::new())),
+        limit_of(pin_check_on_compile_stack(&nested(300), Budget::new())),
         (
             CompilerStage::Parse,
             Bound::ModuleResolutionDepth.message(maximum)
@@ -595,12 +625,12 @@ fn pattern_targets_meet_the_resolution_name_bytes() {
         with_imports(&format!("#a/{long}"), &array(1_000)),
     ] {
         assert_eq!(
-            limit_of(check_on_compile_stack(&dir, Budget::new())),
+            limit_of(pin_check_on_compile_stack(&dir, Budget::new())),
             (CompilerStage::Parse, message.clone())
         );
     }
     let short_array = with_imports(&format!("#a/{long}"), &array(10));
-    let text = check_on_compile_stack(&short_array, Budget::new()).unwrap();
+    let text = pin_check_on_compile_stack(&short_array, Budget::new()).unwrap();
     assert!(text.contains("TS2307"), "{text}");
 
     // The bytes count within one resolution: 20 specifiers that each make
@@ -610,12 +640,12 @@ fn pattern_targets_meet_the_resolution_name_bytes() {
         .map(|i| format!("import {{ v as v{i} }} from \"#a/{i}{long}\";\n"))
         .collect();
     std::fs::write(many.join("a.ts"), imports).unwrap();
-    let text = check_on_compile_stack(&many, Budget::new()).unwrap();
+    let text = pin_check_on_compile_stack(&many, Budget::new()).unwrap();
     assert_eq!(text.matches("TS2307").count(), 20, "{text}");
 
     let one = with_imports("#a/b", "\"#a/*\": \"./*.ts\"");
     std::fs::write(one.join("b.ts"), "export const v = 1;\n").unwrap();
-    let text = check_on_compile_stack(&one, Budget::new()).unwrap();
+    let text = pin_check_on_compile_stack(&one, Budget::new()).unwrap();
     assert!(!text.contains("TS2307"), "{text}");
 }
 
@@ -671,7 +701,7 @@ fn types_versions_substitutions_meet_the_resolution_name_bytes() {
     let fan_out = source(&format!("import \"pkg/{name}\";\nexport {{}};\n"));
     with_types_versions(&fan_out, &vec!["*"; 2_000]);
     assert_eq!(
-        limit_of(check_on_compile_stack(&fan_out, Budget::new())),
+        limit_of(pin_check_on_compile_stack(&fan_out, Budget::new())),
         (CompilerStage::Parse, message.clone())
     );
 
@@ -691,7 +721,7 @@ fn types_versions_substitutions_meet_the_resolution_name_bytes() {
         )
         .unwrap();
         assert_eq!(
-            limit_of(check_on_compile_stack(&empty, Budget::new())),
+            limit_of(pin_check_on_compile_stack(&empty, Budget::new())),
             (CompilerStage::Parse, message.clone()),
             "{substitution}"
         );
@@ -705,7 +735,7 @@ fn types_versions_substitutions_meet_the_resolution_name_bytes() {
         "export declare const v: number;\n",
     )
     .unwrap();
-    let text = check_on_compile_stack(&one, Budget::new()).unwrap();
+    let text = pin_check_on_compile_stack(&one, Budget::new()).unwrap();
     assert_eq!(text, "");
 
     let long = "x".repeat(30_000);
@@ -715,7 +745,7 @@ fn types_versions_substitutions_meet_the_resolution_name_bytes() {
             .collect::<String>(),
     );
     with_types_versions(&many, &["*"]);
-    let text = check_on_compile_stack(&many, Budget::new()).unwrap();
+    let text = pin_check_on_compile_stack(&many, Budget::new()).unwrap();
     assert_eq!(text.matches("TS2882").count(), 40, "{text}");
 }
 
@@ -758,25 +788,25 @@ fn file_name_casings_meet_the_include_reason_copies() {
         }
         dir
     };
-    let text = check_on_compile_stack(&casings(3, 3), low(1_000)).unwrap();
+    let text = pin_check_on_compile_stack(&casings(3, 3), low(1_000)).unwrap();
     assert!(text.contains("only in casing"), "{text}");
     // The loader's copies end the load; with room for them, the
     // explanations end the program after the check.
     assert_eq!(
-        limit_of(check_on_compile_stack(&casings(50, 50), low(1_000))),
+        limit_of(pin_check_on_compile_stack(&casings(50, 50), low(1_000))),
         (
             CompilerStage::Parse,
             Counter::IncludeReasonCopies.message(1_000)
         )
     );
     assert_eq!(
-        limit_of(check_on_compile_stack(&casings(50, 50), low(4_000))),
+        limit_of(pin_check_on_compile_stack(&casings(50, 50), low(4_000))),
         (
             CompilerStage::Infer,
             Counter::IncludeReasonCopies.message(4_000)
         )
     );
-    assert!(check_on_compile_stack(&casings(50, 50), Budget::new()).is_ok());
+    assert!(pin_check_on_compile_stack(&casings(50, 50), Budget::new()).is_ok());
 }
 
 // One resolution walks the `node_modules` of each ancestor directory, and in
@@ -819,7 +849,7 @@ fn a_resolution_counts_its_names_across_ancestors() {
     )
     .unwrap();
     assert_eq!(
-        limit_of(check_on_compile_stack(&dir, Budget::new())),
+        limit_of(pin_check_on_compile_stack(&dir, Budget::new())),
         (CompilerStage::Parse, message)
     );
     // One ancestor's names are within the bound.
@@ -828,7 +858,7 @@ fn a_resolution_counts_its_names_across_ancestors() {
         format!("import \"pkg/{}\";\nexport {{}};\n", "n".repeat(100)),
     )
     .unwrap();
-    let text = check_on_compile_stack(&dir, Budget::new()).unwrap();
+    let text = pin_check_on_compile_stack(&dir, Budget::new()).unwrap();
     assert!(text.contains("TS2882"), "{text}");
 }
 
@@ -861,10 +891,13 @@ fn a_types_versions_table_counts_at_each_load() {
         .unwrap();
         dir
     };
-    let text = check_on_compile_stack(&table(0, 30), Budget::new()).unwrap();
+    let text = pin_check_on_compile_stack(&table(0, 30), Budget::new()).unwrap();
     assert!(text.contains("TS2882"), "{text}");
     assert_eq!(
-        limit_of(check_on_compile_stack(&table(10_000, 30), Budget::new())),
+        limit_of(pin_check_on_compile_stack(
+            &table(10_000, 30),
+            Budget::new()
+        )),
         (CompilerStage::Parse, message)
     );
     // The lookup that maps the specifier counts the table too: a
@@ -892,12 +925,121 @@ fn a_types_versions_table_counts_at_each_load() {
         dir
     };
     let low = || Budget::with_limits(Limits::PRODUCT.with_bound(Bound::ResolutionNameBytes, 4_096));
-    assert_eq!(check_on_compile_stack(&resolved(0), low()).unwrap(), "");
+    assert_eq!(pin_check_on_compile_stack(&resolved(0), low()).unwrap(), "");
     assert_eq!(
-        limit_of(check_on_compile_stack(&resolved(1_000), low())),
+        limit_of(pin_check_on_compile_stack(&resolved(1_000), low())),
         (
             CompilerStage::Parse,
             Bound::ResolutionNameBytes.message(4_096)
+        )
+    );
+}
+
+/// The pin's diagnostics of `dir/a.ts`.
+fn pin_diagnostics(dir: &std::path::Path) -> Vec<String> {
+    check_program(pin_options(dir), |program, diagnostics| {
+        diagnostics
+            .iter()
+            .map(|diagnostic| {
+                format!(
+                    "TS{}: {}",
+                    diagnostic.code,
+                    diagnostic.formatted_text_or_fail(program.ast())
+                )
+            })
+            .collect()
+    })
+    .unwrap()
+}
+
+// DEL-008 (D-046): the pin's resolution still finds `c.tsx`, which it reports
+// with TS6142 when `jsx` is unset, and does not add to the program; DEL-010
+// (R-13): an imported JS file is untyped (TS7016), and a JSON file keeps the
+// synthetic default rule it shared with JS files (Go `canHaveSyntheticDefault`:
+// an `__esModule` key takes the default away). Before INT-003 the command line
+// showed these; its own resolution reads none of these files (I-053).
+#[test]
+fn the_pins_resolution_keeps_what_deleted_features_shared() {
+    let dir = source(
+        "import { c } from \"./c\";\nimport d from \"./d.json\";\nimport { j } from \"./j\";\nexport const x: number = c + d.a + j;\n",
+    );
+    std::fs::write(dir.join("c.tsx"), "export const c: number = \"x\";\n").unwrap();
+    std::fs::write(dir.join("d.json"), "{ \"__esModule\": true, \"a\": 1 }\n").unwrap();
+    std::fs::write(dir.join("j.js"), "export const j = 1;\n").unwrap();
+    let found = pin_diagnostics(&dir);
+    assert_eq!(found.len(), 3, "{found:?}");
+    assert!(
+        found[0].starts_with("TS6142: Module './c' was resolved to '"),
+        "{found:?}"
+    );
+    assert!(
+        found[0].ends_with("/c.tsx', but '--jsx' is not set."),
+        "{found:?}"
+    );
+    assert!(found[1].starts_with("TS1192: Module '"), "{found:?}");
+    assert!(
+        found[2].starts_with("TS7016: Could not find a declaration file for module './j'. '"),
+        "{found:?}"
+    );
+}
+
+// The crash corpus's `package-json-deep-nesting` and
+// `package-exports-array-of-targets` shapes, which ran through the command
+// line's Node resolution before INT-003 (D-134): a `package.json` value
+// nested just below the JSON decoder's 10,000 levels, which the loader's
+// unmarshalers read (D-079), is read on the compile stack and meets
+// `Bound::ModuleResolutionDepth` when resolved; an `imports` array
+// whose targets name a package whose `exports` array holds 30,000 targets of
+// a 30,000-byte subpath meets `Bound::ResolutionNameBytes`.
+#[test]
+fn the_pins_resolver_ends_on_the_crash_corpus_package_shapes() {
+    let deep = source("import { v } from \"#a\";\nimport { w } from \"#b\";\nexport {};\n");
+    std::fs::write(
+        deep.join("package.json"),
+        format!(
+            "{{\"name\": \"p\", \"imports\": {{\"#a\": {}\"./a.ts\"{}, \"#b\": {}\"./a.ts\"{}}}}}\n",
+            "[".repeat(9_998),
+            "]".repeat(9_998),
+            "{\"x\": ".repeat(9_997),
+            "}".repeat(9_997)
+        ),
+    )
+    .unwrap();
+    let depth = Bound::ModuleResolutionDepth.maximum();
+    assert_eq!(
+        limit_of(pin_check_on_compile_stack(&deep, Budget::new())),
+        (
+            CompilerStage::Parse,
+            Bound::ModuleResolutionDepth.message(depth)
+        )
+    );
+
+    let targets = source(&format!(
+        "import {{ v }} from \"#x/{}\";\nexport {{}};\n",
+        "y".repeat(30_000)
+    ));
+    std::fs::write(
+        targets.join("package.json"),
+        format!(
+            "{{\"imports\": {{\"#x/*\": [{}]}}}}\n",
+            vec!["\"p/*\""; 32].join(", ")
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir_all(targets.join("node_modules/p")).unwrap();
+    std::fs::write(
+        targets.join("node_modules/p/package.json"),
+        format!(
+            "{{\"name\": \"p\", \"exports\": {{\"./*\": [{}]}}}}\n",
+            vec!["\"./*\""; 30_000].join(", ")
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        limit_of(pin_check_on_compile_stack(&targets, Budget::new())),
+        (
+            CompilerStage::Parse,
+            Bound::ResolutionNameBytes.message(Bound::ResolutionNameBytes.maximum())
         )
     );
 }

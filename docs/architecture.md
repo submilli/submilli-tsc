@@ -38,8 +38,14 @@ sources over an in-memory file system (`memory_fs`, D-006) with `submilli`
 mode's options and the global scope rendered from the runtime's
 `PackageDeclaration`s (`global_scope`, INT-002, D-104): the caller's for
 `infer*`, the runtime's own (embedded, `declarations/`) for `compile`'s;
-it checks it through the per-program boundary, reports the names only the
-checker may use (`unavailable`, STC0027, D-106), projects the pin's
+the program resolves its imports by Submilli's rules (`modules`, INT-003,
+D-135: a relative specifier by `ModulePath` to a module of the package, any
+other to a package of the compile by its exact name, nothing else; the
+pin's Node resolution stays the loader's default for `pin` mode only,
+D-134; the command line resolves the same way over its file system, D-139).
+It checks it through the per-program boundary, reports the names only the
+checker may use (`unavailable`, STC0027, D-106) and the import checks
+(`modules`: STC0028 for a type-only package, STC0029 for a cycle), projects the pin's
 diagnostics onto the contract's `Diagnostic` with the caller's file ids
 (D-096), and lowers the checked program (`lowering`), which until INT-004
 expresses no construct and names each one it meets (STC0025, D-095). A
@@ -51,7 +57,9 @@ program failure is one `CompileError`.
 reads (D-009, D-104): a global file of what upstream's `populate_prelude`
 puts in scope, an internal file of what the checker requires and what
 upstream's checker knows of the prelude without a declaration (D-105), and
-one ambient module per importable or type-only package. They are library
+one ambient module per importable or type-only package (a module file
+instead for a name the pin finds no ambient module of, which the resolver
+names by the exact name, D-138). They are library
 files under `submilli:///declarations`, checked with `skipDefaultLibCheck`.
 Its side table (`entries`) leads from a rendered declaration, by file, path
 of names and meaning, back to the declaration entry it stands for, for what
@@ -119,7 +127,7 @@ directory `crates/<package>` with its own `src/lib.rs`, from the bottom:
 | `submilli-tsc-binder` | The binder (`binder`) and its flags | core, syntax |
 | `submilli-tsc-program` | `Program` and its loader (`frontend::compiler`), module resolution (`frontend::module`, `frontend::packagejson`), module specifiers (`modulespecifiers`), the Go `Program` methods and the bind of a program (`program`) | core, syntax, binder |
 | `submilli-tsc-checker` | The checker with type display (`checker`), `evaluator`, `pseudochecker`, the checker's flags, and the checker pool with the diagnostics pipeline (`program`) | core, syntax, binder, program |
-| `submilli-tsc` | The facade: the runtime's API (`compile`, `typechecker::infer` and `SyntaxTree`, at upstream's paths, over the contract's types; behind them `front_end`, `sources` (the caller's sources and the diagnostic projection), `lowering`, `memory_fs` and `compile_thread`), the per-program boundary (`boundary`), the command line, its diagnostic writer, and the modules of the crates below at the paths they had before the split | all of the above |
+| `submilli-tsc` | The facade: the runtime's API (`compile`, `typechecker::infer` and `SyntaxTree`, at upstream's paths, over the contract's types; behind them `front_end`, `sources` (the caller's sources and the diagnostic projection), `modules` (module resolution and the import checks), `lowering`, `memory_fs` and `compile_thread`), the per-program boundary (`boundary`), the command line, its diagnostic writer, and the modules of the crates below at the paths they had before the split | all of the above |
 | `submilli-tsc-conformance` | The dev harness: the baseline writers (`baseline`) and the `baselines`, `soak`, `multi_program` and `program_drop` tests; nothing of it ships | `submilli-tsc` |
 | `submilli-tsc-contract-parity` | The contract parity harness (D-094), its own Cargo workspace, excluded from this one: `Mirror` conversions of every contract type to and from upstream's, round trips on upstream's output and behavior comparisons; nothing of it ships | contract, `submilli-tsc` (tests), upstream `submilli-engine` at the pin |
 

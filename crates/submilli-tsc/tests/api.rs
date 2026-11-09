@@ -629,69 +629,6 @@ fn lowering_errors_follow_the_callers_module_order() {
 }
 
 #[test]
-fn module_names_that_the_program_cannot_hold_apart_are_not_checked() {
-    // One error at the start of the module named (STC0026), no check.
-    let (parsed, diagnostics) = check_package(&[
-        ("lib", "export {};\n"),
-        ("a", "export {};\n"),
-        ("A", "export {};\n"),
-    ]);
-    assert_ne!(parsed[2].1, FileId(0));
-    assert_eq!(
-        diagnostics,
-        [error(
-            Span::at(parsed[2].1),
-            "this compiler cannot check modules whose names differ only in case yet: `a` and `A`",
-            &["give each module a name that differs from the others in more than case"],
-            Vec::new()
-        )]
-    );
-    let (parsed, diagnostics) = check_package(&[
-        ("lib", "export {};\n"),
-        ("types.d", "export function f(): number;\n"),
-    ]);
-    assert_eq!(
-        diagnostics,
-        [error(
-            Span::at(parsed[1].1),
-            "this compiler cannot check a module named `types.d` yet",
-            &[
-                "name modules with package-relative paths of at most 32 segments whose last segment does not end in `.d` or hold `.d.`"
-            ],
-            Vec::new()
-        )]
-    );
-    let (parsed, diagnostics) =
-        check_package(&[("lib", "export {};\n"), ("a/../b", "export {};\n")]);
-    assert_eq!(
-        diagnostics[0].message,
-        "this compiler cannot check a module named `a/../b` yet"
-    );
-    assert_eq!(diagnostics[0].span, Span::at(parsed[1].1));
-    // A name deeper than 32 segments: the program's work per module grows
-    // with the square of its depth.
-    let deepest = vec!["d"; 32].join("/");
-    let (_, diagnostics) = check_package(&[("lib", "export {};\n"), (deepest.as_str(), "")]);
-    assert!(
-        diagnostics
-            .iter()
-            .all(|diagnostic| !diagnostic.message.starts_with("this compiler cannot check")),
-        "{diagnostics:?}"
-    );
-    let too_deep = format!("{}/m", "d/".repeat(100_000).trim_end_matches('/'));
-    let started = std::time::Instant::now();
-    let (parsed, diagnostics) = check_package(&[("lib", "export {};\n"), (too_deep.as_str(), "")]);
-    assert!(started.elapsed() < std::time::Duration::from_secs(20));
-    assert_eq!(diagnostics.len(), 1);
-    assert_eq!(diagnostics[0].span, Span::at(parsed[1].1));
-    assert!(
-        diagnostics[0]
-            .message
-            .starts_with("this compiler cannot check a module named `d/d/")
-    );
-}
-
-#[test]
 fn a_script_is_a_module_not_the_global_scope() {
     // `name` is a global of the library; a module's own `name` is not a
     // redeclaration of it, and a module's interface does not merge with a
@@ -850,37 +787,6 @@ fn a_module_named_with_a_noncharacter_is_imported_by_its_name() {
 }
 
 #[test]
-fn module_names_fold_as_the_pins_file_names() {
-    // The pin lowers each character on its own and keeps U+0130: `İ` and
-    // `i̇` stay apart, while `Σ` and `σ` are one name.
-    let (_, diagnostics) = check_package(&[
-        ("lib", "export {};\n"),
-        ("\u{130}", "export {};\n"),
-        ("i\u{307}", "export {};\n"),
-    ]);
-    assert!(
-        diagnostics
-            .iter()
-            .all(|diagnostic| !diagnostic.message.contains("differ only in case")),
-        "{diagnostics:?}"
-    );
-    let (parsed, diagnostics) = check_package(&[
-        ("lib", "export {};\n"),
-        ("a\u{3A3}", "export {};\n"),
-        ("a\u{3C3}", "export {};\n"),
-    ]);
-    assert_eq!(
-        diagnostics,
-        [error(
-            Span::at(parsed[2].1),
-            "this compiler cannot check modules whose names differ only in case yet: `a\u{3A3}` and `a\u{3C3}`",
-            &["give each module a name that differs from the others in more than case"],
-            Vec::new()
-        )]
-    );
-}
-
-#[test]
 fn a_package_records_its_modules_but_the_root_as_upstream_does() {
     // Upstream's `infer_package_checked` adds each non-root module's exports
     // to `internal_modules`; a module of no statement exports nothing.
@@ -925,45 +831,4 @@ fn a_lone_surrogate_in_a_specifier_is_upstreams_literal_text() {
         parsed.external_imports().unwrap().registry_packages,
         ["\u{10FFFE}\u{100000}x".to_string()].into()
     );
-}
-
-#[test]
-fn relative_specifiers_resolve_as_the_pin_resolves_them_until_int_003() {
-    // Row `module-specifiers` (D-101): the pin's Bundler resolution over
-    // `/<module>.ts`; upstream also accepts `.ts`, `.subm` and a trailing `/`.
-    let cases = [
-        ("./util", None),
-        (
-            "./util.ts",
-            Some(
-                "An import path can only end with a '.ts' extension when 'allowImportingTsExtensions' is enabled.",
-            ),
-        ),
-        (
-            "./util.subm",
-            Some("Cannot find module './util.subm' or its corresponding type declarations."),
-        ),
-        (
-            "./util/",
-            Some("Cannot find module './util/' or its corresponding type declarations."),
-        ),
-    ];
-    for (specifier, expected) in cases {
-        let importer =
-            format!("import {{ v }} from \"{specifier}\";\nexport const w: number = v;\n");
-        let (_, diagnostics) = check_package(&[
-            ("lib", importer.as_str()),
-            ("util", "export const v: number = 1;\n"),
-        ]);
-        let errors: Vec<&str> = diagnostics
-            .iter()
-            .map(|diagnostic| diagnostic.message.as_str())
-            .filter(|message| !message.starts_with("this compiler cannot lower"))
-            .collect();
-        assert_eq!(
-            errors,
-            expected.into_iter().collect::<Vec<_>>(),
-            "{specifier}"
-        );
-    }
 }
