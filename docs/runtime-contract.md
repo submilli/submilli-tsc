@@ -12,13 +12,13 @@ Sections 1 to 9 describe the pin ecfff0c7. They were first surveyed at
 e983a4f3 and re-surveyed at the pin on 2026-11-07 for INT-001, starting from
 section 10, which lists every contract change from e983a4f3 to ecfff0c7
 (read with `git show ecfff0c7:<path>`).
-PENDING UPSTREAM (2026-11-07): SUB-2148 (Todo) plans `TypedAst` fields for
-missing index reads: `IndexAccess.on_missing`, `may_be_missing` on `Let` and
-`Const`, `LocalRef.missing`. They are not at the pin; INT-010 mirrors them
-after a re-pin to a commit that ships them (D-098).
-Correction applied on adoption: spread in call arguments is NOT supported by
-the runtime (spec.md line 975, "Spread arguments at the call site are not
-supported"); see docs/divergences.md row `call-spread`.
+NEXT PIN (2026-11-09, D-126): INT-012 moves the pin to the first upstream
+commit that has SUB-2164 (ordered `TypedAst` side tables). Section 11 lists
+every contract change from ecfff0c7 to 57029ce4; INT-012 surveys the rest and
+folds them into sections 1 to 9. SUB-2148 shipped in a9892b55 as retyping
+plus side tables, not the `on_missing`, `may_be_missing` and `LocalRef.missing`
+fields it planned; spread arguments execute since 6deaa4a9 (SUB-2138), so the
+adoption-time correction about them no longer holds.
 -->
 # Submilli compiler/runtime contract (submilli-public, pin ecfff0c7)
 
@@ -2040,3 +2040,109 @@ number checked again at the pin (the bullets' "§9.1" to "§9.7" mean §10.1 to
   `OmittedString`, `FieldSig.method`, `IndexSignature.key`/flag, two new
   `Type` variants, `RegExpMatchArray`) and the new `TypedAst` fields and
   variants.
+
+## 11. Drift, ecfff0c7 to 57029ce4 (surveyed 2026-11-09)
+
+`ecfff0c7` is an ancestor of `57029ce4` (2026-11-09, "SUB-2142: Support
+TypeScript utility types (#364)", upstream main): 12 commits, no merges.
+1b713324 (SUB-2134), 4411dbc2 (SUB-2135), f8d3e19a (SUB-2133), 1b4bb4bc
+(SUB-2140), f8b559ec (shorter prompt, guidance moved into messages), 6deaa4a9
+(SUB-2138), 9fb6ccb0 (SUB-2146), 167eb88c (SUB-2143), 1597356f (SUB-2147),
+8e1bf74f (SUB-2145), a9892b55 (SUB-2148), 57029ce4 (SUB-2142). Method as in
+§10: `git diff ecfff0c7 57029ce4`, attribution with `git log -S`, lines from
+`git show 57029ce4:<path>`. Design notes: `plans/sub-2142-utility-types.md`,
+`plans/sub-2148-index-reads.md`. The workspace version, `submilli-wasm`,
+`diagnostics.rs`, `compiler_error.rs`, `compiler_limits.rs`, `shape.rs`,
+`type_info.rs`, `span.rs`, `mangle.rs`, `type_walk.rs`, `doc_comment.rs`,
+`rendering.rs` and `lexer.rs` are unchanged. Of the 25 mirrored files, 10 have
+new blobs: `ast.rs`, `lower_local_types.rs`, `package_declaration.rs`,
+`runtime/mcp.rs`, `runtime/tools.rs`, `type_rendering.rs`, `type_size.rs`,
+`typechecker/infer/narrowing.rs`, `typed_ast.rs`, `types.rs`.
+
+**11.1 API.** No public signature changed. `parse_script` is at
+`compile.rs:116`; `infer`, `infer_with_transitive_checked`,
+`infer_package_checked` and `check_declaration_types` moved to
+`typechecker/infer/mod.rs:73, 98, 380, 2006`. New root re-exports:
+`TypeParameterAnnotation` (ast), `GenericParameters` (package_declaration),
+`MaybeMissingLocal` (typed_ast). `ARTIFACT_SCHEMA_VERSION` 16 to 17
+(`crates/submilli-build/src/artifact.rs:42`, 8e1bf74f).
+
+**11.2 `TypedAst`** (`typed_ast.rs`, 1,827 to 1,909 lines).
+
+- `TypedChainPart::Constraint { result_ty, span }` (:306, 8e1bf74f): a view
+  through a proven generic constraint that, unlike `NonNull`, keeps nullish
+  values for a following `?.`.
+- `struct MaybeMissingLocal { message, has_present_flag }` (:894, a9892b55).
+- New fields of `TypedAst` (:931): `call_spread_index_reads`,
+  `call_spread_values`, `tuple_call_spread_sources` (`BTreeSet<ExprId>`,
+  :933, :964, :966, 6deaa4a9; inference builds a synthetic `ArrayLiteral` and
+  `IndexAccess` reads of it); `maybe_missing_locals: HashMap<Span, _>` (:940),
+  `widened_missing_reads: HashMap<ExprId, Type>` (:950), `widened_bindings:
+  HashSet<Span>` (:962) (a9892b55; std hashed collections with `RandomState`,
+  which the mirror cannot copy under D-069: upstream SUB-2164 switches them to
+  ordered maps, D-126); `missing_reads_undefined: BTreeSet<ExprId>` (:956,
+  57029ce4).
+- New methods `written_type` (:1634), `written_binding_type` (:1642).
+- `generics: Vec<String>` became `GenericParameters` in `TypedFunction`
+  (:1135), `TypedClassMethod` (:1454), `TypedInterfaceDecl` (:1468),
+  `TypedInterfaceMember::Method` (:1477), `TypedTypeAliasDecl` (:1524).
+- Same shape, new content: `GenericCall`/`GenericMethodCall` set `is_generic`
+  by `lowers_to_erased_slot` (was a bare `TypeVar`) and `return_cast` by
+  `return_erases_to_object_slot` (`generic.rs:358`); `IndexAccess` on an
+  erased receiver is legal; a missing read that reaches a check is retyped
+  `T | undefined`, as is an unannotated maybe-missing `Let`/`Const`. Codegen
+  decides each read from `source_type`.
+
+**11.3 `Type`** (`types.rs`, 32 to 34 variants). `KeyOf(Box<Type>)` (:453)
+and `IndexedAccess { object, index }` (:458), present only while an operand
+mentions a type parameter and lowered like one. A utility type over a type
+parameter is `AliasRef { mangled: prelude("Partial"), .. }`, so `AliasRef` is
+no longer a recursion back-edge only; a concrete application evaluates (object
+results of `Partial`, `Required`, `Readonly`, `Pick`, `Omit` labelled `Alias`,
+others bare; `Uppercase<string>` is `Alias { Uppercase, [string], ty: string }`).
+New public methods: `holds_undefined` (:481), `has_type_parameter_member`
+(:492), `names_undefined` (:507), `indexed_access` (:530), `indexes_by_name`
+(:540), `lowers_to_erased_slot` (:819), `is_utility_application` (:827),
+`is_type_operator` (:835; the last two call
+`typechecker::infer::utility_types`). `IndexSignature::read_ty` returns `V`,
+not `V | undefined` (:226).
+
+**11.4 `PackageDeclaration`.** `struct GenericParameters { names,
+constraints: Box<BTreeMap<String, Type>> }` (:897) with `Deref<Target =
+[String]>`, `unconstrained`, `IntoIterator`; it serializes as an object, not
+an array. `generics` retyped in `ValueKind::Function` (:874),
+`TypeKind::Interface` (:963), `Alias` (:986), `Class` (:1000),
+`MethodSig.generics` (:1080). The type visitors walk constraints and the new
+variants.
+
+**11.5 Diagnostics.** `Diagnostic` is unchanged. Content: the SUB-2105
+record-read help is removed; f8b559ec moved prompt guidance into messages
+(`parsed_json_read_help`, a "add `| null`" suffix on failed casts of `null`,
+remedies in host errors); new checks use tsc's wording (TS2344 constraints,
+TS2536, TS2502, TS2556 "A spread argument must either have a tuple type or be
+passed to a rest parameter"); `MissingValueError` texts (row missing-value of
+`docs/divergences.md`). The DIA parity table takes these at INT-012's pin.
+
+**11.6 Limits.** `type_size.rs` counts the new variants; `tree_height.rs`
+counts constraint annotations; `substitute_bounds` builds under the type
+budget.
+
+**11.7 Library inputs.** The prelude declares 15 utility aliases with
+self-referencing bodies and constraints (`runtime/prelude/utility_types.rs`;
+`Pick<T, K extends keyof T>`, `Omit<T, K extends string | number>`,
+`Parameters`/`ReturnType<T extends (...args: never[]) => unknown>`, string
+mappings over `S extends string`), and `MissingValueError extends Error`
+(`error.rs:68`). Temporal `from`, `compare` and `equals` take like-type bags
+with an overflow option (f8d3e19a); `RegExpConstructor` gains `@call`
+(1b4bb4bc); `console.log` is `(...rest: unknown[])` (6deaa4a9); stdlib
+declarations change only in the form of `generics`.
+
+**11.8 Runtime semantics.** A read of a missing element or key throws
+`MissingValueError`; writes keep `RangeError`. Spread arguments execute.
+Generic `o[k]` reads and writes go through the record path.
+
+**Effect on this repository** (D-126, D-127). INT-012 mirrors the changed
+files and moves the parity crate, the declarations and the global scope.
+CD-004 narrows to what `Type` still cannot express; CD-007 keeps the comma
+only. INT-004 to INT-007 lower to the new shapes; INT-010 lowers missing
+reads to the shipped tables.
