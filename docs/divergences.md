@@ -5,16 +5,23 @@ the pin (`microsoft/TypeScript@3e9236361fa9`, TypeScript 7.1.0-beta). It covers
 code removed from the repository and every language difference in `submilli`
 mode. `pin` mode has no language differences; see `AGENTS.md` "Two modes".
 
-Sources, in authority order (D-007):
+The target is TypeScript (D-173). A difference from it holds only with an
+operator decision (the operator review below, the O-rows), or as a planned
+refusal (`not-lowered`) or a temporary runtime gap naming the contract
+extension or upstream issue that lifts it. The sources below are evidence,
+not authorities over the language:
 
 1. The runtime: `~/git/submilli/spec.md` (language spec, read 2026-11-07) and
    the behavior of `~/git/submilli-public` at `88625380` (`RT`; the contract
    pin since INT-012, D-126, D-130; `ecfff0c7` from D-081, `e983a4f3`
    before; rows citing `ecfff0c7` or `57029ce4` were true there, and the pin
    moved nothing they say). Compiled programs run there.
-2. Operator decisions recorded in `docs/decisions.md`.
+   It is what the back end runs, so it is the evidence for a runtime gap or
+   a `runtime` row.
+2. Operator decisions recorded in `docs/decisions.md`: the only source of a
+   language difference.
 3. submilli-tsc2's profile (`T2`: `~/git/submilli-tsc2/docs/typescript-differences.md`,
-   `language-profile.md`) where the runtime is silent.
+   `language-profile.md`): history only.
 
 The research that merged these sources, with section references for every row,
 is `docs/research/2026-10-28-divergence-inventory.md`.
@@ -22,8 +29,11 @@ is `docs/research/2026-10-28-divergence-inventory.md`.
 ## How to maintain this list
 
 - Every row has an ID, an owner issue in `docs/plan.md` and a status:
-  `Planned`, `Done` (implemented, tested, owner issue Done) or `Dropped` (with
-  the decision that dropped it).
+  `Planned`, `Done` (implemented, tested, owner issue Done), `Dropped` (with
+  the decision that dropped it) or `Proposed` (a new difference from
+  TypeScript the agent found, such as an unsoundness, awaiting the
+  operator's decision; nothing depends on it, and the compiler keeps
+  TypeScript's behavior until it is approved, D-173).
 - A change that implements, adds, alters or drops a row updates the row in the
   same commit and names the test that proves it. An implemented divergence
   missing from this list is a major review finding.
@@ -549,7 +559,7 @@ rows.
 ## Disagreements
 
 Resolutions of the 26 conflicts between submilli-tsc2 (T2) and the runtime
-(RT) found in the research (`D1` to `D26` there). Rule: D-007.
+(RT) found in the research (`D1` to `D26` there). Rule: D-007, superseded for the language by D-173; each resolution stands as the operator review decided it.
 
 | # | Topic | Resolution | Rows |
 |---|---|---|---|

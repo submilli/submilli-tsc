@@ -32,11 +32,15 @@ Check, in this order:
    docs/divergences.md row; hooks only add diagnostics; each `model` or
    `relax` row has a decision and tests in both modes; the inclusion
    invariant holds (from PRF-000).
-2. Language rows the issue touches: each matches the runtime spec and the
-   runtime's code (cite the section or file:line). A submilli acceptance the
-   runtime cannot execute, or that is unsound, is major. A rejection the
-   runtime accepts needs a decision naming why. An unrecorded divergence or
-   decision is major. Judge decisions against AGENTS.md's policy.
+2. Language (D-173): TypeScript at the pin is the target. A rejection or
+   relaxation TypeScript does not make, without an operator decision (an
+   O-row of docs/divergences.md), is major, unless it is a planned
+   `not-lowered` refusal or a temporary runtime gap that names its contract
+   extension or upstream issue and shows the back end's failure. A reason
+   taken from the runtime's spec or upstream's code alone is no reason. A
+   submilli acceptance the back end cannot run, or that an O-row forbids,
+   is major. An unrecorded divergence or decision is major. Judge decisions
+   against AGENTS.md's policy.
 3. Runtime contract (INT issues and any typed-AST, declaration, API or
    diagnostic-projection change): compare the contract code with upstream at
    the pinned commit, type by type and entry point by entry point. Every

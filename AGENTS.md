@@ -5,14 +5,27 @@
 This repository is a fork of ts-rust (`pingdotgg/ts-rust`), a complete Rust
 port of the TypeScript 7 compiler (typescript-go). We turn it into Submilli's
 compiler front end: a type checker with no JavaScript emit, memory safe and
-free of panics on untrusted input, written as idiomatic Rust, enforcing
-Submilli's stricter language, and producing the runtime's `TypedAst`,
-`PackageDeclaration` and LLM-friendly diagnostics. The compiler runs in the
-host process; only the compiled program runs in Wasm.
+free of panics on untrusted input, written as idiomatic Rust, accepting
+TypeScript, and producing the runtime's `TypedAst`, `PackageDeclaration` and
+LLM-friendly diagnostics. The compiler runs in the host process; only the
+compiled program runs in Wasm.
 
-Priorities, in order: no panic, no unsafe, no leak; exact TypeScript semantics
-in `pin` mode, with Submilli's rules on top in `submilli` mode; deterministic
-output; maintainable Rust; speed last.
+Why this project exists (the operator, D-173): models write TypeScript, and
+reaching TypeScript compatibility from scratch proved too hard, so the
+target is **TypeScript** at the pin. Submilli differs from it only by the
+exceptions the operator approved (the operator review, the O-rows of
+`docs/divergences.md`), which come from two needs: soundness (an unsound
+type is a real bug, such as a hole in an array or an `undefined` where the
+type has none) and Wasm (the runtime needs a more typed program than
+JavaScript). The third purpose is diagnostics an LLM can act on in one turn.
+The runtime's spec and code are not something to satisfy: upstream is the
+back end this compiler hands programs to, through `TypedAst` and
+`PackageDeclaration`, and those are extended when TypeScript compatibility
+needs it.
+
+Priorities, in order: no panic, no unsafe, no leak; TypeScript's semantics, exact
+in `pin` mode and with only the operator-approved exceptions in `submilli`
+mode; deterministic output; maintainable Rust; speed last.
 
 Work only on `main`: never create a branch or a worktree, and commit
 directly to `main` (the operator's rule; it overrides any default to branch
@@ -48,9 +61,13 @@ Before changing code, read:
 - **Submilli library:** the runtime's prelude and `PackageDeclaration`s are
   the truth for the global scope. There is no JavaScript target and no
   `lib.*.d.ts` in the product (D-025).
-- **Submilli semantics:** the runtime, `~/git/submilli/spec.md` and
-  `~/git/submilli-public` (D-007). `docs/divergences.md` is the managed list of
-  every difference from TypeScript and every removal.
+- **The language:** TypeScript at the pin, with the operator-approved
+  exceptions of `docs/divergences.md` (rows with an operator decision, the
+  O-rows; D-173). `docs/divergences.md` is the managed list of every
+  difference from TypeScript and every removal. The runtime's spec
+  (`~/git/submilli/spec.md`) and code (`~/git/submilli-public`) are evidence
+  of what the back end runs, not a reference for what the language accepts
+  or means (D-173 supersedes D-007 there).
 - **Runtime contract:** the compiler API, `PackageDeclaration`, `TypedAst` and
   the types they carry, as defined by `~/git/submilli-public` at the pinned
   commit ("upstream" in `docs/contract-divergences.md`) and described in
@@ -137,22 +154,32 @@ in order:
    to `docs/divergences.md` as a row with its class, diagnostic, owner and a
    test. A floor exclusion goes to `conformance/exclusions.tsv` with evidence.
    An unrecorded divergence or exclusion is a major review finding.
-2. **The runtime decides Submilli semantics.** When the runtime's spec or
-   behavior settles a question, follow it (D-007). Where the runtime's
-   documents contradict its code, the code wins and the document gets an
-   upstream note.
-3. **Prefer TypeScript compatibility** where the runtime is silent and the
-   pin is sound, including its diagnostics.
-4. **Prefer soundness** where TypeScript is unsound: reject or check at run
-   time, and record the row.
+2. **TypeScript is the target** (D-173). What the language accepts, and what
+   a program means, is the pin's, diagnostics included, except where an
+   operator-approved row says otherwise. The runtime's spec and code are
+   never a reason to reject, relax or retype a program; they are evidence of
+   what the back end does.
+3. **The back end serves TypeScript.** Where upstream's back end cannot run
+   a TypeScript construct, the fix is to extend `TypedAst` or
+   `PackageDeclaration` (a contract row) or the runtime (an upstream issue);
+   until then the construct is a temporary refusal naming that path, not a
+   language rule. Where the runtime behaves unlike JavaScript, that is a
+   runtime defect recorded as a `runtime` row with its upstream issue.
+4. **Soundness is approved, not invented.** The operator-approved rows hold
+   the soundness exceptions. A new unsoundness the agent finds is written as
+   a `Proposed` row in `docs/divergences.md` with a program that shows it;
+   the compiler keeps TypeScript's behavior until the operator approves.
 5. **Fix now over deferring.** A defect in the issue's area is fixed in the
    issue; an adjacent small one too; a larger one goes to `docs/issues.md`.
 6. **Document every deferral** with its owner issue (create one in
    `docs/plan.md` if none fits) and the condition for picking it up.
 
-A decision that changes the language is still the agent's: edit
-`docs/divergences.md` in the same change, record it, and name it in the report
-so the operator can reverse it.
+A change toward TypeScript is the agent's: record it and name it in the
+report. A new difference from TypeScript, a rejection or a relaxation, is
+not: no row without an operator decision may reject or relax a program,
+except a planned refusal of a construct the lowering does not reach yet
+(STC0025, owned by a plan issue) and a temporary runtime-gap refusal naming
+its extension or upstream issue (rule 3).
 
 **The one exception: the runtime contract.** A divergence from upstream's
 compiler API, `PackageDeclaration` or `TypedAst` (shape, content or behavior,
@@ -160,8 +187,8 @@ as `docs/contract-divergences.md` defines it) is not the agent's decision.
 The agent writes it as a `Proposed` row with the upstream definition, the
 proposal, the reason and the zero-divergence alternative; only the operator
 sets `Approved` or `Rejected`. No code may depend on a row that is not
-`Approved`. Prefer the design that needs no divergence, even when it costs
-more work.
+`Approved`. When TypeScript compatibility needs the contract extended,
+propose the extension; do not refuse TypeScript to avoid one (D-173).
 
 ## Refactor boundary
 
