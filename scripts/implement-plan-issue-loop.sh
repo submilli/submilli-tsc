@@ -12,7 +12,7 @@ Usage: scripts/implement-plan-issue-loop.sh [options] [-- extra agent arguments]
 Options:
   -a, --agent AGENT    claude or codex (default: claude)
   -n, --max N          Maximum sessions this run (default: 5)
-  -m, --model MODEL    Model (default: claude-opus-5-5 for claude,
+  -m, --model MODEL    Model (default: claude-fable-5-2 for claude,
                        global.anthropic.claude-opus-5-5 with --bedrock,
                        gpt-6-astra for codex)
       --bedrock        Claude on Amazon Bedrock (see "Bedrock" below)
@@ -131,7 +131,7 @@ if $bedrock; then
   model=${model:-$ANTHROPIC_DEFAULT_OPUS_MODEL}
 fi
 case $agent in
-  claude) model=${model:-claude-opus-5-5}; permission=${permission:-auto} ;;
+  claude) model=${model:-claude-fable-5-2}; permission=${permission:-auto} ;;
   codex)
     model=${model:-gpt-6-astra}
     permission=${permission:-auto}
