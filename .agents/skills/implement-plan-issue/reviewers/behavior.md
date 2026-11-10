@@ -39,17 +39,21 @@ Check, in this order:
    decision is major. Judge decisions against AGENTS.md's policy.
 3. Runtime contract (INT issues and any typed-AST, declaration, API or
    diagnostic-projection change): compare the contract code with upstream at
-   the pinned commit, type by type and entry point by entry point, and the
-   produced TypedAst and PackageDeclaration with what upstream's own front
-   end produces for the same programs. Every difference in shape, content or
-   behavior must be an `Approved` (or `Implemented`) row of
+   the pinned commit, type by type and entry point by entry point. Every
+   difference in shape, meaning or behavior, as docs/contract-divergences.md
+   defines them, must be an `Approved` (or `Implemented`) row of
    docs/contract-divergences.md; an unapproved difference, code that depends
    on a `Proposed` row, or a status of `Approved` or `Rejected` written by
-   the agent is major. Also: the TypedAst meets every pre-resolution item of
-   docs/runtime-contract.md §2.6; upstream's capture, desugar and codegen
-   accept it and the program runs with upstream's output; PackageDeclaration
-   limits match; diagnostics project without loss. Build the check if the
-   work item lacks it.
+   the agent is major. The produced TypedAst and PackageDeclaration are
+   judged on their own (D-167): the TypedAst meets every pre-resolution item
+   of docs/runtime-contract.md §2.6 and the lowering's validator; upstream's
+   capture, desugar and codegen accept it; the program runs with the result
+   it states and TypeScript's semantics give; PackageDeclaration limits
+   match; diagnostics project without loss. A difference from what
+   upstream's own front end would produce for the same program (its tree,
+   spans, limits, narrowing, or whether it accepts the program) is not a
+   finding; where it changes what the language accepts, judge it under
+   D-127. Build the check if the work item lacks it.
 4. Soundness and recovery: poison propagates; one root diagnostic, no
    cascade; nothing is executable with errors present.
 5. Diagnostics (docs/diagnostics.md): exact location with excerpt; the pin's

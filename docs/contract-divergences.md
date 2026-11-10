@@ -29,14 +29,20 @@ agent proposes instead of deciding.
   serialized form that is added, removed, renamed, retyped or given a
   different meaning. A new public item of the contract surface counts as
   added. Private items and crates outside the contract surface do not count.
-- **Content:** for a program that both this compiler and upstream's own
-  front end accept, any difference in what is produced: the `TypedAst` and
-  its side tables, the `PackageDeclaration`, shapes, `TypeInfoTable`,
-  mangled names, dispatch kinds, or the structure of diagnostics and
-  failures. Wording of diagnostics is covered by CD-002.
-- **Behavior:** upstream's entry points returning a different kind of result
-  for the same input: success versus `CompileError`, `Limit` versus
-  `Internal`, warnings versus errors.
+- **Content (meaning):** with the same shape, a field, side table or name
+  that means something else to upstream's back end: another mangling scheme,
+  a side table filled with another meaning, a dispatch kind or `Shape` that
+  encodes the same thing differently, or another structure of diagnostics
+  and failures. Wording of diagnostics is covered by CD-002. A difference
+  from what upstream's own front end would produce for the same program (its
+  tree, spans, limits, narrowing, or whether it accepts the program) is not
+  a contract divergence: this compiler's output is tested on its own, by
+  upstream's back end accepting it and the program running correctly
+  (D-167).
+- **Behavior:** an entry point reporting the same kind of failure as a
+  different kind of result: a limit as `Internal`, an internal failure as a
+  `CompileError`, a warning as an error. Whether a program compiles is a
+  language matter (`docs/divergences.md`, D-127).
 
 Resource limits are not divergences. A budget this compiler places on its
 own work (the rendered-declaration budget, depth bounds, step counts), which

@@ -102,8 +102,9 @@ they carry) is a mirror of upstream (`docs/contract-divergences.md`, D-022):
 - Names, fields, variants, field order, serde attributes, derives and
   doc comments follow upstream at the pin. A mirrored file records its
   upstream path and blob hash.
-- What lowering produces for a program upstream also accepts equals what
-  upstream's own front end produces, side tables included.
+- What lowering produces has upstream's shape and meaning, upstream's back
+  end accepts it, and the program runs correctly. It is tested on its own,
+  not against what upstream's own front end would produce (D-167).
 - Ported upstream code (the rule passes, `mangle.rs`, limit checks) keeps its
   algorithm and wording, as the checker keeps the pin's.
 - Anything else is a divergence: write a `Proposed` row and do not depend on
