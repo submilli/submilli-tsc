@@ -172,23 +172,15 @@ pub enum Profile {
 /// declarations give.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SubmilliScope {
-    /// The names of the compile's packages, the prelude's and the host
-    /// packages' included (upstream's `packages_by_name`).
-    pub packages: std::collections::BTreeSet<String>,
-    /// The namespaces the prelude puts in scope, with `JSON` (upstream's
-    /// `prelude_namespace_names`), which an import does not bind (row
+    /// The names of every package the compile resolves: the prelude's, the
+    /// host packages', the dependencies' and the type-only transitive
+    /// packages', so an import naming none of them names nothing (row
     /// `prelude-import-noop`).
+    pub packages: std::collections::BTreeSet<String>,
+    /// The namespaces the prelude and the host packages put in scope, with
+    /// `JSON`, which an import of their own names from a specifier that
+    /// names nothing does not bind (row `prelude-import-noop`).
     pub prelude_namespaces: std::collections::BTreeSet<String>,
-    /// The values and the types the prelude and the host packages put in
-    /// scope by name (upstream's `populate_prelude`), which an import of the
-    /// same name collides with (the facade's rule, row
-    /// `namespace-import-members`).
-    pub prelude_values: std::collections::BTreeSet<String>,
-    pub prelude_types: std::collections::BTreeSet<String>,
-    /// The prelude's classes by name, which upstream's `new` and
-    /// `instanceof` read from its type namespace whatever value an import
-    /// of the same name binds.
-    pub prelude_classes: std::collections::BTreeSet<String>,
 }
 
 impl CompilerOptions {

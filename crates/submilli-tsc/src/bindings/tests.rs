@@ -1,40 +1,49 @@
-//! The `relax` rows of INT-013 in both modes: the same program, checked
-//! with the same options and global scope but for the profile, gives the
-//! pin's diagnostics in `pin` mode and the row's in `submilli` mode (rows
-//! `default-import-namespace`, `type-only-import`, `prelude-import-noop`;
-//! `docs/refactor-rules.md` §6). Only the checker's diagnostics are
-//! compared: the facade's rules after the check are `submilli` mode's.
+//! The import and script rules in both modes (INT-013, INT-015): the same
+//! program, checked with the same options and global scope but for the
+//! profile, gives the pin's diagnostics in `pin` mode and the rule's in
+//! `submilli` mode (`docs/refactor-rules.md` §6). The `relax` rows
+//! (`default-import-namespace`, `type-only-import`, `prelude-import-noop`)
+//! change the checker's diagnostics; the strict rules (STC0028, STC0030 to
+//! STC0033) are the facade's, after the check, which `submilli` mode runs
+//! and `pin` mode, the oracle, does not. An import named as a built-in
+//! means what TypeScript makes it mean in both (D-171).
 
+use submilli_tsc_contract::compiler_error::{CompilerFailure, CompilerStage};
 use submilli_tsc_contract::{
     FileId, GenericParameters, ModulePath, PackageDeclaration, Span, Type, ValueKind, ValueSymbol,
 };
 use submilli_tsc_core::options::Profile;
 
+use super::Compile;
 use crate::boundary;
 use crate::front_end::{Library, program_options_with, submilli_options};
 use crate::global_scope::{GlobalScope, RuntimeDeclarations};
 use crate::modules::{ModuleTable, Modules, Resolution};
 use crate::prelude::CompilerOptions;
-use crate::sources::{SourceModule, text_of};
+use crate::sources::{Files, SourceModule, text_of};
 
-/// The pin's diagnostics, as `"TS<code>: <message>"`, of the package of
-/// `modules` (path, text; or the script `/script.ts` alone for one module
-/// named `script`) with the runtime's declarations and `packages`, in `pin`
-/// mode and in `submilli` mode.
+/// The diagnostics of the package of `modules` (path, text; or the script
+/// `/script.ts` alone for one module named `script`) named `@acme/app`,
+/// with the runtime's declarations, `packages` and the type-only
+/// `transitive` ones: in `pin` mode the pin's, as `"TS<code>: <message>"`;
+/// in `submilli` mode the checker's, then the facade's rules' (STC0028 and
+/// `bindings::check`), as `"STC: <message>"`.
 fn both_modes(
     modules: &[(&str, &str)],
     packages: &[PackageDeclaration],
+    transitive: &[PackageDeclaration],
 ) -> (Vec<String>, Vec<String>) {
     let runtime = RuntimeDeclarations::read().unwrap();
     let mut refs = runtime.packages();
     refs.extend(packages.iter());
-    let scope = GlobalScope::new(&refs, &[]).unwrap();
+    let transitive: Vec<&PackageDeclaration> = transitive.iter().collect();
+    let scope = GlobalScope::new(&refs, &transitive).unwrap();
     let names: Vec<ModulePath> = modules
         .iter()
         .map(|(path, _)| ModulePath::from(*path))
         .collect();
     let script = modules.len() == 1 && modules[0].0 == "script";
-    let (_, paths) = ModuleTable::package_with_paths(names.iter());
+    let (table, paths) = ModuleTable::package_with_paths(names.iter());
     let paths: Vec<String> = if script {
         vec![crate::front_end::SCRIPT_PATH.to_string()]
     } else {
@@ -51,6 +60,7 @@ fn both_modes(
         })
         .collect();
     let check = |profile: Profile| {
+        let submilli = profile != Profile::Pin;
         let importable = if script {
             Modules::Script
         } else {
@@ -67,24 +77,56 @@ fn both_modes(
             &resolution,
         )
         .unwrap();
-        boundary::check_program(options, |program, diagnostics| {
-            diagnostics
-                .iter()
-                .map(|diagnostic| {
-                    format!(
-                        "TS{}: {}",
-                        diagnostic.code,
-                        text_of(&diagnostic.formatted_text_or_fail(program.ast()))
-                    )
-                })
-                .collect::<Vec<String>>()
-        })
+        boundary::check_program_with_checker(
+            options,
+            |program, pool, diagnostics| -> Result<Vec<String>, CompilerFailure> {
+                let mut found: Vec<String> = diagnostics
+                    .iter()
+                    .map(|diagnostic| {
+                        format!(
+                            "TS{}: {}",
+                            diagnostic.code,
+                            text_of(&diagnostic.formatted_text_or_fail(program.ast()))
+                        )
+                    })
+                    .collect();
+                if submilli {
+                    let files = Files::of(program, &sources, CompilerStage::Infer)?;
+                    let compile = if script {
+                        Compile::Script
+                    } else {
+                        Compile::Package(&table)
+                    };
+                    let rules = crate::modules::type_only_imports(
+                        &files,
+                        "@acme/app",
+                        &scope.type_only_packages(),
+                    )?
+                    .into_iter()
+                    .chain(super::check(
+                        pool,
+                        &files,
+                        scope.submilli_scope(),
+                        compile,
+                    )?);
+                    found.extend(rules.map(|diagnostic| format!("STC: {}", diagnostic.message)));
+                }
+                Ok(found)
+            },
+        )
+        .unwrap()
         .unwrap()
     };
     (
         check(Profile::Pin),
         check(Profile::Submilli(Default::default())),
     )
+}
+
+/// `modules` in both modes with `@acme/calc` (no `default` key) as a
+/// dependency.
+fn with_calc(modules: &[(&str, &str)]) -> (Vec<String>, Vec<String>) {
+    both_modes(modules, &[calc(false)], &[])
 }
 
 /// A package `@acme/calc` exporting `g(): number`, and, where `default` is
@@ -136,17 +178,19 @@ fn a_default_import_binds_a_namespace_in_submilli_mode_only() {
             ("util", "export function v(): number {\n  return 1;\n}\n"),
         ],
         &[],
+        &[],
     );
     assert_eq!(pin, ["TS1192: Module '\"/util\"' has no default export."]);
     assert_eq!(submilli, [] as [String; 0]);
     // I-039: the pin binds a default import to the module's export
-    // `default`; upstream to the namespace.
+    // `default`; spec §1.10 to the namespace.
     let (pin, submilli) = both_modes(
         &[(
             "script",
             "import L from \"@acme/calc\";\nconst n: number = L.g();\n",
         )],
         &[calc(true)],
+        &[],
     );
     assert_eq!(
         pin,
@@ -161,6 +205,7 @@ fn a_default_import_binds_a_namespace_in_submilli_mode_only() {
             "import L from \"@acme/calc\";\nconst n: number = L.g();\n",
         )],
         &[calc(false)],
+        &[],
     );
     assert_eq!((pin, submilli), (Vec::new(), Vec::new()));
 }
@@ -173,6 +218,7 @@ fn a_type_only_import_is_a_value_in_submilli_mode_only() {
             "import type { g } from \"@acme/calc\";\nconst n: number = g();\n",
         )],
         &[calc(false)],
+        &[],
     );
     assert_eq!(
         pin,
@@ -191,6 +237,7 @@ fn a_type_only_import_is_a_value_in_submilli_mode_only() {
             ),
         ],
         &[],
+        &[],
     );
     assert_eq!(
         pin,
@@ -206,6 +253,7 @@ fn a_type_only_import_is_a_value_in_submilli_mode_only() {
             ("n", "export type * from \"./m\";\n"),
             ("m", "export function v(): number {\n  return 1;\n}\n"),
         ],
+        &[],
         &[],
     );
     assert_eq!(
@@ -223,6 +271,7 @@ fn a_prelude_namespace_import_does_nothing_in_submilli_mode_only() {
             "import { Temporal } from \"temporal\";\nconst s: string = Temporal.Now.instant();\n",
         )],
         &[],
+        &[],
     );
     assert_eq!(
         pin,
@@ -232,4 +281,174 @@ fn a_prelude_namespace_import_does_nothing_in_submilli_mode_only() {
         submilli,
         ["TS2322: Type 'Instant' is not assignable to type 'string'."]
     );
+    // Any specifier that names nothing (D-171); aliasing is no forgiven
+    // import, the pin's TS2307 in both.
+    let (pin, submilli) = with_calc(&[(
+        "script",
+        "import * as Math from \"@mcp/math\";\nconst s: string = Math.abs(1);\n",
+    )]);
+    assert_eq!(
+        pin,
+        ["TS2307: Cannot find module '@mcp/math' or its corresponding type declarations."]
+    );
+    assert_eq!(
+        submilli,
+        ["TS2322: Type 'number' is not assignable to type 'string'."]
+    );
+    let not_found =
+        ["TS2307: Cannot find module 'temporal' or its corresponding type declarations."];
+    // Not forgiven in either mode: aliasing, default and named bindings
+    // together, an empty list, and a relative specifier (a module of the
+    // package, which the pin resolves or reports).
+    for source in [
+        "import * as T from \"temporal\";\nconsole.log(T);\n",
+        "import Temporal, { Math } from \"temporal\";\nconsole.log(Temporal, Math);\n",
+        "import {} from \"temporal\";\n",
+    ] {
+        let (pin, submilli) = with_calc(&[("script", source)]);
+        assert_eq!(pin, not_found, "{source}");
+        assert_eq!(submilli, not_found, "{source}");
+    }
+    let relative =
+        ["TS2307: Cannot find module './temporal' or its corresponding type declarations."];
+    let (pin, submilli) = with_calc(&[
+        (
+            "lib",
+            "import { Temporal } from \"./temporal\";\nexport const t = Temporal;\n",
+        ),
+        ("m", "export const v = 1;\n"),
+    ]);
+    assert_eq!(pin, relative);
+    assert_eq!(submilli, relative);
+    // A forgiven name is checked as any import's: a local of the name
+    // conflicts with the global it binds (TS2440); in `pin` mode the import
+    // binds nothing to conflict with.
+    let (pin, submilli) = with_calc(&[(
+        "script",
+        "import { Temporal } from \"temporal\";\nconst Temporal = 1;\n",
+    )]);
+    let conflict = "TS2440: Import declaration conflicts with local declaration of 'Temporal'.";
+    assert_eq!(pin, not_found);
+    assert_eq!(submilli, [conflict]);
+}
+
+#[test]
+fn a_named_import_of_default_names_an_export_default_only_in_submilli_mode() {
+    // The pin gives a package, a declaration file, a synthetic default (its
+    // namespace); a package has no default export (D-171).
+    let (pin, submilli) = with_calc(&[(
+        "script",
+        "import { default as d } from \"@acme/calc\";\nconst n: number = d.g();\n",
+    )]);
+    assert_eq!(pin, [] as [String; 0]);
+    assert_eq!(
+        submilli,
+        ["TS2305: Module '\"@acme/calc\"' has no exported member 'default'."]
+    );
+}
+
+#[test]
+fn a_namespace_member_is_only_called_in_submilli_mode_only() {
+    // Calls (literal keys, optional chains, parentheses, `!`) and types are
+    // accepted in both modes.
+    let (pin, submilli) = with_calc(&[(
+        "script",
+        "import * as C from \"@acme/calc\";\nconst n: number = C.g() + C?.g() + C.g?.() + (C.g)() + C[\"g\"]() + C.g!();\ntype T = typeof C;\nconst f = C.g;\nconst c = C;\nconsole.log(C.g);\n",
+    )]);
+    assert_eq!(pin, [] as [String; 0]);
+    assert_eq!(
+        submilli,
+        [
+            "STC: namespace member `C.g` is only valid in call position",
+            "STC: namespace `C` cannot be used as a value",
+            "STC: namespace member `C.g` is only valid in call position",
+        ]
+    );
+    // A namespace another module re-exports, imported by name.
+    let (pin, submilli) = with_calc(&[
+        (
+            "lib",
+            "import { m } from \"./n\";\nexport const f: number = m.v();\nexport const e = m;\n",
+        ),
+        ("n", "export * as m from \"./m\";\n"),
+        ("m", "export function v(): number {\n  return 1;\n}\n"),
+    ]);
+    assert_eq!(pin, [] as [String; 0]);
+    assert_eq!(submilli, ["STC: namespace `m` cannot be used as a value"]);
+}
+
+#[test]
+fn a_scripts_export_list_and_declare_are_errors_in_submilli_mode_only() {
+    let (pin, submilli) = with_calc(&[(
+        "script",
+        "const v = 1;\nexport { v };\nexport {};\ndeclare const w: number;\nexport function main(): void {}\n",
+    )]);
+    assert_eq!(pin, [] as [String; 0]);
+    assert_eq!(
+        submilli,
+        [
+            "STC: `export { … }` re-exports are only valid in multi-file packages",
+            "STC: `export { … }` re-exports are only valid in multi-file packages",
+            "STC: `declare` is not allowed in a script",
+        ]
+    );
+}
+
+#[test]
+fn a_forgiven_prelude_import_is_no_export_in_submilli_mode_only() {
+    let (pin, submilli) = with_calc(&[
+        (
+            "lib",
+            "import { T } from \"./n\";\nexport const i = T.Now.instant();\n",
+        ),
+        (
+            "n",
+            "import { Temporal } from \"temporal\";\nexport { Temporal as T };\n",
+        ),
+    ]);
+    assert_eq!(
+        pin,
+        ["TS2307: Cannot find module 'temporal' or its corresponding type declarations."]
+    );
+    assert_eq!(submilli, ["STC: module `n` does not export `Temporal`"]);
+}
+
+#[test]
+fn an_import_of_a_type_only_package_is_no_forgiven_import_in_either_mode() {
+    // A type-only package resolves, so the import binds it in both modes
+    // (the pin's TS2305, as its module declares no `Temporal`), and is
+    // STC0028 in `submilli` mode (D-171).
+    let units = PackageDeclaration::with_package("@acme/units");
+    let (pin, submilli) = both_modes(
+        &[(
+            "script",
+            "import { Temporal } from \"@acme/units\";\nconsole.log(Temporal);\n",
+        )],
+        &[],
+        &[units],
+    );
+    let missing = "TS2305: Module '\"@acme/units\"' has no exported member 'Temporal'.";
+    assert_eq!(pin, [missing]);
+    assert_eq!(
+        submilli,
+        [
+            missing,
+            "STC: package `@acme/units` is not a dependency of `@acme/app`",
+        ]
+    );
+}
+
+#[test]
+fn an_import_named_as_a_built_in_means_the_same_in_both_modes() {
+    // TypeScript's import shadows the global (D-171): no rule of `submilli`
+    // mode reads the name otherwise.
+    let shadowing = [(
+        "script",
+        "import * as Math from \"@acme/calc\";\nimport { g as assert } from \"@acme/calc\";\nimport { g as parseFloat } from \"@acme/calc\";\nconst n: number = Math.g() + assert() + parseFloat();\nconst m: number = Math.abs(1);\n",
+    )];
+    let (pin, submilli) = with_calc(&shadowing);
+    let expected =
+        ["TS2339: Property 'abs' does not exist on type 'typeof import(\"@acme/calc\")'."];
+    assert_eq!(pin, expected);
+    assert_eq!(submilli, expected);
 }

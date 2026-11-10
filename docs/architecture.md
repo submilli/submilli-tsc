@@ -46,11 +46,11 @@ D-134; the command line resolves the same way over its file system, D-139).
 It checks it through the per-program boundary, reports the names only the
 checker may use (`unavailable`, STC0027, D-106), the import checks
 (`modules`: STC0028 for a type-only package, STC0029 for a cycle) and the
-rules of what an import binds and a script declares (`bindings`, INT-013:
-STC0030 for a namespace member read as a value, STC0031 and STC0032 for a
-script's export list and `declare`, STC0033 for an export of a forgiven
-prelude import, STC0034 and STC0035 for an import named as the prelude's
-namespace, value or type), projects the pin's
+rules of what an import binds and a script declares (`bindings`, INT-013,
+the module rules of Submilli's spec since INT-015, D-171: STC0030 for a
+namespace member read as a value, STC0031 and STC0032 for a script's export
+list and `declare`, STC0033 for an export of a forgiven prelude import; an
+import named as a built-in binds what TypeScript binds), projects the pin's
 diagnostics onto the contract's `Diagnostic` with the caller's file ids
 (D-096), and lowers the checked program (`lowering`). A
 program failure is one `CompileError`.

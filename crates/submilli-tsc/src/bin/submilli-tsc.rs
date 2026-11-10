@@ -15,8 +15,7 @@
 //! declarations (no `lib.*.d.ts`, D-025), and after the pin's diagnostics
 //! come the errors of Submilli's rules: STC0027 for the names only the
 //! checker may use, STC0030 for a namespace import's member read as a
-//! value, STC0033 for an export of a forgiven prelude import, STC0034 and
-//! STC0035 for an import named as the prelude's namespace, value or type.
+//! value, STC0033 for an export of a forgiven prelude import.
 //! There is no configuration file. The text
 //! output is the pin's `--pretty false` form (`file(line,col): error TS1234:
 //! message`, Go `diagnosticwriter.WriteFormatDiagnostic`), and an STC
@@ -260,7 +259,7 @@ fn run_check(check: &Check) -> Result<Outcome, String> {
 }
 
 /// The output of a check that completed with `diagnostics` and the errors
-/// of Submilli's rules `errors` (STC0027, STC0030, STC0033 to STC0035), in
+/// of Submilli's rules `errors` (STC0027, STC0030, STC0033), in
 /// that order.
 fn render_diagnostics(
     program: &Program,

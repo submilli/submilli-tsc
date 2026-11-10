@@ -1,38 +1,35 @@
 //! The Submilli rules of what an import binds and what a script may
-//! declare (INT-013; rows `namespace-import-members`, `script-export` and
-//! the script mode of `ambient-declarations` of `docs/divergences.md`),
-//! checked after the pin's check, which they only add to:
+//! declare (INT-013, INT-015; rows `namespace-import-members`,
+//! `prelude-import-noop`, `script-export` and the script mode of
+//! `ambient-declarations` of `docs/divergences.md`), checked after the
+//! pin's check, which they only add to. Each is a rule of Submilli's
+//! module model (`~/git/submilli/spec.md` §1.10, D-170), over what our
+//! checker binds:
 //!
 //! - A namespace a program imports (`import * as L from "m"`, or
 //!   `import L from "m"`, which binds the namespace too, row
-//!   `default-import-namespace`) is no value: a member of it is only
-//!   called (`L.f(…)`); `L` alone, `L.x` read or written, `new L.C()`
-//!   and a static member of its class (`L.C.k(…)`) are STC0030, with
-//!   upstream's messages (`infer/expr.rs`: `resolve_ident`,
-//!   `infer_field_access`, `infer_call`). A namespace another module
-//!   re-exports, imported by name, is one too; `L["m"]` is `L.m`. Types
-//!   (`L.T`, `typeof L`, a class's `extends L.Base`) are not values and
-//!   stay. An import that names a prelude namespace and binds nothing (row
-//!   `prelude-import-noop`) is no namespace import, and one named as a
-//!   prelude namespace (a named import of a class or enum too), or any
-//!   import named `assert`, is STC0034, which upstream reads as the
-//!   built-in (D-151); an import named as a value or type the prelude puts in scope
-//!   (`console`, `Map`, `parseFloat`) is STC0035, upstream's duplicate
-//!   declaration (D-152); a package module's
-//!   export list that names one is STC0033 (upstream finds no such
-//!   declaration of the module).
-//! - A script has one module, so an export list (`export { main }`, with
-//!   `from` or not; but `export {};`, which names nothing) or an
-//!   `export * from` re-exports nothing: STC0031, upstream's
-//!   `collect_exports` gate. `export` on a declaration stays, as upstream
-//!   accepts it and ignores it in a script.
+//!   `default-import-namespace`; or a named import of a namespace another
+//!   module re-exports) is no value: "A namespace binding may only appear
+//!   as the left side of a member access", and "A namespace member may only
+//!   appear in call position". `L` alone and a member not called (`L.x`
+//!   read or written, `L.f` as a value, `new L.C()`, `L.C.k()`, `extends
+//!   L.Base`) are STC0030; `L.f(…)`, `L["f"](…)`, `L?.f()` and `L.f?.()`
+//!   are calls, parentheses and `!` aside. Types (`L.T`, `typeof L`) are no
+//!   values and stay. A forgiven import of prelude namespaces (row
+//!   `prelude-import-noop`) binds the globals, no namespace of a module; a
+//!   package module's export list that names one is STC0033, as the
+//!   import binds nothing to export.
+//! - A script has one module, so an export list (`export { main }`,
+//!   `export {}`, with `from` or not) or an `export * from` is STC0031:
+//!   the spec rejects the list form. `export` on a declaration stays, as
+//!   the spec accepts it and ignores it in a script.
 //! - A script declares nothing ambient: each `declare` is STC0032 (the
 //!   operator's ruling O-86; a package compile accepts `declare` as the
 //!   pin does).
 //!
 //! The command line checks files that import each other, as a package's
 //! modules do, so the script rules are not its; it reports STC0030 and
-//! STC0033 to STC0035 as it reports STC0027 (`command_line`).
+//! STC0033 as it reports STC0027 (`command_line`).
 
 #![deny(
     clippy::unwrap_used,
@@ -63,7 +60,7 @@ use crate::checker::Checker;
 use crate::checker::is_prelude_import_noop;
 use crate::frontend::diagnosticwriter::FileLike;
 use crate::modules::ModuleTable;
-use crate::prelude::{Node, SignatureKind, SymbolFlags, SymbolId, SyntaxKind};
+use crate::prelude::{Node, SymbolFlags, SymbolId, SyntaxKind};
 use crate::program::CheckerPool;
 use crate::scanner_util::get_token_pos_of_node;
 use crate::sources::{Files, literal_text, text_of};
@@ -101,10 +98,10 @@ pub(crate) enum Compile<'t> {
     Package(&'t ModuleTable),
 }
 
-/// The STC0030, STC0034 and STC0035 errors of the caller's sources, then, for a
-/// script, its STC0031 and STC0032 errors, or, for a package, its modules'
-/// STC0033 errors: the namespace members' first, by file and position, then
-/// each file's other errors by rule and position.
+/// The STC0030 errors of the caller's sources, then, for a script, its
+/// STC0031 and STC0032 errors, or, for a package, its modules' STC0033
+/// errors: the namespace members' first, by file and position, then each
+/// file's other errors by position.
 ///
 /// # Errors
 ///
@@ -117,10 +114,7 @@ pub(crate) fn check(
 ) -> Result<Vec<Diagnostic>, CompilerFailure> {
     let ast = files.ast();
     let roots: Vec<Node> = files.roots().collect();
-    let namespaces = namespace_members(pool, ast, &roots, scope);
-    let mut found = namespaces.members;
-    found.extend(namespaces.shadows);
-    found.extend(namespaces.collisions);
+    let mut found = namespace_members(pool, ast, &roots, scope);
     for root in &roots {
         match compile {
             Compile::Script => found.extend(script_rules(ast, *root)),
@@ -201,25 +195,6 @@ fn is_external_module(checker: &Checker<'_>, ast: &Ast, symbol: SymbolId) -> boo
             })
 }
 
-/// The findings of the namespaces of a compile's files.
-pub(crate) struct NamespaceFindings {
-    /// STC0030: a namespace's member read as a value.
-    pub(crate) members: Vec<Finding>,
-    /// STC0034: an import of a module, class or enum named as a prelude
-    /// namespace, or an import named as an intrinsic call (`assert`).
-    /// Upstream reads such a name as the built-in's wherever a member
-    /// follows it, or a call (`infer_call`, `infer_field_access`:
-    /// `shadows_namespace` looks at no namespace import, the intrinsic
-    /// dispatch at no import), where the pin reads the import, which
-    /// shadows the global: one program would mean two things (D-151).
-    pub(crate) shadows: Vec<Finding>,
-    /// STC0035: an import named as a value or type the prelude puts in
-    /// scope, which upstream's `bind_named_import` and
-    /// `bind_namespace_import` refuse as a duplicate declaration, where the
-    /// pin's import shadows the global.
-    pub(crate) collisions: Vec<Finding>,
-}
-
 /// One import binding of a file that binds something: its local name, its
 /// alias declaration, the specifier of a default or namespace import, and
 /// its alias's symbol and resolved target.
@@ -231,23 +206,18 @@ struct Resolved<'b> {
     target: SymbolId,
 }
 
-/// The STC0030, STC0034 and STC0035 findings of `roots` (see the module
-/// documentation), each rule's in the order of `roots` and by position in
-/// each. A binding is a namespace when its alias resolves to a module: a
-/// namespace or default import, or a named import of a namespace another
-/// module re-exports.
+/// The STC0030 findings of `roots` (see the module documentation), in the
+/// order of `roots` and by position in each. A binding is a namespace when
+/// its alias resolves to a module: a namespace or default import, or a
+/// named import of a namespace another module re-exports.
 pub(crate) fn namespace_members(
     pool: &mut CheckerPool<'_>,
     ast: &Ast,
     roots: &[Node],
     scope: &SubmilliScope,
-) -> NamespaceFindings {
+) -> Vec<Finding> {
     let checker = pool.checker();
-    let mut findings = NamespaceFindings {
-        members: Vec::new(),
-        shadows: Vec::new(),
-        collisions: Vec::new(),
-    };
+    let mut findings = Vec::new();
     for root in roots {
         let bindings = import_bindings(ast, *root, scope);
         // Each binding's alias resolved once; an unresolved one binds nothing
@@ -270,214 +240,14 @@ pub(crate) fn namespace_members(
             .iter()
             .filter(|binding| is_external_module(checker, ast, binding.target))
             .collect();
-        let mut collisions = prelude_collisions(checker, ast, *root, &resolved, scope);
-        collisions.sort_by_key(|finding| finding.start);
-        findings.collisions.extend(collisions);
-        let mut shadows = prelude_namespace_shadows(checker, ast, *root, &resolved, scope);
-        shadows.sort_by_key(|finding| finding.start);
-        findings.shadows.extend(shadows);
         if namespaces.is_empty() {
             continue;
         }
         let mut members = member_misuses(checker, ast, *root, &namespaces);
         members.sort_by_key(|finding| finding.start);
-        findings.members.extend(members);
+        findings.extend(members);
     }
     findings
-}
-
-/// The STC0035 findings of `root`'s `bindings`: an import named as a value
-/// or type the prelude puts in scope (upstream's `bind_named_import`,
-/// `bind_named_relative_import` and `bind_namespace_import` refuse it as a
-/// duplicate declaration, D-152).
-fn prelude_collisions(
-    checker: &Checker<'_>,
-    ast: &Ast,
-    root: Node,
-    bindings: &[Resolved<'_>],
-    scope: &SubmilliScope,
-) -> Vec<Finding> {
-    let mut found = Vec::new();
-    for binding in bindings {
-        let name = binding.name;
-        let flags = checker.sym(binding.target).flags;
-        let message = if binding.specifier.is_some() {
-            scope.prelude_values.contains(name).then(|| {
-                    format!(
-                        "duplicate declaration of `{name}` (namespace import collides with an existing binding)"
-                    )
-                })
-        } else if flags.intersects(SymbolFlags::CLASS | SymbolFlags::ENUM)
-            && scope.prelude_types.contains(name)
-        {
-            // A declaration holds a class or an enum as a type upstream.
-            Some(format!(
-                "duplicate declaration of type `{name}` (import collides with an existing type)"
-            ))
-        } else if flags.intersects(SymbolFlags::VALUE) && scope.prelude_values.contains(name) {
-            Some(format!(
-                "duplicate declaration of `{name}` (import collides with an existing binding)"
-            ))
-        } else if flags.intersects(SymbolFlags::TYPE) && scope.prelude_types.contains(name) {
-            Some(format!(
-                "duplicate declaration of type `{name}` (import collides with an existing type)"
-            ))
-        } else {
-            None
-        };
-        if let Some(message) = message {
-            let local = binding.declaration.name(ast);
-            found.push(Finding {
-                root,
-                start: get_token_pos_of_node(ast, local, root, false),
-                end: local.end(ast),
-                message,
-                help: vec![format!(
-                    "`{name}` is built in and every module sees it; bind the import to another name"
-                )],
-            });
-        }
-    }
-    found
-}
-
-/// Upstream's intrinsic calls (`Intrinsic::from_name`), which its
-/// `infer_call` dispatches before any import, as only a local shadows them.
-const INTRINSIC_CALLS: [&str; 1] = ["assert"];
-
-/// The global `undefined`, which upstream's `names_global_undefined` reads
-/// unless a local or a `top_symbols` entry shadows it.
-const GLOBAL_UNDEFINED: &str = "undefined";
-
-/// The type names upstream's `resolve_annotation` resolves before its
-/// types table (the primitives, keywords no import can bind, `Array` and
-/// `Uint8Array`, which the prelude's types hold, and `ReadonlyArray`).
-const BUILT_IN_TYPE_NAMES: [&str; 1] = ["ReadonlyArray"];
-
-/// The STC0034 findings of `root`'s `bindings`: an import named as a
-/// prelude namespace whose target is a value upstream keeps out of its
-/// `top_symbols` (a module, a class, an enum: no function or variable, which
-/// its `shadows_namespace` sees) or as `undefined`, a callable import named
-/// as an intrinsic call, a value import of no type named as a prelude class,
-/// and a type import named as a built-in type upstream resolves first.
-/// Upstream reads such a name as the built-in's wherever a member follows
-/// it, or a call (D-151).
-fn prelude_namespace_shadows(
-    checker: &mut Checker<'_>,
-    ast: &Ast,
-    root: Node,
-    bindings: &[Resolved<'_>],
-    scope: &SubmilliScope,
-) -> Vec<Finding> {
-    let callable: Vec<bool> = bindings
-        .iter()
-        .map(|binding| {
-            INTRINSIC_CALLS.contains(&binding.name) && {
-                let flags = checker.sym(binding.target).flags;
-                flags.intersects(SymbolFlags::FUNCTION)
-                    || flags.intersects(SymbolFlags::VARIABLE) && {
-                        let ty = checker.get_type_of_symbol(binding.target);
-                        !checker
-                            .get_signatures_of_type(ty, SignatureKind::CALL)
-                            .is_empty()
-                    }
-            }
-        })
-        .collect();
-    let finding = |binding: &Resolved<'_>, message: String| {
-        let name = binding.name;
-        let local = binding.declaration.name(ast);
-        Finding {
-            root,
-            start: get_token_pos_of_node(ast, local, root, false),
-            end: local.end(ast),
-            message,
-            help: vec![format!(
-                "`{name}` is built in and every module sees it; bind the import to another name"
-            )],
-        }
-    };
-    let namespace_shadows = bindings
-        .iter()
-        .filter(|binding| {
-            let flags = checker.sym(binding.target).flags;
-            let shadows = flags.intersects(SymbolFlags::VALUE)
-                && !flags.intersects(SymbolFlags::FUNCTION | SymbolFlags::VARIABLE);
-            // A name the prelude also holds as a value collides (STC0035),
-            // as upstream refuses that binding first.
-            let built_in =
-                scope.prelude_namespaces.contains(binding.name) || binding.name == GLOBAL_UNDEFINED;
-            shadows && built_in && !scope.prelude_values.contains(binding.name)
-        })
-        .map(|binding| {
-            let name = binding.name;
-            let message = if binding.specifier.is_some() {
-                format!("the namespace import `{name}` hides the built-in `{name}`")
-            } else {
-                format!("the import `{name}` hides the built-in `{name}`")
-            };
-            finding(binding, message)
-        });
-    // Only a callable binding (a function, or a variable of a function's
-    // type) is called both ways; the pin rejects a call of anything else.
-    let call_shadows = bindings
-        .iter()
-        .zip(callable)
-        .filter(|(_, callable)| *callable)
-        .map(|(binding, _)| binding)
-        .map(|binding| {
-            let name = binding.name;
-            finding(
-                binding,
-                format!("the import `{name}` hides the built-in `{name}`"),
-            )
-        });
-    // A value of no type meaning named as a prelude class: upstream's `new`
-    // and `instanceof` read the class (`infer_new`, `infer_instanceof` look
-    // the name up as a type first), the pin the value. One of a type meaning
-    // too collides as a type (STC0035).
-    let class_shadows = bindings
-        .iter()
-        .filter(|binding| {
-            let flags = checker.sym(binding.target).flags;
-            flags.intersects(SymbolFlags::VALUE)
-                && !flags.intersects(SymbolFlags::TYPE)
-                && scope.prelude_classes.contains(binding.name)
-                && !scope.prelude_values.contains(binding.name)
-        })
-        .map(|binding| {
-            let name = binding.name;
-            let message = if binding.specifier.is_some() {
-                format!("the namespace import `{name}` hides the built-in `{name}`")
-            } else {
-                format!("the import `{name}` hides the built-in `{name}`")
-            };
-            finding(binding, message)
-        });
-    // A type named as one upstream's `resolve_annotation` reads before its
-    // types table (`ReadonlyArray`, as `readonly T[]`), whatever the import
-    // binds.
-    let type_shadows = bindings
-        .iter()
-        .filter(|binding| {
-            checker
-                .sym(binding.target)
-                .flags
-                .intersects(SymbolFlags::TYPE)
-                && BUILT_IN_TYPE_NAMES.contains(&binding.name)
-        })
-        .map(|binding| {
-            let name = binding.name;
-            finding(
-                binding,
-                format!("the import `{name}` hides the built-in `{name}`"),
-            )
-        });
-    namespace_shadows
-        .chain(call_shadows)
-        .chain(class_shadows)
-        .chain(type_shadows)
-        .collect()
 }
 
 /// The STC0030 findings of `root`: each reference to one of `namespaces`
@@ -519,21 +289,7 @@ fn member_misuses(
         let Some(specifier) = specifiers.get(&symbol).copied() else {
             continue;
         };
-        let mut is_class = |name: Node| {
-            let member = checker.get_symbol_at_location(name, true);
-            // A member the module does not export has no symbol (the pin's
-            // TS2339).
-            if member.is_nil() {
-                return false;
-            }
-            let member = if checker.sym(member).flags.intersects(SymbolFlags::ALIAS) {
-                checker.resolve_alias(member)
-            } else {
-                member
-            };
-            checker.sym(member).flags.intersects(SymbolFlags::CLASS)
-        };
-        if let Some(finding) = misuse(ast, root, node, specifier, &mut is_class) {
+        if let Some(finding) = misuse(ast, root, node, specifier) {
             found.push(finding);
         }
     }
@@ -541,145 +297,97 @@ fn member_misuses(
 }
 
 /// Whether the identifier `node` reads a value: an expression, but no name
-/// of a property access, no part of a type query (`typeof L`), no class's
-/// heritage (`extends L.Base`) and no right of `instanceof` (`x instanceof
-/// L.C`), which upstream reads as types.
+/// of a property access and no part of a type query (`typeof L`).
 fn is_value_reference(ast: &Ast, node: Node) -> bool {
     let parent = node.parent(ast);
     if parent.kind(ast) == SyntaxKind::PropertyAccessExpression && parent.name(ast) == node {
         return false;
     }
-    if !is_expression_node(ast, node) || is_part_of_type_query(ast, node) {
-        return false;
-    }
-    // Upstream's type annotations drop parentheses
-    // (`parse_grouped_type_annotation`).
-    let mut chain = node;
-    let mut ancestor = parent;
-    while matches!(
-        ancestor.kind(ast),
-        SyntaxKind::PropertyAccessExpression | SyntaxKind::ParenthesizedExpression
-    ) {
-        chain = ancestor;
-        ancestor = ancestor.parent(ast);
-    }
-    let heritage = ancestor.kind(ast) == SyntaxKind::ExpressionWithTypeArguments
-        && ancestor.parent(ast).kind(ast) == SyntaxKind::HeritageClause;
-    // Upstream's parser reads the right of `instanceof` as a type annotation
-    // (`ExprKind::InstanceOf { value, ty }`).
-    let instanceof = ancestor.kind(ast) == SyntaxKind::BinaryExpression
-        && ancestor.operator_token(ast).kind(ast) == SyntaxKind::InstanceOfKeyword
-        && ancestor.right(ast) == chain;
-    !(heritage || instanceof)
+    is_expression_node(ast, node) && !is_part_of_type_query(ast, node)
 }
 
-/// A member access `access` of `receiver`, as upstream reads one: a
-/// property access (`L.m`), or an element access of a string literal or a
-/// template of no substitution (`L["m"]`, ``L[`m`]``,
-/// `string_key_callee_as_field`, `infer_index_access`), with no
-/// `?.`: the member's name, and its node.
-fn member_of(ast: &Ast, access: Node, receiver: Node) -> Option<(String, Node)> {
+/// The outermost of the parentheses and non-null assertions around `node`
+/// (or `node`), and its parent: they change neither the value nor its type
+/// (`(L).f()`, `(L.f)()`, `L!.f()`, `L.f!()`).
+fn outside_transparent(ast: &Ast, node: Node) -> (Node, Node) {
+    let mut inner = node;
+    let mut outer = node.parent(ast);
+    while matches!(
+        outer.kind(ast),
+        SyntaxKind::ParenthesizedExpression | SyntaxKind::NonNullExpression
+    ) {
+        inner = outer;
+        outer = outer.parent(ast);
+    }
+    (inner, outer)
+}
+
+/// A member access `access` of `receiver`: a property access (`L.m`,
+/// `L?.m`), or an element access of a string literal or a template of no
+/// substitution (`L["m"]`, ``L[`m`]``), which TypeScript reads as the
+/// member: the member's name.
+fn member_of(ast: &Ast, access: Node, receiver: Node) -> Option<String> {
     match access.kind(ast) {
-        SyntaxKind::PropertyAccessExpression
-            if access.expression(ast) == receiver && access.question_dot_token(ast).is_nil() =>
-        {
-            let name = access.name(ast);
-            Some((text_of(name.text(ast)), name))
+        SyntaxKind::PropertyAccessExpression if access.expression(ast) == receiver => {
+            Some(text_of(access.name(ast).text(ast)))
         }
-        SyntaxKind::ElementAccessExpression
-            if access.expression(ast) == receiver && access.question_dot_token(ast).is_nil() =>
-        {
-            // Upstream's parser reads a template of no substitution as a
-            // string (`ExprKind::String`).
+        SyntaxKind::ElementAccessExpression if access.expression(ast) == receiver => {
             let key = access.argument_expression(ast);
             matches!(
                 key.kind(ast),
                 SyntaxKind::StringLiteral | SyntaxKind::NoSubstitutionTemplateLiteral
             )
-            .then(|| (literal_text(key.text(ast)), key))
+            .then(|| literal_text(key.text(ast)))
         }
         _ => None,
     }
 }
 
 /// The misuse the reference `namespace` (an identifier naming a namespace)
-/// makes, if any (upstream's `infer_call`, `infer_field_access`,
-/// `infer_optional_chain` and `resolve_ident`): none for a plain call of a
-/// member (`L.f(…)`, `L["f"](…)`); a static member of a class member
-/// (`L.C.k(…)`, `is_class` telling a class) at the static's name; any
-/// other use of a member at the member access, but an optional call of one
-/// (`L.f?.()`), whose chain reads `L` itself; any other use at the
-/// namespace's name. `module` is the specifier of the namespace's import,
-/// which the static's help names (a placeholder for a re-exported one).
-fn misuse(
-    ast: &Ast,
-    root: Node,
-    namespace: Node,
-    module: Option<&str>,
-    is_class: &mut impl FnMut(Node) -> bool,
-) -> Option<Finding> {
+/// makes, if any: none for a call of a member (`L.f(…)`, `L["f"](…)`,
+/// `L?.f()`, `L.f?.()`, parentheses and `!` aside); any other use of a member at the member access
+/// (spec: "A namespace member may only appear in call position"); any
+/// other use at the namespace's name ("A namespace binding may only appear
+/// as the left side of a member access"). `module` is the specifier of the
+/// namespace's import, which the helps name (a placeholder for a
+/// re-exported namespace).
+fn misuse(ast: &Ast, root: Node, namespace: Node, module: Option<&str>) -> Option<Finding> {
     let name = text_of(namespace.text(ast));
-    let start = |node: Node| get_token_pos_of_node(ast, node, root, false);
-    let bare = || Finding {
-        root,
-        start: start(namespace),
-        end: namespace.end(ast),
-        message: format!("namespace `{name}` cannot be used as a value"),
-        help: vec![NAMESPACE_HELP.to_string()],
-    };
-    let access = namespace.parent(ast);
-    let Some((member_text, member_name)) = member_of(ast, access, namespace) else {
-        return Some(bare());
-    };
-    let outer = access.parent(ast);
-    if outer.kind(ast) == SyntaxKind::CallExpression && outer.expression(ast) == access {
-        return outer.question_dot_token(ast).is_some().then(bare);
-    }
-    if access.kind(ast) == SyntaxKind::PropertyAccessExpression
-        && let Some((static_text, static_name)) = member_of(ast, outer, access)
-        && is_plain_call_of(ast, outer.parent(ast), outer)
-        && is_class(member_name)
-    {
+    let module = module.unwrap_or("<pkg>");
+    let (receiver, access) = outside_transparent(ast, namespace);
+    let Some(member) = member_of(ast, access, receiver) else {
         return Some(Finding {
             root,
-            start: start(static_name),
-            end: static_name.end(ast),
-            message: "static members are not accessible through a namespace import".to_string(),
+            start: get_token_pos_of_node(ast, namespace, root, false),
+            end: namespace.end(ast),
+            message: format!("namespace `{name}` cannot be used as a value"),
             help: vec![format!(
-                "import the class directly: `import {{ {member_text} }} from \"{}\"; {member_text}.{static_text}(…)`",
-                module.unwrap_or("<pkg>")
+                "access a member via `{name}.<export>(…)`, or use a named import: `import {{ <export> }} from \"{module}\";`"
             )],
         });
+    };
+    let (callee, call) = outside_transparent(ast, access);
+    if call.kind(ast) == SyntaxKind::CallExpression && call.expression(ast) == callee {
+        return None;
     }
     Some(Finding {
         root,
-        start: start(namespace),
+        start: get_token_pos_of_node(ast, access, root, false),
         end: access.end(ast),
-        message: format!("namespace member `{name}.{member_text}` is only valid in call position"),
+        message: format!("namespace member `{name}.{member}` is only valid in call position"),
         help: vec![format!(
-            "to bind it as a value, use `import {{ {member_text} }} from \"<pkg>\";`"
+            "to bind it as a value, use `import {{ {member} }} from \"{module}\";`"
         )],
     })
-}
-
-/// Upstream's help of a namespace used as a value (`resolve_ident`), its
-/// placeholders kept.
-const NAMESPACE_HELP: &str = "access a member via `<name>.<export>(…)`, or use a named import: `import { <export> } from \"<pkg>\";`";
-
-/// Whether `call` is a call (no `?.`) of `callee`.
-fn is_plain_call_of(ast: &Ast, call: Node, callee: Node) -> bool {
-    call.kind(ast) == SyntaxKind::CallExpression
-        && call.expression(ast) == callee
-        && call.question_dot_token(ast).is_nil()
 }
 
 // ---- prelude-import-noop: a forgiven import is no export ----------------
 
 /// The STC0033 findings of the package module `root`, whose module is
 /// `module`: each name of its top-level export lists (no `from`) that a
-/// forgiven prelude import binds, which upstream's
-/// `resolve_package_export_statements` does not find among the module's
-/// declarations, as the import binds nothing (row `prelude-import-noop`).
+/// forgiven prelude import binds. The import "binds nothing new" (spec
+/// §1.10, row `prelude-import-noop`), so the module declares nothing of the
+/// name to export.
 pub(crate) fn forgiven_exports(
     ast: &Ast,
     root: Node,
@@ -749,34 +457,30 @@ pub(crate) fn forgiven_exports(
 /// The STC0031 and STC0032 findings of the script `root`, by position.
 fn script_rules(ast: &Ast, root: Node) -> Vec<Finding> {
     let mut found = Vec::new();
+    // Every export declaration is a list (`export { … }`, `export {}`,
+    // with `from` or not) or a re-export of a module (`export * from`,
+    // `export * as ns from`): a script has no importer, and the spec
+    // rejects the list form.
     for statement in root.statements(ast).iter() {
         if statement.kind(ast) != SyntaxKind::ExportDeclaration {
             continue;
         }
         let clause = statement.export_clause(ast);
-        // `export {};` re-exports nothing; upstream's parser rejects an
-        // empty list in any source (I-060). `export * from`, which upstream's
-        // parser rejects too, re-exports a module from a script, which has
-        // no importer.
-        let named = clause.is_some() && clause.kind(ast) == SyntaxKind::NamedExports;
-        let re_exports = if named {
-            !clause.elements(ast).is_empty() || statement.module_specifier(ast).is_some()
+        let empty = clause.is_some()
+            && clause.kind(ast) == SyntaxKind::NamedExports
+            && clause.elements(ast).is_empty();
+        let help = if empty {
+            "an empty export list exports nothing: remove the statement"
         } else {
-            statement.module_specifier(ast).is_some()
+            "this package has a single module; mark the declaration itself (`export function`, `export const`, …) instead"
         };
-        if re_exports {
-            found.push(Finding {
-                root,
-                start: get_token_pos_of_node(ast, statement, root, false),
-                end: statement.end(ast),
-                message: "`export { … }` re-exports are only valid in multi-file packages"
-                    .to_string(),
-                help: vec![
-                    "this package has a single module; mark the declaration itself (`export function`, `export const`, …) instead"
-                        .to_string(),
-                ],
-            });
-        }
+        found.push(Finding {
+            root,
+            start: get_token_pos_of_node(ast, statement, root, false),
+            end: statement.end(ast),
+            message: "`export { … }` re-exports are only valid in multi-file packages".to_string(),
+            help: vec![help.to_string()],
+        });
     }
     // An explicit stack: a source nests as deep as the parser allows.
     let mut stack = vec![root];

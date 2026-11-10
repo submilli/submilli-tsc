@@ -2,20 +2,21 @@
 //! `docs/refactor-rules.md` §6): one named site per row of
 //! `docs/divergences.md` that changes what the checker computes, each
 //! inert in `pin` mode (`CompilerOptions::profile`). The hook table of
-//! `docs/divergences.md` lists them. INT-013's rows, all `relax`:
+//! `docs/divergences.md` lists them. The import rows, all `relax`, are
+//! Submilli's module rules (`~/git/submilli/spec.md` §1.10, D-170):
 //!
 //! - `hook_default_import_namespace` (row `default-import-namespace`): a
 //!   default import binds the module's namespace, as `import * as` does,
-//!   whatever the module exports: upstream has no default exports, and
-//!   its parser reads `import x from "m"` as a namespace import.
+//!   whatever the module exports: "there are no default exports in
+//!   Submilli, so the two forms are semantically identical".
 //! - `hook_type_only_import` (row `type-only-import`): no import or
 //!   export of a caller's source is type-only, so a name `import type` or
-//!   `export type` brings in is a value too, as upstream's parser takes
-//!   `type` for a synonym.
-//! - `hook_prelude_import_noop` (row `prelude-import-noop`): an import
-//!   that upstream's `populate_imports` forgives as naming a prelude
-//!   namespace binds nothing of a module: each of its names is the global
-//!   of its name, and its specifier is resolved by nobody.
+//!   `export type` brings in is a value too: the spec accepts the
+//!   type-only forms "as a no-op synonym for the plain form".
+//! - `hook_prelude_import_noop` (row `prelude-import-noop`): an import of
+//!   prelude namespaces under their own names from a specifier that
+//!   resolves to nothing is "accepted as a no-op": each of its names is
+//!   the global of its name, and its specifier is resolved by nobody.
 //!
 //! What a hook decides it decides from the syntax and the profile's
 //! scope ([`SubmilliScope`]); the checker's algorithms around it are the
@@ -43,23 +44,17 @@ use crate::prelude::*;
 use submilli_tsc_core::literal_text::literal_text;
 use submilli_tsc_core::options::SubmilliScope;
 
-/// The package of the session's application tools (upstream's
-/// `runtime::TOOLS_PACKAGE`), which `populate_imports` reports before it
-/// looks for a prelude namespace. A copy of the contract crate's, which
-/// the checker does not depend on.
-const TOOLS_PACKAGE: &str = "@tools";
-
-/// The prefix of an MCP server's package (`populate_imports`).
-const MCP_PREFIX: &str = "@mcp/";
-
 impl Checker<'_> {
     /// Row `default-import-namespace`: whether the module of the alias
     /// declaration `node` (an import clause, or an import or export
     /// specifier of `default`) has a synthetic default, where `pin` is the
-    /// pin's answer: in `submilli` mode a default import binds its
-    /// module's namespace, whatever the module exports, and
-    /// `{ default as d }` names an export `default` only, as upstream's
-    /// named import does (with none, the pin's TS2305).
+    /// pin's answer: in `submilli` mode a default import (an import
+    /// clause) binds its module's namespace, whatever the module exports,
+    /// and `{ default as d }` names an export `default` only (with none,
+    /// the pin's TS2305). The pin gives every declaration file a synthetic
+    /// default, assuming a CommonJS module; a package is a declaration file
+    /// only as the global scope renders it, and has no default export
+    /// (D-171).
     pub(crate) fn hook_default_import_namespace(&self, node: Node, pin: bool) -> bool {
         if self.compiler_options.submilli_scope().is_none() {
             return pin;
@@ -72,7 +67,7 @@ impl Checker<'_> {
     /// `submilli` mode: so that no alias of a caller's source is marked
     /// type-only and no use of one as a value is an error (TS1361,
     /// TS1362). The grammar errors of a type-only declaration stay (TS1363,
-    /// TS2206, TS2207). A declaration file is the global scope's rendering
+    /// TS2206, TS2207: TypeScript's, as the spec is silent). A declaration file is the global scope's rendering
     /// (no source of a caller's is one), whose `export type` keeps a
     /// type-only package's classes and enums from being values.
     pub(crate) fn hook_type_only_import(&self, node: Node) -> bool {
@@ -132,23 +127,25 @@ impl Checker<'_> {
     }
 }
 
-/// Whether upstream's `populate_imports` forgives the import declaration
-/// `declaration` as naming a prelude namespace and binds nothing for it
-/// (row `prelude-import-noop`): its specifier names no package of the
-/// compile (`scope.packages`), no MCP server and not `@tools`, and is not
-/// relative (`populate_relative_import` takes those), and
+/// Whether the import declaration `declaration` is a forgiven import of
+/// prelude namespaces (row `prelude-import-noop`, spec §1.10: "Importing a
+/// prelude namespace under its own name (…, any unresolved specifier) is
+/// accepted as a no-op"):
 ///
-/// - the specifier is a prelude namespace's name in any ASCII case
-///   (`"temporal"`), or a named import imports a prelude namespace by its
-///   name (`prelude_namespace_import`);
-/// - and every name the import binds is a prelude namespace's: each named
-///   import unaliased (`{ Temporal }`, `{ Temporal as Temporal }`), or the
-///   namespace import's or default import's local name
-///   (`prelude_import_is_noop`).
+/// - its specifier resolves to nothing: it names no package of the compile
+///   (`scope.packages`, the type-only ones included) and is not relative,
+///   as a relative specifier names a module of the package (spec §2.4; a
+///   script has none, "No relative paths in Phase 1"), which the pin
+///   resolves or reports (TS2307);
+/// - and every name it binds is a prelude namespace's under its own name:
+///   each named import unaliased (`{ Temporal }`, `{ Temporal as
+///   Temporal }`), or the namespace import's or default import's local
+///   name. "Aliasing one … is an error": the pin's TS2307 of the
+///   unresolved specifier.
 ///
-/// An import of both a default and named bindings, or of an empty list,
-/// which upstream's parser rejects, is not forgiven; nor is a side-effect
-/// import, which has no clause.
+/// An import of both a default and named bindings, or a side-effect
+/// import, which the spec does not support, is not forgiven, nor is an
+/// empty list, which imports no prelude namespace.
 pub fn is_prelude_import_noop(ast: &Ast, declaration: Node, scope: &SubmilliScope) -> bool {
     if declaration.kind(ast) != SyntaxKind::ImportDeclaration {
         return false;
@@ -159,11 +156,7 @@ pub fn is_prelude_import_noop(ast: &Ast, declaration: Node, scope: &SubmilliScop
     }
     let module = literal_text(specifier.text(ast));
     let relative = module.starts_with("./") || module.starts_with("../");
-    if relative
-        || scope.packages.contains(&module)
-        || module.starts_with(MCP_PREFIX)
-        || module == TOOLS_PACKAGE
-    {
+    if relative || scope.packages.contains(&module) {
         return false;
     }
     let clause = declaration.import_clause(ast);
@@ -171,38 +164,26 @@ pub fn is_prelude_import_noop(ast: &Ast, declaration: Node, scope: &SubmilliScop
         return false;
     }
     let names = &scope.prelude_namespaces;
-    let named_by_module = names.iter().any(|name| name.eq_ignore_ascii_case(&module));
     let default_name = clause.name(ast);
     let bindings = clause.named_bindings(ast);
     match (default_name.is_some(), bindings.is_some()) {
         (true, true) | (false, false) => false,
-        // `import Temporal from "temporal"`: upstream's namespace import.
-        (true, false) => named_by_module && names.contains(default_name.text(ast)),
+        (true, false) => names.contains(default_name.text(ast)),
         (false, true) if is_namespace_import(ast, bindings) => {
-            named_by_module && names.contains(bindings.name(ast).text(ast))
+            names.contains(bindings.name(ast).text(ast))
         }
         (false, true) => {
             let elements = bindings.elements(ast);
-            // `import {} from "temporal"`: upstream's parser rejects an
-            // empty list before it would forgive it (I-060).
-            if elements.is_empty() {
-                return false;
-            }
-            let imported = |element: Node| {
-                let property = element.property_name(ast);
-                if property.is_nil() {
-                    element.name(ast).text(ast).to_string()
-                } else {
-                    literal_text(property.text(ast))
-                }
-            };
-            let names_one = elements
-                .iter()
-                .any(|element| names.contains(&imported(element)));
-            (named_by_module || names_one)
+            !elements.is_empty()
                 && elements.iter().all(|element| {
-                    let imported = imported(element);
-                    imported == element.name(ast).text(ast) && names.contains(&imported)
+                    let property = element.property_name(ast);
+                    let local = element.name(ast).text(ast);
+                    let imported = if property.is_nil() {
+                        local.to_string()
+                    } else {
+                        literal_text(property.text(ast))
+                    };
+                    imported == local && names.contains(local)
                 })
         }
     }

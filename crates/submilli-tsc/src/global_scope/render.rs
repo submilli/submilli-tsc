@@ -3028,23 +3028,9 @@ pub(super) fn is_view_alias(key: &str, symbol: &TypeSymbol) -> bool {
 /// [`PUBLIC_PRELUDE_VALUES`] by key, those by symbol name where the key is
 /// a dispatch key, then the host packages' functions; but the values
 /// `hidden` hides by package and key (a `finalizer`, which upstream hides
-/// from every consumer but the owner first).
+/// from every consumer but the owner first), and the names a declaration
+/// cannot have.
 pub(super) fn global_values<'d>(
-    prelude: &'d PackageDeclaration,
-    host: &[&'d PackageDeclaration],
-    hidden: impl Fn(&str, &str) -> bool,
-) -> BTreeMap<String, (&'d str, &'d ValueSymbol)> {
-    let mut values = top_values(prelude, host, hidden);
-    values.retain(|name, _| {
-        names::binding(name) == *name && !super::internal::is_checkers_name(name)
-    });
-    values
-}
-
-/// The values upstream's `populate_prelude` puts in its `top_symbols`, by
-/// name ([`global_values`] before it keeps the names a declaration can
-/// have): what an import of the same name collides with (`bind_named_import`).
-pub(super) fn top_values<'d>(
     prelude: &'d PackageDeclaration,
     host: &[&'d PackageDeclaration],
     hidden: impl Fn(&str, &str) -> bool,
@@ -3083,33 +3069,10 @@ pub(super) fn top_values<'d>(
             }
         }
     }
+    values.retain(|name, _| {
+        names::binding(name) == *name && !super::internal::is_checkers_name(name)
+    });
     values
-}
-
-/// The types upstream's `populate_prelude` puts in scope by name that an
-/// import of a type of the same name collides with (`bind_named_import`,
-/// `blocking_type`): the prelude's interfaces, aliases and classes but its
-/// utility types, which module scope shadows.
-pub(super) fn top_types(prelude: &PackageDeclaration) -> impl Iterator<Item = &str> {
-    prelude
-        .types
-        .iter()
-        .filter(|(_, symbol)| {
-            matches!(
-                symbol.kind,
-                TypeKind::Interface { .. } | TypeKind::Alias { .. } | TypeKind::Class { .. }
-            ) && !super::internal::is_upstream_utility(symbol)
-        })
-        .map(|(key, _)| key.as_str())
-}
-
-/// The prelude's classes by name ([`top_types`]'s classes).
-pub(super) fn top_classes(prelude: &PackageDeclaration) -> impl Iterator<Item = &str> {
-    prelude
-        .types
-        .iter()
-        .filter(|(_, symbol)| matches!(symbol.kind, TypeKind::Class { .. }))
-        .map(|(key, _)| key.as_str())
 }
 
 /// Whether `package`'s value of `key` is hidden from a compile owned by

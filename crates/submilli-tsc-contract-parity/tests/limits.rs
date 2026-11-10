@@ -51,6 +51,17 @@ fn global_chain(k: usize) -> String {
     )
 }
 
+/// `x %= 1 + (1 + (… 1))` with `k` additions: `k + 4` levels (the body, the
+/// `AssignLocal`, the `%` it assigns, the additions and a literal; INT-015,
+/// D-172).
+fn nested_compound_assignment(k: usize) -> String {
+    format!(
+        "// result: 0\nfunction main(): number {{\n  let x = 0;\n  x %= {}1{};\n  return x;\n}}\n",
+        "1 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
 /// A parameter of the type `(q0: typeof g, …, q254: typeof g) => typeof r`,
 /// with `g` of 254 parameters and `r` of `k`: 255 × 256 + `k` + 3 nodes,
 /// 65,536 at 253.
@@ -158,7 +169,7 @@ fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
         .to_string();
     // The checker's text of the type, which it shortens.
     let wide_type = "this compiler cannot lower the type `(p0: number, p1: number, p2: number";
-    let limits: [Limit<'_>; 10] = [
+    let limits: [Limit<'_>; 11] = [
         ("typed height, left-deep", left_chain, 1022, TYPED_HEIGHT),
         (
             "typed height, right-nested",
@@ -173,6 +184,12 @@ fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
             TYPED_HEIGHT,
         ),
         ("typed height, a global", global_chain, 1023, TYPED_HEIGHT),
+        (
+            "typed height, a compound assignment",
+            nested_compound_assignment,
+            1020,
+            TYPED_HEIGHT,
+        ),
         ("type nodes, shared", typeof_chain, 9, TYPE_NODES),
         ("type nodes, exactly", exact_type_nodes, 253, TYPE_NODES),
         (

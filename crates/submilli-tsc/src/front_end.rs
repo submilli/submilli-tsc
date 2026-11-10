@@ -150,7 +150,6 @@ pub fn check(
                     &files,
                     package_name,
                     &scope.type_only_packages(),
-                    scope.submilli_scope(),
                 )?);
                 if let Some(table) = resolution.table() {
                     projected.extend(crate::modules::cycle(&files, table)?);

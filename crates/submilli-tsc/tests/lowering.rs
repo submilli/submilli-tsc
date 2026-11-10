@@ -870,19 +870,30 @@ fn every_expression_has_the_type_the_checker_gave_it() {
 /// One program per refusal guard, each of which type checks: the source,
 /// the refused construct's text and its phrase (an empty needle: the
 /// program lowers).
-const GUARDS: [(&str, &str, &str); 42] = [
+const GUARDS: [(&str, &str, &str); 44] = [
     // An inferred return type is located at the function's name.
     (
         "function g() {\n  return [1];\n}\n",
         "g",
         "the type `number[]`",
     ),
-    // The back end computes `%` otherwise than JavaScript (row
-    // `remainder-operator`).
+    // `%` and `%=` lower: the runtime's remainder (row
+    // `remainder-operator`, D-172); the other compound operators, and `%=`
+    // as an expression, are outside the subset.
     (
-        "function f(n: number): number {\n  return n % 2;\n}\n",
-        "n % 2",
-        "the operator `%`",
+        "function f(n: number): number {\n  n %= 3;\n  return n % 2;\n}\n",
+        "",
+        "",
+    ),
+    (
+        "function f(n: number): number {\n  n += 1;\n  return n;\n}\n",
+        "n += 1",
+        "the operator `+=`",
+    ),
+    (
+        "function f(n: number): number {\n  return n %= 2;\n}\n",
+        "n %= 2",
+        "the operator `%=`",
     ),
     (
         "/** The count. */\nconst x = 1;\n",
@@ -1116,6 +1127,18 @@ fn a_refused_declaration_is_the_one_error_of_its_reads() {
         refused(source),
         [not_lowered(source, "x: number", "a `VariableDeclaration`")]
     );
+    // An assignment's target is lowered before its value, so a refused
+    // target is the one error, whatever the value holds (`=` and `%=`).
+    for assignment in ["x = 2 as number;", "x %= 2 as number;"] {
+        let source = format!(
+            "function main(): number {{\n  let x: number = 1 as number;\n  {assignment}\n  return x;\n}}\n"
+        );
+        assert_eq!(
+            refused(&source),
+            [not_lowered(&source, "1 as number", "an `AsExpression`")],
+            "{assignment}"
+        );
+    }
 }
 
 #[test]

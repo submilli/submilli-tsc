@@ -256,19 +256,16 @@ impl<'d> GlobalScope<'d> {
         renderer.charge_file(&internal)?;
         let entries = renderer.into_entries();
         let submilli_scope = SubmilliScope {
-            packages: by_name.keys().map(|name| (*name).to_string()).collect(),
+            packages: by_name
+                .keys()
+                .chain(type_only.keys())
+                .map(|name| (*name).to_string())
+                .collect(),
             prelude_namespaces: std::iter::once(prelude)
                 .chain(host.iter().copied())
                 .flat_map(|declaration| declaration.namespaces.keys().cloned())
                 .chain(std::iter::once(JSON_NAMESPACE.to_string()))
                 .collect(),
-            prelude_values: render::top_values(prelude, &host, |package, key| {
-                render::hides_value(owner, package, key)
-            })
-            .into_keys()
-            .collect(),
-            prelude_types: render::top_types(prelude).map(str::to_string).collect(),
-            prelude_classes: render::top_classes(prelude).map(str::to_string).collect(),
         };
 
         let mut files = vec![
@@ -304,9 +301,9 @@ impl<'d> GlobalScope<'d> {
         &self.test_module_files
     }
 
-    /// What the checker's profile hooks know of the scope: the compile's
-    /// packages, and the prelude's and the host packages' namespaces with
-    /// `JSON`, as upstream's `populate_prelude` loads them.
+    /// What the checker's profile hooks know of the scope: every package
+    /// the compile resolves (the type-only ones included), and the
+    /// prelude's and the host packages' namespaces with `JSON`.
     pub(crate) fn submilli_scope(&self) -> &SubmilliScope {
         &self.submilli_scope
     }

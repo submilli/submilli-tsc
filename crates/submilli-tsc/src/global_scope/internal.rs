@@ -202,16 +202,6 @@ const UPSTREAM_UTILITIES: [(&str, usize); 15] = [
     ("Uncapitalize", 1),
 ];
 
-/// Whether `symbol` is one of upstream's utility types by its mangled name
-/// (`utility_types::utility`), whatever it declares: a global that module
-/// scope shadows, which blocks no import of its name (`type_namespace.rs`
-/// `blocking_type`).
-pub(super) fn is_upstream_utility(symbol: &TypeSymbol) -> bool {
-    UPSTREAM_UTILITIES
-        .iter()
-        .any(|&(name, _)| symbol.mangled_name == submilli_tsc_contract::mangle::prelude(name))
-}
-
 /// Whether the prelude's `key` is one of upstream's utility types
 /// ([`UPSTREAM_UTILITIES`]): an alias of the prelude's identity for that
 /// name (upstream matches `submilli:prelude#Partial`, never a body), with

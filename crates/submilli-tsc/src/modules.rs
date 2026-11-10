@@ -34,8 +34,9 @@
 //! accepts is checked.
 //!
 //! The import checks run after the pin's check and only add diagnostics:
-//! an import from a type-only transitive package (STC0028, D-136; not one
-//! upstream forgives as naming a prelude namespace, D-146) and the
+//! an import from a type-only transitive package (STC0028, D-136; a
+//! type-only package resolves, so no such import is a forgiven prelude
+//! import, D-171) and the
 //! first circular import of a package, found as upstream's `topo_order`
 //! finds it (STC0029, D-137).
 
@@ -66,7 +67,6 @@ use submilli_tsc_contract::source::is_relative_specifier;
 use submilli_tsc_contract::{Diagnostic, ModulePath, Severity};
 
 use crate::ast::{Ast, source_file_imports};
-use crate::checker::is_prelude_import_noop;
 use crate::frontend::compiler::CreateModuleResolver;
 use crate::frontend::diagnosticwriter::FileLike;
 use crate::frontend::module::{
@@ -779,9 +779,9 @@ fn type_only_help(module: &str) -> String {
 /// help, at the specifier, in the caller's order and by position in each
 /// file. The pin resolves it, to the package's types; upstream's
 /// `populate_imports` rejects an import, and drops an `export … from` of
-/// any package without a word (I-055), which here is rejected too. An
-/// import upstream forgives as naming a prelude namespace is not (row
-/// `prelude-import-noop`), as upstream forgives it first.
+/// any package without a word (I-055), which here is rejected too. A
+/// type-only package resolves, so no import of it is forgiven as naming
+/// prelude namespaces (row `prelude-import-noop`, D-171).
 ///
 /// # Errors
 ///
@@ -790,7 +790,6 @@ pub(crate) fn type_only_imports(
     files: &Files<'_>,
     package_name: &str,
     type_only: &BTreeSet<&str>,
-    scope: &SubmilliScope,
 ) -> Result<Vec<Diagnostic>, CompilerFailure> {
     let ast = files.ast();
     let mut found = Vec::new();
@@ -803,12 +802,6 @@ pub(crate) fn type_only_imports(
             // A relative specifier names a module of the package, never a
             // package (upstream's `populate_relative_import`).
             if is_relative_specifier(&module) || !type_only.contains(module.as_str()) {
-                continue;
-            }
-            // An import upstream forgives as naming a prelude namespace
-            // imports nothing, before it would be refused as type-only (row
-            // `prelude-import-noop`).
-            if is_prelude_import_noop(ast, specifier.parent(ast), scope) {
                 continue;
             }
             found.push(Diagnostic {

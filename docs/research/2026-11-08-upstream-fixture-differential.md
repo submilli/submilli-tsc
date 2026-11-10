@@ -1,5 +1,19 @@
 # Upstream's fixture programs against this compiler (2026-11-08)
 
+> **Note (2026-11-10, INT-015, D-170, D-171).** This note compares
+> acceptance with upstream's front end, which is no reference for what this
+> compiler accepts (D-167): a difference from it is neither a finding nor a
+> divergence, and D-127 governs the language (TypeScript's semantics; a row
+> only for a Submilli spec rule, a runtime gap or TypeScript's
+> unsoundness). Its index entry, I-047, is deleted, and the records it
+> extended keep only what has a reason of its own (the work item
+> `docs/work-items/INT-015.md`, rows 44 to 52). The proposals of Part 2
+> are input for PRF-011, which classifies each against the spec, the
+> runtime's back end and TypeScript's soundness before any becomes a row;
+> none is a row or an owner's commitment until then. The text below is
+> kept as it was found.
+
+
 Found by the INT-002 review, round 11, and triaged afterwards. The reviewer
 ran upstream's 514 single-file interpreter fixtures
 (`crates/interpreter/tests/fixtures/` of `~/git/submilli-public` at the pin

@@ -383,7 +383,15 @@ fixes an entry removes it in the same change. IDs are never reused.
   without its type argument and `session.get<unknown>` (row `host-generics`,
   `llm_call_needs_type_argument.ts`, `session_get_unknown.ts`); and
   `Object.assign` of index signatures of different key and value types
-  (`expect_error_record_compose_assign.ts`); also `expect_error_array_from_keyed_array_like.subm` (`Array.from` of an array-like with a string index signature: "doesn't read the keyed entries"), `expect_error_tuple_push.subm` and `expect_error_tuple_sort.subm` ("cannot call `push` on tuple").
+  (`expect_error_record_compose_assign.ts`); also (the fixture
+  differential, D-122) `expect_error_array_from_keyed_array_like.subm`
+  (`Array.from` of an array-like with a string index signature: "doesn't
+  read the keyed entries"), `expect_error_tuple_push.subm` and
+  `expect_error_tuple_sort.subm` ("cannot call `push` on tuple"). Kept by
+  INT-015 (D-171) for their own reasons, not upstream's rejection:
+  TypeScript is unsound for the tuple mutators (the length changes) and the
+  array-likes (the array holds `undefined`), and the runtime's `Array.from`
+  reads no keyed entries.
 - Owner: PRF-009 (prelude and stdlib rules, with `product-intrinsics` and
   `named-iterator-protocol`): a hook per rule, each a row of
   `docs/divergences.md`.
@@ -469,7 +477,8 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Upstream: "property `w` is write-only (no getter)".
 - Owner: PRF-008 (classes): a hook rejecting the read of a property whose
   only accessor is a setter, a row of `docs/divergences.md`.
-- Also (the fixture differential, I-047): a class or accessor with only a
+- Also (the fixture differential, D-122; kept by INT-015, D-171, as
+  TypeScript is unsound there: the read gives `undefined`): a class or accessor with only a
   setter is rejected where a readable property is needed, upstream:
   `const b: Bag = new WriteOnly()` ("expected `Bag`, got `WriteOnly`"),
   `class C implements Bag { set note(v: string) {} }` and an inherited
@@ -508,20 +517,21 @@ fixes an entry removes it in the same change. IDs are never reused.
 ## I-041 — `import.meta` and a namespace used as a value are accepted
 
 - Repro: through the API, `const m = import.meta;`, `const t = Temporal;`,
-  `const d = Temporal.Now;`, `import * as fs from "submilli:fs"; type F =
-  typeof fs;` (found by the INT-002 review, round 9, 2026-11-08; the base
-  accepted them through `lib.es5` and `lib.esnext.temporal`).
+  `const d = Temporal.Now;` (found by the INT-002 review, round 9,
+  2026-11-08; the base accepted them through `lib.es5` and
+  `lib.esnext.temporal`).
 - Observed: accepted.
 - Pin behavior: the same.
-- Upstream: "expected expression" for `import.meta`; "namespace `Temporal`
-  cannot be used as a value".
+- Runtime: a program has no module object (`import.meta`; the contract's
+  typed AST has no node for it), and "Namespaces have no runtime
+  representation" (spec §2.12), so a namespace is no value.
 - Since INT-013 (row `namespace-import-members`, STC0030) a namespace
-  import used as a value is an error; `typeof fs` in a type stays accepted,
-  where upstream's `resolve_typeof` reads no namespace import ("unresolved
-  identifier `fs`"), as do `const t = Temporal;` and `Temporal.Now` of the
-  prelude's namespaces (row `namespace-function-value`, PRF-009).
-- Owner: PRF-001 (the syntax gate: `import.meta`) and PRF-008 (modules: a
-  namespace in a type query), each a row of `docs/divergences.md`.
+  import used as a value is an error; `const t = Temporal;` and
+  `Temporal.Now` of the prelude's namespaces stay accepted (row
+  `namespace-function-value`, PRF-009). A namespace in a type query
+  (`typeof fs`) is a type, as in TypeScript (D-171).
+- Owner: PRF-001 (the syntax gate: `import.meta`) and PRF-009 (row
+  `namespace-function-value`), each a row of `docs/divergences.md`.
 
 ## I-042 — A chain of type aliases checks in quadratic time
 
@@ -546,10 +556,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   only adds (D-115).
 - Also (INT-013 review, round 1, 2026-11-09): `const n: number = G;` for a
   namespace import `G` gives the pin's TS2322 and STC0030 "namespace `G`
-  cannot be used as a value" (D-147); and (round 8) the pin's error under
-  its reading of a name beside STC0034 or STC0035 (TS2554 for a
-  type-only `isNaN` called with an argument, TS2339 for `Math.abs` of a
-  class imported as `Math`, TS2359 for `instanceof` a namespace).
+  cannot be used as a value" (D-147).
 - Owner: DIA-001 (structured diagnostics): relate the pin's diagnostic to
   the STC0027 (or STC0030) at its reference as a consequence, one root
   shown first.
@@ -656,50 +663,13 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Owner: PRF-009, with row `object-members` (I-033): the hook that decides
   where `Object`'s members apply also gives them to a type parameter, a
   relaxation the library cannot express.
-- Also (the fixture differential, I-047): a value of type `unknown` has
+- Spec: "`.toString(): string` is available on every non-`null` value"
+  (§1.6, "Type conversion"), and erased and `unknown`-typed code dispatches
+  `toString` and `toJson` through the `$Object` vtable (§2.1, §2.11).
+- Also (the fixture differential, D-122): a value of type `unknown` has
   them upstream: `const n: unknown = 42; n.toString()` (`unknown/tostring.subm`,
   `json/to_json_field_override.subm`, `temporal_to_json.subm`); the pin
   reports TS18046 "'n' is of type 'unknown'". Same hook.
-
-## I-047 — Differences from upstream's front end over its own fixtures
-
-- Repro: upstream's 514 single-file interpreter fixtures at the pin, run
-  through the API (found by the INT-002 review, round 11, 2026-11-08):
-  291 that upstream accepts get an error here, 222 that it rejects are
-  accepted here.
-- Observed and triaged in `docs/research/2026-11-08-upstream-fixture-differential.md`:
-  249 + 171 are covered by existing rows and issues (typed catch 157,
-  `Iterator` for-of 50, untyped catch 21, the INT-008 rules, flag-gated
-  forms, ...); 11 are harness artifacts; the rest fall in 38 groups no
-  record named. The note gives each group's fixtures, upstream's message
-  and a proposed owner:
-  - Parser forms upstream accepts (function type in a union, a
-    parenthesized arrow return type, newline-separated enum members, a
-    reserved word as an import name, a raw newline in a string, `f<T,>()`),
-    `"k" in` an `unknown`, a class or interface as a `Record`, a recursive
-    `Record` alias, object spread typing, class overrides, `instanceof`
-    an alias of a class, rest of an array pattern over a literal, parameter pattern padding, `new Map().set(...)` under
-    an expected type (a loss against the base's `lib` through the
-    prelude's `Map`), a spread's context, `x && y` for `x: {}`, TS2839,
-    narrowing by an initializer, `typeof t[0]` on tuple unions, lone
-    surrogates joined by a template, TS2869 as a warning (PRF-001, 002,
-    003, 005, 007, 008, 009; `import type` of a value is row
-    `type-only-import`, done by INT-013).
-  - Rejections upstream makes that the pin does not: setter-only
-    relations, override compatibility, assigning a method, `instanceof`
-    of unrelated types, a closure capturing a `for` head's pattern
-    binding, `new C` without parentheses, closure return rules, use before
-    declaration (corrects the `tdz` row), spread operands, an enum as a
-    value, a union of recursive functions, generic methods and bound generic functions, `typeof` of a local in a
-    block type, a duplicate `case`, narrowing the pin does with less care
-    (corrects the section 7 note), a predicate in an alias, and four
-    compile limits (INT-005, INT-006).
-- Pin behavior: accepts or rejects as the note's table says; the parity
-  with upstream is the PRF and INT issues' work, one rule at a time.
-- Owner: the issue named per group in the note. Its sizes (PRF-009 may
-  pass the size rule with these) are decided when it is selected (an
-  "acceptance parity" split is a recorded re-plan). INT-009's report lists
-  what remains.
 
 ## I-048 — A reference to a package that is not supplied is not `Internal`
 
@@ -755,34 +725,6 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Owner: DIA-002 (member and name hints): a message naming a module's
   program path names its `ModulePath` instead.
 
-## I-060 — An empty export list is accepted
-
-- Repro: `export {};` in a script or a package module, or `import {} from
-  "./m"` of a module, through the API (found by INT-013, 2026-11-09).
-- Observed: accepted, as the pin accepts them; a script's other export
-  lists are STC0031 (row `script-export`, D-148); an empty import list is
-  never a forgiven prelude import (`import {} from "temporal"` stays the
-  pin's TS2307, D-146).
-- Upstream: its parser rejects an empty list in any source ("empty export
-  specifier list", `parse_export_from`; "empty import specifier list").
-- Owner: PRF-008 (the module rows of §2): decide whether the empty lists,
-  which TypeScript writes to make a file a module and which every file is
-  here (D-092), are rejected as upstream rejects them.
-
-## I-061 — A package module re-exports what it imports
-
-- Repro: through `infer_package_checked`, module `n` = `import { v } from
-  "./m"; export { v };` (or of a package's export, or of a namespace
-  import) and `lib` importing `v` from `./n` (found by the INT-013 review,
-  round 1, 2026-11-09).
-- Observed: accepted, as the pin accepts it (the base too).
-- Upstream: `resolve_package_export_statements` looks the name up in the
-  module's own declarations (`export_symbol_from` over
-  `current_module_symbols`), so it reports "module `n` does not export
-  `v`"; only a forgiven prelude import is rejected here (STC0033, D-146).
-- Owner: INT-007 (`PackageDeclaration` export): decide what a module's
-  export list of an imported name exports, against upstream's declaration.
-
 ## I-062 — Many calls in one body take quadratic time
 
 - Repro: `import { v4 } from "submilli:uuid";` followed by n lines of
@@ -807,53 +749,27 @@ fixes an entry removes it in the same change. IDs are never reused.
   declares no `ImportAttributes`, which the pin's `checkImportAttributes`
   looks up.
 - Pin behavior: with `lib.es5`, the attributes are checked against the
-  global type; upstream's parser has no import attributes.
-- Owner: PRF-001 (syntax gate): reject import attributes at the source
-  with an STC diagnostic, as upstream cannot parse them.
+  global type.
+- Owner: PRF-001 (syntax gate): an error at the source, not an unlocated
+  one: reject import attributes with an STC diagnostic (no import form of
+  the spec, §1.10, has them, and the runtime has no JSON modules), or
+  declare the type the pin looks up.
 
-## I-064 — A string import name is accepted
+## I-067 — `instanceof` of a function that is no class is accepted
 
-- Repro: through the API, `import { "Math" as Math } from "x";` (forgiven
-  as a prelude import, row `prelude-import-noop`) or `import { "g" as g }
-  from "@acme/calc";` (found by the INT-013 review, round 4, 2026-11-09;
-  the pin accepts the syntax in every import).
-- Observed: accepted; the forgiven import decodes the string's literal
-  text as upstream would an identifier.
-- Upstream: its parser takes an identifier name only (`parse_specifier_list`,
-  `expect_identifier_name`), so a string is a parse error.
-- Owner: PRF-001 (syntax gate): reject a string module export name in
-  imports and exports.
-
-## I-065 — A top-level `function assert` is called where upstream calls its intrinsic
-
-- Repro: through the API, `function assert(x: number): void {}` then
-  `assert(1);` (found by the INT-013 review, round 6, 2026-11-09; the base
-  too).
-- Observed: the program's `assert` is called (the pin's binding).
-- Upstream: `infer_call` dispatches a bare `assert(…)` to
-  `Intrinsic::Assert` unless a local scope holds the name; a top-level
-  declaration is in `top_symbols`, so the intrinsic wins. An import named
-  `assert` is STC0034 since INT-013 (D-151).
-- Owner: PRF-009 (row `product-intrinsics`): reject a top-level
-  declaration named as an intrinsic, or read it as upstream does.
-
-## I-067 — A top-level class named as a prelude namespace hides it
-
-- Repro: a script `class JSON { static stringify(x: number): string {
-  return "z"; } }` and `console.log(JSON.stringify(1));`, or `class Math`
-  with `Math.abs(-1)` (found by the INT-013 review, round 7, 2026-11-10;
-  the base too).
-- Observed: accepted; the class's static is called.
-- Upstream: `shadows_namespace` sees no class (a class is a type there), so
-  the prelude's `JSON` and `Math` are called (`submilli run` prints `1`).
-  An import of a class under such a name is STC0034 since INT-013 (D-151).
-- Also (round 8): `function Error(): number { return 1; }` and `e
-  instanceof Error` call the function where upstream's `instanceof` reads
-  the prelude's class, and `x instanceof f` of any function is accepted
-  where upstream requires a class (`x instanceof L.f` of a namespace
-  import's function too, round 9).
-- Owner: PRF-009 (with I-065): reject a top-level declaration named as a
-  prelude namespace, class or intrinsic, or read it as upstream does.
+- Repro: through the API, `function f(): number { return 1; }` and `const
+  e: unknown = 1; e instanceof f` (found by the INT-013 review, round 8,
+  2026-11-10; `x instanceof L.f` of a namespace import's function is
+  STC0030 since INT-015, D-171).
+- Observed: accepted, as the pin accepts a right operand of a function
+  type.
+- Pin behavior: the same.
+- Runtime: the contract's `InstanceOf` carries a class (`Type::ClassRef`,
+  a `ref.test` of its struct), so a function that is no class cannot be
+  tested; the spec's `instanceof` names classes (§1.8, §2.2). A runtime
+  gap, not a front-end difference.
+- Owner: PRF-009: reject `instanceof` of a right operand that is no class,
+  a row of `docs/divergences.md`.
 
 ## I-066 — TS2614's hint names a default import, which binds a namespace
 
@@ -992,12 +908,17 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Observed: `0`; JavaScript gives `111`.
 - Upstream: codegen lowers `BinOp::Rem` on numbers to `a - trunc(a / b) *
   b` (`crates/interpreter/src/codegen/function_emitter/expr.rs:4106-4129`),
-  which loses the sign of a zero result, is `NaN` for an infinite divisor
-  and inexact for large quotients; an exact remainder (fmod) needs a host
+  which loses the sign of a zero result, is `NaN` for an infinite divisor,
+  `0` where the quotient rounds to an integer (`1 % 0.1`; found by the
+  INT-015 review, round 1) and inexact for large quotients; an exact remainder (fmod) needs a host
   call or a longer sequence.
 - Pin behavior: TypeScript types `%` as `number`; JavaScript computes the
   exact remainder.
-- Owner: upstream (a note for the runtime team). Here row
-  `remainder-operator` (PRF-003) rejects `%`; the lowering refuses it
-  until then (D-169).
+- Owner: upstream (a note for the runtime team; SUB-2201 asks for
+  JavaScript's remainder). The runtime's `%` is Submilli's (D-170): since
+  INT-015 `%` and `%=` lower, and row `remainder-operator` (§12, a
+  `runtime` row) states the difference (D-172); the parity scripts
+  `41_remainder.ts` and `42_remainder_assignment.ts` check the runtime's
+  results. When upstream computes an exact remainder, the scripts' edge
+  checks and the row change with it.
 

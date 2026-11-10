@@ -3,9 +3,10 @@
 //! `break`, `continue` and `return`. A statement's span is its node's, from
 //! its first token to its end.
 
-use submilli_tsc_contract::StmtId;
 use submilli_tsc_contract::typed_ast::{GlobalKind, TypedStmtKind};
+use submilli_tsc_contract::{BinOp, StmtId};
 
+use super::expressions::Assigned;
 use super::script::{Binding, Lowerer, Step, Stop, binding_kind};
 use crate::prelude::{Node, SyntaxKind};
 
@@ -177,49 +178,45 @@ impl Lowerer<'_, '_> {
     }
 
     /// An expression statement: an assignment to a local or global
-    /// (`AssignLocal`, `AssignGlobal`), or an expression evaluated for its
-    /// effect (`Expr`).
+    /// (`AssignLocal`, `AssignGlobal`), `=` or `%=` (D-172; the other
+    /// compound operators are INT-006's), or an expression evaluated for
+    /// its effect (`Expr`).
     fn lower_expression_statement(&mut self, statement: Node) -> Step<StmtId> {
         let ast = self.ast;
         let expression = statement.expression(ast);
         let span = self.span(statement)?;
-        if expression.kind(ast) == SyntaxKind::BinaryExpression
-            && expression.operator_token(ast).kind(ast) == SyntaxKind::EqualsToken
-        {
-            let target = expression.left(ast);
-            // A defence: `reference` refuses any other target with the same error.
-            if target.kind(ast) != SyntaxKind::Identifier {
-                return Err(self.refuse_kind(target));
+        let operator = (expression.kind(ast) == SyntaxKind::BinaryExpression)
+            .then(|| expression.operator_token(ast).kind(ast));
+        let (assigned, ident, value) = match operator {
+            Some(SyntaxKind::EqualsToken) => {
+                let (assigned, ident) = self.assignment_target(expression.left(ast))?;
+                let (value, _) = self.lower_expression(expression.right(ast))?;
+                (assigned, ident, value)
             }
-            let binding = self.reference(target)?;
-            let ident = self.ident(target)?;
-            let (target_ty, global) = match binding {
-                Binding::Local(ty) => (ty, None),
-                Binding::Global(mangled, ty) => (ty, Some(mangled)),
-                // A defence: an assignment to a function is the pin's error
-                // (TS2630).
-                Binding::Function(_) => return Err(self.refuse_kind(target)),
-            };
-            let (value, _) = self.lower_expression(expression.right(ast))?;
-            let kind = match global {
-                None => TypedStmtKind::AssignLocal {
-                    ident,
-                    target_ty,
-                    value,
-                    boxed: false,
-                    narrowed_shadow_ty: None,
-                },
-                Some(mangled) => TypedStmtKind::AssignGlobal {
-                    ident,
-                    mangled,
-                    target_ty,
-                    value,
-                },
-            };
-            return self.push_stmt(kind, span);
-        }
-        let (value, _) = self.lower_expression(expression)?;
-        self.push_stmt(TypedStmtKind::Expr(value), span)
+            Some(SyntaxKind::PercentEqualsToken) => {
+                self.lower_compound_assignment(expression, BinOp::Rem)?
+            }
+            _ => {
+                let (value, _) = self.lower_expression(expression)?;
+                return self.push_stmt(TypedStmtKind::Expr(value), span);
+            }
+        };
+        let kind = match assigned {
+            Assigned::Local(target_ty) => TypedStmtKind::AssignLocal {
+                ident,
+                target_ty,
+                value,
+                boxed: false,
+                narrowed_shadow_ty: None,
+            },
+            Assigned::Global(mangled, target_ty) => TypedStmtKind::AssignGlobal {
+                ident,
+                mangled,
+                target_ty,
+                value,
+            },
+        };
+        self.push_stmt(kind, span)
     }
 }
 

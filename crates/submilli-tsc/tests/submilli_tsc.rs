@@ -726,9 +726,9 @@ fn check_reports_namespace_members_read_as_values() {
         "a.ts(4,10): error STC0027: `Function` is not available in Submilli\n\
          \x20 help: the runtime has no such global; the type checker declares it for its own use only\n\
          a.ts(4,21): error STC0030: namespace member `uuid.v4` is only valid in call position\n\
-         \x20 help: to bind it as a value, use `import { v4 } from \"<pkg>\";`\n\
+         \x20 help: to bind it as a value, use `import { v4 } from \"submilli:uuid\";`\n\
          b.ts(5,18): error STC0030: namespace `uuid` cannot be used as a value\n\
-         \x20 help: access a member via `<name>.<export>(…)`, or use a named import: `import { <export> } from \"<pkg>\";`\n"
+         \x20 help: access a member via `uuid.<export>(…)`, or use a named import: `import { <export> } from \"submilli:uuid\";`\n"
     );
     assert_eq!(output.status.code(), Some(1));
     assert_api_agrees(&dir, "b.ts");
@@ -755,33 +755,28 @@ fn check_reports_an_export_of_a_forgiven_prelude_import() {
         "{stdout}"
     );
     assert_eq!(output.status.code(), Some(1));
-    // A namespace import named as a prelude namespace is STC0034 (D-151).
+    // An import named as a prelude namespace or value is the import, as in
+    // TypeScript (D-171): `Math.v4()` and `console.v7()` are the module's.
     std::fs::write(
         dir.join("b.ts"),
-        "import * as Math from \"submilli:uuid\";\nexport const id: string = Math.v4();\n",
+        "import * as Math from \"submilli:uuid\";\nimport * as console from \"submilli:uuid\";\nimport { v4 as isNaN } from \"submilli:uuid\";\nexport const id: string = Math.v4() + console.v7() + isNaN();\n",
     )
     .unwrap();
     let output = run(&dir, &["check", "b.ts"]);
-    assert_eq!(
-        text(&output.stdout),
-        "b.ts(1,13): error STC0034: the namespace import `Math` hides the built-in `Math`\n\
-         \x20 help: `Math` is built in and every module sees it; bind the import to another name\n"
-    );
-    // An import named as a prelude value is STC0035 (D-152).
+    assert_eq!(text(&output.stdout), "");
+    assert_eq!(output.status.code(), Some(0));
     std::fs::write(
         dir.join("c.ts"),
-        "import * as console from \"submilli:uuid\";\nimport { v4 as isNaN } from \"submilli:uuid\";\nexport const id: string = console.v7() + isNaN();\nexport const f: Function = isNaN;\n",
+        "import * as Math from \"submilli:uuid\";\nexport const n: number = Math.abs(1);\n",
     )
     .unwrap();
     let output = run(&dir, &["check", "c.ts"]);
-    assert_eq!(
-        text(&output.stdout),
-        "c.ts(1,13): error STC0035: duplicate declaration of `console` (namespace import collides with an existing binding)\n\
-         \x20 help: `console` is built in and every module sees it; bind the import to another name\n\
-         c.ts(2,16): error STC0035: duplicate declaration of `isNaN` (import collides with an existing binding)\n\
-         \x20 help: `isNaN` is built in and every module sees it; bind the import to another name\n\
-         c.ts(4,17): error STC0027: `Function` is not available in Submilli\n\
-         \x20 help: the runtime has no such global; the type checker declares it for its own use only\n"
+    assert!(
+        text(&output.stdout).starts_with(
+            "c.ts(2,31): error TS2339: Property 'abs' does not exist on type 'typeof import(\"submilli:uuid\")'."
+        ),
+        "{}",
+        text(&output.stdout)
     );
     assert_eq!(output.status.code(), Some(1));
     let _ = std::fs::remove_dir_all(&dir);

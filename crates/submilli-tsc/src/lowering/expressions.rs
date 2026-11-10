@@ -8,7 +8,7 @@
 //! type is not its declared one) is outside the subset (D-157).
 
 use submilli_tsc_contract::typed_ast::TypedExprKind;
-use submilli_tsc_contract::{BinOp, ExprId, MangledName, Type, UnOp};
+use submilli_tsc_contract::{BinOp, ExprId, Ident, MangledName, Type, UnOp};
 
 use super::script::{Binding, Lowerer, Step, Stop};
 use crate::prelude::{LiteralValue, Node, SyntaxKind, TypeData, TypeId};
@@ -170,9 +170,9 @@ impl Lowerer<'_, '_> {
     }
 
     /// The operators of the subset on numbers, strings and booleans; `+` on
-    /// numbers only (on strings it is INT-006's concatenation). `%` is
-    /// outside it: the back end computes it otherwise than JavaScript (row
-    /// `remainder-operator`).
+    /// numbers only (on strings it is INT-006's concatenation). `%` is the
+    /// runtime's remainder, which differs from JavaScript's at edge values
+    /// (row `remainder-operator`, a §12 `runtime` row, D-172).
     fn lower_binary(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
         let token = node.operator_token(ast).kind(ast);
@@ -254,7 +254,7 @@ impl Lowerer<'_, '_> {
             Binding::Function(mangled) => Callee::Function(mangled),
             Binding::Local(callee_ty) => {
                 let ident = self.ident(callee)?;
-                Callee::Value(self.push_callee(
+                Callee::Value(self.push_read(
                     callee,
                     TypedExprKind::LocalRef {
                         ident,
@@ -265,7 +265,7 @@ impl Lowerer<'_, '_> {
             }
             Binding::Global(mangled, callee_ty) => {
                 let name = self.ident(callee)?;
-                Callee::Value(self.push_callee(
+                Callee::Value(self.push_read(
                     callee,
                     TypedExprKind::GlobalRef { mangled, name },
                     callee_ty,
@@ -288,15 +288,89 @@ impl Lowerer<'_, '_> {
         Ok((kind, result_ty))
     }
 
-    /// The callee of a `CallClosure`: a level of the typed tree below the
-    /// call.
-    fn push_callee(&mut self, callee: Node, kind: TypedExprKind, ty: Type) -> Step<ExprId> {
-        self.enter(callee)?;
+    /// A read of a name the walk builds for `node` rather than lowers (the
+    /// callee of a `CallClosure`, the target a compound assignment reads):
+    /// a level of the typed tree below its parent.
+    fn push_read(&mut self, node: Node, kind: TypedExprKind, ty: Type) -> Step<ExprId> {
+        self.enter(node)?;
         let pushed = self
-            .span(callee)
+            .span(node)
             .and_then(|span| self.push_expr(kind, span, ty));
         self.leave();
         pushed
+    }
+
+    /// The target of an assignment, `node`: a local or a global the subset
+    /// binds, at a read the checker did not narrow, and its name.
+    pub(super) fn assignment_target(&mut self, node: Node) -> Step<(Assigned, Ident)> {
+        // A defence: `reference` refuses any other target with the same error.
+        if node.kind(self.ast) != SyntaxKind::Identifier {
+            return Err(self.refuse_kind(node));
+        }
+        let assigned = match self.reference(node)? {
+            Binding::Local(ty) => Assigned::Local(ty),
+            Binding::Global(mangled, ty) => Assigned::Global(mangled, ty),
+            // A defence: an assignment to a function is the pin's error
+            // (TS2630).
+            Binding::Function(_) => return Err(self.refuse_kind(node)),
+        };
+        Ok((assigned, self.ident(node)?))
+    }
+
+    /// The compound assignment `node` (`x %= y`, the operator `op` on
+    /// numbers) in the contract's shape: an assignment of `x op y`, whose
+    /// left operand reads the target (upstream's `infer_compound_assign`
+    /// builds the same). Its target, the target's name and the value.
+    pub(super) fn lower_compound_assignment(
+        &mut self,
+        node: Node,
+        op: BinOp,
+    ) -> Step<(Assigned, Ident, ExprId)> {
+        // The value is a level of the tree, as the binary it is.
+        self.enter(node)?;
+        let lowered = self.lower_compound_value(node, op);
+        self.leave();
+        lowered
+    }
+
+    fn lower_compound_value(&mut self, node: Node, op: BinOp) -> Step<(Assigned, Ident, ExprId)> {
+        let target = node.left(self.ast);
+        let (assigned, ident) = self.assignment_target(target)?;
+        let (read, read_ty) = match &assigned {
+            Assigned::Local(ty) => (
+                TypedExprKind::LocalRef {
+                    ident: ident.clone(),
+                    boxed: false,
+                },
+                ty.clone(),
+            ),
+            Assigned::Global(mangled, ty) => (
+                TypedExprKind::GlobalRef {
+                    mangled: mangled.clone(),
+                    name: ident.clone(),
+                },
+                ty.clone(),
+            ),
+        };
+        let lhs = self.push_read(target, read, read_ty.clone())?;
+        let right = node.right(self.ast);
+        let (rhs, right_ty) = self.lower_expression(right)?;
+        // A defence: the pin rejects `%=` of operands other than numbers
+        // and bigints (TS2362, TS2363), and a bigint's type is refused at
+        // its declaration.
+        if read_ty.widen_literal() != Type::Number || right_ty.widen_literal() != Type::Number {
+            let construct = format!(
+                "the operator `{}` on `{}` and `{}`",
+                token_to_string(node.operator_token(self.ast).kind(self.ast)),
+                self.recorded_text(target),
+                self.recorded_text(right)
+            );
+            return Err(self.refuse(node, &construct));
+        }
+        let ty = self.recorded_type(node)?;
+        let span = self.span(node)?;
+        let value = self.push_expr(TypedExprKind::Binary { op, lhs, rhs }, span, ty)?;
+        Ok((assigned, ident, value))
     }
 
     /// The checker's text of the type it recorded for `node` (in
@@ -361,6 +435,7 @@ fn binary_op(token: SyntaxKind) -> Option<(BinOp, Operands)> {
         SyntaxKind::MinusToken => (BinOp::Sub, Numbers),
         SyntaxKind::AsteriskToken => (BinOp::Mul, Numbers),
         SyntaxKind::SlashToken => (BinOp::Div, Numbers),
+        SyntaxKind::PercentToken => (BinOp::Rem, Numbers),
         SyntaxKind::AsteriskAsteriskToken => (BinOp::Pow, Numbers),
         SyntaxKind::AmpersandToken => (BinOp::BitAnd, Numbers),
         SyntaxKind::BarToken => (BinOp::BitOr, Numbers),
@@ -378,6 +453,13 @@ fn binary_op(token: SyntaxKind) -> Option<(BinOp, Operands)> {
         SyntaxKind::BarBarToken => (BinOp::Or, Booleans),
         _ => return None,
     })
+}
+
+/// What an assignment writes: a local, or a global of its mangled name,
+/// with the binding's declared type.
+pub(super) enum Assigned {
+    Local(Type),
+    Global(MangledName, Type),
 }
 
 fn is_boolean(ty: &Type) -> bool {

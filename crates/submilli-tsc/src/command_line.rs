@@ -11,16 +11,15 @@
 //! diagnostics through the per-program boundary; and, when no file has a
 //! syntactic diagnostic, the names only the checker may use (STC0027,
 //! `unavailable`), the members of a namespace import read as values
-//! (STC0030), the exports of a forgiven prelude import (STC0033) and the
-//! imports named as the prelude's namespaces, values or types (STC0034,
-//! STC0035, `bindings`); the profile hooks of `submilli` mode (the
+//! (STC0030) and the exports of a forgiven prelude import (STC0033,
+//! `bindings`); the profile hooks of `submilli` mode (the
 //! checker's `profile`); and Submilli's module resolution (`modules`, I-053): a
 //! relative import names a module by `ModulePath`, a bare one a package of
 //! the runtime's declarations, and nothing else is read (no `node_modules`,
 //! no JSON, no other extension, no directory index). What is its own: the
 //! program's files are the file system's (the roots the caller names and
 //! the `.ts` files they import, each the module of its path), and every one
-//! of them is checked for STC0027, STC0030 and STC0033 to STC0035, as the pin checks every one
+//! of them is checked for STC0027, STC0030 and STC0033, as the pin checks every one
 //! of them, unless a program diagnostic made the pin skip its semantic
 //! phase. Its files are modules that import each other, as a package's
 //! modules do, so a script's rules (STC0031, STC0032) are not its (D-149).
@@ -78,9 +77,8 @@ const LIBRARY_SCHEME: &str = "submilli:";
 /// One error of a Submilli rule (`docs/diagnostics.md`), located in its
 /// file as the program has it: STC0027, a reference to a name only the
 /// checker may use, STC0030, a namespace import's member read as a value,
-/// STC0033, an export of a name a forgiven prelude import binds, STC0034,
-/// a namespace import named as a prelude namespace, or STC0035, an import
-/// named as a prelude value or type (`bindings`).
+/// or STC0033, an export of a name a forgiven prelude import binds
+/// (`bindings`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StcError {
     pub code: &'static str,
@@ -91,7 +89,7 @@ pub struct StcError {
 
 /// Checks the program of `paths` (relative to `current_directory` or
 /// absolute) on `fs` and gives `render` its diagnostics, sorted and
-/// deduplicated, and then its STC0027, STC0030 and STC0033 to STC0035 errors, by file name, as
+/// deduplicated, and then its STC0027, STC0030 and STC0033 errors, by file name, as
 /// the pin sorts its diagnostics, and by position in each. The host's file system caches hash under
 /// `host_keys` (D-080).
 ///
@@ -154,11 +152,8 @@ pub(crate) fn check_with_budget<R>(
         let mut errors = if semantic_phase_skipped(program, &files) {
             Vec::new()
         } else {
-            let crate::bindings::NamespaceFindings {
-                members: namespaces,
-                shadows,
-                collisions,
-            } = crate::bindings::namespace_members(pool, ast, &files, scope.submilli_scope());
+            let namespaces =
+                crate::bindings::namespace_members(pool, ast, &files, scope.submilli_scope());
             // Each file is the module of its path below its root (D-139).
             let exports: Vec<_> = files
                 .iter()
@@ -191,16 +186,6 @@ pub(crate) fn check_with_budget<R>(
                             exports
                                 .into_iter()
                                 .map(|finding| (STC_FORGIVEN_EXPORT, finding)),
-                        )
-                        .chain(
-                            shadows
-                                .into_iter()
-                                .map(|finding| (STC_PRELUDE_SHADOW, finding)),
-                        )
-                        .chain(
-                            collisions
-                                .into_iter()
-                                .map(|finding| (STC_PRELUDE_COLLISION, finding)),
                         )
                         .map(|(code, finding)| {
                             located(
@@ -432,12 +417,6 @@ const STC_NAMESPACE_MEMBER: &str = "STC0030";
 
 /// The code of an export of a name a forgiven prelude import binds.
 const STC_FORGIVEN_EXPORT: &str = "STC0033";
-
-/// The code of a namespace import named as a prelude namespace.
-const STC_PRELUDE_SHADOW: &str = "STC0034";
-
-/// The code of an import named as a value or type the prelude puts in scope.
-const STC_PRELUDE_COLLISION: &str = "STC0035";
 
 /// The module of the command line's file `file_name`: its path below its
 /// root, without its `.ts` (`/work/a.ts` is `work/a`, D-139).
