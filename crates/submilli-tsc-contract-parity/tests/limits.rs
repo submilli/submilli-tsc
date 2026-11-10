@@ -1,9 +1,8 @@
-//! The first lowering's limits at their own bounds (INT-004, D-158, D-165,
+//! The first lowering's limits at their own bounds (INT-004, D-158,
 //! D-167): the limits upstream's back end enforces on a typed AST (its
 //! height, `MAX_TYPED_HEIGHT`; the size of its types, `type_size`; the
-//! closure ABI's arity) and the refusal of a type deeper than the pin's
-//! relation relates. At each bound our tree passes upstream's back end and
-//! runs to the result it states; one past it, ours is the limit or the
+//! closure ABI's arity). At each bound our tree passes upstream's back end
+//! and runs to the result it states; one past it, ours is the limit or the
 //! refusal, before the back end sees a tree. The lowering's own copy budget
 //! is tested in `submilli-tsc` (`tests/lowering.rs`).
 
@@ -160,7 +159,6 @@ const TYPED_HEIGHT: &str =
     "Limit: lowered expression nesting exceeds the compiler limit of 1024 levels";
 const TYPE_NODES: &str = "Limit: type is larger than the compiler limit of 65536 parts";
 const TYPE_DEPTH: &str = "Limit: type nesting exceeds the compiler limit of 512 levels";
-const TOO_DEEP: &str = "this compiler cannot lower a type nested more than 100 levels deep, which the type checker does not relate to the runtime's typed AST yet";
 
 #[test]
 fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
@@ -169,7 +167,7 @@ fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
         .to_string();
     // The checker's text of the type, which it shortens.
     let wide_type = "this compiler cannot lower the type `(p0: number, p1: number, p2: number";
-    let limits: [Limit<'_>; 11] = [
+    let limits: [Limit<'_>; 10] = [
         ("typed height, left-deep", left_chain, 1022, TYPED_HEIGHT),
         (
             "typed height, right-nested",
@@ -192,12 +190,6 @@ fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
         ),
         ("type nodes, shared", typeof_chain, 9, TYPE_NODES),
         ("type nodes, exactly", exact_type_nodes, 253, TYPE_NODES),
-        (
-            "the relation's depth",
-            returned_function_types,
-            98,
-            TOO_DEEP,
-        ),
         ("type depth", returned_function_types, 511, TYPE_DEPTH),
         ("closure arity", wide_function, 255, &arity),
         (
@@ -212,24 +204,18 @@ fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
         let dependencies = dependencies();
         let mut failures = Vec::new();
         for (name, shape, bound, past) in limits {
-            // At 511 the type is refused (deeper than the relation relates):
-            // what runs at the depth bound is the relation's bound.
-            if bound != 511 {
-                let source = shape(bound);
-                match run_ours(&source, "limit.ts", &runtime, &dependencies) {
-                    Ok(output)
-                        if Some(output.value.as_deref().unwrap_or(""))
-                            == source
-                                .lines()
-                                .next()
-                                .and_then(|line| line.strip_prefix("// result: ")) => {}
-                    other => failures.push(format!(
-                        "{name} at {bound}: {}",
-                        format!("{other:?}").chars().take(600).collect::<String>()
-                    )),
-                }
-            } else if !is_only(&refused(&shape(bound)), TOO_DEEP) {
-                failures.push(format!("{name} at {bound}: {:?}", refused(&shape(bound))));
+            let source = shape(bound);
+            match run_ours(&source, "limit.ts", &runtime, &dependencies) {
+                Ok(output)
+                    if Some(output.value.as_deref().unwrap_or(""))
+                        == source
+                            .lines()
+                            .next()
+                            .and_then(|line| line.strip_prefix("// result: ")) => {}
+                other => failures.push(format!(
+                    "{name} at {bound}: {}",
+                    format!("{other:?}").chars().take(600).collect::<String>()
+                )),
             }
             let beyond = refused(&shape(bound + 1));
             if !is_only(&beyond, past) {

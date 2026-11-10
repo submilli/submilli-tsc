@@ -36,9 +36,6 @@ pub(super) enum OwnType {
     /// It is no function type the subset has (an expando, a parameter that
     /// is not required, a predicate).
     Outside(TypeId),
-    /// It is a level deeper than its deepest part, which is
-    /// `MAX_RELATED_TYPE_DEPTH` deep.
-    TooDeep,
 }
 
 /// Why the walk of a construct stopped.
@@ -262,10 +259,8 @@ impl Lowerer<'_, '_> {
     /// Why `own`, the type of the function `declaration` whose signature is
     /// in the subset, is not a function type the subset has, if it is not:
     /// it has a property (an expando, `f.x = 1`), a parameter that is not
-    /// required (a `void` one) or a type predicate, or it is deeper than
-    /// the checker relates (one level more than its deepest part, read from
-    /// the parts lowered for the signature). Decided from its shape, never
-    /// by lowering it: its size is met where it is read.
+    /// required (a `void` one) or a type predicate. Decided from its shape,
+    /// never by lowering it: its size is met where it is read.
     fn own_type_refusal(&mut self, declaration: Node, own: TypeId) -> Option<OwnType> {
         let ast = self.ast;
         let signature = self.checker.get_signature_from_declaration(declaration);
@@ -277,20 +272,7 @@ impl Lowerer<'_, '_> {
         {
             return Some(OwnType::Outside(own));
         }
-        let mut parts: Vec<TypeId> = parameters
-            .iter()
-            .map(|parameter| {
-                let symbol = self.checker.get_symbol_of_declaration(parameter);
-                self.checker.get_type_of_symbol(symbol)
-            })
-            .collect();
-        parts.push(self.checker.get_return_type_of_signature(signature));
-        let deepest = parts
-            .iter()
-            .filter_map(|part| super::types::lowered_depth(self.lowered_types.get(part)))
-            .max()
-            .unwrap_or(0);
-        (deepest >= super::types::MAX_RELATED_TYPE_DEPTH).then_some(OwnType::TooDeep)
+        None
     }
 
     /// Whether `t`, a type of a signature written at `annotation` of
@@ -361,7 +343,6 @@ impl Lowerer<'_, '_> {
         let symbol = self.checker.get_symbol_of_declaration(declaration);
         match self.refused_function_types.get(&symbol).copied() {
             Some(OwnType::Outside(own)) => return Err(self.refuse_type(name, own)),
-            Some(OwnType::TooDeep) => return Err(self.refuse(name, &super::types::too_deep())),
             None => {}
         }
         let Some(Binding::Function(mangled)) = self.bindings.get(&symbol).cloned() else {

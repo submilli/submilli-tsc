@@ -159,7 +159,6 @@ pub fn check(
                     None => Compile::Script,
                 };
                 projected.extend(crate::bindings::check(
-                    pool,
                     &files,
                     scope.submilli_scope(),
                     compile,

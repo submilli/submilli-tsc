@@ -286,15 +286,16 @@ fn logical_operators_lower_on_booleans() {
     );
 }
 
-/// The STC0025 phrase of a type deeper than the checker relates (D-165).
-const TOO_DEEP: &str =
-    "a type nested more than 100 levels deep, which the type checker does not relate";
-
+// D-173 (PRF-011): no operator decision refuses a type deeper than the
+// pin's relation relates (D-165 reverted; row `relation-depth` is
+// `Proposed`), so it lowers as the pin checks it: `g` returning itself
+// through 102 levels, and a function whose parameter is 100 levels deep.
+// The first is TypeScript's unsound acceptance: through the back end `main`
+// returns `"[object Function]1"` from a `number` function, which row
+// `relation-depth` records for the operator; the parity crate's `limits.rs`
+// runs a sound parameter type of 511 levels, the type-depth bound.
 #[test]
-fn a_type_deeper_than_the_checker_relates_is_refused() {
-    // The pin's relation answers "maybe" past 100 levels of nesting: `g`
-    // would be a value of its own return type, which it is not, and `main`
-    // would return a function as a number.
+fn a_type_deeper_than_the_relation_relates_lowers_as_the_pin_checks_it() {
     let arrows = |levels: usize| format!("{}number", "() => ".repeat(levels - 1));
     let mut source = format!(
         "function g(): {} {{\n  return g;\n}}\nfunction main(): number {{\n  const a1 = g();\n",
@@ -304,33 +305,13 @@ fn a_type_deeper_than_the_checker_relates_is_refused() {
         writeln!(source, "  const a{i} = a{}();", i - 1).unwrap();
     }
     source.push_str("  return a102 + 1;\n}\n");
-    assert_eq!(
-        refused(&source),
-        [not_lowered(&source, &arrows(102), TOO_DEEP)]
-    );
-    // A type of 100 levels lowers, one of 101 does not: a function's own
-    // type is a level deeper than its parameter's, refused once, at its
-    // name, its reads and calls no new error.
-    let parameter = |levels| {
-        format!(
-            "function f(g: {}): number {{\n  return 1;\n}}\n",
-            arrows(levels)
-        )
-    };
-    lowered(&parameter(99));
+    let typed_ast = lowered(&source);
+    assert_eq!(typed_ast.functions.len(), 2);
     let source = format!(
-        "{}function h(): number {{\n  const k = f;\n  return 1;\n}}\n",
-        parameter(100)
+        "function f(g: {}): number {{\n  return 1;\n}}\nfunction h(): number {{\n  const k = f;\n  return 1;\n}}\n",
+        arrows(100)
     );
-    assert_eq!(
-        refused(&source),
-        [not_lowered(&source, "f(g", TOO_DEEP).with_span_of(&source, "f(")]
-    );
-    let source = parameter(101);
-    assert_eq!(
-        refused(&source),
-        [not_lowered(&source, &arrows(101), TOO_DEEP)]
-    );
+    assert_eq!(lowered(&source).functions.len(), 2);
 }
 
 #[test]

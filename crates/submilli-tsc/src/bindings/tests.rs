@@ -2,11 +2,12 @@
 //! program, checked with the same options and global scope but for the
 //! profile, gives the pin's diagnostics in `pin` mode and the rule's in
 //! `submilli` mode (`docs/refactor-rules.md` §6). The `relax` rows
-//! (`default-import-namespace`, `type-only-import`, `prelude-import-noop`)
-//! change the checker's diagnostics; the strict rules (STC0028, STC0030 to
-//! STC0033) are the facade's, after the check, which `submilli` mode runs
-//! and `pin` mode, the oracle, does not. An import named as a built-in
-//! means what TypeScript makes it mean in both (D-171).
+//! (`default-import-namespace`, O-74; `prelude-import-noop`, O-110) change
+//! the checker's diagnostics; the strict rules (STC0028, STC0032, STC0033)
+//! are the facade's, after the check, which `submilli` mode runs and `pin`
+//! mode, the oracle, does not. What no operator decision changes is
+//! TypeScript's in both modes (D-173): an import named as a built-in, a
+//! type-only import, a namespace import's members, a script's export list.
 
 use submilli_tsc_contract::compiler_error::{CompilerFailure, CompilerStage};
 use submilli_tsc_contract::{
@@ -79,7 +80,7 @@ fn both_modes(
         .unwrap();
         boundary::check_program_with_checker(
             options,
-            |program, pool, diagnostics| -> Result<Vec<String>, CompilerFailure> {
+            |program, _, diagnostics| -> Result<Vec<String>, CompilerFailure> {
                 let mut found: Vec<String> = diagnostics
                     .iter()
                     .map(|diagnostic| {
@@ -104,7 +105,6 @@ fn both_modes(
                     )?
                     .into_iter()
                     .chain(super::check(
-                        pool,
                         &files,
                         scope.submilli_scope(),
                         compile,
@@ -211,59 +211,6 @@ fn a_default_import_binds_a_namespace_in_submilli_mode_only() {
 }
 
 #[test]
-fn a_type_only_import_is_a_value_in_submilli_mode_only() {
-    let (pin, submilli) = both_modes(
-        &[(
-            "script",
-            "import type { g } from \"@acme/calc\";\nconst n: number = g();\n",
-        )],
-        &[calc(false)],
-        &[],
-    );
-    assert_eq!(
-        pin,
-        ["TS1361: 'g' cannot be used as a value because it was imported using 'import type'."]
-    );
-    assert_eq!(submilli, [] as [String; 0]);
-    let (pin, submilli) = both_modes(
-        &[
-            (
-                "lib",
-                "import { v } from \"./m\";\nexport const n: number = v();\n",
-            ),
-            (
-                "m",
-                "function v(): number {\n  return 1;\n}\nexport type { v };\n",
-            ),
-        ],
-        &[],
-        &[],
-    );
-    assert_eq!(
-        pin,
-        ["TS1362: 'v' cannot be used as a value because it was exported using 'export type'."]
-    );
-    assert_eq!(submilli, [] as [String; 0]);
-    let (pin, submilli) = both_modes(
-        &[
-            (
-                "lib",
-                "import { v } from \"./n\";\nexport const n: number = v();\n",
-            ),
-            ("n", "export type * from \"./m\";\n"),
-            ("m", "export function v(): number {\n  return 1;\n}\n"),
-        ],
-        &[],
-        &[],
-    );
-    assert_eq!(
-        pin,
-        ["TS1362: 'v' cannot be used as a value because it was exported using 'export type'."]
-    );
-    assert_eq!(submilli, [] as [String; 0]);
-}
-
-#[test]
 fn a_prelude_namespace_import_does_nothing_in_submilli_mode_only() {
     let (pin, submilli) = both_modes(
         &[(
@@ -348,53 +295,6 @@ fn a_named_import_of_default_names_an_export_default_only_in_submilli_mode() {
 }
 
 #[test]
-fn a_namespace_member_is_only_called_in_submilli_mode_only() {
-    // Calls (literal keys, optional chains, parentheses, `!`) and types are
-    // accepted in both modes.
-    let (pin, submilli) = with_calc(&[(
-        "script",
-        "import * as C from \"@acme/calc\";\nconst n: number = C.g() + C?.g() + C.g?.() + (C.g)() + C[\"g\"]() + C.g!();\ntype T = typeof C;\nconst f = C.g;\nconst c = C;\nconsole.log(C.g);\n",
-    )]);
-    assert_eq!(pin, [] as [String; 0]);
-    assert_eq!(
-        submilli,
-        [
-            "STC: namespace member `C.g` is only valid in call position",
-            "STC: namespace `C` cannot be used as a value",
-            "STC: namespace member `C.g` is only valid in call position",
-        ]
-    );
-    // A namespace another module re-exports, imported by name.
-    let (pin, submilli) = with_calc(&[
-        (
-            "lib",
-            "import { m } from \"./n\";\nexport const f: number = m.v();\nexport const e = m;\n",
-        ),
-        ("n", "export * as m from \"./m\";\n"),
-        ("m", "export function v(): number {\n  return 1;\n}\n"),
-    ]);
-    assert_eq!(pin, [] as [String; 0]);
-    assert_eq!(submilli, ["STC: namespace `m` cannot be used as a value"]);
-}
-
-#[test]
-fn a_scripts_export_list_and_declare_are_errors_in_submilli_mode_only() {
-    let (pin, submilli) = with_calc(&[(
-        "script",
-        "const v = 1;\nexport { v };\nexport {};\ndeclare const w: number;\nexport function main(): void {}\n",
-    )]);
-    assert_eq!(pin, [] as [String; 0]);
-    assert_eq!(
-        submilli,
-        [
-            "STC: `export { … }` re-exports are only valid in multi-file packages",
-            "STC: `export { … }` re-exports are only valid in multi-file packages",
-            "STC: `declare` is not allowed in a script",
-        ]
-    );
-}
-
-#[test]
 fn a_forgiven_prelude_import_is_no_export_in_submilli_mode_only() {
     let (pin, submilli) = with_calc(&[
         (
@@ -451,4 +351,88 @@ fn an_import_named_as_a_built_in_means_the_same_in_both_modes() {
         ["TS2339: Property 'abs' does not exist on type 'typeof import(\"@acme/calc\")'."];
     assert_eq!(pin, expected);
     assert_eq!(submilli, expected);
+}
+
+// D-173 (PRF-011): no operator decision makes a type-only import or export
+// a value (row `type-only-import` reverted), so both modes report the pin's
+// TS1361 and TS1362.
+#[test]
+fn a_type_only_import_is_no_value_in_either_mode() {
+    let (pin, submilli) = both_modes(
+        &[(
+            "script",
+            "import type { g } from \"@acme/calc\";\nconst n: number = g();\n",
+        )],
+        &[calc(false)],
+        &[],
+    );
+    let imported =
+        ["TS1361: 'g' cannot be used as a value because it was imported using 'import type'."];
+    assert_eq!(pin, imported);
+    assert_eq!(submilli, imported);
+    let exported =
+        ["TS1362: 'v' cannot be used as a value because it was exported using 'export type'."];
+    for modules in [
+        [
+            (
+                "lib",
+                "import { v } from \"./m\";\nexport const n: number = v();\n",
+            ),
+            (
+                "m",
+                "function v(): number {\n  return 1;\n}\nexport type { v };\n",
+            ),
+        ]
+        .as_slice(),
+        [
+            (
+                "lib",
+                "import { v } from \"./n\";\nexport const n: number = v();\n",
+            ),
+            ("n", "export type * from \"./m\";\n"),
+            ("m", "export function v(): number {\n  return 1;\n}\n"),
+        ]
+        .as_slice(),
+    ] {
+        let (pin, submilli) = both_modes(modules, &[], &[]);
+        assert_eq!(pin, exported);
+        assert_eq!(submilli, exported);
+    }
+}
+
+// D-173 (PRF-011): no operator decision restricts a namespace import to
+// member calls (row `namespace-import-members` and STC0030 reverted), so a
+// member read as a value, the namespace itself and a re-exported namespace
+// check as in TypeScript, in both modes.
+#[test]
+fn a_namespace_import_is_typescripts_in_both_modes() {
+    let (pin, submilli) = with_calc(&[(
+        "script",
+        "import * as C from \"@acme/calc\";\nimport D from \"@acme/calc\";\nconst n: number = C.g() + C?.g() + (C.g)() + C[\"g\"]();\nconst f = C.g;\nconst c = C;\nconst d = D.g;\nconsole.log(C.g, f, c, d);\n",
+    )]);
+    assert_eq!(pin, [] as [String; 0]);
+    assert_eq!(submilli, [] as [String; 0]);
+    let (pin, submilli) = with_calc(&[
+        (
+            "lib",
+            "import { m } from \"./n\";\nexport const f: number = m.v();\nexport const e = m;\n",
+        ),
+        ("n", "export * as m from \"./m\";\n"),
+        ("m", "export function v(): number {\n  return 1;\n}\n"),
+    ]);
+    assert_eq!(pin, [] as [String; 0]);
+    assert_eq!(submilli, [] as [String; 0]);
+}
+
+// D-173 (PRF-011): a script's export lists are TypeScript's in both modes
+// (row `script-export` and STC0031 reverted); `declare` in a script stays
+// STC0032 in `submilli` mode (O-86).
+#[test]
+fn a_scripts_export_list_is_typescripts_and_declare_is_an_error_in_submilli_mode() {
+    let (pin, submilli) = with_calc(&[(
+        "script",
+        "const v = 1;\nexport { v };\nexport {};\nexport * from \"@acme/calc\";\ndeclare const w: number;\nexport function main(): void {}\n",
+    )]);
+    assert_eq!(pin, [] as [String; 0]);
+    assert_eq!(submilli, ["STC: `declare` is not allowed in a script"]);
 }

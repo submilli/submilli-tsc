@@ -10,8 +10,7 @@
 //! reads from memory under `global_scope::LIBRARY_DIRECTORY`; the pin's
 //! diagnostics through the per-program boundary; and, when no file has a
 //! syntactic diagnostic, the names only the checker may use (STC0027,
-//! `unavailable`), the members of a namespace import read as values
-//! (STC0030) and the exports of a forgiven prelude import (STC0033,
+//! `unavailable`) and the exports of a forgiven prelude import (STC0033,
 //! `bindings`); the profile hooks of `submilli` mode (the
 //! checker's `profile`); and Submilli's module resolution (`modules`, I-053): a
 //! relative import names a module by `ModulePath`, a bare one a package of
@@ -19,10 +18,10 @@
 //! no JSON, no other extension, no directory index). What is its own: the
 //! program's files are the file system's (the roots the caller names and
 //! the `.ts` files they import, each the module of its path), and every one
-//! of them is checked for STC0027, STC0030 and STC0033, as the pin checks every one
+//! of them is checked for STC0027 and STC0033, as the pin checks every one
 //! of them, unless a program diagnostic made the pin skip its semantic
 //! phase. Its files are modules that import each other, as a package's
-//! modules do, so a script's rules (STC0031, STC0032) are not its (D-149).
+//! modules do, so a script's rule (STC0032) is not its (D-149).
 //! The
 //! lowering is not run: `check` is a type check, and until INT-006 the
 //! lowering rejects most constructs (STC0025, `lowering`; I-052).
@@ -45,7 +44,6 @@
     clippy::cast_precision_loss
 )]
 
-use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::time::SystemTime;
 
@@ -56,10 +54,6 @@ use crate::boundary::{self, FailureLocation, ProgramFailure};
 use crate::frontend::compiler::{ProgramInput, ProgramOptions, new_cached_fs_compiler_host};
 use crate::frontend::diagnosticwriter::{
     FileLike, get_ecma_line_and_utf16_character_of_file_position,
-};
-use crate::frontend::tspath::{
-    get_directory_path, get_normalized_absolute_path,
-    resolve_path_without_trailing_directory_separator,
 };
 use crate::frontend::vfs::{Entries, FileInfo, Fs, FsError};
 use crate::global_scope::{GlobalScope, LIBRARY_DIRECTORY, RuntimeDeclarations};
@@ -76,8 +70,8 @@ const LIBRARY_SCHEME: &str = "submilli:";
 
 /// One error of a Submilli rule (`docs/diagnostics.md`), located in its
 /// file as the program has it: STC0027, a reference to a name only the
-/// checker may use, STC0030, a namespace import's member read as a value,
-/// or STC0033, an export of a name a forgiven prelude import binds
+/// checker may use, or STC0033, an export of a name a forgiven prelude
+/// import binds
 /// (`bindings`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StcError {
@@ -89,15 +83,9 @@ pub struct StcError {
 
 /// Checks the program of `paths` (relative to `current_directory` or
 /// absolute) on `fs` and gives `render` its diagnostics, sorted and
-/// deduplicated, and then its STC0027, STC0030 and STC0033 errors, by file name, as
+/// deduplicated, and then its STC0027 and STC0033 errors, by file name, as
 /// the pin sorts its diagnostics, and by position in each. The host's file system caches hash under
 /// `host_keys` (D-080).
-///
-/// A program that holds a file the program reads as a declaration file
-/// (`g.d.ts`, however its root is spelled, or one a `/// <reference path>`
-/// names) is not checked: `Ok(Err(..))` names the first such file. No
-/// Submilli source is one, and one would declare globals and ambient
-/// modules the runtime lacks (D-139, D-142).
 ///
 /// # Errors
 ///
@@ -109,7 +97,7 @@ pub fn check<R>(
     fs: Rc<dyn Fs>,
     host_keys: &KeyedState,
     render: impl FnOnce(&Program, &[Diagnostic], &[StcError]) -> R,
-) -> Result<Result<R, RefusedDeclarationFile>, ProgramFailure> {
+) -> Result<R, ProgramFailure> {
     check_with_budget(
         paths,
         current_directory,
@@ -132,28 +120,17 @@ pub(crate) fn check_with_budget<R>(
     host_keys: &KeyedState,
     budget: Budget,
     render: impl FnOnce(&Program, &[Diagnostic], &[StcError]) -> R,
-) -> Result<Result<R, RefusedDeclarationFile>, ProgramFailure> {
+) -> Result<R, ProgramFailure> {
     let runtime = RuntimeDeclarations::read().map_err(unlocated)?;
     let scope = runtime_scope(&runtime).map_err(unlocated)?;
-    let roots: BTreeSet<String> = paths
-        .iter()
-        .map(|path| get_normalized_absolute_path(path, current_directory))
-        .collect();
     let options = program_options(paths, current_directory, fs, &scope, host_keys);
-    // The refusal comes before the check, which a declaration file is not
-    // given (review round 4).
     let program = boundary::load_program_with_budget(options, budget)?;
-    if let Some(file) = declaration_file(&program, &roots) {
-        return Ok(Err(file));
-    }
     let checked = boundary::check_loaded_with_checker(&program, |program, pool, diagnostics| {
         let ast = program.ast();
         let files: Vec<Node> = caller_files(program);
         let mut errors = if semantic_phase_skipped(program, &files) {
             Vec::new()
         } else {
-            let namespaces =
-                crate::bindings::namespace_members(pool, ast, &files, scope.submilli_scope());
             // Each file is the module of its path below its root (D-139).
             let exports: Vec<_> = files
                 .iter()
@@ -179,14 +156,9 @@ pub(crate) fn check_with_budget<R>(
                     )
                 })
                 .chain(
-                    namespaces
+                    exports
                         .into_iter()
-                        .map(|finding| (STC_NAMESPACE_MEMBER, finding))
-                        .chain(
-                            exports
-                                .into_iter()
-                                .map(|finding| (STC_FORGIVEN_EXPORT, finding)),
-                        )
+                        .map(|finding| (STC_FORGIVEN_EXPORT, finding))
                         .map(|(code, finding)| {
                             located(
                                 program,
@@ -208,7 +180,7 @@ pub(crate) fn check_with_budget<R>(
             (&one.location.file_name, one.location.start)
                 .cmp(&(&other.location.file_name, other.location.start))
         });
-        Ok(Ok(render(program, diagnostics, &errors)))
+        Ok(render(program, diagnostics, &errors))
     })?;
     checked.map_err(unlocated)
 }
@@ -220,50 +192,6 @@ fn caller_files(program: &Program) -> Vec<Node> {
         .into_iter()
         .filter(|file| !is_library_file(FileLike::Source(*file).file_name(ast)))
         .collect()
-}
-
-/// The first of the program's files (but the library's) that the program
-/// reads as a declaration file, whether it is one of the `roots` (the
-/// command line's paths as the program names them), and the first
-/// `/// <reference path>` of another file that names it, if one does.
-fn declaration_file(program: &Program, roots: &BTreeSet<String>) -> Option<RefusedDeclarationFile> {
-    let ast = program.ast();
-    let files = caller_files(program);
-    let declaration = files
-        .iter()
-        .copied()
-        .find(|file| crate::ast::source_file_info(ast, *file).is_declaration_file)?;
-    let file_name = FileLike::Source(declaration).file_name(ast).to_string();
-    let referenced_by = files.iter().find_map(|file| {
-        let referencing = FileLike::Source(*file);
-        let directory = get_directory_path(referencing.file_name(ast));
-        crate::ast::source_file_info(ast, *file)
-            .referenced_files
-            .iter()
-            .find(|reference| {
-                resolve_path_without_trailing_directory_separator(
-                    &directory,
-                    &[reference.file_name.as_str()],
-                ) == file_name
-            })
-            .map(|reference| {
-                let (line, column) = get_ecma_line_and_utf16_character_of_file_position(
-                    ast,
-                    &referencing,
-                    reference.range.pos(),
-                );
-                Reference {
-                    file_name: referencing.file_name(ast).to_string(),
-                    line,
-                    column,
-                }
-            })
-    });
-    Some(RefusedDeclarationFile {
-        root: roots.contains(&file_name),
-        file_name,
-        referenced_by,
-    })
 }
 
 /// Whether the pin's `GetDiagnosticsOfAnyProgram` skipped its semantic
@@ -412,9 +340,6 @@ struct Range {
 /// The code of a reference to a name only the checker may use.
 const STC_UNAVAILABLE: &str = "STC0027";
 
-/// The code of a namespace import's member read as a value.
-const STC_NAMESPACE_MEMBER: &str = "STC0030";
-
 /// The code of an export of a name a forgiven prelude import binds.
 const STC_FORGIVEN_EXPORT: &str = "STC0033";
 
@@ -441,26 +366,6 @@ fn unlocated(failure: CompilerFailure) -> ProgramFailure {
 /// The rooted form of [`LIBRARY_SCHEME`], which `tspath` reads as a URL
 /// root (`submilli:///declarations/...`).
 const LIBRARY_ROOT: &str = "submilli://";
-
-/// A declaration file of the command line's program, which it does not
-/// check ([`check`]): its path as the program names it, whether the command
-/// line names it, and the directive that names it, if one does (the fixes:
-/// drop it from the command line, remove the directive).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RefusedDeclarationFile {
-    pub file_name: String,
-    pub root: bool,
-    pub referenced_by: Option<Reference>,
-}
-
-/// Where a `/// <reference path>` is (a `RefusedDeclarationFile`'s): its file as the program names it, and
-/// its 0-based line and UTF-16 column.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Reference {
-    pub file_name: String,
-    pub line: i32,
-    pub column: i32,
-}
 
 /// Whether the command line's argument `path` names a path of the library,
 /// which the command line refuses: as a root it would be a library file
@@ -581,67 +486,6 @@ mod tests {
         assert!(!is_library_file(LIBRARY_DIRECTORY));
         assert!(!is_library_file(&format!("{LIBRARY_DIRECTORY}x/a.d.ts")));
         assert!(!is_library_file("/work/b.ts"));
-    }
-
-    // The refusal of a declaration file comes before the check (review
-    // rounds 4 and 5): with names enough for the load alone, a source of the
-    // same text fails in the check, while the declaration file is refused.
-    #[test]
-    fn a_declaration_file_is_refused_before_the_check() {
-        use submilli_tsc_core::budget::{Bound, Limits};
-        let dir = std::env::temp_dir().join(format!("submilli-tsc-refusal-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let text: String = (0..200)
-            .map(|i| format!("declare const name{i}: number;\n"))
-            .collect();
-        std::fs::write(dir.join("g.d.ts"), &text).unwrap();
-        std::fs::write(dir.join("s.ts"), format!("{text}export {{}};\n")).unwrap();
-        let current_directory = crate::frontend::tspath::normalize_path(dir.to_str().unwrap());
-        let keys = KeyedState::for_tests();
-        let fs = crate::frontend::vfs::osvfs::osvfs_fs;
-        let names_of_load = |file: &str| {
-            let options = runtime_program_options(
-                vec![format!("{current_directory}/{file}")],
-                &current_directory,
-                fs(),
-                &keys,
-            )
-            .unwrap();
-            let loaded = Program::load(options).unwrap();
-            u64::from(loaded.ast().names.next_sequence()).saturating_sub(1)
-        };
-        let checked = |file: &str| {
-            let budget = Budget::with_limits(
-                Limits::PRODUCT.with_bound(Bound::NameCount, names_of_load(file)),
-            );
-            check_with_budget(
-                vec![format!("{current_directory}/{file}")],
-                &current_directory,
-                fs(),
-                &keys,
-                budget,
-                |_, _, _| (),
-            )
-        };
-        assert!(
-            matches!(
-                checked("s.ts"),
-                Err(ProgramFailure {
-                    failure: CompilerFailure::Limit {
-                        stage: CompilerStage::Infer,
-                        ..
-                    },
-                    ..
-                })
-            ),
-            "the source fails in the check"
-        );
-        assert!(
-            matches!(checked("g.d.ts"), Ok(Err(RefusedDeclarationFile { .. }))),
-            "the declaration file is refused before it"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

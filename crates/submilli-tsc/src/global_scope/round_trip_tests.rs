@@ -2234,12 +2234,10 @@ fn the_rendered_declarations_are_typescript_but_where_upstreams_rules_differ() {
     // The one declaration of the runtime's that TypeScript rejects:
     // `Array.isArray<T>(value: T): value is unknown[]`, whose predicate
     // type is not assignable to `T`; upstream narrows by it all the same.
-    // The internal file's overload of it (`ARRAY_CONSTRUCTOR_IS_ARRAY`, which
-    // narrows a read-only array to itself) is rejected for the same reason.
-    // `skipDefaultLibCheck` leaves both to the declarations.
+    // `skipDefaultLibCheck` leaves it to the declarations.
     let runtime = RuntimeDeclarations::read().unwrap();
     let rejected = "A type predicate's type must be assignable to its parameter's type.";
-    let expected: Vec<(String, String)> = [super::GLOBALS_FILE, super::INTERNAL_FILE]
+    let expected: Vec<(String, String)> = [super::GLOBALS_FILE]
         .iter()
         .map(|file| {
             (
@@ -2296,7 +2294,7 @@ fn a_prelude_whose_collections_bound_their_parameters_renders_clean_typescript()
         })
         .collect();
     let rejected = "A type predicate's type must be assignable to its parameter's type.";
-    let expected: Vec<(String, String)> = [super::GLOBALS_FILE, super::INTERNAL_FILE]
+    let expected: Vec<(String, String)> = [super::GLOBALS_FILE]
         .iter()
         .map(|file| {
             (

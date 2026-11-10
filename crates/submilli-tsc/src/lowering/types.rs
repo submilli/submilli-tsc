@@ -29,29 +29,6 @@ type Lowered = Result<Option<Type>, TypeLimit>;
 /// limit (measured, see the work item), far above an ordinary script's.
 pub(super) const MAX_COPIED_TYPE_PARTS: u64 = 1 << 22;
 
-/// The deepest type the lowering keeps (D-165): the pin's relation stops
-/// relating at 100 levels of nesting and answers "maybe"
-/// (`relater.go`, `len(r.sourceStack) == 100`), which the checker takes as
-/// related, so it would accept a deeper type that is not assignable. A
-/// comparison at a type's level `n` runs with at most `n - 1` levels on the
-/// relation's stacks, so a type of at most 100 levels is related exactly.
-pub(super) const MAX_RELATED_TYPE_DEPTH: u32 = 100;
-
-/// The STC0025 phrase of a type deeper than `MAX_RELATED_TYPE_DEPTH`.
-pub(super) fn too_deep() -> String {
-    format!(
-        "a type nested more than {MAX_RELATED_TYPE_DEPTH} levels deep, which the type checker does not relate"
-    )
-}
-
-/// The depth of the lowered type of `t`, if it is lowered.
-pub(super) fn lowered_depth(lowered: Option<&Option<Type>>) -> Option<u32> {
-    let ty = lowered?.as_ref()?;
-    measure(ty, MAX_TYPE_NODES, MAX_TYPE_DEPTH)
-        .ok()
-        .map(|extent| extent.depth)
-}
-
 /// The bytes of a string literal type counted as one part.
 const BYTES_PER_PART: usize = 32;
 
@@ -128,10 +105,6 @@ impl Lowerer<'_, '_> {
         let at = annotation.unwrap_or(node);
         match self.lower_type(t) {
             Ok(Some(lowered)) => Ok(lowered),
-            Ok(None) if self.lowered_types.get(&t).is_some_and(Option::is_some) => {
-                // Lowered, but deeper than the checker relates.
-                Err(self.refuse(at, &too_deep()))
-            }
             Ok(None) => Err(self.refuse_type(at, t)),
             Err(exceeded) => {
                 let span = self.span(at)?;
@@ -141,16 +114,12 @@ impl Lowerer<'_, '_> {
     }
 
     /// `t` lowered, once per type: a later use copies it, charged to the
-    /// work allowance. A type deeper than `MAX_RELATED_TYPE_DEPTH` is
-    /// outside the subset.
+    /// work allowance.
     pub(super) fn lower_type(&mut self, t: TypeId) -> Lowered {
         let mut nodes = 0;
         let mut active = Vec::new();
         let lowered = self.lower_type_within(t, 1, &mut nodes, &mut active)?;
-        Ok(lowered.filter(|ty| {
-            measure(ty, MAX_TYPE_NODES, MAX_RELATED_TYPE_DEPTH)
-                .is_ok_and(|extent| extent.depth <= MAX_RELATED_TYPE_DEPTH)
-        }))
+        Ok(lowered)
     }
 
     /// `t` lowered as a part at `depth` (the root at 1) of a type that has

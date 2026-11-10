@@ -731,7 +731,6 @@ fn checker_only_names_are_caught_however_they_are_reached() {
             "FlatArray",
             "FlatArray",
         ),
-        ("type D = FlatDepth;", "FlatDepth", "FlatDepth"),
         (
             "type S = SymbolConstructor;",
             "SymbolConstructor",
@@ -1022,10 +1021,6 @@ fn read_only_collections_of_a_callers_declaration_are_the_views() {
             "Property 'set' does not exist on type 'ReadonlyMap<string, number>'.".to_string(),
             "set".to_string()
         )]
-    );
-    // `Set#intersection` narrows on a read-only receiver too.
-    checks(
-        "const s: ReadonlySet<number | string> = new Set();\nconst n: Set<number> = s.intersection(new Set([1]));\nconsole.log(n);\n",
     );
 }
 
@@ -1424,15 +1419,13 @@ fn package_namespaces_and_host_finalizers_are_not_exports() {
 }
 
 #[test]
-fn flat_takes_a_depth_of_a_literal_type() {
-    // Row `array-api`: a depth whose type is an integer literal of 0 to 20
-    // (upstream: the literal itself).
+fn flat_takes_typescripts_depths() {
+    // Row `array-api`: TypeScript's `flat<A, D extends number = 1>` (D-174):
+    // a literal depth un-nests that many levels, and any `number` is a
+    // depth too, as in TypeScript (the bound of 0 to 20 upstream's checker
+    // asks for is reverted).
     checks("const d = 1;\nconst f: number[] = [[1], [2]].flat(d);\n");
-    let found = errors("let n = 1;\nconst f = [[1]].flat(n);\n");
-    assert!(
-        has(&found, "is not assignable to parameter of type", "n"),
-        "{found:?}"
-    );
+    checks("let n = 1;\nconst f = [[1]].flat(n);\nconst g = [[1]].flat(21);\nconsole.log(f, g);\n");
 }
 
 #[test]
@@ -3341,9 +3334,6 @@ fn with_changed_prelude(
     messages(source, &diagnostics)
 }
 
-/// A change of the prelude's `ArrayConstructor` members and type parameters.
-type IsArrayChange = fn(&mut BTreeMap<String, MethodSig>, &mut GenericParameters);
-
 /// A change of the prelude.
 type PreludeChange = fn(&mut PackageDeclaration);
 
@@ -3365,126 +3355,6 @@ fn interface_mut<'a>(
         }) => (generics, methods, dispatch),
         other => panic!("the prelude's {name} is {other:?}"),
     }
-}
-
-#[test]
-fn the_is_array_overload_is_written_only_where_the_prelude_declares_it() {
-    // The overload narrows a read-only array to itself. Each clause of the
-    // guard, changed alone in the prelude's `isArray<T>(value: T): value is
-    // unknown[]`, leaves it unwritten: the prelude's own signature then
-    // makes the narrowed `readonly number[]` an intersection with an array,
-    // which is not assignable to `readonly number[]`.
-    let narrowing = "function k(v: readonly number[] | string): number { if (Array.isArray(v)) { const l: readonly number[] = v; return l.length; } return -1; }\nconsole.log(k([1]));\n";
-    let base = with_changed_prelude(narrowing, |_| {});
-    assert_eq!(base, []);
-    let changes: [(&str, IsArrayChange); 9] = [
-        ("a generic constructor", |_, generics| {
-            generics.names.push("X".to_string());
-        }),
-        ("a parameter of another type", |methods, _| {
-            if let Some(param) = methods
-                .get_mut("isArray")
-                .and_then(|m| m.params.first_mut())
-            {
-                param.ty = Type::Unknown;
-            }
-        }),
-        ("an optional parameter", |methods, _| {
-            if let Some(param) = methods
-                .get_mut("isArray")
-                .and_then(|m| m.params.first_mut())
-            {
-                param.optional = true;
-            }
-        }),
-        ("a rest parameter", |methods, _| {
-            if let Some(param) = methods
-                .get_mut("isArray")
-                .and_then(|m| m.params.first_mut())
-            {
-                param.rest = true;
-            }
-        }),
-        ("a predicate of another parameter", |methods, _| {
-            if let Some(predicate) = methods
-                .get_mut("isArray")
-                .and_then(|m| m.predicate.as_mut())
-            {
-                predicate.parameter_index = 1;
-            }
-        }),
-        ("a predicate of another type", |methods, _| {
-            if let Some(predicate) = methods
-                .get_mut("isArray")
-                .and_then(|m| m.predicate.as_mut())
-            {
-                predicate.asserted_type = Type::Array(Box::new(Type::String));
-            }
-        }),
-        ("a second type parameter", |methods, _| {
-            if let Some(sig) = methods.get_mut("isArray") {
-                sig.generics.names.push("U".to_string());
-            }
-        }),
-        ("a second parameter", |methods, _| {
-            if let Some(sig) = methods.get_mut("isArray")
-                && let Some(first) = sig.params.first().cloned()
-            {
-                sig.params.push(Param::new("extra", first.ty));
-            }
-        }),
-        ("no predicate", |methods, _| {
-            if let Some(sig) = methods.get_mut("isArray") {
-                sig.predicate = None;
-            }
-        }),
-    ];
-    for (what, change) in changes {
-        let found = with_changed_prelude(narrowing, |prelude| {
-            let (generics, methods, _) = interface_mut(prelude, "ArrayConstructor");
-            change(methods, generics);
-        });
-        assert!(
-            !found.is_empty(),
-            "{what}: the overload was written for a declaration it does not stand in front of"
-        );
-    }
-    // A prelude without `isArray` gets no overload: nothing is accepted
-    // that it does not declare.
-    let script = "const r = Array.isArray(1);\n";
-    let missing = with_changed_prelude(script, |prelude| {
-        interface_mut(prelude, "ArrayConstructor")
-            .1
-            .remove("isArray");
-    });
-    assert!(
-        has(&missing, "Property 'isArray' does not exist", "isArray"),
-        "{missing:?}"
-    );
-}
-
-#[test]
-fn the_array_from_overload_is_written_only_for_a_plain_constructor() {
-    let source =
-        "const xs = Array.from(new Set([1, 2]));\nconst n: number = xs[0];\nconsole.log(n);\n";
-    assert_eq!(with_changed_prelude(source, |_| {}), []);
-    let found = with_changed_prelude(source, |prelude| {
-        interface_mut(prelude, "ArrayConstructor")
-            .0
-            .names
-            .push("X".to_string());
-    });
-    // A generic constructor is an unresolved reference (a placeholder), so
-    // the overload needs no guard of its arity: nothing resolves to merge it
-    // into.
-    assert!(
-        has(
-            &found,
-            "Property 'from' does not exist on type '__submilli_unresolved_0_ArrayConstructor'",
-            "from"
-        ),
-        "{found:?}"
-    );
 }
 
 #[test]
@@ -3544,71 +3414,6 @@ fn a_built_in_iterates_only_by_the_protocol_the_prelude_declares() {
             "{what}: {found:?}"
         );
     }
-}
-
-#[test]
-fn array_is_array_narrows_a_read_only_array_to_itself() {
-    // Upstream narrows by `Array.isArray` to the union's array members, of
-    // either mutability (`readonly/readonly_array_reads.ts`); the prelude's
-    // `value is unknown[]` would make `readonly number[]` an intersection
-    // with `unknown[]`.
-    checks(
-        "function k(v: readonly number[] | string): number { if (Array.isArray(v)) { return v[0] + 1; } return 0; }\nconsole.log(k([1]));\n",
-    );
-    checks(
-        "function k(v: readonly number[] | string): number { if (Array.isArray(v)) { return v.map((x) => x + 1).length; } return 0; }\nconsole.log(k([1]));\n",
-    );
-    checks(
-        "function k(v: readonly number[] | string): number { if (Array.isArray(v)) { const l: readonly number[] = v; return l.length; } return -1; }\nconsole.log(k([1]));\n",
-    );
-    // A mutable array and `unknown` narrow to mutable arrays.
-    checks(
-        "function k(v: number[] | string): number { if (Array.isArray(v)) { v.push(1); const l: number[] = v; return l.length; } return -1; }\nconsole.log(k([1]));\n",
-    );
-    checks(
-        "function k(v: unknown): number { if (Array.isArray(v)) { v.push(1); return v.length; } return -1; }\nconsole.log(k([1]));\n",
-    );
-    // What is no array stays out of the narrowed branch.
-    rejects(
-        "function k(v: readonly number[] | string): number { if (Array.isArray(v)) { return v.length; } return v.length + v.push; }\n",
-        "push",
-        "push",
-    );
-    // A read-only array stays read-only.
-    rejects(
-        "function k(v: readonly number[] | string): void { if (Array.isArray(v)) { v.push(1); } }\n",
-        "push",
-        "push",
-    );
-}
-
-#[test]
-fn statics_upstream_types_by_their_arguments_check_as_upstream() {
-    // `Array.from` without a mapper and `every`'s predicate, as upstream
-    // types them.
-    checks("const xs = Array.from(new Set([1, 2]));\nconst n: number = xs[0];\nconsole.log(n);\n");
-    // `Object.assign`, `values` and `entries` keep the prelude's signatures
-    // (D-120): sound where TypeScript's typing would accept what upstream
-    // rejects.
-    rejects(
-        "const r = Object.assign([1, 2], { x: 1 });\nconst v: number = r.x;\n",
-        "does not exist",
-        "x",
-    );
-    rejects(
-        "const o: { a?: number } = { a: undefined };\nconst xs: number[] = Object.values(o);\n",
-        "is not assignable",
-        "xs",
-    );
-    checks(
-        "const xs: (number | string)[] = [1, \"a\"];\nif (xs.every((x): x is number => typeof x === \"number\")) {\n  const n: number[] = xs;\n  console.log(n);\n}\n",
-    );
-    // A read-only array stays read-only.
-    rejects(
-        "const xs: readonly (number | string)[] = [1, \"a\"];\nif (xs.every((x): x is number => typeof x === \"number\")) {\n  xs.push(1);\n}\n",
-        "push",
-        "push",
-    );
 }
 
 // ---- the prelude and contract at `88625380` (INT-012) -----------------
@@ -3842,11 +3647,10 @@ fn reg_exp_is_callable_without_new() {
 }
 
 #[test]
-fn a_match_group_reads_as_a_string_and_iterates_maybe_undefined() {
-    // SUB-2148 (`numeric_key_element`, `index_read_may_miss`): an index read
-    // of a match array is `string`, a group that did not take part a missing
-    // value; iteration, spread and the array methods keep `string |
-    // undefined`, a real element there.
+fn a_match_group_reads_as_a_string() {
+    // SUB-2148 (`numeric_key_element`, `index_read_may_miss`; D-098): an
+    // index read of a match array is `string`, a group that did not take
+    // part a missing value. Its elements are TypeScript's `string` (D-174).
     checks(
         r#"const match = "a1".match(/(\d)(x)?/);
 if (match !== null) {
@@ -3860,17 +3664,6 @@ if (match !== null) {
 const exec = /(\d)/.exec("a1");
 if (exec !== null) { const digit: string = exec[1]; console.log(digit); }
 "#,
-    );
-    // Upstream rejects a write into one (row `match-array-write`).
-    rejects(
-        "const match = \"a1\".match(/(\\d)/);\nif (match !== null) { match[1] = \"x\"; console.log(match); }\n",
-        "Index signature in type 'RegExpMatchArray' only permits reading.",
-        "match[1]",
-    );
-    rejects(
-        "const match = \"a1\".match(/(\\d)/);\nif (match !== null) { for (const group of match) { const g: string = group; console.log(g); } }\n",
-        "Type 'string | undefined' is not assignable to type 'string'.",
-        "g",
     );
 }
 
@@ -4088,5 +3881,71 @@ fn a_read_only_view_has_its_collections_bounds() {
             "number"
         ),
         "{found:?}"
+    );
+}
+
+#[test]
+fn object_statics_keep_the_preludes_signatures() {
+    // `Object.assign`, `values` and `entries` keep the prelude's signatures
+    // (D-120, O-112); restored from `40d98b63c` (PRF-011).
+    rejects(
+        "const r = Object.assign([1, 2], { x: 1 });\nconst v: number = r.x;\n",
+        "does not exist",
+        "x",
+    );
+    rejects(
+        "const o: { a?: number } = { a: undefined };\nconst xs: number[] = Object.values(o);\n",
+        "is not assignable",
+        "xs",
+    );
+}
+
+// D-173 (PRF-011): the internal file no longer types the prelude's array,
+// set and constructor members as upstream's checker does (the predicate
+// overloads of `filter`, `find`, `findLast` and `every`,
+// `Set#intersection`, `Array.from` without a mapper, `Array.isArray`):
+// each is typed as the prelude declares it, TypeScript's reading of the
+// runtime's library (O-112). `flat` keeps TypeScript's `FlatArray`, and a
+// prelude `new` member is a method too, as the prelude declares it.
+#[test]
+fn the_preludes_members_are_typed_as_it_declares_them() {
+    rejects(
+        "const xs: (number | string)[] = [1, \"a\"];\nconst ys: number[] = xs.filter((x): x is number => typeof x === \"number\");\n",
+        "is not assignable to type 'number[]'",
+        "ys",
+    );
+    rejects(
+        "const xs: (number | string)[] = [1, \"a\"];\nif (xs.every((x): x is number => typeof x === \"number\")) {\n  const n: number[] = xs;\n  console.log(n);\n}\n",
+        "is not assignable to type 'number[]'",
+        "n",
+    );
+    rejects(
+        "const s: ReadonlySet<number | string> = new Set();\nconst n: Set<number> = s.intersection(new Set([1]));\n",
+        "is not assignable to type 'Set<number>'",
+        "n",
+    );
+    rejects(
+        "const xs = Array.from(new Set([1, 2]));\nconst n: number = xs[0];\n",
+        "Type 'unknown' is not assignable to type 'number'.",
+        "n",
+    );
+    rejects(
+        "function k(v: readonly number[] | string): number { if (Array.isArray(v)) { const l: readonly number[] = v; return l.length; } return -1; }\n",
+        "is not assignable to type 'readonly number[]'",
+        "l",
+    );
+    checks(
+        "const a = Uint8Array.new([1, 2, 3]);\nconst m: Map<string, number> = new Map();\nconsole.log(a.length, m.size);\n",
+    );
+}
+
+// D-173 (PRF-011): a regex match is an array of `string` with a writable
+// index, as TypeScript's library types it (row `match-array-write`
+// dropped; a group that did not take part is `undefined` at run time, row
+// `match-array-elements`, `Proposed`).
+#[test]
+fn a_match_array_is_typescripts_array_of_strings() {
+    checks(
+        "const m = \"ab\".match(/a/);\nif (m) {\n  m[1] = \"x\";\n  for (const g of m) {\n    const s: string = g;\n    console.log(s);\n  }\n  const t: string = m[0] + m[1];\n  console.log(t, [...m].length);\n}\n",
     );
 }

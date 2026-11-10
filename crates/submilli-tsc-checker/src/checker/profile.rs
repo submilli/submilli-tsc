@@ -2,21 +2,16 @@
 //! `docs/refactor-rules.md` §6): one named site per row of
 //! `docs/divergences.md` that changes what the checker computes, each
 //! inert in `pin` mode (`CompilerOptions::profile`). The hook table of
-//! `docs/divergences.md` lists them. The import rows, all `relax`, are
-//! Submilli's module rules (`~/git/submilli/spec.md` §1.10, D-170):
+//! `docs/divergences.md` lists them. The import rows, both `relax`, are
+//! the operator's decisions (D-173):
 //!
-//! - `hook_default_import_namespace` (row `default-import-namespace`): a
-//!   default import binds the module's namespace, as `import * as` does,
-//!   whatever the module exports: "there are no default exports in
-//!   Submilli, so the two forms are semantically identical".
-//! - `hook_type_only_import` (row `type-only-import`): no import or
-//!   export of a caller's source is type-only, so a name `import type` or
-//!   `export type` brings in is a value too: the spec accepts the
-//!   type-only forms "as a no-op synonym for the plain form".
-//! - `hook_prelude_import_noop` (row `prelude-import-noop`): an import of
-//!   prelude namespaces under their own names from a specifier that
-//!   resolves to nothing is "accepted as a no-op": each of its names is
-//!   the global of its name, and its specifier is resolved by nobody.
+//! - `hook_default_import_namespace` (row `default-import-namespace`,
+//!   O-74): a default import binds the module's namespace, as `import * as`
+//!   does, whatever the module exports: there are no default exports.
+//! - `hook_prelude_import_noop` (row `prelude-import-noop`, O-110): an
+//!   import of prelude namespaces under their own names from a specifier
+//!   that resolves to nothing is a no-op: each of its names is the global
+//!   of its name, and its specifier is resolved by nobody.
 //!
 //! What a hook decides it decides from the syntax and the profile's
 //! scope ([`SubmilliScope`]); the checker's algorithms around it are the
@@ -60,21 +55,6 @@ impl Checker<'_> {
             return pin;
         }
         is_import_clause(self.ast, node)
-    }
-
-    /// Row `type-only-import`: whether the alias declaration `node` is no
-    /// type-only import or export although it may be written as one, in
-    /// `submilli` mode: so that no alias of a caller's source is marked
-    /// type-only and no use of one as a value is an error (TS1361,
-    /// TS1362). The grammar errors of a type-only declaration stay (TS1363,
-    /// TS2206, TS2207: TypeScript's, as the spec is silent). A declaration file is the global scope's rendering
-    /// (no source of a caller's is one), whose `export type` keeps a
-    /// type-only package's classes and enums from being values.
-    pub(crate) fn hook_type_only_import(&self, node: Node) -> bool {
-        self.compiler_options.submilli_scope().is_some()
-            && !with_source_file_info(self.ast, get_source_file_of_node(self.ast, node), |info| {
-                info.is_declaration_file
-            })
     }
 
     /// Row `prelude-import-noop`: the global symbol that the alias
@@ -128,24 +108,24 @@ impl Checker<'_> {
 }
 
 /// Whether the import declaration `declaration` is a forgiven import of
-/// prelude namespaces (row `prelude-import-noop`, spec §1.10: "Importing a
-/// prelude namespace under its own name (…, any unresolved specifier) is
-/// accepted as a no-op"):
+/// prelude namespaces (row `prelude-import-noop`: the operator's O-110,
+/// upstream's behavior as D-170 narrows it to the rule upstream documents,
+/// "Importing a prelude namespace under its own name (…, any unresolved
+/// specifier) is accepted as a no-op"):
 ///
 /// - its specifier resolves to nothing: it names no package of the compile
 ///   (`scope.packages`, the type-only ones included) and is not relative,
-///   as a relative specifier names a module of the package (spec §2.4; a
-///   script has none, "No relative paths in Phase 1"), which the pin
-///   resolves or reports (TS2307);
+///   as a relative specifier names a module of the package (a script has
+///   none), which the pin resolves or reports (TS2307);
 /// - and every name it binds is a prelude namespace's under its own name:
 ///   each named import unaliased (`{ Temporal }`, `{ Temporal as
 ///   Temporal }`), or the namespace import's or default import's local
-///   name. "Aliasing one … is an error": the pin's TS2307 of the
-///   unresolved specifier.
+///   name. Any other import from an unresolved specifier is the pin's
+///   TS2307.
 ///
-/// An import of both a default and named bindings, or a side-effect
-/// import, which the spec does not support, is not forgiven, nor is an
-/// empty list, which imports no prelude namespace.
+/// An import of both a default and named bindings, a side-effect import
+/// or an empty list binds no prelude namespace under its own name alone,
+/// so it is not forgiven: the pin's TS2307.
 pub fn is_prelude_import_noop(ast: &Ast, declaration: Node, scope: &SubmilliScope) -> bool {
     if declaration.kind(ast) != SyntaxKind::ImportDeclaration {
         return false;

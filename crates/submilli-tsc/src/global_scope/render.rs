@@ -748,9 +748,7 @@ impl<'d> Renderer<'d> {
             out.push('.');
             out.push_str(hidden);
             out.push_str(";\n");
-            // A type-only package's class or enum is exported as a type only
-            // (row `type-only-import` makes no caller's import or export
-            // type-only, not this declaration file's).
+            // A type-only package's class or enum is exported as a type only.
             if plan.types_only {
                 out.push_str("export type { ");
                 out.push_str(&local);

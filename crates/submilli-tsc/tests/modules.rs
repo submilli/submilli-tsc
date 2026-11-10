@@ -807,7 +807,7 @@ fn a_circular_import_is_an_error_naming_the_cycle() {
         (
             vec![(
                 "lib",
-                // A namespace member is called (row `namespace-import-members`).
+                // A namespace member is called.
                 "import * as own from \"./lib\";\nexport function a(): number {\n  return 1;\n}\nexport const b = own.a();\n",
             )],
             "circular import: lib -> lib",

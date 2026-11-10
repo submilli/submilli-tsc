@@ -98,9 +98,9 @@ fn cli_range(span: &serde_json::Value, file: &str) -> Option<(u64, u64)> {
 /// Asserts that `submilli-tsc check --json <file>` in `dir` gives the
 /// diagnostics the API gives for the file's text as a script
 /// (`typecheck_to_typed_ast`), but for the lowering's STC0025, which the
-/// command line does not run (D-129), and the rules of a script (STC0031,
-/// STC0032), as the command line's files are modules that import each
-/// other (D-149). The file must be ASCII, so that the
+/// command line does not run (D-129), and the rule of a script (STC0032),
+/// as the command line's files are modules that import each other
+/// (D-149). The file must be ASCII, so that the
 /// pin's offsets are the API's byte offsets.
 fn assert_api_agrees(dir: &Path, file: &str) {
     let source = std::fs::read_to_string(dir.join(file)).expect("the file");
@@ -187,11 +187,8 @@ fn assert_api_agrees(dir: &Path, file: &str) {
 /// The start of the lowering's STC0025 message (`lowering`).
 const LOWERING_ERROR: &str = "this compiler cannot lower ";
 
-/// The messages of a script's rules (STC0031, STC0032).
-const SCRIPT_RULES: [&str; 2] = [
-    "`export { … }` re-exports are only valid in multi-file packages",
-    "`declare` is not allowed in a script",
-];
+/// The messages of a script's rules (STC0032).
+const SCRIPT_RULES: [&str; 1] = ["`declare` is not allowed in a script"];
 
 #[test]
 fn check_prints_the_probe_diagnostics_as_the_pin_does() {
@@ -701,40 +698,6 @@ fn check_reports_names_only_the_checker_may_use() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// INT-013 (row `namespace-import-members`): a namespace import's member
-// read as a value is STC0030 after the pin's diagnostics, sorted with the
-// STC0027 errors by file and position, in every file of the program; the
-// relax rows' checker hooks hold (a default import is a namespace, a
-// prelude namespace import does nothing, `import type` imports a value);
-// the script rules do not, as the files are modules (D-149). The base
-// reported nothing.
-#[test]
-fn check_reports_namespace_members_read_as_values() {
-    let dir = project(&[
-        (
-            "a.ts",
-            "import uuid from \"submilli:uuid\";\nimport { Temporal } from \"temporal\";\nimport type { v } from \"./b\";\nconst f: Function = uuid.v4;\nconst id: string = uuid.v4() + v();\ndeclare const t: Temporal.Instant;\nexport { f, id, t };\n",
-        ),
-        (
-            "b.ts",
-            "import * as uuid from \"submilli:uuid\";\nexport function v(): string {\n  return uuid.v7();\n}\nexport const w = uuid;\n",
-        ),
-    ]);
-    let output = run(&dir, &["check", "a.ts"]);
-    assert_eq!(
-        text(&output.stdout),
-        "a.ts(4,10): error STC0027: `Function` is not available in Submilli\n\
-         \x20 help: the runtime has no such global; the type checker declares it for its own use only\n\
-         a.ts(4,21): error STC0030: namespace member `uuid.v4` is only valid in call position\n\
-         \x20 help: to bind it as a value, use `import { v4 } from \"submilli:uuid\";`\n\
-         b.ts(5,18): error STC0030: namespace `uuid` cannot be used as a value\n\
-         \x20 help: access a member via `uuid.<export>(…)`, or use a named import: `import { <export> } from \"submilli:uuid\";`\n"
-    );
-    assert_eq!(output.status.code(), Some(1));
-    assert_api_agrees(&dir, "b.ts");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
 // INT-013 (row `prelude-import-noop`): an export list naming a forgiven
 // prelude import is STC0033, naming the file's module (its path below its
 // root, D-139).
@@ -949,69 +912,6 @@ fn check_resolves_imports_by_module_path_and_package_name() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// INT-003 (I-053): a declaration file is no Submilli source: it would declare
-// globals and ambient modules the runtime lacks. The command line refuses
-// it as a command line it cannot read; the base checked it.
-#[test]
-fn check_refuses_a_declaration_file() {
-    // The program's own reading decides (review round 3): every spelling of
-    // a declaration file's path, and one a `/// <reference path>` names.
-    let dir = project(&[
-        ("b.ts", "setTimeout(() => {}, 1);\nexport {};\n"),
-        (
-            "g.d.ts",
-            "declare function setTimeout(f: () => void, ms: number): void;\n",
-        ),
-        ("x.d.mts", "export {};\n"),
-        ("x.d.css.ts", "export {};\n"),
-        (
-            "r.ts",
-            "/// <reference path=\"./g.d.ts\" />\nsetTimeout(() => {}, 1);\nexport {};\n",
-        ),
-        ("x.D.ts", "export const v: number = \"s\";\n"),
-    ]);
-    let absolute = format!("{}/g.d.ts/.", dir.display());
-    for (args, file) in [
-        (vec!["b.ts", "g.d.ts"], "g.d.ts"),
-        (vec!["b.ts", "x.d.mts"], "x.d.mts"),
-        (vec!["b.ts", "x.d.css.ts"], "x.d.css.ts"),
-        (vec!["b.ts", "./g.d.ts/."], "g.d.ts"),
-        (vec!["b.ts", "g.d.ts//"], "g.d.ts"),
-        (vec!["b.ts", absolute.as_str()], "g.d.ts"),
-        (vec!["r.ts"], "g.d.ts"),
-        (vec!["g.d.ts", "r.ts"], "g.d.ts"),
-    ] {
-        let mut all = vec!["check"];
-        all.extend(&args);
-        let output = run(&dir, &all);
-        assert_eq!(output.status.code(), Some(2), "{args:?}");
-        assert_eq!(text(&output.stdout), "", "{args:?}");
-        let stderr = text(&output.stderr);
-        let fix = if args == ["r.ts"] {
-            "remove the `/// <reference path>` at r.ts(1,22)"
-        } else if args == ["g.d.ts", "r.ts"] {
-            "check Submilli sources (`.ts`), and remove the `/// <reference path>` at r.ts(1,22)"
-        } else {
-            "check Submilli sources (`.ts`)"
-        };
-        assert!(
-            stderr.starts_with("submilli-tsc: '")
-                && stderr.contains(&format!(
-                    "{file}' is a declaration file, which no Submilli source is: {fix}\n"
-                )),
-            "{args:?}: {stderr}"
-        );
-    }
-    // `x.D.ts` is no declaration file to the pin: it is checked.
-    let output = run(&dir, &["check", "x.D.ts"]);
-    assert!(
-        text(&output.stdout).contains("error TS2322"),
-        "{}",
-        text(&output.stdout)
-    );
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
 // INT-003 (D-139, review round 3): an import through a symbolic link the
 // specifier writes names nothing: `l -> .` made `./l/a`, `./l/l/a`, ... modules
 // without end (two links: about 2^33 paths); the base did the same through
@@ -1042,9 +942,8 @@ fn check_follows_no_symbolic_link_an_import_writes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// INT-003 (D-139, review round 1): an import does not reach what the command
-// line refuses as a root, a declaration file, nor a path the program reads as
-// another (`\` is `/` to it); a directory the specifier writes has the case
+// INT-003 (D-139, review round 1): an import does not reach a declaration
+// file, nor a path the program reads as another (`\` is `/` to it); a directory the specifier writes has the case
 // of the file system's. The base resolved `./c.d`, `./c.d.ts` and `./Sub/z`
 // (on a file system that ignores case).
 #[test]
@@ -1115,5 +1014,72 @@ fn check_writes_a_file_that_names_the_importers_directory_in_its_case() {
         );
         assert_eq!(output.status.code(), Some(1), "{root}");
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// D-173 (PRF-011): with STC0030 and row `type-only-import` reverted, a
+// namespace import's member read as a value and the namespace itself are
+// TypeScript's, and a type-only import used as a value is the pin's TS1361;
+// STC0027 stays (O-112), sorted after the pin's diagnostics; the hooks of
+// O-74 and O-110 hold (a default import is a namespace, a prelude namespace
+// import does nothing).
+#[test]
+fn check_reads_namespace_and_type_only_imports_as_typescript() {
+    let dir = project(&[
+        (
+            "a.ts",
+            "import uuid from \"submilli:uuid\";\nimport { Temporal } from \"temporal\";\nimport type { v } from \"./b\";\nconst f: Function = uuid.v4;\nconst id: string = uuid.v4() + v();\ndeclare const t: Temporal.Instant;\nexport { f, id, t };\n",
+        ),
+        (
+            "b.ts",
+            "import * as uuid from \"submilli:uuid\";\nexport function v(): string {\n  return uuid.v7();\n}\nexport const w = uuid;\n",
+        ),
+    ]);
+    let output = run(&dir, &["check", "a.ts"]);
+    assert_eq!(
+        text(&output.stdout),
+        "a.ts(5,32): error TS1361: 'v' cannot be used as a value because it was imported using 'import type'.\n\
+         a.ts(4,10): error STC0027: `Function` is not available in Submilli\n\
+         \x20 help: the runtime has no such global; the type checker declares it for its own use only\n"
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert_api_agrees(&dir, "b.ts");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// D-173 (PRF-011): with the refusal of D-139 and D-142 reverted, a
+// declaration file the command line names, or a `/// <reference path>`
+// names, is checked as the pin checks it: its declarations are in scope.
+#[test]
+fn check_checks_a_declaration_file_as_the_pin_does() {
+    let dir = project(&[
+        ("b.ts", "setTimeout(() => {}, 1);\nexport {};\n"),
+        (
+            "g.d.ts",
+            "declare function setTimeout(f: () => void, ms: number): void;\n",
+        ),
+        (
+            "r.ts",
+            "/// <reference path=\"./g.d.ts\" />\nsetTimeout(() => {}, 1);\nexport {};\n",
+        ),
+        ("e.d.ts", "declare const e: number = \"s\";\n"),
+    ]);
+    for args in [vec!["b.ts", "g.d.ts"], vec!["r.ts"], vec!["g.d.ts", "r.ts"]] {
+        let mut all = vec!["check"];
+        all.extend(&args);
+        let output = run(&dir, &all);
+        assert_eq!(text(&output.stdout), "", "{args:?}");
+        assert_eq!(text(&output.stderr), "", "{args:?}");
+        assert_eq!(output.status.code(), Some(0), "{args:?}");
+    }
+    // The pin's own errors of a declaration file (TS1039, an initializer in
+    // an ambient context).
+    let output = run(&dir, &["check", "e.d.ts"]);
+    assert!(
+        text(&output.stdout).contains("e.d.ts(1,27): error TS1039"),
+        "{}",
+        text(&output.stdout)
+    );
+    assert_eq!(output.status.code(), Some(1));
     let _ = std::fs::remove_dir_all(&dir);
 }

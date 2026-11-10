@@ -11,8 +11,7 @@
 use std::collections::BTreeMap;
 
 use submilli_tsc_contract::{
-    GenericParameters, MangledName, MethodSig, PackageDeclaration, PropertySig, Type, TypeKind,
-    TypeSymbol,
+    MangledName, MethodSig, PackageDeclaration, PropertySig, Type, TypeKind, TypeSymbol,
 };
 
 use super::names;
@@ -23,7 +22,7 @@ use super::render::{
 use submilli_tsc_contract::compiler_error::CompilerFailure;
 
 /// The names user code cannot name (STC0027), besides placeholders.
-pub(crate) const CHECKER_ONLY: [&str; 11] = [
+pub(crate) const CHECKER_ONLY: [&str; 10] = [
     "Function",
     "CallableFunction",
     "NewableFunction",
@@ -32,7 +31,6 @@ pub(crate) const CHECKER_ONLY: [&str; 11] = [
     "SymbolConstructor",
     "globalThis",
     "FlatArray",
-    "FlatDepth",
     "TemplateStringsArray",
     "ImportMeta",
 ];
@@ -83,15 +81,15 @@ declare var Symbol: SymbolConstructor;
 // the `Array` arm); a string's elements are strings, a byte array's numbers.
 interface String { readonly [n: number]: string; }
 interface Uint8Array { [n: number]: number; }
-// A regex match is an array of `string | undefined` (types.rs
-// `is_regexp_match_array`, `Type::regexp_element`), which iteration, spread
-// and the array methods see; an index read of one is `string`, a group that
-// did not take part a missing value (expr.rs `numeric_key_element`,
-// `index_read_may_miss`; row `missing-value`); upstream rejects an index
-// write ("cannot assign to index of `RegExpMatchArray`", stmt.rs; row
-// `match-array-write`).
-interface RegExpMatchArray extends Array<string | undefined> { readonly [n: number]: string; }
-interface RegExpExecArray extends Array<string | undefined> { readonly [n: number]: string; }
+// A regex match is an array (types.rs `is_regexp_match_array`), which the
+// prelude's declaration cannot say: of `string`, as TypeScript's library
+// types it, an index read `string` (D-098; a group that did not take part
+// is a missing value, row `missing-value`), an index write TypeScript's
+// (D-174). A group that did not take part is `undefined` at run time,
+// which iteration and the array methods see: row `match-array-elements`
+// (`Proposed`).
+interface RegExpMatchArray extends Array<string> { [n: number]: string; }
+interface RegExpExecArray extends Array<string> { [n: number]: string; }
 // The intrinsics (typed_ast.rs `Intrinsic::params` and `ret`; the replacer
 // and space of `infer_json_stringify_call`).
 declare const JSON: {
@@ -100,10 +98,7 @@ declare const JSON: {
 };
 declare function assert(condition: boolean, message?: string): void;
 interface BigIntConstructor { fromString(value: string): bigint; }
-// `flat` un-nests a literal depth of array levels (`array_flat_return_type`:
-// "`flat`'s depth must be a non-negative integer literal"), as TypeScript's
-// own `FlatArray` computes it; the depths TypeScript's type can count.
-type FlatDepth = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20;
+// `flat`'s result, as TypeScript's library declares it (lib.es2019.array).
 type FlatArray<Arr, Depth extends number> = {
     done: Arr;
     recur: Arr extends ReadonlyArray<infer InnerArr>
@@ -220,25 +215,12 @@ pub(super) fn is_utility_alias(key: &str, symbol: &TypeSymbol) -> bool {
 /// What arrays have beyond the prelude's `Array` declaration, of the
 /// element type `ELEMENT` (the prelude's own type parameter, as the merged
 /// declaration must name it): indexed by number and iterable
-/// (`classify_for_of_source`, the `Array` arm; [`ARRAY_ITERATOR`]); `flat` un-nesting a literal
-/// depth of array levels (`array_flat_return_type`: "`flat`'s depth must be
-/// a non-negative integer literal") as TypeScript's `FlatArray` computes it,
-/// over the depths it counts; and overloads, before the prelude's
-/// signatures, narrowing `filter`'s, `find`'s and `findLast`'s result by a
-/// callback's type predicate (`narrow_by_callback_predicate`). The
-/// overloads' own parameters take reserved names and every reference is
-/// qualified, so no type parameter of the prelude's captures one.
-const ARRAY_MEMBERS: &str = "flat<__submilli_a, __submilli_d extends globalThis.FlatDepth = 1>(this: __submilli_a, depth?: __submilli_d): globalThis.FlatArray<__submilli_a, __submilli_d>[];
-filter<__submilli_s extends ELEMENT>(predicate: (value: ELEMENT, index: number, array: ELEMENT[]) => value is __submilli_s): __submilli_s[];
-find<__submilli_s extends ELEMENT>(predicate: (value: ELEMENT, index: number, array: ELEMENT[]) => value is __submilli_s): __submilli_s | undefined;
-findLast<__submilli_s extends ELEMENT>(predicate: (value: ELEMENT, index: number, array: ELEMENT[]) => value is __submilli_s): __submilli_s | undefined;
+/// (`classify_for_of_source`, the `Array` arm; [`ARRAY_ITERATOR`]); and
+/// `flat` as TypeScript's library declares it (`lib.es2019.array.d.ts` at
+/// the pin, D-174), in place of the prelude's unsound `T[]`: its own type
+/// parameters `A` and `D` shadow any of the prelude's, as in TypeScript.
+const ARRAY_MEMBERS: &str = "flat<A, D extends number = 1>(this: A, depth?: D): FlatArray<A, D>[];
 ";
-
-/// `every` narrowing the array by a callback's type predicate
-/// (`every_guard_envs`, predicate_envs.rs), of the element type `ELEMENT`:
-/// for an array, and for a read-only one, which stays read-only.
-const ARRAY_EVERY: &str = "every<__submilli_s extends ELEMENT>(predicate: (value: ELEMENT, index: number, array: ELEMENT[]) => value is __submilli_s): this is __submilli_s[];\n";
-const READONLY_ARRAY_EVERY: &str = "every<__submilli_s extends ELEMENT>(predicate: (value: ELEMENT, index: number, array: ELEMENT[]) => value is __submilli_s): this is readonly __submilli_s[];\n";
 
 /// An array's iteration, of the element type `ELEMENT`, where the prelude
 /// declares the `Iterator` it names (`iterates`).
@@ -254,10 +236,6 @@ fn iterates(prelude: &PackageDeclaration) -> bool {
         Some(TypeKind::Interface { generics, .. }) if generics.len() == 1
     )
 }
-
-/// The overload narrowing `Set#intersection` to a narrower argument set
-/// (`narrow_set_intersection`), of the element type `ELEMENT`.
-const SET_MEMBERS: &str = "intersection<__submilli_u extends ELEMENT>(other: globalThis.ReadonlySet<__submilli_u>): globalThis.Set<__submilli_u>;\n";
 
 /// `members` of the element type `element`.
 fn of_element(members: &str, element: &str) -> String {
@@ -308,7 +286,6 @@ pub(crate) fn render<'d>(
             out.push_str(&of_element(ARRAY_ITERATOR, &element));
         }
         out.push_str(&of_element(ARRAY_MEMBERS, &element));
-        out.push_str(&of_element(ARRAY_EVERY, &element));
         out.push_str("}\n");
         renderer.within_budget(out.len())?;
     } else if !prelude.types.contains_key("Array") {
@@ -317,15 +294,6 @@ pub(crate) fn render<'d>(
         // without one gets an empty one.
         out.push_str("interface Array<T> {}\n");
     }
-    if let Some(element) = element_of(prelude, "Set") {
-        out.push_str("interface Set<");
-        out.push_str(&element);
-        out.push_str("> {\n");
-        out.push_str(&of_element(SET_MEMBERS, &element));
-        out.push_str("}\n");
-        renderer.within_budget(out.len())?;
-    }
-    constructor_statics(renderer, &mut out, prelude, &ctx)?;
     if iterates {
         iterables(renderer, &mut out, prelude, &ctx)?;
     }
@@ -346,95 +314,6 @@ pub(crate) fn render<'d>(
     // Last: every other file, and this one, has named its parent classes.
     renderer.parent_declarations(&mut out);
     Ok(out)
-}
-
-/// The constructors' statics that upstream types itself, as overloads before
-/// the prelude's signatures: `Array.from` without a mapper keeping the
-/// source's element type (generic.rs, "The no-mapper form preserves the
-/// source type"), the prelude's own source parameter kept, only where the
-/// prelude declares it. `Object.assign`, `values` and `entries`, which
-/// upstream types by its own shapes (`object_assign_result`,
-/// `enumerated_values`), keep the prelude's signatures: TypeScript's
-/// intersections and implicit index signatures would accept what upstream
-/// rejects (array targets, primitive sources, optional fields; D-120).
-fn constructor_statics(
-    renderer: &mut Renderer<'_>,
-    out: &mut String,
-    prelude: &PackageDeclaration,
-    ctx: &Context,
-) -> Result<(), CompilerFailure> {
-    if let Some(TypeKind::Interface { methods, .. }) = prelude
-        .types
-        .get("ArrayConstructor")
-        .map(|symbol| &symbol.kind)
-        && let Some(from) = methods.get("from")
-        && let (Some(element), Some(source)) = (from.generics.first(), from.params.first())
-    {
-        let sig = MethodSig {
-            optional: false,
-            // The element's bound, if the prelude gives it one, with it.
-            generics: GenericParameters {
-                names: vec![element.clone()],
-                constraints: Box::new(
-                    from.generics
-                        .constraints
-                        .get(element)
-                        .map(|bound| (element.clone(), bound.clone()))
-                        .into_iter()
-                        .collect(),
-                ),
-            },
-            params: vec![source.clone()],
-            ret: Type::Array(Box::new(Type::TypeVar(element.clone()))),
-            predicate: None,
-            doc: None,
-        };
-        out.push_str("interface ArrayConstructor {\n");
-        renderer.method_of(out, "from", &sig, ctx)?;
-        out.push_str("}\n");
-    }
-    if is_array_predicate(prelude) {
-        out.push_str(ARRAY_CONSTRUCTOR_IS_ARRAY);
-    }
-    renderer.within_budget(out.len())
-}
-
-/// `Array.isArray` narrowing to the array members of its argument's type,
-/// of either mutability, and to a mutable array otherwise, as upstream
-/// narrows (`readonly/readonly_array_reads.ts`): the prelude's `value is
-/// unknown[]` makes a `readonly number[]` member an intersection with
-/// `unknown[]`. The predicate's type is not assignable to the parameter's,
-/// which TypeScript reports in a library file that is not checked, as it
-/// reports the prelude's own. An overload before the prelude's, with
-/// reserved names and qualified references.
-const ARRAY_CONSTRUCTOR_IS_ARRAY: &str = "interface ArrayConstructor {
-isArray<__submilli_t>(value: __submilli_t): value is __submilli_t extends readonly unknown[] ? __submilli_t : unknown[];
-}
-";
-
-/// Whether the prelude declares `ArrayConstructor.isArray` as it does at the
-/// pin: `isArray<T>(value: T): value is unknown[]`, which the overload
-/// above stands in front of. (A generic `ArrayConstructor` is an unresolved
-/// reference to the checker, a placeholder, so its arity needs no guard.)
-fn is_array_predicate(prelude: &PackageDeclaration) -> bool {
-    let Some(TypeKind::Interface { methods, .. }) = prelude
-        .types
-        .get("ArrayConstructor")
-        .map(|symbol| &symbol.kind)
-    else {
-        return false;
-    };
-    let Some(is_array) = methods.get("isArray") else {
-        return false;
-    };
-    matches!(is_array.generics.names.as_slice(), [only] if matches!(
-        is_array.params.as_slice(),
-        [param] if param.ty == Type::TypeVar(only.clone()) && !param.optional && !param.rest
-    )) && matches!(
-        &is_array.predicate,
-        Some(predicate) if predicate.parameter_index == 0
-            && predicate.asserted_type == Type::Array(Box::new(Type::Unknown))
-    )
 }
 
 /// The placeholders, after every other file is rendered: classes of a
@@ -634,10 +513,6 @@ fn readonly_members(
             out.push_str(&of_element(ARRAY_ITERATOR, element));
         }
         out.push_str(&of_element(ARRAY_MEMBERS, element));
-        out.push_str(&of_element(READONLY_ARRAY_EVERY, element));
-        renderer.within_budget(out.len())?;
-    } else if collection == "Set" {
-        out.push_str(&of_element(SET_MEMBERS, element));
         renderer.within_budget(out.len())?;
     }
     if iterates

@@ -333,9 +333,6 @@ fixes an entry removes it in the same change. IDs are never reused.
   exists (upstream's `OMITTED_GLOBALS`: `Date` → `Temporal`) and drop the
   `lib` advice, as structured help; the message text stays the pin's
   (CD-002).
-- Also (the INT-002 review, round 9): a message may name a type of the
-  internal file no program can write (`xs.flat(25)`: "`FlatDepth |
-  undefined`"); DIA-002's help names the constraint instead.
 - Also (the INT-002 review, round 4): the pin's spelling suggestions name
   checker-only names, which STC0027 then rejects: `const x = Symbl;` gets
   "Did you mean 'Symbol'?" (TS2552), `let f: Functon;` 'Function',
@@ -346,55 +343,11 @@ fixes an entry removes it in the same change. IDs are never reused.
   `require`, `Buffer`) says "Do you need to install type definitions for
   node? Try `npm i --save-dev @types/node` and then add 'node' to the types
   field in your tsconfig." (TS2580 and its siblings): DIA-002 drops that
-  advice the same way; and a message may print the `Array.isArray`
-  overload's conditional type
-  (`T[] | (T & (T extends readonly unknown[] ? T : unknown[]))`, where
-  upstream prints `T[] | (T & unknown[])`), also a type no program can
-  write.
+  advice the same way.
 - Also (the INT-002 review, round 12): a message names the renderer's own
   types, `__submilli_hidden_1_Token` (a class of a type-only package or a
   hidden type) and `__submilli_unresolved_0_K` (a placeholder, D-104);
   DIA-002's help names the declaration instead.
-
-## I-029 — Upstream's method-specific typing beyond the declarations
-
-- Repro: through the API, `const rows: number[][] = [[1]];
-  rows.concat([1, 2]);`, `const s: string = JSON.stringify(f)` for a
-  function `f`, `const p = JSON.parse;` (found by INT-002, 2026-11-08).
-- Observed: accepted as TypeScript types them from the rendered
-  declarations (D-105 mirrors `flat`, the callback-predicate narrowing of
-  `filter`/`find`/`findLast` and `Set#intersection`, not these).
-- Pin behavior: accepted (lib.es5); upstream rejects a `concat` of arrays
-  as elements (`reject_concat_arrays_as_elements`), types `JSON.stringify`
-  of a value that may be `undefined` or a function as `string | undefined`
-  and rejects a `void` argument (the internal file's `stringify(value:
-  unknown)` accepts it, as the base's library did)
-  (`json_stringify_may_return_undefined`), and rejects intrinsics used as
-  values (row `product-intrinsics`). Also (found by the INT-002 review,
-  round 10), each accepted here as TypeScript types the declarations and
-  rejected by upstream: `const xs: number[] = Array.from({ length: 2 })`,
-  `Array.from<number>({ length: 2 })`, `Array.from({ length: 2 }, (v:
-  number) => v)` and `Array.from(al)` for `interface AL { length: number }`
-  (`expect_error_array_from_array_like_*.ts`,
-  `expect_error_array_from_interface_array_like.ts`: the array would hold
-  `undefined`, so a `number[]` can hold it at run time; the base's library
-  accepted these too); a tuple's mutators `p.pop()`, `p.shift()`,
-  `p.splice(0, 1)` (`expect_error_tuple_mutators.ts`); `llm.call("m", "p")`
-  without its type argument and `session.get<unknown>` (row `host-generics`,
-  `llm_call_needs_type_argument.ts`, `session_get_unknown.ts`); and
-  `Object.assign` of index signatures of different key and value types
-  (`expect_error_record_compose_assign.ts`); also (the fixture
-  differential, D-122) `expect_error_array_from_keyed_array_like.subm`
-  (`Array.from` of an array-like with a string index signature: "doesn't
-  read the keyed entries"), `expect_error_tuple_push.subm` and
-  `expect_error_tuple_sort.subm` ("cannot call `push` on tuple"). Kept by
-  INT-015 (D-171) for their own reasons, not upstream's rejection:
-  TypeScript is unsound for the tuple mutators (the length changes) and the
-  array-likes (the array holds `undefined`), and the runtime's `Array.from`
-  reads no keyed entries.
-- Owner: PRF-009 (prelude and stdlib rules, with `product-intrinsics` and
-  `named-iterator-protocol`): a hook per rule, each a row of
-  `docs/divergences.md`.
 
 ## I-030 — On-demand global types of rejected constructs are not found, unlocated
 
@@ -419,24 +372,6 @@ fixes an entry removes it in the same change. IDs are never reused.
   is not the fix before PRF-001's gate: the TS2318 is what rejects `async`
   and generators today. Owner: DIA-002 (locate or drop the diagnostic with
   the gate in place), with PRF-001.
-
-## I-033 — `Object`'s members are accepted on every object type
-
-- Repro: through the API, `interface Point { x: number }` and
-  `function f(p: Point, m: Map<string, number>, g: () => void, i:
-  Temporal.Instant)` with `p.toJson()`, `m.toString()`, `m.toJson()`,
-  `g.toString()`, `i.toJson()` (found by the INT-002 review, round 4,
-  2026-11-08; the base accepted the `toString` calls through `lib.es5`).
-- Observed: accepted. The prelude's `Object` (`toString`, `toJson`) is the
-  global `Object`, whose members the pin gives every object type.
-- Pin behavior: `toString` accepted (lib.es5's `Object`), `toJson` unknown.
-- Upstream: row `object-members` (`interface_routing`, the class vtable
-  slots, `undeclared_interface_to_string` in infer/lookup.rs): "no method
-  `toJson` on `Point`", and the like for each call above.
-- Owner: PRF-009 (prelude rules): a hook rejecting a call of `Object`'s
-  members on a receiver upstream does not give them, row `object-members`
-  (D-110). The library cannot express it: TypeScript's apparent type of
-  every object type is the one global `Object`.
 
 ## I-034 — Upstream note: inference does not register `runtime_types`
 
@@ -475,8 +410,9 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Observed: accepted; the pin types the read as the setter's parameter.
 - Pin behavior: the same.
 - Upstream: "property `w` is write-only (no getter)".
-- Owner: PRF-008 (classes): a hook rejecting the read of a property whose
-  only accessor is a setter, a row of `docs/divergences.md`.
+- Owner: the operator: row `setter-only-read` (`Proposed`, D-174), as
+  TypeScript is unsound there; TypeScript's behavior until approved, then
+  PRF-008.
 - Also (the fixture differential, D-122; kept by INT-015, D-171, as
   TypeScript is unsound there: the read gives `undefined`): a class or accessor with only a
   setter is rejected where a readable property is needed, upstream:
@@ -485,34 +421,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   setter ("member `note` is write-only (no getter)"):
   `classes/issue_987_setter_only.ts` and four
   `property_regressions/expect_error_*write_only*.ts`. The pin relates the
-  setter's parameter type. Same owner and hook.
-
-## I-037 — A function is assignable to an object type of a `length`
-
-- Repro: through the API, `const o: { length: number } = (a: number) =>
-  a;` (found by the INT-002 review, round 6, 2026-11-08; the base accepts
-  it through lib.es5's `Function`).
-- Observed: accepted; the pin relates a function's apparent type, the
-  global `Function`, whose `length` the internal file declares (D-105).
-- Pin behavior: the same.
-- Upstream: "expected `{ length: number }`, got `(arg0: number) =>
-  number`".
-- Owner: PRF-004 (relation hooks): a hook that turns a function source to a
-  non-function object target false, a row of `docs/divergences.md`.
-
-## I-040 — A callback's inferred type predicate narrows
-
-- Repro: through the API, `const xs: (number | undefined)[] = [1,
-  undefined]; const ys: number[] = xs.filter((x) => x !== undefined);`,
-  and `xs.find((x) => typeof x === "number")` (found by the INT-002
-  review, round 9, 2026-11-08; the base accepted them too).
-- Observed: accepted; the pin infers the arrow's type predicate, and the
-  predicate overloads (D-105) narrow by it.
-- Pin behavior: the same.
-- Upstream: narrows only by a declared predicate: "expected `number[]`,
-  got `(number | undefined)[]`".
-- Owner: PRF-009 (prelude rules): a hook rejecting the narrowing by an
-  inferred predicate, a row of `docs/divergences.md`.
+  setter's parameter type. Same row.
 
 ## I-041 — `import.meta` and a namespace used as a value are accepted
 
@@ -525,13 +434,14 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Runtime: a program has no module object (`import.meta`; the contract's
   typed AST has no node for it), and "Namespaces have no runtime
   representation" (spec §2.12), so a namespace is no value.
-- Since INT-013 (row `namespace-import-members`, STC0030) a namespace
-  import used as a value is an error; `const t = Temporal;` and
-  `Temporal.Now` of the prelude's namespaces stay accepted (row
-  `namespace-function-value`, PRF-009). A namespace in a type query
-  (`typeof fs`) is a type, as in TypeScript (D-171).
-- Owner: PRF-001 (the syntax gate: `import.meta`) and PRF-009 (row
-  `namespace-function-value`), each a row of `docs/divergences.md`.
+- A namespace used as a value, imported or the prelude's, is
+  TypeScript's (STC0030 and row `namespace-function-value` reverted or
+  dropped by PRF-011, D-174): the spec is no reason to reject it. The
+  lowering that reaches one (INT-014) records a runtime gap with the back
+  end's evidence if it cannot express it, and `import.meta` too, which the
+  contract's typed AST has no node for.
+- Owner: INT-014 (namespaces and imports in the lowering) and INT-006
+  (`import.meta`), as runtime gaps with their evidence and lifting path.
 
 ## I-042 — A chain of type aliases checks in quadratic time
 
@@ -554,11 +464,8 @@ fixes an entry removes it in the same change. IDs are never reused.
   diagnostics of one cause.
 - Pin behavior: TS2349 or TS2339 only; STC0027 is the profile's, which
   only adds (D-115).
-- Also (INT-013 review, round 1, 2026-11-09): `const n: number = G;` for a
-  namespace import `G` gives the pin's TS2322 and STC0030 "namespace `G`
-  cannot be used as a value" (D-147).
 - Owner: DIA-001 (structured diagnostics): relate the pin's diagnostic to
-  the STC0027 (or STC0030) at its reference as a consequence, one root
+  the STC0027 at its reference as a consequence, one root
   shown first.
 
 ## I-032 — Spread and array destructuring of built-in iterables are accepted
@@ -581,9 +488,11 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Also: `[...map.values()]` (an `Iterator`) is rejected here ("must have a
   '[Symbol.iterator]()' method"), where upstream accepts it: row
   `named-iterator-protocol` (PRF-009) covers spreads as well as `for-of`.
-- Owner: PRF-009 (with `named-iterator-protocol`): a hook that rejects
-  array destructuring of a non-array iterable in `submilli` mode, a row of
-  `docs/divergences.md`; spreads stay accepted.
+- Owner: PRF-009 (with `named-iterator-protocol`, O-95) for the spread of
+  an `Iterator`. Array destructuring of a non-array iterable stays
+  TypeScript's: upstream's rejection is its front end's, no reason to
+  reject (D-173, D-174); if the back end cannot run it, the lowering that
+  reaches it (INT-006) records a runtime gap with the evidence.
 
 ## I-043 — `Object.assign`, `values` and `entries` keep the prelude's loose types
 
@@ -604,9 +513,8 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Why kept: TypeScript's typing (`T & U`, an implicit index signature)
   accepts what upstream rejects and the runtime cannot run (an array
   target, a primitive source, an optional field's `undefined`).
-- Owner: PRF-009: a checker rule per upstream's (`object_assign_result`,
-  `enumerated_values`), a hook that only types, no row of acceptance;
-  the false rejections go with it.
+- Owner: upstream (I-070): the prelude's declarations, which are the
+  global scope (O-112), not a checker rule of upstream's (D-173).
 
 ## I-044 — A type and a value of one encoded key declare one local twice
 
@@ -629,47 +537,6 @@ fixes an entry removes it in the same change. IDs are never reused.
   with a re-export TypeScript accepts. The rendered-declaration check
   (`the_rendered_declarations_are_typescript_but_where_upstreams_rules_differ`)
   does not cover the pair.
-
-## I-045 — Constructors, methods and namespace functions are accepted as values
-
-- Repro: through the API, `[1].map(String)`, `[1, 2, 3].filter(Boolean)`,
-  `const f: (v: unknown) => string = String`; `[1].forEach(console.log)`,
-  `const f = Array.isArray`, `const g = m.get`; `[1, 4].map(Math.sqrt)`,
-  `const t = Temporal.Now.instant` (found by the INT-002 review, round 11,
-  2026-11-08).
-- Observed: accepted. The renderer gives a constructor's `@call` signature
-  a call signature (`interface_method`), a method is a function-typed
-  property, and a namespace member is a property of a namespace.
-- Pin behavior: accepted (the base's `lib.es5` accepted all of them; the
-  runtime cannot execute them).
-- Upstream rejects each: "expected `(arg0: number, ...) => U`, got
-  `StringConstructor`", "method `log` must be called — a method reference
-  is not a value", "namespace function `Math.sqrt` is only valid in call
-  position" (`spec.md` §2.2 and the namespace and constructor passages).
-- Owner: PRF-009: rows `constructor-as-function`, `method-reference-value`
-  and `namespace-function-value`, each a hook that only adds a diagnostic.
-
-## I-046 — `toString` and `toJson` on an unconstrained type parameter are rejected
-
-- Repro: through the API, `function f<T>(x: T): string { return x.toJson();
-  }` (found by the INT-002 review, round 11, 2026-11-08).
-- Observed: "Property 'toJson' does not exist on type 'T'." (the same for
-  `toString`).
-- Pin behavior: the pin gives an unconstrained type parameter no members;
-  not measured at the base.
-- Upstream accepts (`generics/tostring_on_t.subm`,
-  `json/to_json_via_generic.subm`): every value has `toString` and
-  `toJson`.
-- Owner: PRF-009, with row `object-members` (I-033): the hook that decides
-  where `Object`'s members apply also gives them to a type parameter, a
-  relaxation the library cannot express.
-- Spec: "`.toString(): string` is available on every non-`null` value"
-  (§1.6, "Type conversion"), and erased and `unknown`-typed code dispatches
-  `toString` and `toJson` through the `$Object` vtable (§2.1, §2.11).
-- Also (the fixture differential, D-122): a value of type `unknown` has
-  them upstream: `const n: unknown = 42; n.toString()` (`unknown/tostring.subm`,
-  `json/to_json_field_override.subm`, `temporal_to_json.subm`); the pin
-  reports TS18046 "'n' is of type 'unknown'". Same hook.
 
 ## I-048 — A reference to a package that is not supplied is not `Internal`
 
@@ -750,17 +617,15 @@ fixes an entry removes it in the same change. IDs are never reused.
   looks up.
 - Pin behavior: with `lib.es5`, the attributes are checked against the
   global type.
-- Owner: PRF-001 (syntax gate): an error at the source, not an unlocated
-  one: reject import attributes with an STC diagnostic (no import form of
-  the spec, §1.10, has them, and the runtime has no JSON modules), or
-  declare the type the pin looks up.
+- Owner: PRF-001: declare the `ImportAttributes` type the pin looks up,
+  so the attributes are checked as TypeScript checks them; refusing them
+  needs an operator decision or a runtime gap the lowering shows (D-173).
 
 ## I-067 — `instanceof` of a function that is no class is accepted
 
 - Repro: through the API, `function f(): number { return 1; }` and `const
   e: unknown = 1; e instanceof f` (found by the INT-013 review, round 8,
-  2026-11-10; `x instanceof L.f` of a namespace import's function is
-  STC0030 since INT-015, D-171).
+  2026-11-10).
 - Observed: accepted, as the pin accepts a right operand of a function
   type.
 - Pin behavior: the same.
@@ -768,8 +633,9 @@ fixes an entry removes it in the same change. IDs are never reused.
   a `ref.test` of its struct), so a function that is no class cannot be
   tested; the spec's `instanceof` names classes (§1.8, §2.2). A runtime
   gap, not a front-end difference.
-- Owner: PRF-009: reject `instanceof` of a right operand that is no class,
-  a row of `docs/divergences.md`.
+- Owner: INT-006 (the lowering of `instanceof`): a runtime gap, refused at
+  the lowering with this evidence and lifted by a `TypedAst` extension
+  (a contract row to propose), not a checker rule (D-173).
 
 ## I-066 — TS2614's hint names a default import, which binds a namespace
 
@@ -796,19 +662,6 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Pin behavior: content mappers are deleted (DEL-001), so the fields carry
   nothing.
 - Owner: CLN-004 (callerless code), which deletes them with their tests.
-
-## I-058 — The command line checks roots of other extensions
-
-- Repro: `submilli-tsc check d.json` (exit 0, nothing printed),
-  `check bad.json` (JSON parse errors), `check m.mts` (checked as a
-  source) (found by the INT-003 review, round 4, 2026-11-09; the base does
-  the same).
-- Observed: the pin's loader takes any supported extension as a root; an
-  import reaches only `.ts` files since INT-003 (D-139).
-- Pin behavior: the same.
-- Owner: PRF-001 (the syntax gate decides what a Submilli source is):
-  refuse a root that is not a `.ts` source, as the command line refuses a
-  declaration file (D-142).
 
 ## I-059 — TS2307 and TS6137 do not say why or point at the fix
 
@@ -852,13 +705,9 @@ fixes an entry removes it in the same change. IDs are never reused.
   the library directory, which the runtime's declarations do not have, and
   the pin loads nothing and reports nothing; an unknown name is TS2727 with
   the pin's lib-name suggestion.
-- Through the command line a `/// <reference path>` to a declaration file
-  is refused since INT-003 (exit 2, D-139, D-142); one to a `.ts` file
-  still loads it (found by the INT-003 review, round 1, 2026-11-09).
-- On a file system that ignores case, `/// <reference path="./G.D.TS" />`
-  loads `g.d.ts` under the name `G.D.TS`, which the pin reads as a source,
-  not a declaration file: neither refused nor reported (found by the
-  INT-003 review, round 5, 2026-11-09).
+- Through the command line a `/// <reference path>` loads its file, a
+  declaration file included, as the pin does (INT-003's refusal of a
+  declaration file was reverted by PRF-011, D-174).
 - Unbounded through symbolic links (found by the INT-003 review, round 4,
   2026-11-09; the base does the same): `ln -s . l; ln -s . m` and `a.ts` =
   `/// <reference path="./l/a.ts" />` and `/// <reference path="./m/a.ts" />`,
@@ -921,4 +770,56 @@ fixes an entry removes it in the same change. IDs are never reused.
   `41_remainder.ts` and `42_remainder_assignment.ts` check the runtime's
   results. When upstream computes an exact remainder, the scripts' edge
   checks and the row change with it.
+
+## I-070 — The prelude lacks TypeScript's typing of array, set and object members
+
+- Repro: through the API, `const ys: number[] = xs.filter((x): x is number
+  => typeof x === "number")` for `xs: (number | string)[]`, `Array.from(new
+  Set([1]))[0]` read as a `number`, `Array.isArray(v)` of `v: readonly
+  number[] | string`, `s.intersection(new Set([1]))` of `s:
+  ReadonlySet<number | string>` as a `Set<number>`, `Object.assign({}, {
+  x: 1 }).x`, `[[1]].flat()` (found by PRF-011,
+  2026-11-10, when it reverted the internal file's overloads, D-174).
+- Observed: each typed as the prelude declares it (O-112): `filter`,
+  `find` and `every` take no predicate overload, `Array.from` without a
+  mapper is `unknown[]`, `isArray` narrows by `value is unknown[]`,
+  `intersection` returns `Set<T>`, `Object.assign` returns its target's
+  type; the prelude's `flat` returns `T[]`, unsound for a nested array, so
+  the internal file declares TypeScript's own `flat` in its place (D-174).
+- Pin behavior: with TypeScript's library, each is typed by the overloads
+  and generics TypeScript's `lib.*.d.ts` declares.
+- Owner: upstream (rule 3, D-173): the runtime's prelude declares
+  TypeScript's signatures (the predicate overloads, `from<T>(iterable):
+  T[]`, `flat<A, D extends number>` by `FlatArray`, `assign<T, U>(t: T, u: U): T & U` where the
+  run time computes it), so the global scope types them as TypeScript does;
+  a `PackageDeclaration` that cannot express one (a conditional type) is a
+  contract row to propose. INT-009 lists it with the integration.
+
+## I-071 — A pin-resolver test overflows the stack in a debug build
+
+- Repro: `cargo test -p submilli-tsc --lib
+  the_pins_resolver_ends_on_the_crash_corpus_package_shapes` (a debug
+  build; found by PRF-011, 2026-11-10, and the same at `40d98b63c` in an
+  export with its own target directory).
+- Observed: "thread has overflowed its stack", the test binary aborts.
+- The gates run the tests in release (`scripts/check.sh`), where it
+  passes: the pin's `package.json` reader on 9,998 nested arrays takes more
+  stack per frame in a debug build than the compile stack's size was
+  measured for.
+- Owner: HRD-002 (budgets and adversarial closure): measure the bound in a
+  debug build too, or document that the stack bounds hold for release
+  builds only.
+
+## I-072 — STC0033 on a declaration file names a module that does not exist
+
+- Repro: `g.d.ts` holding `import { Temporal } from "temporal";\nexport {
+  Temporal };\n`, then `submilli-tsc check g.d.ts` (found by the PRF-011
+  review, round 3, 2026-11-11; at `40d98b63c` the command line refused a
+  declaration file before the check).
+- Observed: `g.d.ts(2,10): error STC0033: module `…/g.d` does not export
+  `Temporal``: `command_line::file_module` strips only `.ts`.
+- Pin behavior: no STC0033 (the pin has no such rule); the export is the
+  pin's.
+- Owner: DIA-002 (hints and names in messages): name the file, or strip
+  `.d.ts`, where the command line names a file's module.
 

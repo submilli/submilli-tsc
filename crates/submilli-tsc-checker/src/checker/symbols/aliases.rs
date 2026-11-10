@@ -1139,9 +1139,6 @@ impl<'a> Checker<'a> {
         if alias_declaration.is_nil() || !is_declaration_node(self.ast, alias_declaration) {
             return false;
         }
-        if self.hook_type_only_import(alias_declaration) {
-            return false;
-        }
         // If the declaration itself is type-only, mark it and return. No need to check what it resolves to.
         let source_symbol = self.get_symbol_of_declaration(alias_declaration);
         let links = self.alias_symbol_links.get(source_symbol);
