@@ -151,6 +151,55 @@ pub struct CompilerOptions {
     pub use_define_for_class_fields: Tristate,
     pub use_unknown_in_catch_variables: Tristate,
     pub verbatim_module_syntax: Tristate,
+    /// Not a TypeScript option: the language the program is checked in.
+    pub profile: Profile,
+}
+
+/// The language a program is checked in (`AGENTS.md`, "Two modes"): the
+/// pin's TypeScript, or Submilli's, where the checker's profile hooks
+/// (`hook_<row>` of the checker's `profile` module, each a row of
+/// `docs/divergences.md`) apply. No configuration or test-case option sets
+/// it; the product's front end does, so `pin` mode is the default.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Profile {
+    #[default]
+    Pin,
+    Submilli(SubmilliScope),
+}
+
+/// What the profile hooks of `submilli` mode, and the facade's rules after
+/// the check, know of the compile's global scope, which its packages'
+/// declarations give.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SubmilliScope {
+    /// The names of the compile's packages, the prelude's and the host
+    /// packages' included (upstream's `packages_by_name`).
+    pub packages: std::collections::BTreeSet<String>,
+    /// The namespaces the prelude puts in scope, with `JSON` (upstream's
+    /// `prelude_namespace_names`), which an import does not bind (row
+    /// `prelude-import-noop`).
+    pub prelude_namespaces: std::collections::BTreeSet<String>,
+    /// The values and the types the prelude and the host packages put in
+    /// scope by name (upstream's `populate_prelude`), which an import of the
+    /// same name collides with (the facade's rule, row
+    /// `namespace-import-members`).
+    pub prelude_values: std::collections::BTreeSet<String>,
+    pub prelude_types: std::collections::BTreeSet<String>,
+    /// The prelude's classes by name, which upstream's `new` and
+    /// `instanceof` read from its type namespace whatever value an import
+    /// of the same name binds.
+    pub prelude_classes: std::collections::BTreeSet<String>,
+}
+
+impl CompilerOptions {
+    /// The scope of the profile hooks: `None` in `pin` mode.
+    #[must_use]
+    pub fn submilli_scope(&self) -> Option<&SubmilliScope> {
+        match &self.profile {
+            Profile::Pin => None,
+            Profile::Submilli(scope) => Some(scope),
+        }
+    }
 }
 
 impl CompilerOptions {

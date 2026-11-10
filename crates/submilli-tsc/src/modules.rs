@@ -11,9 +11,10 @@
 //!   that climbs above the package root names nothing. A script, and a
 //!   file that is no module of the compile (a library file), resolves no
 //!   relative specifier. For the API the modules are the package's
-//!   ([`ModuleTable`]); for the command line they are the `.ts` files of
-//!   the file system, each the module of its path below its root
-//!   ([`Modules::Files`], I-053, D-139).
+//!   ([`ModuleTable`]), or, for a package test, its owner's modules below
+//!   `src/` ([`TestModuleTable`], row `test-visibility`, D-150); for the
+//!   command line they are the `.ts` files of the file system, each the
+//!   module of its path below its root ([`Modules::Files`], I-053, D-139).
 //! - Any other specifier names a package of the compile by its exact name
 //!   (D-140): the ambient module the global scope renders it as, which the
 //!   checker finds before it asks a resolver, or, for a name the pin finds
@@ -33,7 +34,8 @@
 //! accepts is checked.
 //!
 //! The import checks run after the pin's check and only add diagnostics:
-//! an import from a type-only transitive package (STC0028, D-136) and the
+//! an import from a type-only transitive package (STC0028, D-136; not one
+//! upstream forgives as naming a prelude namespace, D-146) and the
 //! first circular import of a package, found as upstream's `topo_order`
 //! finds it (STC0029, D-137).
 
@@ -64,6 +66,7 @@ use submilli_tsc_contract::source::is_relative_specifier;
 use submilli_tsc_contract::{Diagnostic, ModulePath, Severity};
 
 use crate::ast::{Ast, source_file_imports};
+use crate::checker::is_prelude_import_noop;
 use crate::frontend::compiler::CreateModuleResolver;
 use crate::frontend::diagnosticwriter::FileLike;
 use crate::frontend::module::{
@@ -80,6 +83,7 @@ use crate::scanner_util::get_token_pos_of_node;
 use crate::sources::Files;
 use crate::sources::literal_text;
 use submilli_tsc_core::byte_text::port_form_from_utf8;
+use submilli_tsc_core::options::SubmilliScope;
 use submilli_tsc_program::program::ResolvedModule;
 
 /// The most segments a module name the program reads as written may have:
@@ -318,8 +322,14 @@ fn plain_path(module: &str) -> Option<String> {
 /// The modules a relative specifier may name.
 #[derive(Debug)]
 pub(crate) enum Modules {
-    /// The modules of an API compile: a package's, or none for a script.
+    /// A script's: none (upstream's single-file program has no sibling
+    /// modules).
+    Script,
+    /// The modules of a package compile.
     Package(ModuleTable),
+    /// A package test's: the non-entry modules of its owner, which it
+    /// imports by relative path from its own (row `test-visibility`).
+    Test(TestModuleTable),
     /// The command line's: every `.ts` file of the file system is the
     /// module of its path below its root (`/work/a.ts` is `work/a`), so
     /// that `./b` of `/work/a.ts` names `/work/b.ts` where that file is,
@@ -331,9 +341,87 @@ pub(crate) enum Modules {
 
 impl Default for Modules {
     fn default() -> Self {
-        Self::Package(ModuleTable::default())
+        Self::Script
     }
 }
+
+/// The modules a package test imports (upstream's `TestModules` and
+/// `populate_test_module_import`): its owner's non-entry modules, each the
+/// module file of its exports the global scope renders
+/// (`GlobalScope::test_module_files`). A relative specifier of the test
+/// file names the module at the path `resolve_relative` gives against the
+/// test's own path (`tests/paths.test`) when that path is below `src/` and
+/// is no entry module (`src/lib`), which a test imports by its package's
+/// name; anything else names nothing (upstream's refusals, here the pin's
+/// TS2307 as for any specifier that names nothing, D-140).
+#[derive(Debug)]
+pub(crate) struct TestModuleTable {
+    /// The test's path and its owner's modules as `src/<module>`, which
+    /// resolves as a package's modules resolve.
+    table: ModuleTable,
+    /// The program path of the test file.
+    importer: String,
+    /// The module file of each owner's module, by the program path the
+    /// table gives `src/<module>` (bounded, D-135).
+    files: BTreeMap<String, String>,
+}
+
+impl TestModuleTable {
+    /// The table of a test at `importer` of the modules `files` (paths
+    /// under `src/` with their module files' program paths).
+    pub(crate) fn new(importer: &ModulePath, files: &BTreeMap<ModulePath, String>) -> Self {
+        let modules: Vec<(ModulePath, Option<&String>)> = std::iter::once((importer.clone(), None))
+            .chain(
+                files
+                    .iter()
+                    .filter(|(module, _)| module.as_str() != ENTRY_MODULE)
+                    .map(|(module, file)| {
+                        (
+                            ModulePath::from(format!("{SOURCE_DIRECTORY}/{}", module.as_str())),
+                            Some(file),
+                        )
+                    }),
+            )
+            .collect();
+        let (table, paths) =
+            ModuleTable::package_with_paths(modules.iter().map(|(module, _)| module));
+        let importer = paths.first().cloned().unwrap_or_default();
+        let files = modules
+            .iter()
+            .zip(paths)
+            .filter_map(|((_, file), path)| Some((path, (*file)?.clone())))
+            .collect();
+        Self {
+            table,
+            importer,
+            files,
+        }
+    }
+
+    /// The program path of the test file.
+    pub(crate) fn importer(&self) -> &str {
+        &self.importer
+    }
+
+    /// The module file the relative `specifier` (literal text) of the
+    /// program's file `containing_file` names: one of the owner's modules,
+    /// from the test file only.
+    fn resolve(&self, containing_file: &str, specifier: &str) -> Option<&str> {
+        if containing_file != self.importer {
+            return None;
+        }
+        let path = self.table.resolve(containing_file, specifier)?;
+        self.files.get(path).map(String::as_str)
+    }
+}
+
+/// The directory of a package's modules, as a test's relative import
+/// names them (`../src/paths`).
+const SOURCE_DIRECTORY: &str = "src";
+
+/// A package's entry module below [`SOURCE_DIRECTORY`], which a test
+/// imports by its package's name.
+const ENTRY_MODULE: &str = "lib";
 
 /// What a program of the product resolves: the modules of the compile and
 /// the packages the global scope renders as module files, by exact name
@@ -367,7 +455,7 @@ impl Resolution {
     pub(crate) fn table(&self) -> Option<&ModuleTable> {
         match &self.modules {
             Modules::Package(table) => Some(table),
-            Modules::Files => None,
+            Modules::Script | Modules::Test(_) | Modules::Files => None,
         }
     }
 
@@ -386,7 +474,9 @@ impl Resolution {
             return self.packages.get(&text).cloned();
         }
         match &self.modules {
+            Modules::Script => None,
             Modules::Package(table) => table.resolve(containing_file, &text).map(str::to_string),
+            Modules::Test(table) => table.resolve(containing_file, &text).map(str::to_string),
             // A file's path and the specifier stay in the port form, as the
             // program and the file system name files: a path is no string
             // literal (review round 3).
@@ -689,7 +779,9 @@ fn type_only_help(module: &str) -> String {
 /// help, at the specifier, in the caller's order and by position in each
 /// file. The pin resolves it, to the package's types; upstream's
 /// `populate_imports` rejects an import, and drops an `export … from` of
-/// any package without a word (I-055), which here is rejected too.
+/// any package without a word (I-055), which here is rejected too. An
+/// import upstream forgives as naming a prelude namespace is not (row
+/// `prelude-import-noop`), as upstream forgives it first.
 ///
 /// # Errors
 ///
@@ -698,6 +790,7 @@ pub(crate) fn type_only_imports(
     files: &Files<'_>,
     package_name: &str,
     type_only: &BTreeSet<&str>,
+    scope: &SubmilliScope,
 ) -> Result<Vec<Diagnostic>, CompilerFailure> {
     let ast = files.ast();
     let mut found = Vec::new();
@@ -710,6 +803,12 @@ pub(crate) fn type_only_imports(
             // A relative specifier names a module of the package, never a
             // package (upstream's `populate_relative_import`).
             if is_relative_specifier(&module) || !type_only.contains(module.as_str()) {
+                continue;
+            }
+            // An import upstream forgives as naming a prelude namespace
+            // imports nothing, before it would be refused as type-only (row
+            // `prelude-import-noop`).
+            if is_prelude_import_noop(ast, specifier.parent(ast), scope) {
                 continue;
             }
             found.push(Diagnostic {

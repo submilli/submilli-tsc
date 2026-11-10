@@ -10,14 +10,21 @@
 //! reads from memory under `global_scope::LIBRARY_DIRECTORY`; the pin's
 //! diagnostics through the per-program boundary; and, when no file has a
 //! syntactic diagnostic, the names only the checker may use (STC0027,
-//! `unavailable`); and Submilli's module resolution (`modules`, I-053): a
+//! `unavailable`), the members of a namespace import read as values
+//! (STC0030), the exports of a forgiven prelude import (STC0033) and the
+//! imports named as the prelude's namespaces, values or types (STC0034,
+//! STC0035, `bindings`); the profile hooks of `submilli` mode (the
+//! checker's `profile`); and Submilli's module resolution (`modules`, I-053): a
 //! relative import names a module by `ModulePath`, a bare one a package of
 //! the runtime's declarations, and nothing else is read (no `node_modules`,
 //! no JSON, no other extension, no directory index). What is its own: the
 //! program's files are the file system's (the roots the caller names and
 //! the `.ts` files they import, each the module of its path), and every one
-//! of them is checked for STC0027, as the pin checks every one of them,
-//! unless a program diagnostic made the pin skip its semantic phase. The
+//! of them is checked for STC0027, STC0030 and STC0033 to STC0035, as the pin checks every one
+//! of them, unless a program diagnostic made the pin skip its semantic
+//! phase. Its files are modules that import each other, as a package's
+//! modules do, so a script's rules (STC0031, STC0032) are not its (D-149).
+//! The
 //! lowering is not run: `check` is a type check, and until INT-006 the
 //! lowering rejects every statement (STC0025, `lowering`).
 
@@ -59,17 +66,24 @@ use crate::frontend::vfs::{Entries, FileInfo, Fs, FsError};
 use crate::global_scope::{GlobalScope, LIBRARY_DIRECTORY, RuntimeDeclarations};
 use crate::memory_fs::MemoryFs;
 use crate::modules::{Modules, Resolution};
+use crate::prelude::CompilerOptions;
 use crate::prelude::{Diagnostic, Node};
 use crate::program::{self, Program};
 use submilli_tsc_core::budget::Budget;
+use submilli_tsc_core::options::Profile;
 
 /// The scheme of the library's paths: no path of the file system has it.
 const LIBRARY_SCHEME: &str = "submilli:";
 
-/// One STC0027 error (`docs/diagnostics.md`): a reference to a name only the
-/// checker may use, located in its file as the program has it.
+/// One error of a Submilli rule (`docs/diagnostics.md`), located in its
+/// file as the program has it: STC0027, a reference to a name only the
+/// checker may use, STC0030, a namespace import's member read as a value,
+/// STC0033, an export of a name a forgiven prelude import binds, STC0034,
+/// a namespace import named as a prelude namespace, or STC0035, an import
+/// named as a prelude value or type (`bindings`).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Unavailable {
+pub struct StcError {
+    pub code: &'static str,
     pub location: FailureLocation,
     pub message: String,
     pub help: Vec<String>,
@@ -77,8 +91,8 @@ pub struct Unavailable {
 
 /// Checks the program of `paths` (relative to `current_directory` or
 /// absolute) on `fs` and gives `render` its diagnostics, sorted and
-/// deduplicated, and then its STC0027 errors, by file name, as the pin
-/// sorts its diagnostics, and by position in each. The host's file system caches hash under
+/// deduplicated, and then its STC0027, STC0030 and STC0033 to STC0035 errors, by file name, as
+/// the pin sorts its diagnostics, and by position in each. The host's file system caches hash under
 /// `host_keys` (D-080).
 ///
 /// A program that holds a file the program reads as a declaration file
@@ -96,7 +110,7 @@ pub fn check<R>(
     current_directory: &str,
     fs: Rc<dyn Fs>,
     host_keys: &KeyedState,
-    render: impl FnOnce(&Program, &[Diagnostic], &[Unavailable]) -> R,
+    render: impl FnOnce(&Program, &[Diagnostic], &[StcError]) -> R,
 ) -> Result<Result<R, RefusedDeclarationFile>, ProgramFailure> {
     check_with_budget(
         paths,
@@ -119,7 +133,7 @@ pub(crate) fn check_with_budget<R>(
     fs: Rc<dyn Fs>,
     host_keys: &KeyedState,
     budget: Budget,
-    render: impl FnOnce(&Program, &[Diagnostic], &[Unavailable]) -> R,
+    render: impl FnOnce(&Program, &[Diagnostic], &[StcError]) -> R,
 ) -> Result<Result<R, RefusedDeclarationFile>, ProgramFailure> {
     let runtime = RuntimeDeclarations::read().map_err(unlocated)?;
     let scope = runtime_scope(&runtime).map_err(unlocated)?;
@@ -137,18 +151,79 @@ pub(crate) fn check_with_budget<R>(
     let checked = boundary::check_loaded_with_checker(&program, |program, pool, diagnostics| {
         let ast = program.ast();
         let files: Vec<Node> = caller_files(program);
-        let mut unavailable = if semantic_phase_skipped(program, &files) {
+        let mut errors = if semantic_phase_skipped(program, &files) {
             Vec::new()
         } else {
+            let crate::bindings::NamespaceFindings {
+                members: namespaces,
+                shadows,
+                collisions,
+            } = crate::bindings::namespace_members(pool, ast, &files, scope.submilli_scope());
+            // Each file is the module of its path below its root (D-139).
+            let exports: Vec<_> = files
+                .iter()
+                .flat_map(|file| {
+                    let file_name = FileLike::Source(*file).file_name(ast);
+                    let module = file_module(file_name);
+                    crate::bindings::forgiven_exports(ast, *file, module, scope.submilli_scope())
+                })
+                .collect();
             crate::unavailable::find(program, pool, files, &scope)
                 .into_iter()
-                .map(|reference| located(program, &reference))
-                .collect::<Result<Vec<Unavailable>, CompilerFailure>>()?
+                .map(|reference| {
+                    located(
+                        program,
+                        STC_UNAVAILABLE,
+                        Range {
+                            root: reference.root,
+                            start: reference.start,
+                            end: reference.end,
+                        },
+                        reference.message(),
+                        crate::unavailable::help(),
+                    )
+                })
+                .chain(
+                    namespaces
+                        .into_iter()
+                        .map(|finding| (STC_NAMESPACE_MEMBER, finding))
+                        .chain(
+                            exports
+                                .into_iter()
+                                .map(|finding| (STC_FORGIVEN_EXPORT, finding)),
+                        )
+                        .chain(
+                            shadows
+                                .into_iter()
+                                .map(|finding| (STC_PRELUDE_SHADOW, finding)),
+                        )
+                        .chain(
+                            collisions
+                                .into_iter()
+                                .map(|finding| (STC_PRELUDE_COLLISION, finding)),
+                        )
+                        .map(|(code, finding)| {
+                            located(
+                                program,
+                                code,
+                                Range {
+                                    root: finding.root,
+                                    start: finding.start,
+                                    end: finding.end,
+                                },
+                                finding.message,
+                                finding.help,
+                            )
+                        }),
+                )
+                .collect::<Result<Vec<StcError>, CompilerFailure>>()?
         };
-        // By file name, as the pin sorts its diagnostics; the sort is
-        // stable, so each file's stay in position order.
-        unavailable.sort_by(|one, other| one.location.file_name.cmp(&other.location.file_name));
-        Ok(Ok(render(program, diagnostics, &unavailable)))
+        // By file name, as the pin sorts its diagnostics, then by position.
+        errors.sort_by(|one, other| {
+            (&one.location.file_name, one.location.start)
+                .cmp(&(&other.location.file_name, other.location.start))
+        });
+        Ok(Ok(render(program, diagnostics, &errors)))
     })?;
     checked.map_err(unlocated)
 }
@@ -248,7 +323,10 @@ pub(crate) fn program_options(
     // package of the runtime's declarations (I-053, `modules`).
     let resolution = Resolution::new(Modules::Files, scope);
     let input = ProgramInput::new(
-        Rc::new(crate::front_end::submilli_options()),
+        Rc::new(CompilerOptions {
+            profile: Profile::Submilli(scope.submilli_scope().clone()),
+            ..crate::front_end::submilli_options()
+        }),
         paths,
         Some(scope.files().iter().map(|file| file.name.clone()).collect()),
         current_directory.to_string(),
@@ -306,24 +384,27 @@ fn is_library_file(file_name: &str) -> bool {
 /// syntax tree rules out.
 fn located(
     program: &Program,
-    reference: &crate::unavailable::Reference,
-) -> Result<Unavailable, CompilerFailure> {
+    code: &'static str,
+    range: Range,
+    message: String,
+    help: Vec<String>,
+) -> Result<StcError, CompilerFailure> {
     let ast = program.ast();
-    let file = FileLike::Source(reference.root);
+    let file = FileLike::Source(range.root);
     let offset = |pos: i32| {
         u32::try_from(pos).map_err(|_| CompilerFailure::Internal {
             stage: CompilerStage::Infer,
             span: None,
             message: format!(
-                "command_line::located: a reference to `{}` at {pos}, before its file's start",
-                reference.name
+                "command_line::located: an {code} error at {pos}, before its file's start"
             ),
         })
     };
-    let (start, end) = (offset(reference.start)?, offset(reference.end)?);
+    let (start, end) = (offset(range.start)?, offset(range.end)?);
     let (line, column) =
-        get_ecma_line_and_utf16_character_of_file_position(ast, &file, reference.start);
-    Ok(Unavailable {
+        get_ecma_line_and_utf16_character_of_file_position(ast, &file, range.start);
+    Ok(StcError {
+        code,
         location: FailureLocation {
             file_name: file.file_name(ast).to_string(),
             start,
@@ -331,9 +412,43 @@ fn located(
             line,
             column,
         },
-        message: reference.message(),
-        help: crate::unavailable::help(),
+        message,
+        help,
     })
+}
+
+/// A range of a file of the program, from a token's start.
+struct Range {
+    root: Node,
+    start: i32,
+    end: i32,
+}
+
+/// The code of a reference to a name only the checker may use.
+const STC_UNAVAILABLE: &str = "STC0027";
+
+/// The code of a namespace import's member read as a value.
+const STC_NAMESPACE_MEMBER: &str = "STC0030";
+
+/// The code of an export of a name a forgiven prelude import binds.
+const STC_FORGIVEN_EXPORT: &str = "STC0033";
+
+/// The code of a namespace import named as a prelude namespace.
+const STC_PRELUDE_SHADOW: &str = "STC0034";
+
+/// The code of an import named as a value or type the prelude puts in scope.
+const STC_PRELUDE_COLLISION: &str = "STC0035";
+
+/// The module of the command line's file `file_name`: its path below its
+/// root, without its `.ts` (`/work/a.ts` is `work/a`, D-139).
+fn file_module(file_name: &str) -> &str {
+    let below_root = match file_name.strip_prefix('/') {
+        Some(rest) => rest,
+        None => file_name
+            .split_once(":/")
+            .map_or(file_name, |(_, rest)| rest),
+    };
+    below_root.strip_suffix(".ts").unwrap_or(below_root)
 }
 
 /// A failure before the program loads: no location.
@@ -548,5 +663,12 @@ mod tests {
             "the declaration file is refused before it"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_files_module_is_its_path_below_its_root() {
+        assert_eq!(file_module("/work/a.ts"), "work/a");
+        assert_eq!(file_module("c:/work/a.ts"), "work/a");
+        assert_eq!(file_module("/work/a.d.css"), "work/a.d.css");
     }
 }

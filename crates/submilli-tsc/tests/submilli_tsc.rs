@@ -98,7 +98,9 @@ fn cli_range(span: &serde_json::Value, file: &str) -> Option<(u64, u64)> {
 /// Asserts that `submilli-tsc check --json <file>` in `dir` gives the
 /// diagnostics the API gives for the file's text as a script
 /// (`typecheck_to_typed_ast`), but for the lowering's STC0025, which the
-/// command line does not run (D-129). The file must be ASCII, so that the
+/// command line does not run (D-129), and the rules of a script (STC0031,
+/// STC0032), as the command line's files are modules that import each
+/// other (D-149). The file must be ASCII, so that the
 /// pin's offsets are the API's byte offsets.
 fn assert_api_agrees(dir: &Path, file: &str) {
     let source = std::fs::read_to_string(dir.join(file)).expect("the file");
@@ -151,7 +153,10 @@ fn assert_api_agrees(dir: &Path, file: &str) {
     let (_, diagnostics) = submilli_tsc::typecheck_to_typed_ast(&source, script);
     let api: Vec<Compared> = diagnostics
         .iter()
-        .filter(|diagnostic| !diagnostic.message.starts_with(LOWERING_ERROR))
+        .filter(|diagnostic| {
+            !diagnostic.message.starts_with(LOWERING_ERROR)
+                && !SCRIPT_RULES.contains(&diagnostic.message.as_str())
+        })
         .map(|diagnostic| {
             (
                 match diagnostic.severity {
@@ -181,6 +186,12 @@ fn assert_api_agrees(dir: &Path, file: &str) {
 
 /// The start of the lowering's STC0025 message (`lowering`).
 const LOWERING_ERROR: &str = "this compiler cannot lower a `";
+
+/// The messages of a script's rules (STC0031, STC0032).
+const SCRIPT_RULES: [&str; 2] = [
+    "`export { … }` re-exports are only valid in multi-file packages",
+    "`declare` is not allowed in a script",
+];
 
 #[test]
 fn check_prints_the_probe_diagnostics_as_the_pin_does() {
@@ -687,6 +698,92 @@ fn check_reports_names_only_the_checker_may_use() {
     );
     assert_eq!(output.status.code(), Some(1));
     assert_api_agrees(&dir, "b.ts");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// INT-013 (row `namespace-import-members`): a namespace import's member
+// read as a value is STC0030 after the pin's diagnostics, sorted with the
+// STC0027 errors by file and position, in every file of the program; the
+// relax rows' checker hooks hold (a default import is a namespace, a
+// prelude namespace import does nothing, `import type` imports a value);
+// the script rules do not, as the files are modules (D-149). The base
+// reported nothing.
+#[test]
+fn check_reports_namespace_members_read_as_values() {
+    let dir = project(&[
+        (
+            "a.ts",
+            "import uuid from \"submilli:uuid\";\nimport { Temporal } from \"temporal\";\nimport type { v } from \"./b\";\nconst f: Function = uuid.v4;\nconst id: string = uuid.v4() + v();\ndeclare const t: Temporal.Instant;\nexport { f, id, t };\n",
+        ),
+        (
+            "b.ts",
+            "import * as uuid from \"submilli:uuid\";\nexport function v(): string {\n  return uuid.v7();\n}\nexport const w = uuid;\n",
+        ),
+    ]);
+    let output = run(&dir, &["check", "a.ts"]);
+    assert_eq!(
+        text(&output.stdout),
+        "a.ts(4,10): error STC0027: `Function` is not available in Submilli\n\
+         \x20 help: the runtime has no such global; the type checker declares it for its own use only\n\
+         a.ts(4,21): error STC0030: namespace member `uuid.v4` is only valid in call position\n\
+         \x20 help: to bind it as a value, use `import { v4 } from \"<pkg>\";`\n\
+         b.ts(5,18): error STC0030: namespace `uuid` cannot be used as a value\n\
+         \x20 help: access a member via `<name>.<export>(…)`, or use a named import: `import { <export> } from \"<pkg>\";`\n"
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert_api_agrees(&dir, "b.ts");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// INT-013 (row `prelude-import-noop`): an export list naming a forgiven
+// prelude import is STC0033, naming the file's module (its path below its
+// root, D-139).
+#[test]
+fn check_reports_an_export_of_a_forgiven_prelude_import() {
+    let dir = project(&[(
+        "a.ts",
+        "import { Temporal } from \"temporal\";\nexport { Temporal };\n",
+    )]);
+    let output = run(&dir, &["check", "a.ts"]);
+    let stdout = text(&output.stdout);
+    // The temporary directory's real path, below the root's `/`.
+    let line = stdout.lines().next().unwrap_or("");
+    assert!(
+        line.starts_with("a.ts(2,10): error STC0033: module `")
+            && !line.contains("module `/")
+            && line.ends_with("/a` does not export `Temporal`"),
+        "{stdout}"
+    );
+    assert_eq!(output.status.code(), Some(1));
+    // A namespace import named as a prelude namespace is STC0034 (D-151).
+    std::fs::write(
+        dir.join("b.ts"),
+        "import * as Math from \"submilli:uuid\";\nexport const id: string = Math.v4();\n",
+    )
+    .unwrap();
+    let output = run(&dir, &["check", "b.ts"]);
+    assert_eq!(
+        text(&output.stdout),
+        "b.ts(1,13): error STC0034: the namespace import `Math` hides the built-in `Math`\n\
+         \x20 help: `Math` is built in and every module sees it; bind the import to another name\n"
+    );
+    // An import named as a prelude value is STC0035 (D-152).
+    std::fs::write(
+        dir.join("c.ts"),
+        "import * as console from \"submilli:uuid\";\nimport { v4 as isNaN } from \"submilli:uuid\";\nexport const id: string = console.v7() + isNaN();\nexport const f: Function = isNaN;\n",
+    )
+    .unwrap();
+    let output = run(&dir, &["check", "c.ts"]);
+    assert_eq!(
+        text(&output.stdout),
+        "c.ts(1,13): error STC0035: duplicate declaration of `console` (namespace import collides with an existing binding)\n\
+         \x20 help: `console` is built in and every module sees it; bind the import to another name\n\
+         c.ts(2,16): error STC0035: duplicate declaration of `isNaN` (import collides with an existing binding)\n\
+         \x20 help: `isNaN` is built in and every module sees it; bind the import to another name\n\
+         c.ts(4,17): error STC0027: `Function` is not available in Submilli\n\
+         \x20 help: the runtime has no such global; the type checker declares it for its own use only\n"
+    );
+    assert_eq!(output.status.code(), Some(1));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

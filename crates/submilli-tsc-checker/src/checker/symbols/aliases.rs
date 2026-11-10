@@ -327,8 +327,9 @@ impl<'a> Checker<'a> {
         // The attributes' type is checked here first, as Go's call for
         // `isOnlyImportableAsDefault` does.
         self.get_type_from_import_attributes(attributes);
-        let has_synthetic_default =
+        let pin_synthetic_default =
             self.can_have_synthetic_default(file, module_symbol, dont_resolve_alias, specifier);
+        let has_synthetic_default = self.hook_default_import_namespace(node, pin_synthetic_default);
         if export_default_symbol.is_nil() && !has_synthetic_default {
             if is_import_clause(self.ast, node) {
                 self.report_non_default_export(module_symbol, node);
@@ -1138,6 +1139,9 @@ impl<'a> Checker<'a> {
         if alias_declaration.is_nil() || !is_declaration_node(self.ast, alias_declaration) {
             return false;
         }
+        if self.hook_type_only_import(alias_declaration) {
+            return false;
+        }
         // If the declaration itself is type-only, mark it and return. No need to check what it resolves to.
         let source_symbol = self.get_symbol_of_declaration(alias_declaration);
         let links = self.alias_symbol_links.get(source_symbol);
@@ -1158,6 +1162,9 @@ impl<'a> Checker<'a> {
     pub fn get_target_of_alias_declaration(&mut self, node: Node) -> SymbolId {
         if node.is_nil() {
             return SymbolId::NIL;
+        }
+        if let Some(global) = self.hook_prelude_import_noop_target(node) {
+            return global;
         }
         match node.kind(self.ast) {
             SyntaxKind::ImportEqualsDeclaration => {

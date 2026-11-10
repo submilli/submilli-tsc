@@ -35,7 +35,7 @@
     clippy::cast_precision_loss
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use submilli_tsc_contract::compiler_error::{CompileError, CompilerFailure, CompilerStage};
 use submilli_tsc_contract::type_size::TypeTooLarge;
@@ -45,7 +45,7 @@ use submilli_tsc_contract::{
 
 use crate::front_end::{self, SCRIPT_PATH, SourceModule};
 use crate::global_scope::GlobalScope;
-use crate::modules::ModuleTable;
+use crate::modules::{ModuleTable, Modules, TestModuleTable};
 use crate::syntax_tree::SyntaxTree;
 
 pub use submilli_tsc_contract::typechecker::infer::narrowing;
@@ -82,35 +82,115 @@ pub fn infer_with_transitive_checked<'a>(
     packages: &'a [&'a PackageDeclaration],
     transitive: &'a [&'a PackageDeclaration],
 ) -> Result<(TypedAst, Vec<Diagnostic>), CompileError> {
+    infer_with_transitive_for_owner_checked(
+        None,
+        source,
+        package_name,
+        ast,
+        packages,
+        transitive,
+        None,
+    )
+}
+
+/// Infer a script with the import access of its engine-assigned owner. Ordinary
+/// scripts and external package consumers cannot import lifecycle entry points.
+/// `test_modules` lets a package's test file import its package's non-entry
+/// modules by relative path.
+pub(crate) fn infer_with_transitive_for_owner_checked<'a>(
+    owning_package: Option<&str>,
+    source: &'a str,
+    package_name: &'a str,
+    ast: &'a SyntaxTree,
+    packages: &'a [&'a PackageDeclaration],
+    transitive: &'a [&'a PackageDeclaration],
+    test_modules: Option<TestModules<'a>>,
+) -> Result<(TypedAst, Vec<Diagnostic>), CompileError> {
     crate::compile_thread::run("submilli-tsc-infer", CompilerStage::Infer, || {
-        infer_script(source, package_name, ast, packages, transitive)
+        infer_script(
+            owning_package,
+            source,
+            package_name,
+            ast,
+            packages,
+            transitive,
+            test_modules,
+        )
     })
     .unwrap_or_else(|failure| Err(failure.into()))
 }
 
-/// `infer_with_transitive_checked` on the calling thread.
+/// The non-entry modules of the package a test file belongs to, which the test
+/// may import by relative path (`../src/paths`).
+#[derive(Clone, Copy)]
+pub(crate) struct TestModules<'a> {
+    /// The test file's path in its package directory, without its extension
+    /// (`tests/paths.test`). Relative imports resolve against it.
+    pub(crate) importer: &'a ModulePath,
+    /// The package the test belongs to, which upstream records among the
+    /// typed AST's `imported_packages` for an import of its modules (the
+    /// lowering's, INT-004); the owner's sight of its `finalizer` is the
+    /// entry's `owning_package`, as upstream's.
+    pub(crate) owner: &'a str,
+    /// Keyed by path under `src/`, without the entry module.
+    pub(crate) modules: &'a BTreeMap<ModulePath, TestModule>,
+}
+
+/// A non-entry module as a test sees it: a declaration named after the owning
+/// package that holds the module's exports.
+pub(crate) struct TestModule {
+    pub(crate) declaration: PackageDeclaration,
+    /// The names the module declares without exporting, which upstream's
+    /// message of an import of one names (here the pin's TS2305; the hint
+    /// is DIA-002's).
+    pub(crate) unexported: BTreeSet<String>,
+}
+
+/// `infer_with_transitive_for_owner_checked` on the calling thread: the
+/// script is the program's file at [`SCRIPT_PATH`], or, for a test, at its
+/// own path (`TestModules::importer`), against which its relative imports
+/// name its owner's modules (`modules::TestModuleTable`); the global scope
+/// shows the owner its own `finalizer` and renders the test's modules
+/// (`GlobalScope::for_owner`).
 pub(crate) fn infer_script(
+    owning_package: Option<&str>,
     source: &str,
     package_name: &str,
     ast: &SyntaxTree,
     packages: &[&PackageDeclaration],
     transitive: &[&PackageDeclaration],
+    test_modules: Option<TestModules<'_>>,
 ) -> Result<(TypedAst, Vec<Diagnostic>), CompileError> {
     let file = ast.file();
     ast.validate_source(source, file)
         .map_err(|error| error.into_compiler_failure(CompilerStage::Infer))?;
+    // The test's modules first, as upstream's `compile_package_test_checked`
+    // checks them before it infers.
+    let rendered: Vec<(&ModulePath, &PackageDeclaration)> = test_modules
+        .iter()
+        .flat_map(|test| test.modules.iter())
+        .map(|(path, module)| (path, &module.declaration))
+        .collect();
+    check_declaration_types(rendered.iter().map(|(_, declaration)| *declaration))?;
     check_declaration_types(packages.iter().chain(transitive).copied())?;
-    let scope = GlobalScope::new(packages, transitive)?;
+    let scope = GlobalScope::for_owner(packages, transitive, owning_package, &rendered)?;
+    let (path, importable) = match test_modules {
+        None => (SCRIPT_PATH.to_string(), Modules::Script),
+        Some(test) => {
+            let table = TestModuleTable::new(test.importer, scope.test_module_files());
+            (table.importer().to_string(), Modules::Test(table))
+        }
+    };
     front_end::check(
         package_name,
         &[SourceModule {
-            path: SCRIPT_PATH,
+            path: &path,
             file,
             text: ast.source(),
         }],
         &[],
         &scope,
-        ModuleTable::default(),
+        importable,
     )
 }
 
@@ -244,7 +324,7 @@ fn infer_modules(
         &source_modules,
         &internal_modules,
         &scope,
-        table,
+        Modules::Package(table),
     )?;
     Ok((
         typed_ast,
@@ -306,3 +386,7 @@ pub(crate) fn check_declaration_types<'d>(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests;

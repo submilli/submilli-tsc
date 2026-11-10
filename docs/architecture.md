@@ -44,12 +44,43 @@ other to a package of the compile by its exact name, nothing else; the
 pin's Node resolution stays the loader's default for `pin` mode only,
 D-134; the command line resolves the same way over its file system, D-139).
 It checks it through the per-program boundary, reports the names only the
-checker may use (`unavailable`, STC0027, D-106) and the import checks
-(`modules`: STC0028 for a type-only package, STC0029 for a cycle), projects the pin's
+checker may use (`unavailable`, STC0027, D-106), the import checks
+(`modules`: STC0028 for a type-only package, STC0029 for a cycle) and the
+rules of what an import binds and a script declares (`bindings`, INT-013:
+STC0030 for a namespace member read as a value, STC0031 and STC0032 for a
+script's export list and `declare`, STC0033 for an export of a forgiven
+prelude import, STC0034 and STC0035 for an import named as the prelude's
+namespace, value or type), projects the pin's
 diagnostics onto the contract's `Diagnostic` with the caller's file ids
 (D-096), and lowers the checked program (`lowering`), which until INT-004
 expresses no construct and names each one it meets (STC0025, D-095). A
 program failure is one `CompileError`.
+
+### The profile hooks (INT-013)
+
+`CompilerOptions::profile` says which language a program is checked in
+(D-143): `Profile::Pin`, the default, which no configuration or test-case
+option changes, or `Profile::Submilli` with a `SubmilliScope` (the
+compile's package names and the prelude's namespaces, values and types),
+which the facade
+sets for every program it checks over a global scope (`front_end`,
+`command_line`). The checker's `profile` module holds the hooks
+(`hook_<row>`), each one named site in the pin's code that is inert in
+`pin` mode and changes what the checker computes only for a `model` or
+`relax` row: a default import binds the module's namespace
+(`get_target_of_module_default`), no alias of a caller's source is
+type-only (`mark_symbol_of_alias_declaration_if_type_only`), and a
+forgiven prelude-namespace import aliases the globals and resolves no
+module (`get_target_of_alias_declaration`, `check_import_declaration`).
+The hook table of `docs/divergences.md` lists them; PRF-000 places the
+rest. A `strict` row's diagnostics come after the check, from the facade
+(`unavailable`, `modules`, `bindings`).
+
+The crate-private `typechecker::infer::infer_with_transitive_for_owner_checked`
+is upstream's owner-aware script inference: the owner sees its own
+`finalizer` export (`GlobalScope::for_owner`), and a package test's
+`TestModules` are rendered as module files that the test's relative
+imports name (`modules::TestModuleTable`, row `test-visibility`, D-150).
 
 ### The global scope (INT-002)
 
@@ -95,6 +126,7 @@ order.
 | `checker/grammar/` | Grammar checks |
 | `checker/display/` | Type display: the node builder and the checker's printer entry points (D-004) |
 | `checker/utilities/` | Checker-only syntax helpers, the order of symbols and types |
+| `checker/profile.rs` | The profile hooks of `submilli` mode (`hook_<row>`, inert in `pin` mode; INT-013) |
 | `binder/` | `Binder` state, symbols, declarations, the flow graph, strict mode, the walk |
 | `frontend/parser/`, `frontend/scanner/`, `frontend/module/` | Parser, scanner and module resolver by subject |
 | `printer/` | `Printer` state, writing, and one module per node family |
@@ -127,7 +159,7 @@ directory `crates/<package>` with its own `src/lib.rs`, from the bottom:
 | `submilli-tsc-binder` | The binder (`binder`) and its flags | core, syntax |
 | `submilli-tsc-program` | `Program` and its loader (`frontend::compiler`), module resolution (`frontend::module`, `frontend::packagejson`), module specifiers (`modulespecifiers`), the Go `Program` methods and the bind of a program (`program`) | core, syntax, binder |
 | `submilli-tsc-checker` | The checker with type display (`checker`), `evaluator`, `pseudochecker`, the checker's flags, and the checker pool with the diagnostics pipeline (`program`) | core, syntax, binder, program |
-| `submilli-tsc` | The facade: the runtime's API (`compile`, `typechecker::infer` and `SyntaxTree`, at upstream's paths, over the contract's types; behind them `front_end`, `sources` (the caller's sources and the diagnostic projection), `modules` (module resolution and the import checks), `lowering`, `memory_fs` and `compile_thread`), the per-program boundary (`boundary`), the command line, its diagnostic writer, and the modules of the crates below at the paths they had before the split | all of the above |
+| `submilli-tsc` | The facade: the runtime's API (`compile`, `typechecker::infer` and `SyntaxTree`, at upstream's paths, over the contract's types; behind them `front_end`, `sources` (the caller's sources and the diagnostic projection), `modules` (module resolution and the import checks), `bindings` (the rules of imports and scripts), `lowering`, `memory_fs` and `compile_thread`), the per-program boundary (`boundary`), the command line, its diagnostic writer, and the modules of the crates below at the paths they had before the split | all of the above |
 | `submilli-tsc-conformance` | The dev harness: the baseline writers (`baseline`) and the `baselines`, `soak`, `multi_program` and `program_drop` tests; nothing of it ships | `submilli-tsc` |
 | `submilli-tsc-contract-parity` | The contract parity harness (D-094), its own Cargo workspace, excluded from this one: `Mirror` conversions of every contract type to and from upstream's, round trips on upstream's output and behavior comparisons; nothing of it ships | contract, `submilli-tsc` (tests), upstream `submilli-engine` at the pin |
 

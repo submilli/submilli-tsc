@@ -59,11 +59,21 @@ fn options(dir: &std::path::Path) -> ProgramOptions {
 }
 
 /// [`options`] resolving with the pin's Node resolution in place of the
-/// command line's own (see the module documentation).
+/// command line's own (see the module documentation), and checking in `pin`
+/// mode: what the pin's resolution keeps is the pin's to check, with none of
+/// `submilli` mode's profile hooks (a default import of a JSON file is the
+/// pin's TS1192, not a namespace, row `default-import-namespace`).
 fn pin_options(dir: &std::path::Path) -> ProgramOptions {
+    let options = options(dir);
+    let mut input = (*options.config).clone();
+    input.compiler_options = Rc::new(crate::prelude::CompilerOptions {
+        profile: submilli_tsc_core::options::Profile::Pin,
+        ..(*input.compiler_options).clone()
+    });
     ProgramOptions {
         create_module_resolver: None,
-        ..options(dir)
+        config: Rc::new(input),
+        ..options
     }
 }
 

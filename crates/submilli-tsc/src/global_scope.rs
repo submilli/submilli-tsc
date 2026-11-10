@@ -21,7 +21,16 @@
 //!   the package's exact name ([`GlobalScope::package_files`], `modules`,
 //!   D-138). A name upstream
 //!   reads as a relative specifier (`./x`), which no program imports, and the
-//!   empty name, which the pin never resolves, are not rendered.
+//!   empty name, which the pin never resolves, are not rendered;
+//! - `test.<nnn>.<module>.d.ts`, for a package test of an owner
+//!   ([`GlobalScope::for_owner`], row `test-visibility`): one module file
+//!   per non-entry module of the owner, which the test imports by relative
+//!   path ([`GlobalScope::test_module_files`], `modules`).
+//!
+//! The owner of a compile (upstream's `owning_package`) sees its own
+//! `finalizer` export; every other package's is hidden. The profile hooks
+//! of the checker know the scope's package names and prelude namespaces
+//! ([`GlobalScope::submilli_scope`]).
 //!
 //! The side table (`entries`) leads from a rendered declaration back to its
 //! entry. An import of a type-only package is STC0028 and `submilli:prelude`
@@ -64,9 +73,10 @@ mod runtime;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use submilli_tsc_contract::PackageDeclaration;
 use submilli_tsc_contract::compiler_error::{CompilerFailure, CompilerStage};
 use submilli_tsc_contract::mangle::PRELUDE_PACKAGE;
+use submilli_tsc_contract::{ModulePath, PackageDeclaration};
+use submilli_tsc_core::options::SubmilliScope;
 
 pub(crate) use entries::{Entries, Entry, Key, Meaning, Symbol, path_of};
 pub(crate) use internal::{CHECKER_ONLY, PLACEHOLDER_PREFIX};
@@ -74,6 +84,10 @@ pub(crate) use names::RESERVED_PREFIX;
 pub(crate) use runtime::{RuntimeDeclarations, stdlib};
 
 use render::{HOST_PACKAGES, ModuleForm, Renderer};
+
+/// The prelude namespace upstream's checker knows without a declaration,
+/// a compiler intrinsic (`prelude_namespace_names`).
+const JSON_NAMESPACE: &str = "JSON";
 
 /// The directory of the rendered library files.
 pub(crate) const LIBRARY_DIRECTORY: &str = "submilli:///declarations";
@@ -109,6 +123,11 @@ pub(crate) struct GlobalScope<'d> {
     package_files: BTreeMap<String, String>,
     /// The type-only packages' names.
     type_only: Vec<&'d str>,
+    /// What the checker's profile hooks know of the scope.
+    submilli_scope: SubmilliScope,
+    /// A package test's modules, by path under `src/`, with their files'
+    /// program paths (in the port form).
+    test_module_files: BTreeMap<ModulePath, String>,
 }
 
 impl<'d> GlobalScope<'d> {
@@ -125,6 +144,25 @@ impl<'d> GlobalScope<'d> {
     pub(crate) fn new(
         packages: &[&'d PackageDeclaration],
         transitive: &[&'d PackageDeclaration],
+    ) -> Result<Self, CompilerFailure> {
+        Self::for_owner(packages, transitive, None, &[])
+    }
+
+    /// [`Self::new`] for a compile owned by the package `owner` (upstream's
+    /// `owning_package`), which sees its own `finalizer` export, and, for a
+    /// test of `owner`'s, with `test_modules`: its non-entry modules by
+    /// path under `src/`, each a declaration of its exports, rendered as a
+    /// module file the test imports by relative path
+    /// ([`GlobalScope::test_module_files`], row `test-visibility`).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::new`]'s.
+    pub(crate) fn for_owner(
+        packages: &[&'d PackageDeclaration],
+        transitive: &[&'d PackageDeclaration],
+        owner: Option<&str>,
+        test_modules: &[(&'d ModulePath, &'d PackageDeclaration)],
     ) -> Result<Self, CompilerFailure> {
         let by_name: BTreeMap<&str, &'d PackageDeclaration> = packages
             .iter()
@@ -161,7 +199,7 @@ impl<'d> GlobalScope<'d> {
             .filter(|(declaration, _)| is_importable_name(&declaration.package_name))
             .collect();
 
-        let mut renderer = Renderer::new();
+        let mut renderer = Renderer::new(owner);
         renderer.place_globals(prelude, &host)?;
 
         let mut plans = Vec::with_capacity(modules.len());
@@ -171,6 +209,14 @@ impl<'d> GlobalScope<'d> {
         }
         for (declaration, _) in &modules {
             renderer.place_runtime_types(declaration)?;
+        }
+        // A test's modules come after every package, whose places their
+        // types re-export.
+        let first_test_file = first_module_file(FIRST_MODULE_INDEX, modules.len())?;
+        let mut test_plans = Vec::with_capacity(test_modules.len());
+        for (index, (path, declaration)) in test_modules.iter().enumerate() {
+            let file = first_module_file(first_test_file, index)?;
+            test_plans.push((*path, renderer.place_test_module(file, declaration)?));
         }
         renderer.find_circular_aliases()?;
         let globals = renderer.render_globals(GLOBALS_INDEX, prelude, &host)?;
@@ -192,10 +238,38 @@ impl<'d> GlobalScope<'d> {
             }
             module_files.push(DeclarationFile { name, text });
         }
+        let mut test_module_files = BTreeMap::new();
+        for (index, (path, plan)) in test_plans.iter().enumerate() {
+            let text = renderer.render_test_module(plan)?;
+            renderer.charge_file(&text)?;
+            let name = format!("test.{index:03}.{}.d.ts", file_safe(path.as_str()));
+            test_module_files.insert(
+                (*path).clone(),
+                submilli_tsc_core::byte_text::port_form_from_utf8(format!(
+                    "{LIBRARY_DIRECTORY}/{name}"
+                )),
+            );
+            module_files.push(DeclarationFile { name, text });
+        }
         let mut internal = internal::render(&mut renderer, INTERNAL_INDEX, prelude)?;
         renderer.append_placeholders(&mut internal);
         renderer.charge_file(&internal)?;
         let entries = renderer.into_entries();
+        let submilli_scope = SubmilliScope {
+            packages: by_name.keys().map(|name| (*name).to_string()).collect(),
+            prelude_namespaces: std::iter::once(prelude)
+                .chain(host.iter().copied())
+                .flat_map(|declaration| declaration.namespaces.keys().cloned())
+                .chain(std::iter::once(JSON_NAMESPACE.to_string()))
+                .collect(),
+            prelude_values: render::top_values(prelude, &host, |package, key| {
+                render::hides_value(owner, package, key)
+            })
+            .into_keys()
+            .collect(),
+            prelude_types: render::top_types(prelude).map(str::to_string).collect(),
+            prelude_classes: render::top_classes(prelude).map(str::to_string).collect(),
+        };
 
         let mut files = vec![
             DeclarationFile {
@@ -217,7 +291,24 @@ impl<'d> GlobalScope<'d> {
                 .copied()
                 .filter(|name| is_importable_name(name))
                 .collect(),
+            submilli_scope,
+            test_module_files,
         })
+    }
+
+    /// The module files of a package test's modules ([`Self::for_owner`]),
+    /// by path under `src/`, with their program paths (in the port form):
+    /// what the program's resolver names by a test's relative specifier
+    /// (`modules`).
+    pub(crate) fn test_module_files(&self) -> &BTreeMap<ModulePath, String> {
+        &self.test_module_files
+    }
+
+    /// What the checker's profile hooks know of the scope: the compile's
+    /// packages, and the prelude's and the host packages' namespaces with
+    /// `JSON`, as upstream's `populate_prelude` loads them.
+    pub(crate) fn submilli_scope(&self) -> &SubmilliScope {
+        &self.submilli_scope
     }
 
     /// The packages rendered as module files (a name the pin finds no

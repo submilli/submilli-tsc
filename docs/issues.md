@@ -515,8 +515,13 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Pin behavior: the same.
 - Upstream: "expected expression" for `import.meta`; "namespace `Temporal`
   cannot be used as a value".
+- Since INT-013 (row `namespace-import-members`, STC0030) a namespace
+  import used as a value is an error; `typeof fs` in a type stays accepted,
+  where upstream's `resolve_typeof` reads no namespace import ("unresolved
+  identifier `fs`"), as do `const t = Temporal;` and `Temporal.Now` of the
+  prelude's namespaces (row `namespace-function-value`, PRF-009).
 - Owner: PRF-001 (the syntax gate: `import.meta`) and PRF-008 (modules: a
-  namespace as a value), each a row of `docs/divergences.md`.
+  namespace in a type query), each a row of `docs/divergences.md`.
 
 ## I-042 — A chain of type aliases checks in quadratic time
 
@@ -530,20 +535,6 @@ fixes an entry removes it in the same change. IDs are never reused.
   a budget bounds it meanwhile (the 16 MiB render budget, about 300,000
   aliases).
 
-## I-039 — A dependency's value keyed `default` is not importable
-
-- Repro: through `infer`, a dependency exporting a value keyed `default`,
-  then `import { default as d } from "acme";` (found by the INT-002 review,
-  round 8, 2026-11-08).
-- Observed (since round 8): the key is not exported, as it would be the
-  module's default export, which a default import would bind (`import d
-  from "acme"`); the named import is TS2305.
-- Upstream: a default import binds the package's namespace (row
-  `default-import-namespace`, "namespace `d` cannot be used as a value");
-  the named import of `default` reads the value.
-- Owner: INT-013 (row `default-import-namespace`, split from INT-003 by
-  D-133), which binds imports itself.
-
 ## I-038 — STC0027 comes with the pin's error at the same reference
 
 - Repro: through the API, `const s = Symbol("x");` or `Symbol.for("x")`
@@ -553,8 +544,15 @@ fixes an entry removes it in the same change. IDs are never reused.
   diagnostics of one cause.
 - Pin behavior: TS2349 or TS2339 only; STC0027 is the profile's, which
   only adds (D-115).
+- Also (INT-013 review, round 1, 2026-11-09): `const n: number = G;` for a
+  namespace import `G` gives the pin's TS2322 and STC0030 "namespace `G`
+  cannot be used as a value" (D-147); and (round 8) the pin's error under
+  its reading of a name beside STC0034 or STC0035 (TS2554 for a
+  type-only `isNaN` called with an argument, TS2339 for `Math.abs` of a
+  class imported as `Math`, TS2359 for `instanceof` a namespace).
 - Owner: DIA-001 (structured diagnostics): relate the pin's diagnostic to
-  the STC0027 at its reference as a consequence, one root shown first.
+  the STC0027 (or STC0030) at its reference as a consequence, one root
+  shown first.
 
 ## I-032 — Spread and array destructuring of built-in iterables are accepted
 
@@ -679,22 +677,20 @@ fixes an entry removes it in the same change. IDs are never reused.
     parenthesized arrow return type, newline-separated enum members, a
     reserved word as an import name, a raw newline in a string, `f<T,>()`),
     `"k" in` an `unknown`, a class or interface as a `Record`, a recursive
-    `Record` alias, object spread typing, class overrides, `import type`
-    of a value, `instanceof` an alias of a class, rest of an array pattern
-    over a literal, parameter pattern padding, `new Map().set(...)` under
+    `Record` alias, object spread typing, class overrides, `instanceof`
+    an alias of a class, rest of an array pattern over a literal, parameter pattern padding, `new Map().set(...)` under
     an expected type (a loss against the base's `lib` through the
     prelude's `Map`), a spread's context, `x && y` for `x: {}`, TS2839,
     narrowing by an initializer, `typeof t[0]` on tuple unions, lone
     surrogates joined by a template, TS2869 as a warning (PRF-001, 002,
-    003, 005, 007, 008, 009, INT-013; `import type` moved from INT-003 by
-    D-133).
+    003, 005, 007, 008, 009; `import type` of a value is row
+    `type-only-import`, done by INT-013).
   - Rejections upstream makes that the pin does not: setter-only
     relations, override compatibility, assigning a method, `instanceof`
     of unrelated types, a closure capturing a `for` head's pattern
     binding, `new C` without parentheses, closure return rules, use before
     declaration (corrects the `tdz` row), spread operands, an enum as a
-    value, `export { x }` in a script, a union of recursive functions,
-    generic methods and bound generic functions, `typeof` of a local in a
+    value, a union of recursive functions, generic methods and bound generic functions, `typeof` of a local in a
     block type, a duplicate `case`, narrowing the pin does with less care
     (corrects the section 7 note), a predicate in an alias, and four
     compile limits (INT-005, INT-006).
@@ -748,8 +744,128 @@ fixes an entry removes it in the same change. IDs are never reused.
   printer writes where it names the module.
 - Pin behavior: the pin prints the file's specifier; upstream names the
   module by its `ModulePath`.
+- Also (INT-013 review, round 9, 2026-11-10): a test module's type that
+  no package places is its hidden declaration, whose reserved name the type
+  printer writes (`Type '__submilli_hidden_0_Point' is not assignable …`).
+- Also (INT-013 review, round 1, 2026-11-09): a package test's module is
+  the module file the global scope renders it as (D-150), which a type's
+  display names: `Type 'typeof import("submilli:///declarations/test.000.geo")'
+  is not assignable to type 'number'.` (TS2305 names the specifier,
+  `'"../src/geo"'`).
 - Owner: DIA-002 (member and name hints): a message naming a module's
   program path names its `ModulePath` instead.
+
+## I-060 — An empty export list is accepted
+
+- Repro: `export {};` in a script or a package module, or `import {} from
+  "./m"` of a module, through the API (found by INT-013, 2026-11-09).
+- Observed: accepted, as the pin accepts them; a script's other export
+  lists are STC0031 (row `script-export`, D-148); an empty import list is
+  never a forgiven prelude import (`import {} from "temporal"` stays the
+  pin's TS2307, D-146).
+- Upstream: its parser rejects an empty list in any source ("empty export
+  specifier list", `parse_export_from`; "empty import specifier list").
+- Owner: PRF-008 (the module rows of §2): decide whether the empty lists,
+  which TypeScript writes to make a file a module and which every file is
+  here (D-092), are rejected as upstream rejects them.
+
+## I-061 — A package module re-exports what it imports
+
+- Repro: through `infer_package_checked`, module `n` = `import { v } from
+  "./m"; export { v };` (or of a package's export, or of a namespace
+  import) and `lib` importing `v` from `./n` (found by the INT-013 review,
+  round 1, 2026-11-09).
+- Observed: accepted, as the pin accepts it (the base too).
+- Upstream: `resolve_package_export_statements` looks the name up in the
+  module's own declarations (`export_symbol_from` over
+  `current_module_symbols`), so it reports "module `n` does not export
+  `v`"; only a forgiven prelude import is rejected here (STC0033, D-146).
+- Owner: INT-007 (`PackageDeclaration` export): decide what a module's
+  export list of an imported name exports, against upstream's declaration.
+
+## I-062 — Many calls in one body take quadratic time
+
+- Repro: `import { v4 } from "submilli:uuid";` followed by n lines of
+  `v4();`, through `infer_with_transitive_checked`, release (found by the
+  INT-013 review, round 1, 2026-11-09): n = 10,000 0.27 s, n = 40,000
+  4.1 s; the base `54cd208d0` 0.25 s and 3.6 s. No namespace import, so
+  INT-013's passes return at once. The same inside a function body
+  (round 5): 15,000 calls 2.1 s, 60,000 calls 31 s, with or without a
+  namespace import.
+- Observed: superlinear in n; the cause is not measured (possibly the flow
+  walk's, I-006).
+- Pin behavior: not measured.
+- Owner: SAF-011 (with I-006): find the walk and charge it to the budget.
+
+## I-063 — An import's attributes give an unlocated library error
+
+- Repro: through the API, `import { g } from "@acme/calc" with { type:
+  "json" };` (or `import { log } from "submilli:http" with { type: "json"
+  };`; found by the INT-013 review, round 3, 2026-11-09; the base too).
+- Observed: "Cannot find global type 'ImportAttributes'." at
+  `Span::at(FileId::COMPILER)`, nothing at the source: the global scope
+  declares no `ImportAttributes`, which the pin's `checkImportAttributes`
+  looks up.
+- Pin behavior: with `lib.es5`, the attributes are checked against the
+  global type; upstream's parser has no import attributes.
+- Owner: PRF-001 (syntax gate): reject import attributes at the source
+  with an STC diagnostic, as upstream cannot parse them.
+
+## I-064 — A string import name is accepted
+
+- Repro: through the API, `import { "Math" as Math } from "x";` (forgiven
+  as a prelude import, row `prelude-import-noop`) or `import { "g" as g }
+  from "@acme/calc";` (found by the INT-013 review, round 4, 2026-11-09;
+  the pin accepts the syntax in every import).
+- Observed: accepted; the forgiven import decodes the string's literal
+  text as upstream would an identifier.
+- Upstream: its parser takes an identifier name only (`parse_specifier_list`,
+  `expect_identifier_name`), so a string is a parse error.
+- Owner: PRF-001 (syntax gate): reject a string module export name in
+  imports and exports.
+
+## I-065 — A top-level `function assert` is called where upstream calls its intrinsic
+
+- Repro: through the API, `function assert(x: number): void {}` then
+  `assert(1);` (found by the INT-013 review, round 6, 2026-11-09; the base
+  too).
+- Observed: the program's `assert` is called (the pin's binding).
+- Upstream: `infer_call` dispatches a bare `assert(…)` to
+  `Intrinsic::Assert` unless a local scope holds the name; a top-level
+  declaration is in `top_symbols`, so the intrinsic wins. An import named
+  `assert` is STC0034 since INT-013 (D-151).
+- Owner: PRF-009 (row `product-intrinsics`): reject a top-level
+  declaration named as an intrinsic, or read it as upstream does.
+
+## I-067 — A top-level class named as a prelude namespace hides it
+
+- Repro: a script `class JSON { static stringify(x: number): string {
+  return "z"; } }` and `console.log(JSON.stringify(1));`, or `class Math`
+  with `Math.abs(-1)` (found by the INT-013 review, round 7, 2026-11-10;
+  the base too).
+- Observed: accepted; the class's static is called.
+- Upstream: `shadows_namespace` sees no class (a class is a type there), so
+  the prelude's `JSON` and `Math` are called (`submilli run` prints `1`).
+  An import of a class under such a name is STC0034 since INT-013 (D-151).
+- Also (round 8): `function Error(): number { return 1; }` and `e
+  instanceof Error` call the function where upstream's `instanceof` reads
+  the prelude's class, and `x instanceof f` of any function is accepted
+  where upstream requires a class (`x instanceof L.f` of a namespace
+  import's function too, round 9).
+- Owner: PRF-009 (with I-065): reject a top-level declaration named as a
+  prelude namespace, class or intrinsic, or read it as upstream does.
+
+## I-066 — TS2614's hint names a default import, which binds a namespace
+
+- Repro: a dependency with a value keyed `default` (its module exports it,
+  I-039), then `import { nope } from "@acme/calc";` (found by the INT-013
+  review, round 6, 2026-11-09).
+- Observed: TS2614 "Module '"@acme/calc"' has no exported member 'nope'.
+  Did you mean to use 'import nope from "@acme/calc"' instead?"; in
+  `submilli` mode that default import binds the namespace (D-144).
+- Pin behavior: the same text, which is right in `pin` mode.
+- Owner: DIA-002 (member and name hints): drop or rewrite the suggestion
+  in `submilli` mode, with I-056.
 
 ## I-057 — Content-mapper residue of the pin's resolver has no owner
 
@@ -806,18 +922,6 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Owner: INT-007 (`PackageDeclaration` export), which decides it with the
   produced exports (a contract content difference if this compiler
   exported it; of a type-only package it is STC0028 since INT-003, D-136).
-
-## I-049 — A default import of a relative module is rejected
-
-- Repro: through `infer_package_checked` (found by the INT-002 review,
-  round 12, 2026-11-08): `import util from "./util"` (a default import of
-  a relative module: `multi/namespace_import`).
-- Observed: TS1192 "Module has no default export". (The other form found
-  with it, `import { answer } from "./wrap.ts"`, `multi/ts_mixed`, resolves
-  since INT-003, D-135.)
-- Upstream accepts it (a default import binds the module's namespace).
-- Owner: INT-013 (row `default-import-namespace` extended; split by
-  D-133).
 
 ## I-050 — Triple-slash directives are resolved as files
 

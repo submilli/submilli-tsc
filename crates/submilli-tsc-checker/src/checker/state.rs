@@ -779,6 +779,9 @@ pub struct Checker<'a> {
     pub resolving_signature: SignatureId,
     pub silent_never_signature: SignatureId,
     pub cached_arguments_referenced: FxHashMap<Node, bool>,
+    /// Whether each import declaration a profile hook asked about is a
+    /// forgiven prelude import (`profile::hook_prelude_import_noop`).
+    pub(crate) prelude_import_noops: FxHashMap<Node, bool>,
     pub enum_number_index_info: IndexInfoId,
     pub any_base_type_index_info: IndexInfoId,
     pub pattern_ambient_modules: Vec<PatternAmbientModule>,
@@ -1289,6 +1292,7 @@ impl<'a> Checker<'a> {
             resolving_signature: SignatureId::NIL,
             silent_never_signature: SignatureId::NIL,
             cached_arguments_referenced: FxHashMap::default(),
+            prelude_import_noops: FxHashMap::default(),
             enum_number_index_info: IndexInfoId::NIL,
             any_base_type_index_info: IndexInfoId::NIL,
             pattern_ambient_modules: Vec::new(),

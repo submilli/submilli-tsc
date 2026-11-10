@@ -37,6 +37,7 @@ pub mod frontend;
 pub mod gostd;
 pub mod hashing;
 pub mod jsnum;
+pub mod literal_text;
 pub mod options;
 pub mod panic_value;
 pub mod prelude;

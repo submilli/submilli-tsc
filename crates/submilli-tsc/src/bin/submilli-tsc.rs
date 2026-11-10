@@ -13,8 +13,11 @@
 //! module, the library not checked), the library is the global scope
 //! rendered from the runtime's prelude, host and standard-library
 //! declarations (no `lib.*.d.ts`, D-025), and after the pin's diagnostics
-//! come the STC0027 errors of the names only the checker may use. There is
-//! no configuration file. The text
+//! come the errors of Submilli's rules: STC0027 for the names only the
+//! checker may use, STC0030 for a namespace import's member read as a
+//! value, STC0033 for an export of a forgiven prelude import, STC0034 and
+//! STC0035 for an import named as the prelude's namespace, value or type.
+//! There is no configuration file. The text
 //! output is the pin's `--pretty false` form (`file(line,col): error TS1234:
 //! message`, Go `diagnosticwriter.WriteFormatDiagnostic`), and an STC
 //! diagnostic is `file(line,col): error STC0027: message` with a `help:`
@@ -61,7 +64,7 @@ use std::rc::Rc;
 
 use submilli_tsc::ast::Ast;
 use submilli_tsc::boundary::{FailureLocation, ProgramFailure};
-use submilli_tsc::command_line::{self, Unavailable};
+use submilli_tsc::command_line::{self, StcError};
 use submilli_tsc::diagnostics::Category;
 use submilli_tsc::frontend::diagnosticwriter::{
     AstDiagnostic, FormattingOptions, Writer, get_ecma_line_and_utf16_character_of_file_position,
@@ -223,14 +226,8 @@ fn run_check(check: &Check) -> Result<Outcome, String> {
         &current_directory,
         fs,
         &host_keys,
-        |program, diagnostics, unavailable| {
-            render_diagnostics(
-                program,
-                diagnostics,
-                unavailable,
-                check.format,
-                &format_options,
-            )
+        |program, diagnostics, errors| {
+            render_diagnostics(program, diagnostics, errors, check.format, &format_options)
         },
     );
     Ok(match checked {
@@ -262,24 +259,25 @@ fn run_check(check: &Check) -> Result<Outcome, String> {
     })
 }
 
-/// The output of a check that completed with `diagnostics` and the STC0027
-/// errors `unavailable`, in that order.
+/// The output of a check that completed with `diagnostics` and the errors
+/// of Submilli's rules `errors` (STC0027, STC0030, STC0033 to STC0035), in
+/// that order.
 fn render_diagnostics(
     program: &Program,
     diagnostics: &[Diagnostic],
-    unavailable: &[Unavailable],
+    errors: &[StcError],
     format: Format,
     format_options: &FormattingOptions,
 ) -> Report {
     let ast = program.ast();
-    let has_errors = !unavailable.is_empty()
+    let has_errors = !errors.is_empty()
         || diagnostics
             .iter()
             .any(|diagnostic| diagnostic.category() == Category::Error);
-    let unavailable: Vec<StcDiagnostic<'_>> = unavailable
+    let stc_errors: Vec<StcDiagnostic<'_>> = errors
         .iter()
         .map(|error| StcDiagnostic {
-            code: "STC0027",
+            code: error.code,
             location: Some(located(&error.location, format_options)),
             message: &error.message,
             help: &error.help,
@@ -293,7 +291,7 @@ fn render_diagnostics(
             drop(writer);
             let text = buffer.take();
             let mut stc = String::new();
-            for error in &unavailable {
+            for error in &stc_errors {
                 push_stc_text(&mut stc, error);
             }
             // The writer keeps the port form (`scanner_util::UNIT_MARKER`).
@@ -304,7 +302,7 @@ fn render_diagnostics(
             output.extend_from_slice(&text_bytes(&stc));
             output
         }
-        Format::Json => write_json(ast, diagnostics, &unavailable, format_options).into_bytes(),
+        Format::Json => write_json(ast, diagnostics, &stc_errors, format_options).into_bytes(),
     };
     Report {
         output,

@@ -76,8 +76,7 @@ const PUBLIC_PRELUDE_VALUES: [&str; 8] = [
 ];
 
 /// The export that upstream hides from every consumer but its owner
-/// (`PackageDeclaration::without_finalizer`); this compiler's entry points
-/// have no owner.
+/// (`PackageDeclaration::without_finalizer`).
 const FINALIZER: &str = "finalizer";
 
 /// The global namespace of the hidden declarations, and the start of each
@@ -88,6 +87,8 @@ const HIDDEN_PREFIX: &str = "__submilli_hidden_";
 const NAMESPACE_PREFIX: &str = "__submilli_ns_";
 /// The start of a module's local name of an import.
 const IMPORT_PREFIX: &str = "__submilli_i_";
+/// The start of a test module's local name of a global it re-exports.
+const TEST_ALIAS_PREFIX: &str = "__submilli_t_";
 
 /// The start of the global namespace of a module's exported aliases.
 const MODULE_ALIAS_PREFIX: &str = "__submilli_m_";
@@ -320,6 +321,9 @@ pub(super) struct Renderer<'d> {
     entries: Entries<'d>,
     /// Bytes of the files rendered so far and of the side table's paths.
     charged: usize,
+    /// The package whose own `finalizer` export the compile sees (upstream's
+    /// `owning_package`); every other package's is hidden.
+    owner: Option<String>,
 }
 
 /// How a package's module is rendered ([`Renderer::render_module`]).
@@ -342,8 +346,21 @@ pub(super) struct ModulePlan<'d> {
     encoded: Vec<(&'d str, String)>,
 }
 
+/// The module file of one non-entry module of a package test's owner
+/// (`TestModules`, row `test-visibility`), which the test imports by
+/// relative path ([`Renderer::place_test_module`]).
+pub(super) struct TestModulePlan<'d> {
+    file: FileIndex,
+    declaration: &'d PackageDeclaration,
+    /// Each exported type's key and mangled name, re-exported from the
+    /// one place of its mangled name.
+    types: Vec<(&'d str, &'d str)>,
+}
+
 impl<'d> Renderer<'d> {
-    pub(super) fn new() -> Self {
+    /// The renderer of a compile whose owner (upstream's `owning_package`)
+    /// is `owner`, which sees its own `finalizer` export.
+    pub(super) fn new(owner: Option<&str>) -> Self {
         Self {
             places: BTreeMap::new(),
             placeholders: BTreeMap::new(),
@@ -367,7 +384,13 @@ impl<'d> Renderer<'d> {
             comparison_steps: std::cell::Cell::new(0),
             entries: Entries::default(),
             charged: 0,
+            owner: owner.map(str::to_string),
         }
+    }
+
+    /// [`hides_value`] for the compile's owner.
+    fn hides_value(&self, package: &str, key: &str) -> bool {
+        hides_value(self.owner.as_deref(), package, key)
     }
 
     pub(super) fn into_entries(self) -> Entries<'d> {
@@ -669,7 +692,9 @@ impl<'d> Renderer<'d> {
             self.record_entry(file, vec![key.to_string()], package, Symbol::Type(symbol))?;
             self.type_declaration(&mut out, key, symbol, Scope::Global, &ctx)?;
         }
-        for (name, (package, symbol)) in global_values(prelude, host) {
+        for (name, (package, symbol)) in
+            global_values(prelude, host, |package, key| self.hides_value(package, key))
+        {
             self.record_entry(file, vec![name.clone()], package, Symbol::Value(symbol))?;
             self.value_declaration(&mut out, &name, symbol, Scope::Global, &ctx)?;
         }
@@ -723,7 +748,10 @@ impl<'d> Renderer<'d> {
             out.push('.');
             out.push_str(hidden);
             out.push_str(";\n");
-            if plan.types_only && *key != "default" {
+            // A type-only package's class or enum is exported as a type only
+            // (row `type-only-import` makes no caller's import or export
+            // type-only, not this declaration file's).
+            if plan.types_only {
                 out.push_str("export type { ");
                 out.push_str(&local);
                 if local != *key {
@@ -731,7 +759,7 @@ impl<'d> Renderer<'d> {
                     names::export_name(&mut out, key);
                 }
                 out.push_str(" };\n");
-            } else if !plan.types_only {
+            } else {
                 export_alias(&mut out, &local, key);
             }
         }
@@ -741,7 +769,7 @@ impl<'d> Renderer<'d> {
             Some(&declaration.values)
         };
         for (name, symbol) in values.into_iter().flatten() {
-            if name == FINALIZER {
+            if self.hides_value(package, name) {
                 continue;
             }
             let local = names::binding(name);
@@ -779,6 +807,107 @@ impl<'d> Renderer<'d> {
             module.push_str("}\n");
         }
         Ok((module, form))
+    }
+
+    /// Plans the module file of `declaration`, a non-entry module of a
+    /// package test's owner, in `file`, once every package is placed. Its
+    /// types are its owner's, which other files name too, so each is
+    /// declared once: the module re-exports the place of its mangled name
+    /// (a package's export, the owner's included, or a global), or else its
+    /// hidden declaration, which it makes the place every file names.
+    pub(super) fn place_test_module(
+        &mut self,
+        file: FileIndex,
+        declaration: &'d PackageDeclaration,
+    ) -> Result<TestModulePlan<'d>, CompilerFailure> {
+        let package = declaration.package_name.as_str();
+        let mut types = Vec::new();
+        for (key, symbol) in module_types(declaration) {
+            let placed = self
+                .places
+                .get(symbol.mangled_name.as_str())
+                .and_then(Places::shared)
+                .is_some();
+            if !placed {
+                self.hide(package, symbol)?;
+            }
+            types.push((key.as_str(), symbol.mangled_name.as_str()));
+        }
+        Ok(TestModulePlan {
+            file,
+            declaration,
+            types,
+        })
+    }
+
+    /// The module file of `plan`: its types re-exported from their places
+    /// (an import of a package's export, or `import <local> = <path>` of a
+    /// global), its values declared as a package's are, every one exported
+    /// under its key. A test module hides no `finalizer`: only a package's
+    /// root module has one (upstream's test modules keep every value).
+    pub(super) fn render_test_module(
+        &mut self,
+        plan: &TestModulePlan<'d>,
+    ) -> Result<String, CompilerFailure> {
+        let declaration = plan.declaration;
+        let package = declaration.package_name.as_str();
+        let ctx = Context::module(plan.file);
+        self.imported.clear();
+        self.imports.clear();
+        self.imports_relative = false;
+        let mut out = String::new();
+        for (index, (key, mangled)) in plan.types.iter().enumerate() {
+            self.within_budget(out.len())?;
+            // `place_test_module` placed every type it lists.
+            let Some(place) = self.places.get(*mangled).and_then(Places::shared) else {
+                return Err(CompilerFailure::Internal {
+                    stage: CompilerStage::Infer,
+                    span: None,
+                    message: format!("render_test_module: the type `{key}` has no place"),
+                });
+            };
+            let (export, path) = (place.export, place.path.clone());
+            let local = match export {
+                Some((exporter, exporter_file)) => self.import(exporter, exporter_file, mangled)?,
+                None => {
+                    let local = format!("{TEST_ALIAS_PREFIX}{index}");
+                    out.push_str("import ");
+                    out.push_str(&local);
+                    out.push_str(" = ");
+                    if path.first().map(String::as_str) != Some(HIDDEN_NAMESPACE) {
+                        out.push_str("globalThis.");
+                    }
+                    push_path(&mut out, &path);
+                    out.push_str(";\n");
+                    local
+                }
+            };
+            out.push_str("export { ");
+            out.push_str(&local);
+            out.push_str(" as ");
+            names::export_name(&mut out, key);
+            out.push_str(" };\n");
+        }
+        for (name, symbol) in &declaration.values {
+            let local = names::binding(name);
+            self.record_entry(
+                plan.file,
+                vec![local.clone()],
+                package,
+                Symbol::Value(symbol),
+            )?;
+            let scope = if local == *name {
+                Scope::Exported
+            } else {
+                Scope::Local
+            };
+            self.value_declaration(&mut out, &local, symbol, scope, &ctx)?;
+            export_alias(&mut out, &local, name);
+        }
+        let mut module = String::from("export {};\n");
+        module.push_str(&self.imports);
+        module.push_str(&out);
+        Ok(module)
     }
 
     /// The global namespace rendered as `local` (see
@@ -2897,15 +3026,38 @@ pub(super) fn is_view_alias(key: &str, symbol: &TypeSymbol) -> bool {
 /// table, a later entry replacing an earlier one of the same name: the
 /// prelude's constructor bindings (a constant of an interface type) and
 /// [`PUBLIC_PRELUDE_VALUES`] by key, those by symbol name where the key is
-/// a dispatch key, then the host packages' functions (but a `finalizer`,
-/// which upstream hides from every consumer first).
+/// a dispatch key, then the host packages' functions; but the values
+/// `hidden` hides by package and key (a `finalizer`, which upstream hides
+/// from every consumer but the owner first).
 pub(super) fn global_values<'d>(
     prelude: &'d PackageDeclaration,
     host: &[&'d PackageDeclaration],
+    hidden: impl Fn(&str, &str) -> bool,
+) -> BTreeMap<String, (&'d str, &'d ValueSymbol)> {
+    let mut values = top_values(prelude, host, hidden);
+    values.retain(|name, _| {
+        names::binding(name) == *name && !super::internal::is_checkers_name(name)
+    });
+    values
+}
+
+/// The values upstream's `populate_prelude` puts in its `top_symbols`, by
+/// name ([`global_values`] before it keeps the names a declaration can
+/// have): what an import of the same name collides with (`bind_named_import`).
+pub(super) fn top_values<'d>(
+    prelude: &'d PackageDeclaration,
+    host: &[&'d PackageDeclaration],
+    hidden: impl Fn(&str, &str) -> bool,
 ) -> BTreeMap<String, (&'d str, &'d ValueSymbol)> {
     let mut values: BTreeMap<String, (&'d str, &'d ValueSymbol)> = BTreeMap::new();
     let prelude_name = prelude.package_name.as_str();
-    for (key, symbol) in &prelude.values {
+    let prelude_values = || {
+        prelude
+            .values
+            .iter()
+            .filter(|(key, _)| !hidden(prelude_name, key))
+    };
+    for (key, symbol) in prelude_values() {
         let constructor_binding = matches!(
             &symbol.kind,
             ValueKind::Const {
@@ -2917,22 +3069,55 @@ pub(super) fn global_values<'d>(
             values.insert(key.clone(), (prelude_name, symbol));
         }
     }
-    for (key, symbol) in &prelude.values {
+    for (key, symbol) in prelude_values() {
         if *key != symbol.name && PUBLIC_PRELUDE_VALUES.contains(&symbol.name.as_str()) {
             values.insert(symbol.name.clone(), (prelude_name, symbol));
         }
     }
     for declaration in host {
         for (key, symbol) in &declaration.values {
-            if key != FINALIZER && matches!(symbol.kind, ValueKind::Function { .. }) {
+            if !hidden(&declaration.package_name, key)
+                && matches!(symbol.kind, ValueKind::Function { .. })
+            {
                 values.insert(key.clone(), (declaration.package_name.as_str(), symbol));
             }
         }
     }
-    values.retain(|name, _| {
-        names::binding(name) == *name && !super::internal::is_checkers_name(name)
-    });
     values
+}
+
+/// The types upstream's `populate_prelude` puts in scope by name that an
+/// import of a type of the same name collides with (`bind_named_import`,
+/// `blocking_type`): the prelude's interfaces, aliases and classes but its
+/// utility types, which module scope shadows.
+pub(super) fn top_types(prelude: &PackageDeclaration) -> impl Iterator<Item = &str> {
+    prelude
+        .types
+        .iter()
+        .filter(|(_, symbol)| {
+            matches!(
+                symbol.kind,
+                TypeKind::Interface { .. } | TypeKind::Alias { .. } | TypeKind::Class { .. }
+            ) && !super::internal::is_upstream_utility(symbol)
+        })
+        .map(|(key, _)| key.as_str())
+}
+
+/// The prelude's classes by name ([`top_types`]'s classes).
+pub(super) fn top_classes(prelude: &PackageDeclaration) -> impl Iterator<Item = &str> {
+    prelude
+        .types
+        .iter()
+        .filter(|(_, symbol)| matches!(symbol.kind, TypeKind::Class { .. }))
+        .map(|(key, _)| key.as_str())
+}
+
+/// Whether `package`'s value of `key` is hidden from a compile owned by
+/// `owner`: a `finalizer` export of any package but the owner
+/// (`PackageDeclaration::without_finalizer`, upstream's
+/// `infer_with_transitive_for_owner_checked`).
+pub(super) fn hides_value(owner: Option<&str>, package: &str, key: &str) -> bool {
+    key == FINALIZER && owner != Some(package)
 }
 
 /// A package's types at the top of its module: those keyed by a name. A
@@ -2962,11 +3147,12 @@ fn exported_as_is(key: &str, symbol: &TypeSymbol, types_only: bool) -> bool {
 }
 
 /// `export { local as "name" };` when a declaration exported as `local`
-/// has another name of its own. A name `default` is not exported: it would
-/// be the module's default export, which a caller's name is not (row
-/// `default-import-namespace`, INT-013; I-039).
+/// has another name of its own. A name `default` is exported too: a
+/// default import binds the module's namespace in `submilli` mode (row
+/// `default-import-namespace`), so only `import { default as d }` names it,
+/// as upstream's named import does (I-039).
 fn export_alias(out: &mut String, local: &str, name: &str) {
-    if local == name || name == "default" {
+    if local == name {
         return;
     }
     out.push_str("export { ");

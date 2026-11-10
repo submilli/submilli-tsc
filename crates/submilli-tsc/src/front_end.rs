@@ -43,19 +43,21 @@ use submilli_tsc_contract::compiler_error::{CompileError, CompilerFailure, Compi
 use submilli_tsc_contract::{Diagnostic, FileId, ModulePath, Severity, Span, TypedAst};
 
 use crate::ast::Ast;
+use crate::bindings::Compile;
 use crate::boundary::{self, ProgramFailure};
 use crate::flags::ModuleDetectionKind;
 use crate::frontend::compiler::{ProgramInput, ProgramOptions, new_cached_fs_compiler_host};
 use crate::global_scope::{GlobalScope, LIBRARY_DIRECTORY};
 use crate::hashing::KeyedState;
 use crate::memory_fs::MemoryFs;
-use crate::modules::{ModuleTable, Modules, Resolution};
+use crate::modules::{Modules, Resolution};
 use crate::prelude::{CompilerOptions, Node, SyntaxKind, Tristate};
 use crate::program::{self, Program};
 pub use crate::sources::SourceModule;
 use crate::sources::{Files, literal_text};
 use crate::syntax_tree::SyntaxTree;
 use submilli_tsc_core::byte_text::{port_form_from_utf8, text_byte_offset};
+use submilli_tsc_core::options::{Profile, SubmilliScope};
 
 /// The program path of a script.
 pub const SCRIPT_PATH: &str = "/script.ts";
@@ -97,9 +99,11 @@ fn parsed_facts(
 
 /// Checks `modules` as one program and lowers it for `package_name`, whose
 /// modules other than the root are `internal_modules` (none for a script),
-/// with `table` the modules' program paths (empty for a script): the
-/// diagnostics of the check (not the syntactic ones, which are the
-/// parse's), then the STC0027 errors and the import checks (`modules`),
+/// with `importable` what their relative specifiers name (`modules`: a
+/// package's modules by their program paths, none for a script, a test's
+/// owner's modules): the diagnostics of the check (not the syntactic ones,
+/// which are the parse's), then the STC0027 errors, the import checks
+/// (`modules`) and the Submilli rules of imports and scripts (`bindings`),
 /// and the typed AST, which is empty, never partial, when the check or the
 /// lowering reports an error.
 ///
@@ -111,9 +115,9 @@ pub fn check(
     modules: &[SourceModule<'_>],
     internal_modules: &[&ModulePath],
     scope: &GlobalScope<'_>,
-    table: ModuleTable,
+    importable: Modules,
 ) -> Result<(TypedAst, Vec<Diagnostic>), CompileError> {
-    let resolution = Resolution::new(Modules::Package(table), scope);
+    let resolution = Resolution::new(importable, scope);
     let options = program_options(modules, Library::Declarations(scope), &resolution)?;
     let checked = boundary::check_program_with_checker(
         options,
@@ -137,10 +141,21 @@ pub fn check(
                     &files,
                     package_name,
                     &scope.type_only_packages(),
+                    scope.submilli_scope(),
                 )?);
                 if let Some(table) = resolution.table() {
                     projected.extend(crate::modules::cycle(&files, table)?);
                 }
+                let compile = match resolution.table() {
+                    Some(table) => Compile::Package(table),
+                    None => Compile::Script,
+                };
+                projected.extend(crate::bindings::check(
+                    pool,
+                    &files,
+                    scope.submilli_scope(),
+                    compile,
+                )?);
             }
             if syntax_errors || has_errors(&projected) {
                 return Ok((TypedAst::with_package(package_name), projected));
@@ -181,10 +196,13 @@ pub(crate) fn submilli_options() -> CompilerOptions {
     // declarations are the runtime's, which upstream does not check by
     // TypeScript's rules: the pin reads them as declared and checks only the
     // caller's sources (`skipDefaultLibCheck`, D-104).
+    // The profile hooks know the global scope's packages and prelude
+    // namespaces once a library is loaded (`program_options_with`).
     CompilerOptions {
         strict: Tristate::True,
         module_detection: ModuleDetectionKind::FORCE,
         skip_default_lib_check: Tristate::True,
+        profile: Profile::Submilli(SubmilliScope::default()),
         ..CompilerOptions::default()
     }
 }
@@ -199,16 +217,22 @@ pub(crate) fn program_options(
     program_options_with(modules, library, submilli_options(), resolution)
 }
 
-/// [`program_options`] with `compiler_options`.
+/// [`program_options`] with `compiler_options`, whose profile, in
+/// `submilli` mode, is given the scope of the library's declarations.
 pub(crate) fn program_options_with(
     modules: &[SourceModule<'_>],
     library: Library<'_, '_>,
-    compiler_options: CompilerOptions,
+    mut compiler_options: CompilerOptions,
     resolution: &Rc<Resolution>,
 ) -> Result<ProgramOptions, CompilerFailure> {
     let declarations = match library {
         Library::None => &[][..],
-        Library::Declarations(scope) => scope.files(),
+        Library::Declarations(scope) => {
+            if let Profile::Submilli(profile_scope) = &mut compiler_options.profile {
+                *profile_scope = scope.submilli_scope().clone();
+            }
+            scope.files()
+        }
     };
     let fs: Rc<dyn crate::frontend::vfs::Fs> = Rc::new(MemoryFs::new(
         modules

@@ -17,7 +17,8 @@
 //! `global_scope` (the global scope rendered from the runtime's
 //! `PackageDeclaration`s, INT-002), `unavailable` (the names only the
 //! checker may use), `modules` (Submilli's module resolution and the
-//! import checks, INT-003), `lowering` (to the contract's `TypedAst`),
+//! import checks, INT-003), `bindings` (the rules of what an import binds
+//! and a script declares, INT-013), `lowering` (to the contract's `TypedAst`),
 //! `memory_fs` (the sources in memory, D-006) and `compile_thread` (the
 //! compile thread and the one panic backstop).
 //!
@@ -52,6 +53,7 @@
     clippy::cast_precision_loss
 )]
 
+mod bindings;
 pub mod boundary;
 pub mod command_line;
 pub mod compile;

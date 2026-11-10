@@ -173,11 +173,13 @@ fn front_end(
     let mut infer_refs = runtime.packages();
     infer_refs.extend_from_slice(packages);
     let (ta, infer_diags) = crate::typechecker::infer::infer_script(
+        None,
         source,
         submilli_tsc_contract::mangle::USER_PACKAGE,
         &parsed.ast,
         &infer_refs,
         &[],
+        None,
     )
     .map_err(|error| error.with_prior_diagnostics(&diags))?;
     diags.extend(infer_diags);

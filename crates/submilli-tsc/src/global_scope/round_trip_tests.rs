@@ -2334,7 +2334,7 @@ fn types_past_the_depth_limit() {
     };
     let array = |ty: Type| Type::Array(Box::new(ty));
     let union = |ty: Type| Type::Union(vec![ty]);
-    let mut renderer = super::render::Renderer::new();
+    let mut renderer = super::render::Renderer::new(None);
     let ctx = super::render::Context::global(0);
     let mut out = String::new();
     let deep = nest(super::render::MAX_DEPTH + 1, array);

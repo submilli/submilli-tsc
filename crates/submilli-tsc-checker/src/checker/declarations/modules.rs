@@ -461,6 +461,13 @@ impl<'a> Checker<'a> {
                 if named_bindings.is_some() {
                     if is_namespace_import(self.ast, named_bindings) {
                         self.check_import_binding(named_bindings);
+                    } else if self.hook_prelude_import_noop(node) {
+                        // Row `prelude-import-noop`: a forgiven import names
+                        // no module, so its specifier is not resolved; its
+                        // names alias the globals of their names.
+                        for binding in named_bindings.elements(self.ast) {
+                            self.check_import_binding(binding);
+                        }
                     } else {
                         let import_attributes_type =
                             self.get_type_from_import_attributes(attributes);
