@@ -9,7 +9,7 @@
 //! The entry keeps what the checker cannot carry: the package, the mangled
 //! name (the runtime's identity of the declaration), the dispatch kind,
 //! parameter defaults, `intrinsic` properties, doc comments, spans; the
-//! lowering reads them from here (INT-004).
+//! lowering reads them from here (INT-014).
 
 use std::collections::BTreeMap;
 

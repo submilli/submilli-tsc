@@ -331,7 +331,7 @@ impl<'d> GlobalScope<'d> {
         &self.files
     }
 
-    /// The side table. Until the lowering reads it (INT-004), the round
+    /// The side table. Until the lowering reads it (INT-014), the round
     /// trip is its only reader.
     pub(crate) fn entries(&self) -> &Entries<'d> {
         &self.entries

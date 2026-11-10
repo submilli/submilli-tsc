@@ -2995,6 +2995,8 @@ dependencies = [
  "submilli-engine",
  "submilli-tsc",
  "submilli-tsc-contract",
+ "submilli-wasm",
+ "tokio",
 ]
 
 [[package]]

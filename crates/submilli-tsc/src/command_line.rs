@@ -26,7 +26,7 @@
 //! modules do, so a script's rules (STC0031, STC0032) are not its (D-149).
 //! The
 //! lowering is not run: `check` is a type check, and until INT-006 the
-//! lowering rejects every statement (STC0025, `lowering`).
+//! lowering rejects most constructs (STC0025, `lowering`; I-052).
 
 #![deny(
     clippy::unwrap_used,

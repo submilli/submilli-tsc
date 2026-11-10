@@ -397,6 +397,7 @@ impl<'a> Checker<'a> {
         if self.is_const_enum_object_type(t) {
             self.check_const_enum_access(node, t);
         }
+        self.record_expression(node, t, check_mode);
         self.current_node = saved.save_current_node;
         t
     }

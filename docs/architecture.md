@@ -11,7 +11,7 @@ One compilation runs on one thread (D-005):
 
 ```text
 ProgramInput ──> load ─────> bind ──────> check ──────> diagnostics
-                 parse       symbols      types         (typed AST, INT-004)
+                 parse       symbols      types         typed AST (lowering)
                  resolve     flow graph   relations
 ```
 
@@ -52,9 +52,30 @@ script's export list and `declare`, STC0033 for an export of a forgiven
 prelude import, STC0034 and STC0035 for an import named as the prelude's
 namespace, value or type), projects the pin's
 diagnostics onto the contract's `Diagnostic` with the caller's file ids
-(D-096), and lowers the checked program (`lowering`), which until INT-004
-expresses no construct and names each one it meets (STC0025, D-095). A
+(D-096), and lowers the checked program (`lowering`). A
 program failure is one `CompileError`.
+
+### The typed AST (INT-004)
+
+The checker records, while it checks, what the lowering needs: one named
+recording point, `Checker::record_expression` at the end of
+`checkExpression`, fills the checker-owned `TypedFacts`
+(`checker/typed_facts.rs`, D-156) with each expression's type, the
+contextual type it was checked against, a reference's symbol and declared
+type, and a call's signature; `pin` mode records nothing. The facade's
+`lowering` reads those facts and the syntax, never checking again, and
+builds the contract's `TypedAst` of a script: `script` (the walk, the top
+level, names, spans from the syntax tree and the typed-tree height the back
+end checks), `statements`, `expressions` (each with the type the checker
+recorded), `types` (the subset of checker types it can express, within the
+contract's type limits and the lowering's copy budget), `runtime_tests`
+(the table of runtime type tests), and `validate`, which every produced
+tree passes. What it cannot express yet, a read the checker narrowed
+included, is an STC0025 error at the construct (D-154, D-157); a package's
+statements wait for INT-007. The tree is tested on its own (D-167): the
+parity crate hands it to upstream's back end (`capture`, `desugar`,
+`codegen`) and runs the module, which must give the result each script
+states; it is not compared with what upstream's front end would build.
 
 ### The profile hooks (INT-013)
 

@@ -982,3 +982,22 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Owner: DIA-001 (structured diagnostics: "primary span (byte range, ...)"),
   whose renderers give byte offsets of the caller's text.
 
+## I-069 — Upstream note: `%` is not JavaScript's remainder
+
+- Repro: a script of `function rem(a: number, b: number): number { return
+  a % b; }` and `main` returning a sum of checks of `1 / rem(-1, 1) < 0`,
+  `rem(5, 1e400) === 5` and `rem(1e17, 3) === 1` (found by the INT-004
+  review, round 8, 2026-11-10, with the lowering of `%` enabled, through
+  upstream's back end at `88625380`).
+- Observed: `0`; JavaScript gives `111`.
+- Upstream: codegen lowers `BinOp::Rem` on numbers to `a - trunc(a / b) *
+  b` (`crates/interpreter/src/codegen/function_emitter/expr.rs:4106-4129`),
+  which loses the sign of a zero result, is `NaN` for an infinite divisor
+  and inexact for large quotients; an exact remainder (fmod) needs a host
+  call or a longer sequence.
+- Pin behavior: TypeScript types `%` as `number`; JavaScript computes the
+  exact remainder.
+- Owner: upstream (a note for the runtime team). Here row
+  `remainder-operator` (PRF-003) rejects `%`; the lowering refuses it
+  until then (D-169).
+

@@ -129,7 +129,7 @@ pub(crate) struct TestModules<'a> {
     pub(crate) importer: &'a ModulePath,
     /// The package the test belongs to, which upstream records among the
     /// typed AST's `imported_packages` for an import of its modules (the
-    /// lowering's, INT-004); the owner's sight of its `finalizer` is the
+    /// lowering's, INT-014); the owner's sight of its `finalizer` is the
     /// entry's `owning_package`, as upstream's.
     pub(crate) owner: &'a str,
     /// Keyed by path under `src/`, without the entry module.

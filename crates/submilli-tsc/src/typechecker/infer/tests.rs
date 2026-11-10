@@ -365,7 +365,7 @@ fn a_test_modules_type_no_package_places_is_hidden_for_every_file() {
 #[test]
 fn a_test_modules_values_map_back_to_their_entries() {
     // The side table leads from each rendered test-module value back to its
-    // entry, as for a package's (the lowering reads it, INT-004).
+    // entry, as for a package's (the lowering reads it, INT-014).
     use crate::global_scope::{GlobalScope, Meaning, Symbol};
     let modules = test_modules();
     let rendered: Vec<(&ModulePath, &PackageDeclaration)> = modules

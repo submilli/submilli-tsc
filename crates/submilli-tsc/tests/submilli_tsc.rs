@@ -185,7 +185,7 @@ fn assert_api_agrees(dir: &Path, file: &str) {
 }
 
 /// The start of the lowering's STC0025 message (`lowering`).
-const LOWERING_ERROR: &str = "this compiler cannot lower a `";
+const LOWERING_ERROR: &str = "this compiler cannot lower ";
 
 /// The messages of a script's rules (STC0031, STC0032).
 const SCRIPT_RULES: [&str; 2] = [

@@ -22,3 +22,8 @@ serde_json = "=1.0.150"
 
 [dev-dependencies]
 submilli-tsc = { path = "../submilli-tsc" }
+# `tests/common/back_end.rs` runs the Wasm of our typed ASTs as upstream's fixture
+# runner does (`crates/interpreter/tests/fixtures.rs` at the pin), with
+# upstream's own versions of both.
+wasmtime = { package = "submilli-wasm", version = "=0.1.12", features = ["async"] }
+tokio = { version = "=1.54.1", default-features = false, features = ["rt"] }

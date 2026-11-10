@@ -6,9 +6,9 @@
 //! `docs/divergences.md` §11 follow the prelude (O-112); each has a test
 //! here. Expected messages are the pin's, and STC0027's.
 //!
-//! Until INT-004 a script that checks reports what the lowering cannot
-//! express (STC0025, row `not-lowered`); those diagnostics are left out
-//! here, so an empty list means the check passed.
+//! A script that checks may report what the lowering cannot express yet
+//! (STC0025, row `not-lowered`); those diagnostics are left out here, so an
+//! empty list means the check passed.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
@@ -41,7 +41,7 @@ fn messages(source: &str, diagnostics: &[Diagnostic]) -> Vec<(String, String)> {
         .filter(|diagnostic| {
             !diagnostic
                 .message
-                .starts_with("this compiler cannot lower a `")
+                .starts_with("this compiler cannot lower ")
         })
         .map(|diagnostic| {
             assert!(!diagnostic.message.contains("panicked"), "{diagnostic:?}");

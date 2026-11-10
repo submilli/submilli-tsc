@@ -78,7 +78,14 @@ fn span_at(file: FileId, source: &str, needle: &str, len: usize) -> Span {
 fn not_lowered(span: Span, kind: &str) -> Diagnostic {
     error(
         span,
-        &format!("this compiler cannot lower a `{kind}` to the runtime's typed AST yet"),
+        &format!(
+            "this compiler cannot lower {} `{kind}` to the runtime's typed AST yet",
+            if kind.starts_with(['A', 'E', 'I', 'O', 'U']) {
+                "an"
+            } else {
+                "a"
+            }
+        ),
         &[
             "the program type checks, but it cannot be compiled to run until the lowering supports this construct",
         ],
@@ -190,17 +197,16 @@ fn a_script_checks_through_infer_against_stub_declarations() {
 
 #[test]
 fn a_construct_the_lowering_cannot_express_is_an_error_naming_it() {
-    let source = "const n = 1;\nfunction f(): void {}\n";
+    // Outside the first lowering's subset (D-154): `tests/lowering.rs` has
+    // the subset's own tests.
+    let source = "class C {}\nfunction f(): void {}\nenum E { A }\n";
     let failed = typecheck_checked(source, FILE).unwrap_err();
     no_panic_in(&failed);
     assert_eq!(
         failed,
         CompileError::from(vec![
-            not_lowered(span_of(FILE, source, "const n = 1;"), "VariableStatement"),
-            not_lowered(
-                span_of(FILE, source, "function f(): void {}"),
-                "FunctionDeclaration"
-            ),
+            not_lowered(span_of(FILE, source, "class C {}"), "ClassDeclaration"),
+            not_lowered(span_of(FILE, source, "enum E { A }"), "EnumDeclaration"),
         ])
     );
     let (typed_ast, _) = typecheck_to_typed_ast(source, FILE);

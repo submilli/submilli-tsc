@@ -5,6 +5,8 @@
 
 #![allow(dead_code)]
 
+pub mod back_end;
+
 use std::fmt::Debug;
 use std::path::PathBuf;
 use std::process::Command;

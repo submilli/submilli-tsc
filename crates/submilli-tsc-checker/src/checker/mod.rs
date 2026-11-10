@@ -25,6 +25,7 @@ pub mod services;
 pub(crate) mod state;
 pub(crate) mod statements;
 pub(crate) mod symbols;
+pub mod typed_facts;
 pub mod types;
 pub(crate) mod utilities;
 
@@ -50,5 +51,6 @@ pub use services::*;
 pub use state::*;
 pub use statements::*;
 pub use symbols::*;
+pub use typed_facts::*;
 pub use types::*;
 pub use utilities::*;
