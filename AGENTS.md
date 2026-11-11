@@ -281,12 +281,16 @@ exclusion; an unsound `submilli` acceptance; an unrecorded divergence,
 decision or exclusion; a contract divergence from upstream without an
 `Approved` row, or an agent-written approval; a change outside the refactor
 boundary; a missing required test or gate; a lowering that does not mean
-what the program means in TypeScript; a back-end defect (codegen rejects
-the tree, or the run differs from JavaScript) without its upstream note,
-Linear issue, `runtime` row and ledger entry; a refusal, rule or rewrite
-added because of the back end. That the pinned back end rejects or misruns
-a correct tree is not itself a finding against the lowering (D-190).
-Everything else is minor.
+what the program means in TypeScript; a test that states the back end's
+wrong result instead of JavaScript's; a back-end defect (codegen rejects
+the tree, or the run differs from JavaScript) that the issue's own tests or
+lowering hit, without its upstream note, Linear issue, `runtime` row and
+ledger entry; a refusal, rule or rewrite added because of the back end.
+That the pinned back end rejects or misruns a correct tree is not itself a
+finding against the lowering (D-190). A difference of the runtime library
+from JavaScript that a reviewer finds by probing beyond what the issue
+lowers and tests is minor: it is recorded the same way, and calls for no
+sweep of the library (D-195). Everything else is minor.
 
 Rounds: one full round; fix every valid finding; after a major finding, one
 more full round with fresh reviewers, otherwise the same reviewers run the

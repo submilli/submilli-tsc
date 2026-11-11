@@ -49,8 +49,13 @@ Check, in this order:
    finding is only whether it is recorded (an upstream note with the
    program, JavaScript's result, the back end's and a proposed fix; its
    Linear issue; a `runtime` row; the script in the parity crate's ledger of
-   upstream defects with its recorded failure). Missing records are major;
-   never ask for a refusal.
+   upstream defects with its recorded failure). Never ask for a refusal.
+   Severity (D-195): a test that states the back end's wrong result,
+   or a failure the issue's own tests or lowering hit with its records
+   missing, is major. A difference of the runtime library from JavaScript
+   that you find by probing beyond what the issue lowers and tests is
+   minor: report it with its program and both results so it gets recorded,
+   but it does not make the round major. Do not sweep the library.
 3. Runtime contract (INT issues and any typed-AST, declaration, API or
    diagnostic-projection change): compare the contract code with upstream at
    the pinned commit, type by type and entry point by entry point. Every
