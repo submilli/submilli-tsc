@@ -7,9 +7,11 @@ mode. `pin` mode has no language differences; see `AGENTS.md` "Two modes".
 
 The target is TypeScript (D-173). A difference from it holds only with an
 operator decision (the operator review below, the O-rows), or as a planned
-refusal (`not-lowered`) or a temporary runtime gap naming the contract
-extension or upstream issue that lifts it. The sources below are evidence,
-not authorities over the language:
+refusal (`not-lowered`) of a construct the lowering does not reach yet.
+Upstream's back end is no reason to refuse a program (D-190): where it
+rejects a correct tree or runs it unlike JavaScript, that is a `runtime`
+row with its upstream issue, and the compiler goes on as if it were fixed.
+The sources below are evidence, not authorities over the language:
 
 1. The runtime: `~/git/submilli/spec.md` (language spec, read 2026-11-07) and
    the behavior of `~/git/submilli-public` at `88625380` (`RT`; the contract

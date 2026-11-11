@@ -35,12 +35,22 @@ Check, in this order:
 2. Language (D-173): TypeScript at the pin is the target. A rejection or
    relaxation TypeScript does not make, without an operator decision (an
    O-row of docs/divergences.md), is major, unless it is a planned
-   `not-lowered` refusal or a temporary runtime gap that names its contract
-   extension or upstream issue and shows the back end's failure. A reason
-   taken from the runtime's spec or upstream's code alone is no reason. A
-   submilli acceptance the back end cannot run, or that an O-row forbids,
-   is major. An unrecorded divergence or decision is major. Judge decisions
-   against AGENTS.md's policy.
+   `not-lowered` refusal owned by a plan issue. A reason taken from the
+   runtime's spec or upstream's code is no reason, and neither is the back
+   end (D-190): a refusal, rule or rewrite added because upstream's back end
+   rejects or misruns a TypeScript program is major. A submilli acceptance
+   an O-row forbids is major. An unrecorded divergence or decision is major.
+   Judge decisions against AGENTS.md's policy.
+   Back-end defects (D-190): when you run a program through upstream's back
+   end and it rejects the tree or the run differs from JavaScript, first
+   decide whose fault it is. If the tree does not say what the program
+   means in TypeScript, it is a major finding against the lowering. If the
+   tree is right and the back end is wrong, it is upstream's defect: the
+   finding is only whether it is recorded (an upstream note with the
+   program, JavaScript's result, the back end's and a proposed fix; its
+   Linear issue; a `runtime` row; the script in the parity crate's ledger of
+   upstream defects with its recorded failure). Missing records are major;
+   never ask for a refusal.
 3. Runtime contract (INT issues and any typed-AST, declaration, API or
    diagnostic-projection change): compare the contract code with upstream at
    the pinned commit, type by type and entry point by entry point. Every

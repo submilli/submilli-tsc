@@ -159,12 +159,28 @@ in order:
    operator-approved row says otherwise. The runtime's spec and code are
    never a reason to reject, relax or retype a program; they are evidence of
    what the back end does.
-3. **The back end serves TypeScript.** Where upstream's back end cannot run
-   a TypeScript construct, the fix is to extend `TypedAst` or
-   `PackageDeclaration` (a contract row) or the runtime (an upstream issue);
-   until then the construct is a temporary refusal naming that path, not a
-   language rule. Where the runtime behaves unlike JavaScript, that is a
-   runtime defect recorded as a `runtime` row with its upstream issue.
+3. **The back end serves TypeScript** (D-190). The lowering writes what the
+   program means in TypeScript. Where upstream's back end rejects that tree,
+   or runs it unlike JavaScript, that is upstream's defect, never a reason to
+   refuse, narrow or rewrite a program here. Record it and go on as if it
+   were fixed:
+   - an upstream note in `docs/issues.md`: the program, JavaScript's result,
+     the back end's, and the proposed fix (a runtime change, or a `TypedAst`
+     or `PackageDeclaration` extension);
+   - a Linear issue for it in the Submilli team's `interpreter` project,
+     named in the note (if the session has no Linear access, the note says
+     "to file" and the report lists it);
+   - a `runtime` row in `docs/divergences.md`;
+   - the run test states TypeScript's result, and the parity crate's ledger
+     of upstream defects lists the script with its issue and the failure the
+     pinned back end gives. The gate holds every listed script to its
+     recorded failure and every other to its stated result, so the re-pin
+     that brings the fix removes the entry.
+
+   Where TypeScript's meaning needs a shape the contract lacks, propose the
+   extension (a `Proposed` row of `docs/contract-divergences.md`); the
+   construct is `not-lowered` until the operator approves it and the
+   extension is built, never refused by a rule of its own.
 4. **Soundness is approved, not invented.** The operator-approved rows hold
    the soundness exceptions. A new unsoundness the agent finds is written as
    a `Proposed` row in `docs/divergences.md` with a program that shows it;
@@ -178,8 +194,8 @@ A change toward TypeScript is the agent's: record it and name it in the
 report. A new difference from TypeScript, a rejection or a relaxation, is
 not: no row without an operator decision may reject or relax a program,
 except a planned refusal of a construct the lowering does not reach yet
-(STC0025, owned by a plan issue) and a temporary runtime-gap refusal naming
-its extension or upstream issue (rule 3).
+(STC0025, owned by a plan issue). What the back end does is never a reason
+to reject a program (rule 3, D-190).
 
 **The one exception: the runtime contract.** A divergence from upstream's
 compiler API, `PackageDeclaration` or `TypedAst` (shape, content or behavior,
@@ -261,11 +277,16 @@ own scratch directory, never another reviewer's conclusions. Prompts come from
 
 Findings are `major` or `minor`. Major: a panic, unsafe, leak, stack overflow
 or unbounded work on source input; a `pin` result changed outside a listed
-exclusion; a `submilli` acceptance the runtime cannot execute or that is
-unsound; an unrecorded divergence, decision or exclusion; a contract
-divergence from upstream without an `Approved` row, or an agent-written
-approval; a change outside the refactor boundary; a missing required test or
-gate; a lowering the runtime's codegen rejects. Everything else is minor.
+exclusion; an unsound `submilli` acceptance; an unrecorded divergence,
+decision or exclusion; a contract divergence from upstream without an
+`Approved` row, or an agent-written approval; a change outside the refactor
+boundary; a missing required test or gate; a lowering that does not mean
+what the program means in TypeScript; a back-end defect (codegen rejects
+the tree, or the run differs from JavaScript) without its upstream note,
+Linear issue, `runtime` row and ledger entry; a refusal, rule or rewrite
+added because of the back end. That the pinned back end rejects or misruns
+a correct tree is not itself a finding against the lowering (D-190).
+Everything else is minor.
 
 Rounds: one full round; fix every valid finding; after a major finding, one
 more full round with fresh reviewers, otherwise the same reviewers run the
