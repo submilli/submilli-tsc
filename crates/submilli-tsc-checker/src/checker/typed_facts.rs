@@ -41,7 +41,9 @@ pub struct ExpressionFacts {
     /// The type the expression was checked against
     /// (`checkExpressionWithContextualType`), when it was.
     pub contextual: Option<TypeId>,
-    /// For an identifier, the symbol it resolved to.
+    /// For an identifier, the symbol it resolved to; for a property access
+    /// (`a.b`), the member it resolved to (none for a read through an
+    /// index signature).
     pub symbol: Option<SymbolId>,
     /// For an identifier that names a variable or parameter, that symbol's
     /// declared type, the one before narrowing: `ty` differs from it where
@@ -129,10 +131,10 @@ impl Checker<'_> {
             .last()
             .filter(|info| info.node == node && !info.is_cache && info.t.is_some())
             .map(|info| info.t);
-        let (symbol, declared) = if node.kind(self.ast) == SyntaxKind::Identifier {
-            self.recorded_reference(node)
-        } else {
-            (None, None)
+        let (symbol, declared) = match node.kind(self.ast) {
+            SyntaxKind::Identifier => self.recorded_reference(node),
+            SyntaxKind::PropertyAccessExpression => (self.recorded_member(node), None),
+            _ => (None, None),
         };
         let signature = if is_call_like_expression(self.ast, node) {
             self.signature_links
@@ -154,6 +156,53 @@ impl Checker<'_> {
                 signature,
             },
         );
+    }
+
+    /// The type arguments the call signature `signature` was resolved
+    /// with, one per type parameter of the generic signature it
+    /// instantiates, in their order: the targets of its mapper, which the
+    /// check made from that signature's type parameters
+    /// (`getSignatureInstantiation`). They are read from the mapper:
+    /// nothing is instantiated, so a read costs no search of the mapper
+    /// and none of the checker's instantiation count. `None` for a
+    /// signature that instantiates none (it has no target and no mapper).
+    /// The mapper's shape is a defence: the check makes one of a single
+    /// pair for one type parameter and of two lists for more
+    /// (`newTypeMapper`), over the target's own type parameters.
+    pub fn resolved_type_arguments(&self, signature: SignatureId) -> Option<SharedList<TypeId>> {
+        let resolved = self.sig(signature);
+        if resolved.target.is_nil() || resolved.mapper.is_nil() {
+            return None;
+        }
+        let type_parameters = &self.sig(resolved.target).type_parameters;
+        match self.mapper(resolved.mapper) {
+            TypeMapper::Simple(simple) => (type_parameters.len() == 1
+                && type_parameters.first() == Some(&simple.source))
+            .then(|| SharedList::from(&[simple.target][..])),
+            TypeMapper::Array(array, _) => (array.sources.len() == type_parameters.len()
+                && array.targets.len() == type_parameters.len()
+                && array.sources.first() == type_parameters.first())
+            .then(|| array.targets.clone()),
+            TypeMapper::Base(_)
+            | TypeMapper::ArrayToSingle(_)
+            | TypeMapper::Deferred(_)
+            | TypeMapper::Function(_)
+            | TypeMapper::Merged(_)
+            | TypeMapper::Composite(_)
+            | TypeMapper::Inference(_) => None,
+        }
+    }
+
+    /// The member the property access `node` resolved to, as
+    /// `check_property_access_expression_or_qualified_name` left it in the
+    /// links (no lookup runs here). A node's links may exist and hold no
+    /// symbol (a read through an index signature): the nil id is no
+    /// member, so that no reader of the facts meets one.
+    fn recorded_member(&self, node: Node) -> Option<SymbolId> {
+        self.symbol_node_links
+            .try_get(node)
+            .map(|links| links.resolved_symbol)
+            .filter(|symbol| symbol.is_some())
     }
 
     /// The symbol the identifier `node` resolved to, and the declared type

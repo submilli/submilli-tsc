@@ -189,7 +189,7 @@ fn a_construct_outside_the_subset_is_an_error_at_it_and_the_rest_is_still_report
                 "for (let i = 0; i < 1; i = i + 1) {}",
                 "a `ForStatement`"
             ),
-            not_lowered(source, "`${1}`.length", "a `PropertyAccessExpression`"),
+            not_lowered(source, "`${1}`", "a `TemplateExpression`"),
             not_lowered(source, "class C {}", "a `ClassDeclaration`"),
         ]
     );
@@ -667,34 +667,33 @@ fn a_statements_span_is_its_nodes() {
 }
 
 #[test]
-fn a_function_of_more_parameters_than_closure_slots_is_the_abis_error() {
+fn a_function_of_any_number_of_parameters_is_lowered() {
+    // TypeScript bounds no function's parameters: 256 lower as 255 do,
+    // in a function and in a function type. (The back end's closure ABI
+    // has 255 slots, and its codegen rejects such a function read as a
+    // value and such a type: row `closure-arity`, parity scripts 105 to
+    // 107.)
     let parameters = |count: usize| {
         (0..count)
             .map(|i| format!("p{i}: number"))
             .collect::<Vec<_>>()
             .join(", ")
     };
-    lowered(&format!(
-        "function f({}): number {{\n  return 1;\n}}\n",
-        parameters(255)
-    ));
-    let source = format!(
-        "function f({}): number {{\n  return 1;\n}}\n",
-        parameters(256)
-    );
-    let diagnostics = refused(&source);
-    let start = u32::try_from(source.find("p0").unwrap()).unwrap();
-    let end = u32::try_from(source.find("p255").unwrap() + "p255".len()).unwrap();
-    assert_eq!(
-        diagnostics,
-        [Diagnostic {
-            severity: Severity::Error,
-            span: Span::new(FILE, start, end).unwrap(),
-            message: "closure signature has 256 parameter slots; the maximum is 255".to_string(),
-            help: vec!["group arguments into an object or a rest parameter".to_string()],
-            notes: Vec::new(),
-        }]
-    );
+    for count in [255, 256] {
+        let typed_ast = lowered(&format!(
+            "function f({}): number {{\n  return 1;\n}}\nfunction h(g: ({}) => number): number {{\n  return 1;\n}}\n",
+            parameters(count),
+            parameters(count)
+        ));
+        let [f, h] = typed_ast.functions.as_slice() else {
+            panic!("{:#?}", typed_ast.functions.len());
+        };
+        assert_eq!(f.params.len(), count);
+        let Type::Function { params, .. } = &h.params[0].ty else {
+            panic!("{:#?}", h.params[0].ty);
+        };
+        assert_eq!(params.len(), count);
+    }
 }
 
 #[test]
@@ -718,23 +717,6 @@ fn a_function_type_with_more_than_one_call_signature_is_refused() {
             "{members}: {diagnostics:#?}"
         );
     }
-}
-
-#[test]
-fn a_function_type_of_more_parameters_than_closure_slots_is_refused() {
-    let parameters = (0..256)
-        .map(|i| format!("p{i}: number"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let source = format!("function f(g: ({parameters}) => number): number {{\n  return 1;\n}}\n");
-    let diagnostics = refused(&source);
-    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
-    assert!(
-        diagnostics[0]
-            .message
-            .starts_with("this compiler cannot lower the type `("),
-        "{diagnostics:#?}"
-    );
 }
 
 #[test]
@@ -851,7 +833,7 @@ fn every_expression_has_the_type_the_checker_gave_it() {
 /// One program per refusal guard, each of which type checks: the source,
 /// the refused construct's text and its phrase (an empty needle: the
 /// program lowers).
-const GUARDS: [(&str, &str, &str); 44] = [
+const GUARDS: [(&str, &str, &str); 47] = [
     // An inferred return type is located at the function's name.
     (
         "function g() {\n  return [1];\n}\n",
@@ -973,21 +955,24 @@ const GUARDS: [(&str, &str, &str); 44] = [
         "g?.(1)",
         "an optional call",
     ),
+    // A generic function lowers (INT-014), also one whose type parameter
+    // has a default or the `const` modifier: both are the checker's.
+    ("function g<T>(n: T): T {\n  return n;\n}\n", "", ""),
     (
-        "function g<T>(n: T): T {\n  return n;\n}\n",
-        "function g<T>(n: T): T {\n  return n;\n}",
-        "a `FunctionDeclaration`",
+        "function g<T = number>(n: T): T {\n  return n;\n}\n",
+        "",
+        "",
     ),
+    ("function g<const T>(n: T): T {\n  return n;\n}\n", "", ""),
     (
         "enum E {\n  A,\n}\nfunction f(e: E): number {\n  return 1;\n}\n",
         "enum E {\n  A,\n}",
         "an `EnumDeclaration`",
     ),
-    (
-        "function f(): number {\n  return NaN;\n}\n",
-        "NaN",
-        "the reference to `NaN`",
-    ),
+    // A value of the global scope is read (INT-014); a namespace is not a
+    // value.
+    ("function f(): number {\n  return NaN;\n}\n", "", ""),
+    ("const m = Math;\n", "Math", "the reference to `Math`"),
     (
         "function f(): number {\n  return 1;\n}\nfunction g(): number {\n  return f.length;\n}\n",
         "f.length",
@@ -1123,6 +1108,30 @@ fn a_refused_declaration_is_the_one_error_of_its_reads() {
 }
 
 #[test]
+fn a_refused_destructuring_is_the_one_error_of_its_names_reads() {
+    // Each name a refused pattern declares, nested ones too, is read
+    // without a new error.
+    let source = "function main(): number {\n  const [a, b] = [1, 2];\n  const { length, at: { length: arity } } = \"abc\";\n  const c = a + length;\n  return a + b + arity;\n}\n";
+    assert_eq!(
+        refused(source),
+        [
+            not_lowered(source, "[a, b] = [1, 2]", "a `VariableDeclaration`"),
+            not_lowered(
+                source,
+                "{ length, at: { length: arity } } = \"abc\"",
+                "a `VariableDeclaration`"
+            ),
+        ]
+    );
+    // At the top level too.
+    let source = "const [x] = [1];\nfunction main(): number {\n  return x;\n}\n";
+    assert_eq!(
+        refused(source),
+        [not_lowered(source, "[x] = [1]", "a `VariableDeclaration`")]
+    );
+}
+
+#[test]
 fn a_call_or_copy_of_a_refused_declaration_is_no_new_error() {
     let source = "function g(n?: number): number {\n  return 1;\n}\nfunction main(): number {\n  return g(1);\n}\n";
     assert_eq!(
@@ -1137,20 +1146,24 @@ fn a_call_or_copy_of_a_refused_declaration_is_no_new_error() {
 }
 
 #[test]
-fn a_refused_imports_bindings_are_no_new_error() {
+fn an_import_that_binds_nothing_imports_its_package() {
+    // An import of a package lowers (INT-014; `tests/lowering_global_scope.rs`),
+    // in either form that binds nothing too: the package is among the
+    // tree's imported packages. A refused import of a relative module,
+    // whose bindings are then no new error, is a package test's
+    // (`typechecker::infer::tests`).
     for import in [
-        "import { v4 } from \"submilli:uuid\";",
-        "import { v4 as v } from \"submilli:uuid\";",
+        "import \"submilli:uuid\";",
+        "import {} from \"submilli:uuid\";",
     ] {
-        let read = if import.contains(" as v ") { "v" } else { "v4" };
-        let source = format!(
-            "{import}\nfunction main(): number {{\n  const b = {read};\n  const c = {read}();\n  return 1;\n}}\n"
-        );
+        let source = format!("{import}\nfunction main(): number {{\n  return 1;\n}}\n");
+        let typed_ast = lowered(&source);
         assert_eq!(
-            refused(&source),
-            [not_lowered(&source, import, "an `ImportDeclaration`")],
+            typed_ast.imported_packages.iter().collect::<Vec<_>>(),
+            ["submilli:uuid"],
             "{import}"
         );
+        assert!(typed_ast.top_level_statements.is_empty(), "{import}");
     }
 }
 

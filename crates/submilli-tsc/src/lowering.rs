@@ -13,12 +13,20 @@
 //! functions, globals, locals, literals, operators on numbers, strings and
 //! booleans, assignments, `if`, `while`, `break`, `continue`, `return` and
 //! the calls of its own functions and function values, with the types they
-//! use (`types`). Everything else, and every read the checker narrowed, is
-//! a lowering error at the construct (STC0025, row `not-lowered`, D-157).
-//! A package's statements are each STC0025 until INT-007 lowers a package
-//! (D-154). Every produced tree passes the validator (`validate`) before it
-//! is returned; the limits the back end enforces on a typed AST (its
-//! height, the size of its types) are checked as it is built.
+//! use (`types`). INT-014 adds what a script reaches in the global scope
+//! (`declared`, `calls`, `members`): its imports of packages, the values and
+//! functions of the prelude, the host packages and the standard library,
+//! the methods and properties of their interfaces, the intrinsics, and the
+//! script's generic functions (D-177). Everything else, and every read the
+//! checker narrowed, is a lowering error at the construct (STC0025, row
+//! `not-lowered`, D-157). A package's statements are each STC0025 until
+//! INT-007 lowers a package (D-154). Every produced tree passes the
+//! validator (`validate`) before it is returned. The lowering keeps two
+//! limits of its own, which are the contract's measures of a typed AST:
+//! the tree's height and the size of its types bound the lowering's and
+//! the validator's own walks. A limit that is only the back end's (the
+//! closure ABI's arity, the engine's module limits) is not checked here
+//! (D-190).
 
 #![deny(
     clippy::unwrap_used,
@@ -38,7 +46,11 @@
     clippy::cast_precision_loss
 )]
 
+mod calls;
+mod declared;
 mod expressions;
+mod interfaces;
+mod members;
 mod runtime_tests;
 mod script;
 mod statements;
@@ -51,6 +63,7 @@ use submilli_tsc_contract::compiler_error::{CompilerFailure, CompilerStage};
 use submilli_tsc_contract::typed_ast::InternalModuleExports;
 use submilli_tsc_contract::{Diagnostic, ModulePath, Severity, TypedAst};
 
+use crate::global_scope::GlobalScope;
 use crate::prelude::Node;
 use crate::program::{CheckerPool, Program};
 use crate::scanner_util::get_token_pos_of_node;
@@ -64,7 +77,8 @@ pub(crate) enum Unit {
     Package,
 }
 
-/// The typed AST of the checked program `files` for `package_name`, whose
+/// The typed AST of the checked program `files`, whose global scope is
+/// `scope`, for `package_name`, whose
 /// modules other than the root are `internal_modules` (a package's), or
 /// the lowering errors of the constructs it cannot express (STC0025).
 ///
@@ -72,10 +86,12 @@ pub(crate) enum Unit {
 ///
 /// An internal failure for a node whose range does not fit its file or a
 /// produced tree the validator rejects, and a limit for a tree taller than
-/// the back end's typed-tree height or a type past its limits.
+/// the typed tree's height, a type past the type limits, or copies past
+/// the lowering's budget.
 pub(crate) fn lower(
     pool: &mut CheckerPool<'_>,
     files: &Files<'_>,
+    scope: &GlobalScope<'_>,
     package_name: &str,
     internal_modules: &[&ModulePath],
     unit: Unit,
@@ -92,12 +108,16 @@ pub(crate) fn lower(
                 });
             };
             let ast = pool.program().ast();
+            let library = declared::Library::new(pool.program(), scope);
             let checker = pool.checker();
-            let lowered = script::lower_script(ast, checker, files, root, package_name)?;
-            if let Ok(typed_ast) = &lowered {
-                validate::validate(typed_ast)?;
-            }
-            Ok(lowered)
+            let lowered = script::lower_script(ast, checker, files, library, root, package_name)?;
+            Ok(match lowered {
+                Ok((typed_ast, externals)) => {
+                    validate::validate(&typed_ast, &externals)?;
+                    Ok(typed_ast)
+                }
+                Err(errors) => Err(errors),
+            })
         }
         Unit::Package => lower_package(pool.program(), files, package_name, internal_modules),
     }

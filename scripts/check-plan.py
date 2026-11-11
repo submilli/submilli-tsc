@@ -24,7 +24,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 ID = re.compile(r"^[A-Z]+-[0-9]+$")
-ID_IN_TEXT = re.compile(r"\b[A-Z]{3}-[0-9]{3}\b")
+# A plan issue named in a table row; `SUB-<n>` is a Linear issue, never a
+# plan issue.
+ID_IN_TEXT = re.compile(r"\b(?!SUB-)[A-Z]{3}-[0-9]{3}\b")
 STATUSES = {"Planned", "Ready", "In progress", "Review", "Blocked", "Done"}
 CONTRACT = "docs/contract-divergences.md"
 CONTRACT_ID = re.compile(r"^CD-[0-9]{3}$")

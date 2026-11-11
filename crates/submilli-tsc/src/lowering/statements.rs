@@ -4,10 +4,10 @@
 //! its first token to its end.
 
 use submilli_tsc_contract::typed_ast::{GlobalKind, TypedStmtKind};
-use submilli_tsc_contract::{BinOp, StmtId};
+use submilli_tsc_contract::{BinOp, ExprId, StmtId};
 
-use super::expressions::Assigned;
-use super::script::{Binding, Lowerer, Step, Stop, binding_kind};
+use super::expressions::{Assigned, is_first_subset};
+use super::script::{Lowerer, Step, Stop, binding_kind};
 use crate::prelude::{Node, SyntaxKind};
 
 impl Lowerer<'_, '_> {
@@ -32,9 +32,9 @@ impl Lowerer<'_, '_> {
             SyntaxKind::IfStatement => one(self.lower_if(statement)?),
             SyntaxKind::WhileStatement => {
                 // Both lowered: a refusal in one hides none in the other.
-                let condition = sibling(self.lower_expression(statement.expression(ast)))?;
+                let condition = sibling(self.lower_condition(statement.expression(ast)))?;
                 let body = sibling(self.lower_body(statement.statement(ast)))?;
-                let (Some((condition, _)), Some(body)) = (condition, body) else {
+                let (Some(condition), Some(body)) = (condition, body) else {
                     return Err(Stop::Refused);
                 };
                 let span = self.span(statement)?;
@@ -112,7 +112,7 @@ impl Lowerer<'_, '_> {
     /// in one hides none in another.
     fn lower_if(&mut self, statement: Node) -> Step<StmtId> {
         let ast = self.ast;
-        let condition = sibling(self.lower_expression(statement.expression(ast)))?;
+        let condition = sibling(self.lower_condition(statement.expression(ast)))?;
         let then_block = sibling(self.lower_body(statement.then_statement(ast)))?;
         let otherwise = statement.else_statement(ast);
         let else_block = if otherwise.is_nil() {
@@ -125,7 +125,7 @@ impl Lowerer<'_, '_> {
         } else {
             sibling(self.lower_body(otherwise))?.map(Some)
         };
-        let (Some((condition, _)), Some(then_block), Some(else_block)) =
+        let (Some(condition), Some(then_block), Some(else_block)) =
             (condition, then_block, else_block)
         else {
             return Err(Stop::Refused);
@@ -139,6 +139,18 @@ impl Lowerer<'_, '_> {
             },
             span,
         )
+    }
+
+    /// The condition of an `if` or a `while`: a value of the first
+    /// lowering's types. The truth of a value of the global scope's types
+    /// or of a type parameter (`unknown`, an interface) is INT-006's.
+    fn lower_condition(&mut self, condition: Node) -> Step<ExprId> {
+        let (id, ty) = self.lower_expression(condition)?;
+        if !is_first_subset(&ty) {
+            let construct = format!("a condition of type `{}`", self.recorded_text(condition));
+            return Err(self.refuse(condition, &construct));
+        }
+        Ok(id)
     }
 
     /// A function-local `let` or `const` statement: one `Let` or `Const`

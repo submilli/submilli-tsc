@@ -99,9 +99,9 @@ pub(crate) const GLOBALS_FILE: &str = "submilli.globals.d.ts";
 pub(crate) const INTERNAL_FILE: &str = "submilli.internal.d.ts";
 
 /// The index of the global file in [`GlobalScope::files`] and the side table.
-const GLOBALS_INDEX: usize = 0;
+pub(crate) const GLOBALS_INDEX: usize = 0;
 /// The index of the internal file.
-const INTERNAL_INDEX: usize = 1;
+pub(crate) const INTERNAL_INDEX: usize = 1;
 /// The index of the first ambient module's file; the others follow.
 const FIRST_MODULE_INDEX: usize = 2;
 
@@ -328,8 +328,7 @@ impl<'d> GlobalScope<'d> {
         &self.files
     }
 
-    /// The side table. Until the lowering reads it (INT-014), the round
-    /// trip is its only reader.
+    /// The side table, which the lowering reads (`lowering::declared`).
     pub(crate) fn entries(&self) -> &Entries<'d> {
         &self.entries
     }

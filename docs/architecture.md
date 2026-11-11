@@ -75,6 +75,38 @@ statements wait for INT-007. The tree is tested on its own (D-167): the
 parity crate hands it to upstream's back end (`capture`, `desugar`,
 `codegen`) and runs the module, which must give the result each script
 states; it is not compared with what upstream's front end would build.
+A script states what the program means in TypeScript, JavaScript's
+result. The lowering refuses nothing because of the back end (D-190):
+where the pinned back end rejects a tree or runs it otherwise, the script
+is listed in the parity crate's ledger of upstream defects
+(`tests/lowering/upstream-defects.tsv`, read by `tests/common/ledger.rs`)
+with its upstream issue and the failure the back end gives, and the gate
+holds it to that failure, so the re-pin that brings the fix removes the
+entry.
+
+What a script reaches in the global scope (INT-014, D-177) is read from
+the declarations: the checker resolved the name (the recording point also
+keeps the member a property access resolved to), and `declared` finds the
+entry of the runtime's declaration behind the symbol through the global
+scope's side table, once per declaration, and walks a symbol's list of
+more than one declaration once per list, charged to the copy budget: the
+checker makes a symbol of its own for each member of an instantiated
+type and each property of a mapped type, with the declarations of the
+symbol it comes from, so nothing is kept by symbol (D-196). It keeps
+what a call reads of its callee's parameters once per declaration
+(`ParameterFacts`, D-182), so a call costs its arguments. `calls` lowers a call to the dispatch
+kind the back end reads (`Call` of a package's function, `MethodCall` or
+`GenericMethodCall` with the declaring interface, `IntrinsicCall`,
+`GenericCall` of a script's generic function), with the omitted arguments
+spliced from the parameters' defaults and the rest arguments packed;
+`members` the reads (`GlobalRef`; a property by its interface's dispatch:
+`InterfacePropertyAccess` of a getter or of a static interface's constant,
+`FieldAccess` for an interface dispatched through a vtable; the view of a
+value through its type parameter's bound); `interfaces` builds the runtime test of an
+interface whose declaration alone decides it, and `runtime_tests` fills the
+table as upstream's `record_runtime_type_test` does. The tree's `shapes`
+are collected as types enter it, and the validator is given what the tree
+names outside itself (`Externals`).
 
 ### The profile hooks (INT-013)
 
@@ -87,9 +119,8 @@ sets for every program it checks over a global scope (`front_end`,
 `command_line`). The checker's `profile` module holds the hooks
 (`hook_<row>`), each one named site in the pin's code that is inert in
 `pin` mode and changes what the checker computes only for a `model` or
-`relax` row: a default import binds the module's namespace
-(`get_target_of_module_default`), no alias of a caller's source is
-type-only (`mark_symbol_of_alias_declaration_if_type_only`), and a
+`relax` row: a default import of a package binds the package's namespace
+(`get_target_of_module_default`; D-176), and a
 forgiven prelude-namespace import aliases the globals and resolves no
 module (`get_target_of_alias_declaration`, `check_import_declaration`).
 The hook table of `docs/divergences.md` lists them; PRF-000 places the

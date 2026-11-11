@@ -574,6 +574,64 @@ Codegen "never re-infers". The producer must supply all of the following.
 - `method_signature` on bodyless optional-method class fields.
 - For packages: `finalizer_argument` for a valid `finalizer` export, and
   `test_exports` for a `WithTestModules` build.
+- Property reads by the interface's dispatch (`infer/expr.rs`
+  `infer_field_access`; codegen `emit_interface_property`), three ways:
+  for `Dispatch::Direct`, `InterfacePropertyAccess` names the getter of a
+  host interface (`String#length`), called on the receiver; for
+  `Dispatch::Static`, the same node reads a constant global named by the
+  interface and the property (`NumberConstructor#MAX_SAFE_INTEGER`) and
+  the receiver is not emitted, so its effects are lost (an upstream
+  defect: the lowering gives the receiver, whatever expression it is;
+  row `static-property-receiver`, SUB-2245); an interface
+  dispatched through a vtable (`Dispatch::VTable`: a user's interface, a
+  file's `Stat`) has no getter, and its property is a `FieldAccess`, as an
+  object's field. Codegen fails on the first form for a vtable interface,
+  and on a chain's `InterfaceProperty` part for a vtable or a static one
+  ("interface property getter recorded during the dependency-import
+  pass"; found by INT-014). A value of a static interface is emitted by
+  its type (`emit_static_value`), also where a guarded global is read
+  (row `static-binding-tdz`).
+- A value of a `Dispatch::Static` interface type is not carried: codegen
+  uses the built-in wherever one is read, called or passed, so a value of
+  another type that TypeScript lets into such a place is used as the
+  built-in (an upstream defect: the lowering moves the value as
+  TypeScript's structural types let it; row `static-interface-value`,
+  SUB-2252; found by INT-014).
+- A function type anywhere in the tree's types is a closure signature
+  to codegen, of `MAX_CLOSURE_ARITY` (255) slots at most ("closure
+  signature has 256 parameter slots"): also one the lowering takes from
+  a declaration, an interface's method or member in its runtime test and
+  a rest parameter's element, and one a tree's types only reach: through
+  a callee's parameter and result types and the interfaces, classes and
+  aliases they name, and the arity of a compiled package's function
+  (`runtime_functions`) and of a vtable interface's or a class's method
+  (upstream's front end reports each at the use,
+  `typechecker/infer/closure_arity.rs`). The lowering applies no such
+  limit: a callable lowers whatever its arity, a script's own and a
+  declaration's, and codegen's `Limit` is an upstream defect (row
+  `closure-arity`, I-089, SUB-2254; D-190, D-192). Past
+  Wasm's own implementation limits codegen returns a module the engine
+  does not load (row `module-limits`, I-088, SUB-2253).
+- The entry shim (`__main_output`, `codegen/mod.rs`) calls `main` with no
+  argument: a `main` with parameters is upstream's rule `main_required`'s
+  error, and a generic `main`, which that rule lets through, compiles to
+  a module that does not load (an upstream defect: the lowering gives a
+  generic `main` as any generic function; row `generic-main`, SUB-2248;
+  found by INT-014).
+- `IntrinsicCall(JsonStringify)`: where the argument's type may give
+  `undefined` (`may_stringify_undefined`: `undefined`, `void`, `unknown`,
+  a type parameter, a function, a constructor value), codegen computes
+  `string | undefined` and coerces it to the node's type
+  (`emit_stringify`, `codegen/function_emitter/json.rs`): a node typed
+  `string`, as TypeScript types the call, stops the program on
+  `undefined` (an upstream defect: the lowering gives the call with any
+  value; rows `json-stringify-undefined`, SUB-2190, and
+  `json-stringify-result`).
+- Method calls: a non-generic method whose parameter or result is a type
+  parameter, `unknown` or a union is a `GenericMethodCall` whose
+  `is_generic` flags box those arguments and whose `return_cast` is the
+  declared result (`infer_method_call`, `needs_box`); a call of a value
+  with a call signature is its method `@call`.
 - Template literals lowered to concatenation with `IntrinsicCall(ToString)`.
 - `new` lowered to `Call` of `#constructor`.
 - Destructuring already lowered (by `lower_patterns` on the AST), and
@@ -599,7 +657,9 @@ There is no full TypedAst validator.
   `check_declaration_types` on every dependency.
 - On the TypedAst, `tree_height::check_typed` (height at most 1,024) runs at
   infer end, in `check_script`/`check_package`, and at codegen entry
-  (`codegen/mod.rs:796`).
+  (`codegen/mod.rs:796`). Each part of an `OptionalChain` is a level of
+  its own below the chain (`tree_height.rs` `chain_parts`: codegen nests
+  each part in the one before it), beside the base's.
 - Arena reads are checked. A bad id is `CompilerFailure::Internal`, and so is
   a missing codegen registration (`codegen/invariant_tests.rs`,
   `tests/checked_typed_phases.rs`).

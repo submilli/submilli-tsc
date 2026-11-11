@@ -168,7 +168,9 @@ fn calc(default: bool) -> PackageDeclaration {
 
 #[test]
 fn a_default_import_binds_a_namespace_in_submilli_mode_only() {
-    // I-049: the pin's TS1192 for a module of no default export.
+    // D-176 (O-74 clarified): a relative module is a TypeScript module of
+    // the package, with TypeScript's TS1192 for no default export in both
+    // modes (I-049).
     let (pin, submilli) = both_modes(
         &[
             (
@@ -181,9 +183,27 @@ fn a_default_import_binds_a_namespace_in_submilli_mode_only() {
         &[],
     );
     assert_eq!(pin, ["TS1192: Module '\"/util\"' has no default export."]);
-    assert_eq!(submilli, [] as [String; 0]);
-    // I-039: the pin binds a default import to the module's export
-    // `default`; spec §1.10 to the namespace.
+    assert_eq!(submilli, pin);
+    // A relative module with a default export is imported by default in
+    // both modes.
+    let (pin, submilli) = both_modes(
+        &[
+            (
+                "lib",
+                "import one from \"./util\";\nexport const n: string = one;\n",
+            ),
+            ("util", "const one: number = 1;\nexport default one;\n"),
+        ],
+        &[],
+        &[],
+    );
+    assert_eq!(
+        pin,
+        ["TS2322: Type 'number' is not assignable to type 'string'."]
+    );
+    assert_eq!(submilli, pin);
+    // I-039: the pin binds a default import of a package to its export
+    // `default`; O-74 to the package's namespace.
     let (pin, submilli) = both_modes(
         &[(
             "script",

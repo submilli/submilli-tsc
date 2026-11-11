@@ -329,7 +329,9 @@ impl<'a> Checker<'a> {
         self.get_type_from_import_attributes(attributes);
         let pin_synthetic_default =
             self.can_have_synthetic_default(file, module_symbol, dont_resolve_alias, specifier);
-        let has_synthetic_default = self.hook_default_import_namespace(node, pin_synthetic_default);
+        let module_file = (!file.is_nil()).then_some(file);
+        let has_synthetic_default =
+            self.hook_default_import_namespace(node, specifier, module_file, pin_synthetic_default);
         if export_default_symbol.is_nil() && !has_synthetic_default {
             if is_import_clause(self.ast, node) {
                 self.report_non_default_export(module_symbol, node);

@@ -1,0 +1,20 @@
+// result: 0
+// Number of a text with two signs is NaN (ECMA-262, StringToNumber).
+// Upstream defect, row `number-two-signs`: the back end reads both signs
+// (1, 1, -1, -1).
+let failed = 0;
+function check(ok: boolean, id: number): void {
+  if (!ok) {
+    console.log(id);
+    if (failed === 0) {
+      failed = id;
+    }
+  }
+}
+function main(): number {
+  check(Number.isNaN(Number("++1")), 1);
+  check(Number.isNaN(Number("--1")), 2);
+  check(Number.isNaN(Number("+-1")), 3);
+  check(Number.isNaN(Number("-+1")), 4);
+  return failed;
+}

@@ -187,7 +187,7 @@ fn a_test_imports_its_owners_modules_by_relative_path() {
     // Upstream's `populate_test_module_import`: `../src/geo` of
     // `tests/paths.test` is the module `geo`; its `Point` is the owner's one
     // class, which the public `join` returns too.
-    let source = "import { origin, Point } from \"../src/geo\";\nimport * as S from \"../src/util/strings\";\nimport strings from \"../src/util/strings.ts\";\nimport { join } from \"@acme/paths\";\nconst p: Point = join();\nconst q: Point = origin();\nconst s: string = S.pad() + strings.pad();\nconst n: number = S.pad();\nconsole.log(p, q, s, n);\n";
+    let source = "import { origin, Point } from \"../src/geo\";\nimport * as S from \"../src/util/strings\";\nimport * as strings from \"../src/util/strings.ts\";\nimport { join } from \"@acme/paths\";\nconst p: Point = join();\nconst q: Point = origin();\nconst s: string = S.pad() + strings.pad();\nconst n: number = S.pad();\nconsole.log(p, q, s, n);\n";
     let found = infer_test(
         source,
         Some(OWNER),
@@ -201,6 +201,82 @@ fn a_test_imports_its_owners_modules_by_relative_path() {
             "Type 'string' is not assignable to type 'number'.".to_string(),
             "n".to_string()
         )]
+    );
+}
+
+#[test]
+fn a_tests_default_import_of_its_owners_module_is_typescripts_error() {
+    // D-176 (O-74 clarified): a default import binds the namespace of a
+    // package only. The owner's module is a TypeScript module of no default
+    // export, though the test reads its rendered declaration, which the pin
+    // would give a declaration file's synthetic default.
+    let source = "import strings from \"../src/util/strings\";\nimport { default as d } from \"../src/geo\";\nconsole.log(strings, d);\n";
+    let found = infer_test(
+        source,
+        Some(OWNER),
+        "tests/paths.test",
+        &test_modules(),
+        &[owner_declaration()],
+    );
+    let messages: Vec<&str> = found.iter().map(|(message, _)| message.as_str()).collect();
+    assert_eq!(messages.len(), 2, "{found:?}");
+    assert!(messages[0].ends_with("has no default export."), "{found:?}");
+    assert!(
+        messages[1].contains("has no exported member 'default'"),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_tests_import_of_its_owners_module_waits_for_the_packages_lowering() {
+    // INT-014 lowers a script's imports of packages; an import of a
+    // relative module, the owner's, is refused once (INT-007 lowers a
+    // package's modules), and the reads of its names are no new error.
+    let source = "import { origin } from \"../src/geo\";\nimport * as S from \"../src/util/strings\";\nconst p = origin();\nconst s = S.pad();\nconsole.log(s);\n";
+    let file = FileId(4);
+    let (tree, parse) = SyntaxTree::parse(source, file).unwrap();
+    assert_eq!(parse, []);
+    let runtime = RuntimeDeclarations::read().unwrap();
+    let mut refs = runtime.packages();
+    let owner = owner_declaration();
+    refs.push(&owner);
+    let importer = ModulePath::from("tests/paths.test");
+    let modules = test_modules();
+    let test = TestModules {
+        importer: &importer,
+        owner: OWNER,
+        modules: &modules,
+    };
+    let (typed_ast, diagnostics) = infer_with_transitive_for_owner_checked(
+        Some(OWNER),
+        source,
+        "main",
+        &tree,
+        &refs,
+        &[],
+        Some(test),
+    )
+    .unwrap();
+    assert!(typed_ast.top_level_statements.is_empty());
+    let found: Vec<(&str, &str)> = diagnostics
+        .iter()
+        .map(|diagnostic| {
+            (
+                diagnostic.message.as_str(),
+                source
+                    .get(diagnostic.span.start as usize..diagnostic.span.end as usize)
+                    .unwrap_or(""),
+            )
+        })
+        .collect();
+    let message =
+        "this compiler cannot lower an import of a relative module to the runtime's typed AST yet";
+    assert_eq!(
+        found,
+        [
+            (message, "import { origin } from \"../src/geo\";"),
+            (message, "import * as S from \"../src/util/strings\";"),
+        ]
     );
 }
 

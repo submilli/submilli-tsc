@@ -196,15 +196,34 @@ fn a_default_import_binds_the_packages_namespace() {
 }
 
 #[test]
-fn a_default_import_of_a_relative_module_binds_its_namespace() {
-    // I-049: the pin's TS1192 "Module has no default export"; a default
-    // import binds the namespace whatever the module exports. Its types are
-    // named through it too.
+fn a_default_import_of_a_relative_module_is_typescripts() {
+    // D-176 (O-74 clarified): a default import binds the namespace of a
+    // package only; a relative module is a TypeScript module of the
+    // package, and one of no default export is the pin's TS1192 (I-049).
     let found = package(
         &[
             (
                 "lib",
-                "import util from \"./util\";\nexport const n: number = util.answer();\nconst p: util.P = { x: \"a\" };\nconsole.log(p);\n",
+                "import util from \"./util\";\nexport const n: number = util.answer();\n",
+            ),
+            (
+                "util",
+                "export function answer(): number {\n  return 42;\n}\n",
+            ),
+        ],
+        Vec::new(),
+        Vec::new(),
+    );
+    assert_eq!(
+        located(&found),
+        [("lib", "Module '\"/util\"' has no default export.", "util")]
+    );
+    // Its namespace is `import * as`.
+    let found = package(
+        &[
+            (
+                "lib",
+                "import * as util from \"./util\";\nexport const n: number = util.answer();\nconst p: util.P = { x: \"a\" };\nconsole.log(p);\n",
             ),
             (
                 "util",

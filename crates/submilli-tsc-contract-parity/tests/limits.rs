@@ -1,14 +1,25 @@
-//! The first lowering's limits at their own bounds (INT-004, D-158,
-//! D-167): the limits upstream's back end enforces on a typed AST (its
-//! height, `MAX_TYPED_HEIGHT`; the size of its types, `type_size`; the
-//! closure ABI's arity). At each bound our tree passes upstream's back end
-//! and runs to the result it states; one past it, ours is the limit or the
-//! refusal, before the back end sees a tree. The lowering's own copy budget
+//! The lowering's limits at their own bounds (INT-004, INT-014, D-158,
+//! D-167): the limits this compiler keeps on a typed AST, which bound its
+//! own walks as they bound the back end's (its height,
+//! `MAX_TYPED_HEIGHT`, at each kind of level the lowering makes; the size
+//! of its types, `type_size`). At each bound our tree passes upstream's
+//! back end and runs to the result it states; one past it, ours is the
+//! limit, before the back end sees a tree. The lowering's own copy budget
 //! is tested in `submilli-tsc` (`tests/lowering.rs`).
+//!
+//! The back end's own limits are not the lowering's (D-190, D-191): a
+//! callable of more parameters than its closure ABI has slots, and a
+//! module past its engine's implementation limits, are trees as any
+//! other, and the pinned back end's failure on each is held by the ledger
+//! of upstream defects (`common::ledger`, cases `limits/…`; the scripts
+//! of `tests/lowering/` hold a script's own wide function).
 
 mod common;
 
-use common::back_end::{Runtime, dependencies, run_ours};
+use common::back_end::{
+    Run, Runtime, dependencies, load_ours_with, run_ours, runtime_declarations,
+};
+use common::ledger::Ledger;
 use common::on_big_stack;
 use submilli_tsc_contract_parity::ours;
 
@@ -61,6 +72,67 @@ fn nested_compound_assignment(k: usize) -> String {
     )
 }
 
+/// `0 + (0 + (… inner))` with `k` additions in the `return` of a function
+/// of `header`: `inner` is at level `k + 3` of the typed tree.
+fn nested_in(header: &str, k: usize, inner: &str, result: &str) -> String {
+    format!(
+        "// result: {result}\n{header} {{\n  return {}{inner}{};\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+/// A call of a rest parameter of no argument below `k` additions: the call
+/// and its packed array, `k + 4` levels (INT-014).
+fn nested_rest_array(k: usize) -> String {
+    nested_in("function main(): number", k, "Math.hypot()", "0")
+}
+
+/// A call of a rest parameter of one argument below `k` additions: the
+/// call, its array and the argument, `k + 5` levels.
+fn nested_rest_argument(k: usize) -> String {
+    nested_in("function main(): number", k, "Math.max(7)", "7")
+}
+
+/// A property read through a type parameter's bound below `k` additions:
+/// the read, the view through the bound and the value, `k + 5` levels.
+fn nested_bound_view(k: usize) -> String {
+    format!(
+        "{}function main(): number {{\n  return size(\"four\");\n}}\n",
+        nested_in(
+            "function size<T extends string>(x: T): number",
+            k,
+            "x.length",
+            "4"
+        )
+    )
+}
+
+/// A property read with `?.` through a type parameter's bound below `k`
+/// additions: the chain and its two parts, each a level in the back end,
+/// `k + 5` levels (the base is one below the chain).
+fn nested_bound_chain(k: usize) -> String {
+    format!(
+        "{}function main(): number {{\n  return size(\"four\");\n}}\n",
+        nested_in(
+            "function size<T extends string>(x: T): number",
+            k,
+            "x?.length",
+            "4"
+        )
+    )
+}
+
+/// A member through a bound of `k` levels (function types nested through
+/// their results): the view's type, the refinement of the type parameter
+/// by the bound, has `k + 1` levels.
+fn bound_view_depth(k: usize) -> String {
+    format!(
+        "// result: 1\nfunction f<T extends {}number>(x: T): string {{\n  return x.toString();\n}}\nfunction main(): number {{\n  return 1;\n}}\n",
+        "() => ".repeat(k - 1)
+    )
+}
+
 /// A parameter of the type `(q0: typeof g, …, q254: typeof g) => typeof r`,
 /// with `g` of 254 parameters and `r` of `k`: 255 × 256 + `k` + 3 nodes,
 /// 65,536 at 253.
@@ -105,28 +177,6 @@ fn returned_function_types(k: usize) -> String {
     )
 }
 
-/// A function of `k` parameters, called.
-fn wide_function(k: usize) -> String {
-    let params: Vec<String> = (0..k).map(|i| format!("p{i}: number")).collect();
-    let args: Vec<String> = (0..k).map(|i| i.to_string()).collect();
-    format!(
-        "// result: {}\nfunction f({}): number {{\n  return p{};\n}}\nfunction main(): number {{\n  return f({});\n}}\n",
-        k - 1,
-        params.join(", "),
-        k - 1,
-        args.join(", ")
-    )
-}
-
-/// A parameter whose type is a function of `k` parameters.
-fn wide_function_type(k: usize) -> String {
-    let params: Vec<String> = (0..k).map(|i| format!("p{i}: number")).collect();
-    format!(
-        "// result: 1\nfunction f(g: ({}) => number): number {{\n  return 1;\n}}\nfunction main(): number {{\n  return 1;\n}}\n",
-        params.join(", ")
-    )
-}
-
 /// A limit: its name, a script of size `k`, the largest size within it, and
 /// what one size more gives.
 type Limit<'a> = (&'a str, fn(usize) -> String, usize, &'a str);
@@ -162,12 +212,7 @@ const TYPE_DEPTH: &str = "Limit: type nesting exceeds the compiler limit of 512 
 
 #[test]
 fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
-    let arity = ours::compiler_limits::checked_closure_arity(256)
-        .expect_err("256 parameters are past the closure ABI")
-        .to_string();
-    // The checker's text of the type, which it shortens.
-    let wide_type = "this compiler cannot lower the type `(p0: number, p1: number, p2: number";
-    let limits: [Limit<'_>; 10] = [
+    let limits: [Limit<'_>; 13] = [
         ("typed height, left-deep", left_chain, 1022, TYPED_HEIGHT),
         (
             "typed height, right-nested",
@@ -188,15 +233,38 @@ fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
             1020,
             TYPED_HEIGHT,
         ),
+        (
+            "typed height, a rest parameter's array",
+            nested_rest_array,
+            1020,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a rest parameter's argument",
+            nested_rest_argument,
+            1019,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a view through a bound",
+            nested_bound_view,
+            1019,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a chain through a bound",
+            nested_bound_chain,
+            1019,
+            TYPED_HEIGHT,
+        ),
         ("type nodes, shared", typeof_chain, 9, TYPE_NODES),
         ("type nodes, exactly", exact_type_nodes, 253, TYPE_NODES),
         ("type depth", returned_function_types, 511, TYPE_DEPTH),
-        ("closure arity", wide_function, 255, &arity),
         (
-            "closure arity of a type",
-            wide_function_type,
-            255,
-            wide_type,
+            "type depth, a view through a bound",
+            bound_view_depth,
+            511,
+            TYPE_DEPTH,
         ),
     ];
     let failures = on_big_stack(move || {
@@ -206,8 +274,8 @@ fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
         for (name, shape, bound, past) in limits {
             let source = shape(bound);
             match run_ours(&source, "limit.ts", &runtime, &dependencies) {
-                Ok(output)
-                    if Some(output.value.as_deref().unwrap_or(""))
+                Ok(run @ Run::Ran(_))
+                    if Some(run.value().unwrap_or(""))
                         == source
                             .lines()
                             .next()
@@ -225,6 +293,350 @@ fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
                     format!("{beyond:?}").chars().take(600).collect::<String>()
                 ));
             }
+        }
+        failures
+    });
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+const WIDE: &str = "@acme/wide";
+
+/// A caller's package `@acme/wide` whose callables have `parameters`
+/// parameters, each a closure to the back end: an interface's method
+/// (`Wide#run`), a member's function type (`Holder#callback`), a rest
+/// parameter's element (`each`), a callable in a callee's parameter types
+/// (`g`, `viaInterface`, `viaObject`, `second`) and a compiled package's
+/// function, which has a physical signature (`compiled`).
+fn wide(parameters: usize) -> ours::PackageDeclaration {
+    let mangled = |name: &str| ours::mangle::package_symbol(WIDE, name);
+    let reference = |name: &str| ours::Type::InterfaceRef {
+        mangled: mangled(name),
+        package: ours::Package(WIDE.to_string()),
+        name: name.to_string(),
+        args: Vec::new(),
+    };
+    let function_type = ours::Type::Function {
+        params: vec![ours::Type::Number; parameters],
+        optional: 0,
+        ret: Box::new(ours::Type::Number),
+        predicate: None,
+        has_rest: false,
+    };
+    let property = |ty| ours::PropertySig {
+        ty,
+        readonly: true,
+        optional: false,
+        intrinsic: false,
+        doc: None,
+    };
+    let interface = |name: &str,
+                     methods: Vec<(&str, ours::MethodSig)>,
+                     properties: Vec<(&str, ours::Type)>| ours::TypeSymbol {
+        name: name.to_string(),
+        mangled_name: mangled(name),
+        declaration_span: ours::Span::at(ours::FileId(0)),
+        kind: ours::TypeKind::Interface {
+            generics: ours::GenericParameters::default(),
+            methods: methods
+                .into_iter()
+                .map(|(name, sig)| (name.to_string(), sig))
+                .collect(),
+            properties: properties
+                .into_iter()
+                .map(|(name, ty)| (name.to_string(), property(ty)))
+                .collect(),
+            index: None,
+            dispatch: ours::Dispatch::VTable,
+            doc: None,
+        },
+    };
+    let run = ours::MethodSig {
+        optional: false,
+        generics: ours::GenericParameters::default(),
+        params: (0..parameters)
+            .map(|index| ours::Param::new(format!("p{index}"), ours::Type::Number))
+            .collect(),
+        ret: ours::Type::Number,
+        predicate: None,
+        doc: None,
+    };
+    let mut declaration = ours::PackageDeclaration::with_package(WIDE);
+    for symbol in [
+        interface(
+            "Wide",
+            vec![("run", run)],
+            vec![("level", ours::Type::Number)],
+        ),
+        interface(
+            "Holder",
+            Vec::new(),
+            vec![
+                ("level", ours::Type::Number),
+                ("callback", function_type.clone()),
+            ],
+        ),
+    ] {
+        declaration.types.insert(symbol.name.clone(), symbol);
+    }
+    let optional = |ty: ours::Type| {
+        ours::Param::optional("x", ours::Type::union(vec![ty, ours::Type::Undefined]))
+    };
+    let taking = |params: Vec<ours::Param>| ours::ValueKind::Function {
+        generics: ours::GenericParameters::default(),
+        params,
+        ret: ours::Type::Number,
+        type_predicate: None,
+        doc: None,
+    };
+    let holding = ours::Type::Object {
+        fields: [(
+            "cb".to_string(),
+            ours::ObjectField {
+                ty: function_type.clone(),
+                optional: false,
+                readonly: false,
+                method: false,
+            },
+        )]
+        .into_iter()
+        .collect(),
+        index: None,
+    };
+    declaration.runtime_functions.insert(
+        mangled("compiled"),
+        ours::package_declaration::RuntimeFunction {
+            params: vec![ours::Type::Number; parameters],
+            ret: ours::Type::Number,
+        },
+    );
+    for (name, kind) in [
+        ("g", taking(vec![optional(function_type.clone())])),
+        ("viaInterface", taking(vec![optional(reference("Wide"))])),
+        ("viaObject", taking(vec![optional(holding)])),
+        (
+            "second",
+            taking(vec![
+                ours::Param::new("n", ours::Type::Number),
+                optional(function_type.clone()),
+            ]),
+        ),
+        (
+            "compiled",
+            taking(
+                (0..parameters)
+                    .map(|index| ours::Param::new(format!("p{index}"), ours::Type::Number))
+                    .collect(),
+            ),
+        ),
+        (
+            "wide",
+            ours::ValueKind::Const {
+                ty: reference("Wide"),
+                doc: None,
+            },
+        ),
+        (
+            "holder",
+            ours::ValueKind::Const {
+                ty: reference("Holder"),
+                doc: None,
+            },
+        ),
+        (
+            "each",
+            ours::ValueKind::Function {
+                generics: ours::GenericParameters::default(),
+                params: vec![ours::Param::rest(
+                    "fs",
+                    ours::Type::Array(Box::new(function_type)),
+                )],
+                ret: ours::Type::Number,
+                type_predicate: None,
+                doc: None,
+            },
+        ),
+    ] {
+        declaration.values.insert(
+            name.to_string(),
+            ours::ValueSymbol {
+                name: name.to_string(),
+                mangled_name: mangled(name),
+                declaration_span: ours::Span::at(ours::FileId(0)),
+                kind,
+            },
+        );
+    }
+    declaration
+}
+
+/// The uses of `@acme/wide`'s callables, by the name the ledger lists
+/// each under (`limits/closure-arity/<name>`).
+fn wide_uses(parameters: usize) -> Vec<(&'static str, String)> {
+    let arguments = vec!["1"; parameters].join(", ");
+    vec![
+        ("an interface's value", "const w = wide.wide;".to_string()),
+        (
+            "an interface's property",
+            "const n = wide.wide.level;".to_string(),
+        ),
+        (
+            "an interface's method",
+            format!("const n = wide.wide.run({arguments});"),
+        ),
+        (
+            "a member's function type",
+            "const h = wide.holder;".to_string(),
+        ),
+        (
+            "a rest parameter's element",
+            "const n = wide.each();".to_string(),
+        ),
+        ("a parameter's type", "const n = wide.g();".to_string()),
+        (
+            "a parameter's interface",
+            "const n = wide.viaInterface();".to_string(),
+        ),
+        (
+            "a parameter's object type",
+            "const n = wide.viaObject();".to_string(),
+        ),
+        (
+            "a later parameter's type",
+            "const n = wide.second(1);".to_string(),
+        ),
+        (
+            "a compiled package's function",
+            format!("const n = wide.compiled({arguments});"),
+        ),
+    ]
+}
+
+#[test]
+fn a_callers_callables_compile_at_the_closure_abis_bound_and_past_it_are_the_back_ends() {
+    // The callables a tree takes from a caller's declarations (INT-014).
+    // With 255 parameters upstream's back end compiles our tree to a
+    // module its engine takes (there is no implementation of the package
+    // to run it against). TypeScript has no such bound: with 256 our
+    // front end gives the tree all the same, and what the pinned back
+    // end's closure ABI makes of it is upstream's defect (D-190, row
+    // `closure-arity`), each use held to the failure the ledger records
+    // for it.
+    let failures = on_big_stack(|| {
+        let engine = Runtime::new();
+        let declarations = runtime_declarations();
+        let ledger = Ledger::read();
+        let mut failures = Vec::new();
+        let mut held = Vec::new();
+        for parameters in [255, 256] {
+            let package = wide(parameters);
+            for (name, body) in wide_uses(parameters) {
+                let source = format!(
+                    "import * as wide from \"@acme/wide\";\nfunction main(): number {{\n  {body}\n  return 0;\n}}\n"
+                );
+                let run = load_ours_with(&source, &engine, &declarations, &package);
+                let loaded = run == Run::Loaded;
+                let outcome = if parameters == 255 {
+                    // Within the bound nothing is listed.
+                    match run {
+                        Run::Loaded => Ok(()),
+                        other => Err(format!("{other:?}")),
+                    }
+                } else {
+                    let case = format!("limits/closure-arity/{name}");
+                    let outcome = ledger.hold(&case, &run, loaded);
+                    held.push(case);
+                    outcome
+                };
+                if let Err(failure) = outcome {
+                    failures.push(format!(
+                        "{parameters} parameters, {name}: {}",
+                        failure.chars().take(600).collect::<String>()
+                    ));
+                }
+            }
+        }
+        // Every case the ledger lists for this test is one it holds.
+        for listed in ledger
+            .tests()
+            .filter(|test| test.starts_with("limits/closure-arity/"))
+            .filter(|test| !held.iter().any(|case| case == test))
+        {
+            failures.push(format!("the ledger lists no case `{listed}`"));
+        }
+        failures
+    });
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+/// A caller's package `@acme/wide` with a host function `f` of
+/// `parameters` parameters: one with no physical signature, which the
+/// back end imports.
+fn host_function(parameters: usize) -> ours::PackageDeclaration {
+    let mut declaration = ours::PackageDeclaration::with_package(WIDE);
+    declaration.values.insert(
+        "f".to_string(),
+        ours::ValueSymbol {
+            name: "f".to_string(),
+            mangled_name: ours::mangle::package_symbol(WIDE, "f"),
+            declaration_span: ours::Span::at(ours::FileId(0)),
+            kind: ours::ValueKind::Function {
+                generics: ours::GenericParameters::default(),
+                params: (0..parameters)
+                    .map(|index| ours::Param::new(format!("p{index}"), ours::Type::Number))
+                    .collect(),
+                ret: ours::Type::Number,
+                type_predicate: None,
+                doc: None,
+            },
+        },
+    );
+    declaration
+}
+
+/// The one case of the ledger this file holds for row `module-limits`.
+const HOST_PARAMETERS: &str = "limits/module-limits/a host function's parameters";
+
+#[test]
+fn a_host_function_past_the_engines_parameters_is_the_back_ends() {
+    // A call of a caller's host function of 1,000 parameters compiles to
+    // a module upstream's engine takes. With 1,001 our tree is the same
+    // call, upstream's codegen returns a module, and its engine does not
+    // load it (Wasm's implementation limit on a function's parameters):
+    // upstream's defect (D-190, row `module-limits`), held to the failure
+    // the ledger records.
+    let failures = on_big_stack(|| {
+        let engine = Runtime::new();
+        let declarations = runtime_declarations();
+        let ledger = Ledger::read();
+        let mut failures = Vec::new();
+        for parameters in [1000, 1001] {
+            let source = format!(
+                "import * as wide from \"@acme/wide\";\nfunction main(): number {{\n  const n = wide.f({});\n  return 0;\n}}\n",
+                vec!["1"; parameters].join(", ")
+            );
+            let run = load_ours_with(&source, &engine, &declarations, &host_function(parameters));
+            let outcome = if parameters == 1000 {
+                match run {
+                    Run::Loaded => Ok(()),
+                    other => Err(format!("{other:?}")),
+                }
+            } else {
+                ledger.hold(HOST_PARAMETERS, &run, run == Run::Loaded)
+            };
+            if let Err(failure) = outcome {
+                failures.push(format!(
+                    "{parameters} parameters: {}",
+                    failure.chars().take(600).collect::<String>()
+                ));
+            }
+        }
+        // Every case of the ledger belongs to a test of this file.
+        for listed in ledger.tests().filter(|test| {
+            test.starts_with("limits/")
+                && !test.starts_with("limits/closure-arity/")
+                && *test != HOST_PARAMETERS
+        }) {
+            failures.push(format!("the ledger lists no case `{listed}`"));
         }
         failures
     });

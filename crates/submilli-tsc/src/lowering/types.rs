@@ -1,20 +1,22 @@
-//! The checker's types the first lowering expresses (D-154): `number`,
-//! `string`, `boolean` and their literal types, `void`, and the types of
-//! functions over these (one call signature, no type parameters, every
-//! parameter required, no rest, no predicate). Any other type is an STC0025
-//! error at the node whose type it is; INT-005 lowers the rest.
+//! The checker's types the lowering expresses: `number`, `string`,
+//! `boolean` and their literal types, `void`, and the types of functions
+//! over these (one call signature, no type parameters, every parameter
+//! required, no rest, no predicate) (D-154); and, for what a script reaches
+//! in the global scope (INT-014, D-177), `unknown`, a type parameter of a
+//! function of the script, and an interface of the global scope whose
+//! runtime test the lowering builds (`interfaces`). Any other type is an
+//! STC0025 error at the node whose type it is; INT-005 lowers the rest.
 
 use submilli_tsc_contract::compiler_error::{CompilerFailure, CompilerStage};
-use submilli_tsc_contract::compiler_limits::{
-    MAX_TYPE_DEPTH, MAX_TYPE_NODES, checked_closure_arity,
-};
+use submilli_tsc_contract::compiler_limits::{MAX_TYPE_DEPTH, MAX_TYPE_NODES};
 use submilli_tsc_contract::type_size::{TypeTooLarge, measure};
 use submilli_tsc_contract::types::LiteralF64;
 use submilli_tsc_contract::{Span, Type};
 
 use super::script::{Lowerer, Step, Stop};
 use crate::prelude::{
-    LiteralValue, Node, SignatureKind, TypeData, TypeFlags, TypeId, TypePredicateId,
+    LiteralValue, Node, ObjectFlags, SignatureKind, SyntaxKind, TypeData, TypeFlags, TypeId,
+    TypePredicateId,
 };
 
 /// A lowered type, `None` outside the subset, or a type limit.
@@ -23,37 +25,161 @@ type Lowered = Result<Option<Type>, TypeLimit>;
 /// The lowering's own budget on the type parts it builds and copies
 /// (D-160): every expression, declaration, binding and runtime test keeps
 /// a copy of its type, so a large type used in many places is copied as
-/// often. Each part copied counts (a node, and a part per 32 bytes of a
-/// string literal), kept or not, so the budget
-/// bounds the lowering's memory and its work: about 330 MB resident at the
-/// limit (measured, see the work item), far above an ordinary script's.
+/// often. Each part copied counts, kept or not: a node, a part per
+/// `BYTES_PER_PART` bytes of the text a node holds (a string literal, a
+/// name) and `FIELD_PARTS` per field of an object type; and so does each
+/// name or string of a declaration that the lowering copies into the tree
+/// (`charge_text`), each node the lowering makes that the script did
+/// not write (`SPLICED_NODE_PARTS`), and each walk of a symbol's list of
+/// declarations (`LISTED_DECLARATIONS_PER_PART`). So the budget bounds
+/// what the lowering holds, and the declarations it walks, beyond the
+/// script's own size: at the limit, about 330 MB
+/// resident for the first lowering's types, 260 to 370 MB for a
+/// declaration's object types of 100 to 30,000 fields, and 270 to 370 MB
+/// for the defaults a call splices (300 to 100,000 defaults of one
+/// function; measured, see the work items of INT-004 and INT-014), far
+/// above an ordinary script's. The nodes a script writes
+/// itself count a part each for their types, and are as many as its size
+/// allows (I-092).
 pub(super) const MAX_COPIED_TYPE_PARTS: u64 = 1 << 22;
 
-/// The bytes of a string literal type counted as one part.
+/// The bytes of a text counted as one part.
 const BYTES_PER_PART: usize = 32;
 
-/// What a copy of `ty` costs the budget: a part per node, and a part per
-/// `BYTES_PER_PART` bytes of each string literal it holds, which a copy
-/// copies too. Iterative.
+/// The parts a field of an object type counts beside its type's: its
+/// entry in the type's map.
+const FIELD_PARTS: u64 = 2;
+
+/// The parts a node counts that the lowering makes for a call and the
+/// script did not write (an omitted argument's default, the array of a
+/// rest parameter), beside its type's: a declaration can name thousands of
+/// defaults that a call of a few bytes leaves out, so the script's size
+/// does not bound these nodes. A node of the tree is 512 bytes, and a part
+/// stands for about 80 at the limit.
+const SPLICED_NODE_PARTS: u64 = 8;
+
+/// The declarations of a symbol's list counted as one part where the
+/// lowering walks the list (`declared`): a walk reads a declaration in a
+/// few nanoseconds and holds nothing, where a part stands for about 80
+/// bytes copied. The lists that symbols share are walked once each, so
+/// they cost what the program's own declarations are; a list the checker
+/// builds anew for each use is walked at each, and the script's size does
+/// not bound those walks.
+const LISTED_DECLARATIONS_PER_PART: usize = 8;
+
+/// What a copy of `ty` costs the budget (see [`MAX_COPIED_TYPE_PARTS`]).
+/// Iterative.
 pub(super) fn copy_parts(ty: &Type) -> u64 {
     let mut parts = 0u64;
     let mut pending = vec![ty];
     while let Some(ty) = pending.pop() {
-        parts = parts.saturating_add(1);
-        if let Type::StringLiteral(text) = ty {
-            let bytes = u64::try_from(text.len() / BYTES_PER_PART).unwrap_or(u64::MAX);
-            parts = parts.saturating_add(bytes);
+        parts = parts
+            .saturating_add(1)
+            .saturating_add(text_parts(own_text_bytes(ty)));
+        if let Type::Object { fields, .. } = ty {
+            let fields = u64::try_from(fields.len()).unwrap_or(u64::MAX);
+            parts = parts.saturating_add(fields.saturating_mul(FIELD_PARTS));
         }
         submilli_tsc_contract::type_size::for_each_child(ty, |child| pending.push(child));
     }
     parts
 }
 
+/// The parts a copy of a text of `bytes` bytes costs the budget.
+fn text_parts(bytes: usize) -> u64 {
+    u64::try_from(bytes / BYTES_PER_PART).unwrap_or(u64::MAX)
+}
+
+/// The bytes of the texts the node `ty` holds itself, which a copy of it
+/// copies: a literal's text, a name, an object's field names.
+fn own_text_bytes(ty: &Type) -> usize {
+    let total = |texts: &mut dyn Iterator<Item = usize>| {
+        texts.fold(0usize, |total, bytes| total.saturating_add(bytes))
+    };
+    match ty {
+        Type::StringLiteral(text) | Type::BigIntLiteral(text) | Type::TypeVar(text) => text.len(),
+        Type::GenericParam { name, .. } => name.len(),
+        Type::TemplateLiteral { parts, .. } => total(&mut parts.iter().map(String::len)),
+        Type::Object { fields, .. } => total(&mut fields.keys().map(String::len)),
+        Type::InterfaceRef {
+            mangled,
+            package,
+            name,
+            ..
+        }
+        | Type::ClassRef {
+            mangled,
+            package,
+            name,
+            ..
+        }
+        | Type::NumberEnum {
+            mangled,
+            package,
+            name,
+            ..
+        }
+        | Type::StringEnum {
+            mangled,
+            package,
+            name,
+            ..
+        }
+        | Type::Alias {
+            mangled,
+            package,
+            name,
+            ..
+        }
+        | Type::AliasRef {
+            mangled,
+            package,
+            name,
+            ..
+        } => total(&mut [mangled.as_str().len(), package.0.len(), name.len()].into_iter()),
+        Type::Number
+        | Type::NumberLiteral(_)
+        | Type::BigInt
+        | Type::String
+        | Type::Uint8Array
+        | Type::Boolean
+        | Type::BooleanLiteral(_)
+        | Type::Null
+        | Type::Undefined
+        | Type::Void
+        | Type::Unknown
+        | Type::Function { .. }
+        | Type::Array(_)
+        | Type::Tuple(_)
+        | Type::Readonly(_)
+        | Type::Error
+        | Type::Never
+        | Type::Refined { .. }
+        | Type::Union(_)
+        | Type::NonPrimitive
+        | Type::KeyOf(_)
+        | Type::IndexedAccess { .. } => 0,
+    }
+}
+
+/// What an object type is to the interfaces of the global scope
+/// (`Lowerer::lower_interface_type`).
+enum InterfaceType {
+    /// An interface the lowering expresses, as the contract refers to it.
+    Expressed(Type),
+    /// An interface of the global scope, or an instantiation of one, that
+    /// the lowering does not express.
+    Outside,
+    /// No interface of the global scope.
+    Other,
+}
+
 /// Which type limit a type met.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum TypeLimit {
     /// A limit of the contract's types (`type_size`: nodes, depth), which
-    /// the back end's walks of a type assume.
+    /// bounds the lowering's own walks of a type and those of its
+    /// runtime tests and of the validator.
     Size(TypeTooLarge),
     /// The lowering's budget on copied parts (`MAX_COPIED_TYPE_PARTS`).
     Copies,
@@ -217,10 +343,21 @@ impl Lowerer<'_, '_> {
         if flags.intersects(TypeFlags::VOID) {
             return Ok(Some(Type::Void));
         }
+        if flags.intersects(TypeFlags::UNKNOWN) {
+            return Ok(Some(Type::Unknown));
+        }
+        if flags.intersects(TypeFlags::TYPE_PARAMETER) {
+            return Ok(self.lower_type_parameter(t));
+        }
         if flags.intersects(TypeFlags::LITERAL) {
             return Ok(self.lower_literal_type(t));
         }
         if flags.intersects(TypeFlags::OBJECT) {
+            match self.lower_interface_type(t)? {
+                InterfaceType::Expressed(interface) => return Ok(Some(interface)),
+                InterfaceType::Outside => return Ok(None),
+                InterfaceType::Other => {}
+            }
             active.push(t);
             let lowered = self.lower_function_type(t, depth, nodes, active);
             active.pop();
@@ -229,18 +366,114 @@ impl Lowerer<'_, '_> {
         Ok(None)
     }
 
-    /// `parts` copied into a runtime test, against `MAX_COPIED_TYPE_PARTS`.
-    pub(super) fn charge_runtime_test_parts(&mut self, parts: u64) -> Step<()> {
-        self.charge_parts(parts)
-            .map_err(|exceeded| Stop::Failed(exceeded.into_failure(None)))
-    }
-
     /// A copy of `ty` the lowering makes at `span` (an expression's, a
     /// statement's, a binding's, a parameter's or a runtime test's),
     /// against `MAX_COPIED_TYPE_PARTS`.
     pub(super) fn charge_copy(&mut self, ty: &Type, span: Span) -> Step<()> {
         self.charge_parts(copy_parts(ty))
             .map_err(|exceeded| Stop::Failed(exceeded.into_failure(Some(span))))
+    }
+
+    /// A copy the lowering makes at `span` of `text`, a name or a string
+    /// of a declaration (a mangled name, a default argument's string),
+    /// against `MAX_COPIED_TYPE_PARTS`: the script does not spell it, so
+    /// the script's size does not bound its copies.
+    pub(super) fn charge_text(&mut self, text: &str, span: Span) -> Step<()> {
+        self.charge_parts(text_parts(text.len()))
+            .map_err(|exceeded| Stop::Failed(exceeded.into_failure(Some(span))))
+    }
+
+    /// A node the lowering makes at `span` that the script did not write
+    /// (`SPLICED_NODE_PARTS`), against `MAX_COPIED_TYPE_PARTS`.
+    pub(super) fn charge_spliced_node(&mut self, span: Span) -> Step<()> {
+        self.charge_parts(SPLICED_NODE_PARTS)
+            .map_err(|exceeded| Stop::Failed(exceeded.into_failure(Some(span))))
+    }
+
+    /// [`charge_copy`](Self::charge_copy) outside a step.
+    pub(super) fn charge_copy_or_fail(
+        &mut self,
+        ty: &Type,
+        span: Span,
+    ) -> Result<(), CompilerFailure> {
+        self.charge_parts(copy_parts(ty))
+            .map_err(|exceeded| exceeded.into_failure(Some(span)))
+    }
+
+    /// A walk of a symbol's list of `declarations` declarations
+    /// (`LISTED_DECLARATIONS_PER_PART`), against `MAX_COPIED_TYPE_PARTS`.
+    pub(super) fn charge_listed_declarations(
+        &mut self,
+        declarations: usize,
+    ) -> Result<(), TypeLimit> {
+        let parts = declarations / LISTED_DECLARATIONS_PER_PART;
+        self.charge_parts(u64::try_from(parts).unwrap_or(u64::MAX))
+    }
+
+    /// `count` more parts the lowering copies for a type's runtime test or
+    /// an interface's, against `MAX_COPIED_TYPE_PARTS`.
+    pub(super) fn charge_test_parts(&mut self, count: u64) -> Result<(), TypeLimit> {
+        self.charge_parts(count)
+    }
+
+    /// A type parameter of a function of the script, by its name: the
+    /// contract's signature form, which the back end's erased slot holds.
+    /// Any other type parameter (a `this` type, one of a declaration the
+    /// script does not lower) is outside the subset.
+    fn lower_type_parameter(&self, t: TypeId) -> Option<Type> {
+        let ast = self.ast;
+        let symbol = self.checker.ty(t).symbol;
+        if symbol.is_nil() {
+            return None;
+        }
+        let declaration = *self.checker.sym(symbol).declarations.first()?;
+        let function = declaration.parent(ast);
+        // A defence: no other type parameter reaches a type of the subset.
+        // A generic function type, a generic interface and a declaration
+        // the script does not lower are refused before their type
+        // parameters are met.
+        let of_script_function = declaration.kind(ast) == SyntaxKind::TypeParameter
+            && function.kind(ast) == SyntaxKind::FunctionDeclaration
+            && function.parent(ast) == self.root;
+        of_script_function
+            .then(|| Type::TypeVar(crate::sources::text_of(declaration.name(ast).text(ast))))
+    }
+
+    /// The interface of the global scope that `t` is, when the lowering
+    /// expresses it (`interfaces`): the contract's reference to it by its
+    /// mangled name.
+    ///
+    /// `t` is the interface when it is the declared type of an interface's
+    /// symbol. A symbol may name a value too (a function and an interface
+    /// of one name): the type of that value (`typeof f`) has the symbol and
+    /// is no interface. An instantiation of a generic interface (`G<1>`)
+    /// has the symbol and is another type at each use: it is outside the
+    /// subset (INT-005), decided here, before anything is asked by the
+    /// interface's name or of its members.
+    fn lower_interface_type(&mut self, t: TypeId) -> Result<InterfaceType, TypeLimit> {
+        let ty = self.checker.ty(t);
+        let symbol = ty.symbol;
+        let declared_form = ty
+            .object_flags
+            .intersects(ObjectFlags::INTERFACE | ObjectFlags::REFERENCE);
+        if symbol.is_nil() || !declared_form {
+            return Ok(InterfaceType::Other);
+        }
+        let Some((interface, package)) = self.interface_of(symbol)? else {
+            return Ok(InterfaceType::Other);
+        };
+        if self.checker.get_declared_type_of_symbol(symbol) != t {
+            return Ok(InterfaceType::Outside);
+        }
+        if self.interface_test(interface, package)?.is_none() {
+            return Ok(InterfaceType::Outside);
+        }
+        Ok(InterfaceType::Expressed(Type::InterfaceRef {
+            mangled: interface.mangled_name.clone(),
+            package: submilli_tsc_contract::Package(package.to_string()),
+            name: interface.name.clone(),
+            args: Vec::new(),
+        }))
     }
 
     /// A number, string or boolean literal type.
@@ -298,10 +531,6 @@ impl Lowerer<'_, '_> {
                 != Some(parameters.len())
             || self.checker.get_type_predicate_of_signature(signature) != TypePredicateId::NIL
         {
-            return Ok(None);
-        }
-        // The closure ABI has `MAX_CLOSURE_ARITY` slots.
-        if checked_closure_arity(parameters.len()).is_err() {
             return Ok(None);
         }
         let mut params = Vec::with_capacity(parameters.len());

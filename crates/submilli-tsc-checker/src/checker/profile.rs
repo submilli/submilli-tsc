@@ -6,8 +6,10 @@
 //! the operator's decisions (D-173):
 //!
 //! - `hook_default_import_namespace` (row `default-import-namespace`,
-//!   O-74): a default import binds the module's namespace, as `import * as`
-//!   does, whatever the module exports: there are no default exports.
+//!   O-74, a package only, D-176): a default import of a package binds its
+//!   namespace, as `import * as` does: a package has no default export. A
+//!   default import of a relative module, a TypeScript module of the
+//!   package, is TypeScript's (TS1192 without an `export default`).
 //! - `hook_prelude_import_noop` (row `prelude-import-noop`, O-110): an
 //!   import of prelude namespaces under their own names from a specifier
 //!   that resolves to nothing is a no-op: each of its names is the global
@@ -40,19 +42,39 @@ use submilli_tsc_core::literal_text::literal_text;
 use submilli_tsc_core::options::SubmilliScope;
 
 impl Checker<'_> {
-    /// Row `default-import-namespace`: whether the module of the alias
-    /// declaration `node` (an import clause, or an import or export
-    /// specifier of `default`) has a synthetic default, where `pin` is the
-    /// pin's answer: in `submilli` mode a default import (an import
-    /// clause) binds its module's namespace, whatever the module exports,
-    /// and `{ default as d }` names an export `default` only (with none,
-    /// the pin's TS2305). The pin gives every declaration file a synthetic
-    /// default, assuming a CommonJS module; a package is a declaration file
-    /// only as the global scope renders it, and has no default export
-    /// (D-171).
-    pub(crate) fn hook_default_import_namespace(&self, node: Node, pin: bool) -> bool {
+    /// Row `default-import-namespace` (O-74, D-176): whether the module
+    /// that the alias declaration `node` (an import clause, or an import or
+    /// export specifier of `default`) names by `specifier`, whose file is
+    /// `module_file` (none for an ambient module), has a synthetic
+    /// default, where `pin` is the pin's answer.
+    ///
+    /// In `submilli` mode a default import (an import clause) of a package
+    /// binds the package's namespace, whatever it exports, and `{ default
+    /// as d }` names an export `default` only (with none, the pin's
+    /// TS2305): the pin gives every declaration file a synthetic default,
+    /// assuming a CommonJS module, and a package is a declaration file only
+    /// as the global scope renders it (D-171). A relative specifier names a
+    /// TypeScript module of the package, which has TypeScript's answer:
+    /// the pin's for a source file, and none for a package test's module,
+    /// which is rendered as a declaration of the source module it stands
+    /// for (row `test-visibility`). (A relative specifier names a file: an
+    /// ambient module of a relative name is the pin's error, TS2436, so
+    /// "none" for no file is a defence.)
+    pub(crate) fn hook_default_import_namespace(
+        &self,
+        node: Node,
+        specifier: Node,
+        module_file: Option<Node>,
+        pin: bool,
+    ) -> bool {
         if self.compiler_options.submilli_scope().is_none() {
             return pin;
+        }
+        if is_relative_specifier(self.ast, specifier) {
+            let source_module = module_file.is_some_and(|file| {
+                !with_source_file_info(self.ast, file, |info| info.is_declaration_file)
+            });
+            return pin && source_module;
         }
         is_import_clause(self.ast, node)
     }
@@ -107,6 +129,20 @@ impl Checker<'_> {
     }
 }
 
+/// Whether the module specifier `specifier` is a string literal naming a
+/// relative module (`./x`, `../x`): a module of the package, never a
+/// package. The specifier's own text is asked, not its literal text
+/// (`literal_text`), which is a copy of the whole specifier and begins as
+/// it does: the literal text changes no `.` or `/` and makes none.
+fn is_relative_specifier(ast: &Ast, specifier: Node) -> bool {
+    specifier.kind(ast) == SyntaxKind::StringLiteral && is_relative_module_name(specifier.text(ast))
+}
+
+/// Whether `module` is a relative module name.
+fn is_relative_module_name(module: &str) -> bool {
+    module.starts_with("./") || module.starts_with("../")
+}
+
 /// Whether the import declaration `declaration` is a forgiven import of
 /// prelude namespaces (row `prelude-import-noop`: the operator's O-110,
 /// upstream's behavior as D-170 narrows it to the rule upstream documents,
@@ -135,8 +171,7 @@ pub fn is_prelude_import_noop(ast: &Ast, declaration: Node, scope: &SubmilliScop
         return false;
     }
     let module = literal_text(specifier.text(ast));
-    let relative = module.starts_with("./") || module.starts_with("../");
-    if relative || scope.packages.contains(&module) {
+    if is_relative_module_name(&module) || scope.packages.contains(&module) {
         return false;
     }
     let clause = declaration.import_clause(ast);

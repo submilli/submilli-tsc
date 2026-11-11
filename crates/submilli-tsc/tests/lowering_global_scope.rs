@@ -1,0 +1,3473 @@
+//! Calls into the global scope through the API (INT-014, D-177): what a
+//! script reaches in the runtime's declarations lowers to the dispatch
+//! kinds the back end reads, with the declarations' mangled names and
+//! interfaces, the arguments spliced and packed, the interfaces' runtime
+//! tests and the shapes; a script's generic functions and their calls; a
+//! member through a type parameter's bound. Every construct beside them is
+//! one STC0025 error at the construct. The parity crate runs such trees
+//! through upstream's back end
+//! (`submilli-tsc-contract-parity/tests/lowering.rs`, `tests/limits.rs`).
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+
+mod common;
+
+use std::collections::BTreeMap;
+
+use common::runtime;
+use submilli_tsc::SyntaxTree;
+use submilli_tsc::compile::{typecheck_checked, typecheck_to_typed_ast};
+use submilli_tsc::typechecker::infer::infer_with_transitive_checked;
+use submilli_tsc_contract::compiler_error::CompilerFailure;
+use submilli_tsc_contract::typed_ast::{
+    FieldNarrowingTest, GenericArgument, Intrinsic, TypedArrayElement, TypedChainPart, TypedExpr,
+    TypedExprKind, TypedStmtKind,
+};
+use submilli_tsc_contract::{
+    DefaultValue, Diagnostic, Dispatch, ExprId, FileId, GenericParameters, MangledName, MethodSig,
+    PackageDeclaration, Param, PropertySig, Severity, Shape, Span, Type, TypeKind, TypePredicate,
+    TypeSymbol, TypedAst, ValueKind, ValueSymbol,
+};
+
+const FILE: FileId = FileId(4);
+
+const HELP: &str = "the program type checks, but it cannot be compiled to run until the lowering supports this construct";
+
+/// The typed AST of `source`, which must lower.
+fn lowered(source: &str) -> TypedAst {
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    assert!(diagnostics.is_empty(), "{source}\n{diagnostics:#?}");
+    typed_ast
+}
+
+/// The diagnostics of `source`, which must not lower.
+fn refused(source: &str) -> Vec<Diagnostic> {
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    assert!(
+        typed_ast.functions.is_empty() && typed_ast.globals.is_empty(),
+        "{source}"
+    );
+    assert!(!diagnostics.is_empty(), "{source}");
+    diagnostics
+}
+
+/// The STC0025 error of `construct` at the first `needle` of `source`.
+fn not_lowered(source: &str, needle: &str, construct: &str) -> Diagnostic {
+    let start = u32::try_from(source.find(needle).expect(needle)).unwrap();
+    let end = start + u32::try_from(needle.len()).unwrap();
+    Diagnostic {
+        severity: Severity::Error,
+        span: Span::new(FILE, start, end).unwrap(),
+        message: format!("this compiler cannot lower {construct} to the runtime's typed AST yet"),
+        help: vec![HELP.to_string()],
+        notes: Vec::new(),
+    }
+}
+
+/// The span of the first `needle` of `source`.
+fn span_of(source: &str, needle: &str) -> Span {
+    let start = u32::try_from(source.find(needle).expect(needle)).unwrap();
+    Span::new(FILE, start, start + u32::try_from(needle.len()).unwrap()).unwrap()
+}
+
+fn prelude(name: &str) -> MangledName {
+    submilli_tsc_contract::mangle::prelude(name)
+}
+
+/// Every expression of `typed_ast`, in the order it was pushed.
+fn expressions(typed_ast: &TypedAst) -> Vec<&TypedExpr> {
+    (0..typed_ast.exprs_len())
+        .map(|index| {
+            typed_ast
+                .try_expr(ExprId(u32::try_from(index).unwrap()))
+                .unwrap()
+        })
+        .collect()
+}
+
+/// The expression `id` of `typed_ast`.
+fn at(typed_ast: &TypedAst, id: ExprId) -> &TypedExpr {
+    typed_ast.try_expr(id).unwrap()
+}
+
+/// The one expression of `typed_ast` that `pick` takes.
+fn only<'t, T>(typed_ast: &'t TypedAst, pick: impl Fn(&'t TypedExpr) -> Option<T>) -> T {
+    let mut found: Vec<T> = expressions(typed_ast)
+        .into_iter()
+        .filter_map(pick)
+        .collect();
+    assert_eq!(found.len(), 1, "{:#?}", expressions(typed_ast));
+    found.remove(0)
+}
+
+fn console_type() -> Type {
+    Type::InterfaceRef {
+        mangled: prelude("Console"),
+        package: submilli_tsc_contract::Package::prelude(),
+        name: "Console".to_string(),
+        args: Vec::new(),
+    }
+}
+
+fn array_of(element: Type) -> Type {
+    Type::Array(Box::new(element))
+}
+
+// ---------------------------------------------------------------------
+// Methods, rest arguments and defaults
+// ---------------------------------------------------------------------
+
+#[test]
+fn console_log_is_a_method_call_of_the_declaring_interface_with_its_arguments_packed() {
+    let source = "function main(): number {\n  console.log(\"a\", 1);\n  return 0;\n}\n";
+    let typed_ast = lowered(source);
+    let (receiver, iface, name, args) = only(&typed_ast, |expr| match &expr.kind {
+        TypedExprKind::MethodCall {
+            receiver,
+            iface,
+            name,
+            args,
+            type_predicate: None,
+        } => Some((*receiver, iface, name, args)),
+        _ => None,
+    });
+    assert_eq!(*iface, prelude("Console"));
+    assert_eq!(
+        (name.name.as_str(), name.span),
+        ("log", span_of(source, "log"))
+    );
+    // The receiver is the prelude's value, of its interface.
+    let receiver = at(&typed_ast, receiver);
+    assert_eq!(
+        receiver.kind,
+        TypedExprKind::GlobalRef {
+            mangled: prelude("console"),
+            name: submilli_tsc_contract::Ident {
+                name: "console".to_string(),
+                span: span_of(source, "console"),
+            },
+        }
+    );
+    assert_eq!(receiver.ty, console_type());
+    // One argument per parameter: the rest parameter's array, of the
+    // call's span, holding the written arguments in order.
+    let call_span = span_of(source, "console.log(\"a\", 1)");
+    let [packed] = args.as_slice() else {
+        panic!("{args:?}");
+    };
+    let packed = at(&typed_ast, *packed);
+    assert_eq!(
+        (&packed.ty, packed.span),
+        (&array_of(Type::Unknown), call_span)
+    );
+    let TypedExprKind::ArrayLiteral {
+        elements,
+        element_ty: Type::Unknown,
+    } = &packed.kind
+    else {
+        panic!("{packed:?}");
+    };
+    let written: Vec<ExprId> = elements
+        .iter()
+        .map(|element| match element {
+            TypedArrayElement::Value(id) => *id,
+            TypedArrayElement::Spread(id) => panic!("a spread of {id:?}"),
+        })
+        .collect();
+    let kinds: Vec<&TypedExprKind> = written.iter().map(|id| &at(&typed_ast, *id).kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            &TypedExprKind::String("a".to_string()),
+            &TypedExprKind::Number(1.0)
+        ]
+    );
+    // The written arguments are the call's authored ones.
+    assert_eq!(typed_ast.authored_call_arguments(call_span), Some(&written));
+    // The array's shape, and nothing else.
+    assert_eq!(typed_ast.shapes, [Shape::Array(Box::new(Type::Unknown))]);
+}
+
+#[test]
+fn the_interface_of_a_value_has_its_runtime_test() {
+    let typed_ast = lowered("function main(): number {\n  console.log();\n  return 0;\n}\n");
+    let log = Type::Function {
+        params: vec![array_of(Type::Unknown)],
+        optional: 0,
+        ret: Box::new(Type::Void),
+        predicate: None,
+        has_rest: true,
+    };
+    let Some(FieldNarrowingTest::Interface(test)) =
+        typed_ast.runtime_type_tests.get(&console_type())
+    else {
+        panic!("{:#?}", typed_ast.runtime_type_tests);
+    };
+    assert_eq!(test.index, None);
+    assert_eq!(
+        test.members.keys().collect::<Vec<_>>(),
+        ["log"],
+        "{test:#?}"
+    );
+    let member = &test.members["log"];
+    assert_eq!(
+        (&member.ty, member.optional, member.readonly, member.method),
+        (&log, false, true, true)
+    );
+    assert_eq!(test.methods.iter().collect::<Vec<_>>(), ["log"]);
+    assert!(test.non_shape_carriers.is_empty());
+    assert!(!test.shape_allowed && !test.nullable && !test.undefined);
+    // The tests of what the interface's members hold: a function is
+    // tested as one, an array of `unknown` structurally.
+    for held in [log, array_of(Type::Unknown), Type::Unknown, Type::Void] {
+        assert_eq!(
+            typed_ast.runtime_type_tests.get(&held),
+            Some(&FieldNarrowingTest::Shape(held.clone())),
+            "{held:?}"
+        );
+    }
+}
+
+#[test]
+fn a_members_union_is_in_the_contracts_canonical_form() {
+    // The prelude declares `BigInt(value: string | number)` with its union
+    // in that order; a type is a key of the runtime tests, so a member's
+    // type is rebuilt in the canonical form, as upstream's substitution of
+    // an interface's type arguments rebuilds it.
+    let declared = Type::Union(vec![Type::String, Type::Number]);
+    let canonical = Type::union(vec![Type::String, Type::Number]);
+    assert_ne!(declared, canonical);
+    let runtime = runtime();
+    let prelude_declaration = runtime
+        .iter()
+        .find(|declaration| declaration.package_name == "submilli:prelude")
+        .unwrap();
+    let TypeKind::Interface { methods, .. } = &prelude_declaration.types["BigIntConstructor"].kind
+    else {
+        panic!();
+    };
+    assert_eq!(methods["@call"].params[0].ty, declared);
+    let typed_ast = lowered("const big = BigInt;\n");
+    let big = Type::InterfaceRef {
+        mangled: prelude("BigIntConstructor"),
+        package: submilli_tsc_contract::Package::prelude(),
+        name: "BigIntConstructor".to_string(),
+        args: Vec::new(),
+    };
+    let Some(FieldNarrowingTest::Interface(test)) = typed_ast.runtime_type_tests.get(&big) else {
+        panic!("{:#?}", typed_ast.runtime_type_tests);
+    };
+    let Type::Function { params, .. } = &test.members["@call"].ty else {
+        panic!("{test:#?}");
+    };
+    assert_eq!(params.as_slice(), std::slice::from_ref(&canonical));
+    assert_eq!(
+        typed_ast.runtime_type_tests.get(&canonical),
+        Some(&FieldNarrowingTest::Shape(canonical))
+    );
+    assert!(!typed_ast.runtime_type_tests.contains_key(&declared));
+}
+
+#[test]
+fn a_host_interface_is_carried_as_its_dispatch_says() {
+    // A file's writer is the host's own value (`Dispatch::Direct`): its
+    // carrier, and no object of its shape. A file's `Stat` is an object of
+    // its shape (`Dispatch::VTable`).
+    let source = "import { stat, writer } from \"submilli:fs\";\nconst out = writer(\"a.txt\");\nconst info = stat(\"a.txt\");\n";
+    let typed_ast = lowered(source);
+    let test_of = |name: &str| {
+        let ty = Type::InterfaceRef {
+            mangled: submilli_tsc_contract::mangle::package_symbol("submilli:fs", name),
+            package: submilli_tsc_contract::Package("submilli:fs".to_string()),
+            name: name.to_string(),
+            args: Vec::new(),
+        };
+        match typed_ast.runtime_type_tests.get(&ty) {
+            Some(FieldNarrowingTest::Interface(test)) => test.clone(),
+            other => panic!("{name}: {other:?}"),
+        }
+    };
+    let writer = test_of("FileWriter");
+    assert_eq!(
+        writer.non_shape_carriers.iter().collect::<Vec<_>>(),
+        [&submilli_tsc_contract::typed_ast::InterfaceCarrier::FsFileWriter]
+    );
+    assert!(!writer.shape_allowed);
+    assert_eq!(
+        writer
+            .methods
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["close", "writeBytes", "writeLine"]
+    );
+    let stat = test_of("Stat");
+    assert!(stat.non_shape_carriers.is_empty() && stat.shape_allowed);
+    assert_eq!(
+        stat.members.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["kind", "modifiedAt", "size"]
+    );
+    assert!(stat.methods.is_empty());
+}
+
+#[test]
+fn an_omitted_argument_is_its_parameters_default_and_the_written_ones_are_kept() {
+    let source = "function main(): number {\n  const a = \"abc\".slice(1);\n  const b = \"abc\".slice(1, 2);\n  const c = (5).toString();\n  return 0;\n}\n";
+    let typed_ast = lowered(source);
+    let calls: Vec<(&str, Span, Vec<&TypedExpr>)> = expressions(&typed_ast)
+        .into_iter()
+        .filter_map(|expr| match &expr.kind {
+            TypedExprKind::MethodCall { name, args, .. } => Some((
+                name.name.as_str(),
+                expr.span,
+                args.iter().map(|id| at(&typed_ast, *id)).collect(),
+            )),
+            _ => None,
+        })
+        .collect();
+    let [
+        (_, first, slice_from),
+        (_, second, slice),
+        (_, third, to_string),
+    ] = calls.as_slice()
+    else {
+        panic!("{calls:#?}");
+    };
+    // `slice(1)`: the end is the parameter's default, a number of the
+    // literal's own type, with the call's span.
+    let [start, end] = slice_from.as_slice() else {
+        panic!("{slice_from:#?}");
+    };
+    assert_eq!(start.kind, TypedExprKind::Number(1.0));
+    assert_eq!(
+        (&end.kind, &end.ty, end.span),
+        (
+            &TypedExprKind::Number(f64::INFINITY),
+            &Type::Number,
+            span_of(source, "\"abc\".slice(1)")
+        )
+    );
+    // The written argument alone is authored; a call that writes every
+    // argument records none.
+    let authored = typed_ast.authored_call_arguments(*first).unwrap();
+    assert_eq!(authored.len(), 1);
+    assert_eq!(at(&typed_ast, authored[0]).kind, TypedExprKind::Number(1.0));
+    assert_eq!(slice.len(), 2);
+    assert_eq!(typed_ast.authored_call_arguments(*second), None);
+    // `toString()`: the radix, and no authored argument.
+    let [radix] = to_string.as_slice() else {
+        panic!("{to_string:#?}");
+    };
+    assert_eq!(
+        (&radix.kind, &radix.ty),
+        (&TypedExprKind::Number(10.0), &Type::Number)
+    );
+    assert_eq!(typed_ast.authored_call_arguments(*third), Some(&Vec::new()));
+}
+
+#[test]
+fn a_function_of_a_package_or_a_namespace_is_a_call_of_its_mangled_name() {
+    let source = "import { v4 } from \"submilli:uuid\";\nfunction main(): number {\n  const id = v4();\n  const n = parseInt(\"7\");\n  return Math.floor(n) + Math.max(1, 2) + Math.max();\n}\n";
+    let typed_ast = lowered(source);
+    let calls: Vec<(&str, usize, &Type)> = expressions(&typed_ast)
+        .into_iter()
+        .filter_map(|expr| match &expr.kind {
+            TypedExprKind::Call {
+                mangled,
+                args,
+                type_predicate: None,
+            } => Some((mangled.as_str(), args.len(), &expr.ty)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            ("submilli:uuid#v4", 0, &Type::String),
+            // The host package's function, with its radix spliced.
+            ("submilli:number#parseInt", 2, &Type::Number),
+            ("submilli:prelude#Math#floor", 1, &Type::Number),
+            // A rest parameter's array, also of no argument.
+            ("submilli:prelude#Math#max", 1, &Type::Number),
+            ("submilli:prelude#Math#max", 1, &Type::Number),
+        ]
+    );
+    let arrays: Vec<usize> = expressions(&typed_ast)
+        .into_iter()
+        .filter_map(|expr| match &expr.kind {
+            TypedExprKind::ArrayLiteral {
+                elements,
+                element_ty: Type::Number,
+            } => Some(elements.len()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(arrays, [2, 0]);
+    assert_eq!(typed_ast.shapes, [Shape::Array(Box::new(Type::Number))]);
+    // No function of the global scope is a function of the tree.
+    assert_eq!(typed_ast.functions.len(), 1);
+}
+
+#[test]
+fn a_value_of_a_package_or_a_namespace_is_a_global_reference() {
+    let source = "function main(): number {\n  const a = NaN;\n  const b = Infinity;\n  return Math.PI;\n}\n";
+    let typed_ast = lowered(source);
+    let reads: Vec<(&str, &str, Span, Span)> = expressions(&typed_ast)
+        .into_iter()
+        .filter_map(|expr| match &expr.kind {
+            TypedExprKind::GlobalRef { mangled, name } => {
+                assert_eq!(expr.ty, Type::Number);
+                Some((mangled.as_str(), name.name.as_str(), name.span, expr.span))
+            }
+            _ => None,
+        })
+        .collect();
+    let (nan, infinity, pi) = (
+        span_of(source, "NaN"),
+        span_of(source, "Infinity"),
+        span_of(source, "PI"),
+    );
+    assert_eq!(
+        reads,
+        [
+            ("submilli:prelude#NumberConstructor#NaN", "NaN", nan, nan),
+            ("submilli:prelude#Infinity", "Infinity", infinity, infinity),
+            // A namespace's value by its own name; the read is the member's.
+            (
+                "submilli:prelude#Math#PI",
+                "PI",
+                pi,
+                span_of(source, "Math.PI")
+            ),
+        ]
+    );
+    // A value of the global scope is no global of the tree.
+    assert!(typed_ast.globals.is_empty());
+}
+
+#[test]
+fn a_property_of_an_interface_is_read_through_the_declaring_interface() {
+    let source = "function main(): number {\n  const s = \"abc\";\n  return s.length + Number.MAX_SAFE_INTEGER;\n}\n";
+    let typed_ast = lowered(source);
+    let reads: Vec<(&str, &str, &TypedExprKind)> = expressions(&typed_ast)
+        .into_iter()
+        .filter_map(|expr| match &expr.kind {
+            TypedExprKind::InterfacePropertyAccess {
+                receiver,
+                iface,
+                name,
+            } => {
+                assert_eq!(expr.ty, Type::Number);
+                Some((
+                    iface.as_str(),
+                    name.name.as_str(),
+                    &at(&typed_ast, *receiver).kind,
+                ))
+            }
+            _ => None,
+        })
+        .collect();
+    let [
+        ("submilli:prelude#String", "length", TypedExprKind::LocalRef { .. }),
+        (
+            "submilli:prelude#NumberConstructor",
+            "MAX_SAFE_INTEGER",
+            TypedExprKind::GlobalRef { mangled, .. },
+        ),
+    ] = reads.as_slice()
+    else {
+        panic!("{reads:#?}");
+    };
+    assert_eq!(*mangled, prelude("Number"));
+}
+
+#[test]
+fn a_method_whose_parameter_sits_in_the_erased_slot_boxes_its_argument() {
+    // `Number.isInteger(value: unknown)`, and `String(value?: unknown)`, a
+    // value with a call signature: its method `@call`.
+    let source = "function main(): number {\n  const a = Number.isInteger(5);\n  const b = String(5);\n  const c = String();\n  return 0;\n}\n";
+    let typed_ast = lowered(source);
+    let calls: Vec<_> = expressions(&typed_ast)
+        .into_iter()
+        .filter_map(|expr| match &expr.kind {
+            TypedExprKind::GenericMethodCall {
+                receiver,
+                iface,
+                name,
+                type_args,
+                args,
+                return_cast,
+                type_predicate: None,
+            } => {
+                assert!(type_args.is_empty() && return_cast.is_none());
+                let TypedExprKind::GlobalRef { mangled, .. } = &at(&typed_ast, *receiver).kind
+                else {
+                    panic!("{expr:?}");
+                };
+                Some((
+                    mangled.as_str(),
+                    iface.as_str(),
+                    name.name.as_str(),
+                    name.span,
+                    args.clone(),
+                    &expr.ty,
+                ))
+            }
+            _ => None,
+        })
+        .collect();
+    let [is_integer, call, bare] = calls.as_slice() else {
+        panic!("{calls:#?}");
+    };
+    assert_eq!(
+        (is_integer.0, is_integer.1, is_integer.2, is_integer.5),
+        (
+            "submilli:prelude#Number",
+            "submilli:prelude#NumberConstructor",
+            "isInteger",
+            &Type::Boolean
+        )
+    );
+    assert_eq!(is_integer.3, span_of(source, "isInteger"));
+    assert!(matches!(
+        is_integer.4.as_slice(),
+        [GenericArgument {
+            is_generic: true,
+            ..
+        }]
+    ));
+    // The call signature is the method `@call`, named at the call.
+    assert_eq!(
+        (call.0, call.1, call.2, call.3, call.5),
+        (
+            "submilli:prelude#String",
+            "submilli:prelude#StringConstructor",
+            "@call",
+            span_of(source, "String(5)"),
+            &Type::String
+        )
+    );
+    // The argument a call leaves out is the parameter's default, boxed
+    // too (`String()` is the empty string).
+    let [
+        GenericArgument {
+            expr,
+            is_generic: true,
+        },
+    ] = bare.4.as_slice()
+    else {
+        panic!("{bare:#?}");
+    };
+    let spliced = at(&typed_ast, *expr);
+    assert_eq!(
+        (&spliced.kind, &spliced.ty, spliced.span),
+        (
+            &TypedExprKind::String(String::new()),
+            &Type::String,
+            span_of(source, "String()")
+        )
+    );
+    assert_eq!(
+        typed_ast.authored_call_arguments(span_of(source, "String()")),
+        Some(&Vec::new())
+    );
+}
+
+#[test]
+fn a_method_every_value_has_is_a_method_of_the_preludes_object() {
+    // TypeScript gives every value the members of the global `Object`
+    // interface, which the prelude declares: the method's interface is
+    // `Object`, whatever the receiver's own.
+    let source = "function f(): number {\n  return 1;\n}\nconst a = console.toString();\nconst b = f.toString();\n";
+    let typed_ast = lowered(source);
+    let calls: Vec<(&str, &Type)> = expressions(&typed_ast)
+        .into_iter()
+        .filter_map(|expr| match &expr.kind {
+            TypedExprKind::MethodCall {
+                receiver,
+                iface,
+                name,
+                ..
+            } => {
+                assert_eq!(name.name, "toString");
+                assert_eq!(expr.ty, Type::String);
+                Some((iface.as_str(), &at(&typed_ast, *receiver).ty))
+            }
+            _ => None,
+        })
+        .collect();
+    let function = Type::Function {
+        params: Vec::new(),
+        optional: 0,
+        ret: Box::new(Type::Number),
+        predicate: None,
+        has_rest: false,
+    };
+    assert_eq!(
+        calls,
+        [
+            ("submilli:prelude#Object", &console_type()),
+            ("submilli:prelude#Object", &function),
+        ]
+    );
+}
+
+#[test]
+fn a_binding_that_holds_a_callable_value_is_called_through_its_interface() {
+    // `const S = String` and a parameter of the constructor's interface:
+    // a call of the binding is the interface's `@call` on its read.
+    let source = "const S = String;\nfunction f(N: NumberConstructor): number {\n  return N(\"4\");\n}\nconst t = S(1);\n";
+    let typed_ast = lowered(source);
+    let calls: Vec<(&str, &str, &TypedExprKind)> = expressions(&typed_ast)
+        .into_iter()
+        .filter_map(|expr| match &expr.kind {
+            TypedExprKind::GenericMethodCall {
+                receiver,
+                iface,
+                name,
+                ..
+            } => Some((
+                iface.as_str(),
+                name.name.as_str(),
+                &at(&typed_ast, *receiver).kind,
+            )),
+            _ => None,
+        })
+        .collect();
+    let [
+        ("submilli:prelude#StringConstructor", "@call", TypedExprKind::GlobalRef { mangled, .. }),
+        ("submilli:prelude#NumberConstructor", "@call", TypedExprKind::LocalRef { ident, .. }),
+    ] = calls.as_slice()
+    else {
+        panic!("{calls:#?}");
+    };
+    assert_eq!((mangled.as_str(), ident.name.as_str()), ("main#S", "N"));
+}
+
+// ---------------------------------------------------------------------
+// Intrinsics
+// ---------------------------------------------------------------------
+
+#[test]
+fn the_intrinsics_are_intrinsic_calls() {
+    let source = "function main(): number {\n  assert(1 < 2);\n  assert(1 < 2, \"ordered\");\n  const text = JSON.stringify(1.5);\n  const value = JSON.parse(text);\n  return 0;\n}\n";
+    let typed_ast = lowered(source);
+    let calls: Vec<(Intrinsic, Vec<&TypedExpr>, &Type, Span)> = expressions(&typed_ast)
+        .into_iter()
+        .filter_map(|expr| match &expr.kind {
+            TypedExprKind::IntrinsicCall { kind, args } => Some((
+                *kind,
+                args.iter().map(|id| at(&typed_ast, *id)).collect(),
+                &expr.ty,
+                expr.span,
+            )),
+            _ => None,
+        })
+        .collect();
+    let [bare, with_message, stringify, parse] = calls.as_slice() else {
+        panic!("{calls:#?}");
+    };
+    // The message a call leaves out is the default, at the call.
+    assert_eq!((bare.0, bare.2), (Intrinsic::Assert, &Type::Void));
+    let [_, message] = bare.1.as_slice() else {
+        panic!("{bare:#?}");
+    };
+    assert_eq!(
+        (&message.kind, &message.ty, message.span),
+        (
+            &TypedExprKind::String("assertion failed".to_string()),
+            &Type::String,
+            span_of(source, "assert(1 < 2)")
+        )
+    );
+    assert_eq!(typed_ast.authored_call_arguments(bare.3).unwrap().len(), 1);
+    assert_eq!(with_message.0, Intrinsic::Assert);
+    assert_eq!(
+        with_message.1[1].kind,
+        TypedExprKind::String("ordered".to_string())
+    );
+    assert_eq!(typed_ast.authored_call_arguments(with_message.3), None);
+    assert_eq!(
+        (stringify.0, stringify.1.len(), stringify.2),
+        (Intrinsic::JsonStringify, 1, &Type::String)
+    );
+    assert_eq!(
+        (parse.0, parse.1.len(), parse.2),
+        (Intrinsic::JsonParse, 1, &Type::Unknown)
+    );
+}
+
+#[test]
+fn json_stringify_takes_a_value_that_may_have_a_json_text() {
+    let source = "function show<T>(x: T): string {\n  return JSON.stringify(x);\n}\nfunction main(): number {\n  const u = JSON.parse(\"1\");\n  const a = JSON.stringify(u);\n  const b = JSON.stringify(console);\n  const c = JSON.stringify(\"text\");\n  return 0;\n}\n";
+    let typed_ast = lowered(source);
+    let values: Vec<&Type> = expressions(&typed_ast)
+        .into_iter()
+        .filter_map(|expr| match &expr.kind {
+            TypedExprKind::IntrinsicCall {
+                kind: Intrinsic::JsonStringify,
+                args,
+            } => {
+                assert_eq!((args.len(), &expr.ty), (1, &Type::String));
+                Some(&at(&typed_ast, args[0]).ty)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        values,
+        [
+            &Type::TypeVar("T".to_string()),
+            &Type::Unknown,
+            &console_type(),
+            &Type::StringLiteral("text".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn json_stringify_takes_a_value_that_has_no_json_text() {
+    // JavaScript gives `undefined` for a function, which a constructor
+    // is, at the type `string` TypeScript gives the call (row
+    // `json-stringify-result`): the call lowers as any other, with the
+    // value's own type. (The back end at the pin stops such a program:
+    // row `json-stringify-undefined`, parity script 96.)
+    let function = Type::Function {
+        params: Vec::new(),
+        optional: 0,
+        ret: Box::new(Type::Void),
+        predicate: None,
+        has_rest: false,
+    };
+    let string_constructor = Type::prelude_interface("StringConstructor", Vec::new());
+    let parameter = Type::TypeVar("T".to_string());
+    for (statement, value) in [
+        (
+            "function f(): void {}\nconst s = JSON.stringify(f);",
+            &function,
+        ),
+        ("const s = JSON.stringify(Number);", &number_constructor()),
+        (
+            "const c = String;\nconst s = JSON.stringify(c);",
+            &string_constructor,
+        ),
+        (
+            "function f<T extends NumberConstructor>(x: T): string {\n  return JSON.stringify(x);\n}",
+            &parameter,
+        ),
+        (
+            "function f<T extends () => void>(x: T): string {\n  return JSON.stringify((x));\n}",
+            &parameter,
+        ),
+        (
+            "function f<T extends U, U extends () => void>(x: T): string {\n  return JSON.stringify(x);\n}",
+            &parameter,
+        ),
+        // A value of the type `void` may be any value (a function typed
+        // `() => void` may return one).
+        (
+            "function f(): void {}\nconst s = JSON.stringify(f());",
+            &Type::Void,
+        ),
+    ] {
+        let typed_ast = lowered(&format!("{statement}\n"));
+        let (argument, ty) = only(&typed_ast, |expr| match &expr.kind {
+            TypedExprKind::IntrinsicCall {
+                kind: Intrinsic::JsonStringify,
+                args,
+            } => Some((args[0], &expr.ty)),
+            _ => None,
+        });
+        assert_eq!(
+            (&at(&typed_ast, argument).ty, ty),
+            (value, &Type::String),
+            "{statement}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------
+// Imports
+// ---------------------------------------------------------------------
+
+#[test]
+fn an_import_of_a_package_is_among_the_trees_imported_packages() {
+    let imported = |source: &str| -> Vec<String> {
+        let typed_ast = lowered(source);
+        // An import is no statement.
+        assert!(typed_ast.top_level_statements.is_empty(), "{source}");
+        typed_ast.imported_packages.into_iter().collect()
+    };
+    let main = "function main(): number {\n  return 0;\n}\n";
+    assert_eq!(
+        imported(&format!(
+            "import {{ v4 }} from \"submilli:uuid\";\nimport * as url from \"submilli:url\";\nimport fs from \"submilli:fs\";\nimport type {{ URL }} from \"submilli:url\";\n{main}"
+        )),
+        ["submilli:fs", "submilli:url", "submilli:uuid"]
+    );
+    // A forgiven import of a prelude namespace names no package (row
+    // `prelude-import-noop`), and its name is the global.
+    let source = "import { Math } from \"std:math\";\nfunction main(): number {\n  return Math.floor(1.5);\n}\n";
+    assert_eq!(imported(source), [] as [String; 0]);
+    assert_eq!(imported(main), [] as [String; 0]);
+}
+
+#[test]
+fn an_imported_name_is_read_through_its_import() {
+    // A named import, an aliased one, a namespace import and a default
+    // import (the package's namespace, O-74) name the same function.
+    for (import, call) in [
+        ("import { validate } from \"submilli:uuid\";", "validate"),
+        ("import { validate as ok } from \"submilli:uuid\";", "ok"),
+        ("import * as uuid from \"submilli:uuid\";", "uuid.validate"),
+        ("import uuid from \"submilli:uuid\";", "uuid.validate"),
+    ] {
+        let source =
+            format!("{import}\nfunction main(): boolean {{\n  return {call}(\"x\");\n}}\n");
+        let typed_ast = lowered(&source);
+        let mangled = only(&typed_ast, |expr| match &expr.kind {
+            TypedExprKind::Call { mangled, .. } => Some(mangled.as_str()),
+            _ => None,
+        });
+        assert_eq!(mangled, "submilli:uuid#validate", "{import}");
+    }
+}
+
+// ---------------------------------------------------------------------
+// Generic functions
+// ---------------------------------------------------------------------
+
+#[test]
+fn a_generic_function_keeps_its_type_parameters_and_its_calls_their_arguments() {
+    let source = "function pair<A, B extends string>(a: A, b: B, n: number): A {\n  const kept = a;\n  return kept;\n}\nfunction main(): number {\n  const x = pair(1, \"s\", 2);\n  const y = pair<boolean, string>(true, \"t\", 3);\n  return x;\n}\n";
+    let typed_ast = lowered(source);
+    let pair = &typed_ast.functions[0];
+    assert_eq!(pair.generics.names, ["A", "B"]);
+    assert_eq!(
+        *pair.generics.constraints,
+        BTreeMap::from([("B".to_string(), Type::String)])
+    );
+    let var = |name: &str| Type::TypeVar(name.to_string());
+    let params: Vec<&Type> = pair.params.iter().map(|param| &param.ty).collect();
+    assert_eq!(params, [&var("A"), &var("B"), &Type::Number]);
+    assert_eq!(pair.return_type, var("A"));
+    // The body's values of a type parameter have its type.
+    let TypedStmtKind::Block(statements) = &typed_ast.try_stmt(pair.body).unwrap().kind else {
+        panic!();
+    };
+    let TypedStmtKind::Const { ty, .. } = &typed_ast.try_stmt(statements[0]).unwrap().kind else {
+        panic!();
+    };
+    assert_eq!(*ty, var("A"));
+    // A type parameter's test is its representation.
+    assert_eq!(
+        typed_ast.runtime_type_tests.get(&var("A")),
+        Some(&FieldNarrowingTest::Representation)
+    );
+    let calls: Vec<_> = expressions(&typed_ast)
+        .into_iter()
+        .filter_map(|expr| match &expr.kind {
+            TypedExprKind::GenericCall {
+                mangled,
+                type_args,
+                args,
+                return_cast,
+                type_predicate: None,
+            } => Some((
+                mangled.as_str(),
+                type_args.clone(),
+                args.iter().map(|arg| arg.is_generic).collect::<Vec<_>>(),
+                return_cast.clone(),
+                expr.ty.clone(),
+            )),
+            _ => None,
+        })
+        .collect();
+    let one = Type::NumberLiteral(submilli_tsc_contract::types::LiteralF64(1.0));
+    assert_eq!(
+        calls,
+        [
+            (
+                "main#pair",
+                // The type arguments the checker inferred, in the
+                // parameters' order.
+                vec![one.clone(), Type::StringLiteral("s".to_string())],
+                // An argument of a type parameter is boxed; a `number` is
+                // not.
+                vec![true, true, false],
+                // The result, a type parameter's, is cast to the call's.
+                Some(one.clone()),
+                one,
+            ),
+            (
+                "main#pair",
+                // The type arguments the call writes.
+                vec![Type::Boolean, Type::String],
+                vec![true, true, false],
+                Some(Type::Boolean),
+                Type::Boolean,
+            ),
+        ]
+    );
+    // Each type argument has its runtime test.
+    for argument in [Type::Boolean, Type::StringLiteral("s".to_string())] {
+        assert!(typed_ast.runtime_type_tests.contains_key(&argument));
+    }
+}
+
+#[test]
+fn a_generic_call_of_a_concrete_result_has_no_return_cast() {
+    let source = "function size<T extends string>(x: T): number {\n  return 1;\n}\nfunction inner<T>(x: T): T {\n  return x;\n}\nfunction outer<U>(x: U): U {\n  return inner(x);\n}\nfunction main(): number {\n  return size(\"abc\");\n}\n";
+    let typed_ast = lowered(source);
+    let calls: Vec<_> = expressions(&typed_ast)
+        .into_iter()
+        .filter_map(|expr| match &expr.kind {
+            TypedExprKind::GenericCall {
+                mangled,
+                type_args,
+                return_cast,
+                ..
+            } => Some((mangled.as_str(), type_args.clone(), return_cast.clone())),
+            _ => None,
+        })
+        .collect();
+    let var = Type::TypeVar("U".to_string());
+    assert_eq!(
+        calls,
+        [
+            // A call inside a generic function passes its own type
+            // parameter on.
+            ("main#inner", vec![var.clone()], Some(var)),
+            (
+                "main#size",
+                vec![Type::StringLiteral("abc".to_string())],
+                None
+            ),
+        ]
+    );
+}
+
+// ---------------------------------------------------------------------
+// A member through a type parameter's bound
+// ---------------------------------------------------------------------
+
+fn refined(bound: Type) -> Type {
+    Type::Refined {
+        original: Box::new(Type::TypeVar("T".to_string())),
+        ty: Box::new(bound),
+    }
+}
+
+#[test]
+fn a_member_through_a_bound_reads_the_value_as_its_bound() {
+    let source = "function size<T extends string>(x: T): number {\n  return x.length;\n}\nfunction fixed<T extends number>(x: T): string {\n  return (x).toFixed(1);\n}\n";
+    let typed_ast = lowered(source);
+    let views: Vec<(&TypedExprKind, &Type, Span)> = expressions(&typed_ast)
+        .into_iter()
+        .filter_map(|expr| match &expr.kind {
+            TypedExprKind::Cast {
+                value,
+                target_ty,
+                check: None,
+            } => {
+                assert_eq!(*target_ty, expr.ty);
+                Some((&at(&typed_ast, *value).kind, &expr.ty, expr.span))
+            }
+            _ => None,
+        })
+        .collect();
+    let (of_string, of_number) = (refined(Type::String), refined(Type::Number));
+    let [
+        (TypedExprKind::LocalRef { .. }, first, first_span),
+        (TypedExprKind::LocalRef { .. }, second, second_span),
+    ] = views.as_slice()
+    else {
+        panic!("{views:#?}");
+    };
+    assert_eq!((*first, *second), (&of_string, &of_number));
+    assert_eq!(
+        (*first_span, *second_span),
+        (span_of(source, "x."), span_of(source, "x)")).map_spans(|span| Span::new(
+            FILE,
+            span.start,
+            span.end - 1
+        )
+        .unwrap())
+    );
+    // The member is the bound's interface's, read from the view.
+    let property = only(&typed_ast, |expr| match &expr.kind {
+        TypedExprKind::InterfacePropertyAccess {
+            receiver, iface, ..
+        } => Some((&at(&typed_ast, *receiver).ty, iface.as_str())),
+        _ => None,
+    });
+    assert_eq!(property, (&of_string, "submilli:prelude#String"));
+    let method = only(&typed_ast, |expr| match &expr.kind {
+        TypedExprKind::MethodCall {
+            receiver, iface, ..
+        } => Some((&at(&typed_ast, *receiver).ty, iface.as_str())),
+        _ => None,
+    });
+    assert_eq!(method, (&of_number, "submilli:prelude#Number"));
+    // A view's runtime test is its bound's.
+    assert!(typed_ast.runtime_type_tests.contains_key(&Type::String));
+    assert!(!typed_ast.runtime_type_tests.contains_key(&of_string));
+}
+
+/// A pair of spans, each mapped.
+trait MapSpans {
+    fn map_spans(self, map: impl Fn(Span) -> Span) -> Self;
+}
+
+impl MapSpans for (Span, Span) {
+    fn map_spans(self, map: impl Fn(Span) -> Span) -> Self {
+        (map(self.0), map(self.1))
+    }
+}
+
+#[test]
+fn an_optional_property_read_through_a_bound_is_a_chain_through_its_constraint() {
+    let source = "function size<T extends string>(x: T): number {\n  return x?.length;\n}\n";
+    let typed_ast = lowered(source);
+    let (base, parts, ty) = only(&typed_ast, |expr| match &expr.kind {
+        TypedExprKind::OptionalChain { base, parts } => Some((*base, parts, &expr.ty)),
+        _ => None,
+    });
+    assert_eq!(*ty, Type::Number);
+    let base = at(&typed_ast, base);
+    assert!(matches!(base.kind, TypedExprKind::LocalRef { .. }));
+    assert_eq!(base.ty, Type::TypeVar("T".to_string()));
+    let length = span_of(source, "length");
+    assert_eq!(
+        *parts,
+        [
+            // The view through the bound, then the property, which never
+            // short-circuits: the bound holds no null or undefined.
+            TypedChainPart::Constraint {
+                result_ty: refined(Type::String),
+                span: length,
+            },
+            TypedChainPart::InterfaceProperty {
+                iface: prelude("String"),
+                name: submilli_tsc_contract::Ident {
+                    name: "length".to_string(),
+                    span: length,
+                },
+                optional: false,
+                result_ty: Type::Number,
+                span: length,
+            },
+        ]
+    );
+}
+
+fn number_constructor() -> Type {
+    Type::InterfaceRef {
+        mangled: prelude("NumberConstructor"),
+        package: submilli_tsc_contract::Package::prelude(),
+        name: "NumberConstructor".to_string(),
+        args: Vec::new(),
+    }
+}
+
+#[test]
+fn a_property_of_a_static_interface_is_a_constant_read_from_a_name() {
+    // The property is a constant named by the interface, read from a
+    // local, a global, or the view of one through its bound. With `?.`
+    // the read is the same: a bound holds no `null` or `undefined`, and
+    // the contract has no chain part of a constant.
+    let source = "function nums(): NumberConstructor {\n  return Number;\n}\nfunction f<T extends NumberConstructor>(n: T): number {\n  const c = nums();\n  return c.EPSILON + (n).MAX_SAFE_INTEGER + n?.NaN + Number.MAX_VALUE;\n}\n";
+    let typed_ast = lowered(source);
+    let reads: Vec<(&str, &str, &TypedExpr)> = expressions(&typed_ast)
+        .into_iter()
+        .filter_map(|expr| match &expr.kind {
+            TypedExprKind::InterfacePropertyAccess {
+                receiver,
+                iface,
+                name,
+            } => Some((
+                iface.as_str(),
+                name.name.as_str(),
+                at(&typed_ast, *receiver),
+            )),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        reads
+            .iter()
+            .all(|(iface, ..)| *iface == "submilli:prelude#NumberConstructor"),
+        "{reads:#?}"
+    );
+    let [
+        (_, "EPSILON", local),
+        (_, "MAX_SAFE_INTEGER", view),
+        (_, "NaN", chained),
+        (_, "MAX_VALUE", global),
+    ] = reads.as_slice()
+    else {
+        panic!("{reads:#?}");
+    };
+    assert!(matches!(local.kind, TypedExprKind::LocalRef { .. }));
+    assert!(matches!(global.kind, TypedExprKind::GlobalRef { .. }));
+    for through_bound in [view, chained] {
+        let TypedExprKind::Cast {
+            value, check: None, ..
+        } = &through_bound.kind
+        else {
+            panic!("{through_bound:#?}");
+        };
+        assert!(matches!(
+            at(&typed_ast, *value).kind,
+            TypedExprKind::LocalRef { .. }
+        ));
+        assert_eq!(through_bound.ty, refined(number_constructor()));
+    }
+    assert!(
+        expressions(&typed_ast)
+            .iter()
+            .all(|expr| !matches!(expr.kind, TypedExprKind::OptionalChain { .. }))
+    );
+}
+
+#[test]
+fn a_property_read_from_a_computed_value_keeps_the_value() {
+    // The receiver of a property is the value's expression, whatever
+    // computes it and whatever the interface's dispatch: a constant of an
+    // interface of static dispatch too. (The back end at the pin does not
+    // evaluate such a receiver: row `static-property-receiver`, parity
+    // script 94.)
+    let functions = "function nums(): NumberConstructor {\n  return Number;\n}\nfunction show<T>(x: T): T {\n  return x;\n}\n";
+    let receiver_of = |statement: &str| {
+        let typed_ast = lowered(&format!("{functions}{statement}\n"));
+        let receiver = only(&typed_ast, |expr| match &expr.kind {
+            TypedExprKind::InterfacePropertyAccess {
+                receiver, iface, ..
+            } => {
+                assert_eq!(iface.as_str(), "submilli:prelude#NumberConstructor");
+                Some(*receiver)
+            }
+            _ => None,
+        });
+        // Through a bound, the value under its view.
+        let viewed = match &at(&typed_ast, receiver).kind {
+            TypedExprKind::Cast {
+                value, check: None, ..
+            } => *value,
+            _ => receiver,
+        };
+        (at(&typed_ast, viewed).kind.clone(), viewed != receiver)
+    };
+    for (statement, through_bound) in [
+        ("const m = nums().MAX_SAFE_INTEGER;", false),
+        ("const m = (nums()).EPSILON;", false),
+        (
+            "function f<T extends NumberConstructor>(n: T): number {\n  return show(n).NaN;\n}",
+            true,
+        ),
+        (
+            "function f<T extends NumberConstructor>(n: T): number {\n  return show(n)?.NaN;\n}",
+            true,
+        ),
+    ] {
+        let (kind, viewed) = receiver_of(statement);
+        assert!(
+            matches!(
+                kind,
+                TypedExprKind::Call { .. } | TypedExprKind::GenericCall { .. }
+            ),
+            "{statement}: {kind:#?}"
+        );
+        assert_eq!(viewed, through_bound, "{statement}");
+    }
+    // A getter is read from the value too.
+    let typed_ast =
+        lowered("function text(): string {\n  return \"a\";\n}\nconst n = text().length;\n");
+    let receiver = only(&typed_ast, |expr| match &expr.kind {
+        TypedExprKind::InterfacePropertyAccess { receiver, .. } => Some(*receiver),
+        _ => None,
+    });
+    assert!(matches!(
+        at(&typed_ast, receiver).kind,
+        TypedExprKind::Call { .. }
+    ));
+}
+
+// ---------------------------------------------------------------------
+// Refusals
+// ---------------------------------------------------------------------
+
+/// One program per refusal guard of the global scope's lowering, each of
+/// which type checks: the source, the refused construct's text and its
+/// phrase (an empty needle: the program lowers).
+const GUARDS: [(&str, &str, &str); 43] = [
+    // A function, a namespace and an intrinsic are named, not read.
+    (
+        "const f = parseInt;\n",
+        "parseInt",
+        "the reference to `parseInt`",
+    ),
+    ("const a = assert;\n", "assert", "the reference to `assert`"),
+    ("const j = JSON;\n", "JSON", "the reference to `JSON`"),
+    (
+        "const f = Math.floor;\n",
+        "Math.floor",
+        "the reference to `Math.floor`",
+    ),
+    (
+        "const f = \"a\".toUpperCase;\n",
+        "\"a\".toUpperCase",
+        "the method `\"a\".toUpperCase`",
+    ),
+    (
+        "const p = JSON.parse;\n",
+        "JSON.parse",
+        "the reference to `JSON.parse`",
+    ),
+    // A namespace's member is named by a name: any other left side would
+    // not be evaluated.
+    (
+        "function g(): number {\n  return 1;\n}\nconst x = (g(), Math).floor(1.5);\n",
+        "(g(), Math).floor(1.5)",
+        "a call of a callee that is not a name",
+    ),
+    (
+        "function g(): number {\n  return 1;\n}\nconst x = (g(), Math).PI;\n",
+        "(g(), Math).PI",
+        "the reference to `(g(), Math).PI`",
+    ),
+    (
+        "function g(): number {\n  return 1;\n}\nconst x = (g(), JSON).parse(\"1\");\n",
+        "(g(), JSON).parse(\"1\")",
+        "a call of a callee that is not a name",
+    ),
+    (
+        "const x = (Math.floor)(1.5);\n",
+        "(Math.floor)(1.5)",
+        "a call of a callee that is not a name",
+    ),
+    // A method in parentheses is no value with a call signature.
+    (
+        "const t = (\"a\".trim)();\n",
+        "(\"a\".trim)()",
+        "a call of a callee that is not a name",
+    ),
+    // A result the subset has no type for.
+    (
+        "const parts = \"a,b\".split(\",\");\n",
+        "\"a,b\".split(\",\")",
+        "the type `string[]`",
+    ),
+    (
+        "const c = \"abc\".at(0);\n",
+        "\"abc\".at(0)",
+        "the type `string | undefined`",
+    ),
+    // An interface whose declaration does not decide its runtime test.
+    ("const m = Map;\n", "Map", "the type `MapConstructor`"),
+    (
+        "function f(s: String): number {\n  return 1;\n}\n",
+        "String",
+        "the type `String`",
+    ),
+    // A class of the global scope is no interface.
+    (
+        "function f(e: Error): number {\n  return 1;\n}\n",
+        "Error",
+        "the type `Error`",
+    ),
+    // An interface with type parameters is INT-005's.
+    (
+        "function f(m: Map<string, number>): number {\n  return 1;\n}\n",
+        "Map<string, number>",
+        "the type `Map<string, number>`",
+    ),
+    // The intrinsics.
+    (
+        "const s = JSON.stringify(1, null, 2);\n",
+        "JSON.stringify(1, null, 2)",
+        "`JSON.stringify` with a replacer or an indent",
+    ),
+    // A value of a type parameter is called through its bound (INT-006):
+    // the callee is a name.
+    (
+        "function first<T extends (n: number) => number>(f: T): number {\n  return f(1);\n}\n",
+        "f(1)",
+        "a call of a value of type `T`",
+    ),
+    (
+        "function g(): number {\n  return 1;\n}\nconst x = (g)();\n",
+        "(g)()",
+        "a call of a callee that is not a name",
+    ),
+    // `?.` but a property read through a type parameter's bound.
+    (
+        "function f(s: string): number {\n  return s?.length;\n}\n",
+        "s?.length",
+        "an optional chain",
+    ),
+    (
+        "function f(s: string): string {\n  return s?.trim();\n}\n",
+        "s?.trim()",
+        "an optional chain",
+    ),
+    (
+        "function f<T extends string>(x: T): string {\n  return x?.trim();\n}\n",
+        "x?.trim()",
+        "an optional chain",
+    ),
+    // The values of the global scope's types are not compared or tested
+    // for truth yet.
+    (
+        "const u = JSON.parse(\"1\");\nfunction f(): boolean {\n  return u === 1;\n}\n",
+        "u === 1",
+        "the operator `===` on `unknown` and `1`",
+    ),
+    (
+        "const u = JSON.parse(\"1\");\nfunction f(): boolean {\n  return 1 === u;\n}\n",
+        "1 === u",
+        "the operator `===` on `1` and `unknown`",
+    ),
+    (
+        "function f<T>(a: T, b: T): boolean {\n  return a !== b;\n}\n",
+        "a !== b",
+        "the operator `!==` on `T` and `T`",
+    ),
+    (
+        "const u = JSON.parse(\"1\");\nfunction f(): number {\n  if (u) {\n    return 1;\n  }\n  return 0;\n}\n",
+        "u|) {",
+        "a condition of type `unknown`",
+    ),
+    (
+        "function f<T>(x: T): number {\n  while (x) {\n    return 1;\n  }\n  return 0;\n}\n",
+        "x|)",
+        "a condition of type `T`",
+    ),
+    (
+        "function f(): number {\n  if (console) {\n    return 1;\n  }\n  return 0;\n}\n",
+        "console|) {",
+        "a condition of type `Console`",
+    ),
+    // Beside them: a condition and a comparison of the first lowering's
+    // types.
+    (
+        "function f(s: string): number {\n  if (s.length === 3) {\n    return 1;\n  }\n  while (s.includes(\"a\")) {\n    return 2;\n  }\n  return 0;\n}\n",
+        "",
+        "",
+    ),
+    // A generic function's type, type parameters and type arguments
+    // outside the subset.
+    (
+        "function id<T>(x: T): T {\n  return x;\n}\nconst g = id;\n",
+        "id|;",
+        "the type `<T>(x: T) => T`",
+    ),
+    (
+        "function pick<T>(a: T, b: T): T {\n  return a;\n}\nconst p = pick(1, 2);\n",
+        "pick(1, 2)",
+        "the type `1 | 2`",
+    ),
+    (
+        "function f<T extends { length: number }>(x: T): number {\n  return 1;\n}\n",
+        "{ length: number }",
+        "the type `{ length: number; }`",
+    ),
+    (
+        "function f<T extends string, U extends T>(x: U): number {\n  return x.length;\n}\n",
+        "x|.length",
+        "the type `T`",
+    ),
+    (
+        "function f<T extends string, U extends T>(x: U): number {\n  return x?.length;\n}\n",
+        "x|?.length",
+        "the type `T`",
+    ),
+    // A generic function is called with one argument per parameter, as
+    // any function of the script.
+    (
+        "function id<T>(x: T): T {\n  return x;\n}\nfunction main(): number {\n  return id(id(1));\n}\n",
+        "",
+        "",
+    ),
+    // A type parameter of a declaration the script does not lower.
+    (
+        "function outer(): number {\n  function inner<T>(x: T): T {\n    return x;\n  }\n  return 1;\n}\n",
+        "function inner<T>(x: T): T {\n    return x;\n  }",
+        "a `FunctionDeclaration`",
+    ),
+    // A member the checker reads through an index signature.
+    (
+        "function f(s: string): string {\n  return s[0];\n}\n",
+        "s[0]",
+        "an `ElementAccessExpression`",
+    ),
+    // An argument refused is the call's one error.
+    (
+        "console.log(`a`);\n",
+        "`a`",
+        "a `NoSubstitutionTemplateLiteral`",
+    ),
+    (
+        "const n = Math.max(1, [2].length);\n",
+        "[2]",
+        "an `ArrayLiteralExpression`",
+    ),
+    (
+        "const n = parseInt(`1`);\n",
+        "`1`",
+        "a `NoSubstitutionTemplateLiteral`",
+    ),
+    (
+        "function id<T>(x: T): T {\n  return x;\n}\nconst n = id(`1`);\n",
+        "`1`",
+        "a `NoSubstitutionTemplateLiteral`",
+    ),
+    // A receiver refused is the member's one error.
+    (
+        "const n = `a`.length;\n",
+        "`a`",
+        "a `NoSubstitutionTemplateLiteral`",
+    ),
+];
+
+#[test]
+fn each_construct_beside_the_global_scopes_lowering_is_refused_at_its_guard() {
+    for (source, needle, construct) in GUARDS {
+        if needle.is_empty() {
+            lowered(source);
+            continue;
+        }
+        // A needle `text|context` is the `text` followed by `context`.
+        let (text, context) = needle.split_once('|').unwrap_or((needle, ""));
+        let start = source.find(&format!("{text}{context}")).expect(needle);
+        let mut expected = not_lowered(source, text, construct);
+        expected.span = Span::new(
+            FILE,
+            u32::try_from(start).unwrap(),
+            u32::try_from(start + text.len()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(refused(source), [expected], "{source}");
+    }
+}
+
+#[test]
+fn a_read_of_the_global_scope_the_checker_narrowed_is_refused() {
+    // The declaration gives the read's type; the checker's narrowed type
+    // differs (D-157).
+    for (source, read, narrowed) in [
+        (
+            "function f(s: string): number {\n  if (s.length === 3) {\n    return s.length;\n  }\n  return 0;\n}\n",
+            "s.length",
+            "3",
+        ),
+        (
+            "function f(): number {\n  if (Math.PI === 3) {\n    return Math.PI;\n  }\n  return 0;\n}\n",
+            "Math.PI",
+            "3",
+        ),
+        (
+            "function f(): number {\n  if (Infinity === 1) {\n    return Infinity;\n  }\n  return 0;\n}\n",
+            "Infinity",
+            "1",
+        ),
+    ] {
+        let at = source.rfind(read).unwrap();
+        let span = Span::new(
+            FILE,
+            u32::try_from(at).unwrap(),
+            u32::try_from(at + read.len()).unwrap(),
+        )
+        .unwrap();
+        let mut expected = not_lowered(source, read, &format!("the narrowing of `{read}`"));
+        expected.span = span;
+        expected.notes = vec![(
+            span,
+            format!(
+                "the type checker narrows `{read}` to `{narrowed}` here; it is declared `number`"
+            ),
+        )];
+        assert_eq!(refused(source), [expected], "{source}");
+    }
+}
+
+// ---------------------------------------------------------------------
+// Declarations a caller supplies
+// ---------------------------------------------------------------------
+
+const KIT: &str = "@acme/kit";
+
+fn kit_name(name: &str) -> MangledName {
+    submilli_tsc_contract::mangle::package_symbol(KIT, name)
+}
+
+fn function(name: &str, params: Vec<Param>, ret: Type) -> (String, ValueSymbol) {
+    function_of(name, GenericParameters::default(), params, ret, None)
+}
+
+fn function_of(
+    name: &str,
+    generics: GenericParameters,
+    params: Vec<Param>,
+    ret: Type,
+    type_predicate: Option<TypePredicate>,
+) -> (String, ValueSymbol) {
+    (
+        name.to_string(),
+        ValueSymbol {
+            name: name.to_string(),
+            mangled_name: kit_name(name),
+            declaration_span: Span::at(FileId(0)),
+            kind: ValueKind::Function {
+                generics,
+                params,
+                ret,
+                type_predicate,
+                doc: None,
+            },
+        },
+    )
+}
+
+fn method(params: Vec<Param>, ret: Type) -> MethodSig {
+    MethodSig {
+        optional: false,
+        generics: GenericParameters::default(),
+        params,
+        ret,
+        predicate: None,
+        doc: None,
+    }
+}
+
+fn interface(
+    name: &str,
+    methods: Vec<(&str, MethodSig)>,
+    properties: Vec<(&str, Type)>,
+) -> (String, TypeSymbol) {
+    (
+        name.to_string(),
+        TypeSymbol {
+            name: name.to_string(),
+            mangled_name: kit_name(name),
+            declaration_span: Span::at(FileId(0)),
+            kind: TypeKind::Interface {
+                generics: GenericParameters::default(),
+                methods: methods
+                    .into_iter()
+                    .map(|(name, sig)| (name.to_string(), sig))
+                    .collect(),
+                properties: properties
+                    .into_iter()
+                    .map(|(name, ty)| {
+                        (
+                            name.to_string(),
+                            PropertySig {
+                                ty,
+                                readonly: true,
+                                optional: false,
+                                intrinsic: false,
+                                doc: None,
+                            },
+                        )
+                    })
+                    .collect(),
+                index: None,
+                dispatch: Dispatch::VTable,
+                doc: None,
+            },
+        },
+    )
+}
+
+/// `Indexed`: an interface with a member and an index signature.
+fn indexed() -> (String, TypeSymbol) {
+    let (name, mut symbol) = interface("Indexed", Vec::new(), vec![("kind", Type::String)]);
+    if let TypeKind::Interface { index, .. } = &mut symbol.kind {
+        *index = Some(submilli_tsc_contract::IndexSignature {
+            string_keyof_includes_number: false,
+            key: Box::new(Type::String),
+            value: Box::new(Type::String),
+            readonly: false,
+        });
+    }
+    (name, symbol)
+}
+
+/// The type alias `Id` of `string`, as a declaration names it.
+fn id_alias() -> Type {
+    Type::Alias {
+        mangled: kit_name("Id"),
+        package: submilli_tsc_contract::Package(KIT.to_string()),
+        name: "Id".to_string(),
+        args: Vec::new(),
+        ty: Box::new(Type::String),
+    }
+}
+
+/// The declaration of the alias `Id`.
+fn alias() -> (String, TypeSymbol) {
+    (
+        "Id".to_string(),
+        TypeSymbol {
+            name: "Id".to_string(),
+            mangled_name: kit_name("Id"),
+            declaration_span: Span::at(FileId(0)),
+            kind: TypeKind::Alias {
+                generics: GenericParameters::default(),
+                ty: Type::String,
+                doc: None,
+            },
+        },
+    )
+}
+
+/// An object type of 300 `number` fields, and of `extra` when given.
+fn wide_object(extra: Option<Type>) -> Type {
+    let field = |ty| submilli_tsc_contract::ObjectField {
+        ty,
+        optional: false,
+        readonly: false,
+        method: false,
+    };
+    Type::Object {
+        fields: (0..300)
+            .map(|index| (format!("field{index}"), field(Type::Number)))
+            .chain(extra.map(|ty| ("extra".to_string(), field(ty))))
+            .collect(),
+        index: None,
+    }
+}
+
+/// `number` in `levels` arrays: a type of `levels + 1` levels.
+fn nested_arrays(levels: usize) -> Type {
+    (0..levels).fold(Type::Number, |element, _| array_of(element))
+}
+
+/// An interface `name` with a property `level` and a method whose
+/// optional parameter's type has `levels` levels: the method's function
+/// type in the interface's runtime test is two levels deeper (the
+/// function, and the `undefined` the parameter may hold too).
+fn deep(name: &str, levels: usize) -> (String, TypeSymbol) {
+    interface(
+        name,
+        vec![(
+            "run",
+            method(
+                vec![Param::optional("x", nested_arrays(levels - 1))],
+                Type::Number,
+            ),
+        )],
+        vec![("level", Type::Number)],
+    )
+}
+
+/// `Weak`: `length`, which an array has too, and an optional `hint`, which
+/// nothing must have.
+fn weak() -> (String, TypeSymbol) {
+    let (name, mut symbol) = interface(
+        "Weak",
+        Vec::new(),
+        vec![("length", Type::Number), ("hint", Type::String)],
+    );
+    if let TypeKind::Interface { properties, .. } = &mut symbol.kind
+        && let Some(hint) = properties.get_mut("hint")
+    {
+        hint.optional = true;
+    }
+    (name, symbol)
+}
+
+/// `Phantom<T>`: an interface whose members do not name its type
+/// parameter.
+fn phantom() -> (String, TypeSymbol) {
+    let (name, mut symbol) = interface("Phantom", Vec::new(), vec![("tag", Type::String)]);
+    if let TypeKind::Interface { generics, .. } = &mut symbol.kind {
+        *generics = GenericParameters::unconstrained(vec!["T".to_string()]);
+    }
+    (name, symbol)
+}
+
+fn interface_ref(name: &str) -> Type {
+    Type::InterfaceRef {
+        mangled: kit_name(name),
+        package: submilli_tsc_contract::Package(KIT.to_string()),
+        name: name.to_string(),
+        args: Vec::new(),
+    }
+}
+
+fn constant(name: &str, ty: Type) -> (String, ValueSymbol) {
+    (
+        name.to_string(),
+        ValueSymbol {
+            name: name.to_string(),
+            mangled_name: kit_name(name),
+            declaration_span: Span::at(FileId(0)),
+            kind: ValueKind::Const { ty, doc: None },
+        },
+    )
+}
+
+/// `@acme/kit`: functions and an interface `Tool` (a value `tool`) of the
+/// forms the runtime's own declarations have none of.
+fn kit() -> PackageDeclaration {
+    let mut declaration = PackageDeclaration::with_package(KIT);
+    let generic = GenericParameters::unconstrained(vec!["T".to_string()]);
+    let var = Type::TypeVar("T".to_string());
+    declaration.values.extend([
+        // Every parameter has a default.
+        function(
+            "defaults",
+            vec![
+                Param::with_default("n", Type::Number, DefaultValue::Number(7.0)),
+                Param::with_default("s", Type::String, DefaultValue::String("d".to_string())),
+                Param::with_default("b", Type::Boolean, DefaultValue::Boolean(true)),
+                Param::with_default(
+                    "z",
+                    Type::union(vec![Type::Number, Type::Null]),
+                    DefaultValue::Null,
+                ),
+                Param::with_default(
+                    "o",
+                    Type::Number,
+                    DefaultValue::OmittedNumber {
+                        omitted: 3.0,
+                        undefined: 0.0,
+                    },
+                ),
+                Param::with_default(
+                    "t",
+                    Type::String,
+                    DefaultValue::OmittedString("omitted".to_string()),
+                ),
+                Param::optional("u", Type::union(vec![Type::Number, Type::Undefined])),
+            ],
+            Type::Number,
+        ),
+        function(
+            "list",
+            vec![Param::with_default(
+                "xs",
+                array_of(Type::Number),
+                DefaultValue::EmptyArray,
+            )],
+            Type::Number,
+        ),
+        function(
+            "tools",
+            vec![Param::rest("tools", array_of(interface_ref("Tool")))],
+            Type::Number,
+        ),
+        function_of(
+            "first",
+            generic,
+            vec![Param::new("x", var.clone())],
+            var,
+            None,
+        ),
+        function_of(
+            "isText",
+            GenericParameters::default(),
+            vec![Param::new("x", Type::Unknown)],
+            Type::Boolean,
+            Some(TypePredicate {
+                parameter_index: 0,
+                asserted_type: Type::String,
+            }),
+        ),
+        function("one", Vec::new(), Type::Number),
+        // A rest parameter that is not the last one.
+        function(
+            "odd",
+            vec![
+                Param::rest("xs", array_of(Type::Number)),
+                Param::new("last", Type::Number),
+            ],
+            Type::Number,
+        ),
+        constant("tool", interface_ref("Tool")),
+        constant("plain", interface_ref("Plain")),
+        constant("sized", interface_ref("Sized")),
+        constant("indexed", interface_ref("Indexed")),
+        constant("weak", interface_ref("Weak")),
+        constant(
+            "phantom",
+            Type::InterfaceRef {
+                mangled: kit_name("Phantom"),
+                package: submilli_tsc_contract::Package(KIT.to_string()),
+                name: "Phantom".to_string(),
+                args: vec![Type::Number],
+            },
+        ),
+    ]);
+    declaration.values.extend(kit_extremes());
+    declaration.values.extend(kit_named_types());
+    declaration.values.extend(kit_other_forms());
+    declaration.types.extend(kit_types());
+    declaration
+}
+
+/// The values of `@acme/kit` with long texts and large or deep types.
+fn kit_extremes() -> Vec<(String, ValueSymbol)> {
+    vec![
+        // Long texts and types, which a refusal quotes shortened.
+        function_of(
+            &"g".repeat(300),
+            GenericParameters::unconstrained(vec!["T".to_string()]),
+            Vec::new(),
+            Type::Number,
+            None,
+        ),
+        function(
+            "wide",
+            vec![Param::rest(
+                "xs",
+                array_of(wide_object(Some(interface_ref("Tool")))),
+            )],
+            Type::Number,
+        ),
+        constant("either", Type::union(vec![Type::String, wide_object(None)])),
+        // A rest parameter of arrays nested as deep as a type may be.
+        function(
+            "deep",
+            vec![Param::rest("xs", nested_arrays(511))],
+            Type::Number,
+        ),
+        constant("deeper", interface_ref("Deeper")),
+        // A rest parameter of a wide structural type after a fixed one.
+        function(
+            "spread",
+            vec![
+                Param::new("n", Type::Number),
+                Param::rest("xs", array_of(wide_object(None))),
+            ],
+            Type::Number,
+        ),
+        // A parameter whose type accepts `void` may be left out.
+        function(
+            "voided",
+            vec![Param::new("x", Type::union(vec![Type::Void, Type::Number]))],
+            Type::Number,
+        ),
+        // A value and a result named by a type alias.
+        constant("id", id_alias()),
+        function("mkId", Vec::new(), id_alias()),
+        constant("big", interface_ref("Big")),
+        // Parameters whose declared types hold an interface: maybe one, a
+        // constructor's, one a string satisfies, and a union with one.
+        function(
+            "maybeLevel",
+            vec![Param::optional(
+                "of",
+                Type::union(vec![interface_ref("Leveled"), Type::Undefined]),
+            )],
+            Type::Number,
+        ),
+        function(
+            "runIt",
+            vec![Param::optional(
+                "b",
+                Type::union(vec![
+                    Type::prelude_interface("BooleanConstructor", Vec::new()),
+                    Type::Undefined,
+                ]),
+            )],
+            Type::Boolean,
+        ),
+        function(
+            "sizeOf",
+            vec![Param::new("of", interface_ref("Sized"))],
+            Type::Number,
+        ),
+        function(
+            "levelOr",
+            vec![Param::new(
+                "of",
+                Type::union(vec![interface_ref("Leveled"), Type::Number]),
+            )],
+            Type::Number,
+        ),
+        // An interface whose members another has too, a value of it, and
+        // a function that takes one.
+        constant("leveled", interface_ref("Leveled")),
+        function(
+            "levelOf",
+            vec![Param::new("of", interface_ref("Leveled"))],
+            Type::Number,
+        ),
+        // A function named as an intrinsic is.
+        function(
+            "assert",
+            vec![Param::new("condition", Type::Boolean)],
+            Type::Void,
+        ),
+        constant("factory", interface_ref("Factory")),
+    ]
+}
+
+/// The values of `@acme/kit` whose declared types are not the lowering of
+/// the types the checker reads from their rendered declarations: a
+/// refinement, `-0`, a read-only view of a primitive.
+fn kit_other_forms() -> Vec<(String, ValueSymbol)> {
+    let refinement = Type::Refined {
+        original: Box::new(Type::Unknown),
+        ty: Box::new(Type::String),
+    };
+    vec![
+        constant("refined", refinement.clone()),
+        function("refine", Vec::new(), refinement),
+        constant(
+            "zero",
+            Type::NumberLiteral(submilli_tsc_contract::types::LiteralF64(-0.0)),
+        ),
+        constant("fixed", Type::Readonly(Box::new(Type::Number))),
+        // A rest parameter of tuples, and one of unions.
+        function(
+            "pairs",
+            vec![Param::rest(
+                "xs",
+                array_of(Type::tuple(vec![Type::Number, array_of(Type::BigInt)])),
+            )],
+            Type::Number,
+        ),
+        function(
+            "mixed",
+            vec![Param::rest(
+                "xs",
+                array_of(Type::union(vec![Type::Number, array_of(Type::Uint8Array)])),
+            )],
+            Type::Number,
+        ),
+    ]
+}
+
+/// The values of `@acme/kit` whose types only their declarations name.
+fn kit_named_types() -> Vec<(String, ValueSymbol)> {
+    vec![
+        // A value named by a reference to the alias.
+        constant(
+            "aka",
+            Type::AliasRef {
+                mangled: kit_name("Id"),
+                package: submilli_tsc_contract::Package(KIT.to_string()),
+                name: "Id".to_string(),
+                args: Vec::new(),
+            },
+        ),
+        // Rest parameters whose element types hold arrays in a function's
+        // parameter and result, in an object's field and in an index
+        // signature's value.
+        function(
+            "callbacks",
+            vec![Param::rest(
+                "xs",
+                array_of(Type::Function {
+                    params: vec![array_of(Type::Null)],
+                    optional: 0,
+                    ret: Box::new(array_of(Type::Undefined)),
+                    predicate: None,
+                    has_rest: false,
+                }),
+            )],
+            Type::Number,
+        ),
+        function(
+            "records",
+            vec![Param::rest(
+                "xs",
+                array_of(Type::Object {
+                    fields: [(
+                        "list".to_string(),
+                        submilli_tsc_contract::ObjectField {
+                            ty: array_of(Type::Boolean),
+                            optional: false,
+                            readonly: false,
+                            method: false,
+                        },
+                    )]
+                    .into_iter()
+                    .collect(),
+                    index: None,
+                }),
+            )],
+            Type::Number,
+        ),
+        function(
+            "tables",
+            vec![Param::rest(
+                "xs",
+                array_of(Type::Object {
+                    fields: std::collections::BTreeMap::new(),
+                    index: Some(submilli_tsc_contract::IndexSignature {
+                        string_keyof_includes_number: false,
+                        key: Box::new(Type::String),
+                        value: Box::new(array_of(Type::String)),
+                        readonly: false,
+                    }),
+                }),
+            )],
+            Type::Number,
+        ),
+    ]
+}
+
+/// `Big`: a property of a bigint literal type, which the back end tests
+/// by its representation, one that may be written, and a method with an
+/// optional and a rest parameter.
+fn big() -> (String, TypeSymbol) {
+    let (name, mut symbol) = interface(
+        "Big",
+        vec![(
+            "varied",
+            method(
+                vec![
+                    Param::optional("a", Type::union(vec![Type::Number, Type::Undefined])),
+                    Param::rest("rest", array_of(Type::Number)),
+                ],
+                Type::Number,
+            ),
+        )],
+        vec![
+            ("one", Type::BigIntLiteral("1".to_string())),
+            ("count", Type::Number),
+        ],
+    );
+    if let TypeKind::Interface { properties, .. } = &mut symbol.kind
+        && let Some(count) = properties.get_mut("count")
+    {
+        count.readonly = false;
+    }
+    (name, symbol)
+}
+
+/// The interfaces of `@acme/kit`.
+fn kit_types() -> Vec<(String, TypeSymbol)> {
+    let generic = GenericParameters::unconstrained(vec!["T".to_string()]);
+    let generic_method = MethodSig {
+        generics: generic,
+        ..method(Vec::new(), Type::Number)
+    };
+    let optional_method = MethodSig {
+        optional: true,
+        ..method(Vec::new(), Type::Number)
+    };
+    let guard = MethodSig {
+        predicate: Some(TypePredicate {
+            parameter_index: 0,
+            asserted_type: Type::String,
+        }),
+        ..method(vec![Param::new("x", Type::Unknown)], Type::Boolean)
+    };
+    vec![
+        interface(
+            "Tool",
+            vec![
+                (
+                    "run",
+                    method(vec![Param::new("n", Type::Number)], Type::Number),
+                ),
+                ("pick", generic_method),
+                ("maybe", optional_method),
+                ("isText", guard),
+                ("anything", method(Vec::new(), Type::Unknown)),
+                (
+                    "either",
+                    method(
+                        vec![Param::new(
+                            "x",
+                            Type::union(vec![Type::Number, Type::String]),
+                        )],
+                        Type::union(vec![Type::Number, Type::String]),
+                    ),
+                ),
+            ],
+            vec![("level", Type::Number)],
+        ),
+        // No member tells it from a string or an array: `length` alone.
+        interface("Sized", Vec::new(), vec![("length", Type::Number)]),
+        // A member that names another declaration.
+        interface("Plain", Vec::new(), vec![("tool", interface_ref("Tool"))]),
+        indexed(),
+        // A method type of 512 levels, the most a type may have, and one
+        // of 513.
+        deep("Deep", 510),
+        deep("Deeper", 511),
+        alias(),
+        weak(),
+        phantom(),
+        big(),
+        interface("Leveled", Vec::new(), vec![("level", Type::Number)]),
+        // A method whose name the renderer writes as a string.
+        interface(
+            "Factory",
+            vec![(
+                "new",
+                method(vec![Param::new("n", Type::Number)], Type::Number),
+            )],
+            vec![("made", Type::Number)],
+        ),
+    ]
+}
+
+/// The typed AST and the diagnostics of the script `source` inferred with
+/// the runtime's declarations and `@acme/kit`.
+fn with_kit(source: &str) -> (TypedAst, Vec<Diagnostic>) {
+    let (tree, diagnostics) = SyntaxTree::parse(source, FILE).unwrap();
+    assert_eq!(diagnostics, []);
+    let all: Vec<PackageDeclaration> = runtime().into_iter().chain([kit()]).collect();
+    let refs: Vec<&PackageDeclaration> = all.iter().collect();
+    infer_with_transitive_checked(source, "main", &tree, &refs, &[]).unwrap()
+}
+
+const IMPORT: &str = "import * as kit from \"@acme/kit\";\n";
+
+#[test]
+fn each_kind_of_default_is_spliced() {
+    let source = format!("{IMPORT}const n = kit.defaults();\n");
+    let (typed_ast, diagnostics) = with_kit(&source);
+    assert_eq!(diagnostics, []);
+    let args = only(&typed_ast, |expr| match &expr.kind {
+        TypedExprKind::Call { mangled, args, .. } => {
+            assert_eq!(*mangled, kit_name("defaults"));
+            Some(args)
+        }
+        _ => None,
+    });
+    let spliced: Vec<(&TypedExprKind, &Type)> = args
+        .iter()
+        .map(|id| {
+            let expr = at(&typed_ast, *id);
+            (&expr.kind, &expr.ty)
+        })
+        .collect();
+    assert_eq!(
+        spliced,
+        [
+            (&TypedExprKind::Number(7.0), &Type::Number),
+            (&TypedExprKind::String("d".to_string()), &Type::String),
+            (&TypedExprKind::Boolean(true), &Type::Boolean),
+            (&TypedExprKind::Null, &Type::Null),
+            // The value of an omitted argument, not of `undefined`.
+            (&TypedExprKind::Number(3.0), &Type::Number),
+            (&TypedExprKind::String("omitted".to_string()), &Type::String),
+            // An optional parameter of no default.
+            (&TypedExprKind::Undefined, &Type::Undefined),
+        ]
+    );
+    // The written arguments keep their places.
+    let source = format!("{IMPORT}const n = kit.defaults(1, \"s\");\n");
+    let (typed_ast, diagnostics) = with_kit(&source);
+    assert_eq!(diagnostics, []);
+    let args = only(&typed_ast, |expr| match &expr.kind {
+        TypedExprKind::Call { args, .. } => Some(args),
+        _ => None,
+    });
+    let kinds: Vec<&TypedExprKind> = args.iter().map(|id| &at(&typed_ast, *id).kind).collect();
+    assert_eq!(
+        kinds[..3],
+        [
+            &TypedExprKind::Number(1.0),
+            &TypedExprKind::String("s".to_string()),
+            &TypedExprKind::Boolean(true)
+        ]
+    );
+    assert_eq!(kinds.len(), 7);
+}
+
+#[test]
+fn a_callers_interface_is_dispatched_through_its_vtable() {
+    let source = format!("{IMPORT}const n = kit.tool.run(1);\nconst level = kit.tool.level;\n");
+    let (typed_ast, diagnostics) = with_kit(&source);
+    assert_eq!(diagnostics, []);
+    let (iface, receiver) = only(&typed_ast, |expr| match &expr.kind {
+        TypedExprKind::MethodCall {
+            iface, receiver, ..
+        } => Some((iface, &at(&typed_ast, *receiver).kind)),
+        _ => None,
+    });
+    assert_eq!(*iface, kit_name("Tool"));
+    // The value of a package's namespace is named, not read through it.
+    assert!(
+        matches!(receiver, TypedExprKind::GlobalRef { mangled, .. } if *mangled == kit_name("tool"))
+    );
+    // A property of an interface dispatched through a vtable is a field of
+    // the object of its shape: the back end has no getter to name.
+    let (field, receiver) = only(&typed_ast, |expr| match &expr.kind {
+        TypedExprKind::FieldAccess { receiver, name } => {
+            Some((name.name.as_str(), &at(&typed_ast, *receiver).kind))
+        }
+        _ => None,
+    });
+    assert_eq!(field, "level");
+    assert!(matches!(receiver, TypedExprKind::GlobalRef { .. }));
+    assert_eq!(expressions(&typed_ast).len(), 5);
+    // `?.` through a bound that is such an interface: the chain's property
+    // is a field too.
+    let source = format!(
+        "{IMPORT}function f<T extends kit.Tool>(x: T): number {{\n  return x?.level;\n}}\n"
+    );
+    let (chained, diagnostics) = with_kit(&source);
+    assert_eq!(diagnostics, []);
+    let parts = only(&chained, |expr| match &expr.kind {
+        TypedExprKind::OptionalChain { parts, .. } => Some(parts),
+        _ => None,
+    });
+    let level = span_of(&source, "level");
+    assert_eq!(
+        *parts,
+        [
+            TypedChainPart::Constraint {
+                result_ty: refined(interface_ref("Tool")),
+                span: level,
+            },
+            TypedChainPart::Field {
+                name: submilli_tsc_contract::Ident {
+                    name: "level".to_string(),
+                    span: level,
+                },
+                optional: false,
+                result_ty: Type::Number,
+                span: level,
+            },
+        ]
+    );
+    // A result declared `unknown` comes back in the erased slot: the call
+    // boxes nothing and casts its result to the declared type.
+    let source = format!("{IMPORT}const u = kit.tool.anything();\n");
+    let (boxed, diagnostics) = with_kit(&source);
+    assert_eq!(diagnostics, []);
+    let (args, return_cast, ty) = only(&boxed, |expr| match &expr.kind {
+        TypedExprKind::GenericMethodCall {
+            args, return_cast, ..
+        } => Some((args, return_cast, &expr.ty)),
+        _ => None,
+    });
+    assert!(args.is_empty());
+    assert_eq!((return_cast, ty), (&Some(Type::Unknown), &Type::Unknown));
+    // A user's interface is dispatched through a vtable: an object of its
+    // shape satisfies it.
+    let Some(FieldNarrowingTest::Interface(test)) =
+        typed_ast.runtime_type_tests.get(&interface_ref("Tool"))
+    else {
+        panic!("{:#?}", typed_ast.runtime_type_tests);
+    };
+    assert!(test.shape_allowed);
+    assert!(test.non_shape_carriers.is_empty());
+    // A method with type parameters of its own has no function type: it is
+    // a method, and no member.
+    assert_eq!(
+        test.members.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["anything", "either", "isText", "level", "maybe", "run"]
+    );
+    assert!(test.methods.contains("pick"));
+    assert!(test.members["maybe"].optional && !test.members["level"].method);
+    // A union among the members is tested structurally, and has no shape
+    // in the tree, which holds no value of it.
+    let either = Type::union(vec![Type::Number, Type::String]);
+    assert_eq!(
+        typed_ast.runtime_type_tests.get(&either),
+        Some(&FieldNarrowingTest::Shape(either))
+    );
+    assert!(typed_ast.shapes.is_empty());
+}
+
+#[test]
+fn each_declaration_beside_the_lowering_is_refused_at_its_call() {
+    for (statement, needle, construct) in [
+        (
+            "const n = kit.list();",
+            "kit.list()",
+            "a call that leaves out the argument `xs`",
+        ),
+        (
+            "const n = kit.tools(kit.tool);",
+            "kit.tools(kit.tool)",
+            "a call that packs its arguments into `Tool[]`",
+        ),
+        (
+            "const n = kit.first(1);",
+            "kit.first(1)",
+            "a call of the generic function `first`",
+        ),
+        (
+            "const b = kit.isText(1);",
+            "kit.isText(1)",
+            "a call of the type guard `isText`",
+        ),
+        (
+            "const n = kit.tool.pick();",
+            "kit.tool.pick()",
+            "a call of the generic method `pick` of `Tool`",
+        ),
+        (
+            "const b = kit.tool.isText(1);",
+            "kit.tool.isText(1)",
+            "a call of the type guard `isText` of `Tool`",
+        ),
+        (
+            "const n = kit.tool.maybe?.();",
+            "kit.tool.maybe?.()",
+            "an optional call",
+        ),
+        // A union result is outside the subset's types.
+        (
+            "const e = kit.tool.either(1);",
+            "kit.tool.either(1)",
+            "the type `string | number`",
+        ),
+        // An interface no member tells from a string or an array, and one
+        // whose member names another declaration.
+        ("const s = kit.sized;", "kit.sized", "the type `Sized`"),
+        ("const p = kit.plain;", "kit.plain", "the type `Plain`"),
+        // An interface with an index signature.
+        (
+            "const i = kit.indexed;",
+            "kit.indexed",
+            "the type `Indexed`",
+        ),
+        // An interface whose only member no primitive or collection has
+        // is optional, and one with a type parameter, though no member
+        // names it.
+        ("const w = kit.weak;", "kit.weak", "the type `Weak`"),
+        (
+            "const p = kit.phantom;",
+            "kit.phantom",
+            "the type `Phantom<number>`",
+        ),
+        // `?.` of a method, also through a bound, is INT-006's.
+        (
+            "function f<T extends kit.Tool>(x: T): number {\n  return x?.run(1);\n}",
+            "x?.run(1)",
+            "an optional chain",
+        ),
+        // A rest parameter a declaration misplaces, which the checker
+        // reads as an array parameter.
+        (
+            "const n = kit.odd([1], 2);",
+            "kit.odd([1], 2)",
+            "a call that packs its arguments into `number[]`",
+        ),
+        // A value of a package is named by a name.
+        (
+            "const n = (kit.one(), kit).tool.level;",
+            "(kit.one(), kit).tool",
+            "the reference to `(kit.one(), kit).tool`",
+        ),
+    ] {
+        let source = format!("{IMPORT}{statement}\n");
+        let (typed_ast, diagnostics) = with_kit(&source);
+        assert!(typed_ast.globals.is_empty(), "{statement}");
+        assert_eq!(
+            diagnostics,
+            [not_lowered(&source, needle, construct)],
+            "{statement}"
+        );
+    }
+    // An optional method that is called plainly is the pin's error, and a
+    // call through `?.` an optional chain: the guard is a defence.
+}
+
+// ---------------------------------------------------------------------
+// The typed tree's height
+// ---------------------------------------------------------------------
+
+const TOO_TALL: &str = "lowered expression nesting exceeds the compiler limit of 1024 levels";
+
+/// The limit `source` fails with.
+fn limit_of(source: &str) -> String {
+    let failure = typecheck_checked(source, FILE).unwrap_err();
+    match failure.fatal {
+        Some(CompilerFailure::Limit { message, .. }) => message,
+        other => panic!("{other:?} {:?}", failure.diagnostics),
+    }
+}
+
+/// `0 + (0 + (… inner))` with `levels` additions in a function's `return`:
+/// `inner` is at level `levels + 3` of the typed tree.
+fn nested(header: &str, levels: usize, inner: &str) -> String {
+    format!(
+        "{header} {{\n  return {}{inner}{};\n}}\n",
+        "0 + (".repeat(levels),
+        ")".repeat(levels)
+    )
+}
+
+#[test]
+fn each_level_the_lowering_adds_counts_to_the_trees_height() {
+    let main = "function main(): number";
+    // A rest parameter's array is a level below its call.
+    lowered(&nested(main, 1020, "Math.max()"));
+    assert_eq!(limit_of(&nested(main, 1021, "Math.max()")), TOO_TALL);
+    // An argument of a rest parameter is a level below the array.
+    lowered(&nested(main, 1019, "Math.max(1)"));
+    assert_eq!(limit_of(&nested(main, 1020, "Math.max(1)")), TOO_TALL);
+    // An argument of a fixed parameter is a level below its call.
+    lowered(&nested(main, 1020, "Math.floor(1)"));
+    assert_eq!(limit_of(&nested(main, 1021, "Math.floor(1)")), TOO_TALL);
+    // A receiver is a level below its member.
+    lowered(&nested(main, 1020, "\"a\".length"));
+    assert_eq!(limit_of(&nested(main, 1021, "\"a\".length")), TOO_TALL);
+    // The view through a bound is a level between a member and its value.
+    let generic = "function f<T extends string>(x: T): number";
+    lowered(&nested(generic, 1019, "x.length"));
+    assert_eq!(limit_of(&nested(generic, 1020, "x.length")), TOO_TALL);
+    lowered(&nested(generic, 1019, "x.indexOf(\"a\", 0)"));
+    assert_eq!(
+        limit_of(&nested(generic, 1020, "x.indexOf(\"a\", 0)")),
+        TOO_TALL
+    );
+    // A chain's two parts are two levels below it, as the back end nests
+    // each part in the one before it; its base is one level below it.
+    lowered(&nested(generic, 1019, "x?.length"));
+    assert_eq!(limit_of(&nested(generic, 1020, "x?.length")), TOO_TALL);
+    // A generic call's argument.
+    let id = "function id<T>(x: T): T {\n  return x;\n}\n";
+    lowered(&format!("{id}{}", nested(main, 1020, "id(1)")));
+    assert_eq!(
+        limit_of(&format!("{id}{}", nested(main, 1021, "id(1)"))),
+        TOO_TALL
+    );
+}
+
+#[test]
+fn a_spliced_default_is_a_level_below_its_call() {
+    let failure = |levels: usize| {
+        let source = format!(
+            "{IMPORT}{}",
+            nested("function main(): number", levels, "kit.defaults()")
+        );
+        let (tree, _) = SyntaxTree::parse(&source, FILE).unwrap();
+        let all: Vec<PackageDeclaration> = runtime().into_iter().chain([kit()]).collect();
+        let refs: Vec<&PackageDeclaration> = all.iter().collect();
+        infer_with_transitive_checked(&source, "main", &tree, &refs, &[])
+            .map(|(_, diagnostics)| diagnostics)
+            .map_err(|error| match error.fatal {
+                Some(CompilerFailure::Limit { message, .. }) => message,
+                other => panic!("{other:?}"),
+            })
+    };
+    assert_eq!(failure(1020), Ok(Vec::new()));
+    assert_eq!(failure(1021), Err(TOO_TALL.to_string()));
+}
+
+// ---------------------------------------------------------------------
+// Bounds on what a refusal quotes and on the work of a type
+// ---------------------------------------------------------------------
+
+#[test]
+fn a_refusal_quotes_a_long_name_or_type_shortened() {
+    // A declaration's name is as long as its author made it, and an alias
+    // lets a script name it shortly at every use.
+    let long = "g".repeat(300);
+    let source =
+        format!("import {{ {long} as g }} from \"@acme/kit\";\nconst a = g();\nconst b = g();\n");
+    let (_, diagnostics) = with_kit(&source);
+    let quoted = format!("{}…", "g".repeat(80));
+    let expected = not_lowered(
+        &source,
+        "g()",
+        &format!("a call of the generic function `{quoted}`"),
+    );
+    assert_eq!(diagnostics.len(), 2);
+    assert_eq!(diagnostics[0], expected);
+    // A rest parameter's type and a read's declared type are the
+    // checker's texts, which it shortens.
+    let source = format!("{IMPORT}const n = kit.wide();\n");
+    let (_, diagnostics) = with_kit(&source);
+    let [refusal] = diagnostics.as_slice() else {
+        panic!("{diagnostics:#?}");
+    };
+    assert!(
+        refusal
+            .message
+            .starts_with("this compiler cannot lower a call that packs its arguments into `{ extra: Tool; field0: number;"),
+        "{}",
+        refusal.message
+    );
+    assert!(refusal.message.len() < 400, "{}", refusal.message.len());
+    let source = format!(
+        "{IMPORT}function f(): number {{\n  if (typeof kit.either === \"string\") {{\n    return kit.either.length;\n  }}\n  return 0;\n}}\n"
+    );
+    let (_, diagnostics) = with_kit(&source);
+    let note = diagnostics
+        .iter()
+        .flat_map(|diagnostic| &diagnostic.notes)
+        .map(|(_, note)| note.as_str())
+        .find(|note| note.starts_with("the type checker narrows `kit.either` to `string` here"))
+        .unwrap_or_else(|| panic!("{diagnostics:#?}"));
+    assert!(
+        note.contains("it is declared `string | { field0: number;"),
+        "{note}"
+    );
+    assert!(note.len() < 400, "{}", note.len());
+    // A member's own text, too.
+    let receiver = format!("\"a\"{}", ".trim()".repeat(40));
+    let source = format!("const f = {receiver}.toUpperCase;\n");
+    let diagnostics = refused(&source);
+    assert!(
+        diagnostics[0].message.len() < 200 && diagnostics[0].message.contains('…'),
+        "{}",
+        diagnostics[0].message
+    );
+}
+
+#[test]
+fn a_type_met_again_brings_no_new_work_for_its_shapes() {
+    // A rest parameter whose arrays nest 511 levels: each call packs its
+    // arguments into one. The shapes of the type are collected at the
+    // first call; a later one asks once whether the type was met. (Walked
+    // at every call, each level cloned, the calls below took 20 s.)
+    let calls = "kit.deep();\n".repeat(2000);
+    let source = format!("{IMPORT}{calls}");
+    let started = std::time::Instant::now();
+    let (typed_ast, diagnostics) = with_kit(&source);
+    let elapsed = started.elapsed();
+    assert_eq!(diagnostics, []);
+    assert_eq!(typed_ast.shapes.len(), 511);
+    assert!(elapsed < std::time::Duration::from_secs(6), "{elapsed:?}");
+}
+
+#[test]
+fn the_runtime_tests_of_the_deepest_types_are_within_their_recursion() {
+    // A function type 512 levels deep whose deepest type is an interface,
+    // whose method's function type is 512 levels deep too: the runtime
+    // tests recurse through both.
+    let parameter = |interface: &str| {
+        format!(
+            "{}kit.{interface}{}",
+            "(a: ".repeat(511),
+            ") => void".repeat(511)
+        )
+    };
+    let source = format!(
+        "{IMPORT}function f(g: {}): void {{\n  g;\n}}\n",
+        parameter("Deep")
+    );
+    let (typed_ast, diagnostics) = with_kit(&source);
+    assert_eq!(diagnostics, []);
+    let deepest = Type::union(vec![nested_arrays(509), Type::Undefined]);
+    assert!(typed_ast.runtime_type_tests.contains_key(&deepest));
+    assert!(typed_ast.runtime_type_tests.contains_key(&Type::Number));
+    let Some(FieldNarrowingTest::Interface(test)) =
+        typed_ast.runtime_type_tests.get(&interface_ref("Deep"))
+    else {
+        panic!();
+    };
+    assert_eq!(depth_of(&test.members["run"].ty), 512);
+    // Every type of the tree's tables is within the type limits.
+    assert!(
+        typed_ast
+            .runtime_type_tests
+            .keys()
+            .all(|key| depth_of(key) <= 512)
+    );
+    // An interface whose method's function type is deeper than a type may
+    // be is outside the subset.
+    let source = format!("{IMPORT}const d = kit.deeper;\n");
+    let (_, diagnostics) = with_kit(&source);
+    assert_eq!(
+        diagnostics,
+        [not_lowered(&source, "kit.deeper", "the type `Deeper`")]
+    );
+}
+
+/// The levels of `ty`.
+fn depth_of(ty: &Type) -> u32 {
+    submilli_tsc_contract::type_size::measure(ty, u64::MAX, u32::MAX)
+        .unwrap()
+        .depth
+}
+
+#[test]
+fn the_view_through_a_bound_is_within_the_type_limits() {
+    // The refinement of a type parameter by its bound is a level above the
+    // bound: a bound of 511 levels is viewed, one of 512 (a valid type) is
+    // the type limit at the member's receiver.
+    let script = |levels: usize, member: &str| {
+        format!(
+            "function f<T extends {}number>(x: T): string {{\n  return x{member};\n}}\n",
+            "() => ".repeat(levels - 1)
+        )
+    };
+    let typed_ast = lowered(&script(511, ".toString()"));
+    let (target, ty) = only(&typed_ast, |expr| match &expr.kind {
+        TypedExprKind::Cast { target_ty, .. } => Some((target_ty, &expr.ty)),
+        _ => None,
+    });
+    assert_eq!((depth_of(target), depth_of(ty)), (512, 512));
+    assert_eq!(
+        limit_of(&script(512, ".toString()")),
+        "type nesting exceeds the compiler limit of 512 levels"
+    );
+}
+
+#[test]
+fn a_declaration_named_by_a_type_alias_waits_for_its_type() {
+    // The checker resolves the alias; the declaration's type is the alias,
+    // which the lowering does not express yet (INT-005). No read is
+    // narrowed here.
+    for (statement, needle) in [
+        ("const s: string = kit.id;", "kit.id"),
+        ("const t = kit.mkId();", "kit.mkId()"),
+        ("const r: string = kit.aka;", "kit.aka"),
+    ] {
+        let source = format!("{IMPORT}{statement}\n");
+        let (_, diagnostics) = with_kit(&source);
+        assert_eq!(
+            diagnostics,
+            [not_lowered(&source, needle, "the type alias `Id`")],
+            "{statement}"
+        );
+    }
+    // A read of it the checker narrowed is a narrowing, as any other.
+    let source = format!(
+        "{IMPORT}function f(): number {{\n  if (kit.id === \"a\") {{\n    return kit.id.length;\n  }}\n  return 0;\n}}\n"
+    );
+    let (_, diagnostics) = with_kit(&source);
+    let messages: Vec<&str> = diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            "this compiler cannot lower the type alias `Id` to the runtime's typed AST yet",
+            "this compiler cannot lower the narrowing of `kit.id` to the runtime's typed AST yet",
+        ]
+    );
+    assert_eq!(
+        diagnostics[1].notes[0].1,
+        "the type checker narrows `kit.id` to `\"a\"` here; it is declared `string`"
+    );
+}
+
+#[test]
+fn refused_calls_of_a_rest_parameter_meet_the_copy_budget() {
+    // Each call reads the rest parameter's element type before its
+    // arguments are lowered: the reading is charged though the argument is
+    // refused, so many refused calls of a large type end at the budget.
+    let script = |calls: usize| format!("{IMPORT}{}", "kit.spread(1 ? 2 : 3);\n".repeat(calls));
+    let (_, diagnostics) = with_kit(&script(100));
+    assert_eq!(diagnostics.len(), 100);
+    assert!(
+        diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.message.contains("a `ConditionalExpression`"))
+    );
+    let source = script(6000);
+    let (tree, _) = SyntaxTree::parse(&source, FILE).unwrap();
+    let all: Vec<PackageDeclaration> = runtime().into_iter().chain([kit()]).collect();
+    let refs: Vec<&PackageDeclaration> = all.iter().collect();
+    let failure = infer_with_transitive_checked(&source, "main", &tree, &refs, &[]).unwrap_err();
+    let Some(CompilerFailure::Limit { message, .. }) = failure.fatal else {
+        panic!("{failure:?}");
+    };
+    assert_eq!(
+        message,
+        "lowering copies more than the compiler limit of 4194304 type parts"
+    );
+}
+
+#[test]
+fn the_small_rules_of_calls_and_interfaces() {
+    // A parameter whose type accepts `void` may be left out: `undefined`.
+    let source = format!("{IMPORT}const n = kit.voided();\n");
+    let (typed_ast, diagnostics) = with_kit(&source);
+    assert_eq!(diagnostics, []);
+    let args = only(&typed_ast, |expr| match &expr.kind {
+        TypedExprKind::Call { args, .. } => Some(args),
+        _ => None,
+    });
+    let [spliced] = args.as_slice() else {
+        panic!("{args:?}");
+    };
+    assert_eq!(at(&typed_ast, *spliced).kind, TypedExprKind::Undefined);
+    // A generic function declared to return `unknown`: the result comes
+    // back in the erased slot.
+    let typed_ast =
+        lowered("function hide<T>(x: T): unknown {\n  return x;\n}\nconst u = hide(1);\n");
+    let return_cast = only(&typed_ast, |expr| match &expr.kind {
+        TypedExprKind::GenericCall { return_cast, .. } => Some(return_cast),
+        _ => None,
+    });
+    assert_eq!(*return_cast, Some(Type::Unknown));
+    // A method's function type counts its optional parameters, and a
+    // union parameter boxes its argument.
+    let typed_ast = lowered("const n = Number;\nconst m = n(\"3\");\n");
+    let number = Type::InterfaceRef {
+        mangled: prelude("NumberConstructor"),
+        package: submilli_tsc_contract::Package::prelude(),
+        name: "NumberConstructor".to_string(),
+        args: Vec::new(),
+    };
+    let Some(FieldNarrowingTest::Interface(test)) = typed_ast.runtime_type_tests.get(&number)
+    else {
+        panic!();
+    };
+    let Type::Function {
+        optional, params, ..
+    } = &test.members["parseInt"].ty
+    else {
+        panic!();
+    };
+    assert_eq!((*optional, params.len()), (1, 2));
+    let boxed = only(&typed_ast, |expr| match &expr.kind {
+        TypedExprKind::GenericMethodCall { args, .. } => Some(args),
+        _ => None,
+    });
+    assert!(matches!(
+        boxed.as_slice(),
+        [GenericArgument {
+            is_generic: true,
+            ..
+        }]
+    ));
+    // A host interface an object of its shape may carry (`TextEncoder`).
+    let typed_ast = lowered("function f(e: TextEncoder): void {\n  e;\n}\n");
+    let encoder = Type::InterfaceRef {
+        mangled: prelude("TextEncoder"),
+        package: submilli_tsc_contract::Package::prelude(),
+        name: "TextEncoder".to_string(),
+        args: Vec::new(),
+    };
+    let Some(FieldNarrowingTest::Interface(test)) = typed_ast.runtime_type_tests.get(&encoder)
+    else {
+        panic!("{:#?}", typed_ast.runtime_type_tests.keys());
+    };
+    assert!(test.shape_allowed);
+    assert_eq!(
+        test.non_shape_carriers.iter().collect::<Vec<_>>(),
+        [&submilli_tsc_contract::typed_ast::InterfaceCarrier::ObjectShape]
+    );
+    // A generic function whose bound is outside the subset is one error,
+    // at the bound; its calls are none.
+    let source = "function f<T extends { length: number }>(x: T): number {\n  return 1;\n}\nconst n = f(\"abc\");\n";
+    assert_eq!(
+        refused(source),
+        [not_lowered(
+            source,
+            "{ length: number }",
+            "the type `{ length: number; }`"
+        )]
+    );
+}
+
+#[test]
+fn the_runtime_tests_and_shapes_of_types_only_a_declaration_or_a_call_names() {
+    // A generic call's type argument has its runtime test, which the
+    // callee may ask for.
+    let typed_ast = lowered("function f<T>(): void {}\nf<boolean>();\n");
+    assert_eq!(
+        typed_ast.runtime_type_tests.get(&Type::Boolean),
+        Some(&FieldNarrowingTest::Shape(Type::Boolean))
+    );
+    // So has a function type's result.
+    let typed_ast = lowered("function f(g: () => Console): void {\n  g;\n}\n");
+    assert!(matches!(
+        typed_ast.runtime_type_tests.get(&console_type()),
+        Some(FieldNarrowingTest::Interface(_))
+    ));
+    // An interface's member the back end has no structural test of (a
+    // bigint literal) is tested by its representation; a member keeps
+    // whether it may be written; and a method's function type counts its
+    // optional parameters before its rest parameter.
+    let source = format!("{IMPORT}const b = kit.big;\n");
+    let (typed_ast, diagnostics) = with_kit(&source);
+    assert_eq!(diagnostics, []);
+    assert_eq!(
+        typed_ast
+            .runtime_type_tests
+            .get(&Type::BigIntLiteral("1".to_string())),
+        Some(&FieldNarrowingTest::Representation)
+    );
+    let Some(FieldNarrowingTest::Interface(test)) =
+        typed_ast.runtime_type_tests.get(&interface_ref("Big"))
+    else {
+        panic!();
+    };
+    assert_eq!(
+        (test.members["one"].readonly, test.members["count"].readonly),
+        (true, false)
+    );
+    let Type::Function {
+        optional,
+        has_rest,
+        params,
+        ..
+    } = &test.members["varied"].ty
+    else {
+        panic!();
+    };
+    assert_eq!((*optional, *has_rest, params.len()), (1, true, 2));
+    // The arrays a packed element type holds have their shapes, and the
+    // types it holds their runtime tests: in a function's parameter and
+    // result, an object's field, an index signature's value, a tuple's
+    // element and a union's member.
+    for (call, held) in [
+        ("kit.callbacks();", vec![Type::Null, Type::Undefined]),
+        ("kit.records();", vec![Type::Boolean]),
+        ("kit.tables();", vec![Type::String]),
+        ("kit.pairs();", vec![Type::BigInt]),
+        ("kit.mixed();", vec![Type::Uint8Array]),
+    ] {
+        let source = format!("{IMPORT}{call}\n");
+        let (typed_ast, diagnostics) = with_kit(&source);
+        assert_eq!(diagnostics, [], "{call}");
+        for element in held {
+            let array = array_of(element.clone());
+            let shape = submilli_tsc_contract::Shape::from_type(&array).unwrap();
+            assert!(typed_ast.shapes.contains(&shape), "{call}: {shape:?}");
+            for tested in [array, element] {
+                assert!(
+                    typed_ast.runtime_type_tests.contains_key(&tested),
+                    "{call}: {tested:?}"
+                );
+            }
+        }
+    }
+}
+
+/// `parameters` parameters of type `number`.
+fn numbers(parameters: usize) -> Vec<Param> {
+    (0..parameters)
+        .map(|index| Param::new(format!("p{index}"), Type::Number))
+        .collect()
+}
+
+const WIDE: &str = "@acme/wide";
+
+fn wide_name(name: &str) -> MangledName {
+    submilli_tsc_contract::mangle::package_symbol(WIDE, name)
+}
+
+/// `@acme/wide`: callables of `parameters` parameters in a caller's
+/// declarations: an interface's method (`Wide#run`), a member's function
+/// type (`Holder#callback`), a callee's parameter type (`g`), a rest
+/// parameter's element (`each`) and a function (`compiled`).
+fn wide(parameters: usize) -> PackageDeclaration {
+    let function_type = Type::Function {
+        params: vec![Type::Number; parameters],
+        optional: 0,
+        ret: Box::new(Type::Number),
+        predicate: None,
+        has_rest: false,
+    };
+    let reference = |name: &str| Type::InterfaceRef {
+        mangled: wide_name(name),
+        package: submilli_tsc_contract::Package(WIDE.to_string()),
+        name: name.to_string(),
+        args: Vec::new(),
+    };
+    let taking = |params: Vec<Param>| ValueKind::Function {
+        generics: GenericParameters::default(),
+        params,
+        ret: Type::Number,
+        type_predicate: None,
+        doc: None,
+    };
+    let constant = |ty: Type| ValueKind::Const { ty, doc: None };
+    let mut declaration = PackageDeclaration::with_package(WIDE);
+    for (name, mut symbol) in [
+        interface(
+            "Wide",
+            vec![("run", method(numbers(parameters), Type::Number))],
+            vec![("level", Type::Number)],
+        ),
+        interface(
+            "Holder",
+            Vec::new(),
+            vec![("level", Type::Number), ("callback", function_type.clone())],
+        ),
+    ] {
+        symbol.mangled_name = wide_name(&name);
+        declaration.types.insert(name, symbol);
+    }
+    for (name, kind) in [
+        (
+            "g",
+            taking(vec![Param::optional(
+                "x",
+                Type::union(vec![function_type.clone(), Type::Undefined]),
+            )]),
+        ),
+        (
+            "each",
+            taking(vec![Param::rest("fs", array_of(function_type))]),
+        ),
+        ("compiled", taking(numbers(parameters))),
+        ("wide", constant(reference("Wide"))),
+        ("holder", constant(reference("Holder"))),
+    ] {
+        declaration.values.insert(
+            name.to_string(),
+            ValueSymbol {
+                name: name.to_string(),
+                mangled_name: wide_name(name),
+                declaration_span: Span::at(FileId(0)),
+                kind,
+            },
+        );
+    }
+    declaration
+}
+
+#[test]
+fn a_declared_callable_of_any_arity_is_lowered() {
+    // TypeScript bounds no callable's parameters: an interface's method,
+    // a member's function type, a rest parameter's element, a callee's
+    // parameter type and a function of a caller's package lower with 256
+    // parameters as with 255. (The back end's closure ABI has 255 slots,
+    // and its codegen says so: row `closure-arity`, parity
+    // `tests/limits.rs`.)
+    for parameters in [255, 256] {
+        let arguments = vec!["1"; parameters].join(", ");
+        let source = format!(
+            "import * as wide from \"@acme/wide\";\nconst w = wide.wide;\nconst n = wide.wide.level + wide.wide.run({arguments});\nconst h = wide.holder;\nconst g = wide.g() + wide.each() + wide.compiled({arguments});\n"
+        );
+        let (tree, diagnostics) = SyntaxTree::parse(&source, FILE).unwrap();
+        assert_eq!(diagnostics, []);
+        let all: Vec<PackageDeclaration> =
+            runtime().into_iter().chain([wide(parameters)]).collect();
+        let refs: Vec<&PackageDeclaration> = all.iter().collect();
+        let (typed_ast, diagnostics) =
+            infer_with_transitive_checked(&source, "main", &tree, &refs, &[]).unwrap();
+        assert_eq!(diagnostics, [], "{parameters} parameters");
+        // The method call and the function call pass every argument.
+        let passed: Vec<usize> = expressions(&typed_ast)
+            .into_iter()
+            .filter_map(|expr| match &expr.kind {
+                TypedExprKind::MethodCall { args, name, .. } if name.name == "run" => {
+                    Some(args.len())
+                }
+                TypedExprKind::Call { mangled, args, .. } if *mangled == wide_name("compiled") => {
+                    Some(args.len())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(passed, [parameters, parameters]);
+        // The member's function type, in its interface's runtime test.
+        let holder = Type::InterfaceRef {
+            mangled: wide_name("Holder"),
+            package: submilli_tsc_contract::Package(WIDE.to_string()),
+            name: "Holder".to_string(),
+            args: Vec::new(),
+        };
+        let Some(FieldNarrowingTest::Interface(test)) = typed_ast.runtime_type_tests.get(&holder)
+        else {
+            panic!("{:#?}", typed_ast.runtime_type_tests.keys());
+        };
+        let Type::Function { params, .. } = &test.members["callback"].ty else {
+            panic!("{test:#?}");
+        };
+        assert_eq!(params.len(), parameters);
+    }
+}
+
+const HEAVY: &str = "@acme/heavy";
+
+/// `@acme/heavy`: a function `wide` of twelve parameters, each of a union
+/// of 60,000 number literals and `void`, so that each may be left out.
+fn heavy() -> PackageDeclaration {
+    let mut declaration = PackageDeclaration::with_package(HEAVY);
+    let union = Type::union(
+        (0..60_000)
+            .map(|index| {
+                Type::NumberLiteral(submilli_tsc_contract::types::LiteralF64(f64::from(index)))
+            })
+            .chain([Type::Void])
+            .collect(),
+    );
+    declaration.values.insert(
+        "wide".to_string(),
+        ValueSymbol {
+            name: "wide".to_string(),
+            mangled_name: submilli_tsc_contract::mangle::package_symbol(HEAVY, "wide"),
+            declaration_span: Span::at(FileId(0)),
+            kind: ValueKind::Function {
+                generics: GenericParameters::default(),
+                params: (0..12)
+                    .map(|index| Param::new(format!("p{index}"), union.clone()))
+                    .collect(),
+                ret: Type::Number,
+                type_predicate: None,
+                doc: None,
+            },
+        },
+    );
+    declaration
+}
+
+#[test]
+fn a_call_costs_its_arguments_not_its_callees_parameters() {
+    // What a call reads of its callee's parameters (how many it must
+    // pass, which accept `void`) is read once per declaration. (Read at
+    // every call, before the arguments and uncharged, the 20,000 calls of
+    // each script below walked 720,000 union members each: 65 s a script,
+    // where they take 2.5 s.)
+    let all: Vec<PackageDeclaration> = runtime().into_iter().chain([heavy()]).collect();
+    let refs: Vec<&PackageDeclaration> = all.iter().collect();
+    let import = "import * as heavy from \"@acme/heavy\";\n";
+    let infer = |call: &str| {
+        let source = format!("{import}{}", call.repeat(20_000));
+        let (tree, diagnostics) = SyntaxTree::parse(&source, FILE).unwrap();
+        assert_eq!(diagnostics, []);
+        let started = std::time::Instant::now();
+        let inferred = infer_with_transitive_checked(&source, "main", &tree, &refs, &[]).unwrap();
+        (inferred, started.elapsed())
+    };
+    // Accepted: each call passes one argument and leaves eleven out.
+    let ((typed_ast, diagnostics), accepted) = infer("heavy.wide(1);\n");
+    assert_eq!(diagnostics, []);
+    let calls: Vec<usize> = expressions(&typed_ast)
+        .into_iter()
+        .filter_map(|expr| match &expr.kind {
+            TypedExprKind::Call { args, .. } => Some(args.len()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(calls, vec![12; 20_000]);
+    // Refused at their argument: nothing of the callee is walked first.
+    let ((_, diagnostics), refused) = infer("heavy.wide(1 ? 2 : 3);\n");
+    assert_eq!(diagnostics.len(), 20_000);
+    let limit = std::time::Duration::from_secs(15);
+    assert!(
+        accepted < limit && refused < limit,
+        "{accepted:?} {refused:?}"
+    );
+}
+
+#[test]
+fn a_generic_call_reads_its_type_arguments_where_the_check_kept_them() {
+    // A function of 4,000 type parameters: a call's type arguments are
+    // read from the resolved signature, each lowered and charged in its
+    // turn. (Mapped one by one through the signature's mapper, which
+    // searches its type parameters, the 20,000 calls below took 22 s, and
+    // past the checker's 5,000,000 instantiations the type arguments were
+    // its error type, refused as "the type `any`".)
+    let type_parameters: Vec<String> = (0..4000).map(|index| format!("T{index}")).collect();
+    let header = format!(
+        "function f<{}>(x: T0): T0 {{\n  return x;\n}}\n",
+        type_parameters.join(", ")
+    );
+    // Refused at the first type argument, an array.
+    let source = format!("{header}{}", "f([1]);\n".repeat(20_000));
+    let started = std::time::Instant::now();
+    let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+    let elapsed = started.elapsed();
+    assert_eq!(diagnostics.len(), 20_000);
+    assert!(
+        diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.message.contains("the type `number[]`")),
+    );
+    assert!(elapsed < std::time::Duration::from_secs(10), "{elapsed:?}");
+    // Accepted: one type argument per type parameter, in their order.
+    let typed_ast = lowered(&format!("{header}const one = f(\"a\");\n"));
+    let type_args = only(&typed_ast, |expr| match &expr.kind {
+        TypedExprKind::GenericCall { type_args, .. } => Some(type_args),
+        _ => None,
+    });
+    assert_eq!(type_args.len(), 4000);
+    assert_eq!(
+        type_args.first(),
+        Some(&Type::StringLiteral("a".to_string()))
+    );
+    assert!(type_args.iter().skip(1).all(|ty| *ty == Type::Unknown));
+}
+
+#[test]
+fn a_generic_main_is_a_function_as_any_other() {
+    // TypeScript gives `main` no rule of its own: its type parameters
+    // and their bounds are kept, as any function's. (The back end's entry
+    // shim calls `main` with no type argument, and its module does not
+    // load: row `generic-main`, parity script 95.)
+    for (header, bound) in [
+        ("function main<T>(): number", None),
+        (
+            "function main<T extends string>(): number",
+            Some(Type::String),
+        ),
+    ] {
+        let typed_ast = lowered(&format!("{header} {{\n  return 0;\n}}\n"));
+        let [main] = typed_ast.functions.as_slice() else {
+            panic!("{:#?}", typed_ast.functions);
+        };
+        assert_eq!(main.name.name, "main");
+        assert_eq!(main.generics.names, ["T"], "{header}");
+        assert_eq!(main.generics.constraints.get("T"), bound.as_ref());
+    }
+}
+
+#[test]
+fn a_declaration_is_read_as_the_global_scope_declares_it() {
+    // A caller's function named as an intrinsic is the caller's function:
+    // an intrinsic is the internal file's.
+    let source = format!("{IMPORT}kit.assert(true);\n");
+    let (typed_ast, diagnostics) = with_kit(&source);
+    assert_eq!(diagnostics, []);
+    let mangled = only(&typed_ast, |expr| match &expr.kind {
+        TypedExprKind::Call { mangled, .. } => Some(mangled),
+        _ => None,
+    });
+    assert_eq!(*mangled, kit_name("assert"));
+    assert!(
+        expressions(&typed_ast)
+            .iter()
+            .all(|expr| !matches!(expr.kind, TypedExprKind::IntrinsicCall { .. }))
+    );
+    // A member whose name the rendered declaration writes as a string
+    // (`new`).
+    let source = format!("{IMPORT}const n = kit.factory.new(1);\n");
+    let (typed_ast, diagnostics) = with_kit(&source);
+    assert_eq!(diagnostics, []);
+    let (iface, name) = only(&typed_ast, |expr| match &expr.kind {
+        TypedExprKind::MethodCall { iface, name, .. } => Some((iface, name.name.as_str())),
+        _ => None,
+    });
+    assert_eq!((iface, name), (&kit_name("Factory"), "new"));
+    // A member the check read through an index signature is no member of
+    // a declaration.
+    let source = format!("{IMPORT}const o = kit.indexed.other;\n");
+    let (_, diagnostics) = with_kit(&source);
+    assert_eq!(
+        diagnostics,
+        [not_lowered(
+            &source,
+            "kit.indexed.other",
+            "a `PropertyAccessExpression`"
+        )]
+    );
+    // A declared type that is not the lowering of the type the checker
+    // reads from the rendered declaration (a refinement, `-0`, a
+    // read-only view of a primitive) waits for its lowering (INT-005):
+    // the read is not narrowed, and its error does not say so.
+    for (statement, needle) in [
+        ("const a = kit.refined;", "kit.refined"),
+        ("const b = kit.refine();", "kit.refine()"),
+        ("const c = kit.zero;", "kit.zero"),
+        ("const d = kit.fixed;", "kit.fixed"),
+    ] {
+        let source = format!("{IMPORT}{statement}\n");
+        let (_, diagnostics) = with_kit(&source);
+        assert_eq!(
+            diagnostics,
+            [not_lowered(
+                &source,
+                needle,
+                &format!("the declared type of `{needle}`")
+            )],
+            "{statement}"
+        );
+    }
+}
+
+#[test]
+fn a_value_moves_to_a_place_of_a_static_interfaces_type() {
+    // TypeScript's types are structural: a function of the script is a
+    // `BooleanConstructor`, whose one member is its call signature. The
+    // value moves as any value does, to an initializer, an argument, a
+    // result, an assignment, a type argument, a bound and through a
+    // function type, and a call of the place is a call of its call
+    // signature on the value there. (The back end at the pin keeps no
+    // value of such a type and calls the built-in: row
+    // `static-interface-value`, parity scripts 100 and 101.)
+    let function = "function no(v: unknown): boolean {\n  return false;\n}\n";
+    for statements in [
+        "const B: BooleanConstructor = (no);",
+        "function call(f: BooleanConstructor, v: unknown): boolean {\n  return f(v);\n}\nconst r = call((no), 1);",
+        "function pick(): BooleanConstructor {\n  return (no);\n}",
+        "let B = Boolean;\nB = (no);",
+        "function id<T>(x: T): T {\n  return x;\n}\nconst r = id<BooleanConstructor>((no));",
+        "function b<T extends BooleanConstructor>(x: T, v: unknown): boolean {\n  return x(v);\n}\nconst r = b(no, 1);",
+        "function up<U, T extends U>(x: T, y: U): U {\n  return x;\n}\nconst B = up(no, Boolean);",
+        "function mk(): (v: unknown) => boolean {\n  return no;\n}\nconst f: () => BooleanConstructor = (mk);",
+        "function held(c: BooleanConstructor): number {\n  return 1;\n}\nconst g: (f: (v: unknown) => boolean) => number = (held);",
+        "function take(f: (v: unknown) => boolean): number {\n  return 1;\n}\nconst g: (c: BooleanConstructor) => number = (take);",
+    ] {
+        lowered(&format!("{function}{statements}\n"));
+    }
+    // The call of such a place reads the place: the receiver of the call
+    // signature's method is the binding, which holds the function.
+    let typed_ast = lowered(&format!(
+        "{function}const B: BooleanConstructor = no;\nconst r = B(1);\n"
+    ));
+    let (receiver, iface) = only(&typed_ast, |expr| match &expr.kind {
+        TypedExprKind::GenericMethodCall {
+            receiver,
+            iface,
+            name,
+            ..
+        } if name.name == "@call" => Some((*receiver, iface)),
+        _ => None,
+    });
+    assert_eq!(iface.as_str(), "submilli:prelude#BooleanConstructor");
+    let TypedExprKind::GlobalRef { name, .. } = &at(&typed_ast, receiver).kind else {
+        panic!("{:#?}", at(&typed_ast, receiver));
+    };
+    assert_eq!(name.name, "B");
+}
+
+/// `@acme/odd`: an interface `Odd` with a member `tag` and a member `odd`
+/// of the type `member`, and a value `value` of it.
+fn odd(member: Type) -> PackageDeclaration {
+    let package = "@acme/odd";
+    let mangled = |name: &str| submilli_tsc_contract::mangle::package_symbol(package, name);
+    let mut declaration = PackageDeclaration::with_package(package);
+    let (name, mut symbol) = interface(
+        "Odd",
+        Vec::new(),
+        vec![("tag", Type::Number), ("odd", member)],
+    );
+    symbol.mangled_name = mangled(&name);
+    declaration.types.insert(name, symbol);
+    declaration.values.insert(
+        "value".to_string(),
+        ValueSymbol {
+            name: "value".to_string(),
+            mangled_name: mangled("value"),
+            declaration_span: Span::at(FileId(0)),
+            kind: ValueKind::Const {
+                ty: Type::InterfaceRef {
+                    mangled: mangled("Odd"),
+                    package: submilli_tsc_contract::Package(package.to_string()),
+                    name: "Odd".to_string(),
+                    args: Vec::new(),
+                },
+                doc: None,
+            },
+        },
+    );
+    declaration
+}
+
+/// A member's type by its kind, and whether it is structural.
+fn member_types() -> Vec<(&'static str, Type, bool)> {
+    let guard = Type::Function {
+        params: vec![Type::Unknown],
+        optional: 0,
+        ret: Box::new(Type::Boolean),
+        predicate: Some(Box::new(TypePredicate {
+            parameter_index: 0,
+            asserted_type: Type::String,
+        })),
+        has_rest: false,
+    };
+    vec![
+        ("an array", array_of(Type::String), true),
+        (
+            "a read-only array",
+            Type::Readonly(Box::new(array_of(Type::String))),
+            false,
+        ),
+        ("a type guard", guard, false),
+        ("never", Type::Never, false),
+        ("object", Type::NonPrimitive, false),
+        (
+            "a refinement",
+            Type::Refined {
+                original: Box::new(Type::Unknown),
+                ty: Box::new(Type::String),
+            },
+            false,
+        ),
+        ("a type parameter", Type::TypeVar("T".to_string()), false),
+        (
+            "a class",
+            Type::ClassRef {
+                mangled: prelude("Error"),
+                package: submilli_tsc_contract::Package::prelude(),
+                name: "Error".to_string(),
+                args: Vec::new(),
+            },
+            false,
+        ),
+        (
+            "a template",
+            Type::TemplateLiteral {
+                parts: vec!["a".to_string(), String::new()],
+                substitutions: vec![Type::String],
+            },
+            false,
+        ),
+        ("keyof", Type::KeyOf(Box::new(wide_object(None))), false),
+        (
+            "an indexed access",
+            Type::IndexedAccess {
+                object: Box::new(wide_object(None)),
+                index: Box::new(Type::StringLiteral("field0".to_string())),
+            },
+            false,
+        ),
+        (
+            "a generic parameter",
+            Type::GenericParam {
+                id: 0,
+                name: "T".to_string(),
+            },
+            false,
+        ),
+        ("the error type", Type::Error, false),
+        (
+            "a number enum",
+            Type::NumberEnum {
+                mangled: submilli_tsc_contract::mangle::package_symbol("@acme/odd", "Level"),
+                package: submilli_tsc_contract::Package("@acme/odd".to_string()),
+                name: "Level".to_string(),
+                member: None,
+            },
+            false,
+        ),
+        (
+            "a string enum",
+            Type::StringEnum {
+                mangled: submilli_tsc_contract::mangle::package_symbol("@acme/odd", "Kind"),
+                package: submilli_tsc_contract::Package("@acme/odd".to_string()),
+                name: "Kind".to_string(),
+                member: None,
+            },
+            false,
+        ),
+    ]
+}
+
+#[test]
+fn an_interface_with_a_member_of_no_structural_type_is_outside_the_subset() {
+    // The runtime test of an interface holds its members' types, which
+    // are structural: a member's type that is none (`is_structural`'s
+    // exclusions) puts the interface outside the subset.
+    let source = "import * as odd from \"@acme/odd\";\nconst o = odd.value;\n";
+    let (tree, diagnostics) = SyntaxTree::parse(source, FILE).unwrap();
+    assert_eq!(diagnostics, []);
+    for (name, member, structural) in member_types() {
+        let all: Vec<PackageDeclaration> = runtime().into_iter().chain([odd(member)]).collect();
+        let refs: Vec<&PackageDeclaration> = all.iter().collect();
+        let outcome = infer_with_transitive_checked(source, "main", &tree, &refs, &[]);
+        let messages: Vec<String> = match outcome {
+            Ok((_, diagnostics)) => diagnostics.into_iter().map(|d| d.message).collect(),
+            Err(error) => vec![format!("{error:?}")],
+        };
+        let expected: &[&str] = if structural {
+            &[]
+        } else {
+            &["this compiler cannot lower the type `Odd` to the runtime's typed AST yet"]
+        };
+        assert_eq!(messages, expected, "{name}");
+    }
+}
+
+#[test]
+fn a_prelude_without_a_carrier_interface_decides_no_interfaces_runtime_test() {
+    // The rule that a declaration decides its interface's runtime test
+    // reads the members of the prelude's carrier interfaces (`Number`,
+    // `Set`, …): a caller's prelude that lacks one puts every interface
+    // outside the subset.
+    let source = "const c = console;\n";
+    let (tree, diagnostics) = SyntaxTree::parse(source, FILE).unwrap();
+    assert_eq!(diagnostics, []);
+    let infer = |without: Option<&str>| {
+        let mut all = runtime();
+        if let Some(name) = without {
+            for declaration in &mut all {
+                if declaration.package_name == "submilli:prelude" {
+                    assert!(declaration.types.remove(name).is_some());
+                }
+            }
+        }
+        let refs: Vec<&PackageDeclaration> = all.iter().collect();
+        match infer_with_transitive_checked(source, "main", &tree, &refs, &[]) {
+            Ok((_, diagnostics)) => diagnostics.into_iter().map(|d| d.message).collect(),
+            Err(error) => vec![format!("{error:?}")],
+        }
+    };
+    assert_eq!(infer(None), [] as [String; 0]);
+    assert_eq!(
+        infer(Some("Set")),
+        ["this compiler cannot lower the type `Console` to the runtime's typed AST yet"]
+    );
+}
+
+#[test]
+fn a_value_moves_to_a_place_of_an_interface_it_has_the_members_of() {
+    // A `Tool` has a `Leveled`'s members, so TypeScript lets one in where
+    // a `Leveled` is expected, and a string where a `Sized` is: the value
+    // is lowered as it is, at an argument (also of a parameter that may
+    // be left out, or that takes a union), an initializer and a type
+    // argument; so is a function where a `BooleanConstructor` may be. (Parity
+    // `tests/callers.rs` compiles such trees through the back end.)
+    let source = format!(
+        "{IMPORT}function widen<U, T extends U>(x: T): U {{\n  return x;\n}}\nconst a = kit.levelOf(kit.tool);\nconst b = kit.maybeLevel(kit.tool);\nconst c = kit.sizeOf(\"abc\");\nconst l: kit.Leveled = kit.tool;\nconst w = widen<kit.Leveled, kit.Tool>(kit.tool);\nconsole.log(kit.tool, kit.leveled);\nconst u: unknown = kit.tool;\nfunction no(v: unknown): boolean {{\n  return false;\n}}\nconst d = kit.runIt(no);\nconst d2 = kit.runIt(Boolean);\nconst d3 = kit.runIt();\nconst e = kit.levelOr(1) + kit.levelOr(kit.leveled) + kit.maybeLevel();\n"
+    );
+    let (typed_ast, diagnostics) = with_kit(&source);
+    assert_eq!(diagnostics, []);
+    // The argument of `levelOf` is the `Tool`, at its own type.
+    let argument = only(&typed_ast, |expr| match &expr.kind {
+        TypedExprKind::Call { mangled, args, .. } if *mangled == kit_name("levelOf") => {
+            Some(args[0])
+        }
+        _ => None,
+    });
+    assert_eq!(at(&typed_ast, argument).ty, interface_ref("Tool"));
+    // A bound that names a type parameter inside a type is kept as it is
+    // written (parity script 102 runs one).
+    let typed_ast = lowered("function g<U, T extends () => U>(f: T): () => U {\n  return f;\n}\n");
+    let [g] = typed_ast.functions.as_slice() else {
+        panic!("{:#?}", typed_ast.functions);
+    };
+    assert_eq!(
+        g.generics.constraints.get("T"),
+        Some(&Type::Function {
+            params: Vec::new(),
+            optional: 0,
+            ret: Box::new(Type::TypeVar("U".to_string())),
+            predicate: None,
+            has_rest: false,
+        })
+    );
+}
+
+#[test]
+fn the_type_of_a_function_named_as_an_interface_is_the_functions() {
+    // A function and an interface of one name are one symbol to the
+    // checker: `typeof kit.Foo` is the function's type, not the
+    // interface, and a value of it is called as a function value.
+    let mut package = PackageDeclaration::with_package(KIT);
+    let (name, foo) = interface("Foo", Vec::new(), vec![("level", Type::Number)]);
+    package.types.insert(name, foo);
+    let number_to_number = Type::Function {
+        params: vec![Type::Number],
+        optional: 0,
+        ret: Box::new(Type::Number),
+        predicate: None,
+        has_rest: false,
+    };
+    for (name, symbol) in [
+        function("Foo", vec![Param::new("n", Type::Number)], Type::Number),
+        function("make", Vec::new(), number_to_number.clone()),
+        constant("foo", interface_ref("Foo")),
+    ] {
+        package.values.insert(name, symbol);
+    }
+    let source = format!(
+        "{IMPORT}function g(f: typeof kit.Foo): number {{\n  return f(1);\n}}\nconst n = g(kit.make());\nfunction h(i: kit.Foo): number {{\n  return i.level;\n}}\nconst m = h(kit.foo);\n"
+    );
+    let (tree, diagnostics) = SyntaxTree::parse(&source, FILE).unwrap();
+    assert_eq!(diagnostics, []);
+    let all: Vec<PackageDeclaration> = runtime().into_iter().chain([package]).collect();
+    let refs: Vec<&PackageDeclaration> = all.iter().collect();
+    let (typed_ast, diagnostics) =
+        infer_with_transitive_checked(&source, "main", &tree, &refs, &[]).unwrap();
+    assert_eq!(diagnostics, []);
+    let [g, h] = typed_ast.functions.as_slice() else {
+        panic!("{:#?}", typed_ast.functions.len());
+    };
+    assert_eq!(g.params[0].ty, number_to_number);
+    assert_eq!(h.params[0].ty, interface_ref("Foo"));
+    // The value is called as a function value.
+    assert!(
+        expressions(&typed_ast)
+            .iter()
+            .any(|expr| matches!(expr.kind, TypedExprKind::CallClosure { .. }))
+    );
+}

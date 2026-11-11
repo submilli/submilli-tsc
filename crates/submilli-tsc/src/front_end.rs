@@ -167,7 +167,8 @@ pub fn check(
             if syntax_errors || has_errors(&projected) {
                 return Ok((TypedAst::with_package(package_name), projected));
             }
-            match crate::lowering::lower(pool, &files, package_name, internal_modules, unit)? {
+            match crate::lowering::lower(pool, &files, scope, package_name, internal_modules, unit)?
+            {
                 Ok(typed_ast) => Ok((typed_ast, projected)),
                 Err(errors) => {
                     projected.extend(errors);

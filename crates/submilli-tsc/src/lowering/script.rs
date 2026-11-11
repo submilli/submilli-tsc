@@ -1,20 +1,25 @@
 //! The lowering of a script (D-154): the walk's state ([`Lowerer`]), the
-//! script's top level (its functions and globals), and what every node of
-//! the walk shares: spans, names, the bindings a reference can name, the
-//! bound on the typed tree's height, and how a construct outside the subset
-//! stops the walk (an STC0025 error, D-157).
+//! script's top level (its imports, functions and globals), and what every
+//! node of the walk shares: spans, names, the bindings a reference can
+//! name, the bound on the typed tree's height, and how a construct outside
+//! the subset stops the walk (an STC0025 error, D-157).
+
+use std::collections::BTreeSet;
+use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_tsc_contract::compiler_error::{CompilerFailure, CompilerStage};
-use submilli_tsc_contract::compiler_limits::checked_closure_arity;
 use submilli_tsc_contract::mangle;
 use submilli_tsc_contract::typed_ast::{
     GlobalKind, TypedExpr, TypedExprKind, TypedFunction, TypedGlobal, TypedParam, TypedStmt,
     TypedStmtKind,
 };
 use submilli_tsc_contract::{
-    Diagnostic, ExprId, GenericParameters, Ident, MangledName, Span, StmtId, Type, TypedAst,
+    Diagnostic, ExprId, GenericParameters, Ident, MangledName, Shape, Span, StmtId, Type, TypedAst,
 };
+
+use super::declared::Library;
+use super::validate::Externals;
 
 use crate::ast::Ast;
 use crate::frontend::diagnosticwriter::FileLike;
@@ -24,9 +29,12 @@ use crate::prelude::{
 use crate::scanner_util::{get_token_pos_of_node, is_white_space_like};
 use crate::sources::{Files, text_of};
 
-/// The back end's `tree_height::MAX_TYPED_HEIGHT`: `capture`, `desugar` and
-/// `codegen` refuse a typed tree taller than this, as they walk it
-/// recursively.
+/// The most levels a typed tree has: the bound of the lowering's own
+/// recursion over the syntax tree and of the validator's over the typed
+/// one. It is the contract's measure and number (`tree_height`,
+/// `MAX_TYPED_HEIGHT`, which the back end's `capture`, `desugar` and
+/// `codegen` hold a tree to as they walk it recursively), so a tree the
+/// lowering returns is one the contract admits.
 pub(super) const MAX_TYPED_HEIGHT: u32 = 1024;
 
 /// Why a function's own type is outside the subset though its signature's
@@ -69,11 +77,22 @@ pub(super) enum Binding {
     Function(MangledName),
 }
 
+/// The signature of a generic function of the script as its calls read
+/// it: how many type parameters it has, and its parameters' and result's
+/// declared types, which name them (`Type::TypeVar`).
+pub(super) struct GenericSignature {
+    pub(super) type_parameters: usize,
+    pub(super) params: Vec<Type>,
+    pub(super) ret: Type,
+}
+
 /// The state of the walk of one script.
 pub(super) struct Lowerer<'l, 'a> {
     pub(super) ast: &'a Ast,
     pub(super) checker: &'l mut Checker<'a>,
     files: &'l Files<'l>,
+    /// The global scope's rendered files (`declared`).
+    pub(super) library: Library<'l>,
     /// The script's file.
     pub(super) root: Node,
     package: &'l str,
@@ -89,12 +108,25 @@ pub(super) struct Lowerer<'l, 'a> {
     /// not (an expando, a `void` parameter), by symbol: their declaration
     /// is refused at the name.
     refused_function_types: FxHashMap<SymbolId, OwnType>,
+    /// The script's generic functions, by symbol.
+    generic_functions: FxHashMap<SymbolId, Rc<GenericSignature>>,
+    /// What the tree names outside itself, for the validator.
+    pub(super) externals: Externals,
+    /// The structural types whose shapes are in `typed_ast.shapes`.
+    shaped: BTreeSet<Type>,
+    /// The runtime tests of the interfaces of the global scope asked for
+    /// (`interfaces`).
+    pub(super) interfaces: super::interfaces::InterfaceTests<'l>,
     /// The height of the typed tree at the node being lowered.
     depth: u32,
     /// Whether the walk is in a function's body (not at the top level).
     pub(super) in_function: bool,
     /// Each checker type lowered so far (`None`: outside the subset).
     pub(super) lowered_types: FxHashMap<TypeId, Option<Type>>,
+    /// The checker's text of each type a refusal named, and how many
+    /// times the checker printed one.
+    type_texts: FxHashMap<TypeId, Rc<str>>,
+    printed_types: usize,
     /// The type parts built or copied into the tree so far (D-160).
     pub(super) copied_type_parts: u64,
     /// The first token's start of each node start asked for.
@@ -123,31 +155,52 @@ impl PositionMemo {
 ///
 /// # Errors
 ///
-/// An internal failure, or a limit for a tree taller than the back end's
-/// or a type past its limits.
+/// An internal failure, or a limit: a tree taller than
+/// [`MAX_TYPED_HEIGHT`], a type past the contract's type limits, or the
+/// copy budget, each a bound of this compiler's own work.
 pub(super) fn lower_script<'a>(
     ast: &'a Ast,
     checker: &mut Checker<'a>,
     files: &Files<'_>,
+    library: Library<'_>,
     root: Node,
     package: &str,
-) -> Result<Result<TypedAst, Vec<Diagnostic>>, CompilerFailure> {
-    lower_script_counting(ast, checker, files, root, package).map(|(lowered, _)| lowered)
+) -> Result<Result<(TypedAst, Externals), Vec<Diagnostic>>, CompilerFailure> {
+    lower_script_counting(ast, checker, files, library, root, package).map(|(lowered, _)| lowered)
 }
 
-/// [`lower_script`], with the type parts its copies charged
-/// (`MAX_COPIED_TYPE_PARTS`).
+/// What a lowering did that its bounds are stated in.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Work {
+    /// The type parts its copies charged (`MAX_COPIED_TYPE_PARTS`).
+    pub(super) copied_parts: u64,
+    /// How many times it asked the checker's text of a type, for its
+    /// refusals.
+    pub(super) printed_types: usize,
+    /// How many times it looked a declaration's entry up by its path.
+    pub(super) entry_lookups: usize,
+    /// How many declarations its walks of the lists of more than one
+    /// declaration read.
+    pub(super) listed_declarations: usize,
+    /// How many times it asked for an interface's runtime test by the
+    /// interface's name.
+    pub(super) interface_tests_asked: usize,
+}
+
+/// [`lower_script`], with the work it did.
 pub(super) fn lower_script_counting<'a>(
     ast: &'a Ast,
     checker: &mut Checker<'a>,
     files: &Files<'_>,
+    library: Library<'_>,
     root: Node,
     package: &str,
-) -> Result<(Result<TypedAst, Vec<Diagnostic>>, u64), CompilerFailure> {
+) -> Result<(Result<(TypedAst, Externals), Vec<Diagnostic>>, Work), CompilerFailure> {
     let mut lowerer = Lowerer {
         ast,
         checker,
         files,
+        library,
         root,
         package,
         typed_ast: TypedAst::with_package(package),
@@ -155,9 +208,15 @@ pub(super) fn lower_script_counting<'a>(
         bindings: FxHashMap::default(),
         refused: FxHashSet::default(),
         refused_function_types: FxHashMap::default(),
+        generic_functions: FxHashMap::default(),
+        externals: Externals::default(),
+        shaped: BTreeSet::new(),
+        interfaces: super::interfaces::InterfaceTests::default(),
         depth: 0,
         in_function: false,
         lowered_types: FxHashMap::default(),
+        type_texts: FxHashMap::default(),
+        printed_types: 0,
         copied_type_parts: 0,
         token_starts: PositionMemo::default(),
     };
@@ -185,13 +244,19 @@ pub(super) fn lower_script_counting<'a>(
             Ok(())
         })?;
     }
-    let parts = lowerer.copied_type_parts;
+    let work = Work {
+        copied_parts: lowerer.copied_type_parts,
+        printed_types: lowerer.printed_types,
+        entry_lookups: lowerer.library.entry_lookups(),
+        listed_declarations: lowerer.library.listed_declarations(),
+        interface_tests_asked: lowerer.interfaces.asked(),
+    };
     if lowerer.refusals.is_empty() {
-        Ok((Ok(lowerer.typed_ast), parts))
+        Ok((Ok((lowerer.typed_ast, lowerer.externals)), work))
     } else {
         let mut refusals = lowerer.refusals;
         refusals.sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
-        Ok((Err(refusals), parts))
+        Ok((Err(refusals), work))
     }
 }
 
@@ -214,9 +279,25 @@ impl Lowerer<'_, '_> {
             let symbol = self.checker.get_symbol_of_declaration(statement);
             let mangled = mangle::package_symbol(self.package, &text_of(name.text(ast)));
             self.bindings.insert(symbol, Binding::Function(mangled));
-            if !self.signature_is_lowerable(statement)? {
+            let Some((params, ret)) = self.lowerable_signature(statement)? else {
                 self.refused.insert(symbol);
                 continue;
+            };
+            let type_parameters = statement.type_parameters(ast);
+            if !type_parameters.is_empty() {
+                // Kept for the function's calls.
+                let at = self.declaration_span(statement)?;
+                for ty in params.iter().chain(std::iter::once(&ret)) {
+                    self.charge_copy_or_fail(ty, at)?;
+                }
+                self.generic_functions.insert(
+                    symbol,
+                    Rc::new(GenericSignature {
+                        type_parameters: type_parameters.len(),
+                        params,
+                        ret,
+                    }),
+                );
             }
             // The function's own type, which its reads have, outside the
             // subset though its signature's types are in it.
@@ -229,31 +310,49 @@ impl Lowerer<'_, '_> {
         Ok(())
     }
 
-    /// Whether the signature of the function `declaration` is in the
-    /// subset, deciding nothing else and reporting nothing: its types are
-    /// lowered (and kept) here, and a type limit fails at its annotation.
-    fn signature_is_lowerable(&mut self, declaration: Node) -> Result<bool, CompilerFailure> {
+    /// The parameters' and the result's types of the function
+    /// `declaration` when its signature is in the subset, deciding nothing
+    /// else and reporting nothing: its types are lowered (and kept) here,
+    /// and a type limit fails at its annotation.
+    fn lowerable_signature(
+        &mut self,
+        declaration: Node,
+    ) -> Result<Option<(Vec<Type>, Type)>, CompilerFailure> {
         let ast = self.ast;
         let parameters = declaration.parameters(ast);
         if !self.header_is_lowerable(declaration)
-            || checked_closure_arity(parameters.len()).is_err()
             || !parameters
                 .iter()
                 .all(|parameter| parameter_is_lowerable(ast, parameter))
         {
-            return Ok(false);
+            return Ok(None);
         }
         let mut lowerable = true;
+        for type_parameter in declaration.type_parameters(ast).iter() {
+            if let Some(constraint) = present(type_parameter.constraint(ast)) {
+                let bound = self.checker.get_type_from_type_node(constraint);
+                // Lowered here for its type limit, which fails at the
+                // bound. One outside the subset is refused where the
+                // function is lowered; no call reads it.
+                self.signature_type(bound, type_parameter, Some(constraint))?;
+            }
+        }
+        let mut params = Vec::with_capacity(parameters.len());
         for parameter in parameters.iter() {
             let symbol = self.checker.get_symbol_of_declaration(parameter);
             let declared = self.checker.get_type_of_symbol(symbol);
-            lowerable &= self.signature_type(declared, parameter, present(parameter.type_(ast)))?;
+            match self.signature_type(declared, parameter, present(parameter.type_(ast)))? {
+                Some(ty) => params.push(ty),
+                None => lowerable = false,
+            }
         }
         let signature = self.checker.get_signature_from_declaration(declaration);
         let return_type = self.checker.get_return_type_of_signature(signature);
-        lowerable &=
-            self.signature_type(return_type, declaration, return_site(ast, declaration))?;
-        Ok(lowerable)
+        let ret = self.signature_type(return_type, declaration, return_site(ast, declaration))?;
+        Ok(match ret {
+            Some(ret) if lowerable => Some((params, ret)),
+            _ => None,
+        })
     }
 
     /// Why `own`, the type of the function `declaration` whose signature is
@@ -275,16 +374,16 @@ impl Lowerer<'_, '_> {
         None
     }
 
-    /// Whether `t`, a type of a signature written at `annotation` of
-    /// `node`, is in the subset; its type limit fails there.
+    /// `t`, a type of a signature written at `annotation` of `node`,
+    /// lowered when it is in the subset; its type limit fails there.
     fn signature_type(
         &mut self,
         t: TypeId,
         node: Node,
         annotation: Option<Node>,
-    ) -> Result<bool, CompilerFailure> {
+    ) -> Result<Option<Type>, CompilerFailure> {
         match self.lower_type(t) {
-            Ok(lowered) => Ok(lowered.is_some()),
+            Ok(lowered) => Ok(lowered),
             Err(exceeded) => {
                 let at = annotation.unwrap_or(node);
                 let span = self
@@ -296,8 +395,9 @@ impl Lowerer<'_, '_> {
     }
 
     /// Whether the function `declaration` has a name, a body, and no
-    /// modifier, `*` or type parameter. (The `*` is a defence: a generator
-    /// does not check without the iterator types the prelude lacks.)
+    /// modifier or `*`, and each of its type parameters is a name. (The
+    /// `*` is a defence: a generator does not check without the iterator
+    /// types the prelude lacks.)
     fn header_is_lowerable(&self, declaration: Node) -> bool {
         let ast = self.ast;
         // A defence: a function declaration has a name at the top level.
@@ -305,7 +405,37 @@ impl Lowerer<'_, '_> {
             && declaration.body(ast).is_some()
             && declaration.modifiers(ast).nodes(ast).is_empty()
             && declaration.asterisk_token(ast).is_nil()
-            && declaration.type_parameters(ast).is_empty()
+            && declaration
+                .type_parameters(ast)
+                .iter()
+                .all(|parameter| type_parameter_is_lowerable(ast, parameter))
+    }
+
+    /// The span of the declaration `node`, for a failure located at it.
+    fn declaration_span(&self, node: Node) -> Result<Span, CompilerFailure> {
+        self.files
+            .span(self.root, self.token_start(node), node.end(self.ast))
+    }
+
+    /// The type parameters of the function `declaration` with their
+    /// bounds.
+    fn lower_generics(&mut self, declaration: Node) -> Step<GenericParameters> {
+        let ast = self.ast;
+        let mut generics = GenericParameters::default();
+        for type_parameter in declaration.type_parameters(ast).iter() {
+            let name = text_of(type_parameter.name(ast).text(ast));
+            if let Some(constraint) = present(type_parameter.constraint(ast)) {
+                let bound_id = self.checker.get_type_from_type_node(constraint);
+                let bound =
+                    self.lower_annotated_type_at(bound_id, type_parameter, Some(constraint))?;
+                // Kept by the function.
+                let at = self.span(constraint)?;
+                self.charge_copy(&bound, at)?;
+                generics.constraints.insert(name.clone(), bound);
+            }
+            generics.names.push(name);
+        }
+        Ok(generics)
     }
 
     /// Runs `step`; a refused construct lets the walk go on.
@@ -321,6 +451,7 @@ impl Lowerer<'_, '_> {
         let ast = self.ast;
         match statement.kind(ast) {
             SyntaxKind::VariableStatement => self.lower_globals(statement),
+            SyntaxKind::ImportDeclaration => self.lower_import(statement),
             _ => {
                 for lowered in self.lower_statement(statement)? {
                     self.typed_ast.top_level_statements.push(lowered);
@@ -339,7 +470,6 @@ impl Lowerer<'_, '_> {
             return Err(self.refuse_kind(declaration));
         }
         self.refuse_documented(declaration)?;
-        self.refuse_arity(declaration)?;
         let symbol = self.checker.get_symbol_of_declaration(declaration);
         match self.refused_function_types.get(&symbol).copied() {
             Some(OwnType::Outside(own)) => return Err(self.refuse_type(name, own)),
@@ -349,6 +479,7 @@ impl Lowerer<'_, '_> {
             return Err(self.refuse_kind(declaration));
         };
         let signature = self.checker.get_signature_from_declaration(declaration);
+        let generics = self.lower_generics(declaration)?;
         let mut params = Vec::new();
         for parameter in declaration.parameters(ast).iter() {
             params.push(self.lower_parameter(parameter)?);
@@ -369,7 +500,7 @@ impl Lowerer<'_, '_> {
         Ok(TypedFunction {
             name: self.ident(name)?,
             mangled_name: mangled,
-            generics: GenericParameters::default(),
+            generics,
             params,
             return_type,
             type_predicate: None,
@@ -377,30 +508,6 @@ impl Lowerer<'_, '_> {
             doc: None,
             span: self.span(declaration)?,
         })
-    }
-
-    /// A function of more parameters than the closure ABI has slots
-    /// (`MAX_CLOSURE_ARITY`, which the back end's calls and closures
-    /// assume): the ABI's error, over its parameters' names.
-    fn refuse_arity(&mut self, declaration: Node) -> Step<()> {
-        let ast = self.ast;
-        let parameters = declaration.parameters(ast);
-        let Err(error) = checked_closure_arity(parameters.len()) else {
-            return Ok(());
-        };
-        let (Some(first), Some(last)) = (parameters.iter().next(), parameters.iter().last()) else {
-            return Ok(());
-        };
-        let start = self.token_start(first.name(ast));
-        let span = self.files.span(self.root, start, last.name(ast).end(ast))?;
-        self.refusals.push(Diagnostic {
-            severity: submilli_tsc_contract::Severity::Error,
-            span,
-            message: error.to_string(),
-            help: vec!["group arguments into an object or a rest parameter".to_string()],
-            notes: Vec::new(),
-        });
-        Err(Stop::Refused)
     }
 
     /// A parameter: a name and a type, nothing optional, defaulted, rest
@@ -521,6 +628,83 @@ impl Lowerer<'_, '_> {
         Ok((self.ident(name)?, symbol, ty, value))
     }
 
+    /// An import of a package of the compile (`import { f } from "pkg"`,
+    /// `import * as p from "pkg"`, `import p from "pkg"`, and the two that
+    /// bind nothing, `import {} from "pkg"` and `import "pkg"`): no
+    /// statement, and the package among the tree's `imported_packages`.
+    /// Its names are read through their declarations (`declared`). An
+    /// import of prelude namespaces from a specifier that names nothing
+    /// binds the globals (row `prelude-import-noop`) and imports no
+    /// package. An import of a relative module is a package test's
+    /// (INT-007).
+    fn lower_import(&mut self, statement: Node) -> Step<()> {
+        let ast = self.ast;
+        let specifier = statement.module_specifier(ast);
+        // A defence: the pin reports import attributes (TS2823) and a
+        // specifier that is no string (TS1141).
+        if statement.attributes(ast).is_some() || specifier.kind(ast) != SyntaxKind::StringLiteral {
+            return Err(self.refuse_kind(statement));
+        }
+        let package = crate::sources::literal_text(specifier.text(ast));
+        if submilli_tsc_contract::source::is_relative_specifier(&package) {
+            return Err(self.refuse(statement, "an import of a relative module"));
+        }
+        if self.library.is_package(&package) {
+            self.typed_ast.imported_packages.insert(package);
+        }
+        Ok(())
+    }
+
+    /// The signature of the script's generic function `symbol`.
+    pub(super) fn generic_function(&self, symbol: SymbolId) -> Option<Rc<GenericSignature>> {
+        self.generic_functions.get(&symbol).cloned()
+    }
+
+    /// Adds the shapes of `ty`, the type of an expression at `span`, to
+    /// the tree's `shapes`: the anonymous structural types (arrays, tuples,
+    /// objects, unions) the back end needs a representation of, each once,
+    /// in the order they are first met. A structural type met before
+    /// brought its shapes and those of the types it holds, so it is not
+    /// walked again. (Only an expression's type holds a shape today, the
+    /// array of a rest parameter; INT-005, which lowers such types in
+    /// declarations, collects from those too.)
+    fn collect_shapes(&mut self, ty: &Type, span: Span) -> Step<()> {
+        let mut pending = vec![ty];
+        while let Some(ty) = pending.pop() {
+            if is_shaped(ty) {
+                // Asked before anything of the type is copied.
+                if self.shaped.contains(ty) {
+                    continue;
+                }
+                // The tree's shape and the set's copy of the type.
+                self.charge_copy(ty, span)?;
+                self.charge_copy(ty, span)?;
+                if let Some(shape) = Shape::from_type(ty) {
+                    self.typed_ast.shapes.push(shape);
+                }
+                self.shaped.insert(ty.clone());
+            }
+            match ty {
+                // A function's predicate and an index signature's key are
+                // no values of the tree.
+                Type::Function { params, ret, .. } => {
+                    pending.extend(params.iter());
+                    pending.push(ret);
+                }
+                Type::Object { fields, index } => {
+                    pending.extend(fields.values().map(|field| &field.ty));
+                    if let Some(index) = index {
+                        pending.push(&index.value);
+                    }
+                }
+                _ => submilli_tsc_contract::type_size::for_each_child(ty, |child| {
+                    pending.push(child);
+                }),
+            }
+        }
+        Ok(())
+    }
+
     /// Registers the local `symbol` with its declared type.
     pub(super) fn bind_local(&mut self, symbol: SymbolId, ty: Type) {
         self.bindings.insert(symbol, Binding::Local(ty));
@@ -538,11 +722,11 @@ impl Lowerer<'_, '_> {
     }
 
     /// Notes the names the refused `statement` declares: each declarator of
-    /// a `let`, `const` or `var`, each binding of an import, or the
-    /// declaration's own name.
+    /// a `let`, `const` or `var` (each name of a destructuring pattern),
+    /// each binding of an import, or the declaration's own name.
     pub(super) fn refuse_declarations(&mut self, statement: Node) {
         let ast = self.ast;
-        let declarations: Vec<Node> = match statement.kind(ast) {
+        let mut pending: Vec<Node> = match statement.kind(ast) {
             SyntaxKind::VariableStatement => statement
                 .declaration_list(ast)
                 .declarations(ast)
@@ -552,12 +736,22 @@ impl Lowerer<'_, '_> {
             SyntaxKind::ImportDeclaration => import_bindings(ast, statement),
             _ => vec![statement],
         };
-        for declaration in declarations {
-            if is_declaration(ast, declaration) && !declaration.name(ast).is_nil() {
-                let symbol = self.checker.get_symbol_of_declaration(declaration);
-                if symbol.is_some() {
-                    self.refused.insert(symbol);
-                }
+        // A work list: a pattern nests as deep as the parser allows.
+        while let Some(declaration) = pending.pop() {
+            if !is_declaration(ast, declaration) || declaration.name(ast).is_nil() {
+                continue;
+            }
+            let name = declaration.name(ast);
+            if matches!(
+                name.kind(ast),
+                SyntaxKind::ObjectBindingPattern | SyntaxKind::ArrayBindingPattern
+            ) {
+                pending.extend(name.elements(ast).iter());
+                continue;
+            }
+            let symbol = self.checker.get_symbol_of_declaration(declaration);
+            if symbol.is_some() {
+                self.refused.insert(symbol);
             }
         }
     }
@@ -599,6 +793,7 @@ impl Lowerer<'_, '_> {
         // expression, which the back end reads where it tests a value.
         self.charge_copy(&ty, span)?;
         self.record_runtime_type_test(&ty)?;
+        self.collect_shapes(&ty, span)?;
         self.typed_ast
             .try_push_expr(TypedExpr { kind, span, ty })
             .map_err(|error| Stop::Failed(error.into_compiler_failure(CompilerStage::Infer)))
@@ -618,9 +813,10 @@ impl Lowerer<'_, '_> {
     }
 
     /// One more level of the typed tree at `node`: past `MAX_TYPED_HEIGHT`,
-    /// the limit the back end's `tree_height::check_typed` reports, at the
-    /// start of `node`. It also bounds the walk's recursion, which takes a
-    /// level per node of the typed tree.
+    /// the limit, at the start of `node`. It bounds this walk's recursion,
+    /// which takes a level per node of the typed tree, and the
+    /// validator's; the measure and the number are the contract's
+    /// (`tree_height::check_typed`).
     pub(super) fn enter(&mut self, node: Node) -> Step<()> {
         if self.depth >= MAX_TYPED_HEIGHT {
             let span = self.span(node)?;
@@ -684,8 +880,21 @@ impl Lowerer<'_, '_> {
 
     /// [`refuse`](Self::refuse) naming the checker's type `t`.
     pub(super) fn refuse_type(&mut self, node: Node, t: TypeId) -> Stop {
-        let construct = format!("the type `{}`", self.checker.type_to_string(t));
+        let construct = format!("the type `{}`", self.type_text(t));
         self.refuse(node, &construct)
+    }
+
+    /// The checker's text of the type `t`, which it shortens, for a
+    /// refusal; printed once per type (a declaration's type costs its size
+    /// to print, and a script names it at each refused use).
+    pub(super) fn type_text(&mut self, t: TypeId) -> String {
+        if let Some(text) = self.type_texts.get(&t) {
+            return text.to_string();
+        }
+        let text = self.checker.type_to_string(t);
+        self.printed_types = self.printed_types.saturating_add(1);
+        self.type_texts.insert(t, Rc::from(text.as_str()));
+        text
     }
 
     /// Stops at a declaration with a documentation comment (`/** … */`,
@@ -799,6 +1008,22 @@ fn parameter_is_lowerable(ast: &Ast, parameter: Node) -> bool {
         // constructor (TS2369).
         && parameter.modifiers(ast).nodes(ast).is_empty()
         && name.text(ast) != "this"
+}
+
+/// Whether `ty` is a structural type that has a shape (`Shape::from_type`).
+fn is_shaped(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Object { .. } | Type::Array(_) | Type::Tuple(_) | Type::Union(_)
+    )
+}
+
+/// Whether the type parameter `parameter` is a name. (A defence: the
+/// parser gives a type parameter an identifier.) Its default and a `const`
+/// modifier are the checker's: they decide a call's type arguments, which
+/// the lowering reads from the call's resolved signature.
+fn type_parameter_is_lowerable(ast: &Ast, parameter: Node) -> bool {
+    parameter.name(ast).kind(ast) == SyntaxKind::Identifier
 }
 
 /// Whether the declaration list `list` is a `let` (`Let`) or `const`

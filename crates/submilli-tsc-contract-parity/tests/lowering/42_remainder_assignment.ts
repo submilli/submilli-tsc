@@ -1,6 +1,6 @@
 // result: 0
-// `%=` on a local, a parameter and a global, as `x = x % y`, with the
-// runtime's results at the edge values of row `remainder-operator`.
+// `%=` on a local, a parameter and a global, as `x = x % y`. (The edge
+// values of row `remainder-operator`: script 104.)
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok && failed === 0) {
@@ -36,13 +36,5 @@ function main(): number {
     i = i + 1;
   }
   check(multiples === 7, 7);
-  // The runtime's +0 (JavaScript: -0).
-  let y = -1;
-  y %= 1;
-  check(1 / y > 0, 8);
-  // The runtime's NaN (JavaScript: 5).
-  let z = 5;
-  z %= 1 / 0;
-  check(z !== z, 9);
   return failed;
 }

@@ -1,6 +1,8 @@
 //! The expressions of the subset (D-154): literals, references, operators
 //! on numbers, strings and booleans, and the calls of the script's own
-//! functions and function values (`Call`, `CallClosure`).
+//! functions and function values (`Call`, `CallClosure`). What a name or a
+//! member of the global scope is, and a call of one, are `members`' and
+//! `calls`' (INT-014).
 //!
 //! Every expression has the type the checker recorded for it
 //! (`checker::typed_facts`, D-156), lowered: a literal's is its literal
@@ -11,7 +13,7 @@ use submilli_tsc_contract::typed_ast::TypedExprKind;
 use submilli_tsc_contract::{BinOp, ExprId, Ident, MangledName, Type, UnOp};
 
 use super::script::{Binding, Lowerer, Step, Stop};
-use crate::prelude::{LiteralValue, Node, SyntaxKind, TypeData, TypeId};
+use crate::prelude::{LiteralValue, Node, SymbolId, SyntaxKind, TypeData, TypeId};
 use crate::scanner_util::token_to_string;
 use crate::sources::literal_text;
 
@@ -48,6 +50,7 @@ impl Lowerer<'_, '_> {
             SyntaxKind::PrefixUnaryExpression => self.lower_prefix_unary(node)?,
             SyntaxKind::BinaryExpression => self.lower_binary(node)?,
             SyntaxKind::CallExpression => self.lower_call(node)?,
+            SyntaxKind::PropertyAccessExpression => self.lower_property_access(node)?,
             _ => return Err(self.refuse_kind(node)),
         };
         let id = self.push_expr(kind, span, ty.clone())?;
@@ -66,8 +69,8 @@ impl Lowerer<'_, '_> {
         let note = match declared {
             Some(declared) => format!(
                 "the type checker narrows `{name}` to `{}` here; it is declared `{}`",
-                self.checker.type_to_string(narrowed),
-                self.checker.type_to_string(declared)
+                self.type_text(narrowed),
+                self.type_text(declared)
             ),
             None => format!("the type checker recorded no declared type for `{name}` here"),
         };
@@ -109,8 +112,12 @@ impl Lowerer<'_, '_> {
         Ok(binding)
     }
 
-    /// A read of a local, a global or a function.
+    /// A read of a local, a global or a function of the script, or of a
+    /// value of the global scope.
     fn lower_reference(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
+        if let Some(symbol) = self.unbound_symbol(node) {
+            return self.lower_global_reference(node, symbol);
+        }
         let binding = self.reference(node)?;
         let ident = self.ident(node)?;
         Ok(match binding {
@@ -139,6 +146,18 @@ impl Lowerer<'_, '_> {
                 )
             }
         })
+    }
+
+    /// The symbol the identifier `node` resolved to, when the script
+    /// neither binds it nor refused its declaration: a name of the global
+    /// scope, or of a declaration the subset has no binding for.
+    fn unbound_symbol(&self, node: Node) -> Option<SymbolId> {
+        let symbol = self
+            .checker
+            .typed_facts()
+            .expression(node)
+            .and_then(|facts| facts.symbol)?;
+        (!self.is_refused(symbol) && self.binding(symbol).is_none()).then_some(symbol)
     }
 
     /// `-`, `+`, `~` on a number and `!` on a boolean.
@@ -190,8 +209,10 @@ impl Lowerer<'_, '_> {
                 left_base == right_base && matches!(left_base, Type::Number | Type::String)
             }
             Operands::Booleans => is_boolean(&left_ty) && is_boolean(&right_ty),
-            // The pin checks that the two sides are comparable.
-            Operands::Same => true,
+            // The pin checks that the two sides are comparable. A value of
+            // the global scope's types or of a type parameter is compared
+            // as INT-006 lowers it.
+            Operands::Same => is_first_subset(&left_ty) && is_first_subset(&right_ty),
         };
         if !admitted {
             let construct = format!(
@@ -206,16 +227,50 @@ impl Lowerer<'_, '_> {
         Ok((TypedExprKind::Binary { op, lhs, rhs }, ty))
     }
 
-    /// A call of a script's function (`Call`) or of a function value
-    /// (`CallClosure`), with one argument per parameter.
+    /// A call: of a script's function (`Call`, or `GenericCall` for a
+    /// generic one) or of a function value (`CallClosure`), with one
+    /// argument per parameter; or of a name or member of the global scope
+    /// (`calls`).
     fn lower_call(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
         let callee = node.expression(ast);
         if node.question_dot_token(ast).is_some() {
             return Err(self.refuse(node, "an optional call"));
         }
-        if callee.kind(ast) != SyntaxKind::Identifier {
-            return Err(self.refuse(node, "a call of a callee that is not a name"));
+        match callee.kind(ast) {
+            SyntaxKind::Identifier => {}
+            SyntaxKind::PropertyAccessExpression => return self.lower_member_call(node, callee),
+            _ => return self.lower_value_call(node, callee),
+        }
+        if let Some(symbol) = self.unbound_symbol(callee) {
+            return self.lower_named_call(node, callee, symbol);
+        }
+        let generic = self
+            .checker
+            .typed_facts()
+            .expression(callee)
+            .and_then(|facts| facts.symbol)
+            .and_then(|symbol| self.generic_function(symbol));
+        if let Some(signature) = generic {
+            return match self.reference(callee)? {
+                Binding::Function(mangled) => self.lower_generic_call(node, mangled, &signature),
+                // A defence: a generic function's binding is a function.
+                _ => Err(self.refuse_kind(node)),
+            };
+        }
+        // A binding that holds a value of an interface with a call
+        // signature (`const S = String`) is called through the interface's
+        // method `@call`, as the value itself is (`calls`).
+        let held = self
+            .checker
+            .typed_facts()
+            .expression(callee)
+            .and_then(|facts| facts.symbol)
+            .and_then(|symbol| self.binding(symbol));
+        if let Some(Binding::Local(ty) | Binding::Global(_, ty)) = held
+            && !matches!(ty, Type::Function { .. })
+        {
+            return self.lower_value_call(node, callee);
         }
         // A defence: the pin rejects type arguments to a function of none
         // (TS2558), and a generic callee is refused first.
@@ -375,17 +430,17 @@ impl Lowerer<'_, '_> {
 
     /// The checker's text of the type it recorded for `node` (in
     /// parentheses or not), for a refusal's phrase.
-    fn recorded_text(&mut self, node: Node) -> String {
+    pub(super) fn recorded_text(&mut self, node: Node) -> String {
         let node = skip_parentheses(self.ast, node);
         match self.checker.typed_facts().expression(node).copied() {
-            Some(facts) => self.checker.type_to_string(facts.ty),
+            Some(facts) => self.type_text(facts.ty),
             // A defence: every lowered operand has its record.
             None => "?".to_string(),
         }
     }
 
     /// The lowered type the checker recorded for `node`.
-    fn recorded_type(&mut self, node: Node) -> Step<Type> {
+    pub(super) fn recorded_type(&mut self, node: Node) -> Step<Type> {
         let Some(facts) = self.checker.typed_facts().expression(node).copied() else {
             return Err(self.refuse_kind(node));
         };
@@ -466,8 +521,26 @@ fn is_boolean(ty: &Type) -> bool {
     matches!(ty, Type::Boolean | Type::BooleanLiteral(_))
 }
 
+/// Whether `ty` is a type of the first lowering (D-154): a number, a
+/// string, a boolean, one of their literals, `void` or a function. The
+/// types INT-014 adds (`unknown`, a type parameter, an interface of the
+/// global scope) are values the operators and conditions do not take yet.
+pub(super) fn is_first_subset(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Number
+            | Type::NumberLiteral(_)
+            | Type::String
+            | Type::StringLiteral(_)
+            | Type::Boolean
+            | Type::BooleanLiteral(_)
+            | Type::Void
+            | Type::Function { .. }
+    )
+}
+
 /// `node` without the parentheses around it.
-fn skip_parentheses(ast: &crate::ast::Ast, mut node: Node) -> Node {
+pub(super) fn skip_parentheses(ast: &crate::ast::Ast, mut node: Node) -> Node {
     while node.kind(ast) == SyntaxKind::ParenthesizedExpression {
         node = node.expression(ast);
     }

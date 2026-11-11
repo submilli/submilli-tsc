@@ -436,12 +436,16 @@ fixes an entry removes it in the same change. IDs are never reused.
   representation" (spec §2.12), so a namespace is no value.
 - A namespace used as a value, imported or the prelude's, is
   TypeScript's (STC0030 and row `namespace-function-value` reverted or
-  dropped by PRF-011, D-174): the spec is no reason to reject it. The
-  lowering that reaches one (INT-014) records a runtime gap with the back
-  end's evidence if it cannot express it, and `import.meta` too, which the
-  contract's typed AST has no node for.
-- Owner: INT-014 (namespaces and imports in the lowering) and INT-006
-  (`import.meta`), as runtime gaps with their evidence and lifting path.
+  dropped by PRF-011, D-174): the spec is no reason to reject it, and
+  neither is the back end (D-190). The contract's typed AST has no value
+  of a namespace and no node for `import.meta`: where TypeScript's
+  meaning needs a shape the contract lacks, the extension is proposed (a
+  `Proposed` row of `docs/contract-divergences.md`) and the construct is
+  `not-lowered` until it is approved and built.
+- Owner: INT-006 (values read as values, and `import.meta`): propose the
+  extensions. Since INT-014 a namespace read as a value is STC0025, "the
+  reference to `<x>`" (row `not-lowered`; its members lower: `Math.PI`,
+  `Math.floor(…)`).
 
 ## I-042 — A chain of type aliases checks in quadratic time
 
@@ -492,7 +496,8 @@ fixes an entry removes it in the same change. IDs are never reused.
   an `Iterator`. Array destructuring of a non-array iterable stays
   TypeScript's: upstream's rejection is its front end's, no reason to
   reject (D-173, D-174); if the back end cannot run it, the lowering that
-  reaches it (INT-006) records a runtime gap with the evidence.
+  reaches it (INT-006) records the upstream defect (a `runtime` row with
+  its issue and ledger entry, D-190) and refuses nothing.
 
 ## I-043 — `Object.assign`, `values` and `entries` keep the prelude's loose types
 
@@ -589,6 +594,10 @@ fixes an entry removes it in the same change. IDs are never reused.
   display names: `Type 'typeof import("submilli:///declarations/test.000.geo")'
   is not assignable to type 'number'.` (TS2305 names the specifier,
   `'"../src/geo"'`).
+- Also (INT-014 review, round 1, 2026-11-11): TS1192 for a test's default
+  import of an owner's module of no default export (D-179) names the
+  rendered file too: `Module '"submilli:///declarations/test.002.util-strings"'
+  has no default export.`
 - Owner: DIA-002 (member and name hints): a message naming a module's
   program path names its `ModulePath` instead.
 
@@ -619,7 +628,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   global type.
 - Owner: PRF-001: declare the `ImportAttributes` type the pin looks up,
   so the attributes are checked as TypeScript checks them; refusing them
-  needs an operator decision or a runtime gap the lowering shows (D-173).
+  needs an operator decision (D-173, D-190).
 
 ## I-067 — `instanceof` of a function that is no class is accepted
 
@@ -633,9 +642,11 @@ fixes an entry removes it in the same change. IDs are never reused.
   a `ref.test` of its struct), so a function that is no class cannot be
   tested; the spec's `instanceof` names classes (§1.8, §2.2). A runtime
   gap, not a front-end difference.
-- Owner: INT-006 (the lowering of `instanceof`): a runtime gap, refused at
-  the lowering with this evidence and lifted by a `TypedAst` extension
-  (a contract row to propose), not a checker rule (D-173).
+- Owner: INT-006 (the lowering of `instanceof`): TypeScript's meaning
+  needs a shape the contract lacks, so INT-006 proposes the `TypedAst`
+  extension (a `Proposed` row of `docs/contract-divergences.md`), and the
+  construct is `not-lowered` until it is approved and built; no checker
+  rule (D-173, D-190).
 
 ## I-066 — TS2614's hint names a default import, which binds a namespace
 
@@ -763,13 +774,16 @@ fixes an entry removes it in the same change. IDs are never reused.
   call or a longer sequence.
 - Pin behavior: TypeScript types `%` as `number`; JavaScript computes the
   exact remainder.
-- Owner: upstream (a note for the runtime team; SUB-2201 asks for
-  JavaScript's remainder). The runtime's `%` is Submilli's (D-170): since
-  INT-015 `%` and `%=` lower, and row `remainder-operator` (§12, a
-  `runtime` row) states the difference (D-172); the parity scripts
-  `41_remainder.ts` and `42_remainder_assignment.ts` check the runtime's
-  results. When upstream computes an exact remainder, the scripts' edge
-  checks and the row change with it.
+- Owner: upstream (a note for the runtime team; SUB-2201, done after the
+  pin, gives JavaScript's remainder). An upstream defect (D-173, D-190):
+  since INT-015 `%` and `%=` lower, and row `remainder-operator` (§12, a
+  `runtime` row) states the difference (D-172). Since INT-014 (D-191) the
+  parity scripts `103_remainder_edges.ts` and
+  `104_remainder_assignment_edges.ts` state JavaScript's results at the
+  edge values and are in the ledger of upstream defects (`result 1`
+  each); `41_remainder.ts` and `42_remainder_assignment.ts` keep the
+  operands the back end computes as JavaScript does. The re-pin that
+  brings SUB-2201 removes the two entries and the row.
 
 ## I-070 — The prelude lacks TypeScript's typing of array, set and object members
 
@@ -823,3 +837,724 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Owner: DIA-002 (hints and names in messages): name the file, or strip
   `.d.ts`, where the command line names a file's module.
 
+## I-073 — Upstream note: a function's `toString` gives no source text
+
+- Program: `function twice(n: number): number { return n * 2; }` and a
+  `main` that reads `twice.toString()` and `String(twice)` (found by
+  INT-014, 2026-11-11, through upstream's back end at `88625380`).
+  TypeScript accepts both: every value has the members of the global
+  `Object` interface, which the prelude declares.
+- JavaScript: the function's source text, for both
+  (`Function.prototype.toString`).
+- The back end: `[object Function]`, for both. Upstream's own front end
+  has no such call to compile: it rejects a method of `Object` on a value
+  whose interface declares none.
+- Proposed fix (a runtime change): keep each function's source text in
+  the compiled module and return it; or decide that a compiled program
+  holds no source text and document the difference.
+- Upstream issue: SUB-2241.
+- Records: row `function-to-string` (`docs/divergences.md` §12, D-178);
+  parity script `tests/lowering/89_function_to_string.ts`, in the ledger
+  (`result 1`, where the script states `0`).
+
+## I-074 — Upstream note: `Object.hasOwn` finds no own property of a host value or a function
+
+- Program: `function f(n: number): number { return n; }` and a `main`
+  that reads `Object.hasOwn(console, "log")`, `Object.hasOwn(Number,
+  "MAX_VALUE")`, `Object.hasOwn(f, "name")` and `Object.hasOwn("abc",
+  "length")` (found by the INT-014 review, round 1, 2026-11-11, through
+  upstream's back end at `88625380`; upstream's own front end compiles the
+  script to the same output).
+- JavaScript: `true` for each: `log` is an own property of `console`,
+  `MAX_VALUE` of `Number`, and `name` of every function (ECMA-262).
+- The back end: `false false false true`.
+- Proposed fix (a runtime change): `Object.hasOwn` answers for the members
+  a host value, a constructor binding and a function have as own
+  properties in JavaScript.
+- Upstream issue: SUB-2242.
+- Records: row `has-own-host-values` (§12, D-180); parity script
+  `tests/lowering/90_has_own_host_values.ts`, in the ledger (`result 2`).
+
+## I-075 — Upstream note: `toPrecision` and `toExponential` round ties to even, and read `NaN` digits as omitted
+
+- Program: a `main` that reads `(1.25).toPrecision(2)`,
+  `(2.5).toPrecision(1)`, `(1.25).toExponential(1)`,
+  `(2.5).toExponential(0)`; and one that reads `(1.5).toExponential(NaN)`,
+  `(1.5).toFixed(NaN)` and `(1.5).toPrecision(NaN)` (found by the INT-014
+  review, round 2, 2026-11-11, through upstream's back end at `88625380`).
+- JavaScript: `1.3`, `3`, `1.3e+0`, `3e+0` (a tie takes the larger
+  value); `2e+0` and `2` (`NaN` digits are 0), and a `RangeError` for
+  `toPrecision(NaN)`.
+- The back end: `1.2`, `2`, `1.2e+0`, `2e+0`; `1.5e+0` for
+  `toExponential(NaN)` and `1.5` for `toPrecision(NaN)` (`NaN` is the
+  declarations' default for the omitted digits, which a script can write),
+  and `toFixed(NaN)` throws `RangeError: toFixed digits must be between 0
+  and 100`. Upstream: `crates/interpreter/src/runtime/number.rs`
+  (`to_precision_js`, `to_exponential_js`) formats with Rust's `{:.*e}`,
+  which rounds a tie to even.
+- Proposed fix (a runtime change): round ties away from zero, as upstream's
+  `fixed_ties_away_from_zero` does for `toFixed`; tell an omitted argument
+  from a written `NaN`, which is 0 digits.
+- Upstream issues: SUB-1741 (item 1: the ties; it existed) and SUB-2243
+  (the `NaN` digits).
+- Records: rows `number-format-ties` and `nan-digits` (§12, D-181);
+  parity scripts `tests/lowering/91_number_format_ties.ts` (`result 1`)
+  and `92_nan_digits.ts` (the run throws `RangeError: toFixed digits must
+  be between 0 and 100` before it prints), in the ledger.
+
+## I-076 — Upstream note: `lastIndexOf` reads a `NaN` position as 0
+
+- Program: a `main` that reads `"abc".lastIndexOf("c", NaN)` and
+  `"abc".lastIndexOf("", NaN)` (found by the INT-014 review, round 2,
+  2026-11-11, through upstream's back end at `88625380`).
+- JavaScript: `2` and `3`: a `NaN` position is the end of the string.
+- The back end: `-1` and `0`. Upstream: `runtime/prelude/string/mod.rs`
+  `last_index_of` truncates the position to an integer, `NaN` to 0.
+- Proposed fix (a runtime change): read a `NaN` position as the end.
+- Upstream issue: SUB-2244.
+- Records: row `last-index-of-nan` (§12, D-181); parity script
+  `tests/lowering/93_last_index_of_nan.ts`, in the ledger (`result 1`).
+
+## I-077 — Upstream note: a property of a static-dispatch interface is read without evaluating its receiver
+
+- Program: `let calls = 0; function nums(): NumberConstructor { calls =
+  calls + 1; return Number; }` and a `main` that runs `const m =
+  nums().MAX_SAFE_INTEGER;` and returns `calls` (found by the INT-014
+  review, round 3, 2026-11-11, through upstream's back end at `88625380`).
+  Our tree: `InterfacePropertyAccess` of `NumberConstructor`'s property,
+  with the call as its receiver.
+- JavaScript: `1`: the receiver is evaluated, once. A receiver that throws
+  throws.
+- The back end: `0`. A receiver that throws (`fail().NaN`) does not, and
+  a generic call's effects are lost the same way (`show(Number).EPSILON`).
+  Upstream: `emit_interface_property`
+  (`crates/interpreter/src/codegen/function_emitter/expr.rs:913`) emits a
+  `GlobalGet` of the constant for an interface of `Dispatch::Static` and
+  no receiver; the method path (`emit_method_call`) emits the receiver and
+  drops it. The same codegen rejects an `OptionalChain`'s
+  `InterfaceProperty` part for a static or a vtable interface ("interface
+  property getter recorded during the dependency-import pass"); the
+  lowering produces no such part (`x?.p` of a constant through a bound is
+  the read `x.p`, which it equals).
+- Proposed fix (a runtime change): emit the receiver and drop its value,
+  as the method path does.
+- Upstream issue: SUB-2245.
+- Records: row `static-property-receiver` (§12; the refusal D-183 added
+  is removed, D-191); parity script
+  `tests/lowering/94_static_property_receiver.ts`, in the ledger (`result
+  2`).
+
+## I-078 — Upstream note: a global of a static-dispatch interface type is read before its declaration without `ReferenceError`
+
+- Program: `function early(): Console { return out; } early().log("x");
+  const out = console; function main(): number { return 0; }` (found by
+  the INT-014 review, round 3, 2026-11-11, through upstream's back end at
+  `88625380`). TypeScript accepts it (row `nested-function-tdz`, O-119).
+- JavaScript: throws `ReferenceError: Cannot access 'out' before
+  initialization`.
+- The back end: prints `x`, result `0`. The same for `let numbers =
+  Number` (a method call and a property read on the early value) and
+  `const strings = String` (a call of it). A global of type `number`,
+  `string`, `boolean`, a function type, `unknown` or the vtable interface
+  `Stat` throws. Upstream: `emit_global_ref`
+  (`codegen/function_emitter/expr.rs:731`) gives a value of a
+  static-dispatch interface by its type (`emit_static_value`) and returns
+  before `init_guard::emit_check`.
+- Proposed fix (a runtime change): run the init guard before giving the
+  static value.
+- Upstream issue: SUB-2246.
+- Records: row `static-binding-tdz` (§12, D-183); parity script
+  `tests/lowering/80_static_binding_early_read.ts`, in the ledger
+  (`result 0`, where the script states a `ReferenceError`).
+
+## I-079 — Upstream note: `JSON.parse` throws for a number outside the double range
+
+- Program: a `main` that prints `String(JSON.parse("1e400"))` and
+  `String(JSON.parse("-1e400"))` (found by the INT-014 review, round 3,
+  2026-11-11, through upstream's back end at `88625380`).
+- JavaScript: `Infinity` and `-Infinity`: the number is read as a double,
+  which overflows; `"[1e999]"` is an array that holds `Infinity`.
+- The back end: the run fails with `RangeError: JSON.parse: number out of
+  range at line 1 column 5`. Upstream:
+  `crates/interpreter/src/runtime/json_text.rs` rejects a number that does
+  not fit a finite double.
+- Proposed fix (a runtime change): read such a number as an infinity.
+- Upstream issue: SUB-2247.
+- Records: row `json-parse-range` (§12, D-183); parity script
+  `tests/lowering/81_json_parse_range.ts`, in the ledger (the run throws
+  `RangeError: JSON.parse: number out of range`).
+
+## I-080 — Quadratic time for calls of an imported package's function, outside the lowering
+
+- Repro: `import * as kit from "@acme/kit";` followed by `kit.one();` N
+  times, where the caller's package `@acme/kit` declares `one(): number`
+  (found by the INT-014 review, round 3, 2026-11-11; the package of
+  `crates/submilli-tsc/tests/lowering_global_scope.rs`).
+- Observed: 0.93 s for the whole compile at N = 20,000 and 14.4 s at N =
+  80,000, of which the lowering is 11 ms and 56 ms; the base `6b22aebf`
+  gives the same (0.92 s, 13.9 s), so the cause is before INT-014. `c();`
+  80,000 times, of a script's own function, takes 0.13 s.
+- Pin behavior: not compared; the cause is not found (the check of a
+  member call on a namespace import, or the resolution of the import, is
+  the place to look).
+- Owner: HRD-002 (work on source input that grows faster than the input;
+  HRD-005's doubling-ratio tests keep it fixed). Not INT-014's lowering.
+- Also (INT-014 review, round 10): no caller's package and no import is
+  needed. `console.log("x");` 80,000 times takes 16.9 s (0.25 s of it in
+  the lowering), and `kit.tool.m{i}(1);` 200,000 times 172 s, while
+  `Math.floor(1.5);`, `"abc".slice();` and `Math.PI;` 80,000 times take
+  0.12 to 0.25 s: the slow cases have a variable as the receiver of the
+  call, the fast ones a namespace or a literal.
+
+## I-081 — A caller's declarations that give two symbols one mangled name are not rejected
+
+- Repro: a caller's package `@acme/kit` with `f(n: number): number` and
+  `g(): number`, both with the mangled name `@acme/kit#f`, and the script
+  `const x = kit.f(1); const y = kit.g();` (found by the INT-014 review,
+  round 4, 2026-11-11).
+- Observed at the round's candidate: `CompilerFailure::Internal`, "the
+  typed AST is invalid: a call's arguments do not match its parameters":
+  the validator kept one arity per mangled name. Since D-185 it keeps what
+  each declaration of a name takes, so the tree is returned; it names
+  `@acme/kit#f` for both calls, which no back end can tell apart.
+- Pin behavior: none; a `PackageDeclaration` is the caller's input, and
+  the contract assumes a mangled name names one declaration.
+- Owner: INT-007 (`PackageDeclaration` export, which decides what a valid
+  declaration is and where an invalid one is reported): reject, when the
+  global scope is built, declarations that give one mangled name to two
+  symbols, with a failure that names them. Until then such declarations
+  compile to a tree the runtime rejects or misreads.
+- Also (INT-014 review, round 8, 2026-11-11): a caller's function whose
+  mangled name is one of the script's own (`g()` declared with the
+  mangled name `main#f`, beside the script's `function f(a: number):
+  number`). The validator checks a call of that name as the script's
+  function: with another arity it is `CompilerFailure::Internal` ("a
+  call's arguments do not match its parameters", or "a plain call of a
+  generic function" for a generic `f`), and with the same arity the tree
+  is returned and calls the script's function. The same owner and fix: a
+  caller's declaration may not take a name of the package being compiled.
+
+## I-082 — Upstream note: a generic `main` compiles to a module that does not load
+
+- Program: `function main<T>(): number { console.log("in main"); return
+  0; }` (found by the INT-014 review, round 4, 2026-11-11, through
+  upstream's back end at `88625380`); also with a bound, and with a
+  top-level call `main<string>()`.
+- JavaScript: prints `in main`, result `0`. TypeScript accepts the
+  program.
+- The back end: codegen returns bytes, and `Module::new` fails with `type
+  mismatch: expected (ref $type) but nothing on stack`. Upstream's own
+  front end accepts the program and its tree fails the same way. Upstream:
+  the entry shim `__main_output` calls `main` with no argument
+  (`crates/interpreter/src/codegen/mod.rs:1561`), while a generic function
+  takes its type arguments' descriptors; the rule `main_required`
+  (`typechecker/rules/main_required.rs`) checks presence, parameters and
+  duplicates, not type parameters.
+- Proposed fix (a runtime change): the shim passes a descriptor for each
+  type parameter of `main`, its bound or `unknown`.
+- Upstream issue: SUB-2248.
+- Records: row `generic-main` (§12; the refusal D-185 added is removed,
+  D-191); parity script `tests/lowering/95_generic_main.ts`, in the ledger
+  (the module does not load).
+
+## I-083 — Upstream note: `Math.round` is not JavaScript's where `x + 0.5` rounds
+
+- Program: a `main` that reads `Math.round(0.49999999999999994)`,
+  `Math.round(4503599627370497)`, `Math.round(-4503599627370497)` and
+  `Math.round(9007199254740991)` (found by the INT-014 review, round 4,
+  2026-11-11, through upstream's back end at `88625380`).
+- JavaScript: `0`, and each integer unchanged.
+- The back end: `1`, `4503599627370498`, `-4503599627370496`,
+  `9007199254740992`: `floor(x + 0.5)` rounds the sum before the floor.
+- Proposed fix (a runtime change): round without the intermediate sum
+  (`r = floor(x)`; `r + 1` when `x - r >= 0.5`).
+- Upstream issue: SUB-2249.
+- Records: row `math` (§12, D-185); parity script
+  `tests/lowering/97_math_round_edges.ts`, in the ledger (`result 1`).
+
+## I-084 — Upstream note: `Number(text)` reads two signs, and `parseInt` of a long integer is not the nearest double
+
+- Program: a `main` that reads `Number("++1")`, `Number("--1")`,
+  `Number("+-1")`, `Number("-+1")` and
+  `parseInt("123456789012345678901234567890")` (found by the INT-014
+  review, round 4, 2026-11-11, through upstream's back end at `88625380`).
+- JavaScript: `NaN` four times, and `1.2345678901234568e+29` (the nearest
+  double to the digits).
+- The back end: `1 1 -1 -1`, and `1.2345678901234566e+29`. In radix 36
+  the same text is `1.4362876794323633e+45` (JavaScript
+  `1.436287679432363e+45`), and `parseInt("9007199254740993", 36)` is
+  `1.989698611603181e+24` (JavaScript `1.9896986116031812e+24`; found by
+  the round-9 sweep).
+- Proposed fix (a runtime change): `Number` accepts at most one sign;
+  `parseInt` parses the digit string as a whole.
+- Upstream issue: SUB-2250.
+- Records: rows `number-two-signs` and `parse-int-precision` (§12,
+  D-185); parity scripts `tests/lowering/98_number_two_signs.ts` and
+  `99_parse_int_precision.ts`, in the ledger (`result 1` each).
+
+## I-085 — Upstream note: `console.log` substitutes no format specifier and prints values as `String` does
+
+- Program: `function inc(n: number): number { return n + 1; }` and a
+  `main` that runs `console.log("%s is %d", "x", 5)`, `console.log(-0)`,
+  `console.log(JSON.parse("{\"a\":1}"))`,
+  `console.log(JSON.parse("[1,\"s\",null]"))` and `console.log(inc)`
+  (found by the INT-014 review, round 4, 2026-11-11, through upstream's
+  back end at `88625380`).
+- JavaScript (node 24): `x is 5`, `-0`, `{ a: 1 }`, `[ 1, 's', null ]`,
+  `[Function: inc]`. The console's format belongs to the host, not to
+  ECMAScript; node's is the one a model expects.
+- The back end: `%s is %d x 5`, `0`, `[object Object]`, `1,s,`, `[object
+  Function]`.
+- Proposed fix (a runtime change): substitute the format specifiers and
+  print objects, arrays and functions inspected; or document the console's
+  format as the runtime's.
+- Upstream issues: SUB-2251; SUB-1888 (`-0`, it existed).
+- Records: row `console-format` (§12, D-185); parity script
+  `tests/lowering/87_console_format.ts`, in the ledger (the console text
+  above).
+
+## I-086 — Upstream note: a `JSON.stringify` call typed `string` stops the program on `undefined`
+
+- Program: `function main(): number { const u: unknown = main;
+  console.log("before"); const s = JSON.stringify(u);
+  console.log("after"); return s.length; }`, the call typed `string`, as
+  TypeScript types it; and `JSON.stringify` of a function, of a
+  constructor and of a value of a type parameter bounded by a function
+  type (found by the INT-014 review, round 3, 2026-11-11, through
+  upstream's back end at `88625380`).
+- JavaScript: the call gives `undefined` and the run goes on (the read of
+  `s.length` then throws a `TypeError`); `console.log(JSON.stringify(f))`
+  prints `undefined`.
+- The back end: the run ends at the call in `cast failure`. Upstream:
+  `emit_stringify` (`crates/interpreter/src/codegen/function_emitter/json.rs`)
+  computes `string | undefined` where the argument's type may give
+  `undefined` and coerces it to the node's type; upstream's own front end
+  at the pin types the call `string | undefined` there, which TypeScript
+  does not.
+- Proposed fix (a runtime change): carry `undefined` out of a call typed
+  `string`, as JavaScript does. Upstream decided otherwise after the pin
+  (SUB-2190, done): the call is typed `string` and throws a named error
+  where the result would be `undefined`, and returns `undefined` where the
+  expected type includes it. That is still not JavaScript's result where
+  the type is `string`; whether it stays a difference is the operator's
+  decision on row `json-stringify-result` (`Proposed`), and the ledger's
+  entries are looked at again at the re-pin that brings SUB-2190.
+- Upstream issue: SUB-2190 (it existed; no new one filed).
+- Records: row `json-stringify-undefined` (§12, D-183, D-185; the
+  refusal D-183 added, row `json-stringify-no-text`, is removed, D-191);
+  parity scripts `tests/lowering/83_json_stringify_undefined.ts`,
+  `85_json_stringify_void.ts` and `96_json_stringify_no_text.ts`, in the
+  ledger (the run throws `cast failure`).
+
+## I-087 — Upstream note: a value of a static-dispatch interface type that is not the built-in is used as the built-in
+
+- Program: `function never(v: unknown): boolean { return false; } const
+  B: BooleanConstructor = never; function main(): boolean { return B(1);
+  }` (found by the INT-014 review, round 5, 2026-11-11, through upstream's
+  back end at `88625380`). TypeScript accepts it: the rendered prelude
+  declares `BooleanConstructor` as `{ (value?: unknown): boolean }`, and
+  its types are structural. Our tree: a call of the interface's `@call`
+  on the read of `B`.
+- JavaScript: `false`: the call reaches `never`. `String(B)` is the
+  function's text.
+- The back end: `true`: the call reaches the built-in `Boolean`. The same
+  through a parameter, a result, an assignment (`let B = Boolean; B =
+  never`), an explicit type argument (`id<BooleanConstructor>(never)(1)`),
+  a bound (`T extends BooleanConstructor`), a bound's own type argument
+  (`up<U, T extends U>(never, Boolean)`) and a function type. With
+  `String(B)`, codegen fails: "a static binding read as a value has a
+  recorded tag". Upstream: a value of a `Dispatch::Static` interface type
+  is not carried: a call drops its receiver and a read emits the static
+  value by its type (`emit_static_value`,
+  `codegen/function_emitter/expr.rs`). Upstream's own front end rejects
+  the assignment (``expected `BooleanConstructor`, got `(arg0: unknown)
+  => boolean` ``).
+- Proposed fix (a runtime change): carry the value in a place of such a
+  type, and call or read what the place holds.
+- Upstream issue: SUB-2252 (the opposite direction, a constructor where a
+  function is expected, is SUB-1827).
+- Records: row `static-interface-value` (§12; the refusal D-187 added,
+  `lowering/flows.rs`, is removed, D-191); parity scripts
+  `tests/lowering/100_static_interface_value.ts` (`result 1`) and
+  `101_static_interface_value_read.ts` (codegen's failure), in the ledger.
+
+## I-088 — Upstream note: codegen returns a module its engine does not load, past Wasm's implementation limits
+
+- Program: a caller's package with a host function `f(p0: number, …,
+  p1000: number)` (1,001 parameters, no `runtime_functions` entry) and a
+  script that calls it; or a function with a rest parameter `xs: { f0:
+  number, …, f29999: number }[]` and a script `const n = wide.packs();`;
+  or an interface with a member of that object type and a script that
+  reads a value of it (found by the INT-014 review, round 6, 2026-11-11,
+  through upstream's back end at `88625380`).
+- JavaScript: each program runs; TypeScript accepts them.
+- The back end: `codegen_with_type_info` returns `Ok`, and
+  `wasmtime::Module::new` fails with `function params size is out of
+  bounds` (1,001 parameters; 1,000 load) or `function body size count
+  exceeds limit of 7654321` (30,000 fields; 20,000 load, an 8.3 MB
+  module). Upstream's own front end gives the same module. Upstream:
+  codegen checks the bodies of a program's own functions
+  (`MAX_FUNCTION_BODY_BYTES`, `codegen/mod.rs`) but not the function it
+  generates for a tree's shapes, and no parameter count of a host import.
+- Proposed fix (a runtime change): split the generated code to stay
+  within the engine's limits, or report a `CompilerFailure::Limit` that
+  names the declaration.
+- Upstream issue: SUB-2253.
+- Records: row `module-limits` (§12, D-189); parity `tests/limits.rs`
+  (`a_host_function_past_the_engines_parameters_is_the_back_ends`): the
+  host function loads at 1,000 parameters and is in the ledger at 1,001
+  (`limits/module-limits/a host function's parameters`, the load's
+  failure). The object-type cases have no parity test: the declarations
+  are megabytes, and the module's load takes seconds (measured once, in
+  round 6). HRD-002 (budgets and adversarial closure) decides whether
+  this compiler adds a budget of its own on a declaration's object types.
+
+## I-089 — Upstream note: a callable of more than 255 parameters is rejected by codegen
+
+- Program: `function f(p0: number, …, p255: number): number { return
+  p255; }` read as a value (`const g = f; g(0, …, 255)`), or a function
+  type of 256 parameters (`function h(g: (p0: number, …, p255: number) =>
+  number): number`); or a caller's package with a callable of 256
+  parameters (an interface's method, a member's function type, a rest
+  parameter's element, a function type in a callee's parameter types) and
+  a script that uses the declaration: `const n = wide.wide.level;`,
+  `const n = wide.g();` (found by the INT-014 review, rounds 5 and 6,
+  2026-11-11, through upstream's back end at `88625380`).
+- JavaScript: each program runs; TypeScript bounds no callable's
+  parameters.
+- The back end: codegen fails with `CompilerFailure::Limit`, "closure
+  signature has 256 parameter slots; the maximum is 255" (help: "group
+  arguments into an object or a rest parameter"), for the function value,
+  for the function type, and for every use of such a declaration, also one
+  that calls nothing wide (a property of the interface, a call that leaves
+  the wide parameter out). A script's function of 256 parameters called
+  by its name runs, and a call of a compiled package's function of 256
+  parameters compiles and loads. Upstream's own front end checks the same
+  reach before codegen (`typechecker/infer/closure_arity.rs`).
+- Proposed fix (a runtime change): pass the parameters past the closure
+  ABI's slots another way, or report the limit once, where the
+  declaration is compiled.
+- Upstream issue: SUB-2254.
+- Records: row `closure-arity` (§12; the refusals D-187 and D-189 added
+  are removed, D-191, and so is INT-004's of a script's own function and
+  function type, D-192); parity scripts
+  `tests/lowering/105_wide_function.ts` (runs),
+  `106_wide_function_value.ts` and `107_wide_function_type.ts` (in the
+  ledger, codegen's failure), and `tests/limits.rs`
+  (`a_callers_callables_compile_at_the_closure_abis_bound_and_past_it_are_the_back_ends`),
+  nine uses in the ledger (`limits/closure-arity/…`, codegen's failure).
+
+## I-090 — Upstream note: `JSON.stringify` writes a parsed object's keys sorted
+
+- Program: a `main` that prints
+  `JSON.stringify(JSON.parse("{\"b\":1,\"a\":[1,2]}"))` (found by the
+  INT-014 review, round 8, 2026-11-11, through upstream's back end at
+  `88625380`: script 82 had stated the back end's order since round 3).
+- JavaScript: `{"b":1,"a":[1,2]}`: an object's keys in the order it got
+  them, integer-like keys first.
+- The back end: `{"a":[1,2],"b":1}`: keys sorted by name (the canonical
+  field layout of a structural object type, `codegen/field_names.rs`).
+- Proposed fix (a runtime change): keep the order of a value's keys, as
+  SUB-2168 asks for object literals and class instances.
+- Upstream issue: SUB-2168 (it existed; `Object.keys`, `values`,
+  `entries`, spread, `for…in` and `JSON.stringify` of object literals and
+  class instances; it does not name a parsed object, which shows the same
+  order) and SUB-2125 (integer-like keys of a record).
+- Records: row `sorted-keys` (§12); parity script
+  `tests/lowering/108_json_key_order.ts`, in the ledger (the run prints
+  the sorted text).
+
+## I-091 — Specifiers of a long module name cost its length each in the checker
+
+- Repro: `import { default as d0, …, default as d1999 } from "<@acme/ +
+  1,000,000 × n>"`, the package declared by the caller; and the same with
+  2,000 named specifiers (found by the INT-014 review, round 8,
+  2026-11-11).
+- Observed at the base `6b22aebfb`: 3.1 s and 8.0 GB peak resident for
+  the `default` specifiers (each unresolved one quotes the whole name in
+  its TS2305), 0.92 s for the named ones; 20,000 named specifiers take
+  9.0 s. The work is specifiers × the name's length, before the lowering.
+  (INT-014's hook added a copy of the specifier per `default` alias,
+  10.3 s for the first case; removed in round 8, D-192.)
+- Pin behavior: the same messages; the cost was not compared.
+- Owner: HRD-002 (work on source input that grows faster than the input),
+  beside I-080.
+
+## I-092 — A script reaches 2.6 GB before the copy budget stops it
+
+- Repro: `1 + 1 + … + 1;` (1,000 additions a statement) 1,900 times, a
+  script of 7.6 MB with no declaration of a caller (measured by the
+  INT-014 review, round 8, 2026-11-11, `/usr/bin/time -l`).
+- Observed: `CompilerFailure::Limit` ("lowering copies more than the
+  compiler limit of 4194304 type parts") at 2.6 GB peak resident: a node
+  of the typed tree is 512 bytes and counts one part, for its type, so
+  the budget admits about four million nodes. The base `6b22aebfb` gives
+  the same (INT-004's budget, D-160, sized on types, not on nodes).
+  INT-014 charges the nodes a script does not write eight parts each
+  (D-192), so a short script no longer reaches this through a caller's
+  declarations.
+- Pin behavior: none; a budget of this compiler.
+- Owner: HRD-002 (budgets and adversarial closure): bound the tree's
+  nodes by the source size the API admits, or charge a written node what
+  it costs.
+
+## I-093 — Upstream note: `toExponential` of `-0` keeps the sign, and `toPrecision` checks its range before a non-finite value
+
+- Program: a `main` that reads `(-0).toExponential()`,
+  `(-0).toExponential(2)`, `(1 / 0).toPrecision(200)`, `(-1 /
+  0).toPrecision(0)` and `(0 / 0).toPrecision(101)` (found by the INT-014
+  review, round 9, 2026-11-11, through upstream's back end at `88625380`).
+- JavaScript: `0e+0`, `0.00e+0`, `Infinity`, `-Infinity`, `NaN`.
+- The back end: `-0e+0`, `-0.00e+0`, and a `RangeError: toPrecision
+  precision must be between 1 and 100` for each of the three. Upstream:
+  `crates/interpreter/src/runtime/number.rs:127-160`: `to_exponential_js`
+  formats `-0.0` with `{x:e}`; `to_precision_js` checks the range before
+  `!x.is_finite()`. `(-0).toFixed(2)` and `(-0).toPrecision(2)` are right.
+- Proposed fix (a runtime change): no sign for `-0`; the value's name
+  before the range check.
+- Upstream issue: SUB-2255.
+- Records: row `number-format-edges` (§12, D-193); parity script
+  `tests/lowering/109_number_format_edges.ts`, in the ledger (checks 1
+  and 2 fail, then the run throws the `RangeError`).
+
+## I-094 — Upstream note: `Number#toString(radix)` cuts a fraction at 32 digits
+
+- Program: a `main` that reads `(0.1).toString(2)`, `(0.1).toString(36)`
+  and `(1e21).toString(36)` (found by the INT-014 review, round 9,
+  2026-11-11, through upstream's back end at `88625380`).
+- JavaScript (node 24): `0.0001100110011001100110011001100110011001100110011001101`
+  (55 fraction digits), `0.3lllllllllm`, `5v1j4f4ds7c000`: the digits
+  that tell the double from its neighbors. ECMA-262 leaves the algorithm
+  for a radix other than 10 to the implementation, as a generalization of
+  radix 10's.
+- The back end: `0.00011001100110011001100110011001` (every fraction is
+  cut at 32 digits; `(5e-324).toString(2)` is 34 characters of zeros),
+  `0.3llllllllllqsn8td1p464unmi` and `5v1j4f4ds79m9s` (digits past a
+  double's precision).
+- Proposed fix (a runtime change): the shortest digits that identify the
+  double in the radix, as V8 writes them; or document the text as the
+  runtime's.
+- Upstream issue: SUB-2256.
+- Records: row `number-radix-digits` (§12, D-193); parity script
+  `tests/lowering/110_number_to_string_radix.ts`, in the ledger (checks
+  4 to 6 fail).
+
+## I-095 — Upstream note: `"".repeat(Infinity)` returns the empty string
+
+- Program: `function main(): number { const s = "".repeat(Infinity);
+  return s.length; }` (found by INT-014's sweep of the library, round 9,
+  2026-11-11, through upstream's back end at `88625380`).
+- JavaScript: throws `RangeError` (the count is checked before the
+  string).
+- The back end: `0`. A string that is not empty throws, and so does a
+  negative count.
+- Proposed fix (a runtime change): check the count first.
+- Upstream issue: SUB-2257.
+- Records: row `repeat-infinity` (§12, D-193); parity script
+  `tests/lowering/111_repeat_infinity.ts`, in the ledger (`result 0`).
+
+## I-096 — Upstream note: `localeCompare` compares code units
+
+- Program: a `main` that reads `"a".localeCompare("B")`,
+  `"a".localeCompare("A")`, `"ä".localeCompare("z")` and
+  `"résumé".localeCompare("resume")` (found by the INT-014 review, round
+  9, 2026-11-11, through upstream's back end at `88625380`).
+- JavaScript (node 24, ICU's root collation): `-1 -1 -1 1`. The
+  collation is the host's, not ECMA-262's; the sign is what a program
+  reads.
+- The back end: `31 32 106 132`: the difference of the first code units
+  that differ, so a capital sorts before a lower-case letter and an
+  accented letter after `z`. Of the sweep's 364 pairs, 93 have another
+  sign than node's.
+- Proposed fix (a runtime change): the root collation, or document the
+  code-unit order as the runtime's.
+- Upstream issue: SUB-2258.
+- Records: row `locale-compare` (§12, D-193; row `string-api` names the
+  code-unit order); parity script `tests/lowering/112_locale_compare.ts`,
+  in the ledger (checks 4 to 6 fail).
+
+## I-097 — A generic interface's members are instantiated for each instantiation the lowering meets
+
+- Repro: an interface `G<T>` of 10,000 number properties (a caller's, or
+  the script's own) and 1,000 lines `function fi(x: G<i>): void {}` (a
+  37 KB script) (found by the INT-014 review, round 9, 2026-11-11).
+- Observed: 221 ms in the lowering (2.9 ms with 10 members), and the base
+  `6b22aebfb` the same (215 ms): `lower_function_type` asks
+  `get_properties_of_type` of each `G<i>` (INT-004's text), which
+  resolves every member of each instantiation, uncharged. 20,000 members
+  × 5,000 uses take 7 s and 16 GB resident from a 193 KB script. Since
+  INT-014's round 9 an instantiation of an interface of the global scope
+  is refused before its members are asked (D-193); a script's own
+  generic interface still pays, and so does an instantiation of a generic
+  alias of an object type, a caller's or the script's (`type Big<T> = {
+  a0: T; …; a9999: T }` and 1,000 lines `function fi(x: kit.Big<i>): void
+  {}`: 0.31 s and 1,158 MB resident for the whole compile, the same at
+  the base; about 116 bytes and 30 ns per use and member; found by the
+  round-10 review): such a type has neither the interface's nor a
+  reference's object flags, so it reaches `lower_function_type`.
+- Pin behavior: the check does not resolve the members.
+- Owner: HRD-002 (work that grows faster than the input), or INT-005 when
+  it lowers interface types: decide what a type is before asking its
+  properties.
+
+## I-098 — Top-level `const x = k.big.m;` statements are quadratic outside the lowering
+
+- Repro: `import * as k from "@acme/adv";` and N statements `const xi =
+  k.big.m;`, of a caller's interface value `big` (found by the INT-014
+  review, round 9, 2026-11-11).
+- Observed: 3.8 s at N = 10,000, 11.4 s at 20,000, 43.8 s at 40,000, of
+  which the lowering takes 29, 37 and 81 ms; the base `6b22aebfb` has the
+  same shape. It does not depend on the interface's member count. The
+  same reads as expression statements (`k.big.m;`) and `const ai = 1;`
+  are linear (95 ms and 80 ms at 40,000).
+- Pin behavior: not compared; the cause is not found (a different shape
+  from I-080, whose repro is expression statements).
+- Owner: HRD-002, beside I-080.
+
+## I-099 — Upstream note: a static or host value in a place of a caller's vtable interface fails at run time
+
+- Program: a caller's package that declares `interface Logger {
+  log(...rest: unknown[]): void }`, `interface HasMax { MAX_VALUE: number
+  }`, `interface Parser { parseFloat(s: string): number }` and `interface
+  Closer { close(): void }`, and the scripts `const l: kit.Logger =
+  console; l.log("x", 1);`, `const h: kit.HasMax = Number; return
+  h.MAX_VALUE;`, `parse(Number)` for `function parse(p: kit.Parser)`, and
+  `const c: kit.Closer = writer("o.txt"); c.close();` (found by the
+  INT-014 review, round 10, 2026-11-11, through upstream's back end at
+  `88625380`; the reconcile had loaded such modules without running them
+  and recorded no defect). TypeScript's types are structural, so each
+  value is one of the interface. Our trees are the plain lowering: a
+  `MethodCall` of the caller's interface on the read of the binding, a
+  `FieldAccess` for its property.
+- JavaScript: prints `x 1`; `1.7976931348623157e+308`; `2.5`; the writer
+  is closed.
+- The back end: `TypeError: Member is not callable` for `console` at
+  `Logger` (also through a bound and a parameter), and `cast failure` for
+  the three others. A member of an interface dispatched through a vtable
+  is read from an object of the interface's shape (`ref.cast
+  $ObjectShape`), which a value of static dispatch (`console`, a
+  constructor) or of direct dispatch (a file writer) is not. A script's
+  function or a constructor at a caller's callable interface, and a host
+  object of a vtable interface (`Stat`) at a caller's property interface,
+  run as JavaScript does. The `InterfaceNarrowingTest` of such a caller's
+  interface names no carrier but the object's shape, as upstream's own
+  would.
+- Proposed fix (a runtime change): dispatch a member read or call through
+  a vtable interface by the receiver's own carrier when it is no object
+  of the shape, as SUB-1832 proposes for a built-in's getters; or carry
+  such a value in an object of the shape at the place it enters.
+- Upstream issues (they existed; none filed): SUB-2114 (an interface
+  that holds a constructor: `cast failure` on a member, `TypeError:
+  Member is not callable` on a rest-parameter member), SUB-664 (a
+  host-backed value with no shape payload at a structural interface),
+  SUB-1832 (a built-in's property through an interface view).
+- Records: row `interface-carriers` (§12, D-194); parity `tests/callers.rs`
+  (`a_value_in_a_place_of_a_callers_interface_runs_as_javascript`): eight
+  run tests over a package of interfaces only, each stating JavaScript's
+  result, five of them in the ledger (`callers/…`: the failures above),
+  three passing (a function and a constructor at a callable interface, a
+  host object at a property interface).
+
+## I-100 — The package's own name is copied at every use of a script's function or global
+
+- Repro: a script compiled with a package name of 100,000 bytes
+  (`infer_with_transitive_checked(source, <name>, …)`) and 2,000
+  statements `g;`, `h();` or `id(1);` of its own functions (measured by
+  the INT-014 review, round 10, 2026-11-11).
+- Observed: 253 to 257 MB peak resident, against 23 to 27 MB with a
+  10-byte name, at the base `6f77cf508` and at the candidate alike: each
+  `GlobalRef`, `FunctionRef`, `Call` and `GenericCall` holds a copy of
+  the mangled name (`mangle::package_symbol(self.package, …)`, INT-004's
+  text; INT-014's `GenericCall` follows it), and the copy budget does not
+  count it. The API accepts the long name.
+- Pin behavior: none; a budget of this compiler.
+- Owner: HRD-002, beside I-092: bound the package name the API admits, or
+  charge the script's own mangled names as the declarations' are
+  (`charge_text`).
+
+## I-101 — Upstream note: `Object.is` compares two objects by their structure
+
+- Program: `function main(): string { const a: unknown =
+  JSON.parse("{\"a\":1}"); const b: unknown = JSON.parse("{\"a\":1}");
+  console.log(Object.is(a, b), Object.is(JSON.parse("[1,2]"),
+  JSON.parse("[1,2]")), Object.is(a, a));
+  console.log(Object.is(JSON.parse("{}"), JSON.parse("{}")),
+  Object.is(JSON.parse("{\"a\":1}"), JSON.parse("{\"a\":2}"))); return
+  "done"; }` (found by the INT-014 review, round 11, 2026-11-11, through
+  upstream's back end at `88625380`, by probing beyond what the issue
+  tests: minor, D-195).
+- JavaScript (node 24): `false false true` and `false false`. `Object.is`
+  is SameValue: two objects are the same value only when they are one
+  object.
+- The back end: `true true true` and `true false`. `Object.is` of `NaN`,
+  `-0`, strings, functions, `console` and `Number` agrees with
+  JavaScript. The tree is the plain lowering, a `GenericMethodCall` of
+  `ObjectConstructor#is`.
+- Proposed fix (a runtime change): compare two reference values by
+  identity in `Object.is`, as SUB-451 (done) specified (`ref.eq`). Row
+  `structural-equality` (the runtime spec's §1.6) names `Object.is`
+  beside `===`; no operator row approves it, so it is a defect here.
+  `===` on objects is not lowered yet (INT-006 judges it then).
+- Upstream issue: SUB-2259 (filed 2026-11-11; none existed).
+- Records: row `object-is-identity` (§12, D-196); parity script
+  `tests/lowering/114_object_is_identity.ts`, in the ledger (checks 2 to
+  4 fail).
+
+## I-102 — Upstream note: `Object.hasOwn(null, key)` throws an `Error`, not a `TypeError`
+
+- Program: `function main(): string { return
+  String(Object.hasOwn(JSON.parse("null"), "a")); }` (found by the
+  INT-014 review, round 11, 2026-11-11, through upstream's back end at
+  `88625380`, by probing beyond what the issue tests: minor, D-195).
+- JavaScript: throws `TypeError: Cannot convert undefined or null to
+  object`.
+- The back end: throws `Error: Object.hasOwn called on null or
+  undefined`. `Object.hasOwn` on parsed arrays, strings, numbers and
+  nested objects agrees with JavaScript.
+- Proposed fix (a runtime change): throw a `TypeError`.
+- Upstream issue: SUB-2260 (filed 2026-11-11; none existed; SUB-2242 is
+  the host values' case).
+- Records: row `has-own-null` (§12, D-196); parity script
+  `tests/lowering/115_has_own_of_null.ts`, in the ledger (the failure's
+  text).
+
+## I-103 — A merged generic interface's method costs its declarations at each instantiation, in the check
+
+- Repro: `interface I<T> { m(): T; }` written K times, `function g<T>():
+  I<T> { return g<T>(); }` and N statements `g<i>().m();` (found by the
+  INT-014 review, round 11, 2026-11-11; release build).
+- Observed: 24.9 s at K = N = 10,000; 177 s and 13.2 GB peak resident at
+  K = N = 20,000, from an 849 KB script. The lowering's share was 2.0 s
+  before INT-014's round-11 fix (the member's declarations walked for
+  each instantiated symbol, D-196) and is a few milliseconds after it;
+  the rest is the check. The property form (`a: T;`, `g<i>().a;`) takes
+  4.4 s for the whole compile at 20,000 × 150,000.
+- Pin behavior: not compared. The reviewer reads it as the pin's own
+  algorithm (a merged method has an overload per declaration, and each
+  is instantiated for each instantiation of the interface), and did not
+  confirm it in the Go source.
+- Owner: HRD-002 (work that grows faster than the input), beside I-097:
+  confirm the pin's behavior, and bound the instantiations a script
+  causes.
+
+## I-104 — Upstream note: `String` of an object whose own `toString` is no function gives `[object Object]`, not a `TypeError`
+
+- Program: `function main(): string { return
+  String(JSON.parse("{\"toString\":1}")); }` (found by the INT-014
+  review, round 11, 2026-11-11, through upstream's back end at
+  `88625380`, by probing beyond what the issue tests: minor, D-195;
+  recorded in round 12, D-197, after round 12 showed that row
+  `to-string-shape`, O-17, covers a declared member only).
+- JavaScript (node 24.14): throws `TypeError: Cannot convert object to
+  primitive value`: `ToPrimitive` skips a `toString` it cannot call, and
+  `valueOf` gives the object, no primitive. The same inside an array.
+- The back end: returns `[object Object]`.
+- Proposed fix (a runtime change): string conversion of an object whose
+  own `toString` (and `valueOf`) is no function throws a `TypeError`, as
+  `OrdinaryToPrimitive` does.
+- Upstream issue: SUB-1741 (existing; its item 4 is a record's
+  `toString` entry that is no function, the same conversion; not filed
+  again).
+- Records: row `to-string-not-callable` (§12, D-197); parity script
+  `tests/lowering/116_to_string_not_callable.ts`, in the ledger (the
+  run's result).
