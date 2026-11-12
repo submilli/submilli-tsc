@@ -1136,10 +1136,12 @@ fixes an entry removes it in the same change. IDs are never reused.
   (SUB-2190, done): the call is typed `string` and throws a named error
   where the result would be `undefined`, and returns `undefined` where the
   expected type includes it. That is still not JavaScript's result where
-  the type is `string`; whether it stays a difference is the operator's
-  decision on row `json-stringify-result` (`Proposed`), and the ledger's
-  entries are looked at again at the re-pin that brings SUB-2190.
-- Upstream issue: SUB-2190 (it existed; no new one filed).
+  the type is `string`. The operator decided (2026-11-12, D-198, O-126)
+  that this is the target: the call stays `string` and throws a named
+  error. SUB-2262 asks for that error in every case below; at the re-pin
+  that brings it, the scripts are restated to expect it and the ledger's
+  entries go.
+- Upstream issues: SUB-2190 (it existed), SUB-2262 (every case, O-126).
 - Records: row `json-stringify-undefined` (§12, D-183, D-185; the
   refusal D-183 added, row `json-stringify-no-text`, is removed, D-191);
   parity scripts `tests/lowering/83_json_stringify_undefined.ts`,
