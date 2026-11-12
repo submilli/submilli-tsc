@@ -41,7 +41,10 @@ Check, in this order:
    globals, `thread_local!`, `Box::leak`, unbounded recursion. Any is major.
    Ratchet honesty: no count rose in any file; no site was moved into a file
    with an allowance; no new `allow`; a module at zero got its inner `deny`.
-   Write adversarial inputs for the touched area and run them.
+   Write adversarial inputs for the touched area and run them. In the
+   lowering, work or memory that grows faster than the source but ends
+   (copies at each use) is no finding until HRD-002 (D-204); a hang, a
+   stack overflow or a panic is.
 3. Go-isms in added or rewritten code (docs/refactor-rules.md table): nil
    sentinels instead of `Option`, panicking accessors, Go stdlib emulation,
    stored closures over a closed set, god structs, `Rc<RefCell>` webs.

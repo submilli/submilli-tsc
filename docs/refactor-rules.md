@@ -59,6 +59,8 @@ to the program boundary.
   has (binary expressions in binder and checker) stay.
 - Work that grows with input is charged to the `Budget`. Exhaustion is
   `CompilerFailure::Limit` with a span and a message, never a hang or a crash.
+  The lowering's copies (a type, a name or a declaration written out at each
+  use) are not charged until HRD-002 bounds them (D-204).
 
 ### 4. Idiomatic representation
 

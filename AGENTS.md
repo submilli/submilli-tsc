@@ -290,7 +290,10 @@ That the pinned back end rejects or misruns a correct tree is not itself a
 finding against the lowering (D-190). A difference of the runtime library
 from JavaScript that a reviewer finds by probing beyond what the issue
 lowers and tests is minor: it is recorded the same way, and calls for no
-sweep of the library (D-195). Everything else is minor.
+sweep of the library (D-195). In the lowering, work or memory that grows
+faster than the source but ends (a type, a name or a declaration written
+out at each use) is no finding until HRD-002 (D-204); a hang, a stack
+overflow or a panic stays major. Everything else is minor.
 
 Rounds: one full round; fix every valid finding; after a major finding, one
 more full round with fresh reviewers, otherwise the same reviewers run the
