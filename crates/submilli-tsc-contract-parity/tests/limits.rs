@@ -4,8 +4,7 @@
 //! `MAX_TYPED_HEIGHT`, at each kind of level the lowering makes; the size
 //! of its types, `type_size`). At each bound our tree passes upstream's
 //! back end and runs to the result it states; one past it, ours is the
-//! limit, before the back end sees a tree. The lowering's own copy budget
-//! is tested in `submilli-tsc` (`tests/lowering.rs`).
+//! limit, before the back end sees a tree.
 //!
 //! The back end's own limits are not the lowering's (D-190, D-191): a
 //! callable of more parameters than its closure ABI has slots, and a
@@ -17,7 +16,7 @@
 mod common;
 
 use common::back_end::{
-    Run, Runtime, dependencies, load_ours_with, run_ours, runtime_declarations,
+    Run, Runtime, dependencies, load_ours_with, run_ours, run_ours_with, runtime_declarations,
 };
 use common::ledger::Ledger;
 use common::on_big_stack;
@@ -635,8 +634,167 @@ fn a_host_function_past_the_engines_parameters_is_the_back_ends() {
             test.starts_with("limits/")
                 && !test.starts_with("limits/closure-arity/")
                 && *test != HOST_PARAMETERS
+                && *test != VALIDATOR_STEPS
+                && *test != CLASS_CHAIN
         }) {
             failures.push(format!("the ledger lists no case `{listed}`"));
+        }
+        failures
+    });
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+/// The case of the ledger for row `validator-steps`.
+const VALIDATOR_STEPS: &str = "limits/validator-steps/a fan of interfaces";
+
+/// The case of the ledger for row `module-limits`'s chain of classes.
+const CLASS_CHAIN: &str = "limits/module-limits/a chain of classes";
+
+/// `@acme/types`: `levels` interfaces `F0`, `F1`, …, each with two
+/// members of the next one's type, the last one's numbers.
+fn fan_of_interfaces(levels: usize) -> ours::PackageDeclaration {
+    let package = "@acme/types";
+    let mut declaration = ours::PackageDeclaration::with_package(package);
+    for level in 0..levels {
+        let member = if level + 1 < levels {
+            let name = format!("F{}", level + 1);
+            ours::Type::InterfaceRef {
+                mangled: ours::mangle::package_symbol(package, &name),
+                package: ours::Package(package.to_string()),
+                name,
+                args: Vec::new(),
+            }
+        } else {
+            ours::Type::Number
+        };
+        let name = format!("F{level}");
+        let property = || ours::PropertySig {
+            ty: member.clone(),
+            readonly: false,
+            optional: false,
+            intrinsic: false,
+            doc: None,
+        };
+        declaration.types.insert(
+            name.clone(),
+            ours::TypeSymbol {
+                name: name.clone(),
+                mangled_name: ours::mangle::package_symbol(package, &name),
+                declaration_span: ours::Span::at(ours::FileId(0)),
+                kind: ours::TypeKind::Interface {
+                    generics: ours::GenericParameters::default(),
+                    methods: std::collections::BTreeMap::new(),
+                    properties: [("l".to_string(), property()), ("r".to_string(), property())]
+                        .into(),
+                    index: None,
+                    dispatch: ours::Dispatch::VTable,
+                    doc: None,
+                },
+            },
+        );
+    }
+    declaration
+}
+
+/// `@acme/types`: `classes` classes `K0 extends K1 extends …`, each with
+/// one number field.
+fn chain_of_classes(classes: usize) -> ours::PackageDeclaration {
+    let package = "@acme/types";
+    let mut declaration = ours::PackageDeclaration::with_package(package);
+    for index in 0..classes {
+        let name = format!("K{index}");
+        let extends = (index + 1 < classes).then(|| ours::ClassExtends {
+            parent: ours::mangle::package_symbol(package, &format!("K{}", index + 1)),
+            args: Vec::new(),
+        });
+        declaration.types.insert(
+            name.clone(),
+            ours::TypeSymbol {
+                name: name.clone(),
+                mangled_name: ours::mangle::package_symbol(package, &name),
+                declaration_span: ours::Span::at(ours::FileId(0)),
+                kind: ours::TypeKind::Class {
+                    generics: ours::GenericParameters::default(),
+                    fields: [(
+                        format!("f{index}"),
+                        ours::FieldSig {
+                            ty: ours::Type::Number,
+                            visibility: ours::Visibility::Public,
+                            readonly: false,
+                            optional: false,
+                            method: false,
+                            doc: None,
+                        },
+                    )]
+                    .into(),
+                    narrowing_checks: std::collections::BTreeMap::new(),
+                    methods: std::collections::BTreeMap::new(),
+                    method_visibility: std::collections::BTreeMap::new(),
+                    accessors: Vec::new(),
+                    constructor: Vec::new(),
+                    constructor_visibility: ours::Visibility::Public,
+                    statics: std::collections::BTreeMap::new(),
+                    static_visibility: std::collections::BTreeMap::new(),
+                    static_fields: std::collections::BTreeMap::new(),
+                    extends,
+                    implements: Vec::new(),
+                    doc: None,
+                },
+            },
+        );
+    }
+    declaration
+}
+
+#[test]
+fn a_callers_types_past_the_back_ends_limits_are_the_back_ends() {
+    // Two limits of the back end that a reference to a caller's types
+    // reaches (D-190: each an upstream defect, held to the failure the
+    // ledger records). The run-time check of an interface is built
+    // inline, member by member: ten levels of two members each compile
+    // and run, twelve pass codegen's 32,768 steps (row
+    // `validator-steps`), though the script tests no value against the
+    // interface. A class is a subtype of its parent in the module: 62
+    // classes in a chain load, 63 pass the engine's subtype depth (row
+    // `module-limits`).
+    let failures = on_big_stack(|| {
+        let engine = Runtime::new();
+        let declarations = runtime_declarations();
+        let ledger = Ledger::read();
+        let mut failures = Vec::new();
+        let fan = "import * as types from \"@acme/types\";\nfunction f(c: types.F0 | undefined): string {\n  return String(c);\n}\nfunction main(): string {\n  return f(undefined);\n}\n";
+        for levels in [10, 12] {
+            let run = run_ours_with(fan, &engine, &declarations, &fan_of_interfaces(levels))
+                .expect("a run");
+            let passes = run.value() == Some("undefined");
+            let outcome = if levels == 10 {
+                passes.then_some(()).ok_or_else(|| format!("{run:?}"))
+            } else {
+                ledger.hold(VALIDATOR_STEPS, &run, passes)
+            };
+            if let Err(failure) = outcome {
+                failures.push(format!(
+                    "{levels} levels: {}",
+                    failure.chars().take(600).collect::<String>()
+                ));
+            }
+        }
+        let chain = "import * as types from \"@acme/types\";\nfunction g(c: types.K0): types.K0 {\n  return c;\n}\nfunction main(): number {\n  return 0;\n}\n";
+        for classes in [62, 63] {
+            let run = load_ours_with(chain, &engine, &declarations, &chain_of_classes(classes));
+            let outcome = if classes == 62 {
+                (run == Run::Loaded)
+                    .then_some(())
+                    .ok_or_else(|| format!("{run:?}"))
+            } else {
+                ledger.hold(CLASS_CHAIN, &run, run == Run::Loaded)
+            };
+            if let Err(failure) = outcome {
+                failures.push(format!(
+                    "{classes} classes: {}",
+                    failure.chars().take(600).collect::<String>()
+                ));
+            }
         }
         failures
     });

@@ -1,152 +1,407 @@
-//! The interfaces of the global scope the lowering expresses (INT-014,
-//! D-177) and the runtime test of each (`InterfaceNarrowingTest`, which
-//! the back end reads where it tests a value against the interface), built
-//! from the interface's declaration as upstream's `interface_narrowing_test`
-//! (`infer/classes.rs`) builds it.
+//! The runtime test of an interface of the global scope
+//! (`InterfaceNarrowingTest`, which the back end reads where it tests a
+//! value against the interface), for every reference to one, with its type
+//! arguments (INT-014, INT-005), as upstream's `interface_narrowing_test`
+//! (`infer/classes.rs`) builds it:
 //!
-//! Upstream finds the values other than a structural object that satisfy
-//! an interface (its "carriers": a number, a string, an array, a `Map`, …)
-//! with its own assignability relation, which this compiler does not
-//! have. So the lowering expresses an interface only when its declaration
-//! alone decides them:
+//! - the members are the declaration's (a generic method has no function
+//!   type and is left out), each of the type it has in the instance: the
+//!   checker's type of the member, lowered, where the instance is a type
+//!   of the program, and the declaration's with the type arguments in the
+//!   place of the type parameters otherwise (a call signature, which the
+//!   declaration writes as the member `@call`);
+//! - the values other than a structural object that satisfy the interface
+//!   (its "carriers": a number, a string, an array, a `Map`, …) are found
+//!   as upstream finds them, with TypeScript's assignability in the place
+//!   of upstream's own relation (D-173): a primitive that is assignable to
+//!   the instance, and the arrays, sets and maps that are, tried over the
+//!   types the members hold (upstream's `collection_interface_carriers`);
+//!   and the host's representation of a prelude or standard-library
+//!   interface, which upstream names by the interface's own name.
 //!
-//! - it has no type parameter and no index signature;
-//! - its members' types are structural: primitives, literals, `unknown`,
-//!   and functions, objects, arrays, tuples and unions of these, with no
-//!   reference to a named type, so their own runtime tests need no other
-//!   declaration; and each member's type in the test is within the
-//!   contract's type limits (a method's function type is a level or two
-//!   above its deepest parameter's);
-//! - it has a required member that none of the prelude's `Number`,
-//!   `Boolean`, `String`, `BigInt`, `Uint8Array`, `Array`, `Set` and `Map`
-//!   declares, so that no primitive and no collection satisfies it (a
-//!   value lacking a required member is not assignable, in TypeScript's
-//!   relation as in upstream's `carrier_fit`).
-//!
-//! Its carriers are then the ones upstream names by the interface's own
-//! name (`direct_interface_carriers`). Any other interface type is outside
-//! the subset (STC0025, "the type `<T>`"); INT-005 lowers them.
+//! What a declaration's member names rule out is read once per
+//! declaration ([`Fit`]): a required member that a carrier's interface
+//! lacks rules out every instance, so most interfaces ask the relation
+//! nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use rustc_hash::FxHashMap;
-use submilli_tsc_contract::compiler_limits::MAX_TYPE_DEPTH;
-use submilli_tsc_contract::type_size::{TypeTooLarge, check, map_children};
+use rustc_hash::{FxHashMap, FxHashSet};
+use submilli_tsc_contract::compiler_limits::{MAX_TYPE_DEPTH, MAX_TYPE_NODES};
+use submilli_tsc_contract::type_size::{TypeTooLarge, for_each_child, map_children, measure};
 use submilli_tsc_contract::typed_ast::{InterfaceCarrier, InterfaceNarrowingTest};
 use submilli_tsc_contract::{
-    Dispatch, MangledName, MethodSig, ObjectField, Param, Type, TypeKind, TypeSymbol,
+    Dispatch, IndexSignature, MethodSig, ObjectField, Param, Type, TypeKind, TypeSymbol, mangle,
 };
 
+use super::declared::{CALL_MEMBER, TypeEntry};
 use super::script::Lowerer;
-use super::types::{TypeLimit, copy_parts};
+use super::structures::without_undefined;
+use super::types::TypeLimit;
+use crate::prelude::{SignatureKind, SymbolId, TypeData, TypeFlags, TypeId};
+use crate::sources::text_of;
 
 /// The prelude interfaces whose values are no structural objects: the
 /// primitives' and the collections' (upstream's
 /// `primitive_interface_carriers` and `collection_interface_carriers`).
-const CARRIER_INTERFACES: [&str; 8] = [
-    "Number",
-    "Boolean",
-    "String",
-    "BigInt",
-    "Uint8Array",
-    "Array",
-    "Set",
-    "Map",
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Family {
+    Number,
+    Boolean,
+    String,
+    BigInt,
+    Uint8Array,
+    Array,
+    Set,
+    Map,
+}
+
+const FAMILIES: [Family; 8] = [
+    Family::Number,
+    Family::Boolean,
+    Family::String,
+    Family::BigInt,
+    Family::Uint8Array,
+    Family::Array,
+    Family::Set,
+    Family::Map,
 ];
 
-/// The names of the members of the prelude's carrier interfaces, read once.
+impl Family {
+    /// The prelude's interface of the family's values.
+    fn interface(self) -> &'static str {
+        match self {
+            Self::Number => "Number",
+            Self::Boolean => "Boolean",
+            Self::String => "String",
+            Self::BigInt => "BigInt",
+            Self::Uint8Array => "Uint8Array",
+            Self::Array => "Array",
+            Self::Set => "Set",
+            Self::Map => "Map",
+        }
+    }
+
+    fn index(self) -> usize {
+        match self {
+            Self::Number => 0,
+            Self::Boolean => 1,
+            Self::String => 2,
+            Self::BigInt => 3,
+            Self::Uint8Array => 4,
+            Self::Array => 5,
+            Self::Set => 6,
+            Self::Map => 7,
+        }
+    }
+}
+
+/// How the instantiations of a carrier family relate to an interface, as
+/// far as the two declarations' member names decide (upstream's
+/// `carrier_fit`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Fit {
+    /// No instantiation satisfies the interface: it requires a member the
+    /// family's interface lacks, or it is weak (every member optional)
+    /// and shares none with the family's.
+    None,
+    /// Every instantiation compares the same members: none of the
+    /// family's members that the interface names mentions the family's
+    /// type parameters, and no index signature constrains the others.
+    /// One question answers for all.
+    Uniform,
+    /// It depends on the type arguments: each candidate is tried.
+    PerInstantiation,
+}
+
+/// The members of a carrier family's interface: each name, and whether
+/// the member's type mentions the interface's type parameters.
+type FamilyMembers<'l> = BTreeMap<&'l str, bool>;
+
+/// The members of the prelude's carrier interfaces, read once.
 #[derive(Default)]
-enum CarrierMembers<'l> {
+enum Families<'l> {
     #[default]
     Unread,
     /// The prelude lacks a carrier interface.
     Missing,
-    Read(Rc<BTreeSet<&'l str>>),
+    Read(Rc<[FamilyMembers<'l>; 8]>),
 }
 
 /// What the lowering keeps of the interfaces of the global scope.
 #[derive(Default)]
 pub(super) struct InterfaceTests<'l> {
-    /// The runtime test of each interface asked for, by its mangled name
-    /// (`None`: one the lowering does not express).
-    pub(super) tests: FxHashMap<MangledName, Option<InterfaceNarrowingTest>>,
-    /// The members' names of the prelude's carrier interfaces.
-    carriers: CarrierMembers<'l>,
-    /// How many times a test was asked for by its interface's name.
-    asked: usize,
+    /// The checker's type that each reference to an interface or a class
+    /// was lowered from (the first of them): what the relation is asked
+    /// about, and where a test's members are read.
+    instances: BTreeMap<Type, TypeId>,
+    /// How each carrier family fits each interface asked about, by the
+    /// interface's declaration.
+    fits: FxHashMap<TypeEntry<'l>, [Fit; 8]>,
+    families: Families<'l>,
+    /// How many tests were built.
+    built: usize,
+    /// How many questions the relation was asked.
+    related: usize,
 }
 
 impl InterfaceTests<'_> {
-    /// How many times a test was asked for by its interface's name
-    /// ([`Lowerer::interface_test`]): once per checker type that is an
-    /// interface's declared type, never for an instantiation of one.
-    pub(super) fn asked(&self) -> usize {
-        self.asked
+    /// How many runtime tests of interfaces were built
+    /// ([`Lowerer::interface_test`]): one per reference the table holds.
+    pub(super) fn built(&self) -> usize {
+        self.built
+    }
+
+    /// How many questions the checker's relation was asked.
+    pub(super) fn related(&self) -> usize {
+        self.related
     }
 }
 
+/// The instance of an interface whose carriers are asked for: its
+/// declaration, how each family fits it, the checker's type of the
+/// instance with its type arguments, and their lowerings.
+struct Asked<'l, 't> {
+    entry: &'l TypeSymbol,
+    fits: [Fit; 8],
+    instance: TypeId,
+    arguments: Vec<TypeId>,
+    args: &'t [Type],
+    /// The checker's types of the members the test holds: where the
+    /// candidates are collected from.
+    seeds: Vec<TypeId>,
+}
+
+/// A type as a candidate argument of a carrier: the checker's, and its
+/// lowering.
+#[derive(Clone)]
+struct Candidate {
+    checker: TypeId,
+    lowered: Type,
+}
+
 impl<'l> Lowerer<'l, '_> {
-    /// The runtime test of `interface`, which `package` declares, when the
-    /// lowering expresses the interface (see the module documentation);
-    /// built once per interface.
-    pub(super) fn interface_test(
-        &mut self,
-        interface: &'l TypeSymbol,
-        package: &'l str,
-    ) -> Result<Option<&InterfaceNarrowingTest>, TypeLimit> {
-        self.interfaces.asked = self.interfaces.asked.saturating_add(1);
-        if !self.interfaces.tests.contains_key(&interface.mangled_name) {
-            let test = self.build_interface_test(interface, package);
-            if let Some(test) = &test {
-                // The members are copies of the declaration's types.
-                let parts = test.members.values().fold(0u64, |parts, field| {
-                    parts.saturating_add(copy_parts(&field.ty))
-                });
-                self.charge_test_parts(parts)?;
-            }
-            self.interfaces
-                .tests
-                .insert(interface.mangled_name.clone(), test);
+    /// The checker's type that the reference `reference` to an interface
+    /// or a class was lowered from, if any was: where the reference's
+    /// members are read, and what the relation is asked about. The tests
+    /// are built when the script is lowered, so every instance a type of
+    /// the program brings is known. A reference that names a type
+    /// parameter has none: two parameters of one name and different
+    /// bounds are one reference, so its test is its declaration's (the
+    /// generic form: the members as declared, the carriers its name
+    /// gives).
+    pub(super) fn instance_of(&self, reference: &Type) -> Option<TypeId> {
+        if names_type_parameter(reference) {
+            return None;
         }
-        Ok(self
-            .interfaces
-            .tests
-            .get(&interface.mangled_name)
-            .and_then(Option::as_ref))
+        self.interfaces.instances.get(reference).copied()
     }
 
-    fn build_interface_test(
+    /// Notes that `reference`, to the prelude's collection `collection`,
+    /// names its instance at the checker's types `arguments`: the
+    /// collection of a read-only view, which the checker holds as the
+    /// view's own interface.
+    pub(super) fn note_collection_instance(
         &mut self,
-        interface: &'l TypeSymbol,
-        package: &str,
-    ) -> Option<InterfaceNarrowingTest> {
-        let carriers = self.carrier_member_names()?;
+        reference: &Type,
+        collection: &str,
+        arguments: &[TypeId],
+    ) {
+        if self.interfaces.instances.contains_key(reference) {
+            return;
+        }
+        let Some(family) = FAMILIES
+            .iter()
+            .find(|family| family.interface() == collection)
+        else {
+            return;
+        };
+        if let Some(instance) = self.family_type(*family, arguments) {
+            self.note_interface_instance(reference, instance);
+        }
+    }
+
+    /// Notes that the reference `reference` to an interface or a class
+    /// was lowered from the checker's type `t`.
+    pub(super) fn note_interface_instance(&mut self, reference: &Type, t: TypeId) {
+        if !self.interfaces.instances.contains_key(reference) {
+            self.interfaces.instances.insert(reference.clone(), t);
+        }
+    }
+
+    /// The runtime test of `key`, a reference to an interface of the
+    /// global scope, or a union of one and `null` or `undefined`
+    /// (upstream's `interface_narrowing_test`); `None` for any other type,
+    /// and for a reference no declaration of the scope stands behind.
+    pub(super) fn interface_test(
+        &mut self,
+        key: &Type,
+    ) -> Result<Option<InterfaceNarrowingTest>, TypeLimit> {
+        let (reference, nullable, undefined) = match key.peel() {
+            Type::InterfaceRef { .. } => (key.peel(), false, false),
+            Type::Union(members) => {
+                let is_nullish =
+                    |member: &&Type| matches!(member.peel(), Type::Null | Type::Undefined);
+                let mut others = members.iter().filter(|member| !is_nullish(member));
+                let (Some(reference), None) = (others.next(), others.next()) else {
+                    return Ok(None);
+                };
+                (
+                    reference.peel(),
+                    members
+                        .iter()
+                        .any(|member| matches!(member.peel(), Type::Null)),
+                    members
+                        .iter()
+                        .any(|member| matches!(member.peel(), Type::Undefined)),
+                )
+            }
+            _ => return Ok(None),
+        };
+        let Type::InterfaceRef { mangled, args, .. } = reference else {
+            return Ok(None);
+        };
+        let Some((entry, package)) = self.library.type_by_mangled(mangled) else {
+            return Ok(None);
+        };
         let TypeKind::Interface {
             generics,
             methods,
-            properties,
             index,
             dispatch,
             ..
-        } = &interface.kind
+        } = &entry.kind
         else {
-            return None;
+            return Ok(None);
         };
-        if !generics.is_empty() || index.is_some() {
-            return None;
+        // A defence: a reference has an argument per type parameter.
+        if generics.len() != args.len() {
+            return Ok(None);
         }
-        // The interface's full form (upstream's `interface_full_form`): a
-        // generic method has no function type and is left out.
-        let mut members: BTreeMap<String, ObjectField> = BTreeMap::new();
+        self.interfaces.built = self.interfaces.built.saturating_add(1);
+        let instance = self.instance_of(reference);
+        let bindings: BTreeMap<&str, &Type> = generics
+            .iter()
+            .map(String::as_str)
+            .zip(args.iter())
+            .collect();
+        let (members, seeds) = self.interface_members(entry, &bindings, instance)?;
+        let index = match index {
+            Some(index) => Some(self.interface_index(index, &bindings, instance)?),
+            None => None,
+        };
+        let non_shape_carriers = self.interface_carriers(entry, package, args, instance, seeds)?;
+        Ok(Some(InterfaceNarrowingTest {
+            index,
+            members,
+            methods: methods.keys().cloned().collect(),
+            shape_allowed: *dispatch == Dispatch::VTable
+                || non_shape_carriers.contains(&InterfaceCarrier::ObjectShape),
+            non_shape_carriers,
+            nullable,
+            undefined,
+        }))
+    }
+
+    /// The index signature `index` of an interface's declaration in an
+    /// instance: its key and value of the checker's types in `instance`,
+    /// lowered, or, where there are none, of the declaration's with
+    /// `bindings` for the type parameters.
+    fn interface_index(
+        &mut self,
+        index: &IndexSignature,
+        bindings: &BTreeMap<&str, &Type>,
+        instance: Option<TypeId>,
+    ) -> Result<IndexSignature, TypeLimit> {
+        let in_instance = match instance {
+            Some(instance) => {
+                let infos = self.checker.get_index_infos_of_type(instance);
+                self.lower_part(|lowerer, walk| lowerer.lower_index_signature(&infos, 1, walk))?
+                    .flatten()
+            }
+            None => None,
+        };
+        match in_instance {
+            Some(lowered) => Ok(IndexSignature {
+                string_keyof_includes_number: index.string_keyof_includes_number,
+                key: lowered.key,
+                value: lowered.value,
+                readonly: index.readonly,
+            }),
+            None => self.substituted_index(index, bindings),
+        }
+    }
+
+    /// The members of the interface `entry` in an instance (upstream's
+    /// `interface_full_form`): each non-generic method as a function type
+    /// and each property, of the checker's type of the member in
+    /// `instance`, lowered, or, where there is none (no instance is known,
+    /// or the type has no lowering), of the declaration's type with
+    /// `bindings` for the type parameters. A type that only a declaration
+    /// names so has no instance of its own: an interface it refers to has
+    /// the carriers its name gives.
+    fn interface_members(
+        &mut self,
+        entry: &'l TypeSymbol,
+        bindings: &BTreeMap<&str, &Type>,
+        instance: Option<TypeId>,
+    ) -> Result<(BTreeMap<String, ObjectField>, Vec<TypeId>), TypeLimit> {
+        let TypeKind::Interface {
+            methods,
+            properties,
+            ..
+        } = &entry.kind
+        else {
+            return Ok((BTreeMap::new(), Vec::new()));
+        };
+        let mut seeds = Vec::new();
+        // The members of the instance are a question of its own.
+        self.checker.begin_query();
+        let mut in_instance: BTreeMap<String, Type> = BTreeMap::new();
+        if let Some(instance) = instance {
+            let symbols = self.checker.get_properties_of_type(instance);
+            for symbol in symbols.iter().copied() {
+                let name = text_of(self.ast.names.text(&self.checker.sym(symbol).name));
+                let is_member = methods
+                    .get(&name)
+                    .is_some_and(|sig| sig.generics.is_empty())
+                    || properties.contains_key(&name);
+                if !is_member {
+                    continue;
+                }
+                let member = self.checker.get_type_of_symbol(symbol);
+                if let Some(lowered) = self.lower_type(member)? {
+                    in_instance.insert(name, lowered);
+                    seeds.push(member);
+                }
+            }
+            // The call signature is no property of the instance.
+            if methods
+                .get(CALL_MEMBER)
+                .is_some_and(|sig| sig.generics.is_empty())
+                && let [signature] = *self
+                    .checker
+                    .get_signatures_of_type(instance, SignatureKind::CALL)
+                && let Some(function) = self
+                    .lower_part(|lowerer, walk| lowerer.lower_function_type(signature, 1, walk))?
+            {
+                in_instance.insert(CALL_MEMBER.to_string(), function);
+            }
+        }
+        let mut members = BTreeMap::new();
         for (name, sig) in methods {
             if !sig.generics.is_empty() {
                 continue;
             }
+            let ty = match in_instance.remove(name).map(without_undefined) {
+                Some(function @ Type::Function { .. }) => function,
+                _ => self.method_type(sig, bindings)?,
+            };
             members.insert(
                 name.clone(),
                 ObjectField {
-                    ty: within_limits(method_type(sig)?)?,
+                    ty,
                     optional: sig.optional,
                     readonly: true,
                     method: true,
@@ -154,118 +409,760 @@ impl<'l> Lowerer<'l, '_> {
             );
         }
         for (name, property) in properties {
+            let ty = match in_instance.remove(name) {
+                Some(ty) if property.optional => without_undefined(ty),
+                Some(ty) => ty,
+                None => self.substituted(&property.ty, bindings)?,
+            };
             members.insert(
                 name.clone(),
                 ObjectField {
-                    ty: structural(&property.ty)?,
+                    ty,
                     optional: property.optional,
                     readonly: property.readonly,
                     method: false,
                 },
             );
         }
-        let distinguished = members
+        Ok((members, seeds))
+    }
+
+    /// The values other than a structural object that satisfy the
+    /// interface `entry` of `package` in the instance `instance`, whose
+    /// type arguments lower to `args` (upstream's
+    /// `non_shape_interface_carriers`). Where no instance is known (a
+    /// reference no type of the program lowered to), the relation has
+    /// nothing to compare, and the carriers are the ones the interface's
+    /// own name gives.
+    fn interface_carriers(
+        &mut self,
+        entry: &'l TypeSymbol,
+        package: &str,
+        args: &[Type],
+        instance: Option<TypeId>,
+        seeds: Vec<TypeId>,
+    ) -> Result<BTreeSet<InterfaceCarrier>, TypeLimit> {
+        let TypeKind::Interface { dispatch, .. } = &entry.kind else {
+            return Ok(BTreeSet::new());
+        };
+        let mut carriers = direct_interface_carriers(package, &entry.name, *dispatch);
+        let Some(instance) = instance else {
+            return Ok(carriers);
+        };
+        let Some(fits) = self.carrier_fits(entry) else {
+            return Ok(carriers);
+        };
+        if fits.iter().all(|fit| *fit == Fit::None) {
+            return Ok(carriers);
+        }
+        for (family, carrier) in [
+            (Family::Number, InterfaceCarrier::Number),
+            (Family::Boolean, InterfaceCarrier::Boolean),
+            (Family::String, InterfaceCarrier::String),
+            (Family::BigInt, InterfaceCarrier::BigInt),
+            (Family::Uint8Array, InterfaceCarrier::Uint8Array),
+        ] {
+            if fit_of(&fits, family) == Fit::None {
+                continue;
+            }
+            let Some(source) = self.family_type(family, &[]) else {
+                continue;
+            };
+            if self.is_related(source, instance) {
+                carriers.insert(carrier);
+            }
+        }
+        let collections = [Family::Array, Family::Set, Family::Map];
+        if collections
             .iter()
-            .any(|(name, member)| !member.optional && !carriers.contains(name.as_str()));
-        if !distinguished {
+            .all(|family| fit_of(&fits, *family) == Fit::None)
+        {
+            return Ok(carriers);
+        }
+        let asked = Asked {
+            entry,
+            fits,
+            instance,
+            arguments: self.instance_arguments(instance, args.len()),
+            args,
+            seeds,
+        };
+        // The candidates are collected once, where a family needs them.
+        let mut candidates = None;
+        self.array_and_set_carriers(&asked, &mut candidates, &mut carriers)?;
+        self.map_carriers(&asked, &mut candidates, &mut carriers)?;
+        Ok(carriers)
+    }
+
+    /// The arrays and sets that satisfy the instance (upstream's
+    /// `array_and_set_interface_carriers`): for the prelude's `Iterable`
+    /// and `Set`, the ones of the instance's element type; for any other
+    /// interface, every one where the type arguments make no difference,
+    /// and otherwise the ones of each candidate that fits.
+    fn array_and_set_carriers(
+        &mut self,
+        asked: &Asked<'l, '_>,
+        candidates: &mut Option<Rc<Vec<Candidate>>>,
+        carriers: &mut BTreeSet<InterfaceCarrier>,
+    ) -> Result<(), TypeLimit> {
+        let Asked {
+            entry,
+            fits,
+            instance,
+            arguments,
+            args,
+            ..
+        } = asked;
+        let instance = *instance;
+        let exact = (is_prelude(entry, "Iterable") || is_prelude(entry, "Set"))
+            .then(|| arguments.first().copied().zip(args.first()))
+            .flatten();
+        if let Some((element, lowered)) = exact {
+            if fit_of(fits, Family::Array) != Fit::None {
+                let array = self.checker.create_array_type(element);
+                if self.is_related(array, instance) {
+                    carriers.insert(InterfaceCarrier::Array(Type::Array(Box::new(
+                        lowered.clone(),
+                    ))));
+                }
+            }
+            if fit_of(fits, Family::Set) != Fit::None
+                && let Some(set) = self.family_type(Family::Set, &[element])
+                && self.is_related(set, instance)
+            {
+                carriers.insert(InterfaceCarrier::Set(lowered.clone()));
+            }
+            return Ok(());
+        }
+        let unknown = self.checker.unknown_type;
+        match fit_of(fits, Family::Array) {
+            Fit::None => {}
+            Fit::Uniform => {
+                let array = self.checker.create_array_type(unknown);
+                if self.is_related(array, instance) {
+                    carriers.insert(InterfaceCarrier::ArrayAny);
+                }
+            }
+            Fit::PerInstantiation => {
+                let candidates = self.candidates_once(&asked.seeds, candidates)?;
+                let mut matches = Vec::new();
+                for candidate in candidates.iter() {
+                    let array = self.checker.create_array_type(candidate.checker);
+                    let fits = self.is_related(array, instance) || {
+                        let tuple = self.checker.create_tuple_type(&[candidate.checker]);
+                        self.is_related(tuple, instance)
+                    };
+                    if fits {
+                        matches.push(candidate.lowered.clone());
+                    }
+                }
+                if matches.len() == candidates.len() {
+                    carriers.insert(InterfaceCarrier::ArrayAny);
+                } else {
+                    carriers.extend(
+                        matches
+                            .into_iter()
+                            .map(|element| InterfaceCarrier::Array(Type::Array(Box::new(element)))),
+                    );
+                }
+            }
+        }
+        match fit_of(fits, Family::Set) {
+            Fit::None => {}
+            Fit::Uniform => {
+                if let Some(set) = self.family_type(Family::Set, &[unknown])
+                    && self.is_related(set, instance)
+                {
+                    carriers.insert(InterfaceCarrier::SetAny);
+                }
+            }
+            Fit::PerInstantiation => {
+                let candidates = self.candidates_once(&asked.seeds, candidates)?;
+                let mut matches = Vec::new();
+                for candidate in candidates.iter() {
+                    if let Some(set) = self.family_type(Family::Set, &[candidate.checker])
+                        && self.is_related(set, instance)
+                    {
+                        matches.push(candidate.lowered.clone());
+                    }
+                }
+                if matches.len() == candidates.len() {
+                    carriers.insert(InterfaceCarrier::SetAny);
+                } else {
+                    carriers.extend(matches.into_iter().map(InterfaceCarrier::Set));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The maps that satisfy the instance (upstream's
+    /// `map_interface_carriers`): for the prelude's `Map`, and for its
+    /// `Iterable` of pairs, the map of the instance's key and value; for
+    /// any other interface, every map where the type arguments make no
+    /// difference, and otherwise the ones of each pair of candidates that
+    /// fits.
+    fn map_carriers(
+        &mut self,
+        asked: &Asked<'l, '_>,
+        candidates: &mut Option<Rc<Vec<Candidate>>>,
+        carriers: &mut BTreeSet<InterfaceCarrier>,
+    ) -> Result<(), TypeLimit> {
+        let Asked {
+            entry,
+            fits,
+            instance,
+            arguments,
+            args,
+            ..
+        } = asked;
+        let instance = *instance;
+        let fit = fit_of(fits, Family::Map);
+        if fit == Fit::None {
+            return Ok(());
+        }
+        let exact = if is_prelude(entry, "Map") {
+            match (arguments.as_slice(), *args) {
+                ([key, value], [lowered_key, lowered_value]) => {
+                    Some(((*key, *value), (lowered_key.clone(), lowered_value.clone())))
+                }
+                _ => None,
+            }
+        } else if is_prelude(entry, "Iterable") {
+            self.pair_of(arguments.first().copied(), args.first())
+        } else {
+            None
+        };
+        if let Some(((key, value), (lowered_key, lowered_value))) = exact {
+            if let Some(map) = self.family_type(Family::Map, &[key, value])
+                && self.is_related(map, instance)
+            {
+                carriers.insert(InterfaceCarrier::Map(lowered_key, lowered_value));
+            }
+            return Ok(());
+        }
+        let unknown = self.checker.unknown_type;
+        if fit == Fit::Uniform {
+            if let Some(map) = self.family_type(Family::Map, &[unknown, unknown])
+                && self.is_related(map, instance)
+            {
+                carriers.insert(InterfaceCarrier::MapAny);
+            }
+            return Ok(());
+        }
+        // Each pair of candidates is tried, as the key and the value.
+        let candidates = self.candidates_once(&asked.seeds, candidates)?;
+        let mut matches = Vec::new();
+        for key in candidates.iter() {
+            for value in candidates.iter() {
+                if let Some(map) = self.family_type(Family::Map, &[key.checker, value.checker])
+                    && self.is_related(map, instance)
+                {
+                    matches.push((key.lowered.clone(), value.lowered.clone()));
+                }
+            }
+        }
+        if matches.len() == candidates.len().saturating_mul(candidates.len()) {
+            carriers.insert(InterfaceCarrier::MapAny);
+        } else {
+            carriers.extend(
+                matches
+                    .into_iter()
+                    .map(|(key, value)| InterfaceCarrier::Map(key, value)),
+            );
+        }
+        Ok(())
+    }
+
+    /// The two elements of `element`, a tuple of two, which lowers to
+    /// `lowered`: the key and the value of an `Iterable` of pairs.
+    fn pair_of(
+        &mut self,
+        element: Option<TypeId>,
+        lowered: Option<&Type>,
+    ) -> Option<((TypeId, TypeId), (Type, Type))> {
+        let element = element?;
+        let Type::Tuple(items) = lowered?.peel() else {
+            return None;
+        };
+        let [lowered_key, lowered_value] = items.elements.as_slice() else {
+            return None;
+        };
+        if !self.checker.is_tuple_type(element) {
             return None;
         }
-        let non_shape_carriers = direct_interface_carriers(package, &interface.name, *dispatch);
-        Some(InterfaceNarrowingTest {
-            index: None,
-            members,
-            methods: methods.keys().cloned().collect(),
-            shape_allowed: *dispatch == Dispatch::VTable
-                || non_shape_carriers.contains(&InterfaceCarrier::ObjectShape),
-            non_shape_carriers,
-            nullable: false,
-            undefined: false,
-        })
+        let elements = self.type_arguments_of(element)?;
+        let (key, value) = (*elements.first()?, *elements.get(1)?);
+        Some(((key, value), (lowered_key.clone(), lowered_value.clone())))
     }
 
-    /// The names of the members of every carrier interface, read once;
-    /// `None` when the prelude lacks one, so that what its values satisfy
-    /// is not known.
-    fn carrier_member_names(&mut self) -> Option<Rc<BTreeSet<&'l str>>> {
-        if matches!(self.interfaces.carriers, CarrierMembers::Unread) {
-            self.interfaces.carriers = match self.read_carrier_member_names() {
-                Some(names) => CarrierMembers::Read(Rc::new(names)),
-                None => CarrierMembers::Missing,
+    /// Whether the checker relates `source` to `target` as assignable.
+    pub(super) fn is_related(&mut self, source: TypeId, target: TypeId) -> bool {
+        self.interfaces.related = self.interfaces.related.saturating_add(1);
+        self.checker.begin_query();
+        self.checker.is_type_assignable_to(source, target)
+    }
+
+    /// The checker's type of the carrier family `family` with the type
+    /// arguments `arguments`: the primitive, or the instantiation of the
+    /// prelude's interface.
+    fn family_type(&mut self, family: Family, arguments: &[TypeId]) -> Option<TypeId> {
+        match family {
+            Family::Number => return Some(self.checker.number_type),
+            Family::Boolean => return Some(self.checker.boolean_type),
+            Family::String => return Some(self.checker.string_type),
+            Family::BigInt => return Some(self.checker.bigint_type),
+            Family::Uint8Array | Family::Array | Family::Set | Family::Map => {}
+        }
+        let declared = self.family_declared_type(family)?;
+        let TypeData::Interface(interface) = &self.checker.ty(declared).data else {
+            return None;
+        };
+        // The checker's reference lists the type's own `this` type after
+        // its type parameters.
+        let parameters = interface
+            .all_type_parameters
+            .split_last()
+            .map_or(0, |(_, parameters)| parameters.len());
+        if parameters == 0 {
+            return arguments.is_empty().then_some(declared);
+        }
+        if parameters < arguments.len() {
+            return None;
+        }
+        // A parameter the prelude's interface has beyond the family's (the
+        // pin's `Iterable` has three) is `unknown`.
+        let mut all = arguments.to_vec();
+        all.resize(parameters, self.checker.unknown_type);
+        Some(self.checker.create_type_reference(declared, &all))
+    }
+
+    /// The declared type of the prelude's interface of the family
+    /// `family`, where the checker's global of that name is the scope's.
+    fn family_declared_type(&mut self, family: Family) -> Option<TypeId> {
+        let symbol = self.checker.get_global_symbol(
+            family.interface(),
+            crate::prelude::SymbolFlags::INTERFACE,
+            None,
+        );
+        if symbol.is_nil() {
+            return None;
+        }
+        Some(self.checker.get_declared_type_of_symbol(symbol))
+    }
+
+    /// The type arguments of `instance`, the first `count` of them.
+    fn instance_arguments(&mut self, instance: TypeId, count: usize) -> Vec<TypeId> {
+        let mut arguments = self.type_arguments_of(instance).unwrap_or_default();
+        arguments.truncate(count);
+        arguments
+    }
+
+    /// [`carrier_candidates`](Self::carrier_candidates) of `instance`,
+    /// collected the first time a family asks for them.
+    fn candidates_once(
+        &mut self,
+        seeds: &[TypeId],
+        kept: &mut Option<Rc<Vec<Candidate>>>,
+    ) -> Result<Rc<Vec<Candidate>>, TypeLimit> {
+        if let Some(candidates) = kept {
+            return Ok(Rc::clone(candidates));
+        }
+        let candidates = Rc::new(self.carrier_candidates(seeds)?);
+        *kept = Some(Rc::clone(&candidates));
+        Ok(candidates)
+    }
+
+    /// The candidate arguments of a collection carrier of an instance
+    /// (upstream's `runtime_carrier_candidates`): `unknown`, the
+    /// primitives and the byte array, and every type that `seeds`, the
+    /// types of the members the instance's test holds, hold, which has a
+    /// lowering. An alias met inside its own body is a
+    /// candidate and is not followed again: one that names itself at
+    /// other type arguments (`Grow<T[]>` in `Grow<T>`) has no end in the
+    /// checker's types, where the contract's form, which upstream
+    /// follows, ends at the reference.
+    fn carrier_candidates(&mut self, seeds: &[TypeId]) -> Result<Vec<Candidate>, TypeLimit> {
+        // Each type with the alias body it was met in, if any.
+        let mut pending: Vec<(TypeId, Option<usize>)> =
+            seeds.iter().rev().map(|seed| (*seed, None)).collect();
+        // The alias bodies entered: each alias, and the body around it.
+        let mut bodies: Vec<(SymbolId, Option<usize>)> = Vec::new();
+        let mut offered: FxHashSet<TypeId> = FxHashSet::default();
+        let mut followed: FxHashSet<TypeId> = FxHashSet::default();
+        let mut candidates = Vec::new();
+        let base = [
+            self.checker.unknown_type,
+            self.checker.number_type,
+            self.checker.boolean_type,
+            self.checker.string_type,
+            self.checker.bigint_type,
+        ];
+        for t in base
+            .into_iter()
+            .chain(self.family_type(Family::Uint8Array, &[]))
+        {
+            if offered.insert(t)
+                && let Some(lowered) = self.lower_type(t)?
+            {
+                candidates.push(Candidate {
+                    checker: t,
+                    lowered,
+                });
+            }
+        }
+        let mut held = Vec::new();
+        while let Some((t, around)) = pending.pop() {
+            let flags = self.checker.ty(t).flags;
+            if offered.insert(t)
+                && !flags.intersects(TypeFlags::VOID | TypeFlags::ANY)
+                && let Some(lowered) = self.lower_type(t)?
+            {
+                candidates.push(Candidate {
+                    checker: t,
+                    lowered,
+                });
+            }
+            let alias = self.checker.ty(t).alias.as_ref().map(|alias| alias.symbol);
+            if let Some(alias) = alias
+                && is_inside_body(&bodies, around, alias)
+            {
+                continue;
+            }
+            if !followed.insert(t) {
+                continue;
+            }
+            held.clear();
+            self.push_held_types(t, &mut held);
+            let around = match alias {
+                Some(alias) => {
+                    bodies.push((alias, around));
+                    Some(bodies.len().saturating_sub(1))
+                }
+                None => around,
+            };
+            pending.extend(held.iter().map(|held| (*held, around)));
+        }
+        Ok(candidates)
+    }
+
+    /// Pushes the types that `t` holds, as upstream's
+    /// `collect_runtime_carrier_candidates` follows them: an array's
+    /// element, a tuple's elements, a union's members, an object type's
+    /// members and index value, a function's parameters and result, and
+    /// the type arguments of a reference to a named type.
+    fn push_held_types(&mut self, t: TypeId, pending: &mut Vec<TypeId>) {
+        let flags = self.checker.ty(t).flags;
+        if flags.intersects(TypeFlags::UNION) {
+            if let TypeData::Union(union) = &self.checker.ty(t).data {
+                pending.extend(union.union_or_intersection.types.iter());
+            }
+            return;
+        }
+        if !flags.intersects(TypeFlags::OBJECT) {
+            return;
+        }
+        // A reference to a named type, an array or a tuple holds its
+        // type arguments; a named type of none holds nothing.
+        if let Some(arguments) = self.type_arguments_of(t) {
+            pending.extend(arguments);
+            return;
+        }
+        if self
+            .checker
+            .ty(t)
+            .object_flags
+            .intersects(crate::prelude::ObjectFlags::CLASS_OR_INTERFACE)
+        {
+            return;
+        }
+        let calls = self.checker.get_signatures_of_type(t, SignatureKind::CALL);
+        for signature in calls.iter().copied() {
+            let parameters = self.checker.sig(signature).parameters.clone();
+            for parameter in parameters {
+                pending.push(self.checker.get_type_of_symbol(parameter));
+            }
+            pending.push(self.checker.get_return_type_of_signature(signature));
+        }
+        let indexes = self.checker.get_index_infos_of_type(t);
+        for index in indexes.iter().copied() {
+            pending.push(self.checker.index_info(index).value_type);
+        }
+        let properties = self.checker.get_properties_of_type(t);
+        for property in properties.iter().copied() {
+            pending.push(self.checker.get_type_of_symbol(property));
+        }
+    }
+
+    /// How each carrier family fits the interface `entry`, by the two
+    /// declarations' member names; read once per interface. `None` when
+    /// the prelude lacks a carrier interface, so that what its values
+    /// satisfy is not known.
+    fn carrier_fits(&mut self, entry: &'l TypeSymbol) -> Option<[Fit; 8]> {
+        let key = TypeEntry(entry);
+        if let Some(fits) = self.interfaces.fits.get(&key) {
+            return Some(*fits);
+        }
+        let families = self.family_members()?;
+        let TypeKind::Interface {
+            methods,
+            properties,
+            index,
+            ..
+        } = &entry.kind
+        else {
+            return None;
+        };
+        let required = methods
+            .iter()
+            .filter(|(_, sig)| !sig.optional)
+            .map(|(name, _)| name.as_str())
+            .chain(
+                properties
+                    .iter()
+                    .filter(|(_, property)| !property.optional)
+                    .map(|(name, _)| name.as_str()),
+            );
+        let required: Vec<&str> = required.collect();
+        let names = || methods.keys().chain(properties.keys()).map(String::as_str);
+        let weak = required.is_empty() && names().next().is_some();
+        let index_constrains = index
+            .as_ref()
+            .is_some_and(|index| !matches!(index.value.peel(), Type::Unknown));
+        let mut fits = [Fit::None; 8];
+        for (family, fit) in FAMILIES.iter().zip(fits.iter_mut()) {
+            let Some(members) = families.get(family.index()) else {
+                continue;
+            };
+            if required.iter().any(|name| !members.contains_key(name)) {
+                continue;
+            }
+            if weak && !members.is_empty() && !names().any(|name| members.contains_key(name)) {
+                continue;
+            }
+            let mentions = names().any(|name| members.get(name).is_some_and(|mentions| *mentions));
+            *fit = if index_constrains || mentions {
+                Fit::PerInstantiation
+            } else {
+                Fit::Uniform
             };
         }
-        match &self.interfaces.carriers {
-            CarrierMembers::Read(names) => Some(Rc::clone(names)),
-            CarrierMembers::Unread | CarrierMembers::Missing => None,
+        self.interfaces.fits.insert(key, fits);
+        Some(fits)
+    }
+
+    /// The members of every carrier family's interface, read once.
+    fn family_members(&mut self) -> Option<Rc<[FamilyMembers<'l>; 8]>> {
+        if matches!(self.interfaces.families, Families::Unread) {
+            self.interfaces.families = match self.read_family_members() {
+                Some(members) => Families::Read(Rc::new(members)),
+                None => Families::Missing,
+            };
+        }
+        match &self.interfaces.families {
+            Families::Read(members) => Some(Rc::clone(members)),
+            Families::Unread | Families::Missing => None,
         }
     }
 
-    fn read_carrier_member_names(&self) -> Option<BTreeSet<&'l str>> {
-        let mut names = BTreeSet::new();
-        for carrier in CARRIER_INTERFACES {
+    fn read_family_members(&self) -> Option<[FamilyMembers<'l>; 8]> {
+        let mut families: [FamilyMembers<'l>; 8] = Default::default();
+        for (family, members) in FAMILIES.iter().zip(families.iter_mut()) {
             let TypeKind::Interface {
+                generics,
                 methods,
                 properties,
                 ..
-            } = &self.library.prelude_type(carrier)?.kind
+            } = &self.library.prelude_type(family.interface())?.kind
             else {
                 return None;
             };
-            names.extend(methods.keys().map(String::as_str));
-            names.extend(properties.keys().map(String::as_str));
+            let mentions = |ty: &Type| mentions_parameter(ty, generics);
+            for (name, sig) in methods {
+                let mentioned =
+                    sig.params.iter().any(|param| mentions(&param.ty)) || mentions(&sig.ret);
+                members.insert(name.as_str(), mentioned);
+            }
+            for (name, property) in properties {
+                members.insert(name.as_str(), mentions(&property.ty));
+            }
+            // Every value has the members of `Object` too: TypeScript
+            // finds a member a type lacks there.
+            if let Some(TypeKind::Interface {
+                methods,
+                properties,
+                ..
+            }) = self.library.prelude_type("Object").map(|entry| &entry.kind)
+            {
+                for name in methods.keys().chain(properties.keys()) {
+                    members.entry(name.as_str()).or_insert(false);
+                }
+            }
         }
-        Some(names)
+        Some(families)
     }
 }
 
-/// The function type of a method of no type parameter whose parameters'
-/// and result's types are structural (upstream's `method_type`): each
-/// parameter a caller may omit holds `undefined` too.
-fn method_type(sig: &MethodSig) -> Option<Type> {
-    let params = sig
-        .params
-        .iter()
-        .map(|param| {
-            structural(&param.ty).map(|ty| ObjectField::widen_optional(param.is_omittable(), ty))
+/// Whether `ty` names a type parameter. Iterative: a type is as deep as
+/// the type limits allow.
+fn names_type_parameter(ty: &Type) -> bool {
+    let mut pending = vec![ty];
+    while let Some(ty) = pending.pop() {
+        if matches!(ty, Type::TypeVar(_) | Type::GenericParam { .. }) {
+            return true;
+        }
+        for_each_child(ty, |child| pending.push(child));
+    }
+    false
+}
+
+/// Whether the alias body at `around` of `bodies`, or one around it, is
+/// `alias`'s.
+fn is_inside_body(
+    bodies: &[(SymbolId, Option<usize>)],
+    mut around: Option<usize>,
+    alias: SymbolId,
+) -> bool {
+    while let Some((body, outer)) = around.and_then(|index| bodies.get(index)) {
+        if *body == alias {
+            return true;
+        }
+        around = *outer;
+    }
+    false
+}
+
+fn fit_of(fits: &[Fit; 8], family: Family) -> Fit {
+    fits.get(family.index()).copied().unwrap_or(Fit::None)
+}
+
+/// Whether `entry` is the prelude's interface `name`.
+fn is_prelude(entry: &TypeSymbol, name: &str) -> bool {
+    entry
+        .mangled_name
+        .as_str()
+        .strip_prefix(mangle::PRELUDE_PACKAGE)
+        .and_then(|rest| rest.strip_prefix(mangle::SEP))
+        == Some(name)
+}
+
+/// Whether `ty` names one of the type parameters `generics`. Iterative:
+/// a declaration's type is as deep as the type limits allow.
+fn mentions_parameter(ty: &Type, generics: &[String]) -> bool {
+    if generics.is_empty() {
+        return false;
+    }
+    let mut pending = vec![ty];
+    while let Some(ty) = pending.pop() {
+        if let Type::TypeVar(name) | Type::GenericParam { name, .. } = ty
+            && generics.contains(name)
+        {
+            return true;
+        }
+        for_each_child(ty, |child| pending.push(child));
+    }
+    false
+}
+
+impl Lowerer<'_, '_> {
+    /// The function type of the method `sig` of no type parameter, with
+    /// `bindings` for its interface's type parameters (upstream's
+    /// `method_type`): each parameter a caller may omit holds `undefined`
+    /// too.
+    fn method_type(
+        &mut self,
+        sig: &MethodSig,
+        bindings: &BTreeMap<&str, &Type>,
+    ) -> Result<Type, TypeLimit> {
+        let mut params = Vec::with_capacity(sig.params.len());
+        for param in &sig.params {
+            let ty = self.substituted(&param.ty, bindings)?;
+            params.push(ObjectField::widen_optional(param.is_omittable(), ty));
+        }
+        let function = Type::Function {
+            params,
+            optional: optional_parameter_count(&sig.params),
+            ret: Box::new(self.substituted(&sig.ret, bindings)?),
+            predicate: None,
+            has_rest: sig.params.last().is_some_and(|param| param.rest),
+        };
+        // A method's function type is a level or two above its deepest
+        // parameter's: one at the limit is past it here. (Where the
+        // instance is known the member is lowered from the checker's
+        // type, which meets the limit in the walk.)
+        submilli_tsc_contract::type_size::check(&function)?;
+        Ok(function)
+    }
+
+    /// The index signature `index` of a declaration with `bindings` for
+    /// the type parameters.
+    fn substituted_index(
+        &mut self,
+        index: &IndexSignature,
+        bindings: &BTreeMap<&str, &Type>,
+    ) -> Result<IndexSignature, TypeLimit> {
+        Ok(IndexSignature {
+            string_keyof_includes_number: index.string_keyof_includes_number,
+            key: Box::new(self.substituted(&index.key, bindings)?),
+            value: Box::new(self.substituted(&index.value, bindings)?),
+            readonly: index.readonly,
         })
-        .collect::<Option<Vec<Type>>>()?;
-    Some(Type::Function {
-        params,
-        optional: optional_parameter_count(&sig.params),
-        ret: Box::new(structural(&sig.ret)?),
-        predicate: None,
-        has_rest: sig.params.last().is_some_and(|param| param.rest),
-    })
-}
-
-/// `ty`, a member's type as the runtime test holds it, when it is within
-/// the contract's type limits, as every type of the tree is.
-fn within_limits(ty: Type) -> Option<Type> {
-    check(&ty).ok()?;
-    Some(ty)
-}
-
-/// `ty`, a type of a declaration, as a member's type when it is structural
-/// ([`is_structural`]): rebuilt with each union in the contract's canonical
-/// form, as upstream's substitution of an interface's type arguments
-/// rebuilds a member's type (`substitute_typevars`, `map_children`), also
-/// where there is none to substitute. A hand-written declaration may hold
-/// a union in another order (`BigInt(value: string | number)`), and a type
-/// is a key of the runtime tests.
-fn structural(ty: &Type) -> Option<Type> {
-    if !is_structural(ty) {
-        return None;
     }
-    canonical(ty, 1).ok()
+
+    /// `ty`, a type of a declaration, with `bindings` for the type
+    /// parameters it names, rebuilt with each union in the contract's
+    /// canonical form, as upstream's substitution of an interface's type
+    /// arguments rebuilds a member's type (`substitute_typevars`), also
+    /// where there is none to substitute: a hand-written declaration may
+    /// hold a union in another order, and a type is a key of the runtime
+    /// tests. The result is within the contract's type limits.
+    pub(super) fn substituted(
+        &mut self,
+        ty: &Type,
+        bindings: &BTreeMap<&str, &Type>,
+    ) -> Result<Type, TypeLimit> {
+        let mut rebuild = Rebuild { bindings, nodes: 0 };
+        let result = rebuild.substitute(ty, 1)?;
+        // A defence: the rebuild counts what it writes, and a union's
+        // canonical form writes no more.
+        submilli_tsc_contract::type_size::check(&result)?;
+        Ok(result)
+    }
 }
 
-/// [`structural`]'s rebuild of a structural type, at `depth` of it. A
-/// defence: a declaration's types are within the type limits, so the
-/// recursion is as deep as one of them.
-fn canonical(ty: &Type, depth: u32) -> Result<Type, TypeTooLarge> {
-    if depth > MAX_TYPE_DEPTH {
-        return Err(TypeTooLarge::Depth);
+/// [`Lowerer::substituted`]'s rebuild of one type.
+struct Rebuild<'b> {
+    bindings: &'b BTreeMap<&'b str, &'b Type>,
+    /// The nodes written so far, against the type's limit.
+    nodes: u64,
+}
+
+impl Rebuild<'_> {
+    /// The rebuild of `ty` at `depth` of the type. An argument written at
+    /// each of a parameter's places is measured against what is left of
+    /// the type's limits before it is copied, so nothing is built past
+    /// them. The checks of the
+    /// declaration's own nodes are a defence: a declaration's types have
+    /// passed the type limits (`GlobalScope::new`).
+    fn substitute(&mut self, ty: &Type, depth: u32) -> Result<Type, TypeLimit> {
+        if depth > MAX_TYPE_DEPTH {
+            return Err(TypeTooLarge::Depth.into());
+        }
+        self.nodes = self.nodes.saturating_add(1);
+        if self.nodes > MAX_TYPE_NODES {
+            return Err(TypeTooLarge::Nodes.into());
+        }
+        if let Type::TypeVar(name) | Type::GenericParam { name, .. } = ty
+            && let Some(argument) = self.bindings.get(name.as_str())
+        {
+            let remaining = MAX_TYPE_NODES.saturating_sub(self.nodes);
+            let remaining_depth = MAX_TYPE_DEPTH.saturating_sub(depth.saturating_sub(1));
+            let extent = measure(argument, remaining, remaining_depth)?;
+            self.nodes = self.nodes.saturating_add(extent.nodes);
+            return Ok((*argument).clone());
+        }
+        map_children(ty, |child| self.substitute(child, depth.saturating_add(1)))
     }
-    map_children(ty, |child| canonical(child, depth.saturating_add(1)))
 }
 
 /// The optional fixed parameters at the end of a signature, without its
@@ -277,71 +1174,6 @@ fn optional_parameter_count(params: &[Param]) -> usize {
         .skip_while(|param| param.rest)
         .take_while(|param| param.is_omittable())
         .count()
-}
-
-/// Whether `ty`, a type of a declaration, is structural: built of
-/// primitives, literals and `unknown` by functions, objects, arrays,
-/// tuples and unions, naming no declared type and no type parameter.
-/// Iterative: a declaration's type is as deep as the type limits allow.
-pub(super) fn is_structural(ty: &Type) -> bool {
-    let mut pending = vec![ty];
-    while let Some(ty) = pending.pop() {
-        match ty {
-            Type::Number
-            | Type::NumberLiteral(_)
-            | Type::BigInt
-            | Type::BigIntLiteral(_)
-            | Type::String
-            | Type::StringLiteral(_)
-            | Type::Uint8Array
-            | Type::Boolean
-            | Type::BooleanLiteral(_)
-            | Type::Null
-            | Type::Undefined
-            | Type::Void
-            | Type::Unknown => {}
-            Type::Function {
-                params,
-                ret,
-                predicate: None,
-                ..
-            } => {
-                pending.extend(params.iter());
-                pending.push(ret);
-            }
-            Type::Object { fields, index } => {
-                pending.extend(fields.values().map(|field| &field.ty));
-                if let Some(index) = index {
-                    pending.push(&index.key);
-                    pending.push(&index.value);
-                }
-            }
-            Type::Array(element) => pending.push(element),
-            Type::Tuple(tuple) => pending.extend(tuple.iter()),
-            Type::Union(members) => pending.extend(members.iter()),
-            // A type guard's function type, a type that names a declaration or a type
-            // parameter, and the types the runtime tests have no
-            // structural form of.
-            Type::Function { .. }
-            | Type::TemplateLiteral { .. }
-            | Type::Error
-            | Type::Never
-            | Type::TypeVar(_)
-            | Type::GenericParam { .. }
-            | Type::Refined { .. }
-            | Type::InterfaceRef { .. }
-            | Type::ClassRef { .. }
-            | Type::NumberEnum { .. }
-            | Type::StringEnum { .. }
-            | Type::Alias { .. }
-            | Type::AliasRef { .. }
-            | Type::Readonly(_)
-            | Type::NonPrimitive
-            | Type::KeyOf(_)
-            | Type::IndexedAccess { .. } => return false,
-        }
-    }
-    true
 }
 
 /// The carriers upstream names by an interface's own name

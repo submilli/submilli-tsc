@@ -193,6 +193,18 @@ impl Checker<'_> {
         }
     }
 
+    /// Starts a question the lowering asks after the check (a member's
+    /// type in an instantiation, a relation between two types): the count
+    /// of instantiations starts again, as the check starts it again at
+    /// each statement (`checkSourceElement`). The count stops a runaway
+    /// instantiation within one statement; what the check left of its
+    /// last statement's is no part of a later question, which would
+    /// otherwise meet the limit by the sum of unrelated work and read
+    /// the error type.
+    pub fn begin_query(&mut self) {
+        self.instantiation_count = 0;
+    }
+
     /// The member the property access `node` resolved to, as
     /// `check_property_access_expression_or_qualified_name` left it in the
     /// links (no lookup runs here). A node's links may exist and hold no

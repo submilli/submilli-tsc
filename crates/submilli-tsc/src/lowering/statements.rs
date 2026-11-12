@@ -143,9 +143,12 @@ impl Lowerer<'_, '_> {
 
     /// The condition of an `if` or a `while`: a value of the first
     /// lowering's types. The truth of a value of the global scope's types
-    /// or of a type parameter (`unknown`, an interface) is INT-006's.
+    /// or of a type parameter (`unknown`, an interface) is INT-006's. The
+    /// condition's type is the one TypeScript reads it as
+    /// ([`Self::read_type`]).
     fn lower_condition(&mut self, condition: Node) -> Step<ExprId> {
         let (id, ty) = self.lower_expression(condition)?;
+        let ty = self.read_type(condition, ty)?;
         if !is_first_subset(&ty) {
             let construct = format!("a condition of type `{}`", self.recorded_text(condition));
             return Err(self.refuse(condition, &construct));
@@ -182,8 +185,6 @@ impl Lowerer<'_, '_> {
                 },
             };
             lowered.push(self.push_stmt(local, span)?);
-            // The binding keeps a copy.
-            self.charge_copy(&ty, span)?;
             self.bind_local(symbol, ty);
         }
         Ok(lowered)

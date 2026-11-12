@@ -1,0 +1,602 @@
+//! The structural types as the contract writes them (INT-005): unions in
+//! the canonical form (`Type::union`), arrays and tuples with their
+//! read-only views, object types (fields, an index signature), function
+//! types (optional and rest parameters, a type guard), template literal
+//! types, and the intersections that normalize: of object types to one
+//! object type, of a type parameter and an object type to the parameter's
+//! refinement (operator review O-50).
+//!
+//! An object type's members are asked of the checker once per type
+//! (`types`, the memo), and every part built counts to the type's limits.
+
+use std::collections::BTreeMap;
+
+use submilli_tsc_contract::types::TupleType;
+use submilli_tsc_contract::{IndexSignature, ObjectField, Type, TypePredicate};
+
+use super::script::Lowerer;
+use super::types::{Lowered, NotLowered, Outside, Walk};
+use crate::prelude::{
+    ElementFlags, IndexInfoId, MinArgumentCountFlags, ObjectFlags, SignatureId, SignatureKind,
+    SymbolFlags, SymbolId, TypeData, TypeFlags, TypeId, TypePredicateId, TypePredicateKind,
+};
+use crate::sources::{literal_text, text_of};
+
+impl Lowerer<'_, '_> {
+    /// A union: its members in the contract's canonical form, which folds
+    /// `true | false` to `boolean` and an enum's members to the enum.
+    pub(super) fn lower_union_type(&mut self, t: TypeId, depth: u32, walk: &mut Walk) -> Lowered {
+        let TypeData::Union(union) = &self.checker.ty(t).data else {
+            return Err(Outside::Unexpressed.into());
+        };
+        // A unique symbol among the members is the internal file's (the
+        // key of a collection's iteration protocol in `keyof string[]`):
+        // no value of a program is one (STC0027), so the union is of the
+        // other members, as an object type has no field keyed by one.
+        let members: Vec<TypeId> = union
+            .union_or_intersection
+            .types
+            .iter()
+            .copied()
+            .filter(|member| {
+                !self
+                    .checker
+                    .ty(*member)
+                    .flags
+                    .intersects(TypeFlags::UNIQUE_ES_SYMBOL)
+            })
+            .collect();
+        if members.is_empty() {
+            return Err(Outside::Unexpressed.into());
+        }
+        let members = self.lower_types_within(&members, depth.saturating_add(1), walk)?;
+        Ok(Type::union(members))
+    }
+
+    /// An intersection that normalizes: of object types, the object type
+    /// of their members; of one type parameter and one object type, the
+    /// parameter's refinement by it (`T & {}`). Any other is outside the
+    /// subset (CD-004).
+    pub(super) fn lower_intersection_type(
+        &mut self,
+        t: TypeId,
+        depth: u32,
+        walk: &mut Walk,
+    ) -> Lowered {
+        let TypeData::Intersection(intersection) = &self.checker.ty(t).data else {
+            return Err(Outside::Unexpressed.into());
+        };
+        let members = intersection.union_or_intersection.types.clone();
+        let is_parameter = |lowerer: &Self, member: TypeId| {
+            lowerer
+                .checker
+                .ty(member)
+                .flags
+                .intersects(TypeFlags::TYPE_PARAMETER)
+        };
+        let below = depth.saturating_add(1);
+        if let [first, second] = &*members
+            && (is_parameter(self, *first) != is_parameter(self, *second))
+        {
+            let (parameter, shape) = if is_parameter(self, *first) {
+                (*first, *second)
+            } else {
+                (*second, *first)
+            };
+            if !self.is_plain_object_type(shape) {
+                return Err(Outside::Unexpressed.into());
+            }
+            let original = self.lower_type_within(parameter, below, walk)?;
+            let ty = self.lower_type_within(shape, below, walk)?;
+            return Ok(Type::Refined {
+                original: Box::new(original),
+                ty: Box::new(ty),
+            });
+        }
+        for member in members.iter() {
+            if !self.is_plain_object_type(*member) {
+                return Err(Outside::Unexpressed.into());
+            }
+        }
+        // The members of the intersection, each of the type the checker
+        // gives it there.
+        let properties = self.checker.get_properties_of_type(t);
+        let indexes = self.checker.get_index_infos_of_type(t);
+        self.lower_object_members(&properties, &indexes, depth, walk)
+    }
+
+    /// Whether `t` is an object type that holds members only: no array or
+    /// tuple, and nothing called or constructed.
+    fn is_plain_object_type(&mut self, t: TypeId) -> bool {
+        self.checker.ty(t).flags.intersects(TypeFlags::OBJECT)
+            && !self.checker.is_array_or_tuple_type(t)
+            && self
+                .checker
+                .get_signatures_of_type(t, SignatureKind::CALL)
+                .is_empty()
+            && self
+                .checker
+                .get_signatures_of_type(t, SignatureKind::CONSTRUCT)
+                .is_empty()
+    }
+
+    /// An object type: an array, a tuple, a named type of the global scope
+    /// (`named`), or a structural type.
+    pub(super) fn lower_object_type(&mut self, t: TypeId, depth: u32, walk: &mut Walk) -> Lowered {
+        let (object_flags, symbol) = {
+            let ty = self.checker.ty(t);
+            (ty.object_flags, ty.symbol)
+        };
+        if let Some(arguments) = self.type_arguments_of(t) {
+            if self.checker.is_array_type(t) {
+                return self.lower_array_type(t, &arguments, depth, walk);
+            }
+            if self.checker.is_tuple_type(t) {
+                return self.lower_tuple_type(t, &arguments, depth, walk);
+            }
+            return self.lower_named_type(t, symbol, &arguments, depth, walk);
+        }
+        if object_flags.intersects(ObjectFlags::CLASS_OR_INTERFACE) {
+            // A declared type of no type parameter.
+            return self.lower_named_type(t, symbol, &[], depth, walk);
+        }
+        // A tuple's own target and an array that is still evolving are
+        // no types of a value; a mapped type over a type parameter stays
+        // generic (CD-004).
+        if object_flags.intersects(ObjectFlags::TUPLE | ObjectFlags::EVOLVING_ARRAY)
+            || self.checker.is_generic_mapped_type(t)
+        {
+            return Err(Outside::Unexpressed.into());
+        }
+        self.lower_structural_type(t, depth, walk)
+    }
+
+    /// The type arguments of `t`, a reference to a generic type
+    /// (`Map<string, number>`, `T[]`, a tuple): the reference's, or, of a
+    /// generic interface's or class's own declared type (`Map<K, V>`
+    /// inside `Map`), its type parameters. `None` for any other type.
+    pub(super) fn type_arguments_of(&mut self, t: TypeId) -> Option<Vec<TypeId>> {
+        let own = match &self.checker.ty(t).data {
+            TypeData::TypeReference(_) => None,
+            // The checker lists the type's own `this` type after its
+            // type parameters.
+            TypeData::Interface(interface) => match interface.all_type_parameters.split_last() {
+                Some((_, parameters)) if !parameters.is_empty() => Some(parameters.to_vec()),
+                Some(_) | None => return None,
+            },
+            // The tuple of no element is its own target.
+            TypeData::Tuple(tuple) if tuple.element_infos.is_empty() => Some(Vec::new()),
+            _ => return None,
+        };
+        Some(match own {
+            Some(parameters) => parameters,
+            None => self.checker.get_type_arguments(t).to_vec(),
+        })
+    }
+
+    /// `T[]`, or `readonly T[]` as the read-only view of the array.
+    fn lower_array_type(
+        &mut self,
+        t: TypeId,
+        arguments: &[TypeId],
+        depth: u32,
+        walk: &mut Walk,
+    ) -> Lowered {
+        let readonly = self.checker.is_readonly_array_type(t);
+        let Some(element) = arguments.first().copied() else {
+            return Err(Outside::Unexpressed.into());
+        };
+        let below = if readonly {
+            // The view is a node of its own above the array.
+            self.charge_nodes(walk, 1)?;
+            depth.saturating_add(2)
+        } else {
+            depth.saturating_add(1)
+        };
+        let element = self.lower_type_within(element, below, walk)?;
+        let array = Type::Array(Box::new(element));
+        Ok(if readonly {
+            Type::Readonly(Box::new(array))
+        } else {
+            array
+        })
+    }
+
+    /// A tuple of required elements and then optional ones, each optional
+    /// one holding `undefined` too, as the contract writes it; `readonly`
+    /// as the read-only view. A rest or variadic element is behind a
+    /// feature (row `tuple-rest`).
+    fn lower_tuple_type(
+        &mut self,
+        t: TypeId,
+        arguments: &[TypeId],
+        depth: u32,
+        walk: &mut Walk,
+    ) -> Lowered {
+        let target = match &self.checker.ty(t).data {
+            TypeData::TypeReference(reference) => reference.object.target,
+            TypeData::Tuple(_) => t,
+            _ => return Err(Outside::Unexpressed.into()),
+        };
+        let (flags, readonly) = match &self.checker.ty(target).data {
+            TypeData::Tuple(tuple) => (
+                tuple
+                    .element_infos
+                    .iter()
+                    .map(|info| info.flags)
+                    .collect::<Vec<ElementFlags>>(),
+                tuple.readonly,
+            ),
+            _ => return Err(Outside::Unexpressed.into()),
+        };
+        let mut optional = 0usize;
+        for element in &flags {
+            if element.intersects(ElementFlags::REST | ElementFlags::VARIADIC) {
+                return Err(Outside::Unexpressed.into());
+            }
+            if element.intersects(ElementFlags::OPTIONAL) {
+                optional = optional.saturating_add(1);
+            } else if optional > 0 {
+                // A defence: the pin rejects a required element after an
+                // optional one (TS1257).
+                return Err(Outside::Unexpressed.into());
+            }
+        }
+        let Some(element_types) = arguments.get(..flags.len()) else {
+            return Err(Outside::Unexpressed.into());
+        };
+        let below = if readonly {
+            self.charge_nodes(walk, 1)?;
+            depth.saturating_add(2)
+        } else {
+            depth.saturating_add(1)
+        };
+        let required = flags.len().saturating_sub(optional);
+        let mut elements = Vec::with_capacity(flags.len());
+        for (index, element) in element_types.iter().enumerate() {
+            let lowered = self.lower_type_within(*element, below, walk)?;
+            elements.push(if index >= required {
+                Type::union(vec![lowered, Type::Undefined])
+            } else {
+                lowered
+            });
+        }
+        let tuple = Type::Tuple(TupleType { elements, optional });
+        Ok(if readonly {
+            Type::Readonly(Box::new(tuple))
+        } else {
+            tuple
+        })
+    }
+
+    /// A structural object type: a function type (one call signature and
+    /// nothing else) or an object type (members and index signatures,
+    /// nothing called). A type with a construct signature is a class
+    /// value's (row `class-values`), and one called in more than one way
+    /// or with members beside its call an overload set or an expando.
+    fn lower_structural_type(&mut self, t: TypeId, depth: u32, walk: &mut Walk) -> Lowered {
+        if !self
+            .checker
+            .get_signatures_of_type(t, SignatureKind::CONSTRUCT)
+            .is_empty()
+        {
+            return Err(Outside::Unexpressed.into());
+        }
+        let calls = self.checker.get_signatures_of_type(t, SignatureKind::CALL);
+        let properties = self.checker.get_properties_of_type(t);
+        let indexes = self.checker.get_index_infos_of_type(t);
+        match &*calls {
+            [] => self.lower_object_members(&properties, &indexes, depth, walk),
+            [signature] if properties.is_empty() && indexes.is_empty() => {
+                self.lower_function_type(*signature, depth, walk)
+            }
+            _ => Err(Outside::Unexpressed.into()),
+        }
+    }
+
+    /// The object type of the members `properties` and the index
+    /// signatures `indexes`. An optional member's type is written without
+    /// the `undefined` a read of it adds (the contract's
+    /// `ObjectField::read_ty` adds it back).
+    fn lower_object_members(
+        &mut self,
+        properties: &[SymbolId],
+        indexes: &[IndexInfoId],
+        depth: u32,
+        walk: &mut Walk,
+    ) -> Lowered {
+        let below = depth.saturating_add(1);
+        let mut fields = BTreeMap::new();
+        for property in properties {
+            let (name, flags) = {
+                let symbol = self.checker.sym(*property);
+                (symbol.name, symbol.flags)
+            };
+            // A member keyed by a symbol is no field: no program names
+            // one (`Symbol` is the checker's own, STC0027), and the
+            // global scope has them only for the checker's iteration
+            // protocol (a mapped type over `Map` maps its
+            // `[Symbol.iterator]` too).
+            if name.is_internal() {
+                continue;
+            }
+            let declared = self.checker.get_type_of_symbol(*property);
+            let ty = self.lower_type_within(declared, below, walk)?;
+            let optional = flags.intersects(SymbolFlags::OPTIONAL);
+            let field = ObjectField {
+                ty: if optional { without_undefined(ty) } else { ty },
+                optional,
+                readonly: self.checker.is_readonly_symbol(*property),
+                method: flags.intersects(SymbolFlags::METHOD),
+            };
+            fields.insert(text_of(self.ast.names.text(&name)), field);
+        }
+        let index = self.lower_index_signature(indexes, below, walk)?;
+        Ok(Type::Object { fields, index })
+    }
+
+    /// The contract's one index signature of the index signatures
+    /// `indexes`: its key the union of their keys, its value the one
+    /// value they all have. Signatures of different values have no form
+    /// in the contract (CD-013, proposed).
+    pub(super) fn lower_index_signature(
+        &mut self,
+        indexes: &[IndexInfoId],
+        depth: u32,
+        walk: &mut Walk,
+    ) -> Result<Option<IndexSignature>, NotLowered> {
+        let mut keys = Vec::with_capacity(indexes.len());
+        let mut value = None;
+        let mut readonly = true;
+        // A signature a program wrote (`{ [key: string]: V }`), which
+        // `keyof` reads as `string | number`; a mapped type's
+        // (`Record<string, V>`) has no declaration, and its `keyof` is
+        // its key.
+        let mut annotated = false;
+        for index in indexes {
+            let info = self.checker.index_info(*index);
+            match value {
+                None => value = Some(info.value_type),
+                Some(same) if same == info.value_type => {}
+                Some(_) => return Err(Outside::Unexpressed.into()),
+            }
+            keys.push(info.key_type);
+            readonly &= info.is_readonly;
+            annotated |= info.declaration.is_some();
+        }
+        let Some(value) = value else {
+            return Ok(None);
+        };
+        let keys = self.lower_types_within(&keys, depth, walk)?;
+        let value = self.lower_type_within(value, depth, walk)?;
+        Ok(Some(IndexSignature {
+            string_keyof_includes_number: annotated,
+            key: Box::new(Type::union(keys)),
+            value: Box::new(value),
+            readonly,
+        }))
+    }
+
+    /// The type of a function of the signature `signature`: its
+    /// parameters, each optional one holding `undefined` too, the rest
+    /// parameter's array last, and a type guard's predicate. A rest
+    /// parameter of a tuple's type is the parameters TypeScript reads it
+    /// as: one for each element, and the array of the tuple's own rest
+    /// element. A signature with type parameters is a generic closure's
+    /// (row `generic-closures`), and one with a `this` parameter, an
+    /// assertion signature (CD-012, proposed) or a rest parameter of a
+    /// type parameter's type has no form in the contract.
+    pub(super) fn lower_function_type(
+        &mut self,
+        signature: SignatureId,
+        depth: u32,
+        walk: &mut Walk,
+    ) -> Lowered {
+        let parameters = {
+            let data = self.checker.sig(signature);
+            if !data.type_parameters.is_empty() || data.this_parameter.is_some() {
+                return Err(Outside::Unexpressed.into());
+            }
+            data.parameters.clone()
+        };
+        let has_rest = self.checker.signature_has_rest_parameter(signature);
+        let declared_fixed = parameters.len().saturating_sub(usize::from(has_rest));
+        // The types of the parameters a call passes one by one, and what
+        // takes the arguments after them.
+        let mut fixed: Vec<TypeId> = Vec::with_capacity(parameters.len());
+        for parameter in parameters.iter().take(declared_fixed) {
+            fixed.push(self.checker.get_type_of_symbol(*parameter));
+        }
+        let mut rest = None;
+        if has_rest && let Some(last) = parameters.last() {
+            let declared = self.checker.get_type_of_symbol(*last);
+            rest = match self.rest_tuple(declared) {
+                RestTuple::Elements(elements, tail) => {
+                    fixed.extend(elements);
+                    tail.map(RestParameter::Elements)
+                }
+                RestTuple::Unexpressed => return Err(Outside::Unexpressed.into()),
+                RestTuple::NotATuple => Some(RestParameter::Array(declared)),
+            };
+        }
+        // The parameters a call must pass: the ones a declaration does not
+        // mark optional (a parameter whose type accepts `void` counts, as
+        // the contract counts written `?` only).
+        let required = self
+            .checker
+            .get_min_argument_count_ex(signature, MinArgumentCountFlags::VOID_IS_NON_OPTIONAL);
+        let Some(optional) = usize::try_from(required)
+            .ok()
+            .and_then(|required| fixed.len().checked_sub(required))
+        else {
+            return Err(Outside::Unexpressed.into());
+        };
+        let required = fixed.len().saturating_sub(optional);
+        let below = depth.saturating_add(1);
+        let mut params = Vec::with_capacity(fixed.len().saturating_add(1));
+        for (index, parameter) in fixed.iter().enumerate() {
+            let lowered = self.lower_type_within(*parameter, below, walk)?;
+            params.push(if index >= required {
+                Type::union(vec![lowered, Type::Undefined])
+            } else {
+                lowered
+            });
+        }
+        let has_rest = rest.is_some();
+        match rest {
+            Some(RestParameter::Array(array)) => {
+                let lowered = self.lower_type_within(array, below, walk)?;
+                // A rest parameter of a type parameter's type.
+                if !matches!(lowered.peel(), Type::Array(_)) {
+                    return Err(Outside::Unexpressed.into());
+                }
+                params.push(lowered);
+            }
+            Some(RestParameter::Elements(element)) => {
+                // The array is a node of its own above the element.
+                self.charge_nodes(walk, 1)?;
+                let element = self.lower_type_within(element, below.saturating_add(1), walk)?;
+                params.push(Type::Array(Box::new(element)));
+            }
+            None => {}
+        }
+        let ret = self.checker.get_return_type_of_signature(signature);
+        let ret = self.lower_type_within(ret, below, walk)?;
+        let predicate = self.lower_type_predicate(signature, below, walk)?;
+        Ok(Type::Function {
+            params,
+            optional,
+            ret: Box::new(ret),
+            predicate: predicate.map(Box::new),
+            has_rest,
+        })
+    }
+
+    /// The elements of `t`, the tuple type of a rest parameter, as the
+    /// parameters they are: the types of the elements a call passes one by
+    /// one, and the element type of the tuple's rest element when it ends
+    /// in one.
+    fn rest_tuple(&mut self, t: TypeId) -> RestTuple {
+        if !self.checker.is_tuple_type(t) {
+            return RestTuple::NotATuple;
+        }
+        let target = match &self.checker.ty(t).data {
+            TypeData::TypeReference(reference) => reference.object.target,
+            _ => t,
+        };
+        let TypeData::Tuple(tuple) = &self.checker.ty(target).data else {
+            return RestTuple::Unexpressed;
+        };
+        let flags: Vec<ElementFlags> = tuple.element_infos.iter().map(|info| info.flags).collect();
+        let arguments = self.type_arguments_of(t).unwrap_or_default();
+        let Some(elements) = arguments.get(..flags.len()) else {
+            return RestTuple::Unexpressed;
+        };
+        let mut fixed = Vec::with_capacity(flags.len());
+        let mut tail = None;
+        for (index, (flag, element)) in flags.iter().zip(elements).enumerate() {
+            if flag.intersects(ElementFlags::VARIADIC) {
+                return RestTuple::Unexpressed;
+            }
+            if flag.intersects(ElementFlags::REST) {
+                if index.saturating_add(1) != flags.len() {
+                    return RestTuple::Unexpressed;
+                }
+                tail = Some(*element);
+            } else {
+                fixed.push(*element);
+            }
+        }
+        RestTuple::Elements(fixed, tail)
+    }
+
+    /// The type guard of `signature` (`x is T`), if it is one. An
+    /// assertion signature (`asserts x is T`, `asserts x`) has no form in
+    /// the contract (CD-012, proposed), nor has a guard of `this`.
+    fn lower_type_predicate(
+        &mut self,
+        signature: SignatureId,
+        depth: u32,
+        walk: &mut Walk,
+    ) -> Result<Option<TypePredicate>, NotLowered> {
+        let predicate = self.checker.get_type_predicate_of_signature(signature);
+        if predicate == TypePredicateId::NIL {
+            return Ok(None);
+        }
+        let (kind, index, asserted) = {
+            let predicate = self.checker.pred(predicate);
+            (predicate.kind, predicate.parameter_index, predicate.t)
+        };
+        let index = u32::try_from(index).ok();
+        let (true, Some(parameter_index), false) = (
+            kind == TypePredicateKind::IDENTIFIER,
+            index,
+            asserted.is_nil(),
+        ) else {
+            return Err(Outside::Unexpressed.into());
+        };
+        let asserted_type = self.lower_type_within(asserted, depth, walk)?;
+        Ok(Some(TypePredicate {
+            parameter_index,
+            asserted_type,
+        }))
+    }
+
+    /// A template literal type: its texts and the types between them,
+    /// which the checker has already normalized (a literal in a hole is
+    /// text, a union in one a union of templates).
+    pub(super) fn lower_template_literal_type(
+        &mut self,
+        t: TypeId,
+        depth: u32,
+        walk: &mut Walk,
+    ) -> Lowered {
+        let TypeData::TemplateLiteral(template) = &self.checker.ty(t).data else {
+            return Err(Outside::Unexpressed.into());
+        };
+        let parts = template
+            .texts
+            .iter()
+            .map(|text| literal_text(text))
+            .collect();
+        let types = template.types.clone();
+        let substitutions = self.lower_types_within(&types, depth.saturating_add(1), walk)?;
+        Ok(Type::TemplateLiteral {
+            parts,
+            substitutions,
+        })
+    }
+}
+
+/// What the type of a rest parameter is, as parameters.
+enum RestTuple {
+    /// No tuple: an array, or a type parameter.
+    NotATuple,
+    /// A tuple with a variadic element, or a rest element before its end.
+    Unexpressed,
+    /// A tuple: the elements a call passes one by one, and the element
+    /// type of the rest element it ends in, if it does.
+    Elements(Vec<TypeId>, Option<TypeId>),
+}
+
+/// What takes the arguments after a function's fixed parameters.
+enum RestParameter {
+    /// A rest parameter of this type, an array's.
+    Array(TypeId),
+    /// The rest element of a rest parameter's tuple, of this element type.
+    Elements(TypeId),
+}
+
+/// `ty`, the declared type of an optional member, without the `undefined`
+/// the checker adds to it.
+pub(super) fn without_undefined(ty: Type) -> Type {
+    match ty {
+        Type::Union(members) if members.contains(&Type::Undefined) => Type::union(
+            members
+                .into_iter()
+                .filter(|member| *member != Type::Undefined)
+                .collect(),
+        ),
+        other => other,
+    }
+}

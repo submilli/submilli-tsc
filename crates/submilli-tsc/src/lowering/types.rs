@@ -1,12 +1,31 @@
-//! The checker's types the lowering expresses: `number`, `string`,
-//! `boolean` and their literal types, `void`, and the types of functions
-//! over these (one call signature, no type parameters, every parameter
-//! required, no rest, no predicate) (D-154); and, for what a script reaches
-//! in the global scope (INT-014, D-177), `unknown`, a type parameter of a
-//! function of the script, and an interface of the global scope whose
-//! runtime test the lowering builds (`interfaces`). Any other type is an
-//! STC0025 error at the node whose type it is; INT-005 lowers the rest.
+//! The checker's types as the runtime's `Type` (INT-005): the walk of a
+//! type, its limits and its memo, the primitives and literals, a script
+//! function's type parameters and the operators over them (`keyof T`,
+//! `T[K]`); the structural types are `structures`', the named types of
+//! the global scope `named`'s.
+//!
+//! A type lowers once per checker type and is copied at each later use.
+//! Every part built or copied counts to the contract's type limits, which
+//! bound the walk whatever the checker shares; what the copies hold is
+//! not bounded beyond them until HRD-002 (D-204). What the lowering does
+//! not express is an STC0025 error at the
+//! node whose type it is, each a planned refusal or a form the contract
+//! lacks:
+//!
+//! - a type the script declares (an `interface`, a `type`, an `enum`:
+//!   INT-016; a `class`: INT-006), which is refused at its declaration,
+//!   so a type that names it is no error of its own;
+//! - `any` (row `any-ban`), a symbol (row `symbols`), a generic closure,
+//!   a class's constructor value, a tuple's rest element (the Cargo
+//!   features of CD-008), an overload set, a function type with a `this`
+//!   parameter or an assertion signature (CD-012, proposed), an object
+//!   type with index signatures of different values (CD-013, proposed);
+//! - what stays generic and `Type` cannot express: a mapped or
+//!   conditional type a program writes over a type parameter, an
+//!   intersection that does not normalize, a `Record` of generic keys
+//!   (CD-004, approved: lowered after the re-pin that brings SUB-2265).
 
+use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_tsc_contract::compiler_error::{CompilerFailure, CompilerStage};
 use submilli_tsc_contract::compiler_limits::{MAX_TYPE_DEPTH, MAX_TYPE_NODES};
 use submilli_tsc_contract::type_size::{TypeTooLarge, measure};
@@ -14,199 +33,141 @@ use submilli_tsc_contract::types::LiteralF64;
 use submilli_tsc_contract::{Span, Type};
 
 use super::script::{Lowerer, Step, Stop};
-use crate::prelude::{
-    LiteralValue, Node, ObjectFlags, SignatureKind, SyntaxKind, TypeData, TypeFlags, TypeId,
-    TypePredicateId,
-};
+use crate::prelude::{LiteralValue, Node, SymbolId, SyntaxKind, TypeData, TypeFlags, TypeId};
 
-/// A lowered type, `None` outside the subset, or a type limit.
-type Lowered = Result<Option<Type>, TypeLimit>;
-
-/// The lowering's own budget on the type parts it builds and copies
-/// (D-160): every expression, declaration, binding and runtime test keeps
-/// a copy of its type, so a large type used in many places is copied as
-/// often. Each part copied counts, kept or not: a node, a part per
-/// `BYTES_PER_PART` bytes of the text a node holds (a string literal, a
-/// name) and `FIELD_PARTS` per field of an object type; and so does each
-/// name or string of a declaration that the lowering copies into the tree
-/// (`charge_text`), each node the lowering makes that the script did
-/// not write (`SPLICED_NODE_PARTS`), and each walk of a symbol's list of
-/// declarations (`LISTED_DECLARATIONS_PER_PART`). So the budget bounds
-/// what the lowering holds, and the declarations it walks, beyond the
-/// script's own size: at the limit, about 330 MB
-/// resident for the first lowering's types, 260 to 370 MB for a
-/// declaration's object types of 100 to 30,000 fields, and 270 to 370 MB
-/// for the defaults a call splices (300 to 100,000 defaults of one
-/// function; measured, see the work items of INT-004 and INT-014), far
-/// above an ordinary script's. The nodes a script writes
-/// itself count a part each for their types, and are as many as its size
-/// allows (I-092).
-pub(super) const MAX_COPIED_TYPE_PARTS: u64 = 1 << 22;
-
-/// The bytes of a text counted as one part.
-const BYTES_PER_PART: usize = 32;
-
-/// The parts a field of an object type counts beside its type's: its
-/// entry in the type's map.
-const FIELD_PARTS: u64 = 2;
-
-/// The parts a node counts that the lowering makes for a call and the
-/// script did not write (an omitted argument's default, the array of a
-/// rest parameter), beside its type's: a declaration can name thousands of
-/// defaults that a call of a few bytes leaves out, so the script's size
-/// does not bound these nodes. A node of the tree is 512 bytes, and a part
-/// stands for about 80 at the limit.
-const SPLICED_NODE_PARTS: u64 = 8;
-
-/// The declarations of a symbol's list counted as one part where the
-/// lowering walks the list (`declared`): a walk reads a declaration in a
-/// few nanoseconds and holds nothing, where a part stands for about 80
-/// bytes copied. The lists that symbols share are walked once each, so
-/// they cost what the program's own declarations are; a list the checker
-/// builds anew for each use is walked at each, and the script's size does
-/// not bound those walks.
-const LISTED_DECLARATIONS_PER_PART: usize = 8;
-
-/// What a copy of `ty` costs the budget (see [`MAX_COPIED_TYPE_PARTS`]).
-/// Iterative.
-pub(super) fn copy_parts(ty: &Type) -> u64 {
-    let mut parts = 0u64;
-    let mut pending = vec![ty];
-    while let Some(ty) = pending.pop() {
-        parts = parts
-            .saturating_add(1)
-            .saturating_add(text_parts(own_text_bytes(ty)));
-        if let Type::Object { fields, .. } = ty {
-            let fields = u64::try_from(fields.len()).unwrap_or(u64::MAX);
-            parts = parts.saturating_add(fields.saturating_mul(FIELD_PARTS));
-        }
-        submilli_tsc_contract::type_size::for_each_child(ty, |child| pending.push(child));
-    }
-    parts
-}
-
-/// The parts a copy of a text of `bytes` bytes costs the budget.
-fn text_parts(bytes: usize) -> u64 {
-    u64::try_from(bytes / BYTES_PER_PART).unwrap_or(u64::MAX)
-}
-
-/// The bytes of the texts the node `ty` holds itself, which a copy of it
-/// copies: a literal's text, a name, an object's field names.
-fn own_text_bytes(ty: &Type) -> usize {
-    let total = |texts: &mut dyn Iterator<Item = usize>| {
-        texts.fold(0usize, |total, bytes| total.saturating_add(bytes))
-    };
-    match ty {
-        Type::StringLiteral(text) | Type::BigIntLiteral(text) | Type::TypeVar(text) => text.len(),
-        Type::GenericParam { name, .. } => name.len(),
-        Type::TemplateLiteral { parts, .. } => total(&mut parts.iter().map(String::len)),
-        Type::Object { fields, .. } => total(&mut fields.keys().map(String::len)),
-        Type::InterfaceRef {
-            mangled,
-            package,
-            name,
-            ..
-        }
-        | Type::ClassRef {
-            mangled,
-            package,
-            name,
-            ..
-        }
-        | Type::NumberEnum {
-            mangled,
-            package,
-            name,
-            ..
-        }
-        | Type::StringEnum {
-            mangled,
-            package,
-            name,
-            ..
-        }
-        | Type::Alias {
-            mangled,
-            package,
-            name,
-            ..
-        }
-        | Type::AliasRef {
-            mangled,
-            package,
-            name,
-            ..
-        } => total(&mut [mangled.as_str().len(), package.0.len(), name.len()].into_iter()),
-        Type::Number
-        | Type::NumberLiteral(_)
-        | Type::BigInt
-        | Type::String
-        | Type::Uint8Array
-        | Type::Boolean
-        | Type::BooleanLiteral(_)
-        | Type::Null
-        | Type::Undefined
-        | Type::Void
-        | Type::Unknown
-        | Type::Function { .. }
-        | Type::Array(_)
-        | Type::Tuple(_)
-        | Type::Readonly(_)
-        | Type::Error
-        | Type::Never
-        | Type::Refined { .. }
-        | Type::Union(_)
-        | Type::NonPrimitive
-        | Type::KeyOf(_)
-        | Type::IndexedAccess { .. } => 0,
-    }
-}
-
-/// What an object type is to the interfaces of the global scope
-/// (`Lowerer::lower_interface_type`).
-enum InterfaceType {
-    /// An interface the lowering expresses, as the contract refers to it.
-    Expressed(Type),
-    /// An interface of the global scope, or an instantiation of one, that
-    /// the lowering does not express.
-    Outside,
-    /// No interface of the global scope.
-    Other,
-}
-
-/// Which type limit a type met.
+/// The limit of the contract's types (`type_size`: nodes, depth) that a
+/// type met, which bounds the lowering's own walks of a type and those of
+/// its runtime tests and of the validator.
 #[derive(Clone, Copy, Debug)]
-pub(super) enum TypeLimit {
-    /// A limit of the contract's types (`type_size`: nodes, depth), which
-    /// bounds the lowering's own walks of a type and those of its
-    /// runtime tests and of the validator.
-    Size(TypeTooLarge),
-    /// The lowering's budget on copied parts (`MAX_COPIED_TYPE_PARTS`).
-    Copies,
-}
+pub(super) struct TypeLimit(TypeTooLarge);
 
 impl From<TypeTooLarge> for TypeLimit {
     fn from(exceeded: TypeTooLarge) -> Self {
-        TypeLimit::Size(exceeded)
+        TypeLimit(exceeded)
     }
 }
 
 impl TypeLimit {
     /// The failure at `span`.
     pub(super) fn into_failure(self, span: Option<Span>) -> CompilerFailure {
-        match self {
-            TypeLimit::Size(exceeded) => exceeded.into_failure(CompilerStage::Infer, span),
-            TypeLimit::Copies => CompilerFailure::Limit {
-                stage: CompilerStage::Infer,
-                span,
-                message: format!(
-                    "lowering copies more than the compiler limit of {MAX_COPIED_TYPE_PARTS} type parts"
-                ),
-                help: vec![
-                    "every expression and declaration carries a copy of its type: use a large type in fewer places, or declare it as an `interface`".into(),
-                ],
-            },
+        self.0.into_failure(CompilerStage::Infer, span)
+    }
+}
+
+/// Why a type has no lowering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Outside {
+    /// The lowering does not express it (STC0025, "the type `<T>`").
+    Unexpressed,
+    /// It names a type the script declares (an `interface`, a `type`, an
+    /// `enum`, a `class`), which INT-016 and INT-006 lower: the
+    /// declaration's statement is refused, and its error is the root.
+    ScriptDeclaration,
+    /// It names a type that no supplied package declares (I-048): the
+    /// symbol is the placeholder the global scope declares for it.
+    Unsupplied(SymbolId),
+    /// It names an alias of the global scope that is circular, which
+    /// TypeScript reads as `any` (row `any-ban`): the symbol is the
+    /// placeholder the global scope declares for it.
+    Circular(SymbolId),
+}
+
+/// Why the lowering of a type stopped.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum NotLowered {
+    Outside(Outside),
+    Limit(TypeLimit),
+}
+
+impl From<Outside> for NotLowered {
+    fn from(outside: Outside) -> Self {
+        NotLowered::Outside(outside)
+    }
+}
+
+impl From<TypeLimit> for NotLowered {
+    fn from(limit: TypeLimit) -> Self {
+        NotLowered::Limit(limit)
+    }
+}
+
+impl From<TypeTooLarge> for NotLowered {
+    fn from(exceeded: TypeTooLarge) -> Self {
+        NotLowered::Limit(exceeded.into())
+    }
+}
+
+/// A lowered type, or why there is none.
+pub(super) type Lowered = Result<Type, NotLowered>;
+
+/// The state of the lowering of one type, root to leaves.
+#[derive(Default)]
+pub(super) struct Walk {
+    /// The nodes of the type built so far (`MAX_TYPE_NODES`).
+    nodes: u64,
+    /// The checker types being lowered, outermost first, each with how
+    /// many aliases were around it where it was entered: a type met
+    /// again inside itself holds itself.
+    active: Vec<(TypeId, usize)>,
+    /// The aliases of the global scope whose bodies are being lowered,
+    /// outermost first (`named`).
+    pub(super) aliases: Vec<SymbolId>,
+    /// The outermost of `aliases` that a back-edge written since the
+    /// current type was entered names (its index), if one was written: a
+    /// type that holds a back-edge to an alias around it is lowered for
+    /// that place only, and is not kept.
+    pub(super) outermost_back_edge: Option<usize>,
+    /// How many times each alias's body is being lowered around this
+    /// place: `aliases` as a set.
+    alias_counts: FxHashMap<SymbolId, u32>,
+    /// The aliases written out with their bodies so far (`Type::Alias`),
+    /// in the order written: what a kept type writes out is what was
+    /// written since it was entered.
+    pub(super) labels: Vec<SymbolId>,
+}
+
+impl Walk {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    /// Whether the checker's type `t` is being lowered around this place.
+    pub(super) fn is_active(&self, t: TypeId) -> bool {
+        self.active.iter().any(|(active, _)| *active == t)
+    }
+
+    /// Enters the body of the alias `alias`.
+    pub(super) fn enter_alias(&mut self, alias: SymbolId) {
+        self.aliases.push(alias);
+        let count = self.alias_counts.entry(alias).or_insert(0);
+        *count = count.saturating_add(1);
+    }
+
+    /// Leaves the body of the alias entered last. (A count left too high
+    /// would only make a kept type be lowered again where it could be
+    /// reused.)
+    pub(super) fn leave_alias(&mut self) {
+        if let Some(alias) = self.aliases.pop()
+            && let Some(count) = self.alias_counts.get_mut(&alias)
+        {
+            *count = count.saturating_sub(1);
         }
+    }
+
+    /// Whether the body of the alias `alias` is being lowered around this
+    /// place.
+    pub(super) fn is_inside_alias(&self, alias: SymbolId) -> bool {
+        self.alias_counts
+            .get(&alias)
+            .is_some_and(|count| *count > 0)
+    }
+
+    /// Notes a back-edge to the alias at `index` of `aliases`.
+    pub(super) fn note_back_edge(&mut self, index: usize) {
+        self.outermost_back_edge = Some(
+            self.outermost_back_edge
+                .map_or(index, |outermost| outermost.min(index)),
+        );
     }
 }
 
@@ -239,185 +200,334 @@ impl Lowerer<'_, '_> {
         }
     }
 
-    /// `t` lowered, once per type: a later use copies it, charged to the
-    /// work allowance.
-    pub(super) fn lower_type(&mut self, t: TypeId) -> Lowered {
-        let mut nodes = 0;
-        let mut active = Vec::new();
-        let lowered = self.lower_type_within(t, 1, &mut nodes, &mut active)?;
-        Ok(lowered)
+    /// `t` lowered, once per type: a later use copies it. `None` for a
+    /// type outside the subset
+    /// ([`outside`](Self::outside) says which way).
+    pub(super) fn lower_type(&mut self, t: TypeId) -> Result<Option<Type>, TypeLimit> {
+        // What the lowering asks of the checker for a type (its members,
+        // its type arguments) is a question of its own.
+        self.checker.begin_query();
+        let mut walk = Walk::new();
+        match self.lower_type_within(t, 1, &mut walk) {
+            Ok(lowered) => Ok(Some(lowered)),
+            Err(NotLowered::Outside(_)) => Ok(None),
+            Err(NotLowered::Limit(limit)) => Err(limit),
+        }
     }
 
-    /// `t` lowered as a part at `depth` (the root at 1) of a type that has
-    /// `nodes` nodes so far, inside the function types `active`. The
-    /// contract's limits hold, `MAX_TYPE_NODES` nodes and `MAX_TYPE_DEPTH` levels, and
-    /// every part built or copied counts to `MAX_COPIED_TYPE_PARTS`; so the
-    /// checker's shared types cannot make the copy grow past them (`typeof f` of a function of two `typeof g`
-    /// parameters doubles at each level). A recursive type
-    /// (`type F = () => F`) is outside the subset (INT-005 lowers its
-    /// back-edge).
-    fn lower_type_within(
+    /// `t` without `NoInfer`'s mark: the operand, which a value of a place
+    /// declared `NoInfer<T>` has the type of.
+    pub(super) fn unmarked(&self, t: TypeId) -> TypeId {
+        if self.checker.is_no_infer_type(t)
+            && let TypeData::Substitution(substitution) = &self.checker.ty(t).data
+        {
+            substitution.base_type
+        } else {
+            t
+        }
+    }
+
+    /// What `build` makes of a walk of its own, as
+    /// [`lower_type`](Self::lower_type) makes a type: a part of a type that the checker
+    /// holds apart from a type (a signature, an index signature). `None`
+    /// where the part is outside the subset.
+    pub(super) fn lower_part<T>(
         &mut self,
-        t: TypeId,
-        depth: u32,
-        nodes: &mut u64,
-        active: &mut Vec<TypeId>,
-    ) -> Lowered {
+        build: impl FnOnce(&mut Self, &mut Walk) -> Result<T, NotLowered>,
+    ) -> Result<Option<T>, TypeLimit> {
+        // As `lower_type` starts its question (the callers ask for the
+        // members of an instance just before, which starts one too).
+        self.checker.begin_query();
+        let mut walk = Walk::new();
+        match build(self, &mut walk) {
+            Ok(part) => Ok(Some(part)),
+            Err(NotLowered::Outside(_)) => Ok(None),
+            Err(NotLowered::Limit(limit)) => Err(limit),
+        }
+    }
+
+    /// Why `t`, which [`lower_type`](Self::lower_type) gave no lowering
+    /// of, is outside the subset.
+    pub(super) fn outside(&self, t: TypeId) -> Outside {
+        match self.lowered_types.get(&t) {
+            Some(Err(outside)) => *outside,
+            // A defence: a type with no lowering is kept with its reason.
+            Some(Ok(_)) | None => Outside::Unexpressed,
+        }
+    }
+
+    /// `t` lowered as a part at `depth` (the root at 1) of the type `walk`
+    /// builds. The contract's limits hold, `MAX_TYPE_NODES` nodes and
+    /// `MAX_TYPE_DEPTH` levels, for every part built or copied; so the
+    /// checker's shared types cannot make the copy grow past them (`typeof
+    /// f` of a function of two `typeof g` parameters doubles at each
+    /// level).
+    pub(super) fn lower_type_within(&mut self, t: TypeId, depth: u32, walk: &mut Walk) -> Lowered {
         // The recursion's bound: past it the descent has only `MAX_TYPE_NODES`
         // to stop it; the memo's own check meets a copy placed too deep.
         if depth > MAX_TYPE_DEPTH {
             return Err(TypeTooLarge::Depth.into());
         }
-        let remaining = MAX_TYPE_NODES.saturating_sub(*nodes);
+        // Before the memo: inside an alias's body, a type the alias names
+        // again is the back-edge, whatever was lowered before.
+        if let Some(back_edge) = self.alias_back_edge(t, depth, walk)? {
+            return Ok(back_edge);
+        }
+        let remaining = MAX_TYPE_NODES.saturating_sub(walk.nodes);
         let remaining_depth = MAX_TYPE_DEPTH.saturating_sub(depth.saturating_sub(1));
+        // A kept type that writes out an alias whose body is being
+        // lowered around this place is not this place's: here the alias
+        // is a back-edge. The type is lowered again, so that its form
+        // does not depend on what was lowered first.
+        let kept_elsewhere = self.kept_writes_out_an_alias_around(t, walk);
         let memo = match self.lowered_types.get(&t) {
-            Some(None) => return Ok(None),
+            Some(Err(outside)) => return Err((*outside).into()),
+            Some(Ok(_)) if kept_elsewhere => None,
             // Measured before it is copied.
-            Some(Some(memo)) => Some(measure(memo, remaining, remaining_depth)?),
+            Some(Ok(memo)) => Some(measure(memo, remaining, remaining_depth)?),
             None => None,
         };
         if let Some(extent) = memo {
             if depth.saturating_sub(1).saturating_add(extent.depth) > MAX_TYPE_DEPTH {
                 return Err(TypeTooLarge::Depth.into());
             }
-            self.charge_nodes(nodes, extent.nodes)?;
-            let copy = self.lowered_types.get(&t).cloned().flatten();
-            if let Some(copy) = &copy {
-                self.charge_parts(copy_parts(copy))?;
+            self.charge_nodes(walk, extent.nodes)?;
+            if let Some(labels) = self.lowered_labels.get(&t) {
+                walk.labels.extend(labels.iter().copied());
             }
-            return Ok(copy);
+            return match self.lowered_types.get(&t).cloned() {
+                Some(Ok(copy)) => Ok(copy),
+                // A defence: the memo held the type a moment ago.
+                Some(Err(outside)) => Err(outside.into()),
+                None => Err(Outside::Unexpressed.into()),
+            };
         }
-        if active.contains(&t) {
-            return Ok(None);
+        // A type met inside itself. Only an alias of the global scope
+        // names its own body (`named`, a back-edge): where the body of
+        // one was entered since the type was (`List | null`, whose `List`
+        // holds a `List | null`), the walk goes on to that alias's
+        // back-edge, a level deeper each time. Met again with no alias
+        // between, the type holds itself with no name to end at (a
+        // function that returns itself).
+        let aliases_around = walk.aliases.len();
+        let entered = walk
+            .active
+            .iter()
+            .rev()
+            .find(|(active, _)| *active == t)
+            .map(|(_, aliases)| *aliases);
+        if entered.is_some_and(|aliases| aliases >= aliases_around) {
+            self.lowered_types.insert(t, Err(Outside::Unexpressed));
+            return Err(Outside::Unexpressed.into());
         }
-        self.charge_nodes(nodes, 1)?;
-        let lowered = self.lower_type_kind(t, depth, nodes, active)?;
-        // The memo keeps a copy.
-        if let Some(lowered) = &lowered {
-            self.charge_parts(copy_parts(lowered))?;
+        self.charge_nodes(walk, 1)?;
+        let back_edge_around = walk.outermost_back_edge.take();
+        let labels_before = walk.labels.len();
+        walk.active.push((t, aliases_around));
+        let lowered = self.lower_type_kind(t, depth, walk);
+        walk.active.pop();
+        let own_back_edge = walk.outermost_back_edge;
+        walk.outermost_back_edge = match (back_edge_around, own_back_edge) {
+            (Some(around), Some(own)) => Some(around.min(own)),
+            (around, own) => around.or(own),
+        };
+        match &lowered {
+            // A type that names an alias around it by a back-edge is this
+            // place's: elsewhere the alias is written out. It is built
+            // again wherever it is met, and not kept.
+            Ok(_) if own_back_edge.is_some_and(|index| index < aliases_around) => {}
+            Ok(lowered) => {
+                // The memo keeps a copy, and the aliases it writes out
+                // (no more of them than the copy has nodes).
+                let labels: FxHashSet<SymbolId> = walk
+                    .labels
+                    .get(labels_before..)
+                    .unwrap_or_default()
+                    .iter()
+                    .copied()
+                    .collect();
+                self.lowered_types.insert(t, Ok(lowered.clone()));
+                if !labels.is_empty() {
+                    self.lowered_labels.insert(t, labels.into_iter().collect());
+                }
+            }
+            Err(NotLowered::Outside(outside)) => {
+                self.lowered_types.insert(t, Err(*outside));
+            }
+            Err(NotLowered::Limit(_)) => {}
         }
-        self.lowered_types.insert(t, lowered.clone());
+        lowered
+    }
+
+    /// Whether the kept lowering of `t` writes out an alias whose body is
+    /// being lowered around this place. Each alias the kept type writes
+    /// out is looked up among the aliases around: no more lookups than
+    /// the kept type has nodes.
+    fn kept_writes_out_an_alias_around(&self, t: TypeId, walk: &Walk) -> bool {
+        if walk.aliases.is_empty() {
+            return false;
+        }
+        self.lowered_labels
+            .get(&t)
+            .is_some_and(|labels| labels.iter().any(|label| walk.is_inside_alias(*label)))
+    }
+
+    /// Each of `types` lowered, as parts at `depth`.
+    pub(super) fn lower_types_within(
+        &mut self,
+        types: &[TypeId],
+        depth: u32,
+        walk: &mut Walk,
+    ) -> Result<Vec<Type>, NotLowered> {
+        let mut lowered = Vec::with_capacity(types.len());
+        for t in types {
+            lowered.push(self.lower_type_within(*t, depth, walk)?);
+        }
         Ok(lowered)
     }
 
-    /// One more `count` nodes of the type being lowered, against its limit
-    /// (the copies it makes count to the budget where they are made).
-    fn charge_nodes(&mut self, nodes: &mut u64, count: u64) -> Result<(), TypeLimit> {
-        *nodes = nodes.saturating_add(count);
-        if *nodes > MAX_TYPE_NODES {
+    /// One more `count` nodes of the type `walk` builds, against its limit.
+    pub(super) fn charge_nodes(&mut self, walk: &mut Walk, count: u64) -> Result<(), TypeLimit> {
+        walk.nodes = walk.nodes.saturating_add(count);
+        if walk.nodes > MAX_TYPE_NODES {
             return Err(TypeTooLarge::Nodes.into());
         }
         Ok(())
     }
 
-    /// `count` more parts against `MAX_COPIED_TYPE_PARTS`.
-    fn charge_parts(&mut self, count: u64) -> Result<(), TypeLimit> {
-        self.copied_type_parts = self.copied_type_parts.saturating_add(count);
-        if self.copied_type_parts > MAX_COPIED_TYPE_PARTS {
-            Err(TypeLimit::Copies)
-        } else {
-            Ok(())
+    /// The type `t` by its kind: an alias of the global scope that names
+    /// it first (`named`), then what the type is.
+    fn lower_type_kind(&mut self, t: TypeId, depth: u32, walk: &mut Walk) -> Lowered {
+        let alias = self.checker.ty(t).alias.clone();
+        match alias {
+            Some(alias) => self.lower_aliased_type(t, &alias, depth, walk),
+            None => self.lower_unaliased_type(t, depth, walk),
         }
     }
 
-    fn lower_type_kind(
+    /// The type `t` without the alias that names it.
+    pub(super) fn lower_unaliased_type(
         &mut self,
         t: TypeId,
         depth: u32,
-        nodes: &mut u64,
-        active: &mut Vec<TypeId>,
+        walk: &mut Walk,
     ) -> Lowered {
         let flags = self.checker.ty(t).flags;
+        // `any` is no type of the language's (row `any-ban`), and a symbol
+        // is behind a flag (row `symbols`).
+        if flags.intersects(TypeFlags::ANY | TypeFlags::ES_SYMBOL_LIKE) {
+            return Err(Outside::Unexpressed.into());
+        }
         if flags.intersects(TypeFlags::ENUM_LIKE) {
-            return Ok(None);
+            return self.lower_enum_type(t);
         }
-        if flags.intersects(TypeFlags::BOOLEAN) {
-            return Ok(Some(Type::Boolean));
-        }
-        if flags.intersects(TypeFlags::NUMBER) {
-            return Ok(Some(Type::Number));
-        }
-        if flags.intersects(TypeFlags::STRING) {
-            return Ok(Some(Type::String));
-        }
-        if flags.intersects(TypeFlags::VOID) {
-            return Ok(Some(Type::Void));
-        }
-        if flags.intersects(TypeFlags::UNKNOWN) {
-            return Ok(Some(Type::Unknown));
-        }
-        if flags.intersects(TypeFlags::TYPE_PARAMETER) {
-            return Ok(self.lower_type_parameter(t));
+        let primitive = if flags.intersects(TypeFlags::UNKNOWN) {
+            Some(Type::Unknown)
+        } else if flags.intersects(TypeFlags::BOOLEAN) {
+            Some(Type::Boolean)
+        } else if flags.intersects(TypeFlags::NUMBER) {
+            Some(Type::Number)
+        } else if flags.intersects(TypeFlags::STRING) {
+            Some(Type::String)
+        } else if flags.intersects(TypeFlags::BIG_INT) {
+            Some(Type::BigInt)
+        } else if flags.intersects(TypeFlags::VOID) {
+            Some(Type::Void)
+        } else if flags.intersects(TypeFlags::UNDEFINED) {
+            Some(Type::Undefined)
+        } else if flags.intersects(TypeFlags::NULL) {
+            Some(Type::Null)
+        } else if flags.intersects(TypeFlags::NEVER) {
+            Some(Type::Never)
+        } else if flags.intersects(TypeFlags::NON_PRIMITIVE) {
+            Some(Type::NonPrimitive)
+        } else {
+            None
+        };
+        if let Some(primitive) = primitive {
+            return Ok(primitive);
         }
         if flags.intersects(TypeFlags::LITERAL) {
-            return Ok(self.lower_literal_type(t));
+            return self
+                .lower_literal_type(t)
+                .ok_or(NotLowered::Outside(Outside::Unexpressed));
+        }
+        if flags.intersects(TypeFlags::TYPE_PARAMETER) {
+            return self
+                .lower_type_parameter(t)
+                .ok_or(NotLowered::Outside(Outside::Unexpressed));
+        }
+        if flags.intersects(TypeFlags::INDEX) {
+            return self.lower_key_of(t, depth, walk);
+        }
+        if flags.intersects(TypeFlags::INDEXED_ACCESS) {
+            return self.lower_indexed_access(t, depth, walk);
+        }
+        if flags.intersects(TypeFlags::TEMPLATE_LITERAL) {
+            return self.lower_template_literal_type(t, depth, walk);
+        }
+        if flags.intersects(TypeFlags::STRING_MAPPING) {
+            return self.lower_string_mapping(t, depth, walk);
+        }
+        // A union or an intersection is the type the checker reduces it
+        // to: an intersection of object types whose members cannot hold
+        // together (`{ a: 1 } & { a: 2 }`) is `never`, and no member of a
+        // union.
+        if flags.intersects(TypeFlags::UNION | TypeFlags::INTERSECTION) {
+            let reduced = self.checker.get_reduced_type(t);
+            if reduced != t {
+                return self.lower_unaliased_type(reduced, depth, walk);
+            }
+        }
+        if flags.intersects(TypeFlags::UNION) {
+            return self.lower_union_type(t, depth, walk);
+        }
+        if flags.intersects(TypeFlags::INTERSECTION) {
+            return self.lower_intersection_type(t, depth, walk);
         }
         if flags.intersects(TypeFlags::OBJECT) {
-            match self.lower_interface_type(t)? {
-                InterfaceType::Expressed(interface) => return Ok(Some(interface)),
-                InterfaceType::Outside => return Ok(None),
-                InterfaceType::Other => {}
-            }
-            active.push(t);
-            let lowered = self.lower_function_type(t, depth, nodes, active);
-            active.pop();
-            return lowered;
+            return self.lower_object_type(t, depth, walk);
         }
-        Ok(None)
+        // `NoInfer<T>`: a mark on a place that inference skips. A value
+        // there is a `T` (upstream's `NoInfer` gives its operand).
+        if self.checker.is_no_infer_type(t)
+            && let TypeData::Substitution(substitution) = &self.checker.ty(t).data
+        {
+            let marked = substitution.base_type;
+            return self.lower_type_within(marked, depth.saturating_add(1), walk);
+        }
+        // A conditional or substitution type that stays generic (CD-004).
+        Err(Outside::Unexpressed.into())
     }
 
-    /// A copy of `ty` the lowering makes at `span` (an expression's, a
-    /// statement's, a binding's, a parameter's or a runtime test's),
-    /// against `MAX_COPIED_TYPE_PARTS`.
-    pub(super) fn charge_copy(&mut self, ty: &Type, span: Span) -> Step<()> {
-        self.charge_parts(copy_parts(ty))
-            .map_err(|exceeded| Stop::Failed(exceeded.into_failure(Some(span))))
+    /// `keyof T` while its operand names a type parameter (the checker
+    /// resolves any other): the contract's `KeyOf`.
+    fn lower_key_of(&mut self, t: TypeId, depth: u32, walk: &mut Walk) -> Lowered {
+        let TypeData::Index(index) = &self.checker.ty(t).data else {
+            return Err(Outside::Unexpressed.into());
+        };
+        let target = index.target;
+        let operand = self.lower_type_within(target, depth.saturating_add(1), walk)?;
+        Ok(Type::KeyOf(Box::new(operand)))
     }
 
-    /// A copy the lowering makes at `span` of `text`, a name or a string
-    /// of a declaration (a mangled name, a default argument's string),
-    /// against `MAX_COPIED_TYPE_PARTS`: the script does not spell it, so
-    /// the script's size does not bound its copies.
-    pub(super) fn charge_text(&mut self, text: &str, span: Span) -> Step<()> {
-        self.charge_parts(text_parts(text.len()))
-            .map_err(|exceeded| Stop::Failed(exceeded.into_failure(Some(span))))
-    }
-
-    /// A node the lowering makes at `span` that the script did not write
-    /// (`SPLICED_NODE_PARTS`), against `MAX_COPIED_TYPE_PARTS`.
-    pub(super) fn charge_spliced_node(&mut self, span: Span) -> Step<()> {
-        self.charge_parts(SPLICED_NODE_PARTS)
-            .map_err(|exceeded| Stop::Failed(exceeded.into_failure(Some(span))))
-    }
-
-    /// [`charge_copy`](Self::charge_copy) outside a step.
-    pub(super) fn charge_copy_or_fail(
-        &mut self,
-        ty: &Type,
-        span: Span,
-    ) -> Result<(), CompilerFailure> {
-        self.charge_parts(copy_parts(ty))
-            .map_err(|exceeded| exceeded.into_failure(Some(span)))
-    }
-
-    /// A walk of a symbol's list of `declarations` declarations
-    /// (`LISTED_DECLARATIONS_PER_PART`), against `MAX_COPIED_TYPE_PARTS`.
-    pub(super) fn charge_listed_declarations(
-        &mut self,
-        declarations: usize,
-    ) -> Result<(), TypeLimit> {
-        let parts = declarations / LISTED_DECLARATIONS_PER_PART;
-        self.charge_parts(u64::try_from(parts).unwrap_or(u64::MAX))
-    }
-
-    /// `count` more parts the lowering copies for a type's runtime test or
-    /// an interface's, against `MAX_COPIED_TYPE_PARTS`.
-    pub(super) fn charge_test_parts(&mut self, count: u64) -> Result<(), TypeLimit> {
-        self.charge_parts(count)
+    /// `T[K]` while an operand names a type parameter: the contract's
+    /// `IndexedAccess`.
+    fn lower_indexed_access(&mut self, t: TypeId, depth: u32, walk: &mut Walk) -> Lowered {
+        let TypeData::IndexedAccess(access) = &self.checker.ty(t).data else {
+            return Err(Outside::Unexpressed.into());
+        };
+        let (object, index) = (access.object_type, access.index_type);
+        let below = depth.saturating_add(1);
+        let object = self.lower_type_within(object, below, walk)?;
+        let index = self.lower_type_within(index, below, walk)?;
+        Ok(Type::indexed_access(object, index))
     }
 
     /// A type parameter of a function of the script, by its name: the
-    /// contract's signature form, which the back end's erased slot holds.
+    /// contract's signature form, which the back end's erased slot holds
+    /// (the body form, `GenericParam`, is the back end's own: upstream
+    /// writes the signature form into every type of a finished tree).
     /// Any other type parameter (a `this` type, one of a declaration the
     /// script does not lower) is outside the subset.
     fn lower_type_parameter(&self, t: TypeId) -> Option<Type> {
@@ -427,6 +537,12 @@ impl Lowerer<'_, '_> {
             return None;
         }
         let declaration = *self.checker.sym(symbol).declarations.first()?;
+        #[cfg(test)]
+        if self.any_type_parameter && declaration.kind(ast) == SyntaxKind::TypeParameter {
+            return Some(Type::TypeVar(crate::sources::text_of(
+                declaration.name(ast).text(ast),
+            )));
+        }
         let function = declaration.parent(ast);
         // A defence: no other type parameter reaches a type of the subset.
         // A generic function type, a generic interface and a declaration
@@ -439,44 +555,7 @@ impl Lowerer<'_, '_> {
             .then(|| Type::TypeVar(crate::sources::text_of(declaration.name(ast).text(ast))))
     }
 
-    /// The interface of the global scope that `t` is, when the lowering
-    /// expresses it (`interfaces`): the contract's reference to it by its
-    /// mangled name.
-    ///
-    /// `t` is the interface when it is the declared type of an interface's
-    /// symbol. A symbol may name a value too (a function and an interface
-    /// of one name): the type of that value (`typeof f`) has the symbol and
-    /// is no interface. An instantiation of a generic interface (`G<1>`)
-    /// has the symbol and is another type at each use: it is outside the
-    /// subset (INT-005), decided here, before anything is asked by the
-    /// interface's name or of its members.
-    fn lower_interface_type(&mut self, t: TypeId) -> Result<InterfaceType, TypeLimit> {
-        let ty = self.checker.ty(t);
-        let symbol = ty.symbol;
-        let declared_form = ty
-            .object_flags
-            .intersects(ObjectFlags::INTERFACE | ObjectFlags::REFERENCE);
-        if symbol.is_nil() || !declared_form {
-            return Ok(InterfaceType::Other);
-        }
-        let Some((interface, package)) = self.interface_of(symbol)? else {
-            return Ok(InterfaceType::Other);
-        };
-        if self.checker.get_declared_type_of_symbol(symbol) != t {
-            return Ok(InterfaceType::Outside);
-        }
-        if self.interface_test(interface, package)?.is_none() {
-            return Ok(InterfaceType::Outside);
-        }
-        Ok(InterfaceType::Expressed(Type::InterfaceRef {
-            mangled: interface.mangled_name.clone(),
-            package: submilli_tsc_contract::Package(package.to_string()),
-            name: interface.name.clone(),
-            args: Vec::new(),
-        }))
-    }
-
-    /// A number, string or boolean literal type.
+    /// A number, string, boolean or bigint literal type.
     fn lower_literal_type(&self, t: TypeId) -> Option<Type> {
         let TypeData::Literal(literal) = &self.checker.ty(t).data else {
             return None;
@@ -493,65 +572,14 @@ impl Lowerer<'_, '_> {
                 Some(Type::StringLiteral(crate::sources::literal_text(value)))
             }
             LiteralValue::Bool(value) => Some(Type::BooleanLiteral(*value)),
-            LiteralValue::PseudoBigInt(_) => None,
+            LiteralValue::PseudoBigInt(value) => {
+                let digits = if value.negative {
+                    format!("-{}", value.base10_value)
+                } else {
+                    value.base10_value.clone()
+                };
+                Some(submilli_tsc_contract::types::bigint_literal_type(&digits))
+            }
         }
-    }
-
-    /// The type of a function: an object type of one call signature and
-    /// nothing else.
-    fn lower_function_type(
-        &mut self,
-        t: TypeId,
-        depth: u32,
-        nodes: &mut u64,
-        active: &mut Vec<TypeId>,
-    ) -> Lowered {
-        if !self.checker.get_properties_of_type(t).is_empty()
-            || !self.checker.get_index_infos_of_type(t).is_empty()
-            || !self
-                .checker
-                .get_signatures_of_type(t, SignatureKind::CONSTRUCT)
-                .is_empty()
-        {
-            return Ok(None);
-        }
-        let signatures = self.checker.get_signatures_of_type(t, SignatureKind::CALL);
-        let [signature] = &*signatures else {
-            return Ok(None);
-        };
-        let signature = *signature;
-        let data = self.checker.sig(signature);
-        let parameters = data.parameters.clone();
-        if !data.type_parameters.is_empty()
-            || data.this_parameter.is_some()
-            // A defence: a rest or optional parameter's type (a tuple, a
-            // `| undefined`) is refused first.
-            || self.checker.signature_has_rest_parameter(signature)
-            || usize::try_from(self.checker.get_min_argument_count(signature)).ok()
-                != Some(parameters.len())
-            || self.checker.get_type_predicate_of_signature(signature) != TypePredicateId::NIL
-        {
-            return Ok(None);
-        }
-        let mut params = Vec::with_capacity(parameters.len());
-        for parameter in parameters {
-            let ty = self.checker.get_type_of_parameter(parameter);
-            let Some(param) = self.lower_type_within(ty, depth.saturating_add(1), nodes, active)?
-            else {
-                return Ok(None);
-            };
-            params.push(param);
-        }
-        let ret = self.checker.get_return_type_of_signature(signature);
-        let Some(ret) = self.lower_type_within(ret, depth.saturating_add(1), nodes, active)? else {
-            return Ok(None);
-        };
-        Ok(Some(Type::Function {
-            params,
-            optional: 0,
-            ret: Box::new(ret),
-            predicate: None,
-            has_rest: false,
-        }))
     }
 }

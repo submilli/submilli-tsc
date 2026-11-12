@@ -95,6 +95,11 @@ impl<'d> Entries<'d> {
         })
     }
 
+    /// Every entry, in the order of the files, meanings and paths.
+    pub(crate) fn values(&self) -> impl Iterator<Item = &Entry<'d>> {
+        self.by_key.values().flat_map(BTreeMap::values)
+    }
+
     /// The number of entries.
     pub(crate) fn len(&self) -> usize {
         self.by_key

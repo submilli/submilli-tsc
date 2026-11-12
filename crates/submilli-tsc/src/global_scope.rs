@@ -81,6 +81,7 @@ use submilli_tsc_core::options::SubmilliScope;
 pub(crate) use entries::{Entries, Entry, Key, Meaning, Symbol, path_of};
 pub(crate) use internal::{CHECKER_ONLY, PLACEHOLDER_PREFIX};
 pub(crate) use names::RESERVED_PREFIX;
+pub(crate) use render::viewed_collection;
 pub(crate) use runtime::{RuntimeDeclarations, stdlib};
 
 use render::{HOST_PACKAGES, ModuleForm, Renderer};
@@ -128,6 +129,12 @@ pub(crate) struct GlobalScope<'d> {
     /// A package test's modules, by path under `src/`, with their files'
     /// program paths (in the port form).
     test_module_files: BTreeMap<ModulePath, String>,
+    /// The placeholders of the types no supplied package declares, each
+    /// with the mangled name of the type it stands for.
+    unsupplied: BTreeMap<String, String>,
+    /// The placeholders of the aliases that are circular, each with the
+    /// alias's mangled name.
+    circular: BTreeMap<String, String>,
 }
 
 impl<'d> GlobalScope<'d> {
@@ -254,6 +261,8 @@ impl<'d> GlobalScope<'d> {
         let mut internal = internal::render(&mut renderer, INTERNAL_INDEX, prelude)?;
         renderer.append_placeholders(&mut internal);
         renderer.charge_file(&internal)?;
+        let unsupplied = renderer.unsupplied();
+        let circular = renderer.circular();
         let entries = renderer.into_entries();
         let submilli_scope = SubmilliScope {
             packages: by_name
@@ -290,6 +299,8 @@ impl<'d> GlobalScope<'d> {
                 .collect(),
             submilli_scope,
             test_module_files,
+            unsupplied,
+            circular,
         })
     }
 
@@ -326,6 +337,19 @@ impl<'d> GlobalScope<'d> {
     /// side table.
     pub(crate) fn files(&self) -> &[DeclarationFile] {
         &self.files
+    }
+
+    /// The mangled name of the type that `placeholder`, a name of the
+    /// internal file, stands for: a type no supplied package declares.
+    pub(crate) fn unsupplied(&self, placeholder: &str) -> Option<&str> {
+        self.unsupplied.get(placeholder).map(String::as_str)
+    }
+
+    /// The mangled name of the alias that `placeholder`, a name of the
+    /// internal file, stands for: an alias that is circular, which
+    /// TypeScript reads as `any`.
+    pub(crate) fn circular(&self, placeholder: &str) -> Option<&str> {
+        self.circular.get(placeholder).map(String::as_str)
     }
 
     /// The side table, which the lowering reads (`lowering::declared`).

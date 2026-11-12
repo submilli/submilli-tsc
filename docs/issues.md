@@ -573,6 +573,16 @@ fixes an entry removes it in the same change. IDs are never reused.
   with no code change.
 - Owner: INT-006 (class and interface metadata) and INT-005 (the enum),
   both rows' acceptance now say so.
+- INT-005 (2026-11-12, D-200): a value of an enum that no supplied
+  package declares is one STC0025 error at its use, naming the checker's
+  placeholder (`__submilli_unresolved_0_Level`); the compile fails with
+  nothing published, and what does not name the type compiles
+  (`crates/submilli-tsc/tests/lowering_runtime_tests.rs`,
+  `an_enum_of_a_package_that_is_not_supplied_is_an_error_at_its_use`). A
+  class whose parent no supplied package declares is upstream's internal
+  failure where a value of it has its runtime test recorded
+  (`a_class_whose_parent_no_package_declares_is_an_internal_failure`);
+  INT-006 owns the rest of the class and interface metadata.
 
 ## I-056 — An encoded module path is printed in messages
 
@@ -1264,7 +1274,9 @@ fixes an entry removes it in the same change. IDs are never reused.
   order) and SUB-2125 (integer-like keys of a record).
 - Records: row `sorted-keys` (§12); parity script
   `tests/lowering/108_json_key_order.ts`, in the ledger (the run prints
-  the sorted text).
+  the sorted text); `127_iterator_result_key_order.ts` (INT-005): an
+  iterator's result, which the runtime makes, prints `done` before
+  `value` where JavaScript has `value` first.
 
 ## I-091 — Specifiers of a long module name cost its length each in the checker
 
@@ -1299,6 +1311,9 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Owner: HRD-002 (budgets and adversarial closure): bound the tree's
   nodes by the source size the API admits, or charge a written node what
   it costs.
+- Since D-204 (2026-11-12, INT-005): the copy budget is removed, so the
+  script is no `Limit` and lowers with what it holds; HRD-002 bounds the
+  lowering's work and memory by one mechanism.
 
 ## I-093 — Upstream note: `toExponential` of `-0` keeps the sign, and `toPrecision` checks its range before a non-finite value
 
@@ -1398,6 +1413,19 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Owner: HRD-002 (work that grows faster than the input), or INT-005 when
   it lowers interface types: decide what a type is before asking its
   properties.
+- INT-005's part (2026-11-12, D-200): a reference to an interface or a
+  class of the global scope lowers from its name and its type arguments,
+  and nothing is asked of its members (1,000 instantiations of a caller's
+  interface of 10,000 members, each named in a signature, lower with no
+  member read:
+  `a_reference_to_an_interface_costs_its_arguments_not_its_members`); a
+  value of an instance has the interface's runtime test, whose members
+  are read once per instance (charged to the copy budget until D-204
+  removed it: the same 1,000 instances as values now lower with every
+  test, HRD-002's to bound). What remains for HRD-002: a script's own generic interface (INT-016 lowers
+  its references the same way) and an instantiation of a generic alias of
+  an object type, whose fields are the type and are copied at each
+  instantiation.
 
 ## I-098 — Top-level `const x = k.big.m;` statements are quadratic outside the lowering
 
@@ -1445,6 +1473,14 @@ fixes an entry removes it in the same change. IDs are never reused.
   a vtable interface by the receiver's own carrier when it is no object
   of the shape, as SUB-1832 proposes for a built-in's getters; or carry
   such a value in an object of the shape at the place it enters.
+- An array and a byte array are the same case (INT-005, round 5): `const
+  parts = "a,b".split(","); const s: types.Sized = parts; return
+  s.length;` (JavaScript: `2`), `const s: types.Sized = Uint8Array.of(1,
+  2, 3); return s.length;` (`3`), the array passed to a parameter of
+  `types.Sized`, and `const n: types.Named = parts; String(n.at(1))`
+  (`b`) each trap with `cast failure`: SUB-1832's defect, the cases
+  `callers/a property of an interface an array carries` and the three
+  beside it in the ledger.
 - Upstream issues (they existed; none filed): SUB-2114 (an interface
   that holds a constructor: `cast failure` on a member, `TypeError:
   Member is not callable` on a rest-parameter member), SUB-664 (a
@@ -1456,6 +1492,28 @@ fixes an entry removes it in the same change. IDs are never reused.
   result, five of them in the ledger (`callers/…`: the failures above),
   three passing (a function and a constructor at a callable interface, a
   host object at a property interface).
+- A primitive is the same case (INT-005, 2026-11-12, D-200): `const s:
+  types.Sized = "abc"; return s.length;` for a caller's `interface Sized {
+  length: number }`, `n.at(1)` for `interface Named { at(index: number):
+  string | undefined }` on a string, and `f.toFixed(2)` for `interface
+  Fixed { toFixed(digits?: number): string }` on a number. JavaScript:
+  `3`, `y`, `1.50`. The back end: `cast failure` at the member, for each.
+  The value itself is carried: the interface's runtime test names the
+  string or the number among its carriers (decided by TypeScript's
+  assignability), and `id<types.Sized>("abc")` runs. Upstream issue:
+  SUB-1832 (existing: a property read through an interface view of a
+  built-in; a method call is the same read). Records: the row's second
+  part; parity `tests/callers.rs`
+  (`the_types_of_a_callers_package_run_as_javascript`), three cases in
+  the ledger (`callers/a property of an interface a string carries` and
+  the two methods).
+- An interface of the prelude that a built-in carries is the same case
+  (the INT-005 review, round 1): a string is an `Iterable<string>` of the
+  runtime's library (its strings have the method `iterator`, which no
+  JavaScript engine has), and `id(it).iterator()` for `const it:
+  Iterable<string> = "abc"` stops with `cast failure`, under upstream's
+  own front end too. Records: parity script
+  `tests/lowering/133_iterable_of_a_string.ts`, in the ledger; SUB-1832.
 
 ## I-100 — The package's own name is copied at every use of a script's function or global
 
@@ -1470,9 +1528,9 @@ fixes an entry removes it in the same change. IDs are never reused.
   text; INT-014's `GenericCall` follows it), and the copy budget does not
   count it. The API accepts the long name.
 - Pin behavior: none; a budget of this compiler.
-- Owner: HRD-002, beside I-092: bound the package name the API admits, or
-  charge the script's own mangled names as the declarations' are
-  (`charge_text`).
+- Owner: HRD-002, beside I-092: bound the package name the API admits,
+  with the lowering's copies of names (since D-204 no copy is charged,
+  the declarations' names included).
 
 ## I-101 — Upstream note: `Object.is` compares two objects by their structure
 
@@ -1560,3 +1618,547 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Records: row `to-string-not-callable` (§12, D-197); parity script
   `tests/lowering/116_to_string_not_callable.ts`, in the ledger (the
   run's result).
+
+## I-105 — Upstream note: a built-in value in a place of an object type traps
+
+- Program: `function size(of: { length: number }): number { return 3; }
+  function main(): number { return size("abc"); }`; the same with the
+  parameter typed `Pick<String, "length">`, an array at
+  `Pick<string[], "length">`, and a `Map` at `Readonly<Map<string,
+  string>>` (found by INT-005, 2026-11-12, through upstream's back end at
+  `88625380`, when the lowering reached the types of the §2 row
+  `mapped-built-in`). Our tree is the plain lowering: the parameter's type
+  is the object type the annotation resolves to, and the argument is the
+  string.
+- JavaScript: `3`: TypeScript's types are structural, and a string has a
+  `length`.
+- The back end: `cast failure`, with no member read. A value moves into
+  an object-typed slot by a cast to the object's representation
+  (`emit_coerce_to_wasm_slot`, `codegen/function_emitter/cast.rs`), which
+  a string, an array or a host value fails. `Partial<Console>` holding
+  `console` runs while no member is read. Upstream's own front end
+  rejects these programs, so its codegen never sees them.
+- Proposed fix (a runtime change): move a built-in or host value into an
+  object-typed slot without assuming an object's payload, and read its
+  members by the value's own carrier, as SUB-1832 proposes for an
+  interface view.
+- Upstream issue: SUB-2263 (filed 2026-11-12); SUB-1832 (existing) for
+  the member reads.
+- Records: row `built-in-object-slot` (§12, D-200); parity script
+  `tests/lowering/129_built_in_in_an_object_type.ts`, in the ledger (the
+  run's failure); `130_mapped_built_in_types.ts` runs the same types
+  without such a value.
+- The object type of a refinement is one more such place (the INT-005
+  review, round 2): `function withLength<T>(x: T & { length: number }):
+  number { return 2; }` called with an array stops with `cast failure`;
+  JavaScript: `2`. Records: parity script
+  `tests/lowering/135_built_in_in_a_refinement.ts`, in the ledger;
+  SUB-2263.
+- And the result of a utility type over a type parameter inferred from
+  a primitive (the INT-005 review, round 4): `function par<T>(x:
+  Partial<T>): Partial<T> { return x; }` with `String(par(5))` stops
+  with `cast failure` (JavaScript: `5`); the same for `Readonly<T>` and
+  `Required<T>` with a string, a number or a boolean. TypeScript infers
+  `T` as the object type of the primitive's members, and the call casts
+  the result to it. `par<number>(5)` runs. Records: parity script
+  `tests/lowering/140_utility_of_a_primitive.ts`, in the ledger;
+  SUB-2263.
+- And a type parameter's bound view of an object type (the INT-005
+  review, round 10): `function f<T extends Pick<String, "length">>(x: T):
+  number { return x.length; }` with `f("abc")` stopped with `cast
+  failure` at the view's cast (JavaScript: `3`). Since round 10 that
+  member read is refused before the view (the member of an object type
+  is the object's own, INT-006), so no test of this issue reaches the
+  site; SUB-2263's fix covers it.
+
+## I-106 — Upstream note: a `main` that returns a union of number literals does not load
+
+- Program: `function main(): 1 | 2 { return 2; }`; the same with `0 | 1 |
+  2` and `1.5 | 2.5` (found by INT-005, 2026-11-12, probing `main` with
+  each type the issue lowers, through upstream's back end at `88625380`).
+  Our tree is the plain lowering, and equal to the tree upstream's own
+  front end builds: the function's result type is the union, the returned
+  expression the literal.
+- JavaScript: `2`.
+- The back end: codegen accepts the tree, and the engine does not load
+  the module: `type mismatch: expected (ref null $type), found f64`. The
+  entry point fails only when every member of the union is a number
+  literal: `main(): 2`, `main(): 1 | "a"`, `1 | undefined`, `1 | null`
+  and `1 | true` run, and `function f(): 1 | 2` called from a `main():
+  number` runs. The function returns the number unboxed, and the entry
+  shim that encodes `main`'s result expects a reference.
+- A generic function is the second place (the INT-005 review, round 3):
+  `function pick<T>(x: T): 1 | 2 { return 2; }` with `String(pick(0))`
+  does not load (`type mismatch: expected ref but found f64`);
+  JavaScript: `2`. The call casts the result from the erased slot, as
+  upstream's `return_erases_to_object_slot` asks for every union, and
+  the back end keeps a union whose members all lower alike in their one
+  representation. Upstream's own front end fails the same way.
+- Proposed fix (a runtime change): make the entry shim agree with the
+  function on the representation of a union of number literals.
+- Upstream issue: SUB-2264 (filed 2026-11-12, extended to the generic
+  function).
+- Records: row `main-number-literal-union` (§12, D-200); parity scripts
+  `tests/lowering/131_main_number_literal_union.ts` and
+  `137_generic_number_literal_union.ts`, in the ledger (the module does
+  not load).
+
+## I-107 — Upstream note: a method called on a value typed `Number`, `String` or `Boolean` does not load
+
+- Program: `function main(): string { const n: Number = 5; return
+  n.toFixed(1); }`; the same with `const s: String = "abc";
+  s.toUpperCase()`, `const b: Boolean = true; String(b.valueOf())`, a
+  parameter (`function show(n: Number): string { return n.toString(); }`
+  called with `5`) and a bounded type parameter (`function num<T extends
+  Number>(x: T): string { return x.toFixed(1); }`) (found by the INT-005
+  review, round 1, 2026-11-12, through upstream's back end at `88625380`;
+  INT-005 lowers the types `Number`, `String` and `Boolean`, which the
+  base refused). Our tree is the plain lowering: the value's type is the
+  reference to the prelude's interface, the call the interface's method.
+- JavaScript: `5.0`, `ABC`, `true`, `5`, `5.0`: a primitive is a value of
+  its wrapper's interface, and the method is the primitive's.
+- The back end: codegen accepts the tree, and the engine does not load
+  the module: `type mismatch: expected f64, found (ref $type)` for
+  `Number`, `expected (ref $type), found (ref $type)` for `String`,
+  `expected i32, found (ref $type)` for `Boolean`. A property read
+  (`s.length`) and a conversion (`String(n)`) run. Upstream's own front
+  end builds the same tree for the local and the bounded type parameter
+  and fails the same way; for the parameter its tree holds the callee as
+  a value (`FunctionRef`), which widens the function's parameters, and
+  the module runs; with `const f: (n: Number) => string = show;` added,
+  our tree runs too.
+- Proposed fix (a runtime change): unbox the receiver to the primitive's
+  representation before a method of `Number`, `String` or `Boolean` is
+  called on a value typed by the interface, or dispatch the method by the
+  interface.
+- Upstream issue: SUB-2266 (filed 2026-11-12).
+- Records: row `wrapper-interface-method` (§12, D-200); parity script
+  `tests/lowering/132_wrapper_interface_method.ts`, in the ledger (the
+  module does not load).
+- And a method called on a union of a primitive and its wrapper (the
+  INT-005 review, round 12): `function f(x: string | String): string {
+  return x.toString(); }` with `f("a")` (JavaScript: `a`) does not load,
+  `type mismatch: expected (ref $type), found (ref null $type)`; the
+  tree is `String#toString` on the union receiver, and `x.length` of it
+  runs. Records: a comment on SUB-2266; parity script
+  `tests/lowering/144_wrapper_union_method.ts`, in the ledger.
+
+## I-108 — A question the lowering asks of the checker past its instantiation depth is "no lowering"
+
+- Repro: `function f(x: Partial<Partial<…<{ a: number }>…>>): void {}`
+  with `Partial` nested 50 times (found by the INT-005 review, round 1,
+  2026-11-12).
+- TypeScript at the pin: accepted: the check never asks for the members
+  of the parameter's type, so it never instantiates past its depth of
+  100 (`instantiateType`, TS2589 where it does).
+- Here: STC0025 "the type `Partial<Partial<…`" at the annotation. The
+  lowering asks for the type's members after the check; the checker
+  reaches its instantiation depth, gives the error type and reports
+  TS2589 into diagnostics that were already collected, so the cause is
+  not shown. 49 levels lower. A relation asked the same way reads the
+  error type as `any`.
+- Not a soundness matter: the compile fails, with a message that names
+  the type and not the cause.
+- Owner: PRF-004, which builds the operator's O-121 (row
+  `relation-depth`: a type nested more than 100 levels is rejected with
+  its own diagnostic), and with it the rule for what the lowering does
+  when the checker's own depth is reached by a question (report the
+  checker's diagnostic at the construct). Until then the refusal is the
+  planned `not-lowered` of the type.
+
+## I-109 — Upstream note: `main`'s string result is written as JSON where its declared type is not `string`
+
+- Program: ``function main(): `id-${number}` { return "id-1"; }`` (found
+  by the INT-005 review, round 2, 2026-11-12, probing `main` beyond the
+  issue's scripts, through upstream's back end at `88625380`; minor under
+  D-195). Our tree is the plain lowering and equal to the one upstream's
+  own front end builds.
+- JavaScript: the string `id-1`.
+- The back end: the result is `"id-1"`, with its quotes: the entry shim
+  writes `main`'s result by its declared type, and one that is not
+  `string` itself (a template literal type, an interface a string
+  satisfies) as JSON. `string`, `string | undefined` and
+  `Uppercase<string>` are written as the string.
+- Proposed fix (a runtime change): write a result whose value is a string
+  as the string, whatever string type `main` declares.
+- Upstream issue: SUB-2269 (filed 2026-11-12).
+- Records: row `main-result-format` (§12, D-200); parity script
+  `tests/lowering/136_main_template_literal_result.ts`, in the ledger
+  (the result with its quotes).
+
+## I-110 — A host value is a carrier of its own interface only
+
+- What: the values other than objects that an interface's runtime test
+  admits are found among upstream's families (a number, a boolean, a
+  string, a bigint, a byte array, arrays, sets and maps; D-200). A host
+  value of another interface (a `RegExp`, an `Error`, a `Temporal`
+  value, a file-system or HTTP object) is assignable in TypeScript to an
+  interface whose members it has (`interface Printable { toString():
+  string }`, an empty interface), and is a carrier of its own interface
+  only (`direct_interface_carriers`, upstream's rule by name).
+- Effect today: none at run time: no construct lowered so far makes the
+  back end test a value against an interface's carriers (D-200, row
+  `interface-carriers`). Where INT-006 lowers a cast from `unknown` or a
+  narrowing to such an interface, a host value would be rejected where
+  TypeScript's type admits it.
+- The contract's `InterfaceCarrier` names each host representation
+  (`RegExp`, `TemporalInstant`, `FsStat`, …), so the fix is to ask the
+  relation about each host interface of the scope as it is asked about
+  the families, within the same charges.
+- Owner: INT-006 (with the run test of the carriers its acceptance
+  requires). Found by the INT-005 review, round 2.
+
+## I-111 — A refinement in a generic declaration's type is read as its original
+
+- What: a value that a declaration types by a refinement (`Type::Refined`:
+  a value TypeScript reads as `unknown` that the back end keeps as a
+  `number`) is lowered with the type it is kept as (D-200, round 2), so
+  the module's slots agree. Where the declaration's type also names a
+  type parameter (a generic function's result, a member of a generic
+  interface), and for a member of any interface, the read keeps the
+  checker's type, the refinement's original.
+- Expected effect, not observed: a module that does not load, as the
+  round-2 review showed for a constant and a function's result ("type
+  mismatch: expected (ref null $type), found f64"). No declaration of the
+  runtime's packages holds a refinement, and upstream's front end exports
+  none; a hand-written `PackageDeclaration` can.
+- Owner: INT-016, which lowers the script's own generic declarations and
+  substitutes a declaration's type at type arguments for them. Pick it up
+  there, or earlier if a package's declaration holds such a type.
+
+## I-112 — Upstream note: `JSON.stringify` of a `Map` and of a `Uint8Array`
+
+- Programs: `import { decodeQuery } from "submilli:url"; function main():
+  string { return JSON.stringify(decodeQuery("a=1&b=2")); }` and
+  `function main(): string { return JSON.stringify(Uint8Array.of(1, 2,
+  3)); }` (found by the INT-005 review, round 3, 2026-11-12, probing
+  values of the types the issue lowers; minor under D-195). Our trees are
+  the plain lowering, and upstream's own front end gives the same output.
+- JavaScript: `{}` (a `Map` has no enumerable property of its own) and
+  `{"0":1,"1":2,"2":3}`.
+- The back end: `{"a":"1","b":"2"}` and `"AQID"` (the bytes as base64).
+  Both look deliberate.
+- Proposed fix: the operator's to decide. Either JavaScript's text, or
+  the current text as a stated difference of the language (an O-row),
+  which would end this note and the ledger entries.
+- Upstream issue: SUB-2271 (filed 2026-11-12).
+- Records: row `json-stringify-collections` (§12, D-200); parity scripts
+  `tests/lowering/138_json_stringify_map.ts` and
+  `139_json_stringify_bytes.ts`, in the ledger (the back end's text).
+
+## I-113 — A call with explicit type arguments of a refused generic function was a second error (fixed in INT-005)
+
+- Repro: `function f<T>(a: T, s: symbol | undefined): T { return a; }
+  const x = f<string>("a", undefined);` (found by the INT-005 review,
+  round 3; the code is INT-004's).
+- Was: two errors, "the type `symbol | undefined`" at the annotation and
+  "a `CallExpression`" at the call: the call's check of its type
+  arguments ran before the callee was read, whose refused declaration is
+  the root.
+- Now: one error, the declaration's (D-159): the callee is read first.
+  `tests/lowering.rs`
+  (`a_call_of_a_refused_function_is_no_second_error`).
+- The same for a refused function passed to a generic call (round 4):
+  `function bad(s: symbol): string { … } function id<T>(x: T): T { … }
+  const g = id(bad);` gave "the type `symbol`" and "the type `(s:
+  symbol) => string`" (the type argument inferred from it, lowered
+  before the arguments). The arguments are lowered first now; the same
+  test holds it.
+
+## I-114 — The placeholder of an unsupplied type shows in the pin's own messages
+
+- Repro: a caller's package `@acme/kit` with `absentIn(x: Thing[]):
+  number`, where `Thing` is an interface of `@t/a`, which is not
+  supplied; `import * as kit from "@acme/kit"; const a =
+  kit.absentIn("a".split(","));` (found by the INT-005 review, round 3;
+  the base's behavior).
+- Result: TS2345 "Argument of type 'string[]' is not assignable to
+  parameter of type '__submilli_unresolved_4_Thing[]'.": the pin prints
+  the checker's name of the type, which is the placeholder the global
+  scope declares for it. The reader has neither the type's name and
+  package nor the fix.
+- The lowering's own error for such a type names the type and its
+  package and says the host must supply the declaration (INT-005).
+- Owner: DIA-003 (call and assignment hints), which rewrites what these
+  messages show of a type; the placeholder's meaning is kept by the
+  global scope (`GlobalScope::unsupplied`) for it.
+
+## I-115 — Upstream note: the run-time check of an interface whose members fan out is refused at 32,768 steps
+
+- Program: a caller's package of twelve interfaces, `interface F0 { l:
+  F1; r: F1 }` … `interface F11 { l: number; r: number }`, and the
+  script `import * as types from "@acme/types"; function f(c: types.F0 |
+  undefined): string { return String(c); } function main(): string {
+  return f(undefined); }` (found by the INT-005 review, round 4,
+  2026-11-12, through upstream's back end at `88625380`; INT-005 lowers
+  references to a caller's interfaces, which the base refused). Our tree
+  is the plain lowering.
+- JavaScript: `undefined` (the string).
+- The back end: codegen refuses the program, `CompilerFailure::Limit`:
+  "the runtime check of `F1` exceeds the compiler limit of 32768 steps"
+  (`MAX_INLINE_VALIDATOR_STEPS`): the check of an interface is built
+  inline, member by member, so its size is the product of the members
+  along a path. Ten levels compile and run; a plain chain `interface Ci
+  { next: Ci+1 }` runs at 100 and is refused at 150. The script tests no
+  value against the interface. Upstream's own front end fails the same
+  way with the interfaces declared in the script.
+- Proposed fix (a runtime change): share the check of a named interface
+  as a function, or emit a check only where a value is tested.
+- Upstream issue: SUB-2272 (filed 2026-11-12); SUB-926 is related (the
+  node limit of recursive validators).
+- Records: row `validator-steps` (§12, D-200); parity `tests/limits.rs`
+  (`a_callers_types_past_the_back_ends_limits_are_the_back_ends`), the
+  case `limits/validator-steps/a fan of interfaces` in the ledger
+  (codegen's failure). The chain of 63 classes that does not load ("sub
+  type hierarchy too deep") is SUB-2253's, row `module-limits`, I-088,
+  the case `limits/module-limits/a chain of classes`.
+
+## I-116 — A reference that names a type parameter has its interface's generic form
+
+- What: `Sink<T>` in `function f<T extends string>(h: Sink<T>)` and in
+  `function g<T extends number>(h: Sink<T>)` is one reference in the
+  tree (`InterfaceRef Sink [TypeVar "T"]`), and one key of the runtime
+  tests. What satisfies it depends on the parameter's bound (TypeScript
+  lets a string into the first and a byte array into the second), which
+  the key does not hold. Its test is therefore the interface's generic
+  form: the members as the declaration writes them and the carriers the
+  interface's name gives, none asked of the relation (D-200, round 4).
+  Before, the first function lowered decided the test for both.
+- Effect today: none at run time (no construct lowered so far tests a
+  value against an interface's carriers). Where INT-006 lowers a cast or
+  a narrowing to such a type inside a generic function, a string would
+  be refused where the bound admits it.
+- A fix needs the bound in the key (the contract's `Type::GenericParam`
+  holds a constraint) or a test per function; both are choices about the
+  contract's form of a type parameter in a type, with the run test that
+  shows what the back end does with each.
+- Owner: INT-006 (with the run test of the carriers its acceptance
+  requires). Found by the INT-005 review, round 4.
+
+## I-117 — Upstream note: a member call or an operator on a value typed by a bare alias reference does not load
+
+- Program: a caller's package with `type Id = string`, `type Num =
+  number`, `type Strs = string[]`, constants `aka`, `num` and `strs` and
+  functions `mkId()` and `mkNum()` that the declaration types by a
+  reference to the alias (`Type::AliasRef`, where upstream's own
+  declarations write the alias out), and the scripts `const u =
+  kit.aka.toUpperCase();`, `kit.mkId().toUpperCase()`,
+  `kit.strs.join(",")`, `kit.num.toFixed(1)`, `const y = kit.num + 1;`,
+  `kit.mkNum() * 2`, `-kit.num`, `kit.num < 3` and `kit.mkNum() <
+  kit.num`, and (round 6) `let x: number = 7; x %= kit.num;` (found by
+  the INT-005 review, round 5, 2026-11-12, through
+  upstream's back end at `88625380`). TypeScript reads each value as the
+  alias's type, and accepts every script. Our tree is the plain lowering:
+  the read has the declaration's own type, the reference, which is what
+  the back end keeps the value as (typed as the alias's type, the read
+  alone did not load: D-200, round 4), and the method or the operator is
+  TypeScript's on the alias's type.
+- JavaScript: the method's or the operator's result on the string, the
+  number or the array.
+- The back end: codegen accepts the tree, and the engine does not load
+  the module: `type mismatch: expected (ref $type), found (ref null
+  $type)` for a method of the string or the array, `expected f64, found
+  (ref null $type)` for a method of the number and for the arithmetic,
+  the negation, the comparisons and the remainder assignment. The
+  receiver or the operand is
+  emitted as the reference the value is kept as. A property read
+  (`kit.aka.length`), an equality (`kit.num === 1`, `kit.aka === "x"`),
+  a condition (`if (kit.flag)`, `while (kit.flag)` of a `type Flag =
+  boolean`) and, for a number and a string, the same uses through a local (`const a = kit.aka;
+  a.toUpperCase()`, `const x = kit.num; x + 1`) load. Upstream's own
+  front end gives the same failure for the function results
+  (`kit.mkId().toUpperCase()`, `kit.mkNum() + 1`). A boolean so kept
+  fails earlier, in codegen, at its plainest uses (round 7): `const f =
+  kit.flag;`, `const f: boolean = kit.flag;`, a local of it, `b =
+  kit.flag`, `h(kit.flag)` of a `boolean` parameter and `return
+  kit.flag` give `internal compiler failure during Codegen: value
+  representation does not fit the recorded slot` (codegen's
+  `emit_coerce_to_wasm_slot` converts a reference to an `f64` or a
+  reference, and to an `i32` only from `unknown`); and `kit.dir + 1` of a
+  `type Dir = 1 | 2` fails to load as the arithmetic does.
+- Proposed fix (a runtime change): where codegen emits a receiver or an
+  operand whose type is a reference to an alias, convert the kept
+  reference to the representation of the alias's body wherever the value
+  reaches a slot or an operation of that representation (an `i32` for a
+  boolean too).
+- Upstream issue: SUB-2273 (filed 2026-11-12; the `%=` case and the
+  boolean's codegen failure added as comments, rounds 6 and 7).
+- Records: row `alias-reference-value` (§12, D-203); parity
+  `tests/callers.rs` (`a_declaration_by_an_alias_reference_compiles_and_loads`):
+  thirty-five uses, each compiled and loaded, nineteen of them in the
+  ledger (`callers/a method of a string kept as an alias reference` and
+  the eighteen beside it: the load's or codegen's failure; round 8 added
+  `kit.aka < "x"`, a string comparison emitted as a numeric one, and
+  `kit.numAlias + 1` of an alias of an alias reference), sixteen
+  passing (nine of them, round 7: operators on a number enum and on a
+  union alias of number literals, and calls of a value of an alias of a
+  function type, by its label and kept as the reference). Before round 5 the lowering
+  refused the operators (its operand check read the kept form), and
+  until round 6 a remainder assignment and an `if` or `while` condition
+  too, and until round 7 an operand typed by an alias's label or an
+  enum: the refusal is removed for every operand check (D-190;
+  `tests/lowering_global_scope.rs`
+  `an_operator_on_a_value_kept_as_an_alias_reference_is_typescripts` and
+  the two tests after it).
+
+## I-118 — Upstream note: codegen fails on a member called through a bound that is an interface of another type parameter
+
+- Program: `function step<T, I extends Iterator<T>>(it: I): number {
+  it.next(); return 1; }` and `function main(): number { return
+  step("x,y".split(",").keys()); }` (found by the INT-005 review, round
+  5, 2026-11-12, through upstream's back end at `88625380`). TypeScript
+  infers the type arguments `unknown` and `Iterator<number>`. Our tree
+  is the plain lowering, the `GenericCall` with those type arguments
+  and the member read through the bound; upstream's own front end
+  builds the same tree.
+- JavaScript: `1`.
+- The back end: codegen fails internally, `type descriptor allocated`
+  (`CompilerFailure::Internal`, stage `Codegen`): it builds no
+  descriptor for the bound at the inferred argument (`Iterator<unknown>`),
+  which no type argument of the call names. With the type arguments
+  written (`step<number, Iterator<number>>(…)`) the program runs, and so
+  does `step<T>(it: Iterator<T>)`; returning `it.next()`, `String(it.next())`
+  and a second generic function between fail likewise.
+- Proposed fix (a runtime change): allocate the descriptor of a bound at
+  the type arguments a call infers.
+- Upstream issue: SUB-2270 (existing: the same failure for a type
+  argument of a polymorphic-recursive interface; this program was added
+  to it on 2026-11-12).
+- Records: row `generic-bound-descriptor` (§12, D-203); parity
+  `tests/lowering/141_bound_of_another_type_parameter.ts`, which states
+  JavaScript's result and is in the ledger of upstream defects (codegen's
+  failure).
+
+## I-119 — Every pair of candidates is a question for the maps that satisfy an interface
+
+- What: the maps that satisfy an instance of a caller's interface are
+  found among the pairs of the types the instance's members hold, as
+  upstream's `map_interface_carriers` finds them, each pair a question of
+  the checker's relation about a `Map` it has not met (about 2.5 KB and
+  3 µs each: the checker resolves the `Map`'s members). A store with
+  `get`, `set`, `has`, `delete` and `size` at a record with a union of
+  twenty literals asks 1,521 questions (3.7 MB of the checker's types).
+- Round 5 of INT-005 pruned the pairs with a question about `any` for
+  each candidate (D-203); the pruning served only the copy budget, and
+  D-204 removed both, so every pair is asked about, as upstream does.
+- Effect: work and memory that grow with the square of the candidates;
+  no `Limit` and no change of what a program means. Measured by the
+  INT-005 review, round 12: a caller's `ML { get(k: string): "s0" | … |
+  "sN" }` as an expression's type takes 0.15 s and 233 MB at N = 300,
+  1.8 s and 2.3 GB at N = 1,000 (about 2.3 KB a pair).
+- Owner: HRD-002 (D-204: the questions the runtime tests ask the checker
+  are among what it bounds), with these numbers as its baseline; a
+  pruning that keeps TypeScript's answer (the `any` argument, which holds
+  where the `Map`'s members that the interface names hold its type
+  parameters bare) is one way, with HRD-005. Found by the INT-005 review,
+  round 5.
+
+## I-120 — A reference of the wrong kind in a caller's declaration renders as the type of that name
+
+- Repro: a caller's package with `type Num = number` and an alias whose
+  body is `Type::InterfaceRef` of `Num` (a reference of the wrong kind:
+  `Num` is an alias, not an interface), and a script that uses a value
+  of that alias (found by the INT-005 review, round 7, 2026-11-12).
+- Observed: the renderer's `resolved` (`global_scope/render.rs`, the
+  base's since INT-002) matches a reference by its mangled name and its
+  arity only, so the reference renders as `Num`, and the program lowers
+  and loads with `number`. A reference of the wrong arity, and one to a
+  name no package declares, are the unsupplied type's error (I-048);
+  the lowering's `Library::kept` refuses the same wrong kind inside a
+  refined declaration as "a value that its declaration keeps as a type
+  no value has". The two paths disagree.
+- Pin behavior: none; a malformed `PackageDeclaration` (upstream's own
+  front end would not write one).
+- Effect: none on a well-formed declaration; a host that writes one gets
+  the named type where it may expect an error.
+- Owner: INT-007 (`PackageDeclaration` checks, `check_type_limits`):
+  reject or render a reference of the wrong kind as the unsupplied
+  type's placeholder, as the arity is.
+
+## I-121 — A caller's recursive alias over a utility type is refused or ends at the type depth
+
+- Repro: a caller's `type Q<T> = Partial<{ v: T; q: Q<T> }>` (a utility
+  type of the prelude over an object that names the alias), and
+  `function f(x: kit.Q<number>): void { x; }`; and the same with `q:
+  Q<T[]>` (found by the INT-005 review, round 7, 2026-11-12;
+  `tests/lowering_types.rs`
+  `a_callers_recursive_alias_over_a_utility_type_waits_for_int_016`).
+- Observed: STC0025 "the type `Partial<{ q: Partial<...>; v: number;
+  }>`" for the first; for the second the compile fails with `Limit`
+  ("type nesting exceeds the compiler limit of 512 levels"). TypeScript
+  accepts both. The checker keeps the utility's alias on each
+  instantiation (`instantiateMappedType`), not the caller's, so the
+  lowering's back-edge rule (`named.rs`, `alias_back_edge`), which writes
+  an `AliasRef` where an alias is met inside its own body, never meets
+  `Q`; the same body without the utility lowers with its back-edge.
+  Reachable since round 6 (before, the renderer wrote such an alias as a
+  circular placeholder).
+- Pin behavior: accepted; the type is `{ v?: number; q?: … }`.
+- Owner: INT-016, which owns recursive aliases and a utility type applied
+  inside its own definition (SUB-2154) for a script's aliases: end the
+  walk at a back-edge where a utility's argument holds the alias being
+  lowered, for a caller's alias as for a script's. A planned refusal
+  until then (row `not-lowered`).
+
+## I-122 — A call of a package's constant of a function type through its member is refused
+
+- Repro: a caller's package with `const fnc: (arg0: number) => number`,
+  and `import * as kit from "@acme/kit"; const n = kit.fnc(1);` (found
+  by the INT-005 review, round 8, 2026-11-12).
+- Observed: STC0025 "a call of a value of type `(arg0: number) => number`"
+  (`calls.rs`, `lower_value_call`, the base's since INT-014: its comment
+  names a value of a type parameter called through its bound, and the
+  path takes any value of the global scope that is no function
+  declaration). `const g = kit.fnc; g(1)` lowers and loads.
+- Pin behavior: accepted.
+- Owner: INT-006 (a call of a value read from a member: `CallClosure` of
+  the `GlobalRef`); a planned refusal until then (row `not-lowered`).
+
+## I-123 — Upstream note: a method call on a union of one interface's instances fails in codegen
+
+- Program: `function g(x: Iterator<number> | Iterator<string>): string {
+  return JSON.stringify(x.next()); } function main(): string { const
+  parts = "a,b".split(","); return g(parts.values()); }` (found by the
+  INT-005 review, round 9, 2026-11-12, through upstream's back end at
+  `88625380`); and a caller's vtable interface `Box<T> { name(): string;
+  get(): T; held: T }` with `b.name()` and `b.get()` on a `Box<number> |
+  Box<string>`.
+- JavaScript: `{"value":"a","done":false}`; the methods' results.
+- The back end: our tree is the interface's `MethodCall` (or
+  `GenericMethodCall`) on the union receiver with the union's result
+  cast, which the validator, capture and desugar accept; codegen fails,
+  "internal compiler failure during Codegen: method dispatch was not
+  registered for `submilli:prelude#Iterator.next`"
+  (`codegen/function_emitter/expr.rs`, about line 6340: a vtable
+  dispatch is taken only when the receiver's type lowers to the
+  interface's reference). With `x: Iterator<string>` the program runs;
+  the field read `b.held` of the union compiles.
+- Proposed fix (a runtime change): dispatch a method on a receiver
+  whose type is a union of instances of the call's interface as on an
+  instance of it.
+- Upstream issue: SUB-2274 (filed 2026-11-12).
+- Records: row `union-receiver-dispatch` (§12, D-209); parity
+  `tests/lowering/142_union_of_interface_instances.ts` in the ledger
+  (codegen's failure).
+
+## I-124 — Upstream note: `toString` of an array iterator is `[object Object]`
+
+- Program: `function s(x: Iterator<string>): string { return x.toString();
+  } function main(): string { return s("a,b".split(",").values()); }`
+  (found by the INT-005 review, round 11, 2026-11-12, through upstream's
+  back end at `88625380`; also through `Iterator<string> |
+  Iterator<number>` and `Iterator<string> | object`).
+- JavaScript: `[object Array Iterator]` (`Object.prototype.toString`
+  reads the array iterator's `Symbol.toStringTag`).
+- The back end: `[object Object]`. Our tree is the prelude's
+  `Object#toString` by vtable.
+- Proposed fix (a runtime change): give the built-in iterators (of an
+  array, a `Map`, a `Set`, a string) their JavaScript tags in
+  `Object#toString`.
+- Upstream issue: SUB-2275 (filed 2026-11-12).
+- Records: row `iterator-to-string` (§12); parity
+  `tests/lowering/143_iterator_to_string.ts` in the ledger (the run's
+  result). A difference of the runtime library found by probing beyond
+  what the issue tests (D-195): minor, recorded, no sweep of the
+  library.
+

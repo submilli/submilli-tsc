@@ -66,10 +66,8 @@ type, and a call's signature; `pin` mode records nothing. The facade's
 builds the contract's `TypedAst` of a script: `script` (the walk, the top
 level, names, spans from the syntax tree and the typed-tree height the back
 end checks), `statements`, `expressions` (each with the type the checker
-recorded), `types` (the subset of checker types it can express, within the
-contract's type limits and the lowering's copy budget), `runtime_tests`
-(the table of runtime type tests), and `validate`, which every produced
-tree passes. What it cannot express yet, a read the checker narrowed
+recorded), the types (below), `runtime_tests` (the table of runtime type
+tests), and `validate`, which every produced tree passes. What it cannot express yet, a read the checker narrowed
 included, is an STC0025 error at the construct (D-154, D-157); a package's
 statements wait for INT-007. The tree is tested on its own (D-167): the
 parity crate hands it to upstream's back end (`capture`, `desugar`,
@@ -89,7 +87,7 @@ the declarations: the checker resolved the name (the recording point also
 keeps the member a property access resolved to), and `declared` finds the
 entry of the runtime's declaration behind the symbol through the global
 scope's side table, once per declaration, and walks a symbol's list of
-more than one declaration once per list, charged to the copy budget: the
+more than one declaration once per list: the
 checker makes a symbol of its own for each member of an instantiated
 type and each property of a mapped type, with the declarations of the
 symbol it comes from, so nothing is kept by symbol (D-196). It keeps
@@ -102,11 +100,48 @@ spliced from the parameters' defaults and the rest arguments packed;
 `members` the reads (`GlobalRef`; a property by its interface's dispatch:
 `InterfacePropertyAccess` of a getter or of a static interface's constant,
 `FieldAccess` for an interface dispatched through a vtable; the view of a
-value through its type parameter's bound); `interfaces` builds the runtime test of an
-interface whose declaration alone decides it, and `runtime_tests` fills the
-table as upstream's `record_runtime_type_test` does. The tree's `shapes`
-are collected as types enter it, and the validator is given what the tree
-names outside itself (`Externals`).
+value through its type parameter's bound). The validator is given what
+the tree names outside itself (`Externals`).
+
+The types (INT-005, D-200) are the checker's, written in the contract's
+canonical forms; nothing is decided again. `types` is the walk: one
+entry, `lower_type`, which bounds the depth at the contract's 512 levels,
+counts the nodes against its 65,536, keeps each lowered type once per checker type (but one lowered inside an
+alias's body that holds a reference back to it, which is that place's;
+and a kept type that writes an alias out is not reused inside that
+alias's body, so a type's form does not depend on what was lowered
+first), and tells apart
+the two ways a type stays outside the tree, one the contract cannot
+express and one that names a declaration of the script (INT-016's);
+`structures` writes unions, intersections, objects, arrays, tuples,
+functions and template literals; `named` what has a name: an alias as the
+label upstream writes around its body, a utility type over a type
+parameter as the prelude's `AliasRef`, enums with their members' values,
+and the interfaces and classes of the global scope by mangled name with
+their type arguments, a reference costing its arguments and never its
+members. `interfaces` builds an interface's runtime test: its members, its
+call signature and its index signature from the checker's instance (as
+`runtime_tests` reads a class's fields from the class's), so that a type
+they name is lowered from a checker type and the test does not depend on
+which statement names it first: the tests and the class tables are built
+once, when the script is lowered, from the set of the tree's types in
+the types' own order, with every instance the program's types bring
+known; and the values other than objects that satisfy it
+(a string, a number, an array, a `Map`) decided by TypeScript's
+assignability, `Checker::is_type_assignable_to`, asked only of the
+families whose declarations have every member name the interface needs,
+and for a map each pair of candidates; what the lowering copies and asks
+is not bounded beyond the type limits until HRD-002 (D-204);
+`Checker::begin_query`
+(`typed_facts.rs`) starts the instantiation count of each such question
+afresh, as each expression's check does. `runtime_tests` records the
+tests of a type by the two rules of upstream's `record_runtime_type_test`,
+one for a value's type and one for a type held inside another, with the
+class tables beside them, bounded at 1,024 levels (chosen for the
+documented 16 MiB stack, which a test holds). The tree's `shapes`
+come from every type that enters it: an expression's, a global's, a
+parameter's, a result's and a local's. A type declared by the script is
+refused silently, with the error of the declaration itself, until INT-016.
 
 ### The profile hooks (INT-013)
 

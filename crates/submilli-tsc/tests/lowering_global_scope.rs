@@ -1252,42 +1252,20 @@ const GUARDS: [(&str, &str, &str); 43] = [
         "(\"a\".trim)()",
         "a call of a callee that is not a name",
     ),
-    // A result the subset has no type for.
-    (
-        "const parts = \"a,b\".split(\",\");\n",
-        "\"a,b\".split(\",\")",
-        "the type `string[]`",
-    ),
-    (
-        "const c = \"abc\".at(0);\n",
-        "\"abc\".at(0)",
-        "the type `string | undefined`",
-    ),
-    // An interface whose declaration does not decide its runtime test.
-    ("const m = Map;\n", "Map", "the type `MapConstructor`"),
-    (
-        "function f(s: String): number {\n  return 1;\n}\n",
-        "String",
-        "the type `String`",
-    ),
-    // A class of the global scope is no interface.
-    (
-        "function f(e: Error): number {\n  return 1;\n}\n",
-        "Error",
-        "the type `Error`",
-    ),
-    // An interface with type parameters is INT-005's.
+    // The types INT-005 lowers: an array and a union result, every
+    // interface and class of the global scope, with its type arguments.
+    ("const parts = \"a,b\".split(\",\");\n", "", ""),
+    ("const c = \"abc\".at(0);\n", "", ""),
+    ("const m = Map;\n", "", ""),
+    ("function f(s: String): number {\n  return 1;\n}\n", "", ""),
+    ("function f(e: Error): number {\n  return 1;\n}\n", "", ""),
     (
         "function f(m: Map<string, number>): number {\n  return 1;\n}\n",
-        "Map<string, number>",
-        "the type `Map<string, number>`",
+        "",
+        "",
     ),
-    // The intrinsics.
-    (
-        "const s = JSON.stringify(1, null, 2);\n",
-        "JSON.stringify(1, null, 2)",
-        "`JSON.stringify` with a replacer or an indent",
-    ),
+    // The intrinsics: `JSON.stringify` with its replacer and indent.
+    ("const s = JSON.stringify(1, null, 2);\n", "", ""),
     // A value of a type parameter is called through its bound (INT-006):
     // the callee is a name.
     (
@@ -1362,25 +1340,27 @@ const GUARDS: [(&str, &str, &str); 43] = [
         "id|;",
         "the type `<T>(x: T) => T`",
     ),
+    // A union type argument, a bound that is an object type, and a
+    // member through a bound that is itself a type parameter (INT-005).
     (
         "function pick<T>(a: T, b: T): T {\n  return a;\n}\nconst p = pick(1, 2);\n",
-        "pick(1, 2)",
-        "the type `1 | 2`",
+        "",
+        "",
     ),
     (
         "function f<T extends { length: number }>(x: T): number {\n  return 1;\n}\n",
-        "{ length: number }",
-        "the type `{ length: number; }`",
+        "",
+        "",
     ),
     (
         "function f<T extends string, U extends T>(x: U): number {\n  return x.length;\n}\n",
-        "x|.length",
-        "the type `T`",
+        "",
+        "",
     ),
     (
         "function f<T extends string, U extends T>(x: U): number {\n  return x?.length;\n}\n",
-        "x|?.length",
-        "the type `T`",
+        "",
+        "",
     ),
     // A generic function is called with one argument per parameter, as
     // any function of the script.
@@ -2281,11 +2261,6 @@ fn each_declaration_beside_the_lowering_is_refused_at_its_call() {
             "a call that leaves out the argument `xs`",
         ),
         (
-            "const n = kit.tools(kit.tool);",
-            "kit.tools(kit.tool)",
-            "a call that packs its arguments into `Tool[]`",
-        ),
-        (
             "const n = kit.first(1);",
             "kit.first(1)",
             "a call of the generic function `first`",
@@ -2309,31 +2284,6 @@ fn each_declaration_beside_the_lowering_is_refused_at_its_call() {
             "const n = kit.tool.maybe?.();",
             "kit.tool.maybe?.()",
             "an optional call",
-        ),
-        // A union result is outside the subset's types.
-        (
-            "const e = kit.tool.either(1);",
-            "kit.tool.either(1)",
-            "the type `string | number`",
-        ),
-        // An interface no member tells from a string or an array, and one
-        // whose member names another declaration.
-        ("const s = kit.sized;", "kit.sized", "the type `Sized`"),
-        ("const p = kit.plain;", "kit.plain", "the type `Plain`"),
-        // An interface with an index signature.
-        (
-            "const i = kit.indexed;",
-            "kit.indexed",
-            "the type `Indexed`",
-        ),
-        // An interface whose only member no primitive or collection has
-        // is optional, and one with a type parameter, though no member
-        // names it.
-        ("const w = kit.weak;", "kit.weak", "the type `Weak`"),
-        (
-            "const p = kit.phantom;",
-            "kit.phantom",
-            "the type `Phantom<number>`",
         ),
         // `?.` of a method, also through a bound, is INT-006's.
         (
@@ -2471,21 +2421,7 @@ fn a_refusal_quotes_a_long_name_or_type_shortened() {
     );
     assert_eq!(diagnostics.len(), 2);
     assert_eq!(diagnostics[0], expected);
-    // A rest parameter's type and a read's declared type are the
-    // checker's texts, which it shortens.
-    let source = format!("{IMPORT}const n = kit.wide();\n");
-    let (_, diagnostics) = with_kit(&source);
-    let [refusal] = diagnostics.as_slice() else {
-        panic!("{diagnostics:#?}");
-    };
-    assert!(
-        refusal
-            .message
-            .starts_with("this compiler cannot lower a call that packs its arguments into `{ extra: Tool; field0: number;"),
-        "{}",
-        refusal.message
-    );
-    assert!(refusal.message.len() < 400, "{}", refusal.message.len());
+    // A read's declared type is the checker's text, which it shortens.
     let source = format!(
         "{IMPORT}function f(): number {{\n  if (typeof kit.either === \"string\") {{\n    return kit.either.length;\n  }}\n  return 0;\n}}\n"
     );
@@ -2563,13 +2499,26 @@ fn the_runtime_tests_of_the_deepest_types_are_within_their_recursion() {
             .all(|key| depth_of(key) <= 512)
     );
     // An interface whose method's function type is deeper than a type may
-    // be is outside the subset.
+    // be has no runtime test within the type limits: a value of it is the
+    // limit.
     let source = format!("{IMPORT}const d = kit.deeper;\n");
-    let (_, diagnostics) = with_kit(&source);
     assert_eq!(
-        diagnostics,
-        [not_lowered(&source, "kit.deeper", "the type `Deeper`")]
+        kit_limit_of(&source),
+        "type nesting exceeds the compiler limit of 512 levels"
     );
+}
+
+/// The limit the script `source` over `@acme/kit` fails with.
+fn kit_limit_of(source: &str) -> String {
+    let (tree, diagnostics) = SyntaxTree::parse(source, FILE).unwrap();
+    assert_eq!(diagnostics, []);
+    let all: Vec<PackageDeclaration> = runtime().into_iter().chain([kit()]).collect();
+    let refs: Vec<&PackageDeclaration> = all.iter().collect();
+    let failure = infer_with_transitive_checked(source, "main", &tree, &refs, &[]).unwrap_err();
+    match failure.fatal {
+        Some(CompilerFailure::Limit { message, .. }) => message,
+        other => panic!("{other:?} {:?}", failure.diagnostics),
+    }
 }
 
 /// The levels of `ty`.
@@ -2603,22 +2552,37 @@ fn the_view_through_a_bound_is_within_the_type_limits() {
 }
 
 #[test]
-fn a_declaration_named_by_a_type_alias_waits_for_its_type() {
-    // The checker resolves the alias; the declaration's type is the alias,
-    // which the lowering does not express yet (INT-005). No read is
-    // narrowed here.
-    for (statement, needle) in [
-        ("const s: string = kit.id;", "kit.id"),
-        ("const t = kit.mkId();", "kit.mkId()"),
-        ("const r: string = kit.aka;", "kit.aka"),
+fn a_declaration_named_by_a_type_alias_has_the_type_the_checker_gives_it() {
+    // The checker resolves the alias of a primitive to the primitive, and
+    // keeps no name for it: the value has the type TypeScript gives it
+    // (INT-005). The contract's label of an alias (`Type::Alias`) is for
+    // a reader of the type, and the back end reads the type without it
+    // (`Type::peel`). A declaration that names the alias by a reference
+    // (`Type::AliasRef`) is another matter: the back end keeps such a
+    // value as a reference of no shape, so the read has the
+    // declaration's own type, the reference, which stands for the same
+    // type (the parity crate loads the module:
+    // `a_declaration_by_an_alias_reference_compiles_and_loads`).
+    let reference = Type::AliasRef {
+        mangled: kit_name("Id"),
+        package: submilli_tsc_contract::Package(KIT.to_string()),
+        name: "Id".to_string(),
+        args: Vec::new(),
+    };
+    for (statement, kind, expected) in [
+        ("const s: string = kit.id;", "GlobalRef", Type::String),
+        ("const t = kit.mkId();", "Call", Type::String),
+        ("const r: string = kit.aka;", "GlobalRef", reference),
     ] {
         let source = format!("{IMPORT}{statement}\n");
-        let (_, diagnostics) = with_kit(&source);
-        assert_eq!(
-            diagnostics,
-            [not_lowered(&source, needle, "the type alias `Id`")],
-            "{statement}"
-        );
+        let (typed_ast, diagnostics) = with_kit(&source);
+        assert_eq!(diagnostics, [], "{statement}");
+        let ty = only(&typed_ast, |expr| match (&expr.kind, kind) {
+            (TypedExprKind::GlobalRef { .. }, "GlobalRef")
+            | (TypedExprKind::Call { .. }, "Call") => Some(&expr.ty),
+            _ => None,
+        });
+        assert_eq!(*ty, expected, "{statement}");
     }
     // A read of it the checker narrowed is a narrowing, as any other.
     let source = format!(
@@ -2631,22 +2595,19 @@ fn a_declaration_named_by_a_type_alias_waits_for_its_type() {
         .collect();
     assert_eq!(
         messages,
-        [
-            "this compiler cannot lower the type alias `Id` to the runtime's typed AST yet",
-            "this compiler cannot lower the narrowing of `kit.id` to the runtime's typed AST yet",
-        ]
+        ["this compiler cannot lower the narrowing of `kit.id` to the runtime's typed AST yet"]
     );
     assert_eq!(
-        diagnostics[1].notes[0].1,
+        diagnostics[0].notes[0].1,
         "the type checker narrows `kit.id` to `\"a\"` here; it is declared `string`"
     );
 }
 
 #[test]
-fn refused_calls_of_a_rest_parameter_meet_the_copy_budget() {
+fn refused_calls_of_a_rest_parameter_are_an_error_each() {
     // Each call reads the rest parameter's element type before its
-    // arguments are lowered: the reading is charged though the argument is
-    // refused, so many refused calls of a large type end at the budget.
+    // arguments are lowered, and an argument refused is an error of its
+    // own at each call.
     let script = |calls: usize| format!("{IMPORT}{}", "kit.spread(1 ? 2 : 3);\n".repeat(calls));
     let (_, diagnostics) = with_kit(&script(100));
     assert_eq!(diagnostics.len(), 100);
@@ -2654,18 +2615,6 @@ fn refused_calls_of_a_rest_parameter_meet_the_copy_budget() {
         diagnostics
             .iter()
             .all(|diagnostic| diagnostic.message.contains("a `ConditionalExpression`"))
-    );
-    let source = script(6000);
-    let (tree, _) = SyntaxTree::parse(&source, FILE).unwrap();
-    let all: Vec<PackageDeclaration> = runtime().into_iter().chain([kit()]).collect();
-    let refs: Vec<&PackageDeclaration> = all.iter().collect();
-    let failure = infer_with_transitive_checked(&source, "main", &tree, &refs, &[]).unwrap_err();
-    let Some(CompilerFailure::Limit { message, .. }) = failure.fatal else {
-        panic!("{failure:?}");
-    };
-    assert_eq!(
-        message,
-        "lowering copies more than the compiler limit of 4194304 type parts"
     );
 }
 
@@ -2742,14 +2691,11 @@ fn the_small_rules_of_calls_and_interfaces() {
     );
     // A generic function whose bound is outside the subset is one error,
     // at the bound; its calls are none.
-    let source = "function f<T extends { length: number }>(x: T): number {\n  return 1;\n}\nconst n = f(\"abc\");\n";
+    let source = "function f<T extends symbol>(x: T): number {\n  return 1;\n}\nfunction g(s: symbol): number {\n  return f(s);\n}\n";
+    let diagnostics = refused(source);
     assert_eq!(
-        refused(source),
-        [not_lowered(
-            source,
-            "{ length: number }",
-            "the type `{ length: number; }`"
-        )]
+        diagnostics[0],
+        not_lowered(source, "symbol", "the type `symbol`")
     );
 }
 
@@ -3003,7 +2949,7 @@ fn heavy() -> PackageDeclaration {
 fn a_call_costs_its_arguments_not_its_callees_parameters() {
     // What a call reads of its callee's parameters (how many it must
     // pass, which accept `void`) is read once per declaration. (Read at
-    // every call, before the arguments and uncharged, the 20,000 calls of
+    // every call, before the arguments, the 20,000 calls of
     // each script below walked 720,000 union members each: 65 s a script,
     // where they take 2.5 s.)
     let all: Vec<PackageDeclaration> = runtime().into_iter().chain([heavy()]).collect();
@@ -3041,8 +2987,8 @@ fn a_call_costs_its_arguments_not_its_callees_parameters() {
 #[test]
 fn a_generic_call_reads_its_type_arguments_where_the_check_kept_them() {
     // A function of 4,000 type parameters: a call's type arguments are
-    // read from the resolved signature, each lowered and charged in its
-    // turn. (Mapped one by one through the signature's mapper, which
+    // read from the resolved signature, each lowered in its turn.
+    // (Mapped one by one through the signature's mapper, which
     // searches its type parameters, the 20,000 calls below took 22 s, and
     // past the checker's 5,000,000 instantiations the type arguments were
     // its error type, refused as "the type `any`".)
@@ -3051,8 +2997,11 @@ fn a_generic_call_reads_its_type_arguments_where_the_check_kept_them() {
         "function f<{}>(x: T0): T0 {{\n  return x;\n}}\n",
         type_parameters.join(", ")
     );
-    // Refused at the first type argument, an array.
-    let source = format!("{header}{}", "f([1]);\n".repeat(20_000));
+    // Refused at the first type argument, a generic function's type.
+    let source = format!(
+        "function g<A>(a: A): A {{\n  return a;\n}}\n{header}{}",
+        "f(g);\n".repeat(20_000)
+    );
     let started = std::time::Instant::now();
     let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
     let elapsed = started.elapsed();
@@ -3060,7 +3009,7 @@ fn a_generic_call_reads_its_type_arguments_where_the_check_kept_them() {
     assert!(
         diagnostics
             .iter()
-            .all(|diagnostic| diagnostic.message.contains("the type `number[]`")),
+            .all(|diagnostic| diagnostic.message.contains("the type `<A>(a: A) => A`")),
     );
     assert!(elapsed < std::time::Duration::from_secs(10), "{elapsed:?}");
     // Accepted: one type argument per type parameter, in their order.
@@ -3139,27 +3088,24 @@ fn a_declaration_is_read_as_the_global_scope_declares_it() {
             "a `PropertyAccessExpression`"
         )]
     );
-    // A declared type that is not the lowering of the type the checker
-    // reads from the rendered declaration (a refinement, `-0`, a
-    // read-only view of a primitive) waits for its lowering (INT-005):
-    // the read is not narrowed, and its error does not say so.
-    for (statement, needle) in [
-        ("const a = kit.refined;", "kit.refined"),
-        ("const b = kit.refine();", "kit.refine()"),
-        ("const c = kit.zero;", "kit.zero"),
-        ("const d = kit.fixed;", "kit.fixed"),
+    // A declared type in a form the rendered declaration does not keep
+    // (a refinement, `-0`, a read-only view of a primitive) is read as
+    // the type the checker reads from the declaration, TypeScript's: the
+    // refined type's original, `0`, the primitive (INT-005).
+    let zero = Type::NumberLiteral(submilli_tsc_contract::types::LiteralF64(0.0));
+    for (statement, ty) in [
+        ("const a = kit.refined;", Type::Unknown),
+        ("const b = kit.refine();", Type::Unknown),
+        ("const c = kit.zero;", zero),
+        ("const d = kit.fixed;", Type::Number),
     ] {
         let source = format!("{IMPORT}{statement}\n");
-        let (_, diagnostics) = with_kit(&source);
-        assert_eq!(
-            diagnostics,
-            [not_lowered(
-                &source,
-                needle,
-                &format!("the declared type of `{needle}`")
-            )],
-            "{statement}"
-        );
+        let (typed_ast, diagnostics) = with_kit(&source);
+        assert_eq!(diagnostics, [], "{statement}");
+        let [global] = typed_ast.globals.as_slice() else {
+            panic!("{statement}");
+        };
+        assert_eq!(global.ty, ty, "{statement}");
     }
 }
 
@@ -3333,37 +3279,63 @@ fn member_types() -> Vec<(&'static str, Type, bool)> {
 }
 
 #[test]
-fn an_interface_with_a_member_of_no_structural_type_is_outside_the_subset() {
-    // The runtime test of an interface holds its members' types, which
-    // are structural: a member's type that is none (`is_structural`'s
-    // exclusions) puts the interface outside the subset.
+fn an_interface_has_its_runtime_test_whatever_its_members_types() {
+    // The runtime test of an interface holds its members' types: of every
+    // kind a declaration may hold, as the checker reads the member from
+    // the rendered declaration, or, where that has no lowering (the error
+    // type, an enum no supplied package declares), as the declaration
+    // writes it.
     let source = "import * as odd from \"@acme/odd\";\nconst o = odd.value;\n";
     let (tree, diagnostics) = SyntaxTree::parse(source, FILE).unwrap();
     assert_eq!(diagnostics, []);
-    for (name, member, structural) in member_types() {
-        let all: Vec<PackageDeclaration> = runtime().into_iter().chain([odd(member)]).collect();
+    let odd_ref = Type::InterfaceRef {
+        mangled: submilli_tsc_contract::mangle::package_symbol("@acme/odd", "Odd"),
+        package: submilli_tsc_contract::Package("@acme/odd".to_string()),
+        name: "Odd".to_string(),
+        args: Vec::new(),
+    };
+    for (name, member, _) in member_types() {
+        let all: Vec<PackageDeclaration> =
+            runtime().into_iter().chain([odd(member.clone())]).collect();
         let refs: Vec<&PackageDeclaration> = all.iter().collect();
-        let outcome = infer_with_transitive_checked(source, "main", &tree, &refs, &[]);
-        let messages: Vec<String> = match outcome {
-            Ok((_, diagnostics)) => diagnostics.into_iter().map(|d| d.message).collect(),
-            Err(error) => vec![format!("{error:?}")],
+        let (typed_ast, diagnostics) =
+            infer_with_transitive_checked(source, "main", &tree, &refs, &[])
+                .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        assert_eq!(diagnostics, [], "{name}");
+        let Some(FieldNarrowingTest::Interface(test)) = typed_ast.runtime_type_tests.get(&odd_ref)
+        else {
+            panic!("{name}: {:#?}", typed_ast.runtime_type_tests.keys());
         };
-        let expected: &[&str] = if structural {
-            &[]
-        } else {
-            &["this compiler cannot lower the type `Odd` to the runtime's typed AST yet"]
+        let Some(field) = test.members.get("odd") else {
+            panic!("{name}: {:#?}", test.members);
         };
-        assert_eq!(messages, expected, "{name}");
+        // What the rendered declaration does not keep reads as TypeScript
+        // reads it: a refinement as its original, a type variable no
+        // declaration declares as `unknown`, a type operator over
+        // concrete types as its value.
+        let expected = match name {
+            "a refinement" | "a type parameter" | "a generic parameter" => Type::Unknown,
+            "keyof" => {
+                let Type::Union(keys) = &field.ty else {
+                    panic!("{name}: {:?}", field.ty);
+                };
+                assert_eq!(keys.len(), 300, "{name}");
+                continue;
+            }
+            "an indexed access" => Type::Number,
+            _ => member,
+        };
+        assert_eq!(field.ty, expected, "{name}");
     }
 }
 
 #[test]
-fn a_prelude_without_a_carrier_interface_decides_no_interfaces_runtime_test() {
-    // The rule that a declaration decides its interface's runtime test
-    // reads the members of the prelude's carrier interfaces (`Number`,
-    // `Set`, …): a caller's prelude that lacks one puts every interface
-    // outside the subset.
-    let source = "const c = console;\n";
+fn a_prelude_without_a_carrier_interface_asks_the_relation_nothing() {
+    // What satisfies an interface beside an object is asked of the
+    // prelude's carrier interfaces (`Number`, `Set`, …): with a caller's
+    // prelude that lacks one, an interface's carriers are the ones its
+    // own name gives, and nothing is asked of the relation.
+    let source = "function f(s: { length: number }[]): void {}\nconst c = console;\n";
     let (tree, diagnostics) = SyntaxTree::parse(source, FILE).unwrap();
     assert_eq!(diagnostics, []);
     let infer = |without: Option<&str>| {
@@ -3382,10 +3354,7 @@ fn a_prelude_without_a_carrier_interface_decides_no_interfaces_runtime_test() {
         }
     };
     assert_eq!(infer(None), [] as [String; 0]);
-    assert_eq!(
-        infer(Some("Set")),
-        ["this compiler cannot lower the type `Console` to the runtime's typed AST yet"]
-    );
+    assert_eq!(infer(Some("Set")), [] as [String; 0]);
 }
 
 #[test]
@@ -3470,4 +3439,464 @@ fn the_type_of_a_function_named_as_an_interface_is_the_functions() {
             .iter()
             .any(|expr| matches!(expr.kind, TypedExprKind::CallClosure { .. }))
     );
+}
+
+/// `@acme/aliases`: aliases of a number, a string and a boolean, and
+/// values that its declaration types by a reference to each (`num`,
+/// `aka`, `flag`, `mkNum()`).
+fn aliases_package() -> PackageDeclaration {
+    let package = "@acme/aliases";
+    let name = |text: &str| submilli_tsc_contract::mangle::package_symbol(package, text);
+    let alias = |text: &str, ty: Type| {
+        (
+            text.to_string(),
+            TypeSymbol {
+                name: text.to_string(),
+                mangled_name: name(text),
+                declaration_span: Span::at(FileId(0)),
+                kind: TypeKind::Alias {
+                    generics: GenericParameters::default(),
+                    ty,
+                    doc: None,
+                },
+            },
+        )
+    };
+    let value = |text: &str, kind: ValueKind| {
+        (
+            text.to_string(),
+            ValueSymbol {
+                name: text.to_string(),
+                mangled_name: name(text),
+                declaration_span: Span::at(FileId(0)),
+                kind,
+            },
+        )
+    };
+    let mut declaration = PackageDeclaration::with_package(package);
+    declaration.types.extend([
+        alias("Num", Type::Number),
+        alias("Id", Type::String),
+        alias("Flag", Type::Boolean),
+        alias(
+            "Handler",
+            Type::Function {
+                params: vec![Type::Number],
+                optional: 0,
+                ret: Box::new(Type::Number),
+                predicate: None,
+                has_rest: false,
+            },
+        ),
+        alias(
+            "Dir",
+            Type::union(vec![
+                Type::NumberLiteral(submilli_tsc_contract::types::LiteralF64(1.0)),
+                Type::NumberLiteral(submilli_tsc_contract::types::LiteralF64(2.0)),
+            ]),
+        ),
+    ]);
+    declaration.values.extend([
+        value(
+            "num",
+            ValueKind::Const {
+                ty: aliases_reference("Num"),
+                doc: None,
+            },
+        ),
+        value(
+            "aka",
+            ValueKind::Const {
+                ty: aliases_reference("Id"),
+                doc: None,
+            },
+        ),
+        value(
+            "mkNum",
+            ValueKind::Function {
+                generics: GenericParameters::default(),
+                params: Vec::new(),
+                ret: aliases_reference("Num"),
+                type_predicate: None,
+                doc: None,
+            },
+        ),
+        value(
+            "flag",
+            ValueKind::Const {
+                ty: aliases_reference("Flag"),
+                doc: None,
+            },
+        ),
+        value(
+            "handler",
+            ValueKind::Const {
+                ty: aliases_reference("Handler"),
+                doc: None,
+            },
+        ),
+    ]);
+    declaration.types.extend(aliases_enums());
+    declaration
+}
+
+/// The enums of `@acme/aliases`: numeric `Level` and `Other`, string
+/// `Kind` and `Shade`.
+fn aliases_enums() -> [(String, TypeSymbol); 4] {
+    let name = |text: &str| submilli_tsc_contract::mangle::package_symbol("@acme/aliases", text);
+    [
+        (
+            "Level".to_string(),
+            TypeSymbol {
+                name: "Level".to_string(),
+                mangled_name: name("Level"),
+                declaration_span: Span::at(FileId(0)),
+                kind: TypeKind::NumberEnum {
+                    variants: vec![("Low".to_string(), 0.0), ("High".to_string(), 5.0)],
+                    doc: None,
+                },
+            },
+        ),
+        (
+            "Kind".to_string(),
+            TypeSymbol {
+                name: "Kind".to_string(),
+                mangled_name: name("Kind"),
+                declaration_span: Span::at(FileId(0)),
+                kind: TypeKind::StringEnum {
+                    variants: vec![("A".to_string(), "a".to_string())],
+                    doc: None,
+                },
+            },
+        ),
+        (
+            "Other".to_string(),
+            TypeSymbol {
+                name: "Other".to_string(),
+                mangled_name: name("Other"),
+                declaration_span: Span::at(FileId(0)),
+                kind: TypeKind::NumberEnum {
+                    variants: vec![("One".to_string(), 1.0)],
+                    doc: None,
+                },
+            },
+        ),
+        (
+            "Shade".to_string(),
+            TypeSymbol {
+                name: "Shade".to_string(),
+                mangled_name: name("Shade"),
+                declaration_span: Span::at(FileId(0)),
+                kind: TypeKind::StringEnum {
+                    variants: vec![("Dark".to_string(), "dark".to_string())],
+                    doc: None,
+                },
+            },
+        ),
+    ]
+}
+
+/// The reference to the alias `text` of `@acme/aliases`.
+fn aliases_reference(text: &str) -> Type {
+    Type::AliasRef {
+        mangled: submilli_tsc_contract::mangle::package_symbol("@acme/aliases", text),
+        package: submilli_tsc_contract::Package("@acme/aliases".to_string()),
+        name: text.to_string(),
+        args: Vec::new(),
+    }
+}
+
+#[test]
+fn an_operator_on_a_value_kept_as_an_alias_reference_is_typescripts() {
+    // A value that its declaration types by a reference to an alias is
+    // kept as the reference, and TypeScript reads it as the alias's
+    // type: an operator on it is the operator on that type (before, the
+    // operand's kept form decided, and `kit.num + 1` was refused).
+    let declaration = aliases_package();
+    let reference = aliases_reference;
+    let all: Vec<PackageDeclaration> = runtime().into_iter().chain([declaration]).collect();
+    let refs: Vec<&PackageDeclaration> = all.iter().collect();
+    for (statement, result, operand) in [
+        ("const y = a.num + 1;", Type::Number, "Num"),
+        ("const y = a.mkNum() * 2;", Type::Number, "Num"),
+        ("const y = -a.num;", Type::Number, "Num"),
+        ("const b = a.num === 1;", Type::Boolean, "Num"),
+        ("const b = a.aka === \"x\";", Type::Boolean, "Id"),
+        ("const t = a.num < 3;", Type::Boolean, "Num"),
+        ("const t = a.mkNum() < a.num;", Type::Boolean, "Num"),
+    ] {
+        let source = format!("import * as a from \"@acme/aliases\";\n{statement}\n");
+        let (tree, diagnostics) = SyntaxTree::parse(&source, FILE).unwrap();
+        assert_eq!(diagnostics, []);
+        let (typed_ast, diagnostics) =
+            infer_with_transitive_checked(&source, "main", &tree, &refs, &[]).unwrap();
+        assert_eq!(diagnostics, [], "{statement}");
+        assert_eq!(typed_ast.globals[0].ty, result, "{statement}");
+        // The operand is the value as it is kept.
+        assert!(
+            expressions(&typed_ast)
+                .iter()
+                .any(|expr| expr.ty == reference(operand)),
+            "{statement}"
+        );
+    }
+}
+
+#[test]
+fn an_operand_check_reads_a_value_kept_as_an_alias_reference_as_typescript_does() {
+    let declaration = aliases_package();
+    let reference = aliases_reference;
+    let all: Vec<PackageDeclaration> = runtime().into_iter().chain([declaration]).collect();
+    let refs: Vec<&PackageDeclaration> = all.iter().collect();
+    // The same in a compound assignment and in a condition, which read
+    // the operand as TypeScript reads it too.
+    for (body, operand) in [
+        ("let x: number = 7;\n  x %= a.num;\n  return x;", "Num"),
+        ("let x: number = 7;\n  x %= a.mkNum();\n  return x;", "Num"),
+        ("if (a.flag) {\n    return 1;\n  }\n  return 0;", "Flag"),
+        ("while (a.flag) {\n    return 1;\n  }\n  return 0;", "Flag"),
+    ] {
+        let source = format!(
+            "import * as a from \"@acme/aliases\";\nfunction g(): number {{\n  {body}\n}}\n"
+        );
+        let (tree, diagnostics) = SyntaxTree::parse(&source, FILE).unwrap();
+        assert_eq!(diagnostics, []);
+        let (typed_ast, diagnostics) =
+            infer_with_transitive_checked(&source, "main", &tree, &refs, &[]).unwrap();
+        assert_eq!(diagnostics, [], "{body}");
+        assert!(
+            expressions(&typed_ast)
+                .iter()
+                .any(|expr| expr.ty == reference(operand)),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn an_operand_of_an_aliased_union_or_an_enum_is_read_as_typescript_does() {
+    // An alias's label (`Dir`, a union of literals the checker keeps
+    // under its alias) and an enum are, to an operator and a condition,
+    // the type they name and the primitive their members are: TypeScript
+    // reads `d + 1` of a `Dir` as of `1 | 2`, and `l + 1` of a `Level` as
+    // of a number; and a callee typed so is the function type it names.
+    // (Before, the tree's spelling decided, and each was refused.)
+    let all: Vec<PackageDeclaration> = runtime().into_iter().chain([aliases_package()]).collect();
+    let refs: Vec<&PackageDeclaration> = all.iter().collect();
+    for (parameter, body) in [
+        ("d: a.Dir", "return d + 1;"),
+        ("d: a.Dir", "return -d;"),
+        ("d: a.Dir", "let x: number = 5;\n  x %= d;\n  return x;"),
+        ("d: a.Dir", "if (d < 2) {\n    return 1;\n  }\n  return 0;"),
+        ("l: a.Level", "return l + 1;"),
+        ("l: a.Level", "return -l;"),
+        ("l: a.Level", "let x: number = 5;\n  x %= l;\n  return x;"),
+        (
+            "l: a.Level",
+            "if (l < 3) {\n    return 1;\n  }\n  return 0;",
+        ),
+        (
+            "l: a.Level",
+            "if (l === 5) {\n    return 1;\n  }\n  return 0;",
+        ),
+        (
+            "k: a.Kind, j: a.Kind",
+            "if (k === j) {\n    return 1;\n  }\n  return 0;",
+        ),
+        // An enum as the target of `%=`, and unions of enums.
+        ("l: a.Level", "l %= 2;\n  return 0;"),
+        ("x: a.Level | a.Other", "return x + 1;"),
+        ("x: a.Level | a.Other", "return -x;"),
+        (
+            "x: a.Kind | a.Shade",
+            "if (x < \"m\") {\n    return 1;\n  }\n  return 0;",
+        ),
+        // A call of a value of an alias of a function type, as a parameter
+        // (the label) and as a value kept as the alias's reference.
+        ("h: a.Handler", "return h(1);"),
+        ("", "const h = a.handler;\n  return h(1);"),
+    ] {
+        let source = format!(
+            "import * as a from \"@acme/aliases\";\nfunction g({parameter}): number {{\n  {body}\n}}\n"
+        );
+        let (tree, diagnostics) = SyntaxTree::parse(&source, FILE).unwrap();
+        assert_eq!(diagnostics, []);
+        let outcome = infer_with_transitive_checked(&source, "main", &tree, &refs, &[]);
+        let (_, diagnostics) = outcome.unwrap_or_else(|error| panic!("{body}: {error:?}"));
+        assert_eq!(diagnostics, [], "{parameter}: {body}");
+    }
+}
+
+#[test]
+fn a_member_of_a_union_of_interfaces_waits_for_int_006() {
+    // `length` of a `string | string[]` is `String`'s or `Array`'s by the
+    // value the receiver holds at run time: no member of one interface
+    // means it, and the lowering does not reach a dispatch by the value
+    // yet (row `not-lowered`, INT-006). Before, the member was the first
+    // interface's (`String#length` of an array value: a cast failure at
+    // run time).
+    for (source, construct) in [
+        (
+            "function size(x: string | string[]): number {\n  return x.length;\n}\n",
+            "the member `x.length` of a union of types",
+        ),
+        (
+            "function find(x: string | string[]): number {\n  return x.indexOf(\"b\");\n}\n",
+            "the member `x.indexOf` of a union of types",
+        ),
+        (
+            "function size(x: Uint8Array | string): number {\n  return x.length;\n}\n",
+            "the member `x.length` of a union of types",
+        ),
+        // An optional chain through a bound that is a union reads the
+        // value as the union (TypeScript's narrowable type), and is no
+        // chain through a bound.
+        (
+            "function size<T extends string | string[]>(x: T): number {\n  return x?.length;\n}\n",
+            "an optional chain",
+        ),
+        // A union of an interface with an object type, a method of one,
+        // and a tuple: the members of the others are no interface's.
+        (
+            "function size(x: string | { length: number }): number {\n  return x.length;\n}\n",
+            "the member `x.length` of a union of types",
+        ),
+        (
+            "function find(x: string | { indexOf(s: string): number }): number {\n  return x.indexOf(\"b\");\n}\n",
+            "the member `x.indexOf` of a union of types",
+        ),
+        (
+            "function size(x: [string, unknown] | string): number {\n  return x.length;\n}\n",
+            "the member `x.length` of a union of types",
+        ),
+        // An object type that names an interface's members (a utility
+        // type over it, an intersection with it) has them as its own: an
+        // object literal with a `toUpperCase` is a `Pick<String,
+        // "toUpperCase">`.
+        (
+            "function f(p: Pick<String, \"toUpperCase\">): string {\n  return p.toUpperCase();\n}\n",
+            "the member `p.toUpperCase` of an object type",
+        ),
+        (
+            "function f(x: Iterator<string> & { extra?: number }): string {\n  return JSON.stringify(x.next());\n}\n",
+            "the member `x.next` of an object type",
+        ),
+        (
+            "function f(p: Required<Pick<Uint8Array, \"length\">>): number {\n  return p.length;\n}\n",
+            "the member `p.length` of an object type",
+        ),
+        (
+            "function f(x: Pick<String, \"length\"> | string): number {\n  return x.length;\n}\n",
+            "the member `x.length` of a union of types",
+        ),
+        (
+            "function f<T extends Pick<String, \"toUpperCase\">>(x: T): string {\n  return x.toUpperCase();\n}\n",
+            "the member `x.toUpperCase` of an object type",
+        ),
+        // So too an optional chain through such a bound.
+        (
+            "function f<T extends Pick<String, \"length\">>(x: T): number {\n  return x?.length;\n}\n",
+            "the member `x?.length` of an object type",
+        ),
+        (
+            "function f<T extends string | undefined>(x: T): number | undefined {\n  return x?.length;\n}\n",
+            "an optional chain",
+        ),
+        // A call of a value of a union of callable types is by the
+        // signature of the type the value has at run time.
+        (
+            "function f(g: StringConstructor | ((s: string) => string)): string {\n  return g(\"x\");\n}\n",
+            "a call of a value of the union type `StringConstructor | ((s: string) => string)`",
+        ),
+    ] {
+        let (tree, diagnostics) = SyntaxTree::parse(source, FILE).unwrap();
+        assert_eq!(diagnostics, []);
+        let all = runtime();
+        let refs: Vec<&PackageDeclaration> = all.iter().collect();
+        let (_, diagnostics) = infer_with_transitive_checked(source, "main", &tree, &refs, &[])
+            .unwrap_or_else(|error| panic!("{source}: {error:?}"));
+        let messages: Vec<&str> = diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.message.as_str())
+            .collect();
+        assert_eq!(
+            messages,
+            [format!(
+                "this compiler cannot lower {construct} to the runtime's typed AST yet"
+            )],
+            "{source}"
+        );
+    }
+    // A union whose members have the member of one interface (literals of
+    // one primitive) reads it as that interface's.
+    let source = "function size(x: \"ab\" | \"c\"): number {\n  return x.length;\n}\n";
+    let (tree, _) = SyntaxTree::parse(source, FILE).unwrap();
+    let all = runtime();
+    let refs: Vec<&PackageDeclaration> = all.iter().collect();
+    let (_, diagnostics) =
+        infer_with_transitive_checked(source, "main", &tree, &refs, &[]).unwrap();
+    assert_eq!(diagnostics, []);
+}
+
+#[test]
+fn a_member_two_interfaces_declare_of_their_intersection_waits_for_int_006() {
+    // `n` of an `A & B` of a caller's two interfaces that both declare it
+    // is neither's alone.
+    let mut package = PackageDeclaration::with_package(KIT);
+    package.types.extend([
+        interface("A", Vec::new(), vec![("n", Type::Number)]),
+        interface("B", Vec::new(), vec![("n", Type::Number)]),
+    ]);
+    let source = format!("{IMPORT}function g(x: kit.A & kit.B): number {{\n  return x.n;\n}}\n");
+    let (tree, diagnostics) = SyntaxTree::parse(&source, FILE).unwrap();
+    assert_eq!(diagnostics, []);
+    let all: Vec<PackageDeclaration> = runtime().into_iter().chain([package]).collect();
+    let refs: Vec<&PackageDeclaration> = all.iter().collect();
+    let (_, diagnostics) =
+        infer_with_transitive_checked(&source, "main", &tree, &refs, &[]).unwrap();
+    let messages: Vec<&str> = diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            "this compiler cannot lower the member `x.n` of an intersection of types to the runtime's typed AST yet"
+        ]
+    );
+}
+
+#[test]
+fn a_member_a_type_has_from_its_base_types_is_the_bases() {
+    // TypeScript's base types make a value an instance of an interface: a
+    // tuple is an `Array` of its elements, and the internal file's
+    // `RegExpMatchArray` extends `Array<string>`. The member is the
+    // `Array`'s, for a lone receiver, a bound and a union.
+    for source in [
+        "function f(t: [number, string]): string {\n  return t.join(\"+\");\n}\n",
+        "function f(t: readonly [string, number]): number {\n  return t.indexOf(\"a\");\n}\n",
+        "function f<T extends [string, string]>(t: T): string {\n  return t.join(\"\");\n}\n",
+        "function f(m: RegExpMatchArray): number {\n  return m.length;\n}\n",
+        "function f(m: RegExpExecArray): string {\n  return m.join(\",\");\n}\n",
+        "function f(r: [string, unknown] | string[]): string {\n  return r.join(\",\");\n}\n",
+    ] {
+        let (tree, diagnostics) = SyntaxTree::parse(source, FILE).unwrap();
+        assert_eq!(diagnostics, []);
+        let all = runtime();
+        let refs: Vec<&PackageDeclaration> = all.iter().collect();
+        let (typed_ast, diagnostics) =
+            infer_with_transitive_checked(source, "main", &tree, &refs, &[])
+                .unwrap_or_else(|error| panic!("{source}: {error:?}"));
+        assert_eq!(diagnostics, [], "{source}");
+        let array = submilli_tsc_contract::mangle::prelude("Array");
+        assert!(
+            expressions(&typed_ast).iter().any(|expr| match &expr.kind {
+                TypedExprKind::InterfacePropertyAccess { iface, .. }
+                | TypedExprKind::MethodCall { iface, .. }
+                | TypedExprKind::GenericMethodCall { iface, .. } => *iface == array,
+                _ => false,
+            }),
+            "{source}"
+        );
+    }
 }

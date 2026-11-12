@@ -5,8 +5,8 @@
 //! end, `submilli-tsc-contract-parity/tests/lowering.rs`); every construct
 //! outside the subset, and every read the checker narrowed, is one STC0025
 //! error at the construct, with the others still reported; a tree past the
-//! back end's height, a type past its limits and copies past the lowering's
-//! budget are limits, a recursive type a refusal, never a crash.
+//! back end's height and a type past its limits are limits, a recursive
+//! type a refusal, never a crash.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
@@ -183,7 +183,7 @@ fn a_construct_outside_the_subset_is_an_error_at_it_and_the_rest_is_still_report
     assert_eq!(
         diagnostics,
         [
-            not_lowered(source, "number[]", "the type `number[]`"),
+            not_lowered(source, "[1]", "an `ArrayLiteralExpression`"),
             not_lowered(
                 source,
                 "for (let i = 0; i < 1; i = i + 1) {}",
@@ -360,14 +360,41 @@ fn a_documented_declaration_waits_for_its_doc() {
 }
 
 #[test]
-fn a_recursive_function_type_is_a_refusal() {
+fn a_type_the_script_declares_is_the_one_error_of_the_types_that_name_it() {
+    // A script's own `type`, `interface` and `enum` are INT-016's: the
+    // declaration's statement is refused, and a type that names it, in an
+    // annotation or by inference, is no error of its own.
     let source = "type F = () => F;\nfunction f(): F {\n  return f;\n}\n";
-    let diagnostics = refused(source);
-    assert!(
-        diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.message.contains("the type `F`")),
-        "{diagnostics:#?}"
+    assert_eq!(
+        refused(source),
+        [not_lowered(
+            source,
+            "type F = () => F;",
+            "a `TypeAliasDeclaration`"
+        )]
+    );
+    let source = "interface I {\n  a: number;\n}\ntype A = I[];\nfunction f(x: I, y: A, z: I | null, w: Partial<I>): I {\n  const v = x;\n  return v;\n}\n";
+    assert_eq!(
+        refused(source),
+        [
+            not_lowered(
+                source,
+                "interface I {\n  a: number;\n}",
+                "an `InterfaceDeclaration`"
+            ),
+            not_lowered(source, "type A = I[];", "a `TypeAliasDeclaration`"),
+        ]
+    );
+    // A type declared in a block is refused there.
+    let source =
+        "function f(): number {\n  type N = number | string;\n  const n: N = 1;\n  return 1;\n}\n";
+    assert_eq!(
+        refused(source),
+        [not_lowered(
+            source,
+            "type N = number | string;",
+            "a `TypeAliasDeclaration`"
+        )]
     );
 }
 
@@ -482,8 +509,8 @@ fn a_type_the_checker_shares_is_copied_within_the_type_limits() {
         "type is larger than the compiler limit of 65536 parts"
     );
     assert!(elapsed < std::time::Duration::from_secs(10), "{elapsed:?}");
-    // The same through aliases, which the lowering refuses: the type of the
-    // parameter still meets the limit before it is built.
+    // The same through aliases the script declares, which INT-016 lowers:
+    // a type that names one is not walked, so nothing grows.
     let mut source = "type T0 = number;\n".to_string();
     for i in 1..=16 {
         let previous = i - 1;
@@ -494,10 +521,15 @@ fn a_type_the_checker_shares_is_copied_within_the_type_limits() {
         .unwrap();
     }
     source.push_str("function f(x: T16): void {}\n");
-    let (message, elapsed) = limit_of(&source);
-    assert_eq!(
-        message,
-        "type is larger than the compiler limit of 65536 parts"
+    let started = std::time::Instant::now();
+    let diagnostics = refused(&source);
+    let elapsed = started.elapsed();
+    assert_eq!(diagnostics.len(), 17, "{diagnostics:#?}");
+    assert!(
+        diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.message.contains("a `TypeAliasDeclaration`")),
+        "{diagnostics:#?}"
     );
     assert!(elapsed < std::time::Duration::from_secs(10), "{elapsed:?}");
 }
@@ -518,9 +550,8 @@ fn doubling_functions(levels: usize) -> String {
 }
 
 #[test]
-fn copies_of_a_large_type_within_the_budget_lower() {
-    // 200 locals of a type of 1,278 parts: within the lowering's budget of
-    // copied parts (D-160).
+fn copies_of_a_large_type_lower() {
+    // 200 locals of a type of 1,278 parts.
     let mut source = doubling_functions(8);
     source.push_str("function main(): number {\n");
     for i in 0..200 {
@@ -530,52 +561,6 @@ fn copies_of_a_large_type_within_the_budget_lower() {
     let started = std::time::Instant::now();
     lowered(&source);
     assert!(started.elapsed() < std::time::Duration::from_secs(20));
-}
-
-#[test]
-fn many_copies_of_a_large_type_meet_the_lowerings_budget() {
-    // A parameter of 40,958 parts read 3,500 times: each read keeps a copy
-    // of its type, past `MAX_COPIED_TYPE_PARTS` (D-160).
-    let mut source = doubling_functions(13);
-    source.push_str("function g(x: typeof f13): number {\n");
-    for _ in 0..3500 {
-        source.push_str("  x;\n");
-    }
-    source.push_str("  return 1;\n}\n");
-    let (message, elapsed) = limit_of(&source);
-    assert_eq!(
-        message,
-        "lowering copies more than the compiler limit of 4194304 type parts"
-    );
-    assert!(elapsed < std::time::Duration::from_secs(20), "{elapsed:?}");
-}
-
-#[test]
-fn a_chain_of_wide_function_types_meets_the_lowerings_budget() {
-    // Each function takes 126 numbers and the previous one: its type grows
-    // by 128 parts a function, and each is copied for its signature, its
-    // parameters and bindings (the review's probe: 12.6 GB before D-160's
-    // budget counted every copy).
-    let numbers = (0..126)
-        .map(|i| format!("n{i}: number"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let mut source = format!("function f0({numbers}): number {{\n  return 1;\n}}\n");
-    for i in 1..=500 {
-        let previous = i - 1;
-        writeln!(
-            source,
-            "function f{i}({numbers}, a: typeof f{previous}): number {{\n  return 1;\n}}"
-        )
-        .unwrap();
-    }
-    source.push_str("function main(): number {\n  const g = f500;\n  return 1;\n}\n");
-    let (message, elapsed) = limit_of(&source);
-    assert_eq!(
-        message,
-        "lowering copies more than the compiler limit of 4194304 type parts"
-    );
-    assert!(elapsed < std::time::Duration::from_secs(20), "{elapsed:?}");
 }
 
 #[test]
@@ -698,23 +683,31 @@ fn a_function_of_any_number_of_parameters_is_lowered() {
 
 #[test]
 fn a_function_type_with_more_than_one_call_signature_is_refused() {
-    // Through an interface, which no parser rejects: each member beside the
-    // call signature, or a second one, is outside a function type.
-    for members in [
-        "(): void;\n  p: number;",
-        "(): void;\n  [k: string]: number;",
-        "(): void;\n  new (): object;",
-        "(): void;\n  (x: number): void;",
+    // Through a type literal, which no parser rejects: each member beside
+    // the call signature, or a second one, is outside a function type, and
+    // a type that is called is no object type.
+    for (members, text) in [
+        ("(): void; p: number", "{ (): void; p: number; }"),
+        (
+            "(): void; [k: string]: number",
+            "{ (): void; [k: string]: number; }",
+        ),
+        ("(): void; new (): object", "{ (): void; new (): object; }"),
+        (
+            "(): void; (x: number): void",
+            "{ (): void; (x: number): void; }",
+        ),
     ] {
-        let source = format!(
-            "interface I {{\n  {members}\n}}\nfunction f(g: I): number {{\n  return 1;\n}}\n"
-        );
-        let diagnostics = refused(&source);
-        assert!(
-            diagnostics.contains(
-                &not_lowered(&source, "g: I", "the type `I`").with_span_of(&source, "I)")
-            ),
-            "{members}: {diagnostics:#?}"
+        let annotation = format!("{{ {members} }}");
+        let source = format!("function f(g: {annotation}): number {{\n  return 1;\n}}\n");
+        assert_eq!(
+            refused(&source),
+            [not_lowered(
+                &source,
+                &annotation,
+                &format!("the type `{text}`")
+            )],
+            "{members}"
         );
     }
 }
@@ -759,24 +752,6 @@ fn a_doc_after_a_line_comment_of_any_line_break_is_a_doc() {
             "{line_break:?}: {diagnostics:#?}"
         );
     }
-}
-
-#[test]
-fn copies_of_a_long_string_literal_meet_the_lowerings_budget() {
-    // A 256 KB literal type read 8,000 times: a node a copy, but its bytes
-    // count too (D-164).
-    let literal = "a".repeat(256 << 10);
-    let mut source = format!("function g(x: \"{literal}\"): number {{\n");
-    for _ in 0..8000 {
-        source.push_str("  x;\n");
-    }
-    source.push_str("  return 1;\n}\n");
-    let (message, elapsed) = limit_of(&source);
-    assert_eq!(
-        message,
-        "lowering copies more than the compiler limit of 4194304 type parts"
-    );
-    assert!(elapsed < std::time::Duration::from_secs(10), "{elapsed:?}");
 }
 
 #[test]
@@ -833,12 +808,12 @@ fn every_expression_has_the_type_the_checker_gave_it() {
 /// One program per refusal guard, each of which type checks: the source,
 /// the refused construct's text and its phrase (an empty needle: the
 /// program lowers).
-const GUARDS: [(&str, &str, &str); 47] = [
+const GUARDS: [(&str, &str, &str); 49] = [
     // An inferred return type is located at the function's name.
     (
-        "function g() {\n  return [1];\n}\n",
+        "function h<T>(x: T): T {\n  return x;\n}\nfunction g() {\n  return h;\n}\n",
         "g",
-        "the type `number[]`",
+        "the type `<T>(x: T) => T`",
     ),
     // `%` and `%=` lower: the runtime's remainder (row
     // `remainder-operator`, D-172); the other compound operators, and `%=`
@@ -1029,10 +1004,17 @@ const GUARDS: [(&str, &str, &str); 47] = [
         "(this: void) => void",
         "the type `(this: void) => void`",
     ),
+    // A type guard's function type lowers with its predicate (INT-005);
+    // an assertion's has no form in the contract.
     (
         "function f(g: (x: number) => x is 1): number {\n  return 1;\n}\n",
-        "(x: number) => x is 1",
-        "the type `(x: number) => x is 1`",
+        "",
+        "",
+    ),
+    (
+        "function f(g: (x: unknown) => asserts x is 1): number {\n  return 1;\n}\n",
+        "(x: unknown) => asserts x is 1",
+        "the type `(x: unknown) => asserts x is 1`",
     ),
     (
         "function f(g: <T>(x: number) => number): number {\n  return 1;\n}\n",
@@ -1044,10 +1026,12 @@ const GUARDS: [(&str, &str, &str); 47] = [
         "(g)(1)",
         "a call of a callee that is not a name",
     ),
+    // A bigint literal type lowers (INT-005); a symbol's is behind a flag.
+    ("function f(a: 1n): number {\n  return 1;\n}\n", "", ""),
     (
-        "function f(a: 1n): number {\n  return 1;\n}\n",
-        "1n",
-        "the type `1n`",
+        "function f(a: symbol): number {\n  return 1;\n}\n",
+        "symbol",
+        "the type `symbol`",
     ),
 ];
 
@@ -1068,12 +1052,16 @@ fn each_construct_outside_the_subset_is_refused_at_its_guard() {
             "{source}"
         );
     }
-    // An enum-typed parameter: the enum's statement and the parameter's
-    // type are each refused.
+    // An enum-typed parameter: the enum's statement is refused, and the
+    // parameter's type, which names the enum, is no error of its own.
     let source = "enum E {\n  A,\n}\nfunction f(e: E): number {\n  return 1;\n}\n";
     assert_eq!(
-        refused(source)[1],
-        not_lowered(source, ": E", "the type `E`").with_span_of(source, "E)")
+        refused(source),
+        [not_lowered(
+            source,
+            "enum E {\n  A,\n}",
+            "an `EnumDeclaration`"
+        )]
     );
 }
 
@@ -1103,6 +1091,31 @@ fn a_refused_declaration_is_the_one_error_of_its_reads() {
             refused(&source),
             [not_lowered(&source, "1 as number", "an `AsExpression`")],
             "{assignment}"
+        );
+    }
+}
+
+#[test]
+fn a_call_of_a_refused_function_is_no_second_error() {
+    // A function whose signature has a type outside the subset is one
+    // error, at the type: a call of it is no second one, with explicit
+    // type arguments or without, generic or not (I-113).
+    for source in [
+        "function f<T>(a: T, s: symbol | undefined): T {\n  return a;\n}\nconst x = f<string>(\"a\", undefined);\n",
+        "function f<T>(a: T, s: symbol | undefined): T {\n  return a;\n}\nconst x = f(\"a\", undefined);\n",
+        "function f(a: string, s: symbol | undefined): string {\n  return a;\n}\nconst x = f(\"a\", undefined);\n",
+        // Passed to a generic function, whose type argument is inferred
+        // from it.
+        "function f(s: symbol | undefined): string {\n  return \"x\";\n}\nfunction id<T>(x: T): T {\n  return x;\n}\nfunction main(): number {\n  const g = id(f);\n  return 0;\n}\n",
+    ] {
+        assert_eq!(
+            refused(source),
+            [not_lowered(
+                source,
+                "symbol | undefined",
+                "the type `symbol | undefined`"
+            )],
+            "{source}"
         );
     }
 }

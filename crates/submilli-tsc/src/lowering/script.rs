@@ -122,15 +122,36 @@ pub(super) struct Lowerer<'l, 'a> {
     /// Whether the walk is in a function's body (not at the top level).
     pub(super) in_function: bool,
     /// Each checker type lowered so far (`None`: outside the subset).
-    pub(super) lowered_types: FxHashMap<TypeId, Option<Type>>,
+    pub(super) lowered_types: FxHashMap<TypeId, Result<Type, super::types::Outside>>,
+    /// The aliases that each kept lowering writes out with their bodies
+    /// (`Type::Alias`), for the kept types that write any (`types`).
+    pub(super) lowered_labels: FxHashMap<TypeId, Vec<SymbolId>>,
+    /// The types of the tree's expressions, each with the span of its
+    /// first expression: what the runtime tests are built for
+    /// (`runtime_tests`).
+    pub(super) tested_types: std::collections::BTreeMap<Type, Span>,
+    /// The references whose test was recorded inside a test of their own
+    /// interface or class, so that what they hold was not followed
+    /// (`runtime_tests`).
+    pub(super) unfollowed_tests: std::collections::BTreeSet<Type>,
     /// The checker's text of each type a refusal named, and how many
     /// times the checker printed one.
     type_texts: FxHashMap<TypeId, Rc<str>>,
+    /// The names a refusal quotes of the type each placeholder asked
+    /// about stands for, shortened: the type's own and its package's
+    /// (`None`: the placeholder stands for no type of a package).
+    unsupplied_names: FxHashMap<SymbolId, Option<Rc<(String, String)>>>,
     printed_types: usize,
-    /// The type parts built or copied into the tree so far (D-160).
-    pub(super) copied_type_parts: u64,
     /// The first token's start of each node start asked for.
     token_starts: PositionMemo,
+    /// Whether a construct was refused without an error of its own, as
+    /// one whose root is the error of a declaration of the script.
+    rooted_elsewhere: bool,
+    /// For the tests that lower the types of the global scope's own
+    /// declarations: a type parameter of any declaration lowers by its
+    /// name.
+    #[cfg(test)]
+    pub(super) any_type_parameter: bool,
 }
 
 /// A memo of source positions by position: one owner, never borrowed
@@ -156,8 +177,8 @@ impl PositionMemo {
 /// # Errors
 ///
 /// An internal failure, or a limit: a tree taller than
-/// [`MAX_TYPED_HEIGHT`], a type past the contract's type limits, or the
-/// copy budget, each a bound of this compiler's own work.
+/// [`MAX_TYPED_HEIGHT`] or a type past the contract's type limits, each a
+/// bound of this compiler's own work.
 pub(super) fn lower_script<'a>(
     ast: &'a Ast,
     checker: &mut Checker<'a>,
@@ -172,8 +193,6 @@ pub(super) fn lower_script<'a>(
 /// What a lowering did that its bounds are stated in.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Work {
-    /// The type parts its copies charged (`MAX_COPIED_TYPE_PARTS`).
-    pub(super) copied_parts: u64,
     /// How many times it asked the checker's text of a type, for its
     /// refusals.
     pub(super) printed_types: usize,
@@ -182,9 +201,10 @@ pub(super) struct Work {
     /// How many declarations its walks of the lists of more than one
     /// declaration read.
     pub(super) listed_declarations: usize,
-    /// How many times it asked for an interface's runtime test by the
-    /// interface's name.
-    pub(super) interface_tests_asked: usize,
+    /// How many runtime tests of interfaces it built.
+    pub(super) interface_tests_built: usize,
+    /// How many questions it asked the checker's relation.
+    pub(super) relations_asked: usize,
 }
 
 /// [`lower_script`], with the work it did.
@@ -196,30 +216,7 @@ pub(super) fn lower_script_counting<'a>(
     root: Node,
     package: &str,
 ) -> Result<(Result<(TypedAst, Externals), Vec<Diagnostic>>, Work), CompilerFailure> {
-    let mut lowerer = Lowerer {
-        ast,
-        checker,
-        files,
-        library,
-        root,
-        package,
-        typed_ast: TypedAst::with_package(package),
-        refusals: Vec::new(),
-        bindings: FxHashMap::default(),
-        refused: FxHashSet::default(),
-        refused_function_types: FxHashMap::default(),
-        generic_functions: FxHashMap::default(),
-        externals: Externals::default(),
-        shaped: BTreeSet::new(),
-        interfaces: super::interfaces::InterfaceTests::default(),
-        depth: 0,
-        in_function: false,
-        lowered_types: FxHashMap::default(),
-        type_texts: FxHashMap::default(),
-        printed_types: 0,
-        copied_type_parts: 0,
-        token_starts: PositionMemo::default(),
-    };
+    let mut lowerer = Lowerer::new(ast, checker, files, library, root, package);
     lowerer.declare_functions()?;
     // The top-level statements but the functions first, in order, so that
     // a function's body, lowered after them, can read every global
@@ -244,19 +241,77 @@ pub(super) fn lower_script_counting<'a>(
             Ok(())
         })?;
     }
+    // The runtime tests of the tree's types, built now that every type
+    // of the script is lowered. A script with errors publishes no tree.
+    if lowerer.refusals.is_empty() {
+        lowerer.go_on(Lowerer::build_runtime_tests)?;
+    }
     let work = Work {
-        copied_parts: lowerer.copied_type_parts,
         printed_types: lowerer.printed_types,
         entry_lookups: lowerer.library.entry_lookups(),
         listed_declarations: lowerer.library.listed_declarations(),
-        interface_tests_asked: lowerer.interfaces.asked(),
+        interface_tests_built: lowerer.interfaces.built(),
+        relations_asked: lowerer.interfaces.related(),
     };
     if lowerer.refusals.is_empty() {
+        // A defence: a construct refused for a declaration of the script
+        // has that declaration's error.
+        if lowerer.rooted_elsewhere {
+            return Err(CompilerFailure::Internal {
+                stage: CompilerStage::Infer,
+                span: None,
+                message: "lowering: a construct was refused for a declaration that has no error"
+                    .to_string(),
+            });
+        }
         Ok((Ok((lowerer.typed_ast, lowerer.externals)), work))
     } else {
         let mut refusals = lowerer.refusals;
         refusals.sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
         Ok((Err(refusals), work))
+    }
+}
+
+impl<'l, 'a> Lowerer<'l, 'a> {
+    /// The walk of the script `root` of `package`, at its start.
+    pub(super) fn new(
+        ast: &'a Ast,
+        checker: &'l mut Checker<'a>,
+        files: &'l Files<'l>,
+        library: Library<'l>,
+        root: Node,
+        package: &'l str,
+    ) -> Self {
+        Lowerer {
+            ast,
+            checker,
+            files,
+            library,
+            root,
+            package,
+            typed_ast: TypedAst::with_package(package),
+            refusals: Vec::new(),
+            bindings: FxHashMap::default(),
+            refused: FxHashSet::default(),
+            refused_function_types: FxHashMap::default(),
+            generic_functions: FxHashMap::default(),
+            externals: Externals::default(),
+            shaped: BTreeSet::new(),
+            interfaces: super::interfaces::InterfaceTests::default(),
+            depth: 0,
+            in_function: false,
+            lowered_types: FxHashMap::default(),
+            lowered_labels: FxHashMap::default(),
+            tested_types: std::collections::BTreeMap::new(),
+            unfollowed_tests: std::collections::BTreeSet::new(),
+            type_texts: FxHashMap::default(),
+            unsupplied_names: FxHashMap::default(),
+            printed_types: 0,
+            token_starts: PositionMemo::default(),
+            rooted_elsewhere: false,
+            #[cfg(test)]
+            any_type_parameter: false,
+        }
     }
 }
 
@@ -285,11 +340,6 @@ impl Lowerer<'_, '_> {
             };
             let type_parameters = statement.type_parameters(ast);
             if !type_parameters.is_empty() {
-                // Kept for the function's calls.
-                let at = self.declaration_span(statement)?;
-                for ty in params.iter().chain(std::iter::once(&ret)) {
-                    self.charge_copy_or_fail(ty, at)?;
-                }
                 self.generic_functions.insert(
                     symbol,
                     Rc::new(GenericSignature {
@@ -411,12 +461,6 @@ impl Lowerer<'_, '_> {
                 .all(|parameter| type_parameter_is_lowerable(ast, parameter))
     }
 
-    /// The span of the declaration `node`, for a failure located at it.
-    fn declaration_span(&self, node: Node) -> Result<Span, CompilerFailure> {
-        self.files
-            .span(self.root, self.token_start(node), node.end(self.ast))
-    }
-
     /// The type parameters of the function `declaration` with their
     /// bounds.
     fn lower_generics(&mut self, declaration: Node) -> Step<GenericParameters> {
@@ -428,9 +472,6 @@ impl Lowerer<'_, '_> {
                 let bound_id = self.checker.get_type_from_type_node(constraint);
                 let bound =
                     self.lower_annotated_type_at(bound_id, type_parameter, Some(constraint))?;
-                // Kept by the function.
-                let at = self.span(constraint)?;
-                self.charge_copy(&bound, at)?;
                 generics.constraints.insert(name.clone(), bound);
             }
             generics.names.push(name);
@@ -487,9 +528,7 @@ impl Lowerer<'_, '_> {
         let return_type = self.checker.get_return_type_of_signature(signature);
         let return_type =
             self.lower_annotated_type_at(return_type, declaration, return_site(ast, declaration))?;
-        // Kept by the function.
-        let at = self.span(declaration)?;
-        self.charge_copy(&return_type, at)?;
+        self.collect_shapes(&return_type);
         self.in_function = true;
         // The body is a level of the typed tree too.
         self.enter(body)?;
@@ -523,10 +562,7 @@ impl Lowerer<'_, '_> {
         let ty =
             self.lower_annotated_type_at(declared, parameter, present(parameter.type_(ast)))?;
         let name = self.ident(name)?;
-        // Kept three times: the parameter, its authored type and its binding.
-        for _ in 0..3 {
-            self.charge_copy(&ty, name.span)?;
-        }
+        self.collect_shapes(&ty);
         self.typed_ast.authored_parameter_types.insert(
             (name.span.file.0, name.span.start, name.span.end),
             ty.clone(),
@@ -559,10 +595,7 @@ impl Lowerer<'_, '_> {
             self.leave();
             let (name, symbol, ty, value) = lowered?;
             let span = self.span(declaration)?;
-            // Kept by the global and its binding (the `AssignGlobal`'s copy
-            // is the statement's).
-            self.charge_copy(&ty, span)?;
-            self.charge_copy(&ty, span)?;
+            self.collect_shapes(&ty);
             let mangled = mangle::package_symbol(self.package, &name.name);
             if kind == GlobalKind::Let {
                 self.typed_ast
@@ -660,15 +693,16 @@ impl Lowerer<'_, '_> {
         self.generic_functions.get(&symbol).cloned()
     }
 
-    /// Adds the shapes of `ty`, the type of an expression at `span`, to
-    /// the tree's `shapes`: the anonymous structural types (arrays, tuples,
-    /// objects, unions) the back end needs a representation of, each once,
-    /// in the order they are first met. A structural type met before
-    /// brought its shapes and those of the types it holds, so it is not
-    /// walked again. (Only an expression's type holds a shape today, the
-    /// array of a rest parameter; INT-005, which lowers such types in
-    /// declarations, collects from those too.)
-    fn collect_shapes(&mut self, ty: &Type, span: Span) -> Step<()> {
+    /// Adds the shapes of `ty`, the type of an expression or of a
+    /// declaration at `span`, to the tree's `shapes`: the anonymous
+    /// structural types (arrays, tuples, objects, unions) the back end
+    /// needs a representation of, each once, in the order they are first
+    /// met, from the types upstream collects them from (`infer/shapes.rs`:
+    /// the globals', the parameters' and results', the local
+    /// declarations' and every expression's). A structural type met
+    /// before brought its shapes and those of the types it holds, so it
+    /// is not walked again.
+    pub(super) fn collect_shapes(&mut self, ty: &Type) {
         let mut pending = vec![ty];
         while let Some(ty) = pending.pop() {
             if is_shaped(ty) {
@@ -676,9 +710,6 @@ impl Lowerer<'_, '_> {
                 if self.shaped.contains(ty) {
                     continue;
                 }
-                // The tree's shape and the set's copy of the type.
-                self.charge_copy(ty, span)?;
-                self.charge_copy(ty, span)?;
                 if let Some(shape) = Shape::from_type(ty) {
                     self.typed_ast.shapes.push(shape);
                 }
@@ -702,7 +733,6 @@ impl Lowerer<'_, '_> {
                 }),
             }
         }
-        Ok(())
     }
 
     /// Registers the local `symbol` with its declared type.
@@ -791,21 +821,16 @@ impl Lowerer<'_, '_> {
     pub(super) fn push_expr(&mut self, kind: TypedExprKind, span: Span, ty: Type) -> Step<ExprId> {
         // The tree's `runtime_type_tests` hold a test for the type of every
         // expression, which the back end reads where it tests a value.
-        self.charge_copy(&ty, span)?;
-        self.record_runtime_type_test(&ty)?;
-        self.collect_shapes(&ty, span)?;
+        self.record_runtime_type_test(&ty, span)?;
+        self.collect_shapes(&ty);
         self.typed_ast
             .try_push_expr(TypedExpr { kind, span, ty })
             .map_err(|error| Stop::Failed(error.into_compiler_failure(CompilerStage::Infer)))
     }
 
     pub(super) fn push_stmt(&mut self, kind: TypedStmtKind, span: Span) -> Step<StmtId> {
-        match &kind {
-            TypedStmtKind::Let { ty, .. }
-            | TypedStmtKind::Const { ty, .. }
-            | TypedStmtKind::AssignLocal { target_ty: ty, .. }
-            | TypedStmtKind::AssignGlobal { target_ty: ty, .. } => self.charge_copy(ty, span)?,
-            _ => {}
+        if let TypedStmtKind::Let { ty, .. } | TypedStmtKind::Const { ty, .. } = &kind {
+            self.collect_shapes(ty);
         }
         self.typed_ast
             .try_push_stmt(TypedStmt { kind, span })
@@ -878,10 +903,108 @@ impl Lowerer<'_, '_> {
         self.refuse(node, &construct)
     }
 
-    /// [`refuse`](Self::refuse) naming the checker's type `t`.
+    /// [`refuse`](Self::refuse) naming the checker's type `t`. A type that
+    /// names a type the script declares is no new error: the declaration's
+    /// statement is refused, and its error is the root.
     pub(super) fn refuse_type(&mut self, node: Node, t: TypeId) -> Stop {
+        match self.outside(t) {
+            super::types::Outside::ScriptDeclaration => {
+                self.rooted_elsewhere = true;
+                return Stop::Refused;
+            }
+            super::types::Outside::Unsupplied(placeholder) => {
+                if let Some(stop) = self.refuse_unsupplied(node, placeholder) {
+                    return stop;
+                }
+            }
+            super::types::Outside::Circular(placeholder) => {
+                if let Some(stop) = self.refuse_circular(node, placeholder) {
+                    return stop;
+                }
+            }
+            super::types::Outside::Unexpressed => {}
+        }
         let construct = format!("the type `{}`", self.type_text(t));
         self.refuse(node, &construct)
+    }
+
+    /// The error at `node` of a type that names the type `placeholder`
+    /// stands for, which no supplied package declares (I-048): the type's
+    /// own name and its package, which the host must supply. `None` where
+    /// the placeholder stands for no such type.
+    fn refuse_unsupplied(&mut self, node: Node, placeholder: SymbolId) -> Option<Stop> {
+        let names = self.unsupplied_names(placeholder)?;
+        Some(self.refuse_unsupplied_type(node, &names))
+    }
+
+    /// The error at `node` of a type that no supplied package declares
+    /// (I-048), whose own name and package's `names` are, as a message
+    /// quotes them.
+    pub(super) fn refuse_unsupplied_type(&mut self, node: Node, names: &(String, String)) -> Stop {
+        let (own, package) = names;
+        let construct = format!("the type `{own}` of the package `{package}`");
+        match super::not_lowered(self.files, self.root, node, &construct) {
+            Ok(mut diagnostic) => {
+                diagnostic.message = format!(
+                    "{construct} cannot be compiled: the declaration of `{package}` was not supplied"
+                );
+                diagnostic.help = vec![format!(
+                    "the host must supply the declaration of `{package}` with the packages that use its types; no change of the script supplies it"
+                )];
+                self.refusals.push(diagnostic);
+                Stop::Refused
+            }
+            Err(failure) => Stop::Failed(failure),
+        }
+    }
+
+    /// The error at `node` of a type that names the circular alias that
+    /// `placeholder` stands for (an alias whose body names itself where
+    /// TypeScript resolves it at once, TS2456 in the rendered
+    /// declaration): TypeScript reads it as `any`, which has no type in
+    /// the tree (row `any-ban`). `None` where the placeholder stands for
+    /// no such alias.
+    fn refuse_circular(&mut self, node: Node, placeholder: SymbolId) -> Option<Stop> {
+        let name = text_of(self.ast.names.text(&self.checker.sym(placeholder).name));
+        let (own, package) = self
+            .library
+            .circular(&name)
+            .and_then(super::declared::quoted_names)?;
+        let construct = format!("the type `{own}` of the package `{package}`");
+        Some(
+            match super::not_lowered(self.files, self.root, node, &construct) {
+                Ok(mut diagnostic) => {
+                    diagnostic.message = format!(
+                        "{construct} cannot be compiled: it is an alias that refers to itself, which TypeScript reads as `any`"
+                    );
+                    diagnostic.help = vec![format!(
+                        "the declaration of `{package}` must give `{own}` a type that does not refer to itself at once; no change of the script gives it one"
+                    )];
+                    self.refusals.push(diagnostic);
+                    Stop::Refused
+                }
+                Err(failure) => Stop::Failed(failure),
+            },
+        )
+    }
+
+    /// The names of the type that `placeholder` stands for, as a refusal
+    /// quotes them: its own (the names of its namespaces before it) and
+    /// its package's, each shortened. A declaration's names are as long
+    /// as the declaration wrote, and a script names the type at each
+    /// refused use: they are read once per placeholder.
+    fn unsupplied_names(&mut self, placeholder: SymbolId) -> Option<Rc<(String, String)>> {
+        if let Some(names) = self.unsupplied_names.get(&placeholder) {
+            return names.clone();
+        }
+        let name = text_of(self.ast.names.text(&self.checker.sym(placeholder).name));
+        let names = self
+            .library
+            .unsupplied(&name)
+            .and_then(super::declared::quoted_names)
+            .map(Rc::new);
+        self.unsupplied_names.insert(placeholder, names.clone());
+        names
     }
 
     /// The checker's text of the type `t`, which it shortens, for a

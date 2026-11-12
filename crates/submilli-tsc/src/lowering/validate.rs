@@ -7,7 +7,8 @@
 //!   in their arena, and no node has two parents, so a walk of the tree
 //!   ends and visits each node once;
 //! - each node is of a kind the lowering produces, in the form it
-//!   produces it: a cast is a view through a bound; an optional chain is
+//!   produces it: `null` and `undefined` are of their own types; a cast
+//!   is a view through a bound; an optional chain is
 //!   a property read through one, of the chain's type; an array is the
 //!   packed rest arguments, the last argument of a call of a function or
 //!   method of the global scope that packs them, and such a call has one;
@@ -20,8 +21,9 @@
 //!   ([`Externals`]), a method call a method and a property read a property
 //!   it read there, and a call passes one argument per parameter,
 //!   a generic call one type argument per type parameter too;
-//! - every expression's type has its runtime test, and every array type
-//!   its shape;
+//! - every expression's type has its runtime test, and the type of every
+//!   expression and declaration that is structural (an object, an array,
+//!   a tuple, a union) its shape;
 //! - a call's authored arguments are expressions of the tree;
 //! - `break` and `continue` are inside a `while`, `return` inside a
 //!   function, and a local declaration inside one.
@@ -137,10 +139,21 @@ pub(super) fn validate(typed_ast: &TypedAst, externals: &Externals) -> Result<()
         in_function: false,
         depth: 0,
     };
+    for global in &typed_ast.globals {
+        validator.shaped(&global.ty, "a declaration's type has no shape")?;
+    }
     for statement in &typed_ast.top_level_statements {
         validator.statement(*statement, None)?;
     }
     for function in &typed_ast.functions {
+        for ty in function
+            .params
+            .iter()
+            .map(|param| &param.ty)
+            .chain(std::iter::once(&function.return_type))
+        {
+            validator.shaped(ty, "a declaration's type has no shape")?;
+        }
         validator.scopes.clear();
         validator.in_scope.clear();
         validator.scopes.push(Vec::new());
@@ -222,10 +235,16 @@ impl<'t> Validator<'t> {
                     }
                 }
             }
-            TypedStmtKind::Let { name, value, .. } | TypedStmtKind::Const { name, value, .. } => {
+            TypedStmtKind::Let {
+                name, ty, value, ..
+            }
+            | TypedStmtKind::Const {
+                name, ty, value, ..
+            } => {
                 if !self.in_function {
                     return Err(invalid("a local declaration outside a function"));
                 }
+                self.shaped(ty, "a declaration's type has no shape")?;
                 self.expression(*value, None)?;
                 self.declare(&name.name)?;
             }
@@ -307,19 +326,12 @@ impl<'t> Validator<'t> {
         {
             return Err(invalid("an expression's type has no runtime test"));
         }
-        if let Some(shape) = Shape::from_type(&expression.ty)
-            && !self.shapes.contains(&shape)
-        {
-            return Err(invalid("an expression's type has no shape"));
-        }
+        self.shaped(&expression.ty, "an expression's type has no shape")?;
         match &expression.kind {
             TypedExprKind::Number(_) | TypedExprKind::String(_) | TypedExprKind::Boolean(_) => {}
-            // A spliced default: an argument of a call into the global
-            // scope or of an intrinsic, of its own type.
+            // The value a script writes, or a spliced default: of its own
+            // type.
             TypedExprKind::Null | TypedExprKind::Undefined => {
-                if place != Place::Argument {
-                    return Err(invalid("`null` or `undefined` is no spliced default"));
-                }
                 let own = match expression.kind {
                     TypedExprKind::Null => Type::Null,
                     _ => Type::Undefined,
@@ -377,7 +389,10 @@ impl<'t> Validator<'t> {
             TypedExprKind::CallClosure { callee, args } => {
                 self.expression(*callee, Some(id))?;
                 let callee = self.typed_ast.try_expr(*callee).map_err(arena)?;
-                let Type::Function { params, .. } = &callee.ty else {
+                // A callee typed by an alias's label is the function type
+                // it names. (A script's binding has the checker's type, so
+                // a callee is never kept as an alias reference.)
+                let Type::Function { params, .. } = callee.ty.peel() else {
                     return Err(invalid("a closure call's callee is no function"));
                 };
                 self.arguments(id, params.len(), args.iter().copied())?;
@@ -419,12 +434,15 @@ impl<'t> Validator<'t> {
                 self.external_arguments(id, arities, args.iter().map(|arg| arg.expr))?;
             }
             TypedExprKind::IntrinsicCall { kind, args } => {
+                // `JSON.stringify` takes its value, and the replacer and
+                // the indent a call writes.
                 let params = match kind {
-                    Intrinsic::Assert => 2,
-                    Intrinsic::JsonParse | Intrinsic::JsonStringify => 1,
+                    Intrinsic::Assert => 2..=2,
+                    Intrinsic::JsonParse => 1..=1,
+                    Intrinsic::JsonStringify => 1..=3,
                     _ => return Err(invalid("an intrinsic the lowering does not produce")),
                 };
-                if params != args.len() {
+                if !params.contains(&args.len()) {
                     return Err(invalid("a call's arguments do not match its parameters"));
                 }
                 for arg in args {
@@ -548,6 +566,16 @@ impl<'t> Validator<'t> {
         }
         self.depth = self.depth.saturating_sub(1);
         Ok(())
+    }
+
+    /// The structural type `ty` (an object, an array, a tuple, a union)
+    /// has its shape among the tree's: the back end's representation of
+    /// its values.
+    fn shaped(&self, ty: &Type, defect: &str) -> Result<(), CompilerFailure> {
+        match Shape::from_type(ty) {
+            Some(shape) if !self.shapes.contains(&shape) => Err(invalid(defect)),
+            _ => Ok(()),
+        }
     }
 
     /// The arguments `args` of the call `call` of a function of the tree

@@ -19,21 +19,37 @@
 //! (`TypedChainPart::Constraint`), or, for a constant, the plain read,
 //! which it equals (a bound holds no `null` or `undefined`).
 //!
-//! A read has the type its declaration gives it; one the checker typed
-//! otherwise (a narrowing) is outside the subset, as a narrowed read of a
-//! script's binding is (D-157).
+//! A read has the type the checker gives the member it reads (the
+//! declaration's, at the receiver's type arguments); one the checker
+//! typed otherwise (a narrowing) is outside the subset, as a narrowed
+//! read of a script's binding is (D-157).
 
 use submilli_tsc_contract::typed_ast::{TypedChainPart, TypedExprKind};
-use submilli_tsc_contract::{
-    Dispatch, PropertySig, Type, TypeKind, TypeSymbol, ValueKind, ValueSymbol,
-};
+use submilli_tsc_contract::{Dispatch, Type, TypeKind, TypeSymbol, ValueKind, ValueSymbol};
 
-use super::declared::{InterfaceMember, MemberKind};
+use super::declared::{InterfaceMember, Kept, MemberKind, TypeDeclaration};
 use super::script::{Lowerer, Step};
-use crate::prelude::{Node, SymbolId, SyntaxKind, TypeFlags, is_entity_name_expression};
+use crate::prelude::{
+    Node, SymbolId, SyntaxKind, TypeData, TypeFlags, TypeId, is_entity_name_expression,
+};
 use crate::sources::text_of;
 
-impl Lowerer<'_, '_> {
+/// Why a member read from a receiver is not one interface's own member
+/// for every value of the receiver
+/// ([`Lowerer::member_not_of_one_interface`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NotOneInterface {
+    /// The receiver's type is a union whose members do not all have it
+    /// from one interface.
+    Union,
+    /// More than one interface declares it (an intersection's member).
+    Intersection,
+    /// The receiver is no instance of the interface that declares it: an
+    /// object type, a class or a tuple.
+    ObjectType,
+}
+
+impl<'l> Lowerer<'l, '_> {
     /// A read of the name `node`, which resolved to `symbol`, a name the
     /// script does not declare: a `let` or `const` of the global scope. A
     /// function, a namespace and an intrinsic are named by a call or a
@@ -45,13 +61,16 @@ impl Lowerer<'_, '_> {
     ) -> Step<(TypedExprKind, Type)> {
         // An intrinsic is the internal file's, which no declaration
         // stands behind.
-        let Some(value) = self.declared_value(node, symbol)? else {
+        let Some(value) = self.declared_value(symbol) else {
             return Err(self.refuse_reference(node));
         };
-        let (ValueKind::Let { ty, .. } | ValueKind::Const { ty, .. }) = &value.kind else {
+        let (ValueKind::Let { ty: declared, .. } | ValueKind::Const { ty: declared, .. }) =
+            &value.kind
+        else {
             return Err(self.refuse_reference(node));
         };
-        let ty = self.declared_read_type(node, symbol, ty)?;
+        let ty = self.declared_read_type(node, symbol)?;
+        let ty = self.value_type(node, declared, ty)?;
         self.global_reference(value, node, ty)
     }
 
@@ -64,8 +83,6 @@ impl Lowerer<'_, '_> {
         ty: Type,
     ) -> Step<(TypedExprKind, Type)> {
         let name = self.ident(name)?;
-        // The declaration's name, which the script may not spell.
-        self.charge_text(value.mangled_name.as_str(), name.span)?;
         self.externals.values.insert(value.mangled_name.clone());
         Ok((
             TypedExprKind::GlobalRef {
@@ -101,22 +118,28 @@ impl Lowerer<'_, '_> {
         if node.question_dot_token(ast).is_some() {
             return self.lower_constraint_chain(node, member);
         }
-        if let Some(value) = self.declared_value(node, member)? {
+        if let Some(value) = self.declared_value(member) {
             // A member of a namespace or of a package's namespace binding
             // is named: its left side has no value and no effect.
-            let (true, ValueKind::Let { ty, .. } | ValueKind::Const { ty, .. }) =
+            let (true, ValueKind::Let { ty: declared, .. } | ValueKind::Const { ty: declared, .. }) =
                 (is_entity_name_expression(ast, left), &value.kind)
             else {
                 return Err(self.refuse_member(node, "the reference to"));
             };
-            let ty = self.declared_read_type(node, member, ty)?;
+            let ty = self.declared_read_type(node, member)?;
+            let ty = self.value_type(node, declared, ty)?;
             return self.global_reference(value, name, ty);
         }
-        match self.interface_member(node, member)? {
+        // A member that is not one interface's own for every value of the
+        // receiver is decided by the value (INT-006).
+        if let Some(why) = self.member_not_of_one_interface(left, member) {
+            return Err(self.refuse_member_not_of_one_interface(node, why));
+        }
+        match self.interface_member(member) {
             Some(InterfaceMember {
                 owner,
-                kind: MemberKind::Property(property),
-            }) => self.lower_interface_property(node, member, owner, property),
+                kind: MemberKind::Property(_),
+            }) => self.lower_interface_property(node, member, owner),
             // A method is called, not read (INT-006 lowers a bound method).
             Some(InterfaceMember {
                 kind: MemberKind::Method(..),
@@ -131,15 +154,14 @@ impl Lowerer<'_, '_> {
         }
     }
 
-    /// The read `node` (`a.p`) of the property `property`, the member
-    /// `member`, of the interface `owner` of the global scope, by the
+    /// The read `node` (`a.p`) of the property that the member `member`
+    /// is, of the interface `owner` of the global scope, by the
     /// interface's dispatch (see the module documentation).
     fn lower_interface_property(
         &mut self,
         node: Node,
         member: SymbolId,
         owner: &TypeSymbol,
-        property: &PropertySig,
     ) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
         // A defence: a member's owner is an interface (`declared`).
@@ -147,12 +169,10 @@ impl Lowerer<'_, '_> {
             return Err(self.refuse_kind(node));
         };
         let (receiver, _) = self.lower_receiver(node.expression(ast))?;
-        let ty = self.declared_read_type(node, member, &property.ty)?;
+        let ty = self.declared_read_type(node, member)?;
         let name = self.ident(node.name(ast))?;
         let kind = match read {
             PropertyRead::Getter | PropertyRead::Constant => {
-                // The interface's name, which the script may not spell.
-                self.charge_text(owner.mangled_name.as_str(), name.span)?;
                 let key = (owner.mangled_name.clone(), name.name.clone());
                 if read == PropertyRead::Constant {
                     self.externals.constants.insert(key);
@@ -171,6 +191,146 @@ impl Lowerer<'_, '_> {
             }
         };
         Ok((kind, ty))
+    }
+
+    /// Whether the member `member` read from the value `receiver` is one
+    /// interface's own member for every value TypeScript lets the
+    /// receiver hold (`None`), or why not: each type the receiver may be
+    /// (each member of a union of its apparent type) is an instance of
+    /// the interface of the global scope that declares the member there
+    /// (or the member is `Object`'s, which every value has), by
+    /// TypeScript's base types ([`Self::is_instance_of`]: a tuple is an
+    /// `Array`). A member of an object type that only names an
+    /// interface's members (`Pick<String, "length">`, an intersection with
+    /// an interface) or of a class is the object's own, and a member that
+    /// more than one interface declares (an intersection's) is none's
+    /// alone: what
+    /// TypeScript reads there is decided by the value, and INT-006 lowers
+    /// it. A member that no interface declares is the caller's to refuse.
+    pub(super) fn member_not_of_one_interface(
+        &mut self,
+        receiver: Node,
+        member: SymbolId,
+    ) -> Option<NotOneInterface> {
+        // A defence: the check records the type of every receiver.
+        let Some(receiver_ty) = self
+            .checker
+            .typed_facts()
+            .expression(receiver)
+            .map(|facts| facts.ty)
+        else {
+            return Some(NotOneInterface::ObjectType);
+        };
+        let apparent = self.checker.get_apparent_type_exported(receiver_ty);
+        let TypeData::Union(union) = &self.checker.ty(apparent).data else {
+            if self.is_member_of_several_interfaces(member) {
+                return Some(NotOneInterface::Intersection);
+            }
+            let found = self.interface_member(member)?;
+            return (!self.is_instance_of(apparent, found.owner))
+                .then_some(NotOneInterface::ObjectType);
+        };
+        let constituents: Vec<TypeId> = union.union_or_intersection.types.to_vec();
+        let name = text_of(self.ast.names.text(&self.checker.sym(member).name));
+        let mut owner: Option<&'l TypeSymbol> = None;
+        for constituent in constituents {
+            let apparent = self.checker.get_apparent_type_exported(constituent);
+            let property = self.checker.get_property_of_type_exported(apparent, &name);
+            // A defence: a member that a type of the union lacks
+            // (`undefined`'s) passes the check only under an optional
+            // chain, which is refused before this (and a nil symbol must
+            // not reach the checker's symbol table).
+            if property.is_nil() {
+                return Some(NotOneInterface::Union);
+            }
+            let Some(found) = self.interface_member(property) else {
+                return Some(NotOneInterface::Union);
+            };
+            if !self.is_instance_of(apparent, found.owner) {
+                return Some(NotOneInterface::Union);
+            }
+            match owner {
+                None => owner = Some(found.owner),
+                Some(first) if first.mangled_name == found.owner.mangled_name => {}
+                Some(_) => return Some(NotOneInterface::Union),
+            }
+        }
+        None
+    }
+
+    /// Whether `apparent`, the checker's apparent type of a receiver (no
+    /// union), is an instance of the interface `owner` of the global
+    /// scope, whose member it reads: the interface itself, the read-only
+    /// view of the prelude's collection `owner` is, or a type whose base
+    /// types (TypeScript's: an interface's `extends`, a tuple's `Array`)
+    /// lead to one of them; any value has the members of the prelude's
+    /// `Object`. The base types are finite, and each is looked at once.
+    fn is_instance_of(&mut self, apparent: TypeId, owner: &TypeSymbol) -> bool {
+        if owner.mangled_name == submilli_tsc_contract::mangle::prelude("Object") {
+            return true;
+        }
+        let mut pending = vec![apparent];
+        let mut seen: rustc_hash::FxHashSet<TypeId> = rustc_hash::FxHashSet::default();
+        while let Some(t) = pending.pop() {
+            // A reference is an instance of its target.
+            let t = match &self.checker.ty(t).data {
+                TypeData::TypeReference(reference) => reference.object.target,
+                _ => t,
+            };
+            if !seen.insert(t) {
+                continue;
+            }
+            if self.declares(t, owner) {
+                return true;
+            }
+            pending.extend(self.checker.get_base_types(t));
+        }
+        false
+    }
+
+    /// Whether `t` is declared as the interface `owner`, or as the
+    /// read-only view of the prelude's collection `owner` is.
+    fn declares(&mut self, t: TypeId, owner: &TypeSymbol) -> bool {
+        let symbol = self.checker.ty(t).symbol;
+        if symbol.is_nil() {
+            return false;
+        }
+        let viewed = |lowerer: &Self, collection: &str| {
+            lowerer
+                .library
+                .prelude_type(collection)
+                .is_some_and(|viewed| viewed.mangled_name == owner.mangled_name)
+        };
+        match self.type_declaration(symbol) {
+            // The prelude's alias of a read-only view (`ReadonlyMap`),
+            // which the internal file declares as an interface, is its
+            // collection's.
+            TypeDeclaration::Declared(entry, package) => {
+                entry.mangled_name == owner.mangled_name
+                    || (package == submilli_tsc_contract::mangle::PRELUDE_PACKAGE
+                        && crate::global_scope::viewed_collection(&entry.name)
+                            .is_some_and(|collection| viewed(self, collection)))
+            }
+            TypeDeclaration::View(collection) => viewed(self, collection),
+            TypeDeclaration::Script | TypeDeclaration::Unrendered => false,
+        }
+    }
+
+    /// The refusal of `node`, a member that is not one interface's own
+    /// for every value of the receiver (or a call of one, see
+    /// [`Self::member_not_of_one_interface`]), which INT-006 lowers.
+    pub(super) fn refuse_member_not_of_one_interface(
+        &mut self,
+        node: Node,
+        why: NotOneInterface,
+    ) -> super::script::Stop {
+        let of = match why {
+            NotOneInterface::Union => "a union of types",
+            NotOneInterface::Intersection => "an intersection of types",
+            NotOneInterface::ObjectType => "an object type",
+        };
+        let construct = format!("the member `{}` of {of}", self.source_text(node));
+        self.refuse(node, &construct)
     }
 
     /// The STC0025 error of the member `node`: "`what` `a.b`".
@@ -208,19 +368,28 @@ impl Lowerer<'_, '_> {
                     .flags
                     .intersects(TypeFlags::TYPE_PARAMETER)
             });
-        let property = match self.interface_member(node, member)? {
+        // Only a chain through a bound is lowered.
+        if parameter.is_none() {
+            return Err(self.refuse(node, "an optional chain"));
+        }
+        // A member of a bound that is a union or an object type is decided
+        // by the value, as any receiver's.
+        if let Some(why) = self.member_not_of_one_interface(left, member) {
+            return Err(self.refuse_member_not_of_one_interface(node, why));
+        }
+        let property = match self.interface_member(member) {
             Some(InterfaceMember {
                 owner,
-                kind: MemberKind::Property(property),
-            }) => Some((owner, property)),
+                kind: MemberKind::Property(_),
+            }) => Some(owner),
             _ => None,
         };
-        let (Some(parameter), Some((owner, property))) = (parameter, property) else {
+        let (Some(parameter), Some(owner)) = (parameter, property) else {
             return Err(self.refuse(node, "an optional chain"));
         };
         let read = PropertyRead::of(owner);
         if read == Some(PropertyRead::Constant) {
-            return self.lower_interface_property(node, member, owner, property);
+            return self.lower_interface_property(node, member, owner);
         }
         let (base, base_ty) = self.lower_expression(left)?;
         // The contract counts each part of a chain as a level of the
@@ -236,16 +405,11 @@ impl Lowerer<'_, '_> {
         self.leave();
         deeper?;
         let refined = self.refined_by_bound(left, parameter, base_ty)?;
-        let result_ty = self.declared_read_type(node, member, &property.ty)?;
+        let result_ty = self.declared_read_type(node, member)?;
         let name = self.ident(node.name(ast))?;
         let span = name.span;
-        // Kept by the parts.
-        self.charge_copy(&refined, span)?;
-        self.charge_copy(&result_ty, span)?;
         let read = match read {
             Some(PropertyRead::Getter) => {
-                // The interface's name, which the script may not spell.
-                self.charge_text(owner.mangled_name.as_str(), span)?;
                 self.externals
                     .properties
                     .insert((owner.mangled_name.clone(), name.name.clone()));
@@ -281,46 +445,55 @@ impl Lowerer<'_, '_> {
     }
 
     /// The type of the read `node` of `symbol`, which the checker
-    /// recorded, where the declaration of what it reads gives `declared`.
-    /// A read the checker typed otherwise than the symbol is narrowed, and
-    /// outside the subset (D-157). One it typed as the symbol, where the
-    /// lowering of that type is not the declaration's, has a declared
-    /// type the lowering does not express yet (INT-005): a type alias,
-    /// which the checker resolves, or a form the rendered declaration
-    /// does not keep (a refinement, a read-only view of a primitive,
-    /// `-0`).
-    fn declared_read_type(&mut self, node: Node, symbol: SymbolId, declared: &Type) -> Step<Type> {
-        let ty = self.recorded_type(node)?;
-        if ty == *declared {
-            return Ok(ty);
-        }
+    /// recorded. A read the checker typed otherwise than the symbol is
+    /// narrowed, and outside the subset (D-157).
+    fn declared_read_type(&mut self, node: Node, symbol: SymbolId) -> Step<Type> {
         let recorded = self
             .checker
             .typed_facts()
             .expression(node)
             .map(|facts| facts.ty);
-        let declared_by_checker = self.checker.get_type_of_symbol(symbol);
-        if recorded == Some(declared_by_checker) {
-            let construct = self.declared_type_phrase(node, declared);
-            return Err(self.refuse(node, &construct));
+        let declared = self.checker.get_type_of_symbol(symbol);
+        if recorded == Some(declared) {
+            return self.recorded_type(node);
         }
         let text = self.source_text(node);
         // The checker's own text of the two types, which it shortens.
         let note = format!(
             "the type checker narrows `{text}` to `{}` here; it is declared `{}`",
             self.recorded_text(node),
-            self.type_text(declared_by_checker)
+            self.type_text(declared)
         );
         Err(self.refuse_with_note(node, &format!("the narrowing of `{text}`"), note))
     }
 
-    /// The STC0025 phrase of the read or call `node` whose declaration
-    /// gives the type `declared`, which is not the lowering of the
-    /// checker's: "the type alias `<name>`", or "the declared type of
-    /// `<node>`".
-    pub(super) fn declared_type_phrase(&self, node: Node, declared: &Type) -> String {
-        alias_phrase(declared)
-            .unwrap_or_else(|| format!("the declared type of `{}`", self.source_text(node)))
+    /// The type of the value at `node` that a declaration types as
+    /// `declared` and the checker as `recorded`: the checker's, but, where
+    /// the declaration holds a refinement or a reference to an alias
+    /// ([`Library::kept`](super::declared::Library)), the declaration's,
+    /// with each refinement as the type it refines to. That is what the
+    /// back end keeps the value as (a refinement of `unknown` to `number`
+    /// is a number, a reference to an alias a reference), and a value of
+    /// it is one of the type TypeScript reads the declaration as (the
+    /// refinement's original, the alias's type). A form that is no type
+    /// of the scope is refused as the type itself is where a declaration
+    /// names it outside a refinement.
+    pub(super) fn value_type(
+        &mut self,
+        node: Node,
+        declared: &'l Type,
+        recorded: Type,
+    ) -> Step<Type> {
+        match self.library.kept(declared) {
+            Kept::AsChecked => Ok(recorded),
+            Kept::AsDeclared(refined) => Ok(kept_form(refined)),
+            Kept::Unsupplied(names) => Err(self.refuse_unsupplied_type(node, &names)),
+            Kept::Error => Err(self.refuse(node, "the type `any`")),
+            Kept::Unwritten => Err(self.refuse(
+                node,
+                "a value that its declaration keeps as a type no value has",
+            )),
+        }
     }
 
     /// The source text of `node`, from its first token, shortened
@@ -333,17 +506,6 @@ impl Lowerer<'_, '_> {
             .and_then(|(start, end)| text.get(start..end))
             .map(|text| shortened(&text_of(text)))
             .unwrap_or_default()
-    }
-}
-
-/// The STC0025 phrase of the declared type `declared` when it is named by
-/// a type alias: "the type alias `<name>`".
-fn alias_phrase(declared: &Type) -> Option<String> {
-    match declared {
-        Type::Alias { name, .. } | Type::AliasRef { name, .. } => {
-            Some(format!("the type alias `{}`", shortened(name)))
-        }
-        _ => None,
     }
 }
 
@@ -394,5 +556,14 @@ impl PropertyRead {
             | TypeKind::Alias { .. }
             | TypeKind::Class { .. } => None,
         }
+    }
+}
+
+/// `ty` with each refinement in it as the type it refines to. The
+/// recursion is as deep as the type, which has passed the type limits.
+fn kept_form(ty: &Type) -> Type {
+    match ty {
+        Type::Refined { ty, .. } => kept_form(ty),
+        other => submilli_tsc_contract::type_size::map_children_infallible(other, kept_form),
     }
 }

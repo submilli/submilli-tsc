@@ -17,9 +17,14 @@
 //! (`declared`, `calls`, `members`): its imports of packages, the values and
 //! functions of the prelude, the host packages and the standard library,
 //! the methods and properties of their interfaces, the intrinsics, and the
-//! script's generic functions (D-177). Everything else, and every read the
-//! checker narrowed, is a lowering error at the construct (STC0025, row
-//! `not-lowered`, D-157). A package's statements are each STC0025 until
+//! script's generic functions (D-177). INT-005 lowers the types that need
+//! no declaration of the script (`types`, `structures`, `named`, D-199):
+//! the structural types, the interfaces, classes, enums and aliases of the
+//! global scope with their type arguments, and a type parameter's
+//! operators, with the runtime test of each (`interfaces`,
+//! `runtime_tests`) and the shapes of a declaration's types. Everything
+//! else, and every read the checker narrowed, is a lowering error at the
+//! construct (STC0025, row `not-lowered`, D-157). A package's statements are each STC0025 until
 //! INT-007 lowers a package (D-154). Every produced tree passes the
 //! validator (`validate`) before it is returned. The lowering keeps two
 //! limits of its own, which are the contract's measures of a typed AST:
@@ -51,9 +56,13 @@ mod declared;
 mod expressions;
 mod interfaces;
 mod members;
+mod named;
 mod runtime_tests;
 mod script;
 mod statements;
+mod structures;
+#[cfg(test)]
+mod sweep_tests;
 #[cfg(test)]
 mod tests;
 mod types;
@@ -86,8 +95,7 @@ pub(crate) enum Unit {
 ///
 /// An internal failure for a node whose range does not fit its file or a
 /// produced tree the validator rejects, and a limit for a tree taller than
-/// the typed tree's height, a type past the type limits, or copies past
-/// the lowering's budget.
+/// the typed tree's height or a type past the type limits.
 pub(crate) fn lower(
     pool: &mut CheckerPool<'_>,
     files: &Files<'_>,

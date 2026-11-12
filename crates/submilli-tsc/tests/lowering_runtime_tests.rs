@@ -1,0 +1,2074 @@
+//! The runtime tests, the class tables and the shapes of the types the
+//! type lowering produces (INT-005), the values that satisfy an interface
+//! beside an object (its carriers, decided by TypeScript's assignability),
+//! the limits of a type and of the tables, and what INT-014 left to the
+//! type lowering: a rest parameter of named element types, a method of a
+//! generic interface, `JSON.stringify`'s replacer and indent, and a member
+//! through a bound that is itself a type parameter.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+
+mod common;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+
+use common::runtime;
+use submilli_tsc::SyntaxTree;
+use submilli_tsc::compile::{typecheck_checked, typecheck_to_typed_ast};
+use submilli_tsc::typechecker::infer::infer_with_transitive_checked;
+use submilli_tsc_contract::compiler_error::CompilerFailure;
+use submilli_tsc_contract::typed_ast::{
+    FieldNarrowingTest, GenericArgument, InstanceTypeContext, InterfaceCarrier,
+    InterfaceNarrowingTest, Intrinsic, TypedArrayElement, TypedExpr, TypedExprKind,
+};
+use submilli_tsc_contract::types::LiteralF64;
+use submilli_tsc_contract::{
+    ClassExtends, Diagnostic, Dispatch, ExprId, FieldSig, FileId, GenericParameters, MangledName,
+    MethodSig, ObjectField, Package, PackageDeclaration, Param, PropertySig, Shape, Span, Type,
+    TypeKind, TypeSymbol, TypedAst, ValueKind, ValueSymbol, Visibility, mangle,
+};
+
+const FILE: FileId = FileId(4);
+
+/// The typed AST of `source`, which must lower.
+fn lowered(source: &str) -> TypedAst {
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    assert!(diagnostics.is_empty(), "{source}\n{diagnostics:#?}");
+    typed_ast
+}
+
+/// The typed AST and the diagnostics of the script `source` inferred with
+/// the runtime's declarations and `extra`.
+fn inferred_with(source: &str, extra: &[PackageDeclaration]) -> (TypedAst, Vec<Diagnostic>) {
+    try_inferred_with(source, extra).unwrap_or_else(|failure| panic!("{source}\n{failure:?}"))
+}
+
+fn try_inferred_with(
+    source: &str,
+    extra: &[PackageDeclaration],
+) -> Result<(TypedAst, Vec<Diagnostic>), CompilerFailure> {
+    let (tree, diagnostics) = SyntaxTree::parse(source, FILE).unwrap();
+    assert_eq!(diagnostics, []);
+    let all: Vec<PackageDeclaration> = runtime().into_iter().chain(extra.iter().cloned()).collect();
+    let refs: Vec<&PackageDeclaration> = all.iter().collect();
+    match infer_with_transitive_checked(source, "main", &tree, &refs, &[]) {
+        Ok(inferred) => Ok(inferred),
+        Err(error) => Err(error
+            .fatal
+            .unwrap_or_else(|| panic!("{:?}", error.diagnostics))),
+    }
+}
+
+/// The typed AST of `source` over `extra`, which must lower.
+fn lowered_with(source: &str, extra: &[PackageDeclaration]) -> TypedAst {
+    let (typed_ast, diagnostics) = inferred_with(source, extra);
+    assert_eq!(diagnostics, [], "{source}");
+    typed_ast
+}
+
+/// The limit `source` fails with.
+fn limit_of(source: &str) -> String {
+    match typecheck_checked(source, FILE).unwrap_err().fatal {
+        Some(CompilerFailure::Limit { message, .. }) => message,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Every expression of `typed_ast`, in the order it was pushed.
+fn expressions(typed_ast: &TypedAst) -> Vec<&TypedExpr> {
+    (0..typed_ast.exprs_len())
+        .map(|index| {
+            typed_ast
+                .try_expr(ExprId(u32::try_from(index).unwrap()))
+                .unwrap()
+        })
+        .collect()
+}
+
+/// The one expression of `typed_ast` that `pick` takes.
+fn only<'t, T>(typed_ast: &'t TypedAst, pick: impl Fn(&'t TypedExpr) -> Option<T>) -> T {
+    let mut found: Vec<T> = expressions(typed_ast)
+        .into_iter()
+        .filter_map(pick)
+        .collect();
+    assert_eq!(found.len(), 1, "{:#?}", expressions(typed_ast));
+    found.remove(0)
+}
+
+fn array_of(element: Type) -> Type {
+    Type::Array(Box::new(element))
+}
+
+fn field(ty: Type) -> ObjectField {
+    ObjectField {
+        ty,
+        optional: false,
+        readonly: false,
+        method: false,
+    }
+}
+
+fn object(fields: Vec<(&str, ObjectField)>) -> Type {
+    Type::Object {
+        fields: fields
+            .into_iter()
+            .map(|(name, field)| (name.to_string(), field))
+            .collect(),
+        index: None,
+    }
+}
+
+fn function(params: Vec<Type>, ret: Type) -> Type {
+    Type::Function {
+        params,
+        optional: 0,
+        ret: Box::new(ret),
+        predicate: None,
+        has_rest: false,
+    }
+}
+
+fn prelude_interface(name: &str, args: Vec<Type>) -> Type {
+    Type::InterfaceRef {
+        mangled: mangle::prelude(name),
+        package: Package::prelude(),
+        name: name.to_string(),
+        args,
+    }
+}
+
+fn prelude_class(name: &str) -> Type {
+    Type::ClassRef {
+        mangled: mangle::prelude(name),
+        package: Package::prelude(),
+        name: name.to_string(),
+        args: Vec::new(),
+    }
+}
+
+fn shape(ty: &Type) -> FieldNarrowingTest {
+    FieldNarrowingTest::Shape(ty.clone())
+}
+
+/// The runtime test of the interface `reference` in `typed_ast`.
+fn interface_test<'t>(typed_ast: &'t TypedAst, reference: &Type) -> &'t InterfaceNarrowingTest {
+    match typed_ast.runtime_type_tests.get(reference) {
+        Some(FieldNarrowingTest::Interface(test)) => test,
+        other => panic!("{reference}: {other:#?}"),
+    }
+}
+
+// ---------------------------------------------------------------------
+// A caller's package of interfaces, enums, aliases and classes
+// ---------------------------------------------------------------------
+
+const KIT: &str = "@acme/kit";
+
+fn kit_name(name: &str) -> MangledName {
+    mangle::package_symbol(KIT, name)
+}
+
+fn type_symbol(name: &str, kind: TypeKind) -> (String, TypeSymbol) {
+    (
+        name.to_string(),
+        TypeSymbol {
+            name: name.to_string(),
+            mangled_name: kit_name(name),
+            declaration_span: Span::at(FileId(0)),
+            kind,
+        },
+    )
+}
+
+fn method(params: Vec<Param>, ret: Type) -> MethodSig {
+    MethodSig {
+        optional: false,
+        generics: GenericParameters::default(),
+        params,
+        ret,
+        predicate: None,
+        doc: None,
+    }
+}
+
+fn property(ty: Type, optional: bool) -> PropertySig {
+    PropertySig {
+        ty,
+        readonly: false,
+        optional,
+        intrinsic: false,
+        doc: None,
+    }
+}
+
+/// An interface of `@acme/kit`, dispatched through a vtable.
+fn interface(
+    name: &str,
+    generics: Vec<&str>,
+    methods: Vec<(&str, MethodSig)>,
+    properties: Vec<(&str, PropertySig)>,
+) -> (String, TypeSymbol) {
+    type_symbol(
+        name,
+        TypeKind::Interface {
+            generics: GenericParameters::unconstrained(
+                generics.into_iter().map(str::to_string).collect(),
+            ),
+            methods: methods
+                .into_iter()
+                .map(|(name, sig)| (name.to_string(), sig))
+                .collect(),
+            properties: properties
+                .into_iter()
+                .map(|(name, property)| (name.to_string(), property))
+                .collect(),
+            index: None,
+            dispatch: Dispatch::VTable,
+            doc: None,
+        },
+    )
+}
+
+fn kit_ref(name: &str, args: Vec<Type>) -> Type {
+    Type::InterfaceRef {
+        mangled: kit_name(name),
+        package: Package(KIT.to_string()),
+        name: name.to_string(),
+        args,
+    }
+}
+
+fn class_ref(name: &str, args: Vec<Type>) -> Type {
+    Type::ClassRef {
+        mangled: kit_name(name),
+        package: Package(KIT.to_string()),
+        name: name.to_string(),
+        args,
+    }
+}
+
+fn class_field(ty: Type) -> FieldSig {
+    FieldSig {
+        ty,
+        visibility: Visibility::Public,
+        readonly: false,
+        optional: false,
+        method: false,
+        doc: None,
+    }
+}
+
+fn class(
+    name: &str,
+    generics: Vec<&str>,
+    fields: Vec<(&str, Type)>,
+    extends: Option<ClassExtends>,
+) -> (String, TypeSymbol) {
+    type_symbol(
+        name,
+        TypeKind::Class {
+            generics: GenericParameters::unconstrained(
+                generics.into_iter().map(str::to_string).collect(),
+            ),
+            fields: fields
+                .into_iter()
+                .map(|(name, ty)| (name.to_string(), class_field(ty)))
+                .collect(),
+            narrowing_checks: BTreeMap::new(),
+            methods: BTreeMap::new(),
+            method_visibility: BTreeMap::new(),
+            accessors: Vec::new(),
+            constructor: Vec::new(),
+            constructor_visibility: Visibility::Public,
+            statics: BTreeMap::new(),
+            static_visibility: BTreeMap::new(),
+            static_fields: BTreeMap::new(),
+            extends,
+            implements: Vec::new(),
+            doc: None,
+        },
+    )
+}
+
+fn constant(name: &str, ty: Type) -> (String, ValueSymbol) {
+    (
+        name.to_string(),
+        ValueSymbol {
+            name: name.to_string(),
+            mangled_name: kit_name(name),
+            declaration_span: Span::at(FileId(0)),
+            kind: ValueKind::Const { ty, doc: None },
+        },
+    )
+}
+
+fn var(name: &str) -> Type {
+    Type::TypeVar(name.to_string())
+}
+
+/// `@acme/kit`: interfaces that a primitive or a collection satisfies or
+/// does not, a generic one, two that name each other, enums, a recursive
+/// alias and classes, with a constant of each, so that a script has values
+/// of them.
+fn kit() -> PackageDeclaration {
+    let mut declaration = PackageDeclaration::with_package(KIT);
+    declaration.types.extend(kit_interfaces());
+    declaration.types.extend(kit_other_types());
+    declaration.values.extend(kit_values());
+    declaration
+}
+
+/// `Printable`: a member that every value has, from `Object`.
+fn printable_interface() -> (String, TypeSymbol) {
+    interface(
+        "Printable",
+        Vec::new(),
+        vec![("toString", method(Vec::new(), Type::String))],
+        Vec::new(),
+    )
+}
+
+/// `Grows<T>`: a member typed by an alias that names itself at an array of
+/// its argument, beside a member an array has.
+fn grows_interface() -> (String, TypeSymbol) {
+    interface(
+        "Grows",
+        vec!["T"],
+        vec![(
+            "at",
+            method(vec![Param::new("index", Type::Number)], Type::Unknown),
+        )],
+        vec![(
+            "grow",
+            property(
+                Type::AliasRef {
+                    mangled: kit_name("Grow"),
+                    package: Package(KIT.to_string()),
+                    name: "Grow".to_string(),
+                    args: vec![Type::String],
+                },
+                true,
+            ),
+        )],
+    )
+}
+
+/// `Wraps`: `at` gives a string, and two members are of one alias at two
+/// string literal types, each of which an array's element may be.
+fn wraps_interface() -> (String, TypeSymbol) {
+    let wrap = |of: &str| Type::AliasRef {
+        mangled: kit_name("Wrap"),
+        package: Package(KIT.to_string()),
+        name: "Wrap".to_string(),
+        args: vec![Type::StringLiteral(of.to_string())],
+    };
+    interface(
+        "Wraps",
+        Vec::new(),
+        vec![(
+            "at",
+            method(
+                vec![Param::new("index", Type::Number)],
+                Type::union(vec![Type::String, Type::Undefined]),
+            ),
+        )],
+        vec![
+            ("first", property(wrap("a"), true)),
+            ("second", property(wrap("b"), true)),
+        ],
+    )
+}
+
+/// `Loose`: a required member a string has, with an optional property
+/// and an optional method that nothing has.
+fn loose_interface() -> (String, TypeSymbol) {
+    interface(
+        "Loose",
+        Vec::new(),
+        vec![(
+            "extra",
+            MethodSig {
+                optional: true,
+                ..method(Vec::new(), Type::Number)
+            },
+        )],
+        vec![
+            ("length", property(Type::Number, false)),
+            ("more", property(Type::Number, true)),
+        ],
+    )
+}
+
+/// The interfaces of `@acme/kit`.
+fn kit_interfaces() -> Vec<(String, TypeSymbol)> {
+    let maybe_string = Type::union(vec![Type::String, Type::Undefined]);
+    vec![
+        // A required member no carrier's interface has.
+        interface(
+            "Tool",
+            Vec::new(),
+            vec![(
+                "run",
+                method(vec![Param::new("n", Type::Number)], Type::Number),
+            )],
+            vec![("level", property(Type::Number, false))],
+        ),
+        // `length`, which a string, an array and a byte array have.
+        interface(
+            "Sized",
+            Vec::new(),
+            Vec::new(),
+            vec![("length", property(Type::Number, false))],
+        ),
+        // `at`, which an array has by its element type.
+        interface(
+            "Named",
+            Vec::new(),
+            vec![(
+                "at",
+                method(vec![Param::new("index", Type::Number)], maybe_string),
+            )],
+            Vec::new(),
+        ),
+        // `toFixed`, which a number has.
+        interface(
+            "Fixed",
+            Vec::new(),
+            vec![(
+                "toFixed",
+                method(vec![Param::optional("digits", Type::Number)], Type::String),
+            )],
+            Vec::new(),
+        ),
+        // Every member optional: one a string has, and one nothing has.
+        interface(
+            "Opt",
+            Vec::new(),
+            Vec::new(),
+            vec![("length", property(Type::Number, true))],
+        ),
+        interface(
+            "Hint",
+            Vec::new(),
+            Vec::new(),
+            vec![("hint", property(Type::String, true))],
+        ),
+        loose_interface(),
+        printable_interface(),
+        grows_interface(),
+        wraps_interface(),
+        // A generic interface, and one whose member names another.
+        interface(
+            "Box",
+            vec!["T"],
+            vec![("get", method(Vec::new(), var("T")))],
+            vec![("held", property(var("T"), false))],
+        ),
+        interface(
+            "Pair",
+            Vec::new(),
+            Vec::new(),
+            vec![
+                ("tool", property(kit_ref("Tool", Vec::new()), false)),
+                ("sized", property(kit_ref("Sized", Vec::new()), true)),
+            ],
+        ),
+        // Two interfaces that name each other.
+        interface(
+            "Even",
+            Vec::new(),
+            Vec::new(),
+            vec![("odd", property(kit_ref("Odd", Vec::new()), true))],
+        ),
+        interface(
+            "Odd",
+            Vec::new(),
+            Vec::new(),
+            vec![("even", property(kit_ref("Even", Vec::new()), false))],
+        ),
+        // An interface that holds itself at another type argument.
+        interface(
+            "Nest",
+            vec!["T"],
+            Vec::new(),
+            vec![
+                ("value", property(var("T"), false)),
+                (
+                    "inner",
+                    property(kit_ref("Nest", vec![array_of(var("T"))]), true),
+                ),
+            ],
+        ),
+    ]
+}
+
+/// The enums, the alias and the classes of `@acme/kit`.
+fn kit_other_types() -> Vec<(String, TypeSymbol)> {
+    vec![
+        type_symbol(
+            "Level",
+            TypeKind::NumberEnum {
+                variants: vec![
+                    ("Low".to_string(), 0.0),
+                    ("Mid".to_string(), 1.0),
+                    ("High".to_string(), 5.0),
+                ],
+                doc: None,
+            },
+        ),
+        type_symbol(
+            "Kind",
+            TypeKind::StringEnum {
+                variants: vec![
+                    ("A".to_string(), "a".to_string()),
+                    ("B".to_string(), "b".to_string()),
+                ],
+                doc: None,
+            },
+        ),
+        type_symbol(
+            "List",
+            TypeKind::Alias {
+                generics: GenericParameters::default(),
+                ty: object(vec![
+                    ("value", field(Type::Number)),
+                    (
+                        "next",
+                        field(Type::union(vec![
+                            Type::AliasRef {
+                                mangled: kit_name("List"),
+                                package: Package(KIT.to_string()),
+                                name: "List".to_string(),
+                                args: Vec::new(),
+                            },
+                            Type::Null,
+                        ])),
+                    ),
+                ]),
+                doc: None,
+            },
+        ),
+        // An alias of an object type of its argument.
+        type_symbol(
+            "Wrap",
+            TypeKind::Alias {
+                generics: GenericParameters::unconstrained(vec!["T".to_string()]),
+                ty: object(vec![("value", field(var("T")))]),
+                doc: None,
+            },
+        ),
+        // An alias that names itself at an array of its argument.
+        type_symbol(
+            "Grow",
+            TypeKind::Alias {
+                generics: GenericParameters::unconstrained(vec!["T".to_string()]),
+                ty: object(vec![
+                    ("value", field(var("T"))),
+                    (
+                        "next",
+                        field(Type::union(vec![
+                            Type::AliasRef {
+                                mangled: kit_name("Grow"),
+                                package: Package(KIT.to_string()),
+                                name: "Grow".to_string(),
+                                args: vec![array_of(var("T"))],
+                            },
+                            Type::Null,
+                        ])),
+                    ),
+                ]),
+                doc: None,
+            },
+        ),
+        // A class, a generic one, and one that extends it at an array of
+        // its own type parameter.
+        class("Plain", Vec::new(), vec![("id", Type::Number)], None),
+        class("Holder", vec!["T"], vec![("value", var("T"))], None),
+        class(
+            "Tagged",
+            vec!["U"],
+            vec![("tag", Type::String), ("value", Type::Unknown)],
+            Some(ClassExtends {
+                parent: kit_name("Holder"),
+                args: vec![array_of(var("U"))],
+            }),
+        ),
+        // A class whose parent no supplied package declares.
+        class(
+            "Orphan",
+            Vec::new(),
+            vec![("id", Type::Number)],
+            Some(ClassExtends::plain(mangle::package_symbol(
+                "@acme/absent",
+                "Parent",
+            ))),
+        ),
+    ]
+}
+
+/// The values of `@acme/kit`: a constant of each type, and a function of
+/// a rest parameter of interfaces.
+fn kit_values() -> Vec<(String, ValueSymbol)> {
+    vec![
+        constant("tool", kit_ref("Tool", Vec::new())),
+        constant("sized", kit_ref("Sized", Vec::new())),
+        constant("named", kit_ref("Named", Vec::new())),
+        constant("fixed", kit_ref("Fixed", Vec::new())),
+        constant("opt", kit_ref("Opt", Vec::new())),
+        constant("hint", kit_ref("Hint", Vec::new())),
+        constant("loose", kit_ref("Loose", Vec::new())),
+        constant("printable", kit_ref("Printable", Vec::new())),
+        constant("grows", kit_ref("Grows", vec![Type::Number])),
+        constant("wraps", kit_ref("Wraps", Vec::new())),
+        // A value TypeScript reads as `unknown` that is kept as a number.
+        constant(
+            "refined",
+            Type::Refined {
+                original: Box::new(Type::Unknown),
+                ty: Box::new(Type::Number),
+            },
+        ),
+        constant("boxed", kit_ref("Box", vec![Type::String])),
+        constant("pair", kit_ref("Pair", Vec::new())),
+        constant("even", kit_ref("Even", Vec::new())),
+        constant("nest", kit_ref("Nest", vec![Type::Number])),
+        constant(
+            "level",
+            Type::NumberEnum {
+                mangled: kit_name("Level"),
+                package: Package(KIT.to_string()),
+                name: "Level".to_string(),
+                member: None,
+            },
+        ),
+        constant(
+            "kind",
+            Type::StringEnum {
+                mangled: kit_name("Kind"),
+                package: Package(KIT.to_string()),
+                name: "Kind".to_string(),
+                member: None,
+            },
+        ),
+        constant(
+            "list",
+            Type::AliasRef {
+                mangled: kit_name("List"),
+                package: Package(KIT.to_string()),
+                name: "List".to_string(),
+                args: Vec::new(),
+            },
+        ),
+        constant("plain", class_ref("Plain", Vec::new())),
+        constant("tagged", class_ref("Tagged", vec![Type::Number])),
+        constant("orphan", class_ref("Orphan", Vec::new())),
+        (
+            "tools".to_string(),
+            ValueSymbol {
+                name: "tools".to_string(),
+                mangled_name: kit_name("tools"),
+                declaration_span: Span::at(FileId(0)),
+                kind: ValueKind::Function {
+                    generics: GenericParameters::default(),
+                    params: vec![Param::rest("tools", array_of(kit_ref("Tool", Vec::new())))],
+                    ret: Type::Number,
+                    type_predicate: None,
+                    doc: None,
+                },
+            },
+        ),
+    ]
+}
+
+const IMPORT: &str = "import * as kit from \"@acme/kit\";\n";
+
+/// The typed AST of `statements` after an import of `@acme/kit` as `kit`.
+fn with_kit(statements: &str) -> TypedAst {
+    lowered_with(&format!("{IMPORT}{statements}"), &[kit()])
+}
+
+// ---------------------------------------------------------------------
+// The runtime tests
+// ---------------------------------------------------------------------
+
+#[test]
+fn each_kind_of_type_has_its_runtime_test() {
+    let source = "function f<T>(a: number[], b: [number, string?], c: { a: number } | null, d: (x: number) => string, e: T, g: keyof T, h: `a${string}`, i: 1n, j: never, k: object, l: {}): void {\n  a;\n  b;\n  c;\n  d;\n  e;\n  g;\n  h;\n  i;\n  j;\n  k;\n  l;\n}\n";
+    let typed_ast = lowered(source);
+    let tests = &typed_ast.runtime_type_tests;
+    let numbers = array_of(Type::Number);
+    let pair = Type::Tuple(submilli_tsc_contract::types::TupleType {
+        elements: vec![
+            Type::Number,
+            Type::Union(vec![Type::String, Type::Undefined]),
+        ],
+        optional: 1,
+    });
+    let a_number = object(vec![("a", field(Type::Number))]);
+    let nullable = Type::Union(vec![Type::Null, a_number.clone()]);
+    let callback = function(vec![Type::Number], Type::String);
+    // A structural type the back end can test is its own shape, and so
+    // are the types it holds.
+    for ty in [
+        &numbers,
+        &Type::Number,
+        &pair,
+        &Type::Union(vec![Type::String, Type::Undefined]),
+        &nullable,
+        &a_number,
+        &Type::Null,
+        &callback,
+        &Type::String,
+    ] {
+        assert_eq!(tests.get(ty), Some(&shape(ty)), "{ty}");
+    }
+    // What it has no structural test of is known by its representation:
+    // a type parameter and `keyof` one, a template, a bigint literal,
+    // `never`, `object`.
+    for ty in [
+        Type::TypeVar("T".to_string()),
+        Type::KeyOf(Box::new(Type::TypeVar("T".to_string()))),
+        Type::TemplateLiteral {
+            parts: vec!["a".to_string(), String::new()],
+            substitutions: vec![Type::String],
+        },
+        Type::BigIntLiteral("1".to_string()),
+        Type::Never,
+        Type::NonPrimitive,
+    ] {
+        assert_eq!(
+            tests.get(&ty),
+            Some(&FieldNarrowingTest::Representation),
+            "{ty}"
+        );
+    }
+    // `{}` is an object type of no field.
+    assert_eq!(
+        tests.get(&object(Vec::new())),
+        Some(&shape(&object(Vec::new())))
+    );
+}
+
+#[test]
+fn an_enum_is_tested_by_its_members_values() {
+    let typed_ast = with_kit(
+        "const l = kit.level;\nconst k = kit.kind;\nfunction f(m: kit.Level.Mid, b: kit.Kind.B): void {\n  m;\n  b;\n}\n",
+    );
+    let level = typed_ast.globals[0].ty.clone();
+    let kind = typed_ast.globals[1].ty.clone();
+    let number = |value: f64| Type::NumberLiteral(LiteralF64(value));
+    // The enum: one of its members' values.
+    assert_eq!(
+        typed_ast.runtime_type_tests.get(&level),
+        Some(&FieldNarrowingTest::Shape(Type::Union(vec![
+            number(0.0),
+            number(1.0),
+            number(5.0),
+        ])))
+    );
+    assert_eq!(
+        typed_ast.runtime_type_tests.get(&kind),
+        Some(&FieldNarrowingTest::Shape(Type::Union(vec![
+            Type::StringLiteral("a".to_string()),
+            Type::StringLiteral("b".to_string()),
+        ])))
+    );
+    // A member: its own value.
+    let [f] = typed_ast.functions.as_slice() else {
+        panic!();
+    };
+    assert_eq!(
+        typed_ast.runtime_type_tests.get(&f.params[0].ty),
+        Some(&FieldNarrowingTest::Shape(number(1.0)))
+    );
+    assert_eq!(
+        typed_ast.runtime_type_tests.get(&f.params[1].ty),
+        Some(&FieldNarrowingTest::Shape(Type::StringLiteral(
+            "b".to_string()
+        )))
+    );
+}
+
+#[test]
+fn an_alias_is_tested_as_the_type_it_names() {
+    let typed_ast = with_kit("function f(l: kit.List): void {\n  l;\n}\n");
+    let Type::Alias { ty: body, .. } = &typed_ast.functions[0].params[0].ty else {
+        panic!("{:?}", typed_ast.functions[0].params[0].ty);
+    };
+    // The key is the type without its label. Its body names the alias
+    // by a reference, which the back end has no structural test of at an
+    // expression's type and tests by its validator where a type holds it.
+    assert_eq!(
+        typed_ast.runtime_type_tests.get(body),
+        Some(&FieldNarrowingTest::Representation)
+    );
+    let reference = Type::AliasRef {
+        mangled: kit_name("List"),
+        package: Package(KIT.to_string()),
+        name: "List".to_string(),
+        args: Vec::new(),
+    };
+    assert_eq!(
+        typed_ast.runtime_type_tests.get(&reference),
+        Some(&shape(&reference))
+    );
+    let next = Type::Union(vec![Type::Null, reference]);
+    assert_eq!(typed_ast.runtime_type_tests.get(&next), Some(&shape(&next)));
+    // A type first met as an expression's and known by its representation
+    // there is tested structurally once another type holds it.
+    let typed_ast = with_kit("function f(a: kit.Tool[], b: kit.Tool[][]): void {\n  a;\n  b;\n}\n");
+    let tools = array_of(kit_ref("Tool", Vec::new()));
+    assert_eq!(
+        typed_ast.runtime_type_tests.get(&tools),
+        Some(&shape(&tools))
+    );
+    assert_eq!(
+        typed_ast.runtime_type_tests.get(&array_of(tools)),
+        Some(&FieldNarrowingTest::Representation)
+    );
+    let typed_ast = with_kit("function f(a: kit.Tool[]): void {\n  a;\n}\n");
+    assert_eq!(
+        typed_ast
+            .runtime_type_tests
+            .get(&array_of(kit_ref("Tool", Vec::new()))),
+        Some(&FieldNarrowingTest::Representation)
+    );
+}
+
+#[test]
+fn an_interface_with_type_arguments_has_its_members_at_them() {
+    let typed_ast = with_kit("const b = kit.boxed;\n");
+    let reference = kit_ref("Box", vec![Type::String]);
+    assert_eq!(typed_ast.globals[0].ty, reference);
+    let test = interface_test(&typed_ast, &reference);
+    assert_eq!(
+        test.members,
+        [
+            (
+                "get".to_string(),
+                ObjectField {
+                    ty: function(Vec::new(), Type::String),
+                    optional: false,
+                    readonly: true,
+                    method: true,
+                },
+            ),
+            ("held".to_string(), field(Type::String)),
+        ]
+        .into()
+    );
+    assert_eq!(test.methods, BTreeSet::from(["get".to_string()]));
+    assert!(test.shape_allowed);
+    assert_eq!((test.nullable, test.undefined), (false, false));
+    // A prelude's generic interface, with its members' types at the
+    // arguments, and the tests of the types they hold.
+    let typed_ast = lowered("function f(m: Map<string, number>): void {\n  m;\n}\n");
+    let map = prelude_interface("Map", vec![Type::String, Type::Number]);
+    let test = interface_test(&typed_ast, &map);
+    assert_eq!(
+        test.members["get"].ty,
+        function(
+            vec![Type::String],
+            Type::Union(vec![Type::Number, Type::Undefined])
+        )
+    );
+    assert_eq!(
+        test.members["set"].ty,
+        function(vec![Type::String, Type::Number], map.clone())
+    );
+    // A generic method has no function type, and is among the methods.
+    assert!(!test.members.contains_key("forEach") || test.methods.contains("forEach"));
+    assert!(test.methods.contains("get"));
+    let entries = prelude_interface(
+        "Iterator",
+        vec![Type::Tuple(vec![Type::String, Type::Number].into())],
+    );
+    assert!(matches!(
+        typed_ast.runtime_type_tests.get(&entries),
+        Some(FieldNarrowingTest::Interface(_))
+    ));
+    // A union of an interface and `null` or `undefined` is the
+    // interface's test, which says so.
+    let typed_ast = with_kit(
+        "function f(a: kit.Tool | null, b: kit.Tool | undefined, c: kit.Tool | null | undefined, d: kit.Tool | number): void {\n  a;\n  b;\n  c;\n  d;\n}\n",
+    );
+    let [f] = typed_ast.functions.as_slice() else {
+        panic!();
+    };
+    let flags = |index: usize| {
+        let test = interface_test(&typed_ast, &f.params[index].ty);
+        (test.nullable, test.undefined)
+    };
+    assert_eq!(
+        [flags(0), flags(1), flags(2)],
+        [(true, false), (false, true), (true, true)]
+    );
+    // A union with anything else is tested by its representation, as a
+    // type that holds a reference to an interface.
+    assert_eq!(
+        typed_ast.runtime_type_tests.get(&f.params[3].ty),
+        Some(&FieldNarrowingTest::Representation)
+    );
+}
+
+#[test]
+fn an_interfaces_members_types_have_their_tests_and_a_cycle_ends() {
+    // `Pair` holds a `Tool` and maybe a `Sized`: each has its test.
+    let typed_ast = with_kit("const p = kit.pair;\n");
+    let test = interface_test(&typed_ast, &kit_ref("Pair", Vec::new()));
+    assert_eq!(test.members["tool"].ty, kit_ref("Tool", Vec::new()));
+    assert!(test.members["sized"].optional);
+    for name in ["Tool", "Sized"] {
+        interface_test(&typed_ast, &kit_ref(name, Vec::new()));
+    }
+    // Two interfaces that name each other.
+    let typed_ast = with_kit("const e = kit.even;\n");
+    for name in ["Even", "Odd"] {
+        interface_test(&typed_ast, &kit_ref(name, Vec::new()));
+    }
+    // An interface that holds itself at another type argument is not
+    // followed into that one's members: the interface at its own type
+    // parameters stands for its instantiations.
+    let typed_ast = with_kit("const n = kit.nest;\n");
+    interface_test(&typed_ast, &kit_ref("Nest", vec![Type::Number]));
+    interface_test(&typed_ast, &kit_ref("Nest", vec![array_of(Type::Number)]));
+    interface_test(
+        &typed_ast,
+        &kit_ref("Nest", vec![Type::TypeVar("T".to_string())]),
+    );
+    assert!(
+        !typed_ast
+            .runtime_type_tests
+            .contains_key(&kit_ref("Nest", vec![array_of(array_of(Type::Number))]))
+    );
+}
+
+// ---------------------------------------------------------------------
+// The values that satisfy an interface beside an object
+// ---------------------------------------------------------------------
+
+/// The carriers of the interface of the constant `name` of `@acme/kit`.
+fn carriers_of(name: &str) -> BTreeSet<InterfaceCarrier> {
+    let typed_ast = with_kit(&format!("const v = kit.{name};\n"));
+    interface_test(&typed_ast, &typed_ast.globals[0].ty)
+        .non_shape_carriers
+        .clone()
+}
+
+#[test]
+fn a_primitive_or_a_collection_that_is_assignable_to_an_interface_carries_it() {
+    use InterfaceCarrier as Carrier;
+    // A required member that no carrier's interface has: nothing but an
+    // object satisfies it.
+    assert_eq!(carriers_of("tool"), BTreeSet::new());
+    // `length`: a string, a byte array and every array have it.
+    assert_eq!(
+        carriers_of("sized"),
+        BTreeSet::from([Carrier::String, Carrier::Uint8Array, Carrier::ArrayAny])
+    );
+    // `toFixed`: a number has it.
+    assert_eq!(carriers_of("fixed"), BTreeSet::from([Carrier::Number]));
+    // `at(index): string | undefined`: a string has it, and an array of
+    // strings, of `undefined` or of both; not one of numbers.
+    assert_eq!(
+        carriers_of("named"),
+        BTreeSet::from([
+            Carrier::String,
+            Carrier::Array(array_of(Type::String)),
+            Carrier::Array(array_of(Type::Undefined)),
+            Carrier::Array(array_of(Type::Union(vec![Type::String, Type::Undefined]))),
+        ])
+    );
+    // Every member optional: what shares a member satisfies it, as
+    // TypeScript's weak type check has it, and nothing where none does.
+    assert_eq!(
+        carriers_of("opt"),
+        BTreeSet::from([Carrier::String, Carrier::Uint8Array, Carrier::ArrayAny])
+    );
+    assert_eq!(carriers_of("hint"), BTreeSet::new());
+    // `toString` is a member of every value, from `Object`: a map and a
+    // set have it too, as TypeScript finds it.
+    assert_eq!(
+        carriers_of("printable"),
+        BTreeSet::from([
+            Carrier::Number,
+            Carrier::Boolean,
+            Carrier::String,
+            Carrier::BigInt,
+            Carrier::Uint8Array,
+            Carrier::ArrayAny,
+            Carrier::SetAny,
+            Carrier::MapAny,
+        ])
+    );
+    // A member's alias that grows its own argument is followed once: the
+    // candidates are collected and the test is built (`at` is a member
+    // of a string, a byte array and every array).
+    assert_eq!(
+        carriers_of("grows"),
+        BTreeSet::from([Carrier::String, Carrier::Uint8Array, Carrier::ArrayAny])
+    );
+    // An alias met twice, at two type arguments, is followed each time:
+    // both literals are candidates, and an array of either carries the
+    // interface, whose `at` gives a string.
+    let wraps = carriers_of("wraps");
+    for literal in ["a", "b"] {
+        assert!(
+            wraps.contains(&Carrier::Array(array_of(Type::StringLiteral(
+                literal.to_string()
+            )))),
+            "{literal}: {wraps:?}"
+        );
+    }
+    // A member that may be absent is none a value must have: what has
+    // the required one satisfies the interface.
+    assert_eq!(
+        carriers_of("loose"),
+        BTreeSet::from([Carrier::String, Carrier::Uint8Array, Carrier::ArrayAny])
+    );
+    // And its type in the test is the declared one, without the
+    // `undefined` a read of it adds.
+    let typed_ast = with_kit("const v = kit.loose;\n");
+    let members = &interface_test(&typed_ast, &typed_ast.globals[0].ty).members;
+    assert_eq!(
+        members.get("more"),
+        Some(&ObjectField {
+            optional: true,
+            ..field(Type::Number)
+        })
+    );
+    assert_eq!(
+        members.get("extra"),
+        Some(&ObjectField {
+            optional: true,
+            readonly: true,
+            method: true,
+            ..field(function(Vec::new(), Type::Number))
+        })
+    );
+}
+
+#[test]
+fn a_prelude_collection_carries_its_own_interface_at_its_arguments() {
+    use InterfaceCarrier as Carrier;
+    let carriers = |annotation: &str| {
+        let typed_ast = lowered(&format!("function f(x: {annotation}): void {{\n  x;\n}}\n"));
+        interface_test(&typed_ast, &typed_ast.functions[0].params[0].ty)
+            .non_shape_carriers
+            .clone()
+    };
+    assert_eq!(
+        carriers("Map<string, number>"),
+        BTreeSet::from([Carrier::Map(Type::String, Type::Number)])
+    );
+    assert_eq!(
+        carriers("Set<string>"),
+        BTreeSet::from([Carrier::Set(Type::String)])
+    );
+    // The pair is the instance's own, whatever is assignable to it.
+    assert_eq!(
+        carriers("Map<string, unknown>"),
+        BTreeSet::from([Carrier::Map(Type::String, Type::Unknown)])
+    );
+    // The runtime's `Iterable` is what has `iterator()`: a string and a
+    // set of the element type, and a map of the pair.
+    assert_eq!(
+        carriers("Iterable<string>"),
+        BTreeSet::from([Carrier::String, Carrier::Set(Type::String)])
+    );
+    assert_eq!(
+        carriers("Iterable<[string, number]>"),
+        BTreeSet::from([
+            Carrier::Map(Type::String, Type::Number),
+            Carrier::Set(Type::Tuple(vec![Type::String, Type::Number].into())),
+        ])
+    );
+    // The element is the instance's own: a set of the union, and no set
+    // of one of its members (upstream's exact element). A string and a
+    // byte array are assignable: what they iterate is in the union.
+    let either = Type::Union(vec![Type::Number, Type::String]);
+    assert_eq!(
+        carriers("Iterable<string | number>"),
+        BTreeSet::from([Carrier::String, Carrier::Uint8Array, Carrier::Set(either)])
+    );
+    // The collection of a read-only view is the collection: named only
+    // through the view, its test has the collection's carriers.
+    let viewed = |annotation: &str, collection: Type| {
+        let typed_ast = lowered(&format!("function f(x: {annotation}): void {{\n  x;\n}}\n"));
+        interface_test(&typed_ast, &collection)
+            .non_shape_carriers
+            .clone()
+    };
+    assert_eq!(
+        viewed(
+            "ReadonlySet<string>",
+            prelude_interface("Set", vec![Type::String])
+        ),
+        BTreeSet::from([Carrier::Set(Type::String)])
+    );
+    assert_eq!(
+        viewed(
+            "ReadonlyMap<string, number>",
+            prelude_interface("Map", vec![Type::String, Type::Number])
+        ),
+        BTreeSet::from([Carrier::Map(Type::String, Type::Number)])
+    );
+    // A host interface is carried by the host's own value.
+    assert_eq!(carriers("RegExp"), BTreeSet::from([Carrier::RegExp]));
+    assert_eq!(carriers("Console"), BTreeSet::new());
+}
+
+// ---------------------------------------------------------------------
+// Classes
+// ---------------------------------------------------------------------
+
+#[test]
+fn a_class_has_its_fields_in_the_class_tables() {
+    // A class of the prelude: its fields as an object type, no type
+    // arguments, no guarded field.
+    let typed_ast = lowered("function f(e: Error, r: RangeError): void {\n  e;\n  r;\n}\n");
+    let fields = object(vec![
+        (
+            "cause",
+            ObjectField {
+                optional: true,
+                ..field(Type::Unknown)
+            },
+        ),
+        ("message", field(Type::String)),
+        ("name", field(Type::String)),
+    ]);
+    for name in ["Error", "RangeError"] {
+        let class = prelude_class(name);
+        assert_eq!(
+            typed_ast.runtime_type_tests.get(&class),
+            Some(&shape(&class)),
+            "{name}"
+        );
+        // A subclass has its parent's fields.
+        assert_eq!(
+            typed_ast.runtime_class_fields.get(&class),
+            Some(&fields),
+            "{name}"
+        );
+        assert!(
+            typed_ast.runtime_class_contexts[&class].is_empty(),
+            "{name}"
+        );
+        assert!(typed_ast.runtime_field_guards[&class].is_empty(), "{name}");
+    }
+    assert_eq!(
+        typed_ast.runtime_type_tests.get(&fields),
+        Some(&shape(&fields))
+    );
+    // A generic class that extends another at an array of its type
+    // parameter: each generic class of the chain with its type
+    // arguments, and the fields along the chain, a subclass's
+    // declaration before its parent's.
+    let typed_ast = with_kit("const t = kit.tagged;\n");
+    let tagged = class_ref("Tagged", vec![Type::Number]);
+    assert_eq!(typed_ast.globals[0].ty, tagged);
+    let contexts: Vec<(&MangledName, &Vec<Type>)> = typed_ast.runtime_class_contexts[&tagged]
+        .iter()
+        .map(|InstanceTypeContext { declaration, args }| (declaration, args))
+        .collect();
+    assert_eq!(
+        contexts,
+        [
+            (&kit_name("Tagged"), &vec![Type::Number]),
+            (&kit_name("Holder"), &vec![array_of(Type::Number)]),
+        ]
+    );
+    assert_eq!(
+        typed_ast.runtime_class_fields.get(&tagged),
+        Some(&object(vec![
+            ("tag", field(Type::String)),
+            ("value", field(Type::Unknown)),
+        ]))
+    );
+    // The type argument has its test.
+    assert_eq!(
+        typed_ast.runtime_type_tests.get(&Type::Number),
+        Some(&shape(&Type::Number))
+    );
+}
+
+#[test]
+fn a_class_whose_parent_no_package_declares_is_an_internal_failure() {
+    // Upstream's "incomplete runtime class metadata" (I-048): the
+    // compile fails, with nothing published, and the process goes on.
+    let source = format!("{IMPORT}const o = kit.orphan;\n");
+    match try_inferred_with(&source, &[kit()]) {
+        Err(CompilerFailure::Internal { message, .. }) => {
+            assert_eq!(message, "lowering: incomplete runtime class metadata");
+        }
+        other => panic!("{other:#?}"),
+    }
+}
+
+// ---------------------------------------------------------------------
+// Shapes
+// ---------------------------------------------------------------------
+
+#[test]
+fn a_declarations_type_has_its_shapes() {
+    // The types of a global, of a parameter, of a result and of a local
+    // declaration have their shapes, and those of the types they hold,
+    // though no expression has the type.
+    let source = "const g: number[] | undefined = undefined;\nfunction f(a: { x: [number, string] }, b: Map<string, boolean[]>): { y: string[] }[] | null {\n  const l: (number | string)[] | undefined = undefined;\n  return null;\n}\n";
+    let typed_ast = lowered(source);
+    let shapes: BTreeSet<&Shape> = typed_ast.shapes.iter().collect();
+    let x = Type::Tuple(vec![Type::Number, Type::String].into());
+    let ys = object(vec![("y", field(array_of(Type::String)))]);
+    let mixed = array_of(Type::Union(vec![Type::Number, Type::String]));
+    for ty in [
+        Type::Union(vec![Type::Undefined, array_of(Type::Number)]),
+        array_of(Type::Number),
+        object(vec![("x", field(x.clone()))]),
+        x,
+        // The type arguments of a reference to an interface.
+        array_of(Type::Boolean),
+        Type::Union(vec![Type::Null, array_of(ys.clone())]),
+        array_of(ys.clone()),
+        ys,
+        array_of(Type::String),
+        Type::Union(vec![Type::Undefined, mixed.clone()]),
+        mixed,
+        Type::Union(vec![Type::Number, Type::String]),
+    ] {
+        let shape = Shape::from_type(&ty).unwrap();
+        assert!(shapes.contains(&shape), "{ty}");
+    }
+    assert_eq!(shapes.len(), typed_ast.shapes.len(), "each shape once");
+}
+
+// ---------------------------------------------------------------------
+// What INT-014 left to the type lowering
+// ---------------------------------------------------------------------
+
+#[test]
+fn a_refined_declarations_value_has_the_type_it_is_kept_as() {
+    // TypeScript reads the declaration as the refinement's original,
+    // `unknown`, and the script's own constant has that type; the read of
+    // the declared value has the type the back end keeps it as, which is
+    // a value of the original.
+    let typed_ast = with_kit("const r = kit.refined;\nconst s = String(kit.refined);\n");
+    assert_eq!(typed_ast.globals[0].ty, Type::Unknown);
+    let reads: Vec<&Type> = expressions(&typed_ast)
+        .into_iter()
+        .filter(|expr| matches!(expr.kind, TypedExprKind::GlobalRef { .. }))
+        .map(|expr| &expr.ty)
+        .filter(|ty| !matches!(ty, Type::InterfaceRef { .. }))
+        .collect();
+    assert_eq!(reads, [&Type::Number, &Type::Number]);
+}
+
+#[test]
+fn a_rest_parameter_of_named_element_types_is_packed() {
+    let typed_ast = with_kit("const n = kit.tools(kit.tool, kit.tool);\n");
+    let (elements, element_ty, ty) = only(&typed_ast, |expr| match &expr.kind {
+        TypedExprKind::ArrayLiteral {
+            elements,
+            element_ty,
+        } => Some((elements, element_ty, &expr.ty)),
+        _ => None,
+    });
+    let tool = kit_ref("Tool", Vec::new());
+    assert_eq!(*element_ty, tool);
+    assert_eq!(*ty, array_of(tool.clone()));
+    assert_eq!(elements.len(), 2);
+    assert!(
+        elements
+            .iter()
+            .all(|element| matches!(element, TypedArrayElement::Value(_)))
+    );
+    // The array's shape and the element's test.
+    assert!(
+        typed_ast
+            .shapes
+            .contains(&Shape::from_type(&array_of(tool.clone())).unwrap())
+    );
+    interface_test(&typed_ast, &tool);
+}
+
+#[test]
+fn a_method_of_a_generic_interface_boxes_what_its_declaration_types_by_a_parameter() {
+    let source = "function f(xs: string[], m: Map<string, number>): void {\n  xs.indexOf(\"a\");\n  xs.join(\"-\");\n  xs.at(0);\n  xs.push(\"b\", \"c\");\n  xs.slice(1);\n  m.get(\"k\");\n  m.set(\"k\", 1);\n  xs.length;\n}\n";
+    let typed_ast = lowered(source);
+    let calls: BTreeMap<&str, &TypedExpr> = expressions(&typed_ast)
+        .into_iter()
+        .filter_map(|expr| match &expr.kind {
+            TypedExprKind::MethodCall { name, .. }
+            | TypedExprKind::GenericMethodCall { name, .. } => Some((name.name.as_str(), expr)),
+            _ => None,
+        })
+        .collect();
+    let flags = |name: &str| match &calls[name].kind {
+        TypedExprKind::GenericMethodCall {
+            args,
+            return_cast,
+            type_args,
+            ..
+        } => {
+            assert_eq!(*type_args, []);
+            Some((
+                args.iter()
+                    .map(|GenericArgument { is_generic, .. }| *is_generic)
+                    .collect::<Vec<bool>>(),
+                return_cast.clone(),
+            ))
+        }
+        _ => None,
+    };
+    // `indexOf(searchElement: T, fromIndex?)`: the element is boxed.
+    assert_eq!(flags("indexOf"), Some((vec![true, false], None)));
+    // `join(separator?)` and `slice(start?, end?): T[]` name no type
+    // parameter alone: plain calls, of the array's interface.
+    for name in ["join", "slice", "push"] {
+        let TypedExprKind::MethodCall { iface, .. } = &calls[name].kind else {
+            panic!("{name}: {:?}", calls[name].kind);
+        };
+        assert_eq!(*iface, mangle::prelude("Array"), "{name}");
+    }
+    assert_eq!(calls["slice"].ty, array_of(Type::String));
+    // `at(index): T | undefined`: the result comes back in the erased
+    // slot and is cast to the call's type.
+    let at = Type::Union(vec![Type::String, Type::Undefined]);
+    assert_eq!(flags("at"), Some((vec![false], Some(at.clone()))));
+    assert_eq!(calls["at"].ty, at);
+    // `push(...items: T[])` packs its arguments into the array of the
+    // receiver's elements.
+    let (element_ty, ty) = only(&typed_ast, |expr| match &expr.kind {
+        TypedExprKind::ArrayLiteral { element_ty, .. } => Some((element_ty, &expr.ty)),
+        _ => None,
+    });
+    assert_eq!((element_ty, ty), (&Type::String, &array_of(Type::String)));
+    // A map's key and value.
+    assert_eq!(
+        flags("get"),
+        Some((
+            vec![true],
+            Some(Type::Union(vec![Type::Number, Type::Undefined]))
+        ))
+    );
+    assert_eq!(flags("set"), Some((vec![true, true], None)));
+    // A property of the array's interface, through its getter.
+    let iface = only(&typed_ast, |expr| match &expr.kind {
+        TypedExprKind::InterfacePropertyAccess { iface, name, .. } if name.name == "length" => {
+            Some(iface)
+        }
+        _ => None,
+    });
+    assert_eq!(*iface, mangle::prelude("Array"));
+    // A member of a read-only view is the collection's.
+    let typed_ast = lowered(
+        "function f(xs: readonly string[], m: ReadonlyMap<string, number>): void {\n  xs.join(\"-\");\n  m.has(\"k\");\n  m.size;\n}\n",
+    );
+    let ifaces: BTreeSet<&MangledName> = expressions(&typed_ast)
+        .into_iter()
+        .filter_map(|expr| match &expr.kind {
+            TypedExprKind::MethodCall { iface, .. }
+            | TypedExprKind::GenericMethodCall { iface, .. }
+            | TypedExprKind::InterfacePropertyAccess { iface, .. } => Some(iface),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        ifaces,
+        BTreeSet::from([&mangle::prelude("Array"), &mangle::prelude("Map")])
+    );
+}
+
+#[test]
+fn json_stringify_takes_its_replacer_and_its_indent() {
+    for (call, count) in [
+        ("JSON.stringify(1)", 1),
+        ("JSON.stringify(1, null)", 2),
+        ("JSON.stringify(1, undefined, 2)", 3),
+        ("JSON.stringify(1, null, \"\\t\")", 3),
+    ] {
+        let typed_ast = lowered(&format!("const s = {call};\n"));
+        let args = only(&typed_ast, |expr| match &expr.kind {
+            TypedExprKind::IntrinsicCall {
+                kind: Intrinsic::JsonStringify,
+                args,
+            } => Some(args),
+            _ => None,
+        });
+        assert_eq!(args.len(), count, "{call}");
+        assert_eq!(typed_ast.globals[0].ty, Type::String, "{call}");
+    }
+    // `null` and `undefined` are values of their own types.
+    let typed_ast =
+        lowered("const n = null;\nconst u = undefined;\nconst m: string | null = null;\n");
+    let kinds: Vec<(&TypedExprKind, &Type)> = expressions(&typed_ast)
+        .into_iter()
+        .map(|expr| (&expr.kind, &expr.ty))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            (&TypedExprKind::Null, &Type::Null),
+            (&TypedExprKind::Undefined, &Type::Undefined),
+            (&TypedExprKind::Null, &Type::Null),
+        ]
+    );
+    assert_eq!(
+        typed_ast.globals[2].ty,
+        Type::Union(vec![Type::String, Type::Null])
+    );
+}
+
+#[test]
+fn a_member_through_a_bound_that_is_a_type_parameter_is_read_through_its_bound() {
+    let source = "function f<T extends string, U extends T, V extends U>(x: V): number {\n  return x.length;\n}\n";
+    let typed_ast = lowered(source);
+    let target = only(&typed_ast, |expr| match &expr.kind {
+        TypedExprKind::Cast {
+            target_ty,
+            check: None,
+            ..
+        } => Some(target_ty),
+        _ => None,
+    });
+    // The view is the value's own type parameter refined by the first
+    // bound that is no type parameter.
+    assert_eq!(
+        *target,
+        Type::Refined {
+            original: Box::new(Type::TypeVar("V".to_string())),
+            ty: Box::new(Type::String),
+        }
+    );
+    let [f] = typed_ast.functions.as_slice() else {
+        panic!();
+    };
+    assert_eq!(
+        f.generics.constraints.get("U"),
+        Some(&Type::TypeVar("T".to_string()))
+    );
+}
+
+// ---------------------------------------------------------------------
+// Limits
+// ---------------------------------------------------------------------
+
+#[test]
+fn a_type_is_within_the_contracts_limits() {
+    let arrays =
+        |levels: usize| format!("function f(x: number{}): void {{}}\n", "[]".repeat(levels));
+    // 511 arrays of `number`: 512 levels, the most a type has.
+    lowered(&arrays(511));
+    assert_eq!(
+        limit_of(&arrays(512)),
+        "type nesting exceeds the compiler limit of 512 levels"
+    );
+    // A read-only view and an alias's label are levels of the type.
+    let views = |levels: usize| {
+        format!(
+            "function f(x: readonly number{}): void {{}}\n",
+            "[]".repeat(levels)
+        )
+    };
+    lowered(&views(510));
+    assert_eq!(
+        limit_of(&views(511)),
+        "type nesting exceeds the compiler limit of 512 levels"
+    );
+    let partial = |levels: usize| {
+        format!(
+            "function f(x: Partial<{{ a: number{} }}>): void {{}}\n",
+            "[]".repeat(levels)
+        )
+    };
+    // The label, the object, and its field's type as the checker types
+    // an optional member, with the `undefined` of its reads: a level of
+    // the walk, though the contract's field is written without it.
+    lowered(&partial(508));
+    assert_eq!(
+        limit_of(&partial(509)),
+        "type nesting exceeds the compiler limit of 512 levels"
+    );
+    // A tuple of 65,535 numbers: 65,536 parts, the most a type has.
+    let tuple = |elements: usize| {
+        format!(
+            "function f(x: [{}]): void {{}}\n",
+            vec!["number"; elements].join(", ")
+        )
+    };
+    lowered(&tuple(65_535));
+    assert_eq!(
+        limit_of(&tuple(65_536)),
+        "type is larger than the compiler limit of 65536 parts"
+    );
+}
+
+#[test]
+fn what_the_lowering_writes_around_a_type_counts_to_its_limits() {
+    let numbers = |elements: usize| vec!["number"; elements].join(", ");
+    let parts_of = |source: &str| {
+        let typed_ast = lowered(source);
+        submilli_tsc_contract::type_size::measure(
+            &typed_ast.functions[0].params[0].ty,
+            u64::MAX,
+            u32::MAX,
+        )
+        .unwrap()
+        .nodes
+    };
+    let too_large = "type is larger than the compiler limit of 65536 parts";
+    // The array of a rest parameter's tuple's rest element: the function,
+    // its 65,532 parameters, the array, its element and the result.
+    let rest = |elements: usize| {
+        format!(
+            "function f(x: (...rest: [{}, ...string[]]) => void): void {{}}\n",
+            numbers(elements)
+        )
+    };
+    assert_eq!(parts_of(&rest(65_532)), 65_536);
+    assert_eq!(limit_of(&rest(65_533)), too_large);
+    // A read-only view of a map: the label and the collection each hold
+    // the type arguments, under the label, the view and the collection.
+    let view = |elements: usize| {
+        format!(
+            "function f(x: ReadonlyMap<string, [{}]>): void {{}}\n",
+            numbers(elements)
+        )
+    };
+    assert_eq!(parts_of(&view(32_764)), 65_535);
+    assert_eq!(limit_of(&view(32_765)), too_large);
+    // `NoInfer`'s mark is a level of the walk, though the type is its
+    // operand's.
+    let marked = |levels: usize| {
+        format!(
+            "function f(x: NoInfer<number{}>): void {{}}\n",
+            "[]".repeat(levels)
+        )
+    };
+    lowered(&marked(510));
+    assert_eq!(
+        limit_of(&marked(511)),
+        "type nesting exceeds the compiler limit of 512 levels"
+    );
+}
+
+/// `@acme/chain`: `links` interfaces, each with a property of the next
+/// one's type, and a constant of the first.
+fn chain(links: usize) -> PackageDeclaration {
+    let package = "@acme/chain";
+    let name = |index: usize| format!("Link{index}");
+    let reference = |index: usize| Type::InterfaceRef {
+        mangled: mangle::package_symbol(package, &name(index)),
+        package: Package(package.to_string()),
+        name: name(index),
+        args: Vec::new(),
+    };
+    let mut declaration = PackageDeclaration::with_package(package);
+    for index in 0..links {
+        let next = if index + 1 < links {
+            reference(index + 1)
+        } else {
+            Type::Number
+        };
+        declaration.types.insert(
+            name(index),
+            TypeSymbol {
+                name: name(index),
+                mangled_name: mangle::package_symbol(package, &name(index)),
+                declaration_span: Span::at(FileId(0)),
+                kind: TypeKind::Interface {
+                    generics: GenericParameters::default(),
+                    methods: BTreeMap::new(),
+                    properties: [("next".to_string(), property(next, false))].into(),
+                    index: None,
+                    dispatch: Dispatch::VTable,
+                    doc: None,
+                },
+            },
+        );
+    }
+    declaration.values.insert(
+        "first".to_string(),
+        ValueSymbol {
+            name: "first".to_string(),
+            mangled_name: mangle::package_symbol(package, "first"),
+            declaration_span: Span::at(FileId(0)),
+            kind: ValueKind::Const {
+                ty: reference(0),
+                doc: None,
+            },
+        },
+    );
+    declaration
+}
+
+#[test]
+fn the_runtime_tests_of_a_chain_of_interfaces_are_within_their_recursion() {
+    let source = "import { first } from \"@acme/chain\";\nconst f = first;\n";
+    // Each interface's test holds the next one's reference, which is
+    // recorded a level below it: 1,024 levels, and no more.
+    let typed_ast = lowered_with(source, &[chain(1024)]);
+    assert!(typed_ast.runtime_type_tests.len() > 1024);
+    match try_inferred_with(source, &[chain(1025)]) {
+        Err(CompilerFailure::Limit { message, span, .. }) => {
+            assert_eq!(
+                message,
+                "runtime type tests nest deeper than the compiler limit of 1024 levels"
+            );
+            // Located at the first expression of the type the chain
+            // starts at.
+            assert_eq!(span.map(|span| (span.start, span.end)), Some((47, 52)));
+        }
+        other => panic!("{:?}", other.map(|(_, diagnostics)| diagnostics)),
+    }
+}
+
+/// `@acme/big`: a generic interface `Big<T>` of `members` properties of
+/// its type parameter's type, and a function `make<T>` of no use here.
+fn big(members: usize) -> PackageDeclaration {
+    let package = "@acme/big";
+    let mut declaration = PackageDeclaration::with_package(package);
+    declaration.types.insert(
+        "Big".to_string(),
+        TypeSymbol {
+            name: "Big".to_string(),
+            mangled_name: mangle::package_symbol(package, "Big"),
+            declaration_span: Span::at(FileId(0)),
+            kind: TypeKind::Interface {
+                generics: GenericParameters::unconstrained(vec!["T".to_string()]),
+                methods: BTreeMap::new(),
+                properties: (0..members)
+                    .map(|index| (format!("p{index}"), property(var("T"), false)))
+                    .collect(),
+                index: None,
+                dispatch: Dispatch::VTable,
+                doc: None,
+            },
+        },
+    );
+    declaration
+}
+
+#[test]
+fn a_reference_to_an_interface_costs_its_arguments_not_its_members() {
+    // 1,000 instantiations of an interface of 10,000 members, each named
+    // in a signature: a reference is lowered from its name and its type
+    // arguments, and nothing is asked of its members (I-097).
+    let mut source = "import { Big } from \"@acme/big\";\n".to_string();
+    for index in 0..1000 {
+        writeln!(source, "function f{index}(x: Big<{index}>): void {{}}").unwrap();
+    }
+    let package = big(10_000);
+    let started = std::time::Instant::now();
+    let typed_ast = lowered_with(&source, std::slice::from_ref(&package));
+    let elapsed = started.elapsed();
+    assert_eq!(typed_ast.functions.len(), 1000);
+    assert!(typed_ast.runtime_type_tests.is_empty());
+    assert!(elapsed < std::time::Duration::from_secs(10), "{elapsed:?}");
+}
+
+#[test]
+fn an_enum_of_a_package_that_is_not_supplied_is_an_error_at_its_use() {
+    // `@t/b` declares functions that return and take an enum of `@t/a`,
+    // which the compile is not given (I-048). The checker knows the type
+    // by a placeholder that nothing is assignable to: a value of it is
+    // one error at its use, the compile fails with nothing published,
+    // and what does not name the type compiles.
+    let absent = Type::NumberEnum {
+        mangled: mangle::package_symbol("@t/a", "Level"),
+        package: Package("@t/a".to_string()),
+        name: "Level".to_string(),
+        member: None,
+    };
+    let function = |name: &str, params: Vec<Param>, ret: Type| {
+        (
+            name.to_string(),
+            ValueSymbol {
+                name: name.to_string(),
+                mangled_name: mangle::package_symbol("@t/b", name),
+                declaration_span: Span::at(FileId(0)),
+                kind: ValueKind::Function {
+                    generics: GenericParameters::default(),
+                    params,
+                    ret,
+                    type_predicate: None,
+                    doc: None,
+                },
+            },
+        )
+    };
+    let mut b = PackageDeclaration::with_package("@t/b");
+    b.values.extend([
+        function("level", Vec::new(), absent.clone()),
+        function("take", vec![Param::new("l", absent)], Type::Number),
+        function("one", Vec::new(), Type::Number),
+    ]);
+    // The error names the type and its package, and says who can supply
+    // it: the placeholder the global scope declares is no name of the
+    // program's.
+    let help = "the host must supply the declaration of `@t/a` with the packages that use its types; no change of the script supplies it";
+    let messages = |source: &str| -> Vec<String> {
+        let (typed_ast, diagnostics) = inferred_with(source, std::slice::from_ref(&b));
+        if !diagnostics.is_empty() {
+            assert!(
+                typed_ast.globals.is_empty() && typed_ast.exprs_len() == 0,
+                "{source}"
+            );
+        }
+        diagnostics
+            .into_iter()
+            .map(|diagnostic| {
+                assert_eq!(diagnostic.help, [help], "{source}");
+                diagnostic.message
+            })
+            .collect()
+    };
+    let refusal = "the type `Level` of the package `@t/a` cannot be compiled: the declaration of `@t/a` was not supplied";
+    assert_eq!(
+        messages("import { level } from \"@t/b\";\nconst l = level();\n"),
+        [refusal]
+    );
+    assert_eq!(
+        messages("import { level, take } from \"@t/b\";\nconst n = take(level());\n"),
+        [refusal]
+    );
+    // Inside another type too: the root is the same.
+    assert_eq!(
+        messages(
+            "import { level } from \"@t/b\";\nfunction f(x: ReturnType<typeof level>[] | undefined): void {}\n"
+        ),
+        [refusal]
+    );
+    assert_eq!(
+        messages("import { one } from \"@t/b\";\nconst n = one();\n"),
+        [] as [&str; 0]
+    );
+}
+
+/// `@acme/kit` with one interface, `Lookup`, whose `get` takes a union
+/// of `keys` string literals and gives `value` or `undefined`, and a
+/// constant of it: a map has `get`, by its key and value.
+fn lookup(keys: usize, value: Type) -> PackageDeclaration {
+    let key = Type::union(
+        (0..keys)
+            .map(|index| Type::StringLiteral(format!("k{index}")))
+            .collect(),
+    );
+    let mut declaration = PackageDeclaration::with_package(KIT);
+    declaration.types.extend([interface(
+        "Lookup",
+        Vec::new(),
+        vec![(
+            "get",
+            method(
+                vec![Param::new("key", key)],
+                Type::union(vec![value, Type::Undefined]),
+            ),
+        )],
+        Vec::new(),
+    )]);
+    declaration
+        .values
+        .extend([constant("lookup", kit_ref("Lookup", Vec::new()))]);
+    declaration
+}
+
+#[test]
+fn the_maps_that_satisfy_an_interface_are_the_pairs_that_fit() {
+    use InterfaceCarrier as Carrier;
+    let source = format!("{IMPORT}const l = kit.lookup;\n");
+    // A map carries `Lookup` by its key and value: each pair of the types
+    // the interface's members hold is tried, as upstream tries them. The
+    // maps of a key the method takes and a value it gives satisfy it.
+    let typed_ast = lowered_with(&source, &[lookup(2, Type::Number)]);
+    let carriers = &interface_test(&typed_ast, &kit_ref("Lookup", Vec::new())).non_shape_carriers;
+    let key = |name: &str| Type::StringLiteral(name.to_string());
+    for (k, v) in [
+        (key("k0"), Type::Number),
+        (key("k1"), Type::Undefined),
+        (
+            Type::Union(vec![key("k0"), key("k1")]),
+            Type::Union(vec![Type::Number, Type::Undefined]),
+        ),
+        // A map of any key may be asked for one of the method's.
+        (Type::Unknown, Type::Number),
+        (Type::String, Type::Number),
+    ] {
+        assert!(
+            carriers.contains(&Carrier::Map(k.clone(), v.clone())),
+            "{k} {v}"
+        );
+    }
+    assert!(!carriers.contains(&Carrier::Map(key("k0"), Type::String)));
+    assert!(!carriers.contains(&Carrier::MapAny));
+}
+
+#[test]
+fn a_union_of_many_refinements_lowers() {
+    // The contract's canonical form of a union looks each refinement of
+    // a type parameter up among all the members.
+    let script = |members: usize| {
+        let union = (0..members)
+            .map(|index| format!("(T & {{ a: {index} }})"))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        format!("function f<T>(x: {union}): void {{}}\n")
+    };
+    let typed_ast = lowered(&script(100));
+    let Type::Union(members) = &typed_ast.functions[0].params[0].ty else {
+        panic!();
+    };
+    assert_eq!(members.len(), 100);
+}
+
+// ---------------------------------------------------------------------
+// A reference met inside a test of its own interface or class
+// ---------------------------------------------------------------------
+
+/// Every entry that the tables of `part` hold is one of `whole`'s.
+fn assert_holds(whole: &TypedAst, part: &TypedAst) {
+    for (key, test) in &part.runtime_type_tests {
+        assert_eq!(whole.runtime_type_tests.get(key), Some(test), "{key:?}");
+    }
+    for (key, fields) in &part.runtime_class_fields {
+        assert_eq!(whole.runtime_class_fields.get(key), Some(fields), "{key:?}");
+    }
+    for (key, guards) in &part.runtime_field_guards {
+        assert_eq!(whole.runtime_field_guards.get(key), Some(guards), "{key:?}");
+    }
+    let contexts = |typed_ast: &TypedAst, key: &Type| {
+        typed_ast.runtime_class_contexts.get(key).map(|contexts| {
+            contexts
+                .iter()
+                .map(|context| (context.declaration.clone(), context.args.clone()))
+                .collect::<Vec<_>>()
+        })
+    };
+    for key in part.runtime_class_contexts.keys() {
+        assert_eq!(contexts(whole, key), contexts(part, key), "{key:?}");
+    }
+}
+
+#[test]
+fn what_the_tables_hold_of_a_type_does_not_depend_on_a_type_that_holds_it() {
+    // An iterator of iterators holds an iterator, whose test is recorded
+    // inside the outer one's: its members are not followed there (an
+    // interface that holds itself at growing type arguments has no end).
+    // Where the program has the inner type too, its members are followed
+    // as they are without the outer one (before, the types the inner
+    // one's members hold had no entry when the outer one came first).
+    let inner = "function b(x: Iterator<string[] | undefined>): void {\n  x;\n}\n";
+    let outer = "function a(x: Iterator<Iterator<string[] | undefined>>): void {\n  x;\n}\n";
+    let alone = lowered(inner);
+    assert!(
+        alone
+            .runtime_type_tests
+            .contains_key(&array_of(Type::String))
+    );
+    assert_holds(&lowered(&format!("{outer}{inner}")), &alone);
+    assert_holds(&lowered(&format!("{inner}{outer}")), &alone);
+    // The outer type alone: the inner one's members are not followed.
+    assert!(
+        !lowered(outer)
+            .runtime_type_tests
+            .contains_key(&array_of(Type::String))
+    );
+}
+
+#[test]
+fn a_reference_met_twice_inside_its_own_interface_is_not_followed() {
+    // An interface with two members of itself at an array of its type
+    // argument: the second meets the reference the first recorded, still
+    // inside the interface, and does not follow it (it would follow the
+    // next, and the next, without end).
+    let twice = |argument: Type| kit_ref("Twice", vec![argument]);
+    let again = || Type::union(vec![twice(array_of(var("T"))), Type::Null]);
+    let mut declaration = PackageDeclaration::with_package(KIT);
+    declaration.types.extend([interface(
+        "Twice",
+        vec!["T"],
+        Vec::new(),
+        vec![
+            ("left", property(again(), false)),
+            ("right", property(again(), false)),
+        ],
+    )]);
+    declaration
+        .values
+        .extend([constant("twice", twice(Type::Number))]);
+    let typed_ast = lowered_with(&format!("{IMPORT}const t = kit.twice;\n"), &[declaration]);
+    let held = Type::union(vec![twice(array_of(Type::Number)), Type::Null]);
+    assert!(typed_ast.runtime_type_tests.contains_key(&held));
+    assert!(
+        !typed_ast
+            .runtime_type_tests
+            .contains_key(&twice(array_of(array_of(Type::Number))))
+    );
+}
+
+#[test]
+fn what_an_index_signature_holds_is_followed_outside_its_interface() {
+    // As a member's type is: a dictionary of dictionaries holds a
+    // dictionary, whose value's type has its test where the program has
+    // the inner dictionary too.
+    let mut declaration = PackageDeclaration::with_package(KIT);
+    declaration.types.extend([type_symbol(
+        "Dict",
+        TypeKind::Interface {
+            generics: GenericParameters::unconstrained(vec!["T".to_string()]),
+            methods: BTreeMap::new(),
+            properties: BTreeMap::new(),
+            index: Some(submilli_tsc_contract::IndexSignature {
+                string_keyof_includes_number: true,
+                key: Box::new(Type::String),
+                value: Box::new(var("T")),
+                readonly: false,
+            }),
+            dispatch: Dispatch::VTable,
+            doc: None,
+        },
+    )]);
+    let inner = "function b(x: kit.Dict<string[] | undefined>): void {\n  x;\n}\n";
+    let outer = "function a(x: kit.Dict<kit.Dict<string[] | undefined>>): void {\n  x;\n}\n";
+    let lowered = |source: &str| {
+        lowered_with(
+            &format!("{IMPORT}{source}"),
+            std::slice::from_ref(&declaration),
+        )
+    };
+    let alone = lowered(inner);
+    assert!(
+        alone
+            .runtime_type_tests
+            .contains_key(&array_of(Type::String))
+    );
+    assert_holds(&lowered(&format!("{outer}{inner}")), &alone);
+    assert!(
+        !lowered(outer)
+            .runtime_type_tests
+            .contains_key(&array_of(Type::String))
+    );
+}
+
+/// `@acme/kit` with a class that holds itself at an array of its type
+/// argument, twice, and a value of it at a number and at an array of
+/// numbers.
+fn growing_class() -> PackageDeclaration {
+    let grows = |argument: Type| class_ref("Grows", vec![argument]);
+    let mut declaration = PackageDeclaration::with_package(KIT);
+    declaration.types.extend([class(
+        "Grows",
+        vec!["T"],
+        vec![
+            (
+                "next",
+                Type::union(vec![grows(array_of(var("T"))), Type::Null]),
+            ),
+            (
+                "other",
+                Type::union(vec![grows(array_of(var("T"))), Type::Null]),
+            ),
+        ],
+        None,
+    )]);
+    declaration.values.extend([
+        constant("one", grows(Type::Number)),
+        constant("two", grows(array_of(Type::Number))),
+    ]);
+    declaration
+}
+
+#[test]
+fn a_class_that_holds_itself_at_growing_type_arguments_ends() {
+    let grows = |argument: Type| class_ref("Grows", vec![argument]);
+    let package = growing_class();
+    // The class at an array of numbers, met inside the class's own
+    // fields: it is not followed, and its fields are not known.
+    let one = lowered_with(
+        &format!("{IMPORT}const a = kit.one;\n"),
+        std::slice::from_ref(&package),
+    );
+    let fields = |held: Type| {
+        let held = Type::union(vec![held, Type::Null]);
+        object(vec![("next", field(held.clone())), ("other", field(held))])
+    };
+    assert_eq!(
+        one.runtime_class_fields.get(&grows(Type::Number)),
+        Some(&fields(grows(array_of(Type::Number))))
+    );
+    assert_eq!(
+        one.runtime_class_fields.get(&grows(array_of(Type::Number))),
+        Some(&Type::Never)
+    );
+    // Where the program has a value of it, it has its fields, as it has
+    // without the class that holds it.
+    let two = lowered_with(
+        &format!("{IMPORT}const b = kit.two;\n"),
+        std::slice::from_ref(&package),
+    );
+    assert_eq!(
+        two.runtime_class_fields.get(&grows(array_of(Type::Number))),
+        Some(&fields(grows(array_of(array_of(Type::Number)))))
+    );
+    for source in [
+        "const a = kit.one;\nconst b = kit.two;\n",
+        "const b = kit.two;\nconst a = kit.one;\n",
+    ] {
+        let both = lowered_with(&format!("{IMPORT}{source}"), std::slice::from_ref(&package));
+        assert_holds(&both, &two);
+    }
+}
+
+#[test]
+fn a_subclasss_field_stands_before_its_parents_of_the_same_name() {
+    // A reference that names a type parameter has no instance of the
+    // checker's: its fields are the declarations', a subclass's before
+    // its parent's of the same name.
+    let mut declaration = PackageDeclaration::with_package(KIT);
+    declaration.types.extend([
+        class(
+            "Parent",
+            Vec::new(),
+            vec![("x", Type::Unknown), ("y", Type::Number)],
+            None,
+        ),
+        class(
+            "Child",
+            vec!["T"],
+            vec![("x", var("T"))],
+            Some(ClassExtends {
+                parent: kit_name("Parent"),
+                args: Vec::new(),
+            }),
+        ),
+    ]);
+    let typed_ast = lowered_with(
+        &format!("{IMPORT}function f<T>(c: kit.Child<T>): void {{\n  c;\n}}\n"),
+        &[declaration],
+    );
+    assert_eq!(
+        typed_ast
+            .runtime_class_fields
+            .get(&class_ref("Child", vec![var("T")])),
+        Some(&object(vec![
+            ("x", field(var("T"))),
+            ("y", field(Type::Number)),
+        ]))
+    );
+}
+
+#[test]
+fn a_script_with_an_error_builds_no_runtime_test() {
+    // The tests are built for a tree that is published: a script with a
+    // refused statement has its error, and not the limit that the tests
+    // of its types would meet.
+    let source = "import { first } from \"@acme/chain\";\nconst f = first;\n";
+    assert!(matches!(
+        try_inferred_with(source, &[chain(1025)]),
+        Err(CompilerFailure::Limit { .. })
+    ));
+    let refused = format!("{source}const g = 1n + 2n;\n");
+    let (_, diagnostics) = inferred_with(&refused, &[chain(1025)]);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+}

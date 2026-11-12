@@ -1,0 +1,574 @@
+//! The named types of the global scope as the contract refers to them
+//! (INT-005): an interface (`InterfaceRef`) or a class (`ClassRef`) by its
+//! mangled name with its type arguments, an enum and its members
+//! (`NumberEnum`, `StringEnum`), and an alias that names a type (`Alias`,
+//! with the type it stands for; `AliasRef` where its body names itself, or
+//! where a utility type stays generic).
+//!
+//! What a name stands for is its declaration's (`declared`): nothing is
+//! asked of an interface's or a class's members here, so a reference costs
+//! its own type arguments (I-097). A type the script declares is INT-016's
+//! (an `interface`, a `type`, an `enum`) or INT-006's (a `class`): its
+//! statement is refused, and a type that names it is refused without an
+//! error of its own.
+
+use submilli_tsc_contract::types::{EnumValue, LiteralF64};
+use submilli_tsc_contract::{Package, Type, TypeKind, TypeSymbol, mangle};
+
+use super::declared::TypeDeclaration;
+use super::script::Lowerer;
+use super::types::{Lowered, NotLowered, Outside, Walk};
+use crate::prelude::{LiteralValue, ObjectFlags, SymbolId, TypeAlias, TypeData, TypeFlags, TypeId};
+use crate::sources::text_of;
+
+/// The prelude's utility types, which upstream evaluates itself
+/// (`typechecker/infer/utility_types.rs`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Utility {
+    /// `Partial`, `Required`, `Readonly`, `Pick`, `Omit`: an object or a
+    /// union they give is labelled with the application.
+    Labelled,
+    /// `Exclude`, `Extract`, `NonNullable`, `Parameters`, `ReturnType`,
+    /// `NoInfer` and the string mappings: what they give is bare.
+    Bare,
+}
+
+impl Utility {
+    /// The utility type that the alias `entry` of `package` is.
+    fn of(entry: &TypeSymbol, package: &str) -> Option<Self> {
+        if package != mangle::PRELUDE_PACKAGE {
+            return None;
+        }
+        let name = entry
+            .mangled_name
+            .as_str()
+            .strip_prefix(mangle::PRELUDE_PACKAGE)?
+            .strip_prefix(mangle::SEP)?;
+        match name {
+            "Partial" | "Required" | "Readonly" | "Pick" | "Omit" => Some(Self::Labelled),
+            "Exclude" | "Extract" | "NonNullable" | "Parameters" | "ReturnType" | "NoInfer"
+            | "Uppercase" | "Lowercase" | "Capitalize" | "Uncapitalize" => Some(Self::Bare),
+            _ => None,
+        }
+    }
+}
+
+/// The prelude's string mappings (`Uppercase<T>`, …), by the name of the
+/// checker's intrinsic alias.
+const STRING_MAPPINGS: [&str; 4] = ["Uppercase", "Lowercase", "Capitalize", "Uncapitalize"];
+
+impl<'l> Lowerer<'l, '_> {
+    /// The back-edge that `t` is where an alias of the global scope names
+    /// it and the alias's body is being lowered around it: the contract's
+    /// `AliasRef`, which upstream writes where an alias's body names the
+    /// alias. There are two such places. The same application met inside
+    /// itself (the type is being lowered: `List` in `List`, `Partial<Tree>`
+    /// in the `Tree` it maps, two aliases that name each other) ends
+    /// there. And an alias met inside its own body at other type
+    /// arguments ends where the declarations lead back to it: its own
+    /// holds a reference to itself (`Grow<T[]>` in `Grow<T>`), or names
+    /// an alias whose declaration does (`GX<A>` of a `GY<A[]>` of a
+    /// `GX<B[]>`), which is where upstream writes the reference;
+    /// any other alias met inside itself is there through a type argument
+    /// (`Pair<Pair<number>>`, a utility type in the type it maps) and is
+    /// written out. A utility type's declaration is its own marker in the
+    /// prelude, which is no reference of this kind.
+    pub(super) fn alias_back_edge(
+        &mut self,
+        t: TypeId,
+        depth: u32,
+        walk: &mut Walk,
+    ) -> Result<Option<Type>, NotLowered> {
+        if walk.aliases.is_empty() {
+            return Ok(None);
+        }
+        let Some(alias) = self.checker.ty(t).alias.clone() else {
+            return Ok(None);
+        };
+        let around = walk
+            .aliases
+            .iter()
+            .position(|active| *active == alias.symbol);
+        let same_application = walk.is_active(t);
+        if around.is_none() && !same_application {
+            return Ok(None);
+        }
+        let TypeDeclaration::Declared(entry, package) = self.type_declaration(alias.symbol) else {
+            return Ok(None);
+        };
+        if !matches!(entry.kind, TypeKind::Alias { .. }) {
+            return Ok(None);
+        }
+        let names_itself = around.is_some()
+            && Utility::of(entry, package).is_none()
+            && self.is_recursive_alias(entry);
+        if !same_application && !names_itself {
+            return Ok(None);
+        }
+        // What is lowered inside the alias's body holds this reference
+        // and is that place's. (An application is lowered inside its
+        // alias, label and body, so the alias is around wherever the
+        // application is; with none around, nothing above is kept.)
+        walk.note_back_edge(around.unwrap_or(0));
+        self.charge_nodes(walk, 1)?;
+        let args = self.lower_types_within(&alias.type_arguments, depth.saturating_add(1), walk)?;
+        Ok(Some(Type::alias_ref(
+            Package(package.to_string()),
+            entry.name.clone(),
+            entry.mangled_name.clone(),
+            args,
+        )))
+    }
+
+    /// The type `t` that the alias `alias` names.
+    ///
+    /// An alias of the global scope labels the type it stands for
+    /// (`Type::Alias`), as upstream labels every alias but the bare
+    /// utility types; a utility type the checker leaves unevaluated (over
+    /// a type parameter) is the reference to the prelude's alias
+    /// (`AliasRef`, upstream's deferred application). An alias the
+    /// internal file writes (`Record`) labels nothing, as upstream
+    /// resolves it itself.
+    pub(super) fn lower_aliased_type(
+        &mut self,
+        t: TypeId,
+        alias: &TypeAlias,
+        depth: u32,
+        walk: &mut Walk,
+    ) -> Lowered {
+        let (entry, package) = match self.type_declaration(alias.symbol) {
+            TypeDeclaration::Declared(entry, package)
+                if matches!(entry.kind, TypeKind::Alias { .. }) =>
+            {
+                (entry, package)
+            }
+            TypeDeclaration::Script => return Err(Outside::ScriptDeclaration.into()),
+            TypeDeclaration::Declared(..)
+            | TypeDeclaration::View(_)
+            | TypeDeclaration::Unrendered => return self.lower_unaliased_type(t, depth, walk),
+        };
+        let below = depth.saturating_add(1);
+        let utility = Utility::of(entry, package);
+        if utility.is_some() && self.is_deferred(t) {
+            self.charge_nodes(walk, 1)?;
+            let args = self.lower_types_within(&alias.type_arguments, below, walk)?;
+            return Ok(Type::alias_ref(
+                Package::prelude(),
+                entry.name.clone(),
+                entry.mangled_name.clone(),
+                args,
+            ));
+        }
+        if utility == Some(Utility::Bare) {
+            return self.lower_unaliased_type(t, depth, walk);
+        }
+        // The label is a node of the type, above what it names.
+        self.charge_nodes(walk, 1)?;
+        walk.enter_alias(alias.symbol);
+        let body = self.lower_unaliased_type(t, below, walk);
+        // The label names the alias's type arguments, lowered inside the
+        // alias as its body is: what an argument holds of this
+        // application is the reference to it there too, whatever was
+        // lowered before.
+        let args = match &body {
+            Ok(_) => Some(self.lower_types_within(&alias.type_arguments, below, walk)),
+            Err(_) => None,
+        };
+        walk.leave_alias();
+        let body = body?;
+        // Upstream's rule for these utility types, kept as a defence: the
+        // checker keeps their alias on an object or a union only (an
+        // array, a tuple or a primitive they give has none).
+        if utility == Some(Utility::Labelled)
+            && !matches!(body.without_aliases(), Type::Object { .. } | Type::Union(_))
+        {
+            return Ok(body);
+        }
+        // Where an argument has no lowering the type stands without its
+        // label, which no reader of the tree needs (`Type::peel`).
+        let args = match args {
+            Some(Ok(args)) => args,
+            Some(Err(NotLowered::Outside(_))) | None => return Ok(body),
+            Some(Err(limit @ NotLowered::Limit(_))) => return Err(limit),
+        };
+        // The alias is written out with its body here.
+        walk.labels.push(alias.symbol);
+        Ok(Type::alias_ty(
+            Package(package.to_string()),
+            entry.name.clone(),
+            entry.mangled_name.clone(),
+            args,
+            Box::new(body),
+        ))
+    }
+
+    /// Whether the checker left `t` unevaluated: a type operator over a
+    /// type parameter (a conditional type, a generic mapped type, `keyof
+    /// T`, `T[K]`, `T & {}`), which a utility type applied to a type
+    /// parameter is.
+    fn is_deferred(&mut self, t: TypeId) -> bool {
+        let (flags, object_flags) = {
+            let ty = self.checker.ty(t);
+            (ty.flags, ty.object_flags)
+        };
+        if flags.intersects(
+            TypeFlags::CONDITIONAL
+                | TypeFlags::SUBSTITUTION
+                | TypeFlags::INDEX
+                | TypeFlags::INDEXED_ACCESS
+                | TypeFlags::TYPE_PARAMETER,
+        ) {
+            return true;
+        }
+        if flags.intersects(TypeFlags::OBJECT) && object_flags.intersects(ObjectFlags::MAPPED) {
+            return self.checker.is_generic_mapped_type(t);
+        }
+        if flags.intersects(TypeFlags::INTERSECTION)
+            && let TypeData::Intersection(intersection) = &self.checker.ty(t).data
+        {
+            let members = intersection.union_or_intersection.types.clone();
+            return members.iter().any(|member| {
+                self.checker
+                    .ty(*member)
+                    .flags
+                    .intersects(TypeFlags::TYPE_VARIABLE)
+            });
+        }
+        false
+    }
+
+    /// A string mapping the checker left unevaluated: `Uppercase<string>`
+    /// is the prelude's alias applied to `string`, a string
+    /// (upstream's `Alias { Uppercase, [string], ty: string }`), and one
+    /// over a type parameter the reference to the alias.
+    pub(super) fn lower_string_mapping(
+        &mut self,
+        t: TypeId,
+        depth: u32,
+        walk: &mut Walk,
+    ) -> Lowered {
+        let (symbol, target) = {
+            let ty = self.checker.ty(t);
+            let TypeData::StringMapping(mapping) = &ty.data else {
+                return Err(Outside::Unexpressed.into());
+            };
+            (ty.symbol, mapping.target)
+        };
+        if symbol.is_nil() {
+            return Err(Outside::Unexpressed.into());
+        }
+        let name = self.ast.names.text(&self.checker.sym(symbol).name);
+        let Some(name) = STRING_MAPPINGS.iter().find(|mapping| **mapping == name) else {
+            return Err(Outside::Unexpressed.into());
+        };
+        let target_flags = self.checker.ty(target).flags;
+        self.charge_nodes(walk, 1)?;
+        let operand = self.lower_type_within(target, depth.saturating_add(1), walk)?;
+        if target_flags.intersects(TypeFlags::STRING) {
+            return Ok(Type::alias_ty(
+                Package::prelude(),
+                *name,
+                mangle::prelude(name),
+                vec![operand],
+                Box::new(Type::String),
+            ));
+        }
+        if target_flags.intersects(TypeFlags::TYPE_VARIABLE | TypeFlags::INDEX) {
+            return Ok(Type::alias_ref(
+                Package::prelude(),
+                *name,
+                mangle::prelude(name),
+                vec![operand],
+            ));
+        }
+        // A mapping of a template's pattern, which upstream writes as a
+        // template of its own.
+        Err(Outside::Unexpressed.into())
+    }
+
+    /// An enum of the global scope, or one of its members: the contract's
+    /// `NumberEnum` or `StringEnum`, a member with its value. The one
+    /// member of an enum has the enum's own type, in TypeScript as in the
+    /// contract (`with_enum_member`).
+    pub(super) fn lower_enum_type(&mut self, t: TypeId) -> Lowered {
+        let (flags, symbol) = {
+            let ty = self.checker.ty(t);
+            (ty.flags, ty.symbol)
+        };
+        if symbol.is_nil() {
+            return Err(Outside::Unexpressed.into());
+        }
+        // The enum's own type is a union of its members, or, of an enum
+        // with a computed member, a type of its own; a member's is a
+        // literal type whose symbol is the member.
+        let member = flags.intersects(TypeFlags::LITERAL) && !flags.intersects(TypeFlags::UNION);
+        let enum_symbol = if member {
+            self.checker.sym(symbol).parent
+        } else {
+            symbol
+        };
+        let whole = self.enum_of(enum_symbol)?;
+        if !member {
+            return Ok(whole);
+        }
+        let TypeData::Literal(literal) = &self.checker.ty(t).data else {
+            return Err(Outside::Unexpressed.into());
+        };
+        let value = match literal.value.as_ref() {
+            Some(LiteralValue::Number(number)) => EnumValue::Number(LiteralF64(number.0)),
+            Some(LiteralValue::String(text)) => {
+                EnumValue::String(crate::sources::literal_text(text))
+            }
+            Some(LiteralValue::Bool(_) | LiteralValue::PseudoBigInt(_)) | None => {
+                return Err(Outside::Unexpressed.into());
+            }
+        };
+        let TypeDeclaration::Declared(entry, _) = self.type_declaration(enum_symbol) else {
+            return Err(Outside::Unexpressed.into());
+        };
+        let members = match &entry.kind {
+            TypeKind::NumberEnum { variants, .. } => variants.len(),
+            TypeKind::StringEnum { variants, .. } => variants.len(),
+            TypeKind::Interface { .. } | TypeKind::Alias { .. } | TypeKind::Class { .. } => {
+                return Err(Outside::Unexpressed.into());
+            }
+        };
+        let name = text_of(self.ast.names.text(&self.checker.sym(symbol).name));
+        Ok(whole.with_enum_member(&name, value, members))
+    }
+
+    /// The enum that `symbol` declares in the global scope.
+    fn enum_of(&mut self, symbol: SymbolId) -> Lowered {
+        if symbol.is_nil() {
+            return Err(Outside::Unexpressed.into());
+        }
+        match self.type_declaration(symbol) {
+            TypeDeclaration::Declared(entry, package) => match &entry.kind {
+                TypeKind::NumberEnum { .. } => Ok(Type::number_enum(
+                    Package(package.to_string()),
+                    entry.name.clone(),
+                    entry.mangled_name.clone(),
+                )),
+                TypeKind::StringEnum { .. } => Ok(Type::string_enum(
+                    Package(package.to_string()),
+                    entry.name.clone(),
+                    entry.mangled_name.clone(),
+                )),
+                TypeKind::Interface { .. } | TypeKind::Alias { .. } | TypeKind::Class { .. } => {
+                    Err(Outside::Unexpressed.into())
+                }
+            },
+            TypeDeclaration::Script => Err(Outside::ScriptDeclaration.into()),
+            TypeDeclaration::View(_) | TypeDeclaration::Unrendered => {
+                Err(Outside::Unexpressed.into())
+            }
+        }
+    }
+
+    /// The interface or class that the object type `t` of the symbol
+    /// `symbol` is, with the type arguments `arguments` of a reference to
+    /// a generic one: the contract's reference by mangled name.
+    ///
+    /// `t` is the named type when it is the declared type of the symbol or
+    /// an instantiation of it. A symbol may name a value too (a function
+    /// and an interface of one name, a class and its constructor): the
+    /// type of that value has the symbol and is no reference to the type.
+    pub(super) fn lower_named_type(
+        &mut self,
+        t: TypeId,
+        symbol: SymbolId,
+        arguments: &[TypeId],
+        depth: u32,
+        walk: &mut Walk,
+    ) -> Lowered {
+        if symbol.is_nil() {
+            return Err(Outside::Unexpressed.into());
+        }
+        let (entry, package) = match self.type_declaration(symbol) {
+            TypeDeclaration::Declared(entry, package) => (entry, package),
+            TypeDeclaration::Script => return Err(Outside::ScriptDeclaration.into()),
+            TypeDeclaration::View(collection) => {
+                return self.lower_view(collection, arguments, depth, walk);
+            }
+            TypeDeclaration::Unrendered => {
+                let name = text_of(self.ast.names.text(&self.checker.sym(symbol).name));
+                return Err(if self.library.unsupplied(&name).is_some() {
+                    Outside::Unsupplied(symbol)
+                } else if self.library.circular(&name).is_some() {
+                    Outside::Circular(symbol)
+                } else {
+                    Outside::Unexpressed
+                }
+                .into());
+            }
+        };
+        let generics = match &entry.kind {
+            TypeKind::Interface { generics, .. } | TypeKind::Class { generics, .. } => {
+                generics.names.len()
+            }
+            // The interface the internal file declares in the place of the
+            // prelude's alias of a read-only collection (`type
+            // ReadonlyMap<K, V> = readonly Map<K, V>`).
+            TypeKind::Alias { .. } => {
+                return self.lower_view_alias(entry, arguments, depth, walk);
+            }
+            TypeKind::NumberEnum { .. } | TypeKind::StringEnum { .. } => {
+                return Err(Outside::Unexpressed.into());
+            }
+        };
+        // The checker's reference lists the type's own `this` type after
+        // its type arguments.
+        let Some(arguments) = arguments.get(..generics) else {
+            return Err(Outside::Unexpressed.into());
+        };
+        if !self.is_instance_of_declared(t, symbol) {
+            return Err(Outside::Unexpressed.into());
+        }
+        let args = self.lower_types_within(arguments, depth.saturating_add(1), walk)?;
+        let package = Package(package.to_string());
+        Ok(match &entry.kind {
+            // The prelude's byte array is a type of its own in the
+            // contract.
+            TypeKind::Interface { .. } if is_prelude_byte_array(entry) => Type::Uint8Array,
+            TypeKind::Interface { .. } => {
+                let reference = Type::interface_ref(
+                    package,
+                    entry.name.clone(),
+                    entry.mangled_name.clone(),
+                    args,
+                );
+                // Kept for the interface's runtime test, which asks the
+                // checker what satisfies this instance (`interfaces`).
+                self.note_interface_instance(&reference, t);
+                reference
+            }
+            TypeKind::Class { .. } => {
+                let reference = Type::class_ref(
+                    package,
+                    entry.name.clone(),
+                    entry.mangled_name.clone(),
+                    args,
+                );
+                // Kept for the class tables, which read the fields of
+                // this instance (`runtime_tests`).
+                self.note_interface_instance(&reference, t);
+                reference
+            }
+            // A defence: these returned above.
+            TypeKind::Alias { .. } | TypeKind::NumberEnum { .. } | TypeKind::StringEnum { .. } => {
+                return Err(Outside::Unexpressed.into());
+            }
+        })
+    }
+
+    /// Whether `t` is the declared type of `symbol` or an instantiation of
+    /// it. A defence: the checker makes a class's or an interface's type
+    /// for its declaration only, and the type of a value of the same name
+    /// is an anonymous object type, which is lowered by its structure.
+    fn is_instance_of_declared(&mut self, t: TypeId, symbol: SymbolId) -> bool {
+        let declared = self.checker.get_declared_type_of_symbol(symbol);
+        if declared == t {
+            return true;
+        }
+        match &self.checker.ty(t).data {
+            TypeData::TypeReference(reference) => reference.object.target == declared,
+            _ => false,
+        }
+    }
+
+    /// The prelude's alias `entry` of a read-only collection, applied to
+    /// `arguments`: the alias's label over the read-only view of the
+    /// collection, as upstream writes a reference to the alias. The
+    /// alias's body names the collection with the alias's own type
+    /// parameters, in their order.
+    fn lower_view_alias(
+        &mut self,
+        entry: &'l TypeSymbol,
+        arguments: &[TypeId],
+        depth: u32,
+        walk: &mut Walk,
+    ) -> Lowered {
+        let TypeKind::Alias { generics, ty, .. } = &entry.kind else {
+            return Err(Outside::Unexpressed.into());
+        };
+        let Type::Readonly(viewed) = ty else {
+            return Err(Outside::Unexpressed.into());
+        };
+        let Type::InterfaceRef {
+            mangled,
+            package,
+            name,
+            args: parameters,
+        } = &**viewed
+        else {
+            return Err(Outside::Unexpressed.into());
+        };
+        let in_order = parameters.len() == generics.names.len()
+            && parameters
+                .iter()
+                .zip(&generics.names)
+                .all(|(parameter, name)| matches!(parameter, Type::TypeVar(var) if var == name));
+        let Some(arguments) = arguments.get(..generics.names.len()).filter(|_| in_order) else {
+            return Err(Outside::Unexpressed.into());
+        };
+        // The label, the view and the collection are three nodes; the
+        // arguments are written under the label and under the collection.
+        self.charge_nodes(walk, 2)?;
+        let args = self.lower_types_within(arguments, depth.saturating_add(3), walk)?;
+        let copies = self.lower_types_within(arguments, depth.saturating_add(3), walk)?;
+        let collection =
+            Type::interface_ref(package.clone(), name.clone(), mangled.clone(), copies);
+        // The collection's own instance, for its runtime test.
+        self.note_collection_instance(&collection, name, arguments);
+        Ok(Type::alias_ty(
+            Package::prelude(),
+            entry.name.clone(),
+            entry.mangled_name.clone(),
+            args,
+            Box::new(Type::Readonly(Box::new(collection))),
+        ))
+    }
+
+    /// A read-only view of the prelude's `collection` (`ReadonlyMap<K,
+    /// V>`, which the internal file declares as an interface of its own):
+    /// the contract's `Readonly` of the collection.
+    fn lower_view(
+        &mut self,
+        collection: &'static str,
+        arguments: &[TypeId],
+        depth: u32,
+        walk: &mut Walk,
+    ) -> Lowered {
+        let Some(entry) = self.library.prelude_type(collection) else {
+            return Err(Outside::Unexpressed.into());
+        };
+        let TypeKind::Interface { generics, .. } = &entry.kind else {
+            return Err(Outside::Unexpressed.into());
+        };
+        let Some(arguments) = arguments.get(..generics.names.len()) else {
+            return Err(Outside::Unexpressed.into());
+        };
+        // The view and the collection are two nodes.
+        self.charge_nodes(walk, 1)?;
+        let args = self.lower_types_within(arguments, depth.saturating_add(2), walk)?;
+        let reference = Type::interface_ref(
+            Package::prelude(),
+            entry.name.clone(),
+            entry.mangled_name.clone(),
+            args,
+        );
+        // The collection's own instance, for its runtime test.
+        self.note_collection_instance(&reference, collection, arguments);
+        Ok(Type::Readonly(Box::new(reference)))
+    }
+}
+
+/// Whether `entry` is the prelude's `Uint8Array`.
+fn is_prelude_byte_array(entry: &TypeSymbol) -> bool {
+    entry
+        .mangled_name
+        .as_str()
+        .strip_prefix(mangle::PRELUDE_PACKAGE)
+        .and_then(|rest| rest.strip_prefix(mangle::SEP))
+        == Some("Uint8Array")
+}

@@ -12,8 +12,12 @@
 //!   `console.log(…)`), or a value of an interface with a call signature
 //!   (`String(x)`, its method `@call`): `MethodCall` with the declaring
 //!   interface, or `GenericMethodCall` when a parameter or the result sits
-//!   in the back end's erased slot (`unknown`, a union), whose arguments
-//!   are boxed at the call;
+//!   in the back end's erased slot, whose arguments are boxed at the
+//!   call: `unknown`, a union or a type parameter for a method of an
+//!   interface of no type parameter (upstream's `infer_method_call`), and
+//!   what the declaration types by a type parameter for a method of a
+//!   generic interface (`xs.indexOf(x)` of an array; upstream's
+//!   `infer_generic_method_call`);
 //! - `assert`, `JSON.parse`, `JSON.stringify`: `IntrinsicCall`;
 //! - a generic function of the script: `GenericCall` with the call's type
 //!   arguments, each argument's `is_generic` (its parameter's declared
@@ -22,7 +26,10 @@
 //!
 //! The arguments are one per parameter: an omitted one is its parameter's
 //! default, spliced, and the ones a rest parameter takes are packed into
-//! an array; the call's `authored_arguments` keep the written ones.
+//! an array; the call's `authored_arguments` keep the written ones. A
+//! call's type and a rest parameter's element type are the checker's, of
+//! the signature the call resolved to (INT-005): TypeScript's reading of
+//! the declaration, at the receiver's type arguments.
 
 use std::rc::Rc;
 
@@ -31,11 +38,14 @@ use submilli_tsc_contract::typed_ast::{
     GenericArgument, Intrinsic, TypedArrayElement, TypedExprKind,
 };
 use submilli_tsc_contract::{
-    DefaultValue, ExprId, Ident, MangledName, MethodSig, Param, Type, TypeSymbol, ValueKind,
-    ValueSymbol,
+    DefaultValue, ExprId, Ident, MangledName, MethodSig, Param, Type, TypeKind, TypeSymbol,
+    ValueKind, ValueSymbol,
 };
 
-use super::declared::{InterfaceMember, MemberKind, ParameterFacts, RestParameter, needs_box};
+use super::declared::{
+    InterfaceMember, MemberKind, ParameterFacts, RestParameter, generic_result_is_erased,
+    needs_box, result_is_erased,
+};
 use super::members::shortened;
 use super::script::{GenericSignature, Lowerer, Step, Stop};
 use super::types::TypeLimit;
@@ -54,7 +64,7 @@ impl<'l> Lowerer<'l, '_> {
         if let Some(intrinsic) = self.intrinsic(symbol) {
             return self.lower_intrinsic_call(node, intrinsic);
         }
-        match self.declared_value(callee, symbol)? {
+        match self.declared_value(symbol) {
             Some(value) if matches!(value.kind, ValueKind::Function { .. }) => {
                 self.lower_function_call(node, value)
             }
@@ -94,7 +104,7 @@ impl<'l> Lowerer<'l, '_> {
         {
             return self.lower_intrinsic_call(node, intrinsic);
         }
-        if let Some(value) = self.declared_value(callee, member)? {
+        if let Some(value) = self.declared_value(member) {
             if !named {
                 return Err(self.refuse(node, "a call of a callee that is not a name"));
             }
@@ -103,7 +113,12 @@ impl<'l> Lowerer<'l, '_> {
                 _ => self.lower_value_call(node, callee),
             };
         }
-        match self.interface_member(callee, member)? {
+        // A method that is not one interface's own for every value of the
+        // receiver is decided by the value (INT-006).
+        if let Some(why) = self.member_not_of_one_interface(left, member) {
+            return Err(self.refuse_member_not_of_one_interface(callee, why));
+        }
+        match self.interface_member(member) {
             Some(InterfaceMember {
                 owner,
                 kind: MemberKind::Method(name, sig),
@@ -132,6 +147,25 @@ impl<'l> Lowerer<'l, '_> {
         callee: Node,
     ) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
+        // A value of a union of types is called by the signature of the
+        // type it has at run time, where the checker's union signature
+        // carries the first member's declaration (INT-006).
+        let callee_ty = self
+            .checker
+            .typed_facts()
+            .expression(callee)
+            .map(|facts| facts.ty);
+        let callee_is_union = callee_ty.is_some_and(|ty| {
+            let apparent = self.checker.get_apparent_type_exported(ty);
+            self.checker.ty(apparent).flags.intersects(TypeFlags::UNION)
+        });
+        if callee_is_union {
+            let construct = format!(
+                "a call of a value of the union type `{}`",
+                self.recorded_text(callee)
+            );
+            return Err(self.refuse(node, &construct));
+        }
         let declaration = self
             .resolved_signature(node)
             .map(|signature| self.checker.sig(signature).declaration)
@@ -204,10 +238,8 @@ impl<'l> Lowerer<'l, '_> {
         self.refuse_type_arguments(node)?;
         let facts = self.parameter_facts(params);
         let args = self.bind_arguments(node, params, &facts)?;
-        let ty = self.declared_call_type(node, ret)?;
-        // The declaration's name, which the script may not spell.
-        let span = self.span(node)?;
-        self.charge_text(value.mangled_name.as_str(), span)?;
+        let ty = self.recorded_type(node)?;
+        let ty = self.value_type(node, ret, ty)?;
         self.externals
             .functions
             .entry(value.mangled_name.clone())
@@ -260,7 +292,7 @@ impl<'l> Lowerer<'l, '_> {
         let (receiver, _) = self.lower_receiver(receiver)?;
         let facts = self.parameter_facts(&sig.params);
         let args = self.bind_arguments(node, &sig.params, &facts)?;
-        let ty = self.declared_call_type(node, &sig.ret)?;
+        let ty = self.recorded_type(node)?;
         let name = match method.name_node {
             Some(name) => self.ident(name)?,
             // The call signature has no name in the source: the call's span.
@@ -269,16 +301,24 @@ impl<'l> Lowerer<'l, '_> {
                 span: self.span(node)?,
             },
         };
-        // The interface's name, which the script may not spell.
-        self.charge_text(owner.mangled_name.as_str(), name.span)?;
         let iface = owner.mangled_name.clone();
         self.externals
             .methods
             .entry((iface.clone(), method.name.to_string()))
             .or_default()
             .insert(facts.arity(&sig.params));
-        let boxed_result = needs_box(&sig.ret);
-        if !boxed_result && !facts.boxes {
+        // A method of a generic interface boxes what its declaration
+        // types by a type parameter (upstream's
+        // `infer_generic_method_call`); one of an interface of no type
+        // parameter what sits in the erased slot (`infer_method_call`).
+        let of_generic =
+            matches!(&owner.kind, TypeKind::Interface { generics, .. } if !generics.is_empty());
+        let (boxed, boxes, boxed_result) = if of_generic {
+            (&facts.erased, facts.erases, result_is_erased(&sig.ret))
+        } else {
+            (&facts.boxed, facts.boxes, needs_box(&sig.ret))
+        };
+        if !boxed_result && !boxes {
             return Ok((
                 TypedExprKind::MethodCall {
                     receiver,
@@ -292,18 +332,12 @@ impl<'l> Lowerer<'l, '_> {
         }
         let args = args
             .into_iter()
-            .zip(facts.boxed.iter().copied())
+            .zip(boxed.iter().copied())
             .map(|(expr, is_generic)| GenericArgument { expr, is_generic })
             .collect();
         // The result comes back in the erased slot and is cast to the
         // declared type, which is the call's (`declared_call_type`).
-        let return_cast = if boxed_result {
-            let span = self.span(node)?;
-            self.charge_copy(&ty, span)?;
-            Some(ty.clone())
-        } else {
-            None
-        };
+        let return_cast = if boxed_result { Some(ty.clone()) } else { None };
         Ok((
             TypedExprKind::GenericMethodCall {
                 receiver,
@@ -334,23 +368,29 @@ impl<'l> Lowerer<'l, '_> {
                 self.bind_arguments(node, &params, &ParameterFacts::of(&params))?
             }
             Intrinsic::JsonStringify => {
+                // The written arguments, as the back end reads them
+                // (upstream's `infer_json_stringify_call`): the value,
+                // the replacer (`null` or `undefined`, as the internal
+                // file declares it) and the indent. Every value:
+                // JavaScript gives `undefined` for a function and for
+                // `undefined`, at the type `string` TypeScript gives the
+                // call (row `json-stringify-undefined`).
                 let arguments = node.arguments(ast);
-                let (Some(value), None) = (arguments.iter().next(), arguments.iter().nth(1)) else {
-                    // The replacer is `null` or `undefined` (INT-005), and
-                    // the indent follows it.
-                    return Err(self.refuse(node, "`JSON.stringify` with a replacer or an indent"));
-                };
-                // Every value: JavaScript gives `undefined` for a function
-                // and for `undefined`, at the type `string` TypeScript
-                // gives the call (rows `json-stringify-undefined` and
-                // `json-stringify-result`).
-                let (value_id, _) = self.lower_expression(value)?;
-                vec![value_id]
+                // A defence: the pin rejects a call of another arity
+                // (TS2554).
+                if arguments.is_empty() || arguments.len() > 3 {
+                    return Err(self.refuse_kind(node));
+                }
+                let mut args = Vec::with_capacity(arguments.len());
+                for argument in arguments.iter() {
+                    args.push(self.lower_expression(argument)?.0);
+                }
+                args
             }
             // A defence: the internal file declares no other intrinsic.
             _ => return Err(self.refuse_kind(node)),
         };
-        let ty = self.declared_call_type(node, &intrinsic.ret())?;
+        let ty = self.recorded_type(node)?;
         Ok((
             TypedExprKind::IntrinsicCall {
                 kind: intrinsic,
@@ -377,8 +417,8 @@ impl<'l> Lowerer<'l, '_> {
         }
         // The call's type arguments, one per type parameter of its
         // callee, as the check resolved them: read where they are kept,
-        // each lowered and charged in its turn, so a call refused at one
-        // has read no other.
+        // each lowered in its turn, so a call refused at one has read no
+        // other.
         let type_arguments = self
             .resolved_signature(node)
             .and_then(|resolved| self.checker.resolved_type_arguments(resolved))
@@ -389,14 +429,9 @@ impl<'l> Lowerer<'l, '_> {
             return Err(self.refuse_kind(node));
         };
         let span = self.span(node)?;
-        let mut type_args = Vec::new();
-        for type_argument in type_arguments.iter() {
-            let lowered = self.lower_type_at(*type_argument, node)?;
-            // Kept by the call, and tested where the callee asks.
-            self.charge_copy(&lowered, span)?;
-            self.record_runtime_type_test(&lowered)?;
-            type_args.push(lowered);
-        }
+        // The arguments first: one that reads a declaration refused
+        // elsewhere is that error's, and the type argument inferred from
+        // it no second one.
         let mut args = Vec::new();
         for (argument, param) in arguments.iter().zip(&signature.params) {
             let (expr, _) = self.lower_expression(argument)?;
@@ -405,17 +440,18 @@ impl<'l> Lowerer<'l, '_> {
                 is_generic: param.lowers_to_erased_slot(),
             });
         }
+        let mut type_args = Vec::new();
+        for type_argument in type_arguments.iter() {
+            let lowered = self.lower_type_at(*type_argument, node)?;
+            // Tested where the callee asks.
+            self.record_runtime_type_test(&lowered, span)?;
+            type_args.push(lowered);
+        }
         let ty = self.recorded_type(node)?;
-        // A result declared as a type parameter or as `unknown` comes back
-        // in the erased slot (upstream's `return_erases_to_object_slot`,
-        // which names a union too: no signature of the subset has one).
-        let erased = signature.ret.lowers_to_erased_slot() || signature.ret == Type::Unknown;
-        let return_cast = if erased {
-            self.charge_copy(&ty, span)?;
-            Some(ty.clone())
-        } else {
-            None
-        };
+        // A result declared as a type parameter, as `unknown`, as a union
+        // or as a refinement of one of them comes back in the erased slot.
+        let erased = generic_result_is_erased(&signature.ret);
+        let return_cast = if erased { Some(ty.clone()) } else { None };
         Ok((
             TypedExprKind::GenericCall {
                 mangled,
@@ -459,7 +495,6 @@ impl<'l> Lowerer<'l, '_> {
         let (value, value_ty) = self.lower_expression(receiver)?;
         let refined = self.refined_by_bound(receiver, parameter, value_ty)?;
         let span = self.span(receiver)?;
-        self.charge_copy(&refined, span)?;
         let cast = self.push_expr(
             TypedExprKind::Cast {
                 value,
@@ -481,18 +516,22 @@ impl<'l> Lowerer<'l, '_> {
         parameter: TypeId,
         value_ty: Type,
     ) -> Step<Type> {
-        let bound = self.checker.get_constraint_of_type_parameter(parameter);
+        // A bound that is itself a type parameter (`U extends T`) has its
+        // bound's members: the view is through the first bound that is
+        // none, which the checker resolves.
+        let bound = self.checker.get_base_constraint_of_type(parameter);
         // A defence: the pin finds no member on a type parameter of no
         // bound (TS2339).
-        if bound.is_nil() {
+        if bound.is_nil()
+            || self
+                .checker
+                .ty(bound)
+                .flags
+                .intersects(TypeFlags::TYPE_PARAMETER)
+        {
             return Err(self.refuse_kind(receiver));
         }
         let lowered = self.lower_type_at(bound, receiver)?;
-        // A bound that is itself a type parameter has its bound's members
-        // (INT-005).
-        if matches!(lowered, Type::TypeVar(_)) {
-            return Err(self.refuse_type(receiver, bound));
-        }
         let refined = Type::Refined {
             original: Box::new(value_ty),
             ty: Box::new(lowered),
@@ -506,22 +545,6 @@ impl<'l> Lowerer<'l, '_> {
             ));
         }
         Ok(refined)
-    }
-
-    /// The type of the call `node`, which the checker recorded, where the
-    /// callee's declaration gives the result type `declared`. The checker
-    /// reads the result type from the rendered declaration, so the two are
-    /// one type, but for a declared type the lowering does not express
-    /// yet (INT-005): a type alias, which the checker resolves, or a form
-    /// the rendered declaration does not keep (a refinement, a read-only
-    /// view of a primitive, `-0`).
-    fn declared_call_type(&mut self, node: Node, declared: &Type) -> Step<Type> {
-        let ty = self.recorded_type(node)?;
-        if ty != *declared {
-            let construct = self.declared_type_phrase(node, declared);
-            return Err(self.refuse(node, &construct));
-        }
-        Ok(ty)
     }
 
     /// A defence: the pin rejects type arguments to a callee of no type
@@ -553,17 +576,10 @@ impl<'l> Lowerer<'l, '_> {
         let rest_element = match facts.rest {
             RestParameter::None => None,
             RestParameter::Packed => {
-                let element = params.get(fixed).and_then(|rest| rest.ty.rest_element());
-                // A defence: a rest parameter a call packs has an array
-                // type (`ParameterFacts`).
-                let Some(element) = element else {
-                    return Err(self.refuse_kind(node));
-                };
-                // The element type is copied into the array below: charged
-                // first, so that a call refused at an argument has paid
-                // for it.
-                let span = self.span(node)?;
-                self.charge_copy(element, span)?;
+                // The element type is the checker's, of the signature the
+                // call resolved to: a generic interface's method has it by
+                // the receiver's type arguments (`push` of a `string[]`).
+                let element = self.rest_element_type(node, fixed)?;
                 Some(element)
             }
             RestParameter::Unpacked => {
@@ -607,8 +623,7 @@ impl<'l> Lowerer<'l, '_> {
             args.push(self.push_spliced(node, kind, ty)?);
         }
         if let Some(element) = rest_element {
-            // The array keeps its element type beside its own (charged
-            // where it was read).
+            // The array keeps its element type beside its own.
             let elements = args
                 .iter()
                 .skip(fixed)
@@ -622,11 +637,30 @@ impl<'l> Lowerer<'l, '_> {
                     elements,
                     element_ty: element.clone(),
                 },
-                Type::Array(Box::new(element.clone())),
+                Type::Array(Box::new(element)),
             )?;
             args.push(array);
         }
         Ok(args)
+    }
+
+    /// The type of the elements of the rest parameter, the parameter
+    /// `index`, of the signature the call `node` resolved to; of an
+    /// intrinsic, which has none, the refusal of the call.
+    fn rest_element_type(&mut self, node: Node, index: usize) -> Step<Type> {
+        let parameter = self
+            .resolved_signature(node)
+            .and_then(|signature| self.checker.sig(signature).parameters.get(index).copied());
+        // A defence: a call's signature has the parameters its
+        // declaration renders, the rest parameter an array.
+        let Some(parameter) = parameter else {
+            return Err(self.refuse_kind(node));
+        };
+        let rest = self.checker.get_type_of_symbol(parameter);
+        match self.lower_type_at(rest, node)?.peel() {
+            Type::Array(element) => Ok((**element).clone()),
+            _ => Err(self.refuse_kind(node)),
+        }
     }
 
     /// The value an omitted argument of `param` has (upstream's
@@ -641,12 +675,6 @@ impl<'l> Lowerer<'l, '_> {
         param: &Param,
         undefined_when_omitted: bool,
     ) -> Step<(TypedExprKind, Type)> {
-        if let Some(DefaultValue::String(text) | DefaultValue::OmittedString(text)) = &param.default
-        {
-            // The declaration's string, copied at each call that omits it.
-            let span = self.span(node)?;
-            self.charge_text(text, span)?;
-        }
         Ok(match &param.default {
             Some(DefaultValue::Number(number))
             | Some(DefaultValue::OmittedNumber {
@@ -697,13 +725,12 @@ impl<'l> Lowerer<'l, '_> {
 
     /// A node the lowering makes for the call `node` (a default argument,
     /// the rest parameter's array): a level of the tree below the call,
-    /// with the call's span, charged as a node the script did not write.
+    /// with the call's span.
     fn push_spliced(&mut self, node: Node, kind: TypedExprKind, ty: Type) -> Step<ExprId> {
         self.enter(node)?;
-        let pushed = self.span(node).and_then(|span| {
-            self.charge_spliced_node(span)?;
-            self.push_expr(kind, span, ty)
-        });
+        let pushed = self
+            .span(node)
+            .and_then(|span| self.push_expr(kind, span, ty));
         self.leave();
         pushed
     }

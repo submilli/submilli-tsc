@@ -182,13 +182,17 @@ impl<'d> Place<'d> {
 }
 
 /// An unknown type a placeholder stands for: a reference that does not
-/// resolve, by mangled name; the read-only view of a collection the internal
+/// resolve, by mangled name; an alias of the scope that is circular, by
+/// its own; the read-only view of a collection the internal
 /// file declares none of, by the collection's mangled name; an index
 /// signature or a template literal TypeScript rejects. Kept apart, so that
 /// a caller's mangled name is never one of the renderer's own.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Unknown {
     Reference(String),
+    /// The alias of this mangled name, which is circular (TypeScript's
+    /// `any`): a type the scope declares, so no unsupplied one.
+    Circular(String),
     ReadonlyView(String),
     ReadonlyPastDepth,
     InvalidIndex,
@@ -395,6 +399,40 @@ impl<'d> Renderer<'d> {
 
     pub(super) fn into_entries(self) -> Entries<'d> {
         self.entries
+    }
+
+    /// The placeholders that stand for a type no supplied package
+    /// declares, each with the mangled name of the type it stands for (a
+    /// circular alias is written as a placeholder too, of its own key).
+    pub(super) fn unsupplied(&self) -> BTreeMap<String, String> {
+        self.placeholders
+            .iter()
+            .filter_map(|((key, _), name)| match key {
+                Unknown::Reference(mangled) | Unknown::ReadonlyView(mangled) => {
+                    Some((name.clone(), mangled.clone()))
+                }
+                Unknown::Circular(_)
+                | Unknown::ReadonlyPastDepth
+                | Unknown::InvalidIndex
+                | Unknown::InvalidTemplate => None,
+            })
+            .collect()
+    }
+
+    /// The placeholders of the aliases that are circular (TypeScript's
+    /// `any`), each with the alias's mangled name.
+    pub(super) fn circular(&self) -> BTreeMap<String, String> {
+        self.placeholders
+            .iter()
+            .filter_map(|((key, _), name)| match key {
+                Unknown::Circular(mangled) => Some((name.clone(), mangled.clone())),
+                Unknown::Reference(_)
+                | Unknown::ReadonlyView(_)
+                | Unknown::ReadonlyPastDepth
+                | Unknown::InvalidIndex
+                | Unknown::InvalidTemplate => None,
+            })
+            .collect()
     }
 
     /// The placeholders every file named, at the end of the internal file.
@@ -1092,7 +1130,7 @@ impl<'d> Renderer<'d> {
                 if self.reaches_circular(ty, ctx)? {
                     // TypeScript would resolve it to `any`; upstream relates
                     // nothing to it.
-                    let key = Unknown::Reference(symbol.mangled_name.as_str().to_string());
+                    let key = Unknown::Circular(symbol.mangled_name.as_str().to_string());
                     self.placeholder(out, key, generics.len());
                     if !generics.is_empty() {
                         out.push('<');
@@ -1865,8 +1903,15 @@ impl<'d> Renderer<'d> {
     pub(super) fn find_circular_aliases(&mut self) -> Result<(), CompilerFailure> {
         let mut nodes: Vec<(AliasNode<'d>, &'d TypeSymbol)> = Vec::new();
         for (&mangled, places) in &self.places {
+            // A utility type of the prelude is written as TypeScript's
+            // text (`internal`), not as its declared body, which names the
+            // utility itself as its marker: no cycle of the rendered file.
             if let Some(place) = &places.global
                 && matches!(place.target.kind, TypeKind::Alias { .. })
+                && !matches!(
+                    place.path.as_slice(),
+                    [key] if super::internal::is_utility_alias(key, place.target)
+                )
             {
                 nodes.push(((mangled, None), place.target));
             }
@@ -2825,7 +2870,9 @@ impl<'d> Renderer<'d> {
             .entry((key, arity))
             .or_insert_with_key(|(key, _)| {
                 let own = match key {
-                    Unknown::Reference(mangled) | Unknown::ReadonlyView(mangled) => {
+                    Unknown::Reference(mangled)
+                    | Unknown::Circular(mangled)
+                    | Unknown::ReadonlyView(mangled) => {
                         local_name(mangled.rsplit('#').next().unwrap_or(mangled))
                     }
                     Unknown::ReadonlyPastDepth => "readonly",
@@ -2923,6 +2970,14 @@ pub(super) fn view_arity(prelude: &PackageDeclaration, collection: &str) -> Opti
         Some(TypeKind::Interface { generics, .. }) => Some(generics.len()),
         _ => None,
     }
+}
+
+/// The prelude's collection that `view` is the read-only view of.
+pub(crate) fn viewed_collection(view: &str) -> Option<&'static str> {
+    READONLY_VIEWS
+        .iter()
+        .find(|(_, name, _)| *name == view)
+        .map(|(collection, _, _)| *collection)
 }
 
 /// The view `readonly <ty>` renders as, for a prelude `Map` or `Set`.

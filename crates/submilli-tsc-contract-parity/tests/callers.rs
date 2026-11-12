@@ -340,7 +340,10 @@ fn a_value_in_a_place_of_a_callers_interface_runs_as_javascript() {
                 ));
             }
         }
-        // Every case the ledger lists for this file is one it holds.
+        // Every case the ledger lists for this file is one it holds, here
+        // or over `@acme/types`.
+        held.extend(TYPE_RUNS.iter().map(|(name, _)| format!("callers/{name}")));
+        held.extend(ALIAS_USES.iter().map(|(name, _)| format!("callers/{name}")));
         for listed in ledger
             .tests()
             .filter(|test| test.starts_with("callers/"))
@@ -352,6 +355,700 @@ fn a_value_in_a_place_of_a_callers_interface_runs_as_javascript() {
     });
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
+
+const TYPES: &str = "@acme/types";
+
+fn types_name(name: &str) -> ours::MangledName {
+    ours::mangle::package_symbol(TYPES, name)
+}
+
+/// `@acme/types`: types only, so a module that names them imports
+/// nothing of the package and can run (INT-005). Interfaces a primitive
+/// or a collection is assignable to (`Sized`: `length`; `Named`:
+/// `at(index): string | undefined`; `Fixed`: `toFixed(digits?)`), a
+/// generic one (`Holder<T>`: `held`), a number enum and a string enum, a
+/// generic alias, a recursive one, and a class.
+fn types() -> ours::PackageDeclaration {
+    let symbol = |name: &str, kind: ours::TypeKind| ours::TypeSymbol {
+        name: name.to_string(),
+        mangled_name: types_name(name),
+        declaration_span: ours::Span::at(ours::FileId(0)),
+        kind,
+    };
+    let interface = |name: &str,
+                     generics: Vec<&str>,
+                     methods: Vec<(&str, ours::MethodSig)>,
+                     properties: Vec<(&str, ours::Type)>| {
+        symbol(
+            name,
+            ours::TypeKind::Interface {
+                generics: ours::GenericParameters::unconstrained(
+                    generics.into_iter().map(str::to_string).collect(),
+                ),
+                methods: methods
+                    .into_iter()
+                    .map(|(name, sig)| (name.to_string(), sig))
+                    .collect(),
+                properties: properties
+                    .into_iter()
+                    .map(|(name, ty)| {
+                        (
+                            name.to_string(),
+                            ours::PropertySig {
+                                ty,
+                                readonly: true,
+                                optional: false,
+                                intrinsic: false,
+                                doc: None,
+                            },
+                        )
+                    })
+                    .collect(),
+                index: None,
+                dispatch: ours::Dispatch::VTable,
+                doc: None,
+            },
+        )
+    };
+    let field = |ty: ours::Type| ours::ObjectField {
+        ty,
+        optional: false,
+        readonly: false,
+        method: false,
+    };
+    let object = |fields: Vec<(&str, ours::Type)>| ours::Type::Object {
+        fields: fields
+            .into_iter()
+            .map(|(name, ty)| (name.to_string(), field(ty)))
+            .collect(),
+        index: None,
+    };
+    let var = || ours::Type::TypeVar("T".to_string());
+    let list = ours::Type::AliasRef {
+        mangled: types_name("List"),
+        package: ours::Package(TYPES.to_string()),
+        name: "List".to_string(),
+        args: Vec::new(),
+    };
+    let alias = |name: &str, generics: Vec<&str>, ty: ours::Type| {
+        symbol(
+            name,
+            ours::TypeKind::Alias {
+                generics: ours::GenericParameters::unconstrained(
+                    generics.into_iter().map(str::to_string).collect(),
+                ),
+                ty,
+                doc: None,
+            },
+        )
+    };
+    let mut declaration = ours::PackageDeclaration::with_package(TYPES);
+    for symbol in [
+        interface(
+            "Sized",
+            Vec::new(),
+            Vec::new(),
+            vec![("length", ours::Type::Number)],
+        ),
+        interface(
+            "Named",
+            Vec::new(),
+            vec![(
+                "at",
+                method(
+                    vec![ours::Param::new("index", ours::Type::Number)],
+                    ours::Type::union(vec![ours::Type::String, ours::Type::Undefined]),
+                ),
+            )],
+            Vec::new(),
+        ),
+        interface(
+            "Fixed",
+            Vec::new(),
+            vec![(
+                "toFixed",
+                method(
+                    vec![ours::Param::optional("digits", ours::Type::Number)],
+                    ours::Type::String,
+                ),
+            )],
+            Vec::new(),
+        ),
+        interface("Holder", vec!["T"], Vec::new(), vec![("held", var())]),
+        symbol(
+            "Level",
+            ours::TypeKind::NumberEnum {
+                variants: vec![("Low".to_string(), 0.0), ("High".to_string(), 5.0)],
+                doc: None,
+            },
+        ),
+        symbol(
+            "Kind",
+            ours::TypeKind::StringEnum {
+                variants: vec![
+                    ("A".to_string(), "a".to_string()),
+                    ("B".to_string(), "b".to_string()),
+                ],
+                doc: None,
+            },
+        ),
+        alias(
+            "Pair",
+            vec!["T"],
+            object(vec![("first", var()), ("second", var())]),
+        ),
+        alias(
+            "List",
+            Vec::new(),
+            object(vec![
+                ("value", ours::Type::Number),
+                ("next", ours::Type::union(vec![list, ours::Type::Null])),
+            ]),
+        ),
+        symbol(
+            "Plain",
+            ours::TypeKind::Class {
+                generics: ours::GenericParameters::default(),
+                fields: [(
+                    "id".to_string(),
+                    ours::FieldSig {
+                        ty: ours::Type::Number,
+                        visibility: ours::Visibility::Public,
+                        readonly: false,
+                        optional: false,
+                        method: false,
+                        doc: None,
+                    },
+                )]
+                .into(),
+                narrowing_checks: std::collections::BTreeMap::new(),
+                methods: std::collections::BTreeMap::new(),
+                method_visibility: std::collections::BTreeMap::new(),
+                accessors: Vec::new(),
+                constructor: Vec::new(),
+                constructor_visibility: ours::Visibility::Public,
+                statics: std::collections::BTreeMap::new(),
+                static_visibility: std::collections::BTreeMap::new(),
+                static_fields: std::collections::BTreeMap::new(),
+                extends: None,
+                implements: Vec::new(),
+                doc: None,
+            },
+        ),
+    ] {
+        declaration.types.insert(symbol.name.clone(), symbol);
+    }
+    declaration
+}
+
+/// What every run script over `@acme/types` starts with: the import, the
+/// check that counts and prints a failing check, and the generic
+/// identity, whose result is cast to the type argument at run time.
+const TYPES_HEAD: &str = "import * as types from \"@acme/types\";\nlet failed = 0;\nfunction check(ok: boolean, id: number): void {\n  if (!ok) {\n    console.log(id);\n    if (failed === 0) {\n      failed = id;\n    }\n  }\n}\nfunction id<T>(x: T): T {\n  return x;\n}\n";
+
+/// The run tests over `@acme/types`: a name (the ledger's, as
+/// `callers/<name>`) and the script's own part after [`TYPES_HEAD`],
+/// which states JavaScript's result.
+const TYPE_RUNS: [(&str, &str); 11] = [
+    (
+        "a string, an array and a number carry an interface",
+        "// result: 0\nfunction main(): number {\n  const parts = \"a,b\".split(\",\");\n  const s = id<types.Sized>(\"abc\");\n  check(JSON.stringify(s) === \"\\\"abc\\\"\", 1);\n  const a = id<types.Sized>(parts);\n  check(JSON.stringify(a) === \"[\\\"a\\\",\\\"b\\\"]\", 2);\n  const n = id<types.Named>(parts);\n  check(JSON.stringify(n) === \"[\\\"a\\\",\\\"b\\\"]\", 3);\n  const t = id<types.Named>(\"xyz\");\n  check(JSON.stringify(t) === \"\\\"xyz\\\"\", 4);\n  const f = id<types.Fixed>(1.5);\n  check(JSON.stringify(f) === \"1.5\", 5);\n  return failed;\n}\n",
+    ),
+    (
+        "a property of an interface a string carries",
+        "// result: 3\nfunction main(): number {\n  const s: types.Sized = \"abc\";\n  return s.length;\n}\n",
+    ),
+    (
+        "a method of an interface a string carries",
+        "// result: y\nfunction main(): string {\n  const n: types.Named = \"xyz\";\n  return String(n.at(1));\n}\n",
+    ),
+    (
+        "a method of an interface a number carries",
+        "// result: 1.50\nfunction main(): string {\n  const f: types.Fixed = 1.5;\n  return f.toFixed(2);\n}\n",
+    ),
+    (
+        "a property of an interface an array carries",
+        "// result: 2\nfunction main(): number {\n  const parts = \"a,b\".split(\",\");\n  const s: types.Sized = parts;\n  return s.length;\n}\n",
+    ),
+    (
+        "a property of an interface a byte array carries",
+        "// result: 3\nfunction main(): number {\n  const s: types.Sized = Uint8Array.of(1, 2, 3);\n  return s.length;\n}\n",
+    ),
+    (
+        "a property of an interface an array carries into a parameter",
+        "// result: 2\nfunction size(s: types.Sized): number {\n  return s.length;\n}\nfunction main(): number {\n  return size(\"a,b\".split(\",\"));\n}\n",
+    ),
+    (
+        "a method of an interface an array carries",
+        "// result: b\nfunction main(): string {\n  const parts = \"a,b\".split(\",\");\n  const n: types.Named = parts;\n  return String(n.at(1));\n}\n",
+    ),
+    (
+        "enum types of a package",
+        "// result: 0\nfunction level(of: types.Level | undefined, mid: types.Level.High | undefined): string {\n  return String(of);\n}\nfunction kind(of: types.Kind | null): string {\n  return String(of);\n}\nfunction main(): number {\n  check(level(undefined, undefined) === \"undefined\", 1);\n  check(kind(null) === \"null\", 2);\n  check(String(id<types.Level | undefined>(undefined)) === \"undefined\", 3);\n  return failed;\n}\n",
+    ),
+    (
+        "aliases of a package",
+        "// result: 0\nfunction pair(of: types.Pair<number> | undefined, list: types.List | null): string {\n  return String(of);\n}\nfunction main(): number {\n  check(pair(undefined, null) === \"undefined\", 1);\n  check(String(id<types.List | null>(null)) === \"null\", 2);\n  check(String(id<types.Pair<string> | undefined>(undefined)) === \"undefined\", 3);\n  return failed;\n}\n",
+    ),
+    (
+        "a generic interface of a package",
+        "// result: 0\nfunction held(of: types.Holder<string> | undefined): string {\n  return String(of);\n}\nfunction main(): number {\n  check(held(undefined) === \"undefined\", 1);\n  check(String(id<types.Holder<number[]> | undefined>(undefined)) === \"undefined\", 2);\n  return failed;\n}\n",
+    ),
+];
+
+#[test]
+fn the_types_of_a_callers_package_run_as_javascript() {
+    // The types a caller's package declares, in a script's signatures,
+    // type arguments and declarations (INT-005): each script states
+    // JavaScript's result. No construct lowered so far makes the back
+    // end test a value against an interface's runtime test (the generic
+    // identity's result is cast by its representation): the values that
+    // carry an interface are held by the tree-level tests of the facade
+    // (`tests/lowering_runtime_tests.rs`, `tests/lowering_bounds.rs`)
+    // until INT-006 lowers a cast from `unknown` or a narrowing, whose
+    // run tests fail without them.
+    let failures = on_big_stack(|| {
+        let engine = Runtime::new();
+        let declarations = runtime_declarations();
+        let package = types();
+        let ledger = Ledger::read();
+        let mut failures = Vec::new();
+        for (name, body) in TYPE_RUNS {
+            let stated = Stated::of(body);
+            let source = format!("{body}{TYPES_HEAD}");
+            let case = format!("callers/{name}");
+            let outcome = if stated.is_complete() {
+                run_ours_with(&source, &engine, &declarations, &package)
+                    .and_then(|run| ledger.hold(&case, &run, stated.is(&run)))
+            } else {
+                Err("a script states its result or the failure of its run".to_string())
+            };
+            if let Err(failure) = outcome {
+                failures.push(format!(
+                    "{name}: {}; the script states {stated:?}",
+                    failure.chars().take(900).collect::<String>()
+                ));
+            }
+        }
+        failures
+    });
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+#[test]
+fn a_class_of_a_callers_package_compiles_and_loads() {
+    // A class has its vtable in its package's module, so a script that
+    // names one imports it and is loaded, not run: in a signature, a
+    // type argument and a declaration, alone and with `undefined`.
+    on_big_stack(|| {
+        let engine = Runtime::new();
+        let declarations = runtime_declarations();
+        let package = types();
+        for statements in [
+            "function plain(of: types.Plain | undefined): string {\n  return String(of);\n}\nconst s = plain(undefined);",
+            "function id<T>(x: T): T {\n  return x;\n}\nconst p = id<types.Plain | undefined>(undefined);",
+            "function same(of: types.Plain): types.Plain {\n  const held: types.Plain = of;\n  return held;\n}",
+        ] {
+            let source = format!(
+                "import * as types from \"@acme/types\";\n{statements}\nfunction main(): number {{\n  return 0;\n}}\n"
+            );
+            let run = load_ours_with(&source, &engine, &declarations, &package);
+            assert_eq!(run, Run::Loaded, "{statements}");
+        }
+    });
+}
+
+#[test]
+fn a_refined_declaration_of_a_callers_package_compiles_and_loads() {
+    // A declaration typed by a refinement (a value TypeScript reads as
+    // `unknown`, or as `number | string`, that the back end keeps as a
+    // number): a read of the constant and a call's result have the
+    // declaration's own type, so the module's slots agree and it loads.
+    // Typed as the refinement's original they did not ("type mismatch:
+    // expected (ref null $type), found f64").
+    on_big_stack(|| {
+        let engine = Runtime::new();
+        let declarations = runtime_declarations();
+        let refined = |original: ours::Type| ours::Type::Refined {
+            original: Box::new(original),
+            ty: Box::new(ours::Type::Number),
+        };
+        let either = ours::Type::union(vec![ours::Type::Number, ours::Type::String]);
+        let mut package = ours::PackageDeclaration::with_package(KIT);
+        for symbol in [
+            value(
+                "refined",
+                ours::ValueKind::Const {
+                    ty: refined(ours::Type::Unknown),
+                    doc: None,
+                },
+            ),
+            value(
+                "either",
+                ours::ValueKind::Const {
+                    ty: refined(either),
+                    doc: None,
+                },
+            ),
+            value(
+                "refine",
+                ours::ValueKind::Function {
+                    generics: ours::GenericParameters::default(),
+                    params: Vec::new(),
+                    ret: refined(ours::Type::Unknown),
+                    type_predicate: None,
+                    doc: None,
+                },
+            ),
+        ] {
+            package.values.insert(symbol.name.clone(), symbol);
+        }
+        for statements in [
+            "const a = kit.refined;\nconst s = String(a);",
+            "const a = kit.refine();\nconst s = String(a);",
+            "const a = kit.either;\nconst s = String(a);",
+            "const s = String(kit.refined);",
+        ] {
+            let source = format!(
+                "import * as kit from \"@acme/kit\";\n{statements}\nfunction main(): number {{\n  return 0;\n}}\n"
+            );
+            let run = load_ours_with(&source, &engine, &declarations, &package);
+            assert_eq!(run, Run::Loaded, "{statements}");
+        }
+    });
+}
+
+#[test]
+fn a_declaration_by_an_alias_reference_compiles_and_loads() {
+    // A constant or a function's result that its declaration types by a
+    // reference to an alias (`Type::AliasRef`, where upstream's own
+    // declarations write the alias out): the back end keeps the value as
+    // a reference of no shape, so the read and the call have the
+    // declaration's type, the reference, and the module's slots agree.
+    // Typed as the alias's own type they did not ("type mismatch:
+    // expected (ref null $type), found (ref $type)").
+    on_big_stack(|| {
+        let engine = Runtime::new();
+        let declarations = runtime_declarations();
+        let name = |text: &str| mangled(text);
+        let reference = |text: &str, args: Vec<ours::Type>| ours::Type::AliasRef {
+            mangled: name(text),
+            package: ours::Package(KIT.to_string()),
+            name: text.to_string(),
+            args,
+        };
+        let field = |ty: ours::Type| ours::ObjectField {
+            ty,
+            optional: false,
+            readonly: false,
+            method: false,
+        };
+        let alias = |text: &str, generics: Vec<&str>, ty: ours::Type| ours::TypeSymbol {
+            name: text.to_string(),
+            mangled_name: name(text),
+            declaration_span: ours::Span::at(ours::FileId(0)),
+            kind: ours::TypeKind::Alias {
+                generics: ours::GenericParameters::unconstrained(
+                    generics.into_iter().map(str::to_string).collect(),
+                ),
+                ty,
+                doc: None,
+            },
+        };
+        let mut package = ours::PackageDeclaration::with_package(KIT);
+        for symbol in [
+            alias("Id", Vec::new(), ours::Type::String),
+            alias("Num", Vec::new(), ours::Type::Number),
+            alias("Flag", Vec::new(), ours::Type::Boolean),
+            alias("NumAlias", Vec::new(), reference("Num", Vec::new())),
+            alias(
+                "Handler",
+                Vec::new(),
+                ours::Type::Function {
+                    params: vec![ours::Type::Number],
+                    optional: 0,
+                    ret: Box::new(ours::Type::Number),
+                    predicate: None,
+                    has_rest: false,
+                },
+            ),
+            alias(
+                "Dir",
+                Vec::new(),
+                ours::Type::union(vec![
+                    ours::Type::NumberLiteral(ours::types::LiteralF64(1.0)),
+                    ours::Type::NumberLiteral(ours::types::LiteralF64(2.0)),
+                ]),
+            ),
+            ours::TypeSymbol {
+                name: "Level".to_string(),
+                mangled_name: name("Level"),
+                declaration_span: ours::Span::at(ours::FileId(0)),
+                kind: ours::TypeKind::NumberEnum {
+                    variants: vec![("Low".to_string(), 0.0), ("High".to_string(), 5.0)],
+                    doc: None,
+                },
+            },
+            alias(
+                "Strs",
+                Vec::new(),
+                ours::Type::Array(Box::new(ours::Type::String)),
+            ),
+            alias(
+                "StrOrNum",
+                Vec::new(),
+                ours::Type::union(vec![ours::Type::String, ours::Type::Number]),
+            ),
+            alias(
+                "List",
+                Vec::new(),
+                ours::Type::Object {
+                    fields: [
+                        ("value".to_string(), field(ours::Type::Number)),
+                        (
+                            "next".to_string(),
+                            field(ours::Type::union(vec![
+                                reference("List", Vec::new()),
+                                ours::Type::Null,
+                            ])),
+                        ),
+                    ]
+                    .into(),
+                    index: None,
+                },
+            ),
+            alias(
+                "Pair",
+                vec!["T"],
+                ours::Type::Object {
+                    fields: [
+                        (
+                            "first".to_string(),
+                            field(ours::Type::TypeVar("T".to_string())),
+                        ),
+                        (
+                            "second".to_string(),
+                            field(ours::Type::TypeVar("T".to_string())),
+                        ),
+                    ]
+                    .into(),
+                    index: None,
+                },
+            ),
+        ] {
+            package.types.insert(symbol.name.clone(), symbol);
+        }
+        let constant = |ty: ours::Type| ours::ValueKind::Const { ty, doc: None };
+        let returning = |ret: ours::Type| ours::ValueKind::Function {
+            generics: ours::GenericParameters::default(),
+            params: Vec::new(),
+            ret,
+            type_predicate: None,
+            doc: None,
+        };
+        for symbol in [
+            value("aka", constant(reference("Id", Vec::new()))),
+            value("listBare", constant(reference("List", Vec::new()))),
+            value("either", constant(reference("StrOrNum", Vec::new()))),
+            value(
+                "pairBare",
+                constant(reference("Pair", vec![ours::Type::Number])),
+            ),
+            value("num", constant(reference("Num", Vec::new()))),
+            value("flag", constant(reference("Flag", Vec::new()))),
+            value("dir", constant(reference("Dir", Vec::new()))),
+            value("numAlias", constant(reference("NumAlias", Vec::new()))),
+            value("handler", constant(reference("Handler", Vec::new()))),
+            value("strs", constant(reference("Strs", Vec::new()))),
+            value("mkId", returning(reference("Id", Vec::new()))),
+            value("mkNum", returning(reference("Num", Vec::new()))),
+            value("mkList", returning(reference("List", Vec::new()))),
+            value("mkEither", returning(reference("StrOrNum", Vec::new()))),
+        ] {
+            package.values.insert(symbol.name.clone(), symbol);
+        }
+        for statements in [
+            "const r: string = kit.aka;",
+            "const l = kit.listBare;",
+            "const e = kit.either;\nconst s = String(e);",
+            "const p = kit.pairBare;",
+            "const s = kit.mkId();",
+            "const l = kit.mkList();",
+            "const s = String(kit.mkEither());",
+            "function show(l: kit.List | null): string {\n  return String(l);\n}\nconst s = show(kit.listBare);",
+        ] {
+            let source = format!(
+                "import * as kit from \"@acme/kit\";\n{statements}\nfunction main(): number {{\n  return 0;\n}}\n"
+            );
+            let run = load_ours_with(&source, &engine, &declarations, &package);
+            assert_eq!(run, Run::Loaded, "{statements}");
+        }
+        // A member called on such a value where it is read, and an
+        // operator on it: TypeScript reads the value as the alias's type.
+        // The pinned back end emits the receiver or the operand as the
+        // reference it keeps (row `alias-reference-value`): each case is
+        // held to the failure the ledger records.
+        let ledger = Ledger::read();
+        let mut failures = Vec::new();
+        for (name, statements) in ALIAS_USES {
+            let source = format!(
+                "import * as kit from \"@acme/kit\";\n{statements}\nfunction main(): number {{\n  return 0;\n}}\n"
+            );
+            let run = load_ours_with(&source, &engine, &declarations, &package);
+            if let Err(failure) = ledger.hold(&format!("callers/{name}"), &run, run == Run::Loaded)
+            {
+                failures.push(format!("{name}: {failure}"));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    });
+}
+
+/// The uses of a value that its declaration types by a reference to an
+/// alias (`a_declaration_by_an_alias_reference_compiles_and_loads`),
+/// each of which TypeScript accepts.
+const ALIAS_USES: [(&str, &str); 35] = [
+    (
+        "a property of a value kept as an alias reference",
+        "const n = kit.aka.length;",
+    ),
+    (
+        "a method of a local of an alias reference's value",
+        "const a = kit.aka;\nconst u = a.toUpperCase();",
+    ),
+    (
+        "an operator on a local of an alias reference's value",
+        "const x = kit.num;\nconst y = x + 1;",
+    ),
+    (
+        "a method of a string kept as an alias reference",
+        "const u = kit.aka.toUpperCase();",
+    ),
+    (
+        "a method of a result kept as an alias reference",
+        "const u = kit.mkId().toUpperCase();",
+    ),
+    (
+        "a method of an array kept as an alias reference",
+        "const j = kit.strs.join(\",\");",
+    ),
+    (
+        "a method of a number kept as an alias reference",
+        "const s = kit.num.toFixed(1);",
+    ),
+    (
+        "arithmetic on a number kept as an alias reference",
+        "const y = kit.num + 1;",
+    ),
+    (
+        "arithmetic on a result kept as an alias reference",
+        "const y = kit.mkNum() * 2;",
+    ),
+    (
+        "a negation of a number kept as an alias reference",
+        "const y = -kit.num;",
+    ),
+    (
+        "an equality of a number kept as an alias reference",
+        "const b = kit.num === 1;",
+    ),
+    (
+        "an equality of a string kept as an alias reference",
+        "const b = kit.aka === \"x\";",
+    ),
+    (
+        "a comparison of a number kept as an alias reference",
+        "const t = kit.num < 3;",
+    ),
+    (
+        "a comparison of two values kept as alias references",
+        "const t = kit.mkNum() < kit.num;",
+    ),
+    (
+        "a remainder assignment of a number kept as an alias reference",
+        "let x: number = 7;\nx %= kit.num;",
+    ),
+    (
+        "a condition of a boolean kept as an alias reference",
+        "if (kit.flag) {\n  console.log(\"y\");\n}",
+    ),
+    (
+        "a loop's condition of a boolean kept as an alias reference",
+        "function spin(): number {\n  while (kit.flag) {\n    return 1;\n  }\n  return 0;\n}",
+    ),
+    (
+        "a global of a boolean kept as an alias reference",
+        "const f = kit.flag;",
+    ),
+    (
+        "a global declared boolean of a boolean kept as an alias reference",
+        "const f: boolean = kit.flag;",
+    ),
+    (
+        "a local of a boolean kept as an alias reference",
+        "function g(): number {\n  const f = kit.flag;\n  if (f) {\n    return 1;\n  }\n  return 0;\n}",
+    ),
+    (
+        "an assignment of a boolean kept as an alias reference",
+        "let b = true;\nb = kit.flag;",
+    ),
+    (
+        "an argument of a boolean kept as an alias reference",
+        "function h(b: boolean): boolean {\n  return b;\n}\nconst n = h(kit.flag);",
+    ),
+    (
+        "a result of a boolean kept as an alias reference",
+        "function g(): boolean {\n  return kit.flag;\n}",
+    ),
+    (
+        "arithmetic on a union alias of number literals",
+        "function f(d: kit.Dir): number {\n  return d + 1;\n}",
+    ),
+    (
+        "a negation of a union alias of number literals",
+        "function f(d: kit.Dir): number {\n  return -d;\n}",
+    ),
+    (
+        "a remainder assignment of a union alias of number literals",
+        "function f(d: kit.Dir): number {\n  let x: number = 5;\n  x %= d;\n  return x;\n}",
+    ),
+    (
+        "arithmetic on a value kept as a union alias reference",
+        "const y = kit.dir + 1;",
+    ),
+    (
+        "arithmetic on a number enum",
+        "function f(l: kit.Level): number {\n  return l + 1;\n}",
+    ),
+    (
+        "a negation of a number enum",
+        "function f(l: kit.Level): number {\n  return -l;\n}",
+    ),
+    (
+        "a comparison of a number enum",
+        "function f(l: kit.Level): number {\n  if (l < 3) {\n    return 1;\n  }\n  return 0;\n}",
+    ),
+    (
+        "a comparison of a string kept as an alias reference",
+        "const t = kit.aka < \"x\";",
+    ),
+    (
+        "arithmetic on a value kept as a reference to an alias of an alias",
+        "const y = kit.numAlias + 1;",
+    ),
+    (
+        "a call of a value of an alias of a function type",
+        "function f(h: kit.Handler): number {\n  return h(1);\n}",
+    ),
+    (
+        "a call of a function kept as an alias reference",
+        "function f(): number {\n  const h = kit.handler;\n  return h(1);\n}",
+    ),
+    (
+        "an equality of a number enum",
+        "function f(l: kit.Level): number {\n  if (l === 5) {\n    return 1;\n  }\n  return 0;\n}",
+    ),
+];
 
 #[test]
 fn a_script_that_does_not_parse_is_our_refusal() {

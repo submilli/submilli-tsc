@@ -16,26 +16,23 @@
 //! around it, each as long as its author made it), and a list of more than
 //! one declaration is walked once per list ([`DeclarationList`]): the reads
 //! of a name that many declarations merge into cost its declarations once,
-//! however many symbols the checker makes of it. Every walk is charged
-//! to the copy budget before it is made, so a list the checker builds
-//! anew for each use (a property of a union type lists the declarations
-//! of each member's) is bounded too. So are a declaration's
-//! parameters: what a call binds its arguments by ([`ParameterFacts`]) is
+//! however many symbols the checker makes of it (a list the checker
+//! builds anew for each use, as a property of a union type lists the
+//! declarations of each member's, is walked at each: HRD-002, D-204).
+//! A declaration's parameters are kept so too: what a call binds its arguments by ([`ParameterFacts`]) is
 //! kept by parameter list, so a call costs its own arguments, not the
 //! declaration's parameters and their types.
 
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_tsc_contract::typed_ast::Intrinsic;
 use submilli_tsc_contract::{
-    MethodSig, Param, PropertySig, Type, TypeKind, TypeSymbol, ValueSymbol,
+    MangledName, MethodSig, Param, PropertySig, Type, TypeKind, TypeSymbol, ValueSymbol, mangle,
 };
 
-use super::interfaces::is_structural;
-use super::script::{Lowerer, Step, Stop};
-use super::types::TypeLimit;
+use super::script::Lowerer;
 use super::validate::Arity;
 use crate::ast::get_source_file_of_node;
 use crate::global_scope::{
@@ -47,7 +44,7 @@ use crate::sources::{literal_text, text_of};
 
 /// The method of an interface that stands for its call signature
 /// (`global_scope::render`, upstream's `@call`).
-const CALL_MEMBER: &str = "@call";
+pub(super) const CALL_MEMBER: &str = "@call";
 
 /// The rendered files of the global scope in the program.
 pub(super) struct Library<'l> {
@@ -71,6 +68,16 @@ pub(super) struct Library<'l> {
     /// How many declarations the walks of those lists read.
     listed_declarations: usize,
     parameters: FxHashMap<ParameterList<'l>, Rc<ParameterFacts>>,
+    /// Whether each alias whose body was read is on a cycle of alias
+    /// declarations ([`Lowerer::is_recursive_alias`]).
+    recursive_aliases: FxHashMap<TypeEntry<'l>, bool>,
+    /// How a value of each declared type asked about is kept (see
+    /// [`Library::kept`]).
+    kept: FxHashMap<DeclaredType<'l>, Kept<'l>>,
+    /// The names of the members of each enum asked about.
+    enum_members: FxHashMap<TypeEntry<'l>, FxHashSet<&'l str>>,
+    /// The types of the scope by mangled name, once one is asked for.
+    types_by_mangled: Option<FxHashMap<&'l str, (&'l TypeSymbol, &'l str)>>,
 }
 
 impl<'l> Library<'l> {
@@ -97,7 +104,24 @@ impl<'l> Library<'l> {
             members: FxHashMap::default(),
             listed_declarations: 0,
             parameters: FxHashMap::default(),
+            recursive_aliases: FxHashMap::default(),
+            kept: FxHashMap::default(),
+            enum_members: FxHashMap::default(),
+            types_by_mangled: None,
         }
+    }
+
+    /// The syntax trees of the scope's rendered files, with each one's
+    /// index.
+    #[cfg(test)]
+    pub(super) fn rendered_files(&self) -> Vec<(Node, usize)> {
+        let mut files: Vec<(Node, usize)> = self
+            .files
+            .iter()
+            .map(|(file, index)| (*file, *index))
+            .collect();
+        files.sort_by_key(|(_, index)| *index);
+        files
     }
 
     /// How many times a declaration's entry was looked up by its path
@@ -116,6 +140,261 @@ impl<'l> Library<'l> {
     /// Whether `name` is a package of the compile.
     pub(super) fn is_package(&self, name: &str) -> bool {
         self.scope.submilli_scope().packages.contains(name)
+    }
+
+    /// The type of the global scope whose mangled name is `mangled`, with
+    /// its package: for a reference that a type of the tree holds (the
+    /// contract names a type by its mangled name). The index is built
+    /// once, from every entry of the scope; of two declarations of one
+    /// mangled name (I-081) the first in the scope's order is kept.
+    pub(super) fn type_by_mangled(
+        &mut self,
+        mangled: &MangledName,
+    ) -> Option<(&'l TypeSymbol, &'l str)> {
+        let scope = self.scope;
+        let by_mangled = self.types_by_mangled.get_or_insert_with(|| {
+            let mut index: FxHashMap<&'l str, (&'l TypeSymbol, &'l str)> = FxHashMap::default();
+            for entry in scope.entries().values() {
+                if let Symbol::Type(symbol) = entry.symbol {
+                    index
+                        .entry(symbol.mangled_name.as_str())
+                        .or_insert((symbol, entry.package));
+                }
+            }
+            index
+        });
+        by_mangled.get(mangled.as_str()).copied()
+    }
+
+    /// How a value that a declaration types as `declared` is kept. The
+    /// back end keeps it otherwise than the type TypeScript reads the
+    /// declaration as where the declaration holds a refinement (`unknown`
+    /// known to be a `number`, kept as the number) or a reference to an
+    /// alias (kept as a reference of no shape, where TypeScript reads the
+    /// alias's type), and names no type parameter: a read of such a value
+    /// has the declaration's own form, so that the tree and the module
+    /// agree on what the value is kept as.
+    ///
+    /// The type a refinement refines to is rendered for no checker, so
+    /// nothing has looked at it (what a refinement refines is rendered,
+    /// and refused where the read's type is lowered, before this is
+    /// asked): the form is the declaration's only where
+    /// every type it names is one the scope declares, of that kind and
+    /// with as many type arguments (and an enum's member one of the
+    /// enum's), as the renderer requires of a type it renders, and where
+    /// it holds no type that is none of a value. Read once per
+    /// declaration.
+    pub(super) fn kept(&mut self, declared: &'l Type) -> Kept<'l> {
+        let key = DeclaredType(declared);
+        if let Some(kept) = self.kept.get(&key) {
+            return kept.clone();
+        }
+        let kept = if is_refined_declaration(declared) {
+            self.kept_form_of(declared)
+        } else {
+            Kept::AsChecked
+        };
+        self.kept.insert(key, kept.clone());
+        kept
+    }
+
+    /// [`Self::kept`] of a declaration that holds a refinement or a
+    /// reference to an alias. Iterative: a declaration's type is as deep
+    /// as the type limits allow.
+    fn kept_form_of(&mut self, declared: &'l Type) -> Kept<'l> {
+        let mut pending = vec![declared];
+        while let Some(ty) = pending.pop() {
+            let named = match ty {
+                Type::Error => return Kept::Error,
+                // (A type parameter is ruled out before: a declaration
+                // that names one is no refined declaration.)
+                Type::KeyOf(_)
+                | Type::IndexedAccess { .. }
+                | Type::TypeVar(_)
+                | Type::GenericParam { .. } => return Kept::Unwritten,
+                Type::InterfaceRef { mangled, args, .. } => {
+                    Some((mangled, Named::Interface(args.len())))
+                }
+                Type::ClassRef { mangled, args, .. } => Some((mangled, Named::Class(args.len()))),
+                Type::AliasRef { mangled, args, .. } | Type::Alias { mangled, args, .. } => {
+                    Some((mangled, Named::Alias(args.len())))
+                }
+                Type::NumberEnum {
+                    mangled, member, ..
+                } => Some((
+                    mangled,
+                    Named::NumberEnum(member.as_ref().map(|member| member.name.as_str())),
+                )),
+                Type::StringEnum {
+                    mangled, member, ..
+                } => Some((
+                    mangled,
+                    Named::StringEnum(member.as_ref().map(|member| member.name.as_str())),
+                )),
+                _ => None,
+            };
+            if let Some((mangled, named)) = named
+                && let Some(unkept) = self.unkept(mangled, named)
+            {
+                return unkept;
+            }
+            submilli_tsc_contract::type_size::for_each_child(ty, |child| pending.push(child));
+        }
+        Kept::AsDeclared(declared)
+    }
+
+    /// Why a form that names the type `mangled` as `named` is not the
+    /// scope's, if it is not.
+    fn unkept(&mut self, mangled: &'l MangledName, named: Named<'l>) -> Option<Kept<'l>> {
+        let unsupplied = || {
+            Some(
+                quoted_names(mangled.as_str())
+                    .map_or(Kept::Unwritten, |names| Kept::Unsupplied(Rc::new(names))),
+            )
+        };
+        let Some((entry, _)) = self.type_by_mangled(mangled) else {
+            return unsupplied();
+        };
+        let is_declared_so = match (named, &entry.kind) {
+            (Named::Interface(arguments), TypeKind::Interface { generics, .. })
+            | (Named::Class(arguments), TypeKind::Class { generics, .. })
+            | (Named::Alias(arguments), TypeKind::Alias { generics, .. }) => {
+                generics.len() == arguments
+            }
+            (Named::NumberEnum(member), TypeKind::NumberEnum { .. })
+            | (Named::StringEnum(member), TypeKind::StringEnum { .. }) => {
+                member.is_none_or(|member| self.enum_members(entry).contains(member))
+            }
+            // A declaration of another kind.
+            _ => return Some(Kept::Unwritten),
+        };
+        if is_declared_so { None } else { unsupplied() }
+    }
+
+    /// Which of the aliases that `start`'s body leads to, itself among
+    /// them, are on a cycle of alias declarations (Tarjan's strongly
+    /// connected components, on a stack of its own: the aliases of a
+    /// scope are as many as their author wrote, and may name one another
+    /// in a chain as long). Each alias's body is read once, whichever
+    /// alias is asked about first.
+    fn read_alias_cycles(&mut self, start: &'l TypeSymbol) {
+        struct Visit<'l> {
+            alias: &'l TypeSymbol,
+            named: std::vec::IntoIter<&'l TypeSymbol>,
+            /// When the alias was met, and the earliest-met alias still
+            /// being visited that it leads back to.
+            met: usize,
+            earliest: usize,
+            names_itself: bool,
+        }
+        // The aliases met and not yet known: those being visited, and
+        // those whose cycle is not closed yet.
+        let mut met: FxHashMap<TypeEntry<'l>, usize> = FxHashMap::default();
+        let mut open: Vec<&'l TypeSymbol> = Vec::new();
+        let mut visits: Vec<Visit<'l>> = Vec::new();
+        let mut pending = Some(start);
+        loop {
+            if let Some(alias) = pending.take() {
+                let order = met.len();
+                met.insert(TypeEntry(alias), order);
+                open.push(alias);
+                visits.push(Visit {
+                    alias,
+                    named: self.aliases_named_by(alias).into_iter(),
+                    met: order,
+                    earliest: order,
+                    names_itself: false,
+                });
+            }
+            let Some(visit) = visits.last_mut() else {
+                return;
+            };
+            if let Some(named) = visit.named.next() {
+                let key = TypeEntry(named);
+                if self.recursive_aliases.contains_key(&key) {
+                    // Known: its cycle, if it has one, is closed.
+                } else if let Some(order) = met.get(&key) {
+                    visit.earliest = visit.earliest.min(*order);
+                    visit.names_itself |= std::ptr::eq(named, visit.alias);
+                } else {
+                    pending = Some(named);
+                }
+                continue;
+            }
+            let Some(done) = visits.pop() else {
+                return;
+            };
+            if let Some(around) = visits.last_mut() {
+                around.earliest = around.earliest.min(done.earliest);
+            }
+            if done.earliest != done.met {
+                continue;
+            }
+            // The aliases met since this one, which lead back to it, are
+            // its cycle.
+            let mut cycle = Vec::new();
+            while let Some(alias) = open.pop() {
+                cycle.push(alias);
+                if std::ptr::eq(alias, done.alias) {
+                    break;
+                }
+            }
+            let recursive = cycle.len() > 1 || done.names_itself;
+            for alias in cycle {
+                self.recursive_aliases.insert(TypeEntry(alias), recursive);
+            }
+        }
+    }
+
+    /// The aliases of the scope that the body of the alias `entry` names
+    /// (none for a type that is no alias). Iterative: a declaration's
+    /// type is as deep as the type limits allow.
+    fn aliases_named_by(&mut self, entry: &'l TypeSymbol) -> Vec<&'l TypeSymbol> {
+        let TypeKind::Alias { ty, .. } = &entry.kind else {
+            return Vec::new();
+        };
+        let mut named = Vec::new();
+        let mut pending = vec![ty];
+        while let Some(ty) = pending.pop() {
+            if let Type::AliasRef { mangled, .. } | Type::Alias { mangled, .. } = ty
+                && let Some((alias, _)) = self.type_by_mangled(mangled)
+                && matches!(alias.kind, TypeKind::Alias { .. })
+            {
+                named.push(alias);
+            }
+            submilli_tsc_contract::type_size::for_each_child(ty, |child| pending.push(child));
+        }
+        named
+    }
+
+    /// The names of the members of the enum `entry`, read once.
+    fn enum_members(&mut self, entry: &'l TypeSymbol) -> &FxHashSet<&'l str> {
+        self.enum_members
+            .entry(TypeEntry(entry))
+            .or_insert_with(|| match &entry.kind {
+                TypeKind::NumberEnum { variants, .. } => {
+                    variants.iter().map(|(name, _)| name.as_str()).collect()
+                }
+                TypeKind::StringEnum { variants, .. } => {
+                    variants.iter().map(|(name, _)| name.as_str()).collect()
+                }
+                TypeKind::Interface { .. } | TypeKind::Alias { .. } | TypeKind::Class { .. } => {
+                    FxHashSet::default()
+                }
+            })
+    }
+
+    /// The mangled name of the type that the internal file's name
+    /// `placeholder` stands for: a type no supplied package declares
+    /// (I-048).
+    pub(super) fn unsupplied(&self, placeholder: &str) -> Option<&'l str> {
+        self.scope.unsupplied(placeholder)
+    }
+
+    /// The mangled name of the circular alias that the internal file's
+    /// name `placeholder` stands for.
+    pub(super) fn circular(&self, placeholder: &str) -> Option<&'l str> {
+        self.scope.circular(placeholder)
     }
 
     /// The prelude's type `name`, when the prelude declares one.
@@ -163,6 +442,119 @@ enum Declared {
     Many(DeclarationList),
 }
 
+/// What declares a type a checker symbol names.
+#[derive(Clone, Copy)]
+pub(super) enum TypeDeclaration<'l> {
+    /// A declaration of the global scope: its entry and its package.
+    Declared(&'l TypeSymbol, &'l str),
+    /// The read-only view of a prelude collection, by the collection's
+    /// name (`ReadonlyMap` of `Map`), which the internal file declares as
+    /// an interface of its own.
+    View(&'static str),
+    /// A declaration of the script.
+    Script,
+    /// A declaration of the rendered files that no entry stands behind (a
+    /// placeholder of a type no supplied package declares, a type the
+    /// checker alone needs), or no declaration.
+    Unrendered,
+}
+
+/// An entry of a type of the global scope's declarations as the key of
+/// what is kept about it: the entry itself, not its content.
+#[derive(Clone, Copy)]
+pub(super) struct TypeEntry<'l>(pub(super) &'l TypeSymbol);
+
+impl PartialEq for TypeEntry<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self.0, other.0)
+    }
+}
+
+impl Eq for TypeEntry<'_> {}
+
+impl Hash for TypeEntry<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        std::ptr::hash(self.0, state);
+    }
+}
+
+/// A type of the global scope's declarations as the key of what is kept
+/// about it: the type in its place, not its content.
+#[derive(Clone, Copy)]
+struct DeclaredType<'l>(&'l Type);
+
+impl PartialEq for DeclaredType<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self.0, other.0)
+    }
+}
+
+impl Eq for DeclaredType<'_> {}
+
+impl Hash for DeclaredType<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        std::ptr::hash(self.0, state);
+    }
+}
+
+/// How a value of a declared type is kept ([`Library::kept`]).
+#[derive(Clone)]
+pub(super) enum Kept<'l> {
+    /// As the type TypeScript reads the declaration as.
+    AsChecked,
+    /// As the declaration writes it, with each refinement as the type it
+    /// refines to.
+    AsDeclared(&'l Type),
+    /// The declaration's form names a type that no supplied package
+    /// declares so (I-048): the type's own name and its package's, as a
+    /// refusal quotes them.
+    Unsupplied(Rc<(String, String)>),
+    /// The form holds the error type.
+    Error,
+    /// The form holds a type operator, or names a declaration of another
+    /// kind than the scope's: a type the lowering writes for no value.
+    Unwritten,
+}
+
+/// How a declaration's type names a type of the scope.
+#[derive(Clone, Copy)]
+enum Named<'l> {
+    /// An interface, a class or an alias, with so many type arguments.
+    Interface(usize),
+    Class(usize),
+    Alias(usize),
+    /// An enum, or its member of this name.
+    NumberEnum(Option<&'l str>),
+    StringEnum(Option<&'l str>),
+}
+
+/// The names a refusal quotes of the type `mangled`: its own (the names
+/// of its namespaces before it) and its package's, each shortened. A
+/// declaration's names are as long as the declaration wrote: what is
+/// quoted of the type's own name is cut before it is rewritten.
+pub(super) fn quoted_names(mangled: &str) -> Option<(String, String)> {
+    let (package, own) = mangled.split_once(mangle::SEP)?;
+    let own = super::members::shortened(own).replace(mangle::SEP, ".");
+    Some((own, super::members::shortened(package)))
+}
+
+/// Whether `ty` holds a refinement (`Type::Refined`) or a reference to an
+/// alias (`Type::AliasRef`) and names no type parameter. Iterative: a
+/// declaration's type is as deep as the type limits allow.
+fn is_refined_declaration(ty: &Type) -> bool {
+    let mut refined = false;
+    let mut pending = vec![ty];
+    while let Some(ty) = pending.pop() {
+        match ty {
+            Type::Refined { .. } | Type::AliasRef { .. } => refined = true,
+            Type::TypeVar(_) | Type::GenericParam { .. } => return false,
+            _ => {}
+        }
+        submilli_tsc_contract::type_size::for_each_child(ty, |child| pending.push(child));
+    }
+    refined
+}
+
 /// A parameter list of the global scope's declarations as the key of
 /// what is kept about it: the list itself, not its content. Two keys are
 /// one when they are the same list of the same declaration, which the
@@ -206,6 +598,13 @@ pub(super) struct ParameterFacts {
     pub(super) boxed: Vec<bool>,
     /// Whether any parameter is boxed.
     pub(super) boxes: bool,
+    /// For each parameter, whether its declared type is a type parameter
+    /// or a form over one, which sits in the erased slot
+    /// (`Type::lowers_to_erased_slot`): what a method of a generic
+    /// interface boxes (upstream's `infer_generic_method_call`).
+    pub(super) erased: Vec<bool>,
+    /// Whether any parameter is erased.
+    pub(super) erases: bool,
 }
 
 /// The rest parameter of a parameter list.
@@ -214,9 +613,7 @@ pub(super) enum RestParameter {
     None,
     /// The last parameter, of an array type whose elements a call packs.
     Packed,
-    /// One a call cannot pack. Its elements' type is tested at run time
-    /// (`runtime_tests`), which a type that names a declaration needs the
-    /// declaration for (INT-005). A declaration that misplaces its rest
+    /// One a call cannot pack: a declaration that misplaces its rest
     /// parameter, or gives it a type that is no array, is read by the
     /// checker as an array parameter, which is no rest to pack.
     Unpacked,
@@ -239,7 +636,7 @@ impl ParameterFacts {
             Some(rest) => {
                 let last = fixed.saturating_add(1) == params.len();
                 match rest.ty.rest_element() {
-                    Some(element) if last && is_structural(element) => RestParameter::Packed,
+                    Some(_) if last => RestParameter::Packed,
                     _ => RestParameter::Unpacked,
                 }
             }
@@ -258,6 +655,10 @@ impl ParameterFacts {
             .map(|(param, accepts_void)| param.optional || *accepts_void)
             .collect();
         let boxed: Vec<bool> = params.iter().map(|param| needs_box(&param.ty)).collect();
+        let erased: Vec<bool> = params
+            .iter()
+            .map(|param| param.ty.lowers_to_erased_slot())
+            .collect();
         Self {
             fixed,
             rest,
@@ -265,16 +666,40 @@ impl ParameterFacts {
             undefined_when_omitted,
             boxes: boxed.contains(&true),
             boxed,
+            erases: erased.contains(&true),
+            erased,
         }
     }
 }
 
 /// Whether a value of the declared type `ty` sits in the back end's erased
-/// slot at a method's boundary (upstream's `needs_box`): `unknown`, or a
-/// union. (Upstream's rule names a type parameter too: a method that has
-/// one, or whose interface has, is outside the subset.)
+/// slot at the boundary of a method of an interface of no type parameter
+/// (upstream's `needs_box`, `infer_method_call`): a type parameter,
+/// `unknown`, or a union. (A type parameter there is the method's own: a
+/// generic method of a package is INT-006's.)
 pub(super) fn needs_box(ty: &Type) -> bool {
-    matches!(ty.peel(), Type::Unknown | Type::Union(_))
+    matches!(ty.peel(), Type::TypeVar(_) | Type::Unknown | Type::Union(_))
+}
+
+/// Whether the declared result `ret` of a method of a generic interface
+/// comes back in the erased slot and is cast to the call's type
+/// (upstream's `return_erases_to_object_slot`).
+pub(super) fn result_is_erased(ret: &Type) -> bool {
+    ret.lowers_to_erased_slot() || matches!(ret.peel(), Type::Unknown | Type::Union(_))
+}
+
+/// Whether the declared result `ret` of a script's generic function comes
+/// back in the erased slot and is cast to the call's type (upstream's
+/// `return_erases_to_object_slot`): a type parameter or a type computed
+/// from one, `unknown`, a union; and a refinement of one of these (`T &
+/// {}`, which upstream's front end never writes in a signature): the
+/// value is the original's.
+pub(super) fn generic_result_is_erased(ret: &Type) -> bool {
+    let mut ret = ret.without_aliases();
+    while let Type::Refined { original, .. } = ret {
+        ret = original.without_aliases();
+    }
+    result_is_erased(ret)
 }
 
 /// A member of an interface of the global scope.
@@ -330,26 +755,24 @@ impl<'l> Lowerer<'l, '_> {
     /// renders something renders, by `of`, which reads one declaration.
     /// A symbol of one declaration costs that declaration's read, which
     /// is kept by declaration. A list of more is walked once per list,
-    /// kept in `kept`, whatever number of symbols share it, and the walk
-    /// is charged before it is made: the lists that symbols share are
-    /// the program's own declarations, walked once each, and a list the
-    /// checker builds anew for each use (a property of a union type) ends
-    /// at the copy budget.
+    /// kept in `kept`, whatever number of symbols share it: the lists
+    /// that symbols share are the program's own declarations, walked once
+    /// each (a list the checker builds anew for each use, a property of a
+    /// union type, is walked at each: HRD-002).
     fn rendered_by<T: Copy>(
         &mut self,
         symbol: SymbolId,
         kept: for<'a> fn(&'a mut Library<'l>) -> &'a mut FxHashMap<DeclarationList, Option<T>>,
         of: fn(&mut Self, Node) -> Option<T>,
-    ) -> Result<Option<T>, TypeLimit> {
+    ) -> Option<T> {
         let list = match self.declared_by(symbol) {
-            Declared::None => return Ok(None),
-            Declared::One(declaration) => return Ok(of(self, declaration)),
+            Declared::None => return None,
+            Declared::One(declaration) => return of(self, declaration),
             Declared::Many(list) => list,
         };
         if let Some(rendered) = kept(&mut self.library).get(&list) {
-            return Ok(*rendered);
+            return *rendered;
         }
-        self.charge_listed_declarations(list.0.len())?;
         let mut rendered = None;
         for declaration in list.0.iter() {
             self.library.listed_declarations = self.library.listed_declarations.saturating_add(1);
@@ -359,18 +782,7 @@ impl<'l> Lowerer<'l, '_> {
             }
         }
         kept(&mut self.library).insert(list, rendered);
-        Ok(rendered)
-    }
-
-    /// `limited`, or the failure at `at` of the limit it met.
-    fn within_limits<T>(&self, at: Node, limited: Result<T, TypeLimit>) -> Step<T> {
-        match limited {
-            Ok(value) => Ok(value),
-            Err(exceeded) => {
-                let span = self.span(at)?;
-                Err(Stop::Failed(exceeded.into_failure(Some(span))))
-            }
-        }
+        rendered
     }
 
     /// The entry that `declaration` renders; `None` for a declaration of
@@ -397,21 +809,15 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// The value (a function, a `let` or a `const`) of a package or of one
-    /// of its namespaces that `symbol`, named at `at`, is, from its
-    /// rendered declaration.
-    pub(super) fn declared_value(
-        &mut self,
-        at: Node,
-        symbol: SymbolId,
-    ) -> Step<Option<&'l ValueSymbol>> {
+    /// of its namespaces that `symbol` is, from its rendered declaration.
+    pub(super) fn declared_value(&mut self, symbol: SymbolId) -> Option<&'l ValueSymbol> {
         let symbol = self.imported(symbol);
-        let value = self.rendered_by(symbol, |library| &mut library.values, Self::rendered_value);
-        self.within_limits(at, value)
+        self.rendered_by(symbol, |library| &mut library.values, Self::rendered_value)
     }
 
     /// The value that `declaration`, a variable or a function of a
     /// rendered file, renders.
-    fn rendered_value(&mut self, declaration: Node) -> Option<&'l ValueSymbol> {
+    pub(super) fn rendered_value(&mut self, declaration: Node) -> Option<&'l ValueSymbol> {
         match self.entry(declaration)?.symbol {
             Symbol::Value(value) => Some(value),
             Symbol::Type(_) | Symbol::Namespace(_) => None,
@@ -430,12 +836,8 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// The type of the global scope that the type symbol `symbol` names,
-    /// with its package: an interface, for the readers that go on
-    /// (`interfaces`, which builds the runtime test of an interface only).
-    pub(super) fn interface_of(
-        &mut self,
-        symbol: SymbolId,
-    ) -> Result<Option<(&'l TypeSymbol, &'l str)>, TypeLimit> {
+    /// with its package.
+    fn rendered_type(&mut self, symbol: SymbolId) -> Option<(&'l TypeSymbol, &'l str)> {
         self.rendered_by(
             symbol,
             |library| &mut library.interfaces,
@@ -443,19 +845,79 @@ impl<'l> Lowerer<'l, '_> {
         )
     }
 
+    /// What declares the type that `symbol` names (see
+    /// [`TypeDeclaration`]).
+    pub(super) fn type_declaration(&mut self, symbol: SymbolId) -> TypeDeclaration<'l> {
+        if let Some((entry, package)) = self.rendered_type(symbol) {
+            return TypeDeclaration::Declared(entry, package);
+        }
+        let ast = self.ast;
+        let Some(declaration) = self.checker.sym(symbol).declarations.first().copied() else {
+            return TypeDeclaration::Unrendered;
+        };
+        match self.library_file(declaration) {
+            None => TypeDeclaration::Script,
+            Some(INTERNAL_INDEX) if declaration.kind(ast) == SyntaxKind::InterfaceDeclaration => {
+                let name = declaration.name(ast);
+                let view = (name.kind(ast) == SyntaxKind::Identifier)
+                    .then(|| crate::global_scope::viewed_collection(name.text(ast)))
+                    .flatten();
+                view.map_or(TypeDeclaration::Unrendered, TypeDeclaration::View)
+            }
+            Some(_) => TypeDeclaration::Unrendered,
+        }
+    }
+
+    /// Whether the alias `entry` is recursive: its body names it, or
+    /// names an alias whose body leads back to it (`GX<A>` of a `GY<A[]>`
+    /// that is of a `GX<B[]>`). Upstream writes a reference to an alias
+    /// (`AliasRef`) where a body names an alias being written out around
+    /// it, so the declarations say which aliases are recursive. Read once
+    /// per alias.
+    pub(super) fn is_recursive_alias(&mut self, entry: &'l TypeSymbol) -> bool {
+        let key = TypeEntry(entry);
+        if let Some(recursive) = self.library.recursive_aliases.get(&key) {
+            return *recursive;
+        }
+        self.library.read_alias_cycles(entry);
+        self.library
+            .recursive_aliases
+            .get(&key)
+            .copied()
+            .unwrap_or(false)
+    }
+
     /// The method or property of an interface of the global scope that
-    /// the member `symbol`, named at `at`, is.
-    pub(super) fn interface_member(
-        &mut self,
-        at: Node,
-        symbol: SymbolId,
-    ) -> Step<Option<InterfaceMember<'l>>> {
-        let member = self.rendered_by(
+    /// the member `symbol` is.
+    pub(super) fn interface_member(&mut self, symbol: SymbolId) -> Option<InterfaceMember<'l>> {
+        self.rendered_by(
             symbol,
             |library| &mut library.members,
             Self::declared_member,
-        );
-        self.within_limits(at, member)
+        )
+    }
+
+    /// Whether the member `symbol` is declared by more than one interface
+    /// of the global scope: the property the checker makes for a union of
+    /// types that each have it (`length` of `string | string[]`), whose
+    /// value is a member of whichever type the value is at run time. Its
+    /// declarations of one interface (merged declarations) are one owner.
+    pub(super) fn is_member_of_several_interfaces(&mut self, symbol: SymbolId) -> bool {
+        let Declared::Many(list) = self.declared_by(symbol) else {
+            return false;
+        };
+        let mut owner: Option<&'l TypeSymbol> = None;
+        for declaration in list.0.iter() {
+            let Some(member) = self.declared_member(*declaration) else {
+                continue;
+            };
+            match owner {
+                None => owner = Some(member.owner),
+                Some(first) if first.mangled_name == member.owner.mangled_name => {}
+                Some(_) => return true,
+            }
+        }
+        false
     }
 
     /// The member that `declaration`, a method, property or call signature
@@ -475,8 +937,16 @@ impl<'l> Lowerer<'l, '_> {
         let ast = self.ast;
         // The interface that holds the member: its entry is found by its
         // name, once per declaration ([`entry`](Self::entry)), not once
-        // per member.
-        let (owner, _) = self.declared_type(declaration.parent(ast))?;
+        // per member. A member of a read-only view of a prelude
+        // collection (`readonly T[]`, `ReadonlyMap<K, V>`, which the
+        // internal file declares as interfaces of their own) is the
+        // collection's member, as the back end dispatches it (upstream's
+        // `interface_routing` reads through `readonly`).
+        let holder = declaration.parent(ast);
+        let owner = match self.declared_type(holder) {
+            Some((owner, _)) if matches!(owner.kind, TypeKind::Interface { .. }) => owner,
+            Some(_) | None => self.viewed_collection(holder)?,
+        };
         let TypeKind::Interface {
             methods,
             properties,
@@ -500,6 +970,23 @@ impl<'l> Lowerer<'l, '_> {
             _ => return None,
         };
         Some(InterfaceMember { owner, kind })
+    }
+
+    /// The prelude's collection whose read-only view the interface
+    /// `holder` of the internal file is.
+    fn viewed_collection(&self, holder: Node) -> Option<&'l TypeSymbol> {
+        let ast = self.ast;
+        if self.library_file(holder)? != INTERNAL_INDEX
+            || holder.kind(ast) != SyntaxKind::InterfaceDeclaration
+        {
+            return None;
+        }
+        let name = holder.name(ast);
+        if name.kind(ast) != SyntaxKind::Identifier {
+            return None;
+        }
+        let collection = crate::global_scope::viewed_collection(name.text(ast))?;
+        self.library.prelude_type(collection)
     }
 
     /// What a call binds its arguments by, of the parameters `params` of a

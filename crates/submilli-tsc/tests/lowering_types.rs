@@ -1,0 +1,1908 @@
+//! The type lowering through the API (INT-005, D-199): the checker's types
+//! as the runtime's `Type`, for every type that needs no declaration of
+//! the script: the structural types, the named types of the global scope
+//! with their type arguments, a script function's type parameters and the
+//! type operators over them. Each variant of the contract's `Type` the
+//! lowering produces has its test here; the runtime tests, the shapes and
+//! the limits of these types are in `lowering_runtime_tests.rs`. The parity
+//! crate runs such trees through upstream's back end
+//! (`submilli-tsc-contract-parity/tests/lowering.rs`, `tests/callers.rs`).
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+
+mod common;
+
+use std::collections::BTreeMap;
+
+use common::runtime;
+use submilli_tsc::SyntaxTree;
+use submilli_tsc::compile::typecheck_to_typed_ast;
+use submilli_tsc::typechecker::infer::infer_with_transitive_checked;
+use submilli_tsc_contract::types::{EnumMember, LiteralF64, TupleType};
+use submilli_tsc_contract::{
+    Diagnostic, FileId, GenericParameters, IndexSignature, MangledName, ObjectField, Package,
+    PackageDeclaration, Span, Type, TypeKind, TypePredicate, TypeSymbol, TypedAst, TypedExprKind,
+    ValueKind, ValueSymbol, mangle,
+};
+
+const FILE: FileId = FileId(4);
+
+/// The typed AST of `source`, which must lower.
+fn lowered(source: &str) -> TypedAst {
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    assert!(diagnostics.is_empty(), "{source}\n{diagnostics:#?}");
+    typed_ast
+}
+
+/// The messages of the diagnostics of `source`, which must not lower.
+fn refused(source: &str) -> Vec<String> {
+    let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    assert!(!diagnostics.is_empty(), "{source}");
+    diagnostics
+        .into_iter()
+        .map(|diagnostic| diagnostic.message)
+        .collect()
+}
+
+/// The STC0025 message of a type the lowering does not express.
+fn no_type(text: &str) -> String {
+    format!("this compiler cannot lower the type `{text}` to the runtime's typed AST yet")
+}
+
+/// The lowered type of the parameter `x: <annotation>` of a function
+/// with the type parameters `generics` (`<T>`, or nothing).
+fn annotated(generics: &str, annotation: &str) -> Type {
+    let source = format!("function f{generics}(x: {annotation}): void {{}}\n");
+    let typed_ast = lowered(&source);
+    let [f] = typed_ast.functions.as_slice() else {
+        panic!("{source}");
+    };
+    f.params[0].ty.clone()
+}
+
+/// The lowered type of `annotation`, a type of no type parameter.
+fn lowered_type(annotation: &str) -> Type {
+    annotated("", annotation)
+}
+
+fn number_literal(value: f64) -> Type {
+    Type::NumberLiteral(LiteralF64(value))
+}
+
+fn string_literal(value: &str) -> Type {
+    Type::StringLiteral(value.to_string())
+}
+
+fn array_of(element: Type) -> Type {
+    Type::Array(Box::new(element))
+}
+
+fn readonly(inner: Type) -> Type {
+    Type::Readonly(Box::new(inner))
+}
+
+fn var(name: &str) -> Type {
+    Type::TypeVar(name.to_string())
+}
+
+fn field(ty: Type) -> ObjectField {
+    ObjectField {
+        ty,
+        optional: false,
+        readonly: false,
+        method: false,
+    }
+}
+
+fn object(fields: Vec<(&str, ObjectField)>) -> Type {
+    Type::Object {
+        fields: fields
+            .into_iter()
+            .map(|(name, field)| (name.to_string(), field))
+            .collect(),
+        index: None,
+    }
+}
+
+fn function(params: Vec<Type>, ret: Type) -> Type {
+    Type::Function {
+        params,
+        optional: 0,
+        ret: Box::new(ret),
+        predicate: None,
+        has_rest: false,
+    }
+}
+
+fn prelude_interface(name: &str, args: Vec<Type>) -> Type {
+    Type::InterfaceRef {
+        mangled: mangle::prelude(name),
+        package: Package::prelude(),
+        name: name.to_string(),
+        args,
+    }
+}
+
+fn prelude_alias(name: &str, args: Vec<Type>, ty: Type) -> Type {
+    Type::Alias {
+        mangled: mangle::prelude(name),
+        package: Package::prelude(),
+        name: name.to_string(),
+        args,
+        ty: Box::new(ty),
+    }
+}
+
+fn prelude_alias_ref(name: &str, args: Vec<Type>) -> Type {
+    Type::AliasRef {
+        mangled: mangle::prelude(name),
+        package: Package::prelude(),
+        name: name.to_string(),
+        args,
+    }
+}
+
+// ---------------------------------------------------------------------
+// The variants of the contract's `Type`
+// ---------------------------------------------------------------------
+
+#[test]
+fn a_primitive_and_a_literal_type_are_the_contracts() {
+    for (annotation, expected) in [
+        ("number", Type::Number),
+        ("1.5", number_literal(1.5)),
+        ("-2", number_literal(-2.0)),
+        // The pin types `-0` as `0`, and the contract compares by bits.
+        ("-0", number_literal(0.0)),
+        ("bigint", Type::BigInt),
+        ("12n", Type::BigIntLiteral("12".to_string())),
+        ("-12n", Type::BigIntLiteral("-12".to_string())),
+        ("string", Type::String),
+        ("\"a\\nb\"", string_literal("a\nb")),
+        ("boolean", Type::Boolean),
+        ("true", Type::BooleanLiteral(true)),
+        ("false", Type::BooleanLiteral(false)),
+        ("null", Type::Null),
+        ("undefined", Type::Undefined),
+        ("unknown", Type::Unknown),
+        ("never", Type::Never),
+        ("object", Type::NonPrimitive),
+        ("Uint8Array", Type::Uint8Array),
+    ] {
+        assert_eq!(lowered_type(annotation), expected, "{annotation}");
+    }
+    // `void` is a result's type.
+    let typed_ast = lowered("function f(): void {}\n");
+    assert_eq!(typed_ast.functions[0].return_type, Type::Void);
+    // `any` is no type of the language's (row `any-ban`), a symbol's is
+    // behind a flag (row `symbols`): neither has a variant.
+    for (annotation, text) in [
+        ("any", "any"),
+        ("symbol", "symbol"),
+        ("any[]", "any[]"),
+        ("string | symbol", "string | symbol"),
+    ] {
+        let source = format!("function f(x: {annotation}): void {{}}\n");
+        assert_eq!(refused(&source), [no_type(text)], "{annotation}");
+    }
+}
+
+#[test]
+fn a_union_is_in_the_contracts_canonical_form() {
+    for (annotation, expected) in [
+        // Sorted in the contract's order of variants, whatever the
+        // source's.
+        (
+            "string | number",
+            Type::Union(vec![Type::Number, Type::String]),
+        ),
+        (
+            "undefined | null | string",
+            Type::Union(vec![Type::String, Type::Null, Type::Undefined]),
+        ),
+        // `true | false` is `boolean`, alone and beside other members.
+        ("true | false", Type::Boolean),
+        (
+            "boolean | undefined",
+            Type::Union(vec![Type::Boolean, Type::Undefined]),
+        ),
+        (
+            "1 | 2 | \"a\"",
+            Type::Union(vec![
+                number_literal(1.0),
+                number_literal(2.0),
+                string_literal("a"),
+            ]),
+        ),
+        // The checker reduces a literal beside its primitive and drops
+        // `never`; `unknown` holds every member.
+        ("1 | number", Type::Number),
+        ("string | never", Type::String),
+        ("string | unknown", Type::Unknown),
+        // A nested union is flat.
+        (
+            "(number | string)[] | (string | null)",
+            Type::Union(vec![
+                Type::String,
+                Type::Null,
+                array_of(Type::Union(vec![Type::Number, Type::String])),
+            ]),
+        ),
+    ] {
+        assert_eq!(lowered_type(annotation), expected, "{annotation}");
+    }
+}
+
+#[test]
+fn an_array_and_a_tuple_are_the_contracts_with_their_read_only_views() {
+    let pair = |elements: Vec<Type>, optional: usize| Type::Tuple(TupleType { elements, optional });
+    for (annotation, expected) in [
+        ("number[]", array_of(Type::Number)),
+        ("Array<string>", array_of(Type::String)),
+        ("readonly number[]", readonly(array_of(Type::Number))),
+        ("ReadonlyArray<string>", readonly(array_of(Type::String))),
+        ("number[][]", array_of(array_of(Type::Number))),
+        (
+            "[number, string]",
+            pair(vec![Type::Number, Type::String], 0),
+        ),
+        // An optional element holds `undefined` too, and counts.
+        (
+            "[number, string?, boolean?]",
+            pair(
+                vec![
+                    Type::Number,
+                    Type::Union(vec![Type::String, Type::Undefined]),
+                    Type::Union(vec![Type::Boolean, Type::Undefined]),
+                ],
+                2,
+            ),
+        ),
+        // A label names nothing in the type.
+        (
+            "[first: number, second: string]",
+            pair(vec![Type::Number, Type::String], 0),
+        ),
+        (
+            "readonly [number, string]",
+            readonly(pair(vec![Type::Number, Type::String], 0)),
+        ),
+        ("[]", pair(Vec::new(), 0)),
+    ] {
+        assert_eq!(lowered_type(annotation), expected, "{annotation}");
+    }
+    // A rest or variadic element is behind a feature (row `tuple-rest`).
+    for (annotation, text) in [
+        ("[number, ...string[]]", "[number, ...string[]]"),
+        ("[...number[], string]", "[...number[], string]"),
+    ] {
+        let source = format!("function f(x: {annotation}): void {{}}\n");
+        assert_eq!(refused(&source), [no_type(text)], "{annotation}");
+    }
+}
+
+#[test]
+fn an_object_type_has_its_fields_and_its_index_signature() {
+    let optional = |ty| ObjectField {
+        optional: true,
+        ..field(ty)
+    };
+    let fixed = |ty| ObjectField {
+        readonly: true,
+        ..field(ty)
+    };
+    let method = |ty| ObjectField {
+        method: true,
+        ..field(ty)
+    };
+    assert_eq!(
+        lowered_type(
+            "{ a: number; b?: string; readonly c: boolean; m(): void; f: () => void; \"a b\": 1 }"
+        ),
+        object(vec![
+            ("a", field(Type::Number)),
+            // An optional field's type is written without the `undefined`
+            // a read of it adds.
+            ("b", optional(Type::String)),
+            ("c", fixed(Type::Boolean)),
+            ("m", method(function(Vec::new(), Type::Void))),
+            ("f", field(function(Vec::new(), Type::Void))),
+            ("a b", field(number_literal(1.0))),
+        ])
+    );
+    // An optional field that names `undefined` is the same type to the
+    // checker; one that is `undefined` alone keeps it.
+    assert_eq!(
+        lowered_type("{ b?: string | undefined; u?: undefined }"),
+        object(vec![
+            ("b", optional(Type::String)),
+            ("u", optional(Type::Undefined)),
+        ])
+    );
+    assert_eq!(lowered_type("{}"), object(Vec::new()));
+}
+
+#[test]
+fn an_index_signature_is_the_contracts_with_its_key_and_value() {
+    let indexed = |annotated: bool, key: Type, value: Type, readonly: bool| Type::Object {
+        fields: BTreeMap::new(),
+        index: Some(IndexSignature {
+            string_keyof_includes_number: annotated,
+            key: Box::new(key),
+            value: Box::new(value),
+            readonly,
+        }),
+    };
+    for (annotation, expected) in [
+        // A written signature's `keyof` is `string | number`; a mapped
+        // type's (`Record`) is its key.
+        (
+            "{ [key: string]: number }",
+            indexed(true, Type::String, Type::Number, false),
+        ),
+        (
+            "Record<string, number>",
+            indexed(false, Type::String, Type::Number, false),
+        ),
+        (
+            "{ readonly [key: number]: string }",
+            indexed(true, Type::Number, Type::String, true),
+        ),
+        (
+            "{ [key: `id-${string}`]: boolean }",
+            indexed(
+                true,
+                Type::TemplateLiteral {
+                    parts: vec!["id-".to_string(), String::new()],
+                    substitutions: vec![Type::String],
+                },
+                Type::Boolean,
+                false,
+            ),
+        ),
+        // Signatures of one value are one signature of the keys' union.
+        (
+            "{ [key: string]: number; [index: number]: number }",
+            indexed(
+                true,
+                Type::Union(vec![Type::Number, Type::String]),
+                Type::Number,
+                false,
+            ),
+        ),
+    ] {
+        assert_eq!(lowered_type(annotation), expected, "{annotation}");
+    }
+    // `Record` of literal keys is an object of those fields.
+    assert_eq!(
+        lowered_type("Record<\"a\" | \"b\", number>"),
+        object(vec![("a", field(Type::Number)), ("b", field(Type::Number))])
+    );
+    // Fields beside an index signature.
+    assert_eq!(
+        lowered_type("{ kind: string; [key: string]: string }"),
+        Type::Object {
+            fields: [("kind".to_string(), field(Type::String))].into(),
+            index: Some(IndexSignature {
+                string_keyof_includes_number: true,
+                key: Box::new(Type::String),
+                value: Box::new(Type::String),
+                readonly: false,
+            }),
+        }
+    );
+    // Index signatures of different values have no form in the contract
+    // (CD-013, proposed).
+    let source =
+        "function f(x: { [key: string]: number | string; [index: number]: number }): void {}\n";
+    assert_eq!(
+        refused(source),
+        [no_type(
+            "{ [key: string]: string | number; [index: number]: number; }"
+        )]
+    );
+}
+
+#[test]
+fn a_rest_parameter_of_a_tuples_type_is_the_parameters_it_stands_for() {
+    // A rest parameter of a tuple's type is the parameters TypeScript
+    // reads it as: one for each element, optional where the element is,
+    // and the array of the tuple's own rest element.
+    for (annotation, expected) in [
+        (
+            "(...rest: [number, string]) => void",
+            function(vec![Type::Number, Type::String], Type::Void),
+        ),
+        (
+            "(a: string, ...rest: [number, boolean]) => void",
+            function(vec![Type::String, Type::Number, Type::Boolean], Type::Void),
+        ),
+        (
+            "(...rest: [number, string?]) => void",
+            Type::Function {
+                params: vec![
+                    Type::Number,
+                    Type::Union(vec![Type::String, Type::Undefined]),
+                ],
+                optional: 1,
+                ret: Box::new(Type::Void),
+                predicate: None,
+                has_rest: false,
+            },
+        ),
+        (
+            "(...rest: [number?, string?]) => void",
+            Type::Function {
+                params: vec![
+                    Type::Union(vec![Type::Number, Type::Undefined]),
+                    Type::Union(vec![Type::String, Type::Undefined]),
+                ],
+                optional: 2,
+                ret: Box::new(Type::Void),
+                predicate: None,
+                has_rest: false,
+            },
+        ),
+        (
+            "(...rest: [number, ...string[]]) => void",
+            Type::Function {
+                params: vec![Type::Number, array_of(Type::String)],
+                optional: 0,
+                ret: Box::new(Type::Void),
+                predicate: None,
+                has_rest: true,
+            },
+        ),
+        (
+            "(...rest: readonly [number, string]) => void",
+            function(vec![Type::Number, Type::String], Type::Void),
+        ),
+        (
+            "(...rest: Parameters<(a: number, b?: string) => void>) => void",
+            Type::Function {
+                params: vec![
+                    Type::Number,
+                    Type::Union(vec![Type::String, Type::Undefined]),
+                ],
+                optional: 1,
+                ret: Box::new(Type::Void),
+                predicate: None,
+                has_rest: false,
+            },
+        ),
+    ] {
+        assert_eq!(lowered_type(annotation), expected, "{annotation}");
+    }
+}
+
+#[test]
+fn a_function_type_has_its_optional_and_rest_parameters_and_its_guard() {
+    assert_eq!(
+        lowered_type("(a: number, b: string) => boolean"),
+        function(vec![Type::Number, Type::String], Type::Boolean)
+    );
+    // An optional parameter holds `undefined` too and counts; the rest
+    // parameter's array is last.
+    assert_eq!(
+        lowered_type("(a: number, b?: string, c?: boolean, ...rest: number[]) => void"),
+        Type::Function {
+            params: vec![
+                Type::Number,
+                Type::Union(vec![Type::String, Type::Undefined]),
+                Type::Union(vec![Type::Boolean, Type::Undefined]),
+                array_of(Type::Number),
+            ],
+            optional: 2,
+            ret: Box::new(Type::Void),
+            predicate: None,
+            has_rest: true,
+        }
+    );
+    // A parameter whose type accepts `void` is no optional one of the
+    // contract's.
+    assert_eq!(
+        lowered_type("(a: void) => void"),
+        function(vec![Type::Void], Type::Void)
+    );
+    // A type guard.
+    assert_eq!(
+        lowered_type("(a: number, b: unknown) => b is string"),
+        Type::Function {
+            params: vec![Type::Number, Type::Unknown],
+            optional: 0,
+            ret: Box::new(Type::Boolean),
+            predicate: Some(Box::new(TypePredicate {
+                parameter_index: 1,
+                asserted_type: Type::String,
+            })),
+            has_rest: false,
+        }
+    );
+    // A call signature in a type literal is the function type.
+    assert_eq!(
+        lowered_type("{ (a: number): string }"),
+        function(vec![Type::Number], Type::String)
+    );
+    // The forms the contract has no function type of: a generic closure
+    // (row `generic-closures`), a `this` parameter, an assertion
+    // signature (CD-012, proposed), a
+    // constructor (row `class-values`), a rest parameter's tuple with a
+    // rest element before its end, and an overload set.
+    for (annotation, text) in [
+        ("<T>(x: T) => T", "<T>(x: T) => T"),
+        ("(this: string) => void", "(this: string) => void"),
+        (
+            "(x: unknown) => asserts x is string",
+            "(x: unknown) => asserts x is string",
+        ),
+        ("(x: unknown) => asserts x", "(x: unknown) => asserts x"),
+        ("new () => object", "new () => object"),
+        (
+            "(...rest: [...string[], number]) => void",
+            "(...rest: [...string[], number]) => void",
+        ),
+        (
+            "{ (a: number): void; (a: string): void }",
+            "{ (a: number): void; (a: string): void; }",
+        ),
+    ] {
+        let source = format!("function f(x: {annotation}): void {{}}\n");
+        assert_eq!(refused(&source), [no_type(text)], "{annotation}");
+    }
+}
+
+#[test]
+fn a_template_literal_type_has_its_texts_and_the_types_between_them() {
+    let template = |parts: Vec<&str>, substitutions: Vec<Type>| Type::TemplateLiteral {
+        parts: parts.into_iter().map(str::to_string).collect(),
+        substitutions,
+    };
+    for (annotation, expected) in [
+        ("`a${string}`", template(vec!["a", ""], vec![Type::String])),
+        (
+            "`${number}-${string}!`",
+            template(vec!["", "-", "!"], vec![Type::Number, Type::String]),
+        ),
+        // A literal in a hole is text, and a union in one a union of
+        // templates, as the checker normalizes them.
+        ("`a${\"b\"}c`", string_literal("abc")),
+        (
+            "`${\"a\" | \"b\"}${number}`",
+            Type::Union(vec![
+                template(vec!["a", ""], vec![Type::Number]),
+                template(vec!["b", ""], vec![Type::Number]),
+            ]),
+        ),
+    ] {
+        assert_eq!(lowered_type(annotation), expected, "{annotation}");
+    }
+}
+
+#[test]
+fn a_type_parameter_and_the_operators_over_it_are_the_contracts() {
+    for (generics, annotation, expected) in [
+        ("<T>", "T", var("T")),
+        ("<T>", "T[]", array_of(var("T"))),
+        ("<T>", "keyof T", Type::KeyOf(Box::new(var("T")))),
+        (
+            "<T, K extends keyof T>",
+            "T[K]",
+            Type::IndexedAccess {
+                object: Box::new(var("T")),
+                index: Box::new(var("K")),
+            },
+        ),
+        (
+            "<T>",
+            "T[keyof T]",
+            Type::IndexedAccess {
+                object: Box::new(var("T")),
+                index: Box::new(Type::KeyOf(Box::new(var("T")))),
+            },
+        ),
+    ] {
+        assert_eq!(annotated(generics, annotation), expected, "{annotation}");
+    }
+}
+
+#[test]
+fn a_utility_type_over_a_type_parameter_is_the_reference_to_the_preludes_alias() {
+    // As upstream defers the application.
+    for (generics, annotation, expected) in [
+        (
+            "<T>",
+            "Partial<T>",
+            prelude_alias_ref("Partial", vec![var("T")]),
+        ),
+        (
+            "<T>",
+            "Required<T>",
+            prelude_alias_ref("Required", vec![var("T")]),
+        ),
+        (
+            "<T>",
+            "Readonly<T>",
+            prelude_alias_ref("Readonly", vec![var("T")]),
+        ),
+        (
+            "<T, K extends keyof T>",
+            "Pick<T, K>",
+            prelude_alias_ref("Pick", vec![var("T"), var("K")]),
+        ),
+        (
+            "<T, K extends keyof T>",
+            "Omit<T, K>",
+            prelude_alias_ref("Omit", vec![var("T"), var("K")]),
+        ),
+        (
+            "<T, U>",
+            "Exclude<T, U>",
+            prelude_alias_ref("Exclude", vec![var("T"), var("U")]),
+        ),
+        (
+            "<T, U>",
+            "Extract<T, U>",
+            prelude_alias_ref("Extract", vec![var("T"), var("U")]),
+        ),
+        (
+            "<T>",
+            "NonNullable<T>",
+            prelude_alias_ref("NonNullable", vec![var("T")]),
+        ),
+        (
+            "<T extends (...args: never[]) => unknown>",
+            "ReturnType<T>",
+            prelude_alias_ref("ReturnType", vec![var("T")]),
+        ),
+        (
+            "<T extends (...args: never[]) => unknown>",
+            "Parameters<T>",
+            prelude_alias_ref("Parameters", vec![var("T")]),
+        ),
+        (
+            "<T extends string>",
+            "Uppercase<T>",
+            prelude_alias_ref("Uppercase", vec![var("T")]),
+        ),
+    ] {
+        assert_eq!(annotated(generics, annotation), expected, "{annotation}");
+    }
+    // A utility type applied to a concrete type is the type it gives.
+    assert_eq!(
+        lowered_type("Uppercase<string>"),
+        prelude_alias("Uppercase", vec![Type::String], Type::String)
+    );
+    assert_eq!(lowered_type("Uppercase<\"ab\">"), string_literal("AB"));
+}
+
+#[test]
+fn a_type_parameters_refinement_and_what_stays_generic() {
+    for (generics, annotation, expected) in [
+        // `T & {}`: the type parameter's refinement.
+        (
+            "<T>",
+            "T & {}",
+            Type::Refined {
+                original: Box::new(var("T")),
+                ty: Box::new(object(Vec::new())),
+            },
+        ),
+        (
+            "<T>",
+            "T & { a: number }",
+            Type::Refined {
+                original: Box::new(var("T")),
+                ty: Box::new(object(vec![("a", field(Type::Number))])),
+            },
+        ),
+    ] {
+        assert_eq!(annotated(generics, annotation), expected, "{annotation}");
+    }
+    // What stays generic and the contract cannot express (CD-004): a
+    // mapped or conditional type a program writes over a type parameter,
+    // an intersection of two type parameters, a `Record` of generic keys.
+    for (generics, annotation, text) in [
+        (
+            "<T>",
+            "{ [K in keyof T]: T[K] }",
+            "{ [K in keyof T]: T[K]; }",
+        ),
+        (
+            "<T>",
+            "T extends string ? 1 : 2",
+            "T extends string ? 1 : 2",
+        ),
+        ("<T, U>", "T & U", "T & U"),
+        // A type parameter with a type that is no object type.
+        ("<T>", "T & string", "T & string"),
+        // A rest parameter of a type parameter's type, and of a tuple
+        // that spreads one.
+        (
+            "<A extends unknown[]>",
+            "(...rest: A) => void",
+            "(...rest: A) => void",
+        ),
+        (
+            "<A extends unknown[]>",
+            "(...rest: [number, ...A]) => void",
+            "(rest_0: number, ...rest: A) => void",
+        ),
+        (
+            "<K extends string>",
+            "Record<K, number>",
+            "Record<K, number>",
+        ),
+    ] {
+        let source = format!("function f{generics}(x: {annotation}): void {{}}\n");
+        assert_eq!(refused(&source), [no_type(text)], "{annotation}");
+    }
+}
+
+#[test]
+fn an_intersection_of_object_types_is_the_object_type_of_their_members() {
+    assert_eq!(
+        lowered_type("{ a: number } & { b?: string }"),
+        object(vec![
+            ("a", field(Type::Number)),
+            (
+                "b",
+                ObjectField {
+                    optional: true,
+                    ..field(Type::String)
+                }
+            ),
+        ])
+    );
+    // A member of both has the type the checker gives it there.
+    assert_eq!(
+        lowered_type("{ a: number | string } & { a: number; b: 1 }"),
+        object(vec![
+            ("a", field(Type::Number)),
+            ("b", field(number_literal(1.0))),
+        ])
+    );
+    // An intersection the checker reduces is what it reduces to: one of
+    // object types whose members cannot hold together is `never`, also
+    // inside a union (where it is no member) and an array.
+    assert_eq!(lowered_type("{ a: 1 } & { a: 2 }"), Type::Never);
+    assert_eq!(lowered_type("string | ({ a: 1 } & { a: 2 })"), Type::String);
+    assert_eq!(
+        lowered_type("({ a: 1 } & { a: 2 })[]"),
+        array_of(Type::Never)
+    );
+    assert_eq!(lowered_type("string & number"), Type::Never);
+    assert_eq!(lowered_type("(string | number) & string"), Type::String);
+    // One that holds an array, a function or a primitive does not
+    // normalize (CD-004).
+    for (annotation, text) in [
+        ("string[] & { tag: string }", "string[] & { tag: string; }"),
+        (
+            "(() => void) & { tag: string }",
+            "(() => void) & { tag: string; }",
+        ),
+        ("string & { brand: true }", "string & { brand: true; }"),
+    ] {
+        let source = format!("function f(x: {annotation}): void {{}}\n");
+        assert_eq!(refused(&source), [no_type(text)], "{annotation}");
+    }
+}
+
+// ---------------------------------------------------------------------
+// The named types of the global scope
+// ---------------------------------------------------------------------
+
+#[test]
+fn an_interface_and_a_class_of_the_global_scope_are_references_by_mangled_name() {
+    let class = |name: &str| Type::ClassRef {
+        mangled: mangle::prelude(name),
+        package: Package::prelude(),
+        name: name.to_string(),
+        args: Vec::new(),
+    };
+    for (annotation, expected) in [
+        ("Console", prelude_interface("Console", Vec::new())),
+        ("String", prelude_interface("String", Vec::new())),
+        (
+            "Map<string, number[]>",
+            prelude_interface("Map", vec![Type::String, array_of(Type::Number)]),
+        ),
+        (
+            "Set<1 | 2>",
+            prelude_interface(
+                "Set",
+                vec![Type::Union(vec![number_literal(1.0), number_literal(2.0)])],
+            ),
+        ),
+        (
+            "Iterator<[number, string]>",
+            prelude_interface(
+                "Iterator",
+                vec![Type::Tuple(vec![Type::Number, Type::String].into())],
+            ),
+        ),
+        // The checker's `Iterable` has parameters beyond the runtime's
+        // one; the reference has the declaration's.
+        (
+            "Iterable<string>",
+            prelude_interface("Iterable", vec![Type::String]),
+        ),
+        // A type of a namespace.
+        (
+            "Temporal.Instant",
+            Type::InterfaceRef {
+                mangled: mangle::extend(&mangle::prelude("Temporal"), "Instant"),
+                package: Package::prelude(),
+                name: "Temporal.Instant".to_string(),
+                args: Vec::new(),
+            },
+        ),
+        ("Error", class("Error")),
+        ("RangeError", class("RangeError")),
+        // A read-only view of a collection: the prelude's alias, a label
+        // over the view of the collection.
+        (
+            "ReadonlyMap<string, number>",
+            prelude_alias(
+                "ReadonlyMap",
+                vec![Type::String, Type::Number],
+                readonly(prelude_interface("Map", vec![Type::String, Type::Number])),
+            ),
+        ),
+        (
+            "ReadonlySet<string>",
+            prelude_alias(
+                "ReadonlySet",
+                vec![Type::String],
+                readonly(prelude_interface("Set", vec![Type::String])),
+            ),
+        ),
+    ] {
+        assert_eq!(lowered_type(annotation), expected, "{annotation}");
+    }
+    // A type of a package the script imports.
+    let source = "import { URL } from \"submilli:url\";\nfunction f(x: URL): void {}\n";
+    assert_eq!(
+        lowered(source).functions[0].params[0].ty,
+        Type::InterfaceRef {
+            mangled: mangle::package_symbol("submilli:url", "URL"),
+            package: Package("submilli:url".to_string()),
+            name: "URL".to_string(),
+            args: Vec::new(),
+        }
+    );
+    // The type of a class's constructor is no reference to the class
+    // (row `class-values`).
+    assert_eq!(
+        refused("function f(x: typeof Error): void {}\n"),
+        [no_type("typeof Error")]
+    );
+}
+
+#[test]
+fn an_alias_of_the_global_scope_labels_the_type_it_names() {
+    let result_of = |value: Type| {
+        let yielded = prelude_alias(
+            "IteratorYieldResult",
+            vec![value.clone()],
+            object(vec![
+                (
+                    "done",
+                    ObjectField {
+                        optional: true,
+                        ..field(Type::BooleanLiteral(false))
+                    },
+                ),
+                ("value", field(value.clone())),
+            ]),
+        );
+        let returned = prelude_alias(
+            "IteratorReturnResult",
+            Vec::new(),
+            object(vec![
+                ("done", field(Type::BooleanLiteral(true))),
+                ("value", field(Type::Undefined)),
+            ]),
+        );
+        prelude_alias(
+            "IteratorResult",
+            vec![value],
+            Type::Union(vec![yielded, returned]),
+        )
+    };
+    assert_eq!(
+        lowered_type("IteratorResult<number>"),
+        result_of(Type::Number)
+    );
+}
+
+#[test]
+fn a_utility_type_applied_to_a_type_is_the_type_it_gives() {
+    let ab = || object(vec![("a", field(Type::Number)), ("b", field(Type::String))]);
+    let optional = |ty| ObjectField {
+        optional: true,
+        ..field(ty)
+    };
+    let fixed = |ty| ObjectField {
+        readonly: true,
+        ..field(ty)
+    };
+    for (annotation, expected) in [
+        // An object a utility type gives is labelled with the
+        // application (upstream's rule).
+        (
+            "Partial<{ a: number; b: string }>",
+            prelude_alias(
+                "Partial",
+                vec![ab()],
+                object(vec![
+                    ("a", optional(Type::Number)),
+                    ("b", optional(Type::String)),
+                ]),
+            ),
+        ),
+        (
+            "Required<{ a?: number }>",
+            prelude_alias(
+                "Required",
+                vec![object(vec![("a", optional(Type::Number))])],
+                object(vec![("a", field(Type::Number))]),
+            ),
+        ),
+        (
+            "Readonly<{ a: number }>",
+            prelude_alias(
+                "Readonly",
+                vec![object(vec![("a", field(Type::Number))])],
+                object(vec![("a", fixed(Type::Number))]),
+            ),
+        ),
+        (
+            "Pick<{ a: number; b: string }, \"a\">",
+            prelude_alias(
+                "Pick",
+                vec![ab(), string_literal("a")],
+                object(vec![("a", field(Type::Number))]),
+            ),
+        ),
+        (
+            "Omit<{ a: number; b: string }, \"a\">",
+            prelude_alias(
+                "Omit",
+                vec![ab(), string_literal("a")],
+                object(vec![("b", field(Type::String))]),
+            ),
+        ),
+        // What is no object or union is bare, and so is what the other
+        // utility types give.
+        ("Readonly<string[]>", readonly(array_of(Type::String))),
+        ("Partial<number>", Type::Number),
+        (
+            "Exclude<\"a\" | \"b\" | \"c\", \"a\">",
+            Type::Union(vec![string_literal("b"), string_literal("c")]),
+        ),
+        ("Extract<\"a\" | 1, string>", string_literal("a")),
+        ("NonNullable<string | null | undefined>", Type::String),
+        ("ReturnType<() => number[]>", array_of(Type::Number)),
+        (
+            "Parameters<(a: number, b: string) => void>",
+            Type::Tuple(vec![Type::Number, Type::String].into()),
+        ),
+        ("NoInfer<string>", Type::String),
+    ] {
+        assert_eq!(lowered_type(annotation), expected, "{annotation}");
+    }
+}
+
+#[test]
+fn a_utility_type_is_bare_or_written_out_where_its_label_would_not_hold() {
+    let optional = |ty| ObjectField {
+        optional: true,
+        ..field(ty)
+    };
+    for (annotation, expected) in [
+        // A union the checker makes for such a utility type keeps the
+        // alias, and is bare all the same.
+        (
+            "NonNullable<string | number | null>",
+            Type::Union(vec![Type::Number, Type::String]),
+        ),
+        // `NoInfer` marks a place inference skips: a value there is of
+        // its operand's type.
+        (
+            "NoInfer<{ a: number }>",
+            object(vec![("a", field(Type::Number))]),
+        ),
+        // A utility type in the type the same utility type maps is
+        // written out: no reference, which stands for an application the
+        // checker left unevaluated.
+        (
+            "Partial<{ inner: Partial<{ a: number }> }>",
+            prelude_alias(
+                "Partial",
+                vec![object(vec![(
+                    "inner",
+                    field(prelude_alias(
+                        "Partial",
+                        vec![object(vec![("a", field(Type::Number))])],
+                        object(vec![("a", optional(Type::Number))]),
+                    )),
+                )])],
+                object(vec![(
+                    "inner",
+                    optional(prelude_alias(
+                        "Partial",
+                        vec![object(vec![("a", field(Type::Number))])],
+                        object(vec![("a", optional(Type::Number))]),
+                    )),
+                )]),
+            ),
+        ),
+        // An application whose argument has no lowering is the type it
+        // gives, without the label that would name the argument.
+        (
+            "Omit<{ a: number; s: symbol }, \"s\">",
+            object(vec![("a", field(Type::Number))]),
+        ),
+    ] {
+        assert_eq!(lowered_type(annotation), expected, "{annotation}");
+    }
+    assert_eq!(annotated("<T>", "NoInfer<T>"), var("T"));
+    // A read of a place declared `NoInfer<…>` is a read of its operand's
+    // type: the mark is no narrowing.
+    for source in [
+        "function g(x: NoInfer<{ a: number }>): void {\n  x;\n}\n",
+        "function g<T>(x: NoInfer<T>): void {\n  x;\n}\n",
+    ] {
+        let typed_ast = lowered(source);
+        let function = &typed_ast.functions[0];
+        let read = typed_ast
+            .expr_ids()
+            .unwrap()
+            .map(|id| typed_ast.try_expr(id).unwrap())
+            .find(|expr| matches!(expr.kind, TypedExprKind::LocalRef { .. }))
+            .unwrap();
+        assert_eq!(read.ty, function.params[0].ty, "{source}");
+    }
+}
+
+#[test]
+fn a_generic_functions_result_that_holds_its_type_parameter_is_cast_at_the_call() {
+    // A result declared as a union with the type parameter, or as the
+    // parameter's refinement, comes back in the erased slot, as one
+    // declared as the parameter does: the call casts it to its own type
+    // (upstream's `return_erases_to_object_slot` names the union; the
+    // refinement is the value of its original).
+    for (declaration, call) in [
+        (
+            "function g<T>(x: T): T | boolean {\n  return x;\n}",
+            "g<boolean>(true)",
+        ),
+        (
+            "function g<T>(x: T): T | undefined {\n  return x;\n}",
+            "g<boolean>(true)",
+        ),
+        (
+            "function g<T>(x: T & {}): T & {} {\n  return x;\n}",
+            "g<boolean>(true)",
+        ),
+        (
+            "function g<T>(x: T): T {\n  return x;\n}",
+            "g<boolean>(true)",
+        ),
+    ] {
+        let typed_ast = lowered(&format!("{declaration}\nconst v = {call};\n"));
+        let casts: Vec<Option<Type>> = typed_ast
+            .expr_ids()
+            .unwrap()
+            .filter_map(|id| match &typed_ast.try_expr(id).unwrap().kind {
+                TypedExprKind::GenericCall { return_cast, .. } => Some(return_cast.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(casts.len(), 1, "{declaration}");
+        assert_eq!(
+            casts[0].as_ref(),
+            Some(&typed_ast.globals[0].ty),
+            "{declaration}"
+        );
+        assert!(
+            matches!(
+                typed_ast.globals[0].ty.peel(),
+                Type::Boolean | Type::Union(_)
+            ),
+            "{declaration}"
+        );
+    }
+    // A result that holds no type parameter is the declared type's.
+    let typed_ast =
+        lowered("function g<T>(x: T): number {\n  return 1;\n}\nconst v = g<boolean>(true);\n");
+    let cast =
+        typed_ast
+            .expr_ids()
+            .unwrap()
+            .find_map(|id| match &typed_ast.try_expr(id).unwrap().kind {
+                TypedExprKind::GenericCall { return_cast, .. } => Some(return_cast.clone()),
+                _ => None,
+            });
+    assert_eq!(cast, Some(None));
+}
+
+#[test]
+fn the_keys_of_a_collection_are_the_names_a_program_can_write() {
+    // `keyof string[]` holds the key of the iteration protocol, a unique
+    // symbol of the internal file that no program can name (STC0027): the
+    // union is of the other keys.
+    for (annotation, key) in [
+        ("keyof string[]", "length"),
+        ("keyof readonly string[]", "length"),
+        ("keyof Map<string, number>", "get"),
+        ("keyof Set<string>", "has"),
+        ("keyof String", "length"),
+        ("keyof [number, string]", "length"),
+    ] {
+        let Type::Union(members) = lowered_type(annotation) else {
+            panic!("a union: {annotation}");
+        };
+        assert!(members.contains(&string_literal(key)), "{annotation}");
+        assert!(
+            members
+                .iter()
+                .all(|member| matches!(member, Type::StringLiteral(_) | Type::Number)),
+            "{annotation}: {members:?}"
+        );
+    }
+    // A symbol that is no key of the internal file's stays outside the
+    // subset (row `symbols`).
+    assert_eq!(
+        refused("function f(x: string | symbol): void {}\n"),
+        [no_type("string | symbol")]
+    );
+}
+
+#[test]
+fn a_mapped_type_over_a_collection_has_the_members_a_program_can_name() {
+    // `Readonly<Map<K, V>>` maps every member of `Map`, the one keyed by
+    // `Symbol.iterator` too, which no program can name (STC0027): it is
+    // no field of the object type.
+    let Type::Alias { name, ty, .. } = lowered_type("Readonly<Map<string, number>>") else {
+        panic!("a labelled type");
+    };
+    assert_eq!(name, "Readonly");
+    let Type::Object { fields, index } = *ty else {
+        panic!("an object type");
+    };
+    assert_eq!(index, None);
+    assert_eq!(
+        fields.keys().map(String::as_str).collect::<Vec<_>>(),
+        [
+            "clear", "delete", "entries", "forEach", "get", "has", "iterator", "keys", "set",
+            "size", "values"
+        ]
+    );
+    assert!(fields.values().all(|field| field.readonly));
+}
+
+// ---------------------------------------------------------------------
+// A caller's package: enums, aliases and classes
+// ---------------------------------------------------------------------
+
+const TYPES: &str = "@acme/types";
+
+fn types_name(name: &str) -> MangledName {
+    mangle::package_symbol(TYPES, name)
+}
+
+fn type_symbol(name: &str, kind: TypeKind) -> (String, TypeSymbol) {
+    (
+        name.to_string(),
+        TypeSymbol {
+            name: name.to_string(),
+            mangled_name: types_name(name),
+            declaration_span: Span::at(FileId(0)),
+            kind,
+        },
+    )
+}
+
+fn alias_of(name: &str, generics: Vec<&str>, ty: Type) -> (String, TypeSymbol) {
+    type_symbol(
+        name,
+        TypeKind::Alias {
+            generics: GenericParameters::unconstrained(
+                generics.into_iter().map(str::to_string).collect(),
+            ),
+            ty,
+            doc: None,
+        },
+    )
+}
+
+fn types_alias_ref(name: &str, args: Vec<Type>) -> Type {
+    Type::AliasRef {
+        mangled: types_name(name),
+        package: Package(TYPES.to_string()),
+        name: name.to_string(),
+        args,
+    }
+}
+
+fn types_alias(name: &str, args: Vec<Type>, ty: Type) -> Type {
+    Type::Alias {
+        mangled: types_name(name),
+        package: Package(TYPES.to_string()),
+        name: name.to_string(),
+        args,
+        ty: Box::new(ty),
+    }
+}
+
+fn level(member: Option<(&str, f64)>) -> Type {
+    Type::NumberEnum {
+        mangled: types_name("Level"),
+        package: Package(TYPES.to_string()),
+        name: "Level".to_string(),
+        member: member.map(|(name, value)| EnumMember::new(name, LiteralF64(value), 3)),
+    }
+}
+
+fn kind_of(member: Option<(&str, &str)>) -> Type {
+    Type::StringEnum {
+        mangled: types_name("Kind"),
+        package: Package(TYPES.to_string()),
+        name: "Kind".to_string(),
+        member: member.map(|(name, value)| EnumMember::new(name, value.to_string(), 2)),
+    }
+}
+
+/// The aliases of `@acme/types` that name each other (`Ping` and `Pong`,
+/// neither itself) and the one that holds a utility type applied to
+/// itself (`Tree`).
+fn mutual_aliases() -> Vec<(String, TypeSymbol)> {
+    vec![
+        // An alias of an object type of its argument, and one that holds
+        // it at itself.
+        alias_of("Hold", vec!["T"], object(vec![("x", field(var("T")))])),
+        // The same through an array of the application.
+        alias_of(
+            "Knots",
+            Vec::new(),
+            object(vec![(
+                "f",
+                field(array_of(types_alias_ref(
+                    "Hold",
+                    vec![types_alias_ref("Knots", Vec::new())],
+                ))),
+            )]),
+        ),
+        alias_of(
+            "Knot",
+            Vec::new(),
+            object(vec![(
+                "f",
+                field(types_alias_ref(
+                    "Hold",
+                    vec![types_alias_ref("Knot", Vec::new())],
+                )),
+            )]),
+        ),
+        // Two aliases that name each other, neither itself.
+        alias_of(
+            "Ping",
+            Vec::new(),
+            object(vec![(
+                "pong",
+                field(Type::Union(vec![
+                    types_alias_ref("Pong", Vec::new()),
+                    Type::Null,
+                ])),
+            )]),
+        ),
+        alias_of(
+            "Pong",
+            Vec::new(),
+            object(vec![(
+                "ping",
+                field(Type::Union(vec![
+                    types_alias_ref("Ping", Vec::new()),
+                    Type::Null,
+                ])),
+            )]),
+        ),
+        // An alias that holds a utility type applied to itself.
+        alias_of(
+            "Tree",
+            Vec::new(),
+            object(vec![(
+                "kids",
+                field(array_of(prelude_alias_ref(
+                    "Partial",
+                    vec![types_alias_ref("Tree", Vec::new())],
+                ))),
+            )]),
+        ),
+    ]
+}
+
+/// `@acme/types`: two enums, an enum of one member, aliases (one of a
+/// union, a generic one, a recursive one, one whose recursion grows its
+/// argument) and a constant of each, so that a script has values of them.
+fn types() -> PackageDeclaration {
+    let mut declaration = PackageDeclaration::with_package(TYPES);
+    let node = |next: Type| {
+        object(vec![
+            ("value", field(Type::Number)),
+            ("next", field(Type::Union(vec![next, Type::Null]))),
+        ])
+    };
+    let pair = object(vec![
+        ("first", field(var("T"))),
+        ("second", field(var("T"))),
+    ]);
+    declaration.types.extend([
+        type_symbol(
+            "Level",
+            TypeKind::NumberEnum {
+                variants: vec![
+                    ("Low".to_string(), 0.0),
+                    ("Mid".to_string(), 1.0),
+                    ("High".to_string(), 5.0),
+                ],
+                doc: None,
+            },
+        ),
+        type_symbol(
+            "Kind",
+            TypeKind::StringEnum {
+                variants: vec![
+                    ("A".to_string(), "a".to_string()),
+                    ("B".to_string(), "b".to_string()),
+                ],
+                doc: None,
+            },
+        ),
+        type_symbol(
+            "Only",
+            TypeKind::NumberEnum {
+                variants: vec![("One".to_string(), 1.0)],
+                doc: None,
+            },
+        ),
+        alias_of(
+            "Id",
+            Vec::new(),
+            Type::Union(vec![Type::Number, Type::String]),
+        ),
+        alias_of("Pair", vec!["T"], pair),
+        alias_of(
+            "List",
+            Vec::new(),
+            node(types_alias_ref("List", Vec::new())),
+        ),
+        alias_of(
+            "Grow",
+            vec!["T"],
+            object(vec![
+                ("value", field(var("T"))),
+                (
+                    "next",
+                    field(Type::Union(vec![
+                        types_alias_ref("Grow", vec![array_of(var("T"))]),
+                        Type::Null,
+                    ])),
+                ),
+            ]),
+        ),
+    ]);
+    declaration.types.extend(mutual_aliases());
+    let constant = |name: &str, ty: Type| {
+        (
+            name.to_string(),
+            ValueSymbol {
+                name: name.to_string(),
+                mangled_name: types_name(name),
+                declaration_span: Span::at(FileId(0)),
+                kind: ValueKind::Const { ty, doc: None },
+            },
+        )
+    };
+    declaration.values.extend([
+        constant("level", level(None)),
+        constant("kind", kind_of(None)),
+        constant("list", types_alias_ref("List", Vec::new())),
+    ]);
+    declaration
+}
+
+/// The typed AST and the diagnostics of the script `source` inferred with
+/// the runtime's declarations and `extra`.
+fn inferred_with(source: &str, extra: &[PackageDeclaration]) -> (TypedAst, Vec<Diagnostic>) {
+    let (tree, diagnostics) = SyntaxTree::parse(source, FILE).unwrap();
+    assert_eq!(diagnostics, []);
+    let all: Vec<PackageDeclaration> = runtime().into_iter().chain(extra.iter().cloned()).collect();
+    let refs: Vec<&PackageDeclaration> = all.iter().collect();
+    infer_with_transitive_checked(source, "main", &tree, &refs, &[]).unwrap()
+}
+
+const IMPORT: &str = "import * as types from \"@acme/types\";\n";
+
+/// The lowered type of the parameter `x: <annotation>` of a function of a
+/// script that imports `@acme/types` as `types`.
+fn typed_with_types(generics: &str, annotation: &str) -> Type {
+    let source = format!("{IMPORT}function f{generics}(x: {annotation}): void {{}}\n");
+    let (typed_ast, diagnostics) = inferred_with(&source, &[types()]);
+    assert_eq!(diagnostics, [], "{annotation}");
+    typed_ast.functions[0].params[0].ty.clone()
+}
+
+#[test]
+fn an_enum_of_a_package_and_its_members_are_the_contracts_enum_types() {
+    for (annotation, expected) in [
+        ("types.Level", level(None)),
+        ("types.Level.Mid", level(Some(("Mid", 1.0)))),
+        ("types.Level.High", level(Some(("High", 5.0)))),
+        ("types.Kind", kind_of(None)),
+        ("types.Kind.B", kind_of(Some(("B", "b")))),
+        // A union that names every member is the enum, and one of some
+        // of them a union of members.
+        (
+            "types.Level.Low | types.Level.Mid | types.Level.High",
+            level(None),
+        ),
+        (
+            "types.Level.Low | types.Level.High",
+            Type::Union(vec![level(Some(("High", 5.0))), level(Some(("Low", 0.0)))]),
+        ),
+        (
+            "types.Level | undefined",
+            Type::Union(vec![Type::Undefined, level(None)]),
+        ),
+        // The one member of an enum has the enum's own type.
+        (
+            "types.Only.One",
+            Type::NumberEnum {
+                mangled: types_name("Only"),
+                package: Package(TYPES.to_string()),
+                name: "Only".to_string(),
+                member: None,
+            },
+        ),
+    ] {
+        assert_eq!(typed_with_types("", annotation), expected, "{annotation}");
+    }
+}
+
+#[test]
+fn a_type_lowered_inside_an_application_is_that_places_only() {
+    // `Knot` holds `Hold<Knot>`. Lowered first inside `Hold<Knot>`, where
+    // the application is met again inside itself and written as a
+    // reference, `Knot`'s type there is that place's: asked for on its
+    // own afterwards, it is the type it is when asked for first.
+    let knot_ref = types_alias_ref("Knot", Vec::new());
+    let knot = types_alias(
+        "Knot",
+        Vec::new(),
+        object(vec![(
+            "f",
+            field(types_alias(
+                "Hold",
+                vec![knot_ref.clone()],
+                object(vec![("x", field(knot_ref))]),
+            )),
+        )]),
+    );
+    assert_eq!(typed_with_types("", "types.Knot"), knot);
+    // The application's own type is the same in either order too: its
+    // label's argument is lowered inside it, as its body is.
+    let hold = typed_with_types("", "types.Hold<types.Knot>");
+    for parameters in [
+        "p: types.Hold<types.Knot>, q: types.Knot",
+        "q: types.Knot, p: types.Hold<types.Knot>",
+    ] {
+        let source = format!("{IMPORT}function f({parameters}): void {{}}\n");
+        let (typed_ast, diagnostics) = inferred_with(&source, &[types()]);
+        assert_eq!(diagnostics, [], "{parameters}");
+        let parameter = |name: &str| {
+            &typed_ast.functions[0]
+                .params
+                .iter()
+                .find(|param| param.name.name == name)
+                .unwrap()
+                .ty
+        };
+        assert_eq!(parameter("q"), &knot, "{parameters}");
+        assert_eq!(parameter("p"), &hold, "{parameters}");
+    }
+    // A kept type that holds a kept application says what the
+    // application writes out: the array of `Hold<Knots>`, kept after the
+    // application, is lowered again inside `Knots`.
+    let alone = typed_with_types("", "types.Knots");
+    let source = format!(
+        "{IMPORT}function f(p: types.Hold<types.Knots>, r: types.Hold<types.Knots>[], q: types.Knots): void {{}}\n"
+    );
+    let (typed_ast, diagnostics) = inferred_with(&source, &[types()]);
+    assert_eq!(diagnostics, []);
+    assert_eq!(typed_ast.functions[0].params[2].ty, alone);
+    // An alias that names itself, applied to its own application: inside
+    // the body the argument is met as the alias inside itself, and is
+    // written as the reference to that application (which the contract
+    // resolves as the type), not written out.
+    let Type::Alias { ty, .. } = typed_with_types("", "types.Grow<types.Grow<string>>") else {
+        panic!("a labelled type");
+    };
+    let Type::Object { fields, .. } = *ty else {
+        panic!("an object type");
+    };
+    assert_eq!(
+        fields["value"].ty,
+        types_alias_ref("Grow", vec![Type::String])
+    );
+}
+
+#[test]
+fn aliases_that_name_each_other_end_where_the_walk_meets_itself() {
+    // Two aliases that name each other end where the walk meets the one
+    // it is lowering, whichever is asked for.
+    let pong = types_alias(
+        "Pong",
+        Vec::new(),
+        object(vec![(
+            "ping",
+            field(Type::Union(vec![
+                Type::Null,
+                types_alias(
+                    "Ping",
+                    Vec::new(),
+                    object(vec![(
+                        "pong",
+                        field(Type::Union(vec![
+                            Type::Null,
+                            types_alias_ref("Pong", Vec::new()),
+                        ])),
+                    )]),
+                ),
+            ])),
+        )]),
+    );
+    assert_eq!(typed_with_types("", "types.Pong"), pong);
+    // A utility type applied to the alias inside its own definition: the
+    // application is written once, and inside itself it is the reference
+    // to the prelude's alias at the reference to this one.
+    let partial_tree = prelude_alias_ref("Partial", vec![types_alias_ref("Tree", Vec::new())]);
+    let tree = types_alias(
+        "Tree",
+        Vec::new(),
+        object(vec![(
+            "kids",
+            field(array_of(prelude_alias(
+                "Partial",
+                vec![types_alias_ref("Tree", Vec::new())],
+                object(vec![(
+                    "kids",
+                    ObjectField {
+                        optional: true,
+                        ..field(array_of(partial_tree))
+                    },
+                )]),
+            ))),
+        )]),
+    );
+    assert_eq!(typed_with_types("", "types.Tree"), tree);
+}
+
+#[test]
+fn aliases_that_name_each_other_at_growing_arguments_end_at_a_reference() {
+    // `GX<A>` holds a `GY<A[]>`, which holds a `GX<B[]>`: no application
+    // is met inside itself, and the walk ends where it meets `GX` inside
+    // its own body, at the reference upstream writes for an alias its
+    // declarations lead back to (before, at the limit of 512 levels).
+    let nullable = |ty: Type| Type::union(vec![ty, Type::Null]);
+    let mut declaration = PackageDeclaration::with_package(TYPES);
+    declaration.types.extend([
+        alias_of(
+            "GX",
+            vec!["A"],
+            object(vec![(
+                "y",
+                field(nullable(types_alias_ref("GY", vec![array_of(var("A"))]))),
+            )]),
+        ),
+        alias_of(
+            "GY",
+            vec!["B"],
+            object(vec![(
+                "x",
+                field(nullable(types_alias_ref("GX", vec![array_of(var("B"))]))),
+            )]),
+        ),
+        // An alias that names another, which does not lead back to it.
+        alias_of(
+            "Outer",
+            vec!["T"],
+            object(vec![(
+                "inner",
+                field(types_alias_ref("Inner", vec![var("T")])),
+            )]),
+        ),
+        alias_of("Inner", vec!["T"], object(vec![("value", field(var("T")))])),
+    ]);
+    let typed = |annotation: &str| {
+        let source = format!("{IMPORT}function f(x: {annotation}): void {{}}\n");
+        let (typed_ast, diagnostics) = inferred_with(&source, std::slice::from_ref(&declaration));
+        assert_eq!(diagnostics, [], "{annotation}");
+        typed_ast.functions[0].params[0].ty.clone()
+    };
+    let strings = array_of(Type::String);
+    assert_eq!(
+        typed("types.GX<string>"),
+        types_alias(
+            "GX",
+            vec![Type::String],
+            object(vec![(
+                "y",
+                field(Type::Union(vec![
+                    Type::Null,
+                    types_alias(
+                        "GY",
+                        vec![strings.clone()],
+                        object(vec![(
+                            "x",
+                            field(Type::Union(vec![
+                                Type::Null,
+                                types_alias_ref("GX", vec![array_of(strings)]),
+                            ])),
+                        )]),
+                    ),
+                ])),
+            )]),
+        )
+    );
+    // An alias in its own type argument, whose declarations do not lead
+    // back to it, is written out.
+    let inner = |of: Type| {
+        types_alias(
+            "Inner",
+            vec![of.clone()],
+            object(vec![("value", field(of))]),
+        )
+    };
+    let outer = |of: Type| {
+        types_alias(
+            "Outer",
+            vec![of.clone()],
+            object(vec![("inner", field(inner(of)))]),
+        )
+    };
+    assert_eq!(
+        typed("types.Outer<types.Outer<number>>"),
+        outer(outer(Type::Number))
+    );
+}
+
+#[test]
+fn an_alias_of_a_package_is_labelled_and_names_itself_by_a_reference() {
+    // An alias of a union labels the union; among a union's members the
+    // contract writes it out (`Type::union`).
+    let id = Type::Union(vec![Type::Number, Type::String]);
+    assert_eq!(
+        typed_with_types("", "types.Id"),
+        types_alias("Id", Vec::new(), id)
+    );
+    assert_eq!(
+        typed_with_types("", "types.Id | null"),
+        Type::Union(vec![Type::Number, Type::String, Type::Null])
+    );
+    // A generic alias with its type arguments; inside itself through a
+    // type argument it is written out again: no recursion.
+    let pair = |of: Type| {
+        types_alias(
+            "Pair",
+            vec![of.clone()],
+            object(vec![("first", field(of.clone())), ("second", field(of))]),
+        )
+    };
+    assert_eq!(
+        typed_with_types("", "types.Pair<number>"),
+        pair(Type::Number)
+    );
+    assert_eq!(
+        typed_with_types("", "types.Pair<types.Pair<number>>"),
+        pair(pair(Type::Number))
+    );
+    assert_eq!(typed_with_types("<T>", "types.Pair<T>"), pair(var("T")));
+    // An alias whose body names it: the body once, with the reference to
+    // the alias where it names itself (upstream's back-edge).
+    let list = types_alias(
+        "List",
+        Vec::new(),
+        object(vec![
+            ("value", field(Type::Number)),
+            (
+                "next",
+                field(Type::Union(vec![
+                    Type::Null,
+                    types_alias_ref("List", Vec::new()),
+                ])),
+            ),
+        ]),
+    );
+    assert_eq!(typed_with_types("", "types.List"), list);
+    assert_eq!(typed_with_types("", "types.List[]"), array_of(list.clone()));
+    // The union its body holds, met first outside the alias: the alias
+    // written out, and inside it the reference.
+    let list_or_null = Type::Union(vec![Type::Null, list.clone()]);
+    assert_eq!(typed_with_types("", "types.List | null"), list_or_null);
+    // And met after the alias was lowered: the union lowered inside the
+    // body, which holds the reference, is that place's only.
+    let source = format!(
+        "{IMPORT}function f(x: types.List, y: types.List | null, z: types.List): void {{}}\n"
+    );
+    let (typed_ast, diagnostics) = inferred_with(&source, &[types()]);
+    assert_eq!(diagnostics, []);
+    let params: Vec<&Type> = typed_ast.functions[0]
+        .params
+        .iter()
+        .map(|param| &param.ty)
+        .collect();
+    assert_eq!(params, [&list, &list_or_null, &list]);
+    // One whose recursion grows its argument ends at the reference too.
+    assert_eq!(
+        typed_with_types("", "types.Grow<string>"),
+        types_alias(
+            "Grow",
+            vec![Type::String],
+            object(vec![
+                ("value", field(Type::String)),
+                (
+                    "next",
+                    field(Type::Union(vec![
+                        Type::Null,
+                        types_alias_ref("Grow", vec![array_of(Type::String)]),
+                    ])),
+                ),
+            ]),
+        )
+    );
+    // A value of a recursive alias has the alias's type, written out.
+    let source = format!("{IMPORT}const l = types.list;\n");
+    let (typed_ast, diagnostics) = inferred_with(&source, &[types()]);
+    assert_eq!(diagnostics, []);
+    assert_eq!(typed_ast.globals[0].ty, list);
+}
+
+#[test]
+fn a_callers_alias_of_a_utility_type_is_the_type_it_gives() {
+    // A caller's alias whose body is a utility type of the prelude (whose
+    // declared body names the utility itself, as its marker) is no cycle:
+    // it is the type TypeScript gives it, and never a type of an
+    // unsupplied package. (Before, the renderer took the marker for a
+    // cycle and wrote the alias as an opaque placeholder, and the
+    // lowering named the supplied package as not supplied.)
+    let optional_v = |of: Type| {
+        object(vec![(
+            "v",
+            ObjectField {
+                ty: of,
+                optional: true,
+                readonly: false,
+                method: false,
+            },
+        )])
+    };
+    let mut declaration = PackageDeclaration::with_package(TYPES);
+    declaration.types.extend([
+        alias_of(
+            "Q",
+            vec!["T"],
+            prelude_alias_ref("Partial", vec![object(vec![("v", field(var("T")))])]),
+        ),
+        alias_of(
+            "U",
+            Vec::new(),
+            Type::union(vec![
+                prelude_alias_ref("Partial", vec![object(vec![("v", field(Type::Number))])]),
+                Type::Null,
+            ]),
+        ),
+    ]);
+    for (annotation, expected) in [
+        ("types.Q<number>", optional_v(Type::Number)),
+        ("types.U", optional_v(Type::Number)),
+    ] {
+        let source = format!("{IMPORT}function f(x: {annotation}): void {{\n  x;\n}}\n");
+        let (typed_ast, diagnostics) = inferred_with(&source, std::slice::from_ref(&declaration));
+        assert_eq!(diagnostics, [], "{annotation}");
+        let lowered = typed_ast.functions[0].params[0].ty.peel().clone();
+        let object = match lowered {
+            Type::Union(members) => members
+                .into_iter()
+                .find(|member| !matches!(member.peel(), Type::Null))
+                .map(|member| member.peel().clone()),
+            other => Some(other),
+        };
+        assert_eq!(object, Some(expected), "{annotation}");
+    }
+    // Aliases that are a cycle (TypeScript's `any`, TS2456 at the
+    // declaration) are no types of an unsupplied package either: the
+    // error names the alias and its package, and never the placeholder
+    // the global scope declares for it.
+    let mut cycle = PackageDeclaration::with_package(TYPES);
+    cycle.types.extend([
+        alias_of("A", Vec::new(), types_alias_ref("B", Vec::new())),
+        alias_of("B", Vec::new(), types_alias_ref("A", Vec::new())),
+    ]);
+    let source = format!("{IMPORT}function f(x: types.A): void {{\n  x;\n}}\n");
+    let (_, diagnostics) = inferred_with(&source, &[cycle]);
+    let messages: Vec<&str> = diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            "the type `A` of the package `@acme/types` cannot be compiled: it is an alias that refers to itself, which TypeScript reads as `any`"
+        ]
+    );
+    assert!(
+        diagnostics[0]
+            .help
+            .iter()
+            .all(|help| !help.contains("__submilli"))
+    );
+}
+
+#[test]
+fn a_callers_recursive_alias_over_a_utility_type_waits_for_int_016() {
+    // A caller's alias whose body is a utility type of the prelude over an
+    // object that names the alias again: the checker keeps the utility's
+    // alias on each instantiation, not the caller's, so the walk meets no
+    // back-edge to the caller's alias (I-121). At the same type arguments
+    // the type holds itself and is refused; at growing ones it is a limit
+    // of the walk. Both are planned (row `not-lowered`, INT-016), where
+    // TypeScript accepts the programs.
+    let partial_of = |q: Type| {
+        prelude_alias_ref(
+            "Partial",
+            vec![object(vec![("v", field(var("T"))), ("q", field(q))])],
+        )
+    };
+    let same = {
+        let mut declaration = PackageDeclaration::with_package(TYPES);
+        declaration.types.extend([alias_of(
+            "Q",
+            vec!["T"],
+            partial_of(types_alias_ref("Q", vec![var("T")])),
+        )]);
+        declaration
+    };
+    let source = format!("{IMPORT}function f(x: types.Q<number>): void {{\n  x;\n}}\n");
+    let (_, diagnostics) = inferred_with(&source, &[same]);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+    assert!(
+        diagnostics[0]
+            .message
+            .starts_with("this compiler cannot lower the type `Partial<"),
+        "{diagnostics:#?}"
+    );
+    let growing = {
+        let mut declaration = PackageDeclaration::with_package(TYPES);
+        declaration.types.extend([alias_of(
+            "Q",
+            vec!["T"],
+            partial_of(types_alias_ref("Q", vec![array_of(var("T"))])),
+        )]);
+        declaration
+    };
+    let (tree, parsed) = SyntaxTree::parse(&source, FILE).unwrap();
+    assert_eq!(parsed, []);
+    let all: Vec<PackageDeclaration> = runtime().into_iter().chain([growing]).collect();
+    let refs: Vec<&PackageDeclaration> = all.iter().collect();
+    let failure = infer_with_transitive_checked(&source, "main", &tree, &refs, &[]).unwrap_err();
+    assert!(
+        matches!(
+            failure.fatal,
+            Some(submilli_tsc_contract::compiler_error::CompilerFailure::Limit { ref message, .. })
+                if message == "type nesting exceeds the compiler limit of 512 levels"
+        ),
+        "{failure:?}"
+    );
+}

@@ -1,0 +1,390 @@
+//! Every type the global scope's rendered declarations hold, lowered: the
+//! runtime's prelude, host packages and standard library (INT-005).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use submilli_tsc_contract::{FileId, Type, ValueKind};
+
+use super::declared::MemberKind;
+use super::script::Lowerer;
+use crate::boundary;
+use crate::front_end::{Library, SourceModule, program_options_with, submilli_options};
+use crate::prelude::{Node, SyntaxKind, TypeId};
+use crate::sources::text_of;
+
+/// What a sweep of the rendered declarations found.
+#[derive(Default)]
+struct Sweep {
+    /// How many types lowered.
+    lowered: usize,
+    /// The types with no lowering: where, and the checker's text.
+    unexpressed: Vec<String>,
+    /// How many lowered types were compared with the type their
+    /// declaration holds.
+    compared: usize,
+    /// The lowered types that are not their declaration's type: where,
+    /// the lowered type and the declared one.
+    different: Vec<String>,
+}
+
+/// Lowers `t`, the type `place` holds, which its declaration writes as
+/// `declared` when it is known.
+fn lower(
+    lowerer: &mut Lowerer<'_, '_>,
+    sweep: &mut Sweep,
+    place: &str,
+    t: TypeId,
+    declared: Option<Type>,
+) {
+    match lowerer.lower_type(t) {
+        Ok(Some(lowered)) => {
+            sweep.lowered = sweep.lowered.saturating_add(1);
+            if let Some(declared) = declared {
+                sweep.compared = sweep.compared.saturating_add(1);
+                if plain(&lowered) != plain(&declared) {
+                    sweep
+                        .different
+                        .push(format!("{place}: {lowered} / {declared}"));
+                }
+            }
+        }
+        Ok(None) => {
+            let text = lowerer.type_text(t);
+            sweep.unexpressed.push(format!("{place}: {text}"));
+        }
+        Err(limit) => sweep.unexpressed.push(format!("{place}: {limit:?}")),
+    }
+}
+
+/// `ty` without what the rendered declaration does not keep: the labels
+/// of aliases (the checker keeps a label only where the alias names an
+/// object or a union), a refinement (read as its original), the body form
+/// of a type parameter, and the order of a union's members.
+fn plain(ty: &Type) -> Type {
+    match ty {
+        Type::Alias { ty, .. } => plain(ty),
+        Type::Refined { original, .. } => plain(original),
+        Type::GenericParam { name, .. } => Type::TypeVar(name.clone()),
+        Type::Readonly(inner) if !matches!(**inner, Type::Array(_) | Type::Tuple(_)) => {
+            plain(inner)
+        }
+        _ => submilli_tsc_contract::type_size::map_children_infallible(ty, plain),
+    }
+}
+
+/// The type a declaration's parameter `param` has in its function's type.
+fn parameter_type(param: &submilli_tsc_contract::Param) -> Type {
+    submilli_tsc_contract::ObjectField::widen_optional(param.is_omittable(), param.ty.clone())
+}
+
+/// Lowers the parameters' and the result's types of the signature that
+/// `declaration` declares.
+fn lower_signature(
+    lowerer: &mut Lowerer<'_, '_>,
+    sweep: &mut Sweep,
+    place: &str,
+    declaration: Node,
+    declared: Option<(&[submilli_tsc_contract::Param], &Type)>,
+) {
+    let signature = lowerer.checker.get_signature_from_declaration(declaration);
+    let parameters = lowerer.checker.sig(signature).parameters.clone();
+    for (index, parameter) in parameters.into_iter().enumerate() {
+        let t = lowerer.checker.get_type_of_symbol(parameter);
+        let declared = declared
+            .and_then(|(params, _)| params.get(index))
+            .map(parameter_type);
+        lower(lowerer, sweep, &format!("{place}({index})"), t, declared);
+    }
+    let result = lowerer.checker.get_return_type_of_signature(signature);
+    let declared = declared.map(|(_, ret)| ret.clone());
+    lower(lowerer, sweep, &format!("{place}()"), result, declared);
+}
+
+fn name_of(lowerer: &Lowerer<'_, '_>, node: Node) -> String {
+    let name = node.name(lowerer.ast);
+    if name.is_nil() {
+        format!("{:?}", node.kind(lowerer.ast))
+    } else {
+        text_of(name.text(lowerer.ast))
+    }
+}
+
+/// Lowers every type the declaration `statement` of a rendered file
+/// holds.
+fn lower_declaration(
+    lowerer: &mut Lowerer<'_, '_>,
+    sweep: &mut Sweep,
+    scope: &str,
+    statement: Node,
+) {
+    let ast = lowerer.ast;
+    match statement.kind(ast) {
+        SyntaxKind::VariableStatement => {
+            for declaration in statement
+                .declaration_list(ast)
+                .declarations(ast)
+                .nodes(ast)
+                .iter()
+            {
+                let place = format!("{scope}{}", name_of(lowerer, declaration));
+                let symbol = lowerer.checker.get_symbol_of_declaration(declaration);
+                let t = lowerer.checker.get_type_of_symbol(symbol);
+                let declared = match lowerer.rendered_value(declaration).map(|value| &value.kind) {
+                    Some(ValueKind::Const { ty, .. } | ValueKind::Let { ty, .. }) => {
+                        Some(ty.clone())
+                    }
+                    _ => None,
+                };
+                lower(lowerer, sweep, &place, t, declared);
+            }
+        }
+        SyntaxKind::FunctionDeclaration => {
+            let place = format!("{scope}{}", name_of(lowerer, statement));
+            let declared = match lowerer.rendered_value(statement).map(|value| &value.kind) {
+                Some(ValueKind::Function { params, ret, .. }) => Some((params.as_slice(), ret)),
+                _ => None,
+            };
+            lower_signature(lowerer, sweep, &place, statement, declared);
+        }
+        SyntaxKind::InterfaceDeclaration | SyntaxKind::ClassDeclaration => {
+            let owner = format!("{scope}{}", name_of(lowerer, statement));
+            for member in statement.members(ast).iter() {
+                let place = format!("{owner}.{}", name_of(lowerer, member));
+                let declared = lowerer.declared_member(member).map(|member| member.kind);
+                match member.kind(ast) {
+                    SyntaxKind::PropertySignature | SyntaxKind::PropertyDeclaration => {
+                        let symbol = lowerer.checker.get_symbol_of_declaration(member);
+                        let t = lowerer.checker.get_type_of_symbol(symbol);
+                        let declared = match declared {
+                            Some(MemberKind::Property(property)) => {
+                                Some(submilli_tsc_contract::ObjectField::widen_optional(
+                                    property.optional,
+                                    property.ty.clone(),
+                                ))
+                            }
+                            _ => None,
+                        };
+                        lower(lowerer, sweep, &place, t, declared);
+                    }
+                    SyntaxKind::MethodSignature
+                    | SyntaxKind::MethodDeclaration
+                    | SyntaxKind::CallSignature
+                    | SyntaxKind::ConstructSignature
+                    | SyntaxKind::Constructor
+                    | SyntaxKind::GetAccessor
+                    | SyntaxKind::SetAccessor => {
+                        let declared = match declared {
+                            Some(MemberKind::Method(_, sig)) => {
+                                Some((sig.params.as_slice(), &sig.ret))
+                            }
+                            _ => None,
+                        };
+                        lower_signature(lowerer, sweep, &place, member, declared);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        SyntaxKind::TypeAliasDeclaration => {
+            let place = format!("{scope}{}", name_of(lowerer, statement));
+            let symbol = lowerer.checker.get_symbol_of_declaration(statement);
+            let t = lowerer.checker.get_declared_type_of_symbol(symbol);
+            lower(lowerer, sweep, &place, t, None);
+        }
+        SyntaxKind::ModuleDeclaration => {
+            let scope = format!("{scope}{}.", name_of(lowerer, statement));
+            let body = statement.body(ast);
+            if !body.is_nil() && body.kind(ast) == SyntaxKind::ModuleBlock {
+                for inner in body.statements(ast).iter() {
+                    lower_declaration(lowerer, sweep, &scope, inner);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Lowers every type of the rendered declarations of the runtime's
+/// packages and `extra`.
+fn sweep(extra: &[submilli_tsc_contract::PackageDeclaration]) -> Sweep {
+    let source = "function main(): number {\n  return 0;\n}\n";
+    with_lowerer(source, extra, |lowerer, rendered, files| {
+        lowerer.any_type_parameter = true;
+        let ast = lowerer.ast;
+        let mut sweep = Sweep::default();
+        for (file, index) in rendered {
+            let scope = format!("{}:", files[index]);
+            for statement in file.statements(ast).iter() {
+                lower_declaration(lowerer, &mut sweep, &scope, statement);
+            }
+        }
+        sweep
+    })
+}
+
+/// `work` given a lowerer of the checked script `source` with the
+/// runtime's packages and `extra`, the rendered files with their indexes,
+/// and the names of the global scope's files.
+fn with_lowerer<T: Send>(
+    source: &str,
+    extra: &[submilli_tsc_contract::PackageDeclaration],
+    work: impl FnOnce(&mut Lowerer<'_, '_>, Vec<(Node, usize)>, Vec<String>) -> T + Send,
+) -> T {
+    let modules = [SourceModule {
+        path: "/script.ts",
+        file: FileId(0),
+        text: source,
+    }];
+    let runtime = crate::global_scope::RuntimeDeclarations::read().unwrap();
+    let mut packages = runtime.packages();
+    packages.extend(extra);
+    let scope = crate::global_scope::GlobalScope::new(&packages, &[]).unwrap();
+    let resolution = crate::modules::Resolution::new(crate::modules::Modules::Script, &scope);
+    let options = program_options_with(
+        &modules,
+        Library::Declarations(&scope),
+        submilli_options(),
+        &resolution,
+    )
+    .unwrap();
+    boundary::check_program_with_checker(options, |program, pool, diagnostics| {
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let files = crate::sources::Files::of(
+            program,
+            &modules,
+            submilli_tsc_contract::compiler_error::CompilerStage::Infer,
+        )
+        .unwrap();
+        let root = files.roots().next().unwrap();
+        let ast = pool.program().ast();
+        let library = super::declared::Library::new(pool.program(), &scope);
+        let rendered = library.rendered_files();
+        let names = scope
+            .files()
+            .iter()
+            .map(|file| file.name.to_string())
+            .collect();
+        let mut lowerer = Lowerer::new(ast, pool.checker(), &files, library, root, "main");
+        work(&mut lowerer, rendered, names)
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_question_asked_of_the_checker_starts_its_instantiation_count_afresh() {
+    // The pin counts the instantiations of one expression's check against
+    // its limit of five million and starts again at the next. The check
+    // leaves the count where its last expression ended, so a question the
+    // lowering asks afterwards starts it again; here the count is at the
+    // limit, as after an expression that used it up.
+    let source = "function f(\n  x: Readonly<Map<string, number[]>> | undefined,\n  y: Iterable<string>,\n  z: Set<number>,\n  w: Set<string>,\n): void {}\nfunction main(): number {\n  return 0;\n}\n";
+    with_lowerer(source, &[], |lowerer, _, _| {
+        let ast = lowerer.ast;
+        let function = lowerer.root.statements(ast).iter().next().unwrap();
+        let types: Vec<TypeId> = function
+            .parameters(ast)
+            .iter()
+            .map(|parameter| {
+                let symbol = lowerer.checker.get_symbol_of_declaration(parameter);
+                lowerer.checker.get_type_of_symbol(symbol)
+            })
+            .collect();
+        // The members of a mapped type are instantiated when asked for.
+        lowerer.checker.instantiation_count = 5_000_000;
+        let Ok(Some(Type::Union(members))) = lowerer.lower_type(types[0]) else {
+            panic!("a lowered union");
+        };
+        assert!(matches!(
+            &members[..],
+            [Type::Undefined, Type::Alias { .. }]
+        ));
+        // So are an instance's members, and the types a relation compares.
+        let Ok(Some(iterable)) = lowerer.lower_type(types[1]) else {
+            panic!("a lowered reference");
+        };
+        lowerer.checker.instantiation_count = 5_000_000;
+        let test = lowerer.interface_test(&iterable).ok().flatten().unwrap();
+        let Some(Type::Function { ret, .. }) = test.members.get("iterator").map(|field| &field.ty)
+        else {
+            panic!("the member `iterator`");
+        };
+        assert!(
+            matches!(&**ret, Type::InterfaceRef { args, .. } if args[..] == [Type::String]),
+            "{ret:?}"
+        );
+        assert!(
+            test.non_shape_carriers
+                .contains(&submilli_tsc_contract::InterfaceCarrier::String)
+        );
+        // A relation compares the members of two instances, which it
+        // instantiates: out of its count it would take each for `any`.
+        lowerer.checker.instantiation_count = 5_000_000;
+        assert_eq!(lowerer.is_related(types[2], types[1]), false);
+        lowerer.checker.instantiation_count = 5_000_000;
+        assert_eq!(lowerer.is_related(types[3], types[1]), true);
+    });
+}
+
+/// The types of the internal file that have no lowering: what the pin's
+/// checker needs in the global scope and no program may name (STC0027),
+/// or a type that stays generic. None is a type of the prelude, of a
+/// host package or of the standard library.
+const INTERNAL_ONLY: [&str; 14] = [
+    // Symbols (row `symbols`).
+    "submilli.internal.d.ts:__submilli_function: unique symbol",
+    "submilli.internal.d.ts:__submilli_index: unique symbol",
+    "submilli.internal.d.ts:SymbolConstructor.iterator: unique symbol",
+    "submilli.internal.d.ts:Symbol: SymbolConstructor",
+    // `flat`'s result as TypeScript's library declares it: a conditional
+    // type over the method's own type parameters.
+    "submilli.internal.d.ts:FlatArray: FlatArray<Arr, Depth>",
+    // `Record` at its own type parameters: a mapped type that stays
+    // generic (CD-004; a use resolves to an object type).
+    "submilli.internal.d.ts:Record: Record<K, T>",
+    // The checker's intrinsic aliases have no body.
+    "submilli.internal.d.ts:Uppercase: intrinsic",
+    "submilli.internal.d.ts:Lowercase: intrinsic",
+    "submilli.internal.d.ts:Capitalize: intrinsic",
+    "submilli.internal.d.ts:Uncapitalize: intrinsic",
+    "submilli.internal.d.ts:NoInfer: intrinsic",
+    "submilli.internal.d.ts:Array.flat(): FlatArray<A, D>[]",
+    "submilli.internal.d.ts:ReadonlyArray.flat(): FlatArray<A, D>[]",
+    // A class's constructor, as a value (row `class-values`).
+    "submilli.internal.d.ts:__submilli_parent_0: typeof Error",
+];
+
+/// The types whose lowering is not the type their declaration holds
+/// (compared without the labels of aliases, [`plain`]).
+const NOT_AS_DECLARED: [&str; 5] = [
+    // The depth of `flat`, which the internal file declares as
+    // TypeScript's library does (`CHECKER_TYPED_METHODS`).
+    "submilli.internal.d.ts:ReadonlyArray.flat(0): D | undefined / number | undefined",
+    // `Completion<T>`, an alias of a union of interfaces, which the
+    // declaration names by a reference to the alias (`AliasRef`) and the
+    // lowering writes out under the alias's label: the union the alias
+    // stands for.
+    "package.006.submilli-llm.d.ts:submilli:llm.batch(): Completion<T>[] / Completion<T>[]",
+    "package.006.submilli-llm.d.ts:submilli:llm.call(): Completion<T> / Completion<T>",
+    "package.006.submilli-llm.d.ts:submilli:llm.text(): Completion<string> / Completion<string>",
+    "package.006.submilli-llm.d.ts:submilli:llm.texts(): Completion<string>[] / Completion<string>[]",
+];
+
+#[test]
+fn every_type_of_the_runtimes_declarations_lowers() {
+    // Every type the rendered declarations of the prelude, the host
+    // packages and the standard library hold (a value's, each parameter
+    // and result of a function, of a method and of a call signature, each
+    // property, each alias's body) lowers, with the declaration's own
+    // type parameters by their names; and but for the five listed it
+    // lowers to the type the declaration holds.
+    let sweep = sweep(&[]);
+    assert_eq!(sweep.unexpressed, INTERNAL_ONLY);
+    assert_eq!(sweep.different, NOT_AS_DECLARED);
+    assert!(sweep.lowered >= 1400, "{}", sweep.lowered);
+    assert!(sweep.compared >= 1250, "{}", sweep.compared);
+}
