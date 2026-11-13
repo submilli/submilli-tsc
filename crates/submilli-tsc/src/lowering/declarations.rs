@@ -22,7 +22,7 @@
 //!
 //! A declaration the lowering cannot express is one STC0025 error at the
 //! declaration, and a type that names it is refused without an error of
-//! its own: an interface that extends another (CD-005, proposed), merged
+//! its own: an interface that extends another (CD-005, approved: INT-017), merged
 //! declarations (INT-006), a member of no lowering, an enum of number and
 //! string members (row `enum-forms`) or of a member computed at run time.
 
@@ -1436,8 +1436,8 @@ impl Lowerer<'_, '_> {
         let ast = self.ast;
         let declaration = script_type.declaration;
         if !declaration.heritage_clauses(ast).nodes(ast).is_empty() {
-            // CD-005 (proposed): the contract keeps no base of an
-            // interface.
+            // CD-005 (approved, D-220; built by INT-017 after the
+            // re-pin): the pinned contract keeps no base of an interface.
             let construct = format!("the inheritance of the interface `{}`", script_type.name);
             return Err(self.refuse(declaration, &construct));
         }
