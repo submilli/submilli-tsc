@@ -199,14 +199,14 @@ fn a_script_checks_through_infer_against_stub_declarations() {
 fn a_construct_the_lowering_cannot_express_is_an_error_naming_it() {
     // Outside the first lowering's subset (D-154): `tests/lowering.rs` has
     // the subset's own tests.
-    let source = "class C {}\nfunction f(): void {}\nenum E { A }\n";
+    let source = "class C {}\nfunction f(): void {}\ndo {} while (false);\n";
     let failed = typecheck_checked(source, FILE).unwrap_err();
     no_panic_in(&failed);
     assert_eq!(
         failed,
         CompileError::from(vec![
             not_lowered(span_of(FILE, source, "class C {}"), "ClassDeclaration"),
-            not_lowered(span_of(FILE, source, "enum E { A }"), "EnumDeclaration"),
+            not_lowered(span_of(FILE, source, "do {} while (false);"), "DoStatement"),
         ])
     );
     let (typed_ast, _) = typecheck_to_typed_ast(source, FILE);

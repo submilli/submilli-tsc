@@ -52,6 +52,7 @@
 )]
 
 mod calls;
+mod declarations;
 mod declared;
 mod expressions;
 mod interfaces;

@@ -18,6 +18,7 @@ use submilli_tsc_contract::{
     Diagnostic, ExprId, GenericParameters, Ident, MangledName, Shape, Span, StmtId, Type, TypedAst,
 };
 
+use super::declarations::ScriptTypes;
 use super::declared::Library;
 use super::validate::Externals;
 
@@ -144,9 +145,34 @@ pub(super) struct Lowerer<'l, 'a> {
     printed_types: usize,
     /// The first token's start of each node start asked for.
     token_starts: PositionMemo,
-    /// Whether a construct was refused without an error of its own, as
-    /// one whose root is the error of a declaration of the script.
-    rooted_elsewhere: bool,
+    /// How many constructs were refused without an error of their own, as
+    /// ones whose root is the error of a declaration of the script (less
+    /// those of a declaration built again that then stood,
+    /// `declare_types`).
+    rooted_elsewhere: usize,
+    /// The aliases synthesized for utility types applied inside their own
+    /// argument's definition (`declarations`), and each one's by the
+    /// checker's type of the application.
+    pub(super) synthesized: Vec<super::declarations::Synthesized>,
+    pub(super) synthesized_by_type: FxHashMap<TypeId, usize>,
+    /// The names a declaration that renames the type parameters it lifts
+    /// writes them by, while it is built (`declarations`).
+    pub(super) renamed_type_parameters: FxHashMap<TypeId, String>,
+    /// The top-level function whose body is being lowered.
+    pub(super) current_function: Option<Node>,
+    /// The declaration of the script whose entry is being built.
+    pub(super) building: Option<SymbolId>,
+    /// The aliases of the script that failures met while the current
+    /// declaration is built were left to (`leave_to_alias`). A
+    /// lowering that failed after one was left is not kept: whose failure
+    /// it is depends on what is being built.
+    pub(super) left_to_aliases: Vec<SymbolId>,
+    /// Why each type whose failure was not kept for that reason is
+    /// outside the subset, while the current declaration is built.
+    pub(super) unkept_outside: FxHashMap<TypeId, super::types::Outside>,
+    /// Whether such a failure is left to the alias; off while a
+    /// declaration is built again to report its own (`declare_types`).
+    pub(super) leave_to_aliases: bool,
     /// For the tests that lower the types of the global scope's own
     /// declarations: a type parameter of any declaration lowers by its
     /// name.
@@ -216,7 +242,12 @@ pub(super) fn lower_script_counting<'a>(
     root: Node,
     package: &str,
 ) -> Result<(Result<(TypedAst, Externals), Vec<Diagnostic>>, Work), CompilerFailure> {
+    // The types the script declares, found before anything is lowered so
+    // that any type can name any of them (INT-016).
+    let script_types = ScriptTypes::find(ast, checker, files, root, package)?;
+    let library = library.with_script(&script_types);
     let mut lowerer = Lowerer::new(ast, checker, files, library, root, package);
+    lowerer.declare_types()?;
     lowerer.declare_functions()?;
     // The top-level statements but the functions first, in order, so that
     // a function's body, lowered after them, can read every global
@@ -241,10 +272,15 @@ pub(super) fn lower_script_counting<'a>(
             Ok(())
         })?;
     }
-    // The runtime tests of the tree's types, built now that every type
-    // of the script is lowered. A script with errors publishes no tree.
+    // The runtime tests of the tree's types, built now that every type of
+    // the script is lowered, then the aliases synthesized for the
+    // applications met inside themselves. A script with errors publishes
+    // no tree.
     if lowerer.refusals.is_empty() {
         lowerer.go_on(Lowerer::build_runtime_tests)?;
+        // After the tests, whose interfaces' members may meet an
+        // application inside itself too.
+        lowerer.go_on(Lowerer::declare_synthesized_aliases)?;
     }
     let work = Work {
         printed_types: lowerer.printed_types,
@@ -256,7 +292,7 @@ pub(super) fn lower_script_counting<'a>(
     if lowerer.refusals.is_empty() {
         // A defence: a construct refused for a declaration of the script
         // has that declaration's error.
-        if lowerer.rooted_elsewhere {
+        if lowerer.rooted_elsewhere > 0 {
             return Err(CompilerFailure::Internal {
                 stage: CompilerStage::Infer,
                 span: None,
@@ -308,7 +344,15 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             unsupplied_names: FxHashMap::default(),
             printed_types: 0,
             token_starts: PositionMemo::default(),
-            rooted_elsewhere: false,
+            rooted_elsewhere: 0,
+            synthesized: Vec::new(),
+            synthesized_by_type: FxHashMap::default(),
+            renamed_type_parameters: FxHashMap::default(),
+            current_function: None,
+            building: None,
+            left_to_aliases: Vec::new(),
+            unkept_outside: FxHashMap::default(),
+            leave_to_aliases: true,
             #[cfg(test)]
             any_type_parameter: false,
         }
@@ -493,6 +537,9 @@ impl Lowerer<'_, '_> {
         match statement.kind(ast) {
             SyntaxKind::VariableStatement => self.lower_globals(statement),
             SyntaxKind::ImportDeclaration => self.lower_import(statement),
+            SyntaxKind::InterfaceDeclaration
+            | SyntaxKind::TypeAliasDeclaration
+            | SyntaxKind::EnumDeclaration => self.lower_type_declaration(statement),
             _ => {
                 for lowered in self.lower_statement(statement)? {
                     self.typed_ast.top_level_statements.push(lowered);
@@ -530,11 +577,13 @@ impl Lowerer<'_, '_> {
             self.lower_annotated_type_at(return_type, declaration, return_site(ast, declaration))?;
         self.collect_shapes(&return_type);
         self.in_function = true;
+        self.current_function = Some(declaration);
         // The body is a level of the typed tree too.
         self.enter(body)?;
         let lowered_body = self.lower_block(body);
         self.leave();
         self.in_function = false;
+        self.current_function = None;
         let body = lowered_body?;
         Ok(TypedFunction {
             name: self.ident(name)?,
@@ -688,6 +737,11 @@ impl Lowerer<'_, '_> {
         Ok(())
     }
 
+    /// The script's package.
+    pub(super) fn package_name(&self) -> &str {
+        self.package
+    }
+
     /// The signature of the script's generic function `symbol`.
     pub(super) fn generic_function(&self, symbol: SymbolId) -> Option<Rc<GenericSignature>> {
         self.generic_functions.get(&symbol).cloned()
@@ -749,6 +803,42 @@ impl Lowerer<'_, '_> {
     /// Whether `symbol` is declared by a refused statement.
     pub(super) fn is_refused(&self, symbol: SymbolId) -> bool {
         self.refused.contains(&symbol)
+    }
+
+    /// The stop of a construct refused for a declaration of the script
+    /// that was refused: no error of its own, the declaration's is the
+    /// root.
+    pub(super) fn refused_elsewhere(&mut self) -> Stop {
+        self.note_rooted_elsewhere();
+        Stop::Refused
+    }
+
+    /// Notes that a construct was refused for a declaration of the script
+    /// that was refused, with that declaration's error as its root.
+    pub(super) fn note_rooted_elsewhere(&mut self) {
+        self.rooted_elsewhere = self.rooted_elsewhere.saturating_add(1);
+    }
+
+    /// The count of constructs refused without an error of their own
+    /// ([`note_rooted_elsewhere`](Self::note_rooted_elsewhere)).
+    pub(super) fn rooted_elsewhere(&self) -> usize {
+        self.rooted_elsewhere
+    }
+
+    /// Takes back `count` constructs refused without an error of their
+    /// own: those of a declaration that was built again and stood.
+    pub(super) fn take_back_rooted_elsewhere(&mut self, count: usize) {
+        self.rooted_elsewhere = self.rooted_elsewhere.saturating_sub(count);
+    }
+
+    /// The count of errors reported so far.
+    pub(super) fn errors_reported(&self) -> usize {
+        self.refusals.len()
+    }
+
+    /// Notes that `symbol` is declared by a refused declaration.
+    pub(super) fn refuse_symbol(&mut self, symbol: SymbolId) {
+        self.refused.insert(symbol);
     }
 
     /// Notes the names the refused `statement` declares: each declarator of
@@ -907,9 +997,21 @@ impl Lowerer<'_, '_> {
     /// names a type the script declares is no new error: the declaration's
     /// statement is refused, and its error is the root.
     pub(super) fn refuse_type(&mut self, node: Node, t: TypeId) -> Stop {
-        match self.outside(t) {
+        let outside = self.outside(t);
+        self.refuse_type_outside(node, t, outside)
+    }
+
+    /// [`refuse_type`](Self::refuse_type) of `t`, which is outside the
+    /// subset as `outside` says.
+    pub(super) fn refuse_type_outside(
+        &mut self,
+        node: Node,
+        t: TypeId,
+        outside: super::types::Outside,
+    ) -> Stop {
+        match outside {
             super::types::Outside::ScriptDeclaration => {
-                self.rooted_elsewhere = true;
+                self.note_rooted_elsewhere();
                 return Stop::Refused;
             }
             super::types::Outside::Unsupplied(placeholder) => {

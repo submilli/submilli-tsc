@@ -1,0 +1,2215 @@
+//! The script's own type declarations (INT-016, D-199, D-214): each
+//! `interface`, `type` and `enum` of a script is a `TypedTypeDecl` of the
+//! typed AST and an entry of the script's package (a `TypeSymbol`, as
+//! upstream's front end binds one: an interface dispatched through a
+//! vtable), under its mangled name.
+//!
+//! The entries are found before anything is lowered ([`ScriptTypes`]),
+//! each with what a type that names it needs at once (its key, its type
+//! parameters, an enum's members, whether an alias names itself), so that
+//! a declaration's members can name any type of the script, in any
+//! order. Each declaration is then built from the checker's types of its
+//! members ([`Lowerer::declare_types`]); the lowering reads a built entry
+//! as it reads one of the global scope (`declared`), so a type that names
+//! it, an interface's runtime test, a member read or call and an enum's
+//! test need nothing of their own.
+//!
+//! A type declared in a block is lifted to the script's types under a key
+//! of its own, as upstream's `lower_local_types` keys one: its name, `%`,
+//! the start of its block, and, where it lifts the type parameters of the
+//! function around it (which become its leading type parameters), `%`
+//! and their count.
+//!
+//! A declaration the lowering cannot express is one STC0025 error at the
+//! declaration, and a type that names it is refused without an error of
+//! its own: an interface that extends another (CD-005, proposed), merged
+//! declarations (INT-006), a member of no lowering, an enum of number and
+//! string members (row `enum-forms`) or of a member computed at run time.
+
+use std::cell::{Cell, OnceCell};
+use std::collections::BTreeMap;
+
+use rustc_hash::{FxHashMap, FxHashSet};
+use submilli_tsc_contract::compiler_error::CompilerFailure;
+use submilli_tsc_contract::typed_ast::{
+    TypedInterfaceDecl, TypedInterfaceMember, TypedNumberEnumDecl, TypedNumberEnumMember,
+    TypedParam, TypedStringEnumDecl, TypedStringEnumMember, TypedTypeAliasDecl, TypedTypeDecl,
+};
+use submilli_tsc_contract::{
+    Dispatch, GenericParameters, Ident, MangledName, MethodSig, Param, PropertySig, Span, Type,
+    TypeKind, TypeSymbol, mangle,
+};
+
+use super::declared::CALL_MEMBER;
+use super::script::{Lowerer, Step, Stop, present};
+use super::structures::without_undefined;
+use super::types::{Lowered, NotLowered, Outside, Walk};
+use crate::ast::Ast;
+use crate::prelude::{Checker, LiteralValue, ModifierFlags, Node, SymbolId, SyntaxKind, TypeId};
+use crate::scanner_util::get_token_pos_of_node;
+use crate::sources::{Files, literal_text, text_of};
+use submilli_tsc_contract::type_size::TypeTooLarge;
+
+/// The kind of a type the script declares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DeclarationKind {
+    Interface,
+    Alias,
+    Enum,
+}
+
+/// How far a declaration got.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum State {
+    /// Found; its entry is not built yet.
+    Found,
+    /// Its entry and its `TypedTypeDecl` are built.
+    Built,
+    /// Refused, with its error.
+    Refused,
+}
+
+/// The values of an enum's members, as the checker computed them.
+#[derive(Clone, Debug)]
+enum EnumValues {
+    Numbers(Vec<(String, f64)>),
+    Strings(Vec<(String, String)>),
+    /// Of number and string members both (row `enum-forms`).
+    Mixed,
+    /// A member whose value is computed at run time: its name and node.
+    Computed(String, Node),
+    /// A member whose name is neither an identifier nor a string.
+    Unnamed(Node),
+}
+
+/// What a declaration of each kind holds beside what all have.
+enum Form {
+    Interface,
+    Alias {
+        /// Whether its declaration names it again, itself or through
+        /// other aliases of the script.
+        recursive: bool,
+        /// For each of its type parameters, whether its body names it.
+        used: Vec<bool>,
+    },
+    Enum {
+        values: EnumValues,
+        /// For an enum of the top level but a `const` one: the index of its
+        /// statement there, before which a function the statements name may
+        /// run (`EarlyReaders`).
+        position: Option<usize>,
+    },
+}
+
+/// A type the script declares.
+///
+/// Its state and its built entry are cells: they are set once each, by
+/// `Lowerer::declare_types`, while the lowering reads every declaration of
+/// the script through the `Library` (a declaration's members name the
+/// others, which are found, built or refused), so the registry is shared
+/// from the start; a state only moves from `Found` to `Built` or
+/// `Refused`.
+pub(super) struct ScriptType {
+    pub(super) declaration: Node,
+    pub(super) symbol: SymbolId,
+    /// The name it declares.
+    name: String,
+    /// Its key: its name, or for a type declared in a block the name with
+    /// the block's start and the count of the type parameters it lifts.
+    pub(super) key: String,
+    /// The type parameters it lifts from the function around it, the
+    /// checker's, in order: its leading type parameters.
+    lifted: Vec<TypeId>,
+    /// Their names as the function names them, which a type that names
+    /// the declaration inside the function passes.
+    lifted_names: Vec<String>,
+    /// Whether another declaration of the script has its name (merged
+    /// declarations).
+    merged: bool,
+    form: Form,
+    /// What a type that names it reads before it is built: its key,
+    /// mangled name, type parameters and an enum's members.
+    stub: TypeSymbol,
+    state: Cell<State>,
+    built: OnceCell<TypeSymbol>,
+}
+
+impl ScriptType {
+    /// Whether its declaration was refused.
+    pub(super) fn is_refused(&self) -> bool {
+        self.state.get() == State::Refused
+    }
+
+    /// Its entry: the built one, or what a type that names it reads
+    /// before.
+    pub(super) fn entry(&self) -> &TypeSymbol {
+        self.built.get().unwrap_or(&self.stub)
+    }
+
+    /// Its built entry.
+    pub(super) fn built(&self) -> Option<&TypeSymbol> {
+        self.built.get()
+    }
+
+    /// How many type parameters it lifts from the function around it.
+    pub(super) fn lifted_count(&self) -> usize {
+        self.lifted.len()
+    }
+
+    /// The lifted parameters it renames (one its own shadows), with their
+    /// new names.
+    fn renamed_lifted(&self) -> FxHashMap<TypeId, String> {
+        let names = match &self.stub.kind {
+            TypeKind::Interface { generics, .. } | TypeKind::Alias { generics, .. } => {
+                generics.names.as_slice()
+            }
+            TypeKind::NumberEnum { .. } | TypeKind::StringEnum { .. } | TypeKind::Class { .. } => {
+                &[]
+            }
+        };
+        self.lifted
+            .iter()
+            .zip(names)
+            .zip(&self.lifted_names)
+            .filter(|((_, new), old)| new != old)
+            .map(|((parameter, new), _)| (*parameter, new.clone()))
+            .collect()
+    }
+
+    /// Its kind.
+    pub(super) fn kind(&self) -> DeclarationKind {
+        match self.form {
+            Form::Interface => DeclarationKind::Interface,
+            Form::Alias { .. } => DeclarationKind::Alias,
+            Form::Enum { .. } => DeclarationKind::Enum,
+        }
+    }
+
+    /// Whether it is an alias whose declaration names it again.
+    pub(super) fn is_recursive_alias(&self) -> bool {
+        matches!(
+            self.form,
+            Form::Alias {
+                recursive: true,
+                ..
+            }
+        )
+    }
+
+    /// For an alias, whether its body names each of its type parameters
+    /// (a lifted one is taken as named).
+    pub(super) fn parameters_named(&self) -> Option<&[bool]> {
+        match &self.form {
+            Form::Alias { used, .. } => Some(used),
+            Form::Interface | Form::Enum { .. } => None,
+        }
+    }
+
+    /// For an enum of the top level but a `const` one, the index of its
+    /// statement there.
+    fn top_level_position(&self) -> Option<usize> {
+        match &self.form {
+            Form::Enum { position, .. } => *position,
+            Form::Interface | Form::Alias { .. } => None,
+        }
+    }
+}
+
+/// The types the script declares, found before the lowering starts.
+pub(super) struct ScriptTypes {
+    package: String,
+    types: Vec<ScriptType>,
+    by_symbol: FxHashMap<SymbolId, usize>,
+    by_declaration: FxHashMap<Node, usize>,
+    by_mangled: FxHashMap<MangledName, usize>,
+    /// The order their declarations are built in: each after the ones it
+    /// names.
+    build_order: Vec<Vec<usize>>,
+    /// The script's top-level functions that its top-level statements
+    /// run, each with the first statement that does.
+    early_readers: FxHashMap<Node, (usize, Node)>,
+}
+
+impl ScriptTypes {
+    /// No type of the script: a package's compile (INT-007).
+    pub(super) fn none(package: &str) -> Self {
+        Self {
+            package: package.to_string(),
+            types: Vec::new(),
+            by_symbol: FxHashMap::default(),
+            by_declaration: FxHashMap::default(),
+            by_mangled: FxHashMap::default(),
+            build_order: Vec::new(),
+            early_readers: FxHashMap::default(),
+        }
+    }
+
+    /// The top-level statement that runs the function `function`, if
+    /// one before the declaration of the enum `script_type` does, where
+    /// TypeScript's enum is a `var` not yet initialized (`undefined`).
+    pub(super) fn statement_reading_early(
+        &self,
+        script_type: &ScriptType,
+        function: Option<Node>,
+    ) -> Option<Node> {
+        let position = script_type.top_level_position()?;
+        let (reached_at, statement) = self.early_readers.get(&function?)?;
+        (*reached_at < position).then_some(*statement)
+    }
+
+    /// The types that the script `root` of `package` declares, at its top
+    /// level and in the blocks of its functions, in the order of the
+    /// source.
+    ///
+    /// # Errors
+    ///
+    /// An internal failure for a node whose range does not fit its file.
+    pub(super) fn find(
+        ast: &Ast,
+        checker: &mut Checker<'_>,
+        files: &Files<'_>,
+        root: Node,
+        package: &str,
+    ) -> Result<Self, CompilerFailure> {
+        let mut found = Self::none(package);
+        found.early_readers = functions_run_early(ast, checker, root);
+        // The start of each scope, found once: the trivia before a block
+        // is as long as its author wrote, and a block declares any number
+        // of types.
+        let mut scope_starts: FxHashMap<Node, u32> = FxHashMap::default();
+        for (declaration, block) in type_declarations(ast, root) {
+            let kind = match declaration.kind(ast) {
+                SyntaxKind::InterfaceDeclaration => DeclarationKind::Interface,
+                SyntaxKind::TypeAliasDeclaration => DeclarationKind::Alias,
+                _ => DeclarationKind::Enum,
+            };
+            let name_node = declaration.name(ast);
+            // A defence: the parser names each of these declarations.
+            if name_node.kind(ast) != SyntaxKind::Identifier {
+                continue;
+            }
+            let name = text_of(name_node.text(ast));
+            let symbol = checker.get_symbol_of_declaration(declaration);
+            if symbol.is_nil() {
+                continue;
+            }
+            let lifted = match (block, kind) {
+                (None, _) | (_, DeclarationKind::Enum) => Vec::new(),
+                (Some(_), DeclarationKind::Interface) => {
+                    checker.get_outer_type_parameters_of_class_or_interface(symbol)
+                }
+                (Some(_), DeclarationKind::Alias) => {
+                    checker.get_outer_type_parameters(declaration, false)
+                }
+            };
+            let key = match block {
+                None => name.clone(),
+                Some(block) => {
+                    let start = match scope_starts.get(&block) {
+                        Some(start) => *start,
+                        None => {
+                            let start = files
+                                .span(
+                                    root,
+                                    get_token_pos_of_node(ast, block, root, false),
+                                    block.end(ast),
+                                )?
+                                .start;
+                            scope_starts.insert(block, start);
+                            start
+                        }
+                    };
+                    if lifted.is_empty() {
+                        format!("{name}%{start}")
+                    } else {
+                        format!("{name}%{start}%{}", lifted.len())
+                    }
+                }
+            };
+            // A defence: the checker names each type parameter it lifts; a
+            // declaration whose lifted parameter it does not is left out,
+            // and its statement is refused when the walk meets it.
+            let Some(lifted_names) = lifted
+                .iter()
+                .map(|parameter| type_parameter_name(ast, checker, *parameter))
+                .collect::<Option<Vec<String>>>()
+            else {
+                continue;
+            };
+            let own: Vec<String> = declaration
+                .type_parameters(ast)
+                .iter()
+                .map(|parameter| text_of(parameter.name(ast).text(ast)))
+                .collect();
+            // A lifted parameter that a type parameter declared in the
+            // declaration shadows (its own, a method's or a call
+            // signature's, a mapped type's) takes a name of its own, as
+            // upstream's `lower_local_types` gives one (`<name>%<index>`),
+            // so that no parameter of the declaration means two.
+            let declared = if lifted_names.is_empty() {
+                Vec::new()
+            } else {
+                declared_type_parameters(ast, declaration)
+            };
+            let mut names: Vec<String> = lifted_names
+                .iter()
+                .enumerate()
+                .map(|(index, name)| {
+                    if declared.contains(name) {
+                        format!("{name}%{index}")
+                    } else {
+                        name.clone()
+                    }
+                })
+                .collect();
+            names.extend(own);
+            let generics = GenericParameters::unconstrained(names);
+            let form = match kind {
+                DeclarationKind::Interface => Form::Interface,
+                DeclarationKind::Alias => Form::Alias {
+                    recursive: false,
+                    used: alias_parameters_named(ast, checker, declaration, lifted.len()),
+                },
+                DeclarationKind::Enum => Form::Enum {
+                    values: enum_values(ast, checker, declaration),
+                    position: (block.is_none()
+                        && !declaration
+                            .modifier_flags(ast)
+                            .intersects(ModifierFlags::CONST))
+                    .then(|| {
+                        root.statements(ast)
+                            .iter()
+                            .position(|statement| statement == declaration)
+                    })
+                    .flatten(),
+                },
+            };
+            let enum_values = match &form {
+                Form::Enum { values, .. } => Some(values),
+                Form::Interface | Form::Alias { .. } => None,
+            };
+            let stub_kind = match (kind, enum_values) {
+                (DeclarationKind::Interface, _) => TypeKind::Interface {
+                    generics,
+                    methods: BTreeMap::new(),
+                    properties: BTreeMap::new(),
+                    index: None,
+                    dispatch: Dispatch::VTable,
+                    doc: None,
+                },
+                (DeclarationKind::Alias, _) => TypeKind::Alias {
+                    generics,
+                    ty: Type::Unknown,
+                    doc: None,
+                },
+                (DeclarationKind::Enum, Some(EnumValues::Strings(variants))) => {
+                    TypeKind::StringEnum {
+                        variants: variants.clone(),
+                        doc: None,
+                    }
+                }
+                (DeclarationKind::Enum, Some(EnumValues::Numbers(variants))) => {
+                    TypeKind::NumberEnum {
+                        variants: variants.clone(),
+                        doc: None,
+                    }
+                }
+                // Refused when it is built: nothing reads its members.
+                (DeclarationKind::Enum, _) => TypeKind::NumberEnum {
+                    variants: Vec::new(),
+                    doc: None,
+                },
+            };
+            let mangled = mangle::package_symbol(package, &key);
+            let span = files.span(
+                root,
+                get_token_pos_of_node(ast, name_node, root, false),
+                name_node.end(ast),
+            )?;
+            let index = found.types.len();
+            let merged = match found.by_symbol.get(&symbol) {
+                Some(first) => {
+                    if let Some(first) = found.types.get_mut(*first) {
+                        first.merged = true;
+                    }
+                    true
+                }
+                None => {
+                    found.by_symbol.insert(symbol, index);
+                    false
+                }
+            };
+            found.by_declaration.insert(declaration, index);
+            found.by_mangled.entry(mangled.clone()).or_insert(index);
+            found.types.push(ScriptType {
+                declaration,
+                symbol,
+                name,
+                key: key.clone(),
+                lifted,
+                lifted_names,
+                merged,
+                form,
+                stub: TypeSymbol {
+                    name: key,
+                    mangled_name: mangled,
+                    declaration_span: span,
+                    kind: stub_kind,
+                },
+                state: Cell::new(State::Found),
+                built: OnceCell::new(),
+            });
+        }
+        found.mark_recursive_aliases(ast, checker);
+        Ok(found)
+    }
+
+    /// The script's package.
+    pub(super) fn package(&self) -> &str {
+        &self.package
+    }
+
+    /// The type the script declares that `symbol` names.
+    pub(super) fn of_symbol(&self, symbol: SymbolId) -> Option<&ScriptType> {
+        self.types.get(*self.by_symbol.get(&symbol)?)
+    }
+
+    /// The type the declaration `declaration` declares.
+    pub(super) fn of_declaration(&self, declaration: Node) -> Option<&ScriptType> {
+        self.types.get(*self.by_declaration.get(&declaration)?)
+    }
+
+    /// The index of the script's type whose mangled name is `mangled`.
+    fn index_of_mangled(&self, mangled: &MangledName) -> Option<usize> {
+        self.by_mangled.get(mangled).copied()
+    }
+
+    /// The type of the script whose mangled name is `mangled`.
+    pub(super) fn of_mangled(&self, mangled: &MangledName) -> Option<&ScriptType> {
+        self.types.get(*self.by_mangled.get(mangled)?)
+    }
+
+    /// The script type whose entry `entry` is, built or not.
+    pub(super) fn of_entry(&self, entry: &TypeSymbol) -> Option<&ScriptType> {
+        self.of_mangled(&entry.mangled_name).filter(|script_type| {
+            std::ptr::eq(&script_type.stub, entry)
+                || script_type
+                    .built
+                    .get()
+                    .is_some_and(|built| std::ptr::eq(built, entry))
+        })
+    }
+
+    /// Whether `declaration` declares a type of the script that was not
+    /// refused (a type parameter of it is a type parameter of the subset).
+    pub(super) fn declares(&self, declaration: Node) -> bool {
+        self.of_declaration(declaration)
+            .is_some_and(|script_type| !script_type.is_refused())
+    }
+
+    /// Marks each alias whose declaration names it again, itself or
+    /// through other aliases of the script: an alias on a cycle of the
+    /// graph of the aliases each declaration names (Tarjan's algorithm,
+    /// iterative). An interface ends a cycle, as a reference to one is
+    /// written by its name.
+    fn mark_recursive_aliases(&mut self, ast: &Ast, checker: &mut Checker<'_>) {
+        let count = self.types.len();
+        // What each declaration names of the script's types; of an alias
+        // in its body, the aliases.
+        let mut named_by: Vec<Vec<usize>> = vec![Vec::new(); count];
+        let mut aliases_named_by: Vec<Vec<usize>> = vec![Vec::new(); count];
+        for (index, script_type) in self.types.iter().enumerate() {
+            let mut named = Vec::new();
+            let mut pending = vec![script_type.declaration];
+            while let Some(node) = pending.pop() {
+                if matches!(
+                    node.kind(ast),
+                    SyntaxKind::TypeReference | SyntaxKind::ExpressionWithTypeArguments
+                ) {
+                    let reference = if node.kind(ast) == SyntaxKind::TypeReference {
+                        node.type_name(ast)
+                    } else {
+                        node.expression(ast)
+                    };
+                    let symbol = checker.get_symbol_at_location(reference, true);
+                    if let Some(target) = self.by_symbol.get(&symbol).copied() {
+                        named.push(target);
+                    }
+                }
+                node.for_each_child(ast, |child| {
+                    pending.push(child);
+                    false
+                });
+            }
+            if script_type.kind() == DeclarationKind::Alias
+                && let Some(slot) = aliases_named_by.get_mut(index)
+            {
+                *slot = named
+                    .iter()
+                    .copied()
+                    .filter(|target| {
+                        self.types
+                            .get(*target)
+                            .is_some_and(|target| target.kind() == DeclarationKind::Alias)
+                    })
+                    .collect();
+            }
+            if let Some(slot) = named_by.get_mut(index) {
+                *slot = named;
+            }
+        }
+        for recursive in recursive_nodes(&aliases_named_by) {
+            if let Some(Form::Alias { recursive, .. }) = self
+                .types
+                .get_mut(recursive)
+                .map(|script_type| &mut script_type.form)
+            {
+                *recursive = true;
+            }
+        }
+        // A declaration is built after those it names, so that one it names
+        // that is refused is known as refused when it is met there; those
+        // that name each other (a component), in the order of the source,
+        // each at the others' stubs.
+        self.build_order = components(&named_by)
+            .into_iter()
+            .map(|mut component| {
+                component.sort_unstable();
+                component
+            })
+            .collect();
+    }
+
+    fn types(&self) -> &[ScriptType] {
+        &self.types
+    }
+
+    fn build_order(&self) -> &[Vec<usize>] {
+        &self.build_order
+    }
+}
+
+/// The strongly connected components of the graph `edges`, each after
+/// every component it leads to (Tarjan's algorithm, iterative: a
+/// component is complete when its root's visit ends, after the visits of
+/// what it reaches).
+fn components(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    struct Frame {
+        node: usize,
+        next: usize,
+    }
+    let count = edges.len();
+    let mut index_of: Vec<Option<usize>> = vec![None; count];
+    let mut low: Vec<usize> = vec![0; count];
+    let mut on_stack = vec![false; count];
+    let mut stack: Vec<usize> = Vec::new();
+    let mut next_index = 0usize;
+    let mut components = Vec::new();
+    for start in 0..count {
+        if index_of.get(start).copied().flatten().is_some() {
+            continue;
+        }
+        let mut frames = vec![Frame {
+            node: start,
+            next: 0,
+        }];
+        let visit = |node: usize,
+                     index_of: &mut Vec<Option<usize>>,
+                     low: &mut Vec<usize>,
+                     on_stack: &mut Vec<bool>,
+                     stack: &mut Vec<usize>,
+                     next_index: &mut usize| {
+            if let Some(slot) = index_of.get_mut(node) {
+                *slot = Some(*next_index);
+            }
+            if let Some(slot) = low.get_mut(node) {
+                *slot = *next_index;
+            }
+            *next_index = next_index.saturating_add(1);
+            if let Some(slot) = on_stack.get_mut(node) {
+                *slot = true;
+            }
+            stack.push(node);
+        };
+        visit(
+            start,
+            &mut index_of,
+            &mut low,
+            &mut on_stack,
+            &mut stack,
+            &mut next_index,
+        );
+        while let Some(frame) = frames.last_mut() {
+            let node = frame.node;
+            let successors = edges.get(node).map_or(&[][..], Vec::as_slice);
+            if let Some(&successor) = successors.get(frame.next) {
+                frame.next = frame.next.saturating_add(1);
+                match index_of.get(successor).copied().flatten() {
+                    None => {
+                        visit(
+                            successor,
+                            &mut index_of,
+                            &mut low,
+                            &mut on_stack,
+                            &mut stack,
+                            &mut next_index,
+                        );
+                        frames.push(Frame {
+                            node: successor,
+                            next: 0,
+                        });
+                    }
+                    Some(successor_index) if on_stack.get(successor).copied() == Some(true) => {
+                        if let Some(slot) = low.get_mut(node) {
+                            *slot = (*slot).min(successor_index);
+                        }
+                    }
+                    Some(_) => {}
+                }
+                continue;
+            }
+            frames.pop();
+            let node_low = low.get(node).copied().unwrap_or(0);
+            if let Some(parent) = frames.last() {
+                if let Some(slot) = low.get_mut(parent.node) {
+                    *slot = (*slot).min(node_low);
+                }
+            }
+            if index_of.get(node).copied().flatten() == Some(node_low) {
+                let mut component = Vec::new();
+                while let Some(member) = stack.pop() {
+                    if let Some(slot) = on_stack.get_mut(member) {
+                        *slot = false;
+                    }
+                    component.push(member);
+                    if member == node {
+                        break;
+                    }
+                }
+                components.push(component);
+            }
+        }
+    }
+    components
+}
+
+/// The nodes of `edges` that are on a cycle: in a strongly connected
+/// component of more than one node, or with an edge to themselves.
+fn recursive_nodes(edges: &[Vec<usize>]) -> Vec<usize> {
+    let mut recursive = Vec::new();
+    for component in components(edges) {
+        let cyclic = match component.as_slice() {
+            [only] => edges
+                .get(*only)
+                .is_some_and(|successors| successors.contains(only)),
+            _ => true,
+        };
+        if cyclic {
+            recursive.extend(component);
+        }
+    }
+    recursive
+}
+
+/// The type declarations of the script `root`, each with the scope that
+/// declares it (`None` at the top level; a block, or a `switch`'s first
+/// case, whose start upstream's `lower_local_types` keys an arm's types
+/// by), in the order of the source: its top level, and the blocks of its
+/// top-level functions. A function nested in another, a closure and a
+/// class are lowered by no issue yet, and the types they declare are
+/// refused with them.
+fn type_declarations(ast: &Ast, root: Node) -> Vec<(Node, Option<Node>)> {
+    let mut found = Vec::new();
+    // A work list: a block nests as deep as the parser allows.
+    let mut pending: Vec<(Node, Option<Node>)> = root
+        .statements(ast)
+        .iter()
+        .rev()
+        .map(|statement| (statement, None))
+        .collect();
+    let push_block = |pending: &mut Vec<(Node, Option<Node>)>, block: Node| {
+        if block.is_nil() {
+            return;
+        }
+        for statement in block.statements(ast).iter().rev() {
+            pending.push((statement, Some(block)));
+        }
+    };
+    while let Some((statement, scope)) = pending.pop() {
+        match statement.kind(ast) {
+            SyntaxKind::InterfaceDeclaration
+            | SyntaxKind::TypeAliasDeclaration
+            | SyntaxKind::EnumDeclaration => found.push((statement, scope)),
+            // A function of the top level, not one that is the body of a
+            // statement there (`if (c) function f() {…}`), which the
+            // lowering refuses with the types it declares.
+            SyntaxKind::FunctionDeclaration if statement.parent(ast) == root => {
+                push_block(&mut pending, statement.body(ast));
+            }
+            SyntaxKind::Block => push_block(&mut pending, statement),
+            SyntaxKind::IfStatement => {
+                for branch in [statement.else_statement(ast), statement.then_statement(ast)] {
+                    if branch.is_some() {
+                        pending.push((branch, scope));
+                    }
+                }
+            }
+            SyntaxKind::WhileStatement
+            | SyntaxKind::DoStatement
+            | SyntaxKind::ForStatement
+            | SyntaxKind::ForInStatement
+            | SyntaxKind::ForOfStatement
+            | SyntaxKind::LabeledStatement => {
+                let body = statement.statement(ast);
+                if body.is_some() {
+                    pending.push((body, scope));
+                }
+            }
+            SyntaxKind::TryStatement => {
+                push_block(&mut pending, statement.finally_block(ast));
+                let catch = statement.catch_clause(ast);
+                if catch.is_some() {
+                    push_block(&mut pending, catch.block(ast));
+                }
+                push_block(&mut pending, statement.try_block(ast));
+            }
+            SyntaxKind::SwitchStatement => {
+                let cases = statement.case_block(ast);
+                if cases.is_some() {
+                    let clauses = cases.clauses(ast).nodes(ast);
+                    // The arms share one scope, which starts at the first
+                    // case.
+                    let arms = clauses.first();
+                    for clause in clauses.iter().rev() {
+                        for inner in clause.statements(ast).iter().rev() {
+                            pending.push((inner, arms));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// The script's types that the entry `entry` names, by their index:
+/// what its members, its body and its type parameters' bounds refer to.
+/// Iterative: a type nests as deep as its limits allow.
+fn script_types_named(script: &ScriptTypes, entry: &TypeSymbol) -> Vec<usize> {
+    fn push_generics<'t>(generics: &'t GenericParameters, roots: &mut Vec<&'t Type>) {
+        roots.extend(generics.constraints.values());
+    }
+    let mut roots: Vec<&Type> = Vec::new();
+    match &entry.kind {
+        TypeKind::Interface {
+            generics,
+            methods,
+            properties,
+            index,
+            ..
+        } => {
+            push_generics(generics, &mut roots);
+            for method in methods.values() {
+                push_generics(&method.generics, &mut roots);
+                roots.extend(method.params.iter().map(|param| &param.ty));
+                roots.push(&method.ret);
+                if let Some(predicate) = &method.predicate {
+                    roots.push(&predicate.asserted_type);
+                }
+            }
+            roots.extend(properties.values().map(|property| &property.ty));
+            if let Some(index) = index {
+                roots.push(&index.key);
+                roots.push(&index.value);
+            }
+        }
+        TypeKind::Alias { generics, ty, .. } => {
+            push_generics(generics, &mut roots);
+            roots.push(ty);
+        }
+        TypeKind::NumberEnum { .. } | TypeKind::StringEnum { .. } | TypeKind::Class { .. } => {}
+    }
+    let mut named = Vec::new();
+    let mut pending = roots;
+    while let Some(ty) = pending.pop() {
+        if let Type::InterfaceRef { mangled, .. }
+        | Type::ClassRef { mangled, .. }
+        | Type::Alias { mangled, .. }
+        | Type::AliasRef { mangled, .. }
+        | Type::NumberEnum { mangled, .. }
+        | Type::StringEnum { mangled, .. } = ty
+            && let Some(index) = script.index_of_mangled(mangled)
+        {
+            named.push(index);
+        }
+        submilli_tsc_contract::type_size::for_each_child(ty, |child| pending.push(child));
+    }
+    named
+}
+
+/// Whether `ty` names a type whose mangled name is one of `names`.
+/// Iterative: a type nests as deep as its limits allow.
+fn names_one_of(ty: &Type, names: &rustc_hash::FxHashSet<&MangledName>) -> bool {
+    let mut pending = vec![ty];
+    while let Some(ty) = pending.pop() {
+        if let Type::InterfaceRef { mangled, .. }
+        | Type::ClassRef { mangled, .. }
+        | Type::Alias { mangled, .. }
+        | Type::AliasRef { mangled, .. }
+        | Type::NumberEnum { mangled, .. }
+        | Type::StringEnum { mangled, .. } = ty
+            && names.contains(mangled)
+        {
+            return true;
+        }
+        submilli_tsc_contract::type_size::for_each_child(ty, |child| pending.push(child));
+    }
+    false
+}
+
+/// A declaration of the script refused while its component is built.
+struct Refusal<'s> {
+    script_type: &'s ScriptType,
+    index: usize,
+    /// Whether an error is its root: its own, or one before its
+    /// component's, or that of an alias it was left to.
+    rooted: bool,
+    /// The aliases of its component its failures were left to.
+    left_to: Vec<SymbolId>,
+    /// How many of its constructs were refused with no error of their own.
+    rooted_elsewhere: usize,
+}
+
+/// The position in `refused` of the first refusal with no error as its
+/// root, after the refusals left to an alias with one are rooted (a
+/// fixed point: one that was left to such an alias is rooted in turn).
+/// An alias that was built has no error; one refused before the
+/// component is never left a failure (`TypeDeclaration::Script`). An
+/// empty slot is a member that was built again and stood.
+fn first_without_root(refused: &[Option<Refusal<'_>>]) -> Option<usize> {
+    let mut rooted: FxHashSet<SymbolId> = refused
+        .iter()
+        .flatten()
+        .filter(|refusal| refusal.rooted)
+        .map(|refusal| refusal.script_type.symbol)
+        .collect();
+    loop {
+        let before = rooted.len();
+        for refusal in refused.iter().flatten() {
+            if !rooted.contains(&refusal.script_type.symbol)
+                && refusal.left_to.iter().any(|alias| rooted.contains(alias))
+            {
+                rooted.insert(refusal.script_type.symbol);
+            }
+        }
+        if rooted.len() == before {
+            break;
+        }
+    }
+    refused.iter().position(|slot| {
+        slot.as_ref()
+            .is_some_and(|refusal| !rooted.contains(&refusal.script_type.symbol))
+    })
+}
+
+/// An internal failure of the lowering of the script's types.
+fn internal(message: &str) -> CompilerFailure {
+    CompilerFailure::Internal {
+        stage: submilli_tsc_contract::compiler_error::CompilerStage::Infer,
+        span: None,
+        message: format!("lowering: {message}"),
+    }
+}
+
+/// The script's top-level functions that its top-level statements run,
+/// each with the index of the first statement that does and that
+/// statement: a script's function runs only where it is named (called, or
+/// passed as a value), so those a statement names, and, through their
+/// bodies, those they name. A name inside a type (`typeof f`) runs
+/// nothing. TypeScript's enum is a `var` that its declaration initializes,
+/// so a function run before that reads `undefined`. Each statement and
+/// each function's body is read once (a work list).
+fn functions_run_early(
+    ast: &Ast,
+    checker: &mut Checker<'_>,
+    root: Node,
+) -> FxHashMap<Node, (usize, Node)> {
+    let mut reached: FxHashMap<Node, (usize, Node)> = FxHashMap::default();
+    for (index, statement) in root.statements(ast).iter().enumerate() {
+        // A function runs where it is named; these run nothing.
+        if matches!(
+            statement.kind(ast),
+            SyntaxKind::EnumDeclaration
+                | SyntaxKind::FunctionDeclaration
+                | SyntaxKind::InterfaceDeclaration
+                | SyntaxKind::TypeAliasDeclaration
+                | SyntaxKind::ImportDeclaration
+        ) {
+            continue;
+        }
+        let mut pending = vec![statement];
+        while let Some(node) = pending.pop() {
+            if crate::prelude::is_type_node(ast, node) {
+                continue;
+            }
+            if node.kind(ast) == SyntaxKind::Identifier
+                && let Some(function) = top_level_function(ast, checker, root, node)
+                && !reached.contains_key(&function)
+            {
+                reached.insert(function, (index, statement));
+                // Its body runs where it is named.
+                if let Some(body) = present(function.body(ast)) {
+                    pending.push(body);
+                }
+            }
+            node.for_each_child(ast, |child| {
+                pending.push(child);
+                false
+            });
+        }
+    }
+    reached
+}
+
+/// The top-level function of `root` that the identifier `node` names.
+fn top_level_function(
+    ast: &Ast,
+    checker: &mut Checker<'_>,
+    root: Node,
+    node: Node,
+) -> Option<Node> {
+    let symbol = checker.get_symbol_at_location(node, true);
+    if symbol.is_nil() {
+        return None;
+    }
+    // The implementation of an overloaded function, which its signatures
+    // before it share a symbol with.
+    checker
+        .sym(symbol)
+        .declarations
+        .iter()
+        .copied()
+        .find(|declaration| {
+            declaration.kind(ast) == SyntaxKind::FunctionDeclaration
+                && declaration.parent(ast) == root
+                && declaration.body(ast).is_some()
+        })
+}
+
+/// For each type parameter of the alias `declaration`, whether its body
+/// names it: the `lifted` ones first, taken as named, then its own, each
+/// named where a type reference in the body resolves to it.
+fn alias_parameters_named(
+    ast: &Ast,
+    checker: &mut Checker<'_>,
+    declaration: Node,
+    lifted: usize,
+) -> Vec<bool> {
+    let parameters: Vec<SymbolId> = declaration
+        .type_parameters(ast)
+        .iter()
+        .map(|parameter| checker.get_symbol_of_declaration(parameter))
+        .collect();
+    let mut named = vec![false; parameters.len()];
+    let mut pending: Vec<Node> = present(declaration.type_(ast)).into_iter().collect();
+    while let Some(node) = pending.pop() {
+        if node.kind(ast) == SyntaxKind::TypeReference {
+            let symbol = checker.get_symbol_at_location(node.type_name(ast), true);
+            for (parameter, slot) in parameters.iter().zip(named.iter_mut()) {
+                if *parameter == symbol {
+                    *slot = true;
+                }
+            }
+        }
+        node.for_each_child(ast, |child| {
+            pending.push(child);
+            false
+        });
+    }
+    let mut used = vec![true; lifted];
+    used.extend(named);
+    used
+}
+
+/// The names of the type parameters declared anywhere in `declaration`:
+/// its own and its members'. A work list: a type nests as deep as the
+/// parser allows.
+fn declared_type_parameters(ast: &Ast, declaration: Node) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut pending = vec![declaration];
+    while let Some(node) = pending.pop() {
+        if node.kind(ast) == SyntaxKind::TypeParameter {
+            names.push(text_of(node.name(ast).text(ast)));
+        }
+        node.for_each_child(ast, |child| {
+            pending.push(child);
+            false
+        });
+    }
+    names
+}
+
+/// The name of the checker's type parameter `parameter`.
+fn type_parameter_name(ast: &Ast, checker: &Checker<'_>, parameter: TypeId) -> Option<String> {
+    let symbol = checker.ty(parameter).symbol;
+    (!symbol.is_nil()).then(|| text_of(ast.names.text(&checker.sym(symbol).name)))
+}
+
+/// The values of the members of the enum `declaration`.
+fn enum_values(ast: &Ast, checker: &mut Checker<'_>, declaration: Node) -> EnumValues {
+    let mut numbers = Vec::new();
+    let mut strings = Vec::new();
+    for member in declaration.members(ast).iter() {
+        let Some(name) = member_name(ast, member) else {
+            return EnumValues::Unnamed(member);
+        };
+        match checker.get_enum_member_value(member).value {
+            // TypeScript writes a member of `-0` as `0` (`constantExpression`
+            // in its emit: `-0 < 0` is false), so the enum holds `+0`.
+            Some(LiteralValue::Number(number)) => {
+                let value = if number.0 == 0.0 { 0.0 } else { number.0 };
+                numbers.push((name, value));
+            }
+            Some(LiteralValue::String(text)) => strings.push((name, literal_text(&text))),
+            Some(LiteralValue::Bool(_) | LiteralValue::PseudoBigInt(_)) | None => {
+                return EnumValues::Computed(name, member);
+            }
+        }
+    }
+    match (numbers.is_empty(), strings.is_empty()) {
+        (_, true) => EnumValues::Numbers(numbers),
+        (true, false) => EnumValues::Strings(strings),
+        (false, false) => EnumValues::Mixed,
+    }
+}
+
+/// The name a member declares: an identifier, or a string.
+fn member_name(ast: &Ast, member: Node) -> Option<String> {
+    let name = member.name(ast);
+    match name.kind(ast) {
+        SyntaxKind::Identifier => Some(text_of(name.text(ast))),
+        SyntaxKind::StringLiteral => Some(literal_text(name.text(ast))),
+        _ => None,
+    }
+}
+
+impl Lowerer<'_, '_> {
+    /// Builds the entry and the `TypedTypeDecl` of every type the script
+    /// declares, in the order of the source; a declaration the lowering
+    /// cannot express is refused at it, and the names it declares with
+    /// it.
+    pub(super) fn declare_types(&mut self) -> Result<(), CompilerFailure> {
+        let Some(script) = self.library.script() else {
+            return Ok(());
+        };
+        // Built in dependency order; declared in the order of the source.
+        let mut declarations: Vec<Option<TypedTypeDecl>> = vec![None; script.types().len()];
+        for component in script.build_order() {
+            // A refusal within a component is known after all of it is
+            // built: each member has its own errors whatever the others'
+            // order, and one that names a refused member is refused after
+            // (`spread_refusals`).
+            let mut refused: Vec<Option<Refusal<'_>>> = Vec::new();
+            for index in component {
+                let Some(script_type) = script.types().get(*index) else {
+                    continue;
+                };
+                if let Some(refusal) = self.build_member(script_type, *index, &mut declarations)? {
+                    refused.push(Some(refusal));
+                }
+            }
+            // A failure left to an alias of the component is that alias's
+            // only where the alias has an error, its own or one it was
+            // left to in turn; any other member is built again, without
+            // leaving its failures, and reports its own (the failure may
+            // be of the arguments it applies the alias at). One at a
+            // time, in the component's order: its error may be the root
+            // the others were left to.
+            while let Some(position) = first_without_root(&refused) {
+                let Some(again) = refused.get_mut(position).and_then(Option::take) else {
+                    // A defence: the position is of a refusal.
+                    return Err(internal("a refusal of a component was not found"));
+                };
+                // Its first build's refusals with no error of their own are
+                // taken back; this build notes its own.
+                self.take_back_rooted_elsewhere(again.rooted_elsewhere);
+                let around = std::mem::replace(&mut self.leave_to_aliases, false);
+                let built = self.build_member(again.script_type, again.index, &mut declarations);
+                self.leave_to_aliases = around;
+                // Refused again, with its own error or a root; else it stood.
+                if let (Some(refusal), Some(slot)) = (built?, refused.get_mut(position)) {
+                    *slot = Some(Refusal {
+                        rooted: true,
+                        ..refusal
+                    });
+                }
+            }
+            for Refusal { script_type, .. } in refused.into_iter().flatten() {
+                script_type.state.set(State::Refused);
+                self.refuse_symbol(script_type.symbol);
+                // The alias's type, which its build lowered, is kept as a
+                // type of a refused declaration: its uses are no error of
+                // their own. Only a type that is the alias's own: its
+                // declared type may be another's (`type C = number`, an
+                // array, another alias), whose uses are their own; and a
+                // kept lowering is left to `forget_refused_types`, which
+                // forgets one that names the alias.
+                if script_type.kind() == DeclarationKind::Alias {
+                    let declared = self.checker.get_declared_type_of_symbol(script_type.symbol);
+                    let own = self
+                        .checker
+                        .ty(declared)
+                        .alias
+                        .as_ref()
+                        .is_some_and(|alias| alias.symbol == script_type.symbol);
+                    if own && !matches!(self.lowered_types.get(&declared), Some(Ok(_))) {
+                        self.lowered_types
+                            .insert(declared, Err(Outside::ScriptDeclaration));
+                    }
+                }
+            }
+        }
+        self.left_to_aliases.clear();
+        self.unkept_outside.clear();
+        self.typed_ast
+            .types
+            .extend(declarations.into_iter().flatten());
+        self.spread_refusals(script);
+        self.forget_refused_types(script);
+        Ok(())
+    }
+
+    /// Builds `script_type`, the declaration of index `index`, into its
+    /// entry and `declarations`; `None` when it is built, else how it was
+    /// refused.
+    fn build_member<'s>(
+        &mut self,
+        script_type: &'s ScriptType,
+        index: usize,
+        declarations: &mut [Option<TypedTypeDecl>],
+    ) -> Result<Option<Refusal<'s>>, CompilerFailure> {
+        self.left_to_aliases.clear();
+        self.unkept_outside.clear();
+        let errors_before = self.errors_reported();
+        let rooted_before = self.rooted_elsewhere();
+        match self.build_type(script_type) {
+            Ok((entry, declaration)) => {
+                // A defence: each declaration is built once.
+                if script_type.built.set(entry).is_err() {
+                    return Err(internal("a type of the script was built twice"));
+                }
+                script_type.state.set(State::Built);
+                if let Some(slot) = declarations.get_mut(index) {
+                    *slot = Some(declaration);
+                }
+                Ok(None)
+            }
+            Err(Stop::Refused) => {
+                let left_to = std::mem::take(&mut self.left_to_aliases);
+                Ok(Some(Refusal {
+                    script_type,
+                    index,
+                    // Its own error, or the error of a declaration refused
+                    // before its component (no failure left to an alias).
+                    rooted: self.errors_reported() > errors_before || left_to.is_empty(),
+                    left_to,
+                    rooted_elsewhere: self.rooted_elsewhere().saturating_sub(rooted_before),
+                }))
+            }
+            Err(Stop::Failed(failure)) => Err(failure),
+        }
+    }
+
+    /// Marks each kept lowering of a type that names a refused declaration
+    /// of the script as that declaration's (`Outside::ScriptDeclaration`),
+    /// so that a later use of the type is no error of its own: a type
+    /// lowered while a declaration that names it was built, before it was
+    /// refused (those that name each other).
+    fn forget_refused_types(&mut self, script: &ScriptTypes) {
+        let refused: rustc_hash::FxHashSet<&MangledName> = script
+            .types()
+            .iter()
+            .filter(|script_type| script_type.is_refused())
+            .map(|script_type| &script_type.stub.mangled_name)
+            .collect();
+        if refused.is_empty() {
+            return;
+        }
+        for lowered in self.lowered_types.values_mut() {
+            if let Ok(ty) = lowered
+                && names_one_of(ty, &refused)
+            {
+                *lowered = Err(Outside::ScriptDeclaration);
+            }
+        }
+    }
+
+    /// Refuses each built declaration that names a refused one, directly
+    /// or through other declarations, with no error of its own (the
+    /// refused one's is the root), so that which declarations stand does
+    /// not depend on their order in the source: a declaration names a
+    /// later one by its stub, before that one is decided. A work list over
+    /// the declarations that name each one.
+    fn spread_refusals(&mut self, script: &ScriptTypes) {
+        let types = script.types();
+        let mut named_by: Vec<Vec<usize>> = vec![Vec::new(); types.len()];
+        for (index, script_type) in types.iter().enumerate() {
+            let Some(entry) = script_type.built() else {
+                continue;
+            };
+            for named in script_types_named(script, entry) {
+                if let Some(slot) = named_by.get_mut(named) {
+                    slot.push(index);
+                }
+            }
+        }
+        let mut pending: Vec<usize> = types
+            .iter()
+            .enumerate()
+            .filter(|(_, script_type)| script_type.is_refused())
+            .map(|(index, _)| index)
+            .collect();
+        while let Some(refused) = pending.pop() {
+            for naming in named_by.get(refused).map_or(&[][..], Vec::as_slice) {
+                let Some(script_type) = types.get(*naming) else {
+                    continue;
+                };
+                if script_type.is_refused() {
+                    continue;
+                }
+                script_type.state.set(State::Refused);
+                self.refuse_symbol(script_type.symbol);
+                self.note_rooted_elsewhere();
+                pending.push(*naming);
+            }
+        }
+    }
+
+    /// The statement `statement`, a type declaration met by the walk of
+    /// the script: nothing runs, as its declaration is built already (or
+    /// refused, with its error, by [`declare_types`](Self::declare_types)).
+    pub(super) fn lower_type_declaration(&mut self, statement: Node) -> Step<()> {
+        let found = self
+            .library
+            .script()
+            .is_some_and(|script| script.of_declaration(statement).is_some());
+        if found {
+            Ok(())
+        } else {
+            // A defence: the walk of the script's types reaches every
+            // statement the lowering does.
+            Err(self.refuse_kind(statement))
+        }
+    }
+
+    /// The entry and the declaration of `script_type`. One that renames a
+    /// lifted parameter its own shadows writes that parameter by its new
+    /// name wherever its members name it (through another of the
+    /// function's types, as `interface I<T> { j: J }` names `J`'s lifted
+    /// `T`), so it is built with types of its own: the memos of lowered
+    /// types and of synthesized aliases are set aside while it is.
+    fn build_type(&mut self, script_type: &ScriptType) -> Step<(TypeSymbol, TypedTypeDecl)> {
+        let around = self.building.replace(script_type.symbol);
+        let built = self.build_type_renaming(script_type);
+        self.building = around;
+        built
+    }
+
+    fn build_type_renaming(
+        &mut self,
+        script_type: &ScriptType,
+    ) -> Step<(TypeSymbol, TypedTypeDecl)> {
+        let renames = script_type.renamed_lifted();
+        if renames.is_empty() {
+            return self.build_type_in_order(script_type);
+        }
+        let types = std::mem::take(&mut self.lowered_types);
+        let labels = std::mem::take(&mut self.lowered_labels);
+        let synthesized = std::mem::take(&mut self.synthesized_by_type);
+        let renamed = std::mem::replace(&mut self.renamed_type_parameters, renames);
+        let built = self.build_type_in_order(script_type);
+        self.lowered_types = types;
+        self.lowered_labels = labels;
+        self.synthesized_by_type = synthesized;
+        self.renamed_type_parameters = renamed;
+        built
+    }
+
+    fn build_type_in_order(
+        &mut self,
+        script_type: &ScriptType,
+    ) -> Step<(TypeSymbol, TypedTypeDecl)> {
+        let ast = self.ast;
+        let declaration = script_type.declaration;
+        self.refuse_documented(declaration)?;
+        // `const enum` is an enum (O-66); `export` and `declare` are a
+        // package's (INT-007) and an ambient declaration's.
+        let flags = declaration.modifier_flags(ast);
+        let allowed = if script_type.kind() == DeclarationKind::Enum {
+            ModifierFlags::CONST
+        } else {
+            ModifierFlags::NONE
+        };
+        if !(flags & !allowed).is_empty() {
+            return Err(self.refuse_kind(declaration));
+        }
+        if script_type.merged {
+            let construct = format!("the merged declarations of `{}`", script_type.name);
+            return Err(self.refuse(declaration, &construct));
+        }
+        match script_type.kind() {
+            DeclarationKind::Interface => self.build_interface(script_type),
+            DeclarationKind::Alias => self.build_alias(script_type),
+            DeclarationKind::Enum => self.build_enum(script_type),
+        }
+    }
+
+    /// The name of `script_type` as its declaration's `Ident`: its key, at
+    /// the name the source writes.
+    fn declared_ident(&self, script_type: &ScriptType) -> Ident {
+        Ident {
+            name: script_type.key.clone(),
+            span: script_type.stub.declaration_span,
+        }
+    }
+
+    /// The type parameters of `script_type` with their bounds: the ones
+    /// it lifts, then its own.
+    fn declared_generics(&mut self, script_type: &ScriptType) -> Step<GenericParameters> {
+        let mut generics = GenericParameters::default();
+        let names = match &script_type.stub.kind {
+            TypeKind::Interface { generics, .. } | TypeKind::Alias { generics, .. } => {
+                generics.names.clone()
+            }
+            TypeKind::NumberEnum { .. } | TypeKind::StringEnum { .. } | TypeKind::Class { .. } => {
+                Vec::new()
+            }
+        };
+        // The lifted parameters under the names the stub gives them (one
+        // that the declaration's own shadows is renamed).
+        for (parameter, name) in script_type.lifted.iter().zip(names) {
+            let constraint = self.checker.get_constraint_of_type_parameter(*parameter);
+            if constraint.is_some() {
+                // A bound of no lowering is the function's own error, where
+                // its signature writes the bound.
+                let bound = match self.lower_type(constraint) {
+                    Ok(Some(bound)) => bound,
+                    Ok(None) => return Err(self.refused_elsewhere()),
+                    Err(exceeded) => {
+                        let span = self.span(script_type.declaration)?;
+                        return Err(Stop::Failed(exceeded.into_failure(Some(span))));
+                    }
+                };
+                generics.constraints.insert(name.clone(), bound);
+            }
+            generics.names.push(name);
+        }
+        let own = self.type_parameters_of(script_type.declaration)?;
+        generics.names.extend(own.names);
+        generics.constraints.extend(*own.constraints);
+        Ok(generics)
+    }
+
+    /// The type parameters that `declaration` writes, with their bounds.
+    fn type_parameters_of(&mut self, declaration: Node) -> Step<GenericParameters> {
+        let ast = self.ast;
+        let mut generics = GenericParameters::default();
+        for parameter in declaration.type_parameters(ast).iter() {
+            let name = text_of(parameter.name(ast).text(ast));
+            if let Some(constraint) = present(parameter.constraint(ast)) {
+                let bound_id = self.checker.get_type_from_type_node(constraint);
+                let bound = self.lower_annotated_type_at(bound_id, parameter, Some(constraint))?;
+                generics.constraints.insert(name.clone(), bound);
+            }
+            generics.names.push(name);
+        }
+        Ok(generics)
+    }
+
+    /// An interface: its members in the order of the source, each of the
+    /// checker's type of the member in the declaration (of its own type
+    /// parameters), its call signature as upstream's member `@call`, and
+    /// its index signature; dispatched through a vtable, as upstream's
+    /// front end binds a user's interface.
+    fn build_interface(&mut self, script_type: &ScriptType) -> Step<(TypeSymbol, TypedTypeDecl)> {
+        let ast = self.ast;
+        let declaration = script_type.declaration;
+        if !declaration.heritage_clauses(ast).nodes(ast).is_empty() {
+            // CD-005 (proposed): the contract keeps no base of an
+            // interface.
+            let construct = format!("the inheritance of the interface `{}`", script_type.name);
+            return Err(self.refuse(declaration, &construct));
+        }
+        let generics = self.declared_generics(script_type)?;
+        let mut methods: BTreeMap<String, MethodSig> = BTreeMap::new();
+        let mut properties: BTreeMap<String, PropertySig> = BTreeMap::new();
+        let mut members = Vec::new();
+        let mut first_index = None;
+        for member in declaration.members(ast).iter() {
+            match member.kind(ast) {
+                SyntaxKind::PropertySignature => {
+                    let Some(name) = self.declared_member_name(member) else {
+                        return Err(self.refuse_kind(member));
+                    };
+                    if name == CALL_MEMBER {
+                        return Err(self.refuse_call_member_name(member, script_type));
+                    }
+                    let symbol = self.checker.get_symbol_of_declaration(member);
+                    let declared = self.checker.get_type_of_symbol(symbol);
+                    let ty =
+                        self.lower_annotated_type_at(declared, member, present(member.type_(ast)))?;
+                    let optional = member.question_token(ast).is_some();
+                    let readonly = member
+                        .modifier_flags(ast)
+                        .intersects(ModifierFlags::READONLY);
+                    // An optional member's type is written without the
+                    // `undefined` the checker adds.
+                    let ty = if optional { without_undefined(ty) } else { ty };
+                    members.push(TypedInterfaceMember::Property {
+                        name: Ident {
+                            name: name.clone(),
+                            span: self.span(member.name(ast))?,
+                        },
+                        ty: ty.clone(),
+                        readonly,
+                        optional,
+                        doc: None,
+                    });
+                    properties.insert(
+                        name,
+                        PropertySig {
+                            ty,
+                            readonly,
+                            optional,
+                            intrinsic: false,
+                            doc: None,
+                        },
+                    );
+                }
+                SyntaxKind::MethodSignature | SyntaxKind::CallSignature => {
+                    let name = if member.kind(ast) == SyntaxKind::CallSignature {
+                        CALL_MEMBER.to_string()
+                    } else {
+                        let Some(name) = self.declared_member_name(member) else {
+                            return Err(self.refuse_kind(member));
+                        };
+                        if name == CALL_MEMBER {
+                            return Err(self.refuse_call_member_name(member, script_type));
+                        }
+                        name
+                    };
+                    if methods.contains_key(&name) {
+                        // TypeScript's overloads have no form in the
+                        // contract (one signature a method).
+                        let shown = if name == CALL_MEMBER {
+                            "the call signature".to_string()
+                        } else {
+                            format!("`{name}`")
+                        };
+                        let construct = format!(
+                            "the overloads of {shown} of the interface `{}`",
+                            script_type.name
+                        );
+                        return Err(self.refuse(member, &construct));
+                    }
+                    let (sig, typed) = self.interface_method(member, &name)?;
+                    methods.insert(name, sig);
+                    members.push(typed);
+                }
+                SyntaxKind::IndexSignature => {
+                    first_index.get_or_insert(member);
+                }
+                // A construct signature (CD-008's class values) and an
+                // accessor.
+                _ => return Err(self.refuse_kind(member)),
+            }
+        }
+        let index = match first_index {
+            Some(at) => {
+                let declared = self.checker.get_declared_type_of_symbol(script_type.symbol);
+                let infos = self.checker.get_index_infos_of_type(declared);
+                let lowered = self.lower_part_or_why(|lowerer, walk| {
+                    lowerer.lower_index_signature(&infos, 1, walk)
+                });
+                match lowered {
+                    Ok(Ok(index)) => index,
+                    // A type the script declares, refused at its own
+                    // declaration.
+                    Ok(Err(Outside::ScriptDeclaration)) => return Err(self.refused_elsewhere()),
+                    // Index signatures of different values (CD-013,
+                    // approved: built after the re-pin that brings
+                    // SUB-2110), or a key or value of no lowering.
+                    Ok(Err(_)) => {
+                        let construct = format!(
+                            "the index signatures of the interface `{}`",
+                            script_type.name
+                        );
+                        return Err(self.refuse(at, &construct));
+                    }
+                    Err(limit) => {
+                        let span = self.span(at)?;
+                        return Err(Stop::Failed(limit.into_failure(Some(span))));
+                    }
+                }
+            }
+            None => None,
+        };
+        let property_names = properties.keys().cloned().collect();
+        let entry = TypeSymbol {
+            kind: TypeKind::Interface {
+                generics: generics.clone(),
+                methods,
+                properties,
+                index: index.clone(),
+                dispatch: Dispatch::VTable,
+                doc: None,
+            },
+            ..script_type.stub.clone()
+        };
+        let declaration = TypedTypeDecl::Interface(TypedInterfaceDecl {
+            property_names,
+            index,
+            name: self.declared_ident(script_type),
+            generics,
+            members,
+            doc: None,
+        });
+        Ok((entry, declaration))
+    }
+
+    /// The refusal of a member named `@call`, the name the contract gives
+    /// an interface's call signature (upstream's SUB-1524): the two would
+    /// be one member.
+    fn refuse_call_member_name(&mut self, member: Node, script_type: &ScriptType) -> Stop {
+        let construct = format!(
+            "the member `{CALL_MEMBER}` of the interface `{}` (the name the contract gives a call signature)",
+            script_type.name
+        );
+        self.refuse(member, &construct)
+    }
+
+    /// A method or the call signature `member` of an interface, named
+    /// `name`: its signature in the entry and its member in the
+    /// declaration.
+    fn interface_method(
+        &mut self,
+        member: Node,
+        name: &str,
+    ) -> Step<(MethodSig, TypedInterfaceMember)> {
+        let ast = self.ast;
+        let signature = self.checker.get_signature_from_declaration(member);
+        if self.checker.sig(signature).this_parameter.is_some() {
+            return Err(self.refuse_kind(member));
+        }
+        let generics = self.type_parameters_of(member)?;
+        let mut params = Vec::new();
+        let mut typed_params = Vec::new();
+        for parameter in member.parameters(ast).iter() {
+            let parameter_name = parameter.name(ast);
+            if parameter_name.kind(ast) != SyntaxKind::Identifier {
+                return Err(self.refuse_kind(parameter));
+            }
+            let optional =
+                parameter.question_token(ast).is_some() || parameter.initializer(ast).is_some();
+            let rest = parameter.dot_dot_dot_token(ast).is_some();
+            let symbol = self.checker.get_symbol_of_declaration(parameter);
+            let declared = self.checker.get_type_of_symbol(symbol);
+            let ty =
+                self.lower_annotated_type_at(declared, parameter, present(parameter.type_(ast)))?;
+            // An optional parameter's type is written without the
+            // `undefined` the checker adds, as the contract's `optional`
+            // says it.
+            let ty = if optional { without_undefined(ty) } else { ty };
+            let ident = self.ident(parameter_name)?;
+            params.push(Param {
+                name: ident.name.clone(),
+                ty: ty.clone(),
+                default: None,
+                optional,
+                rest,
+            });
+            typed_params.push(TypedParam {
+                name: ident,
+                ty,
+                boxed: false,
+                rest,
+                optional,
+                default: None,
+            });
+        }
+        let return_type = self.checker.get_return_type_of_signature(signature);
+        let ret = self.lower_annotated_type_at(return_type, member, present(member.type_(ast)))?;
+        let predicate = match self
+            .lower_part(|lowerer, walk| lowerer.lower_type_predicate(signature, 1, walk))
+        {
+            Ok(Some(predicate)) => predicate,
+            // An assertion signature (CD-012) or a guard of `this`.
+            Ok(None) => return Err(self.refuse_kind(member)),
+            Err(limit) => {
+                let span = self.span(member)?;
+                return Err(Stop::Failed(limit.into_failure(Some(span))));
+            }
+        };
+        let ident = if member.kind(ast) == SyntaxKind::CallSignature {
+            Ident {
+                name: name.to_string(),
+                span: self.span(member)?,
+            }
+        } else {
+            Ident {
+                name: name.to_string(),
+                span: self.span(member.name(ast))?,
+            }
+        };
+        let sig = MethodSig {
+            optional: member.question_token(ast).is_some(),
+            generics: generics.clone(),
+            params,
+            ret: ret.clone(),
+            predicate,
+            doc: None,
+        };
+        let typed = TypedInterfaceMember::Method {
+            name: ident,
+            generics,
+            params: typed_params,
+            return_type: ret,
+            doc: None,
+        };
+        Ok((sig, typed))
+    }
+
+    /// An alias: the type it names, written out, where its body names it
+    /// again by a reference (`AliasRef`).
+    fn build_alias(&mut self, script_type: &ScriptType) -> Step<(TypeSymbol, TypedTypeDecl)> {
+        let ast = self.ast;
+        let declaration = script_type.declaration;
+        let generics = self.declared_generics(script_type)?;
+        let declared = self.checker.get_declared_type_of_symbol(script_type.symbol);
+        let symbol = script_type.symbol;
+        let at = present(declaration.type_(ast)).unwrap_or(declaration);
+        let own_mangled = script_type.stub.mangled_name.clone();
+        let ty = match self.lower_part_or_why(|lowerer, walk| {
+            lowerer.lower_alias_body(declared, symbol, &own_mangled, walk)
+        }) {
+            Ok(Ok(ty)) => ty,
+            Ok(Err(outside)) => return Err(self.refuse_type_outside(at, declared, outside)),
+            Err(limit) => {
+                let span = self.span(at)?;
+                return Err(Stop::Failed(limit.into_failure(Some(span))));
+            }
+        };
+        let entry = TypeSymbol {
+            kind: TypeKind::Alias {
+                generics: generics.clone(),
+                ty: ty.clone(),
+                doc: None,
+            },
+            ..script_type.stub.clone()
+        };
+        let declaration = TypedTypeDecl::Alias(TypedTypeAliasDecl {
+            name: self.declared_ident(script_type),
+            generics,
+            ty,
+            doc: None,
+        });
+        Ok((entry, declaration))
+    }
+
+    /// The type the alias `symbol` names, whose declared type is
+    /// `declared`: its body without the alias's own label, lowered inside
+    /// the alias, so that the body's references to it are back-edges.
+    /// An alias of another alias (`type B = A`) names that alias's type,
+    /// labelled.
+    fn lower_alias_body(
+        &mut self,
+        declared: TypeId,
+        symbol: SymbolId,
+        own_mangled: &MangledName,
+        walk: &mut Walk,
+    ) -> Lowered {
+        let own = self
+            .checker
+            .ty(declared)
+            .alias
+            .as_ref()
+            .is_some_and(|alias| alias.symbol == symbol);
+        // An alias that lifts its function's type parameters is never
+        // labelled: its body is the type itself, its recursion the alias
+        // synthesized for it (`named`).
+        let lifted = self
+            .library
+            .script()
+            .and_then(|script| script.of_symbol(symbol))
+            .is_some_and(|script_type| script_type.lifted_count() > 0);
+        if !own || lifted {
+            return self.lower_type_within(declared, 1, walk);
+        }
+        // Lowered as any type of the alias is, so that the walk has the
+        // alias and its type around the body (a union in it that holds
+        // the alias's type is a back-edge, `structures`), and the alias's
+        // own label taken off.
+        Ok(match self.lower_type_within(declared, 1, walk)? {
+            Type::Alias { mangled, ty, .. } if mangled == *own_mangled => *ty,
+            body => body,
+        })
+    }
+
+    /// An enum: its members with their values, of one kind.
+    fn build_enum(&mut self, script_type: &ScriptType) -> Step<(TypeSymbol, TypedTypeDecl)> {
+        let ast = self.ast;
+        let declaration = script_type.declaration;
+        let name = self.declared_ident(script_type);
+        // An enum that is the body of an `if`, a loop or a label: its
+        // object is initialized only where that body runs, and is
+        // `undefined` (or out of scope) elsewhere, which its members'
+        // values do not say. (One of a `case` clause is a `let` that a
+        // jump to a later clause reads before it is set: I-127, for
+        // INT-006, which lowers `switch`.)
+        if !matches!(
+            declaration.parent(ast).kind(ast),
+            SyntaxKind::SourceFile
+                | SyntaxKind::Block
+                | SyntaxKind::CaseClause
+                | SyntaxKind::DefaultClause
+        ) {
+            let construct = format!(
+                "the enum `{}` declared as the body of a statement",
+                script_type.name
+            );
+            return Err(self.refuse(declaration, &construct));
+        }
+        let member_nodes: Vec<Node> = declaration.members(ast).iter().collect();
+        let Form::Enum { values, .. } = &script_type.form else {
+            // A defence: `build_type` builds an enum here only.
+            return Err(self.refuse_kind(declaration));
+        };
+        let declaration = match values {
+            EnumValues::Numbers(variants) => {
+                let mut members = Vec::with_capacity(variants.len());
+                for (node, (variant, value)) in member_nodes.iter().zip(variants) {
+                    members.push(TypedNumberEnumMember {
+                        name: Ident {
+                            name: variant.clone(),
+                            span: self.span(node.name(ast))?,
+                        },
+                        value: *value,
+                        doc: None,
+                    });
+                }
+                TypedTypeDecl::NumberEnum(TypedNumberEnumDecl {
+                    name,
+                    members,
+                    doc: None,
+                })
+            }
+            EnumValues::Strings(variants) => {
+                let mut members = Vec::with_capacity(variants.len());
+                for (node, (variant, value)) in member_nodes.iter().zip(variants) {
+                    members.push(TypedStringEnumMember {
+                        name: Ident {
+                            name: variant.clone(),
+                            span: self.span(node.name(ast))?,
+                        },
+                        value: value.clone(),
+                        doc: None,
+                    });
+                }
+                TypedTypeDecl::StringEnum(TypedStringEnumDecl {
+                    name,
+                    members,
+                    doc: None,
+                })
+            }
+            EnumValues::Mixed => {
+                // Row `enum-forms` (O-66): a Cargo feature, off.
+                let construct = format!(
+                    "the enum `{}` of number and string members",
+                    script_type.name
+                );
+                return Err(self.refuse(declaration, &construct));
+            }
+            EnumValues::Computed(member_name, member) => {
+                let construct = format!(
+                    "the enum member `{}.{member_name}` computed at run time",
+                    script_type.name
+                );
+                return Err(self.refuse(*member, &construct));
+            }
+            EnumValues::Unnamed(member) => return Err(self.refuse_kind(*member)),
+        };
+        Ok((script_type.stub.clone(), declaration))
+    }
+
+    /// The name the member `member` of an interface declares, as the
+    /// checker names its symbol (an identifier, a string, a number in its
+    /// canonical text, a computed literal name); `None` for a name the
+    /// checker keeps internal (a unique symbol's, row `symbols`).
+    pub(super) fn declared_member_name(&mut self, member: Node) -> Option<String> {
+        let symbol = self.checker.get_symbol_of_declaration(member);
+        if symbol.is_nil() {
+            return None;
+        }
+        let name = self.checker.sym(symbol).name;
+        (!name.is_internal()).then(|| text_of(self.ast.names.text(&name)))
+    }
+
+    /// The failure `outside` of the type `t`, met while a declaration is
+    /// built: where `t` is an application of an alias of the script that
+    /// is not built yet (one of the component being built, not the one
+    /// being built), the failure may be that alias's own, and is left to
+    /// it (the failure of a declaration of the script), as one of the
+    /// aliases it was left to; the alias's own build says whether it is
+    /// (`declare_types`). Never while a declaration is built again to
+    /// report its own failure.
+    pub(super) fn leave_to_alias(&mut self, t: TypeId, outside: Outside) -> Outside {
+        if outside != Outside::Unexpressed || !self.leave_to_aliases {
+            return outside;
+        }
+        let Some(alias) = self.checker.ty(t).alias.as_ref().map(|alias| alias.symbol) else {
+            return outside;
+        };
+        let left = self
+            .library
+            .script()
+            .and_then(|script| script.of_symbol(alias))
+            .is_some_and(|script_type| {
+                script_type.kind() == DeclarationKind::Alias
+                    && Some(script_type.symbol) != self.building
+                    && script_type.built().is_none()
+                    && !script_type.is_refused()
+            });
+        if !left {
+            return outside;
+        }
+        self.left_to_aliases.push(alias);
+        Outside::ScriptDeclaration
+    }
+
+    /// Whether `entry` is an alias the script declares in a function's
+    /// block that lifts the function's type parameters. The checker keeps
+    /// no argument for those in the alias's applications (its alias type
+    /// arguments are the alias's own), so a type of it is the type it
+    /// names at its instantiation, without the alias's label, and an
+    /// application met inside itself refers to an alias synthesized for
+    /// it (`named`).
+    pub(super) fn is_lifted_alias(&self, entry: &TypeSymbol) -> bool {
+        self.library
+            .script()
+            .and_then(|script| script.of_entry(entry))
+            .is_some_and(|script_type| {
+                script_type.kind() == DeclarationKind::Alias && script_type.lifted_count() > 0
+            })
+    }
+
+    /// A zero-length span at the start of the script, for a declaration
+    /// that no source writes (a synthesized alias).
+    pub(super) fn script_start(&self) -> Step<Span> {
+        let span = self.span(self.root)?;
+        Ok(Span {
+            end: span.start,
+            ..span
+        })
+    }
+}
+
+/// An alias the lowering synthesizes for a utility type applied inside
+/// its own argument's definition (`Partial<Tree>` in the `Tree` it maps,
+/// SUB-2154): tsc accepts the program, and the application is met again
+/// inside itself, which a recursive alias of the script expresses.
+pub(super) struct Synthesized {
+    /// Its key: the utility's name, `%u` and its number, which no name of
+    /// the source and no key of a block's type spells.
+    key: String,
+    mangled: MangledName,
+    /// Its type parameters, once its body is known: the type parameters
+    /// its body names, in the order it first names them.
+    generics: Option<Vec<String>>,
+    body: Option<Type>,
+}
+
+impl Lowerer<'_, '_> {
+    /// The reference to the alias synthesized for the application `t` of
+    /// the utility type `entry`, met inside itself; created at the first
+    /// such place. Its type arguments are its type parameters themselves
+    /// (set when its body is known, [`complete_synthesized`]).
+    pub(super) fn synthesized_reference(&mut self, t: TypeId, entry: &TypeSymbol) -> Option<Type> {
+        let index = match self.synthesized_by_type.get(&t) {
+            Some(index) => *index,
+            None => {
+                let index = self.synthesized.len();
+                // The source's name of the alias (a block's type's key
+                // without its suffix, as upstream displays one).
+                let shown = entry.name.split('%').next().unwrap_or(&entry.name);
+                let key = format!("{shown}%u{}", index.saturating_add(1));
+                let mangled = mangle::package_symbol(self.package_name(), &key);
+                self.synthesized.push(Synthesized {
+                    key,
+                    mangled,
+                    generics: None,
+                    body: None,
+                });
+                self.synthesized_by_type.insert(t, index);
+                index
+            }
+        };
+        let package = submilli_tsc_contract::Package(self.package_name().to_string());
+        let synthesized = self.synthesized.get(index)?;
+        Some(Type::alias_ref(
+            package,
+            synthesized.key.clone(),
+            synthesized.mangled.clone(),
+            synthesized
+                .generics
+                .iter()
+                .flatten()
+                .cloned()
+                .map(Type::TypeVar)
+                .collect(),
+        ))
+    }
+
+    /// `body`, the lowered type of the utility type's application `t`; if
+    /// the application was met inside itself and its synthesized alias
+    /// has no body yet, it is this one, whose references to the alias
+    /// pass the type parameters the body names.
+    pub(super) fn complete_synthesized(&mut self, t: TypeId, body: Type) -> Lowered {
+        Ok(self.complete_synthesized_with(t, body, Vec::new())?.0)
+    }
+
+    /// [`complete_synthesized`](Self::complete_synthesized), with the
+    /// application's label's arguments `args`, whose references to the
+    /// alias pass its type parameters too.
+    pub(super) fn complete_synthesized_with(
+        &mut self,
+        t: TypeId,
+        body: Type,
+        args: Vec<Type>,
+    ) -> Result<(Type, Vec<Type>), NotLowered> {
+        let Some(synthesized) = self
+            .synthesized_by_type
+            .get(&t)
+            .and_then(|index| self.synthesized.get_mut(*index))
+        else {
+            return Ok((body, args));
+        };
+        if synthesized.body.is_some() {
+            return Ok((body, args));
+        }
+        synthesized.generics = Some(type_variables(&body));
+        synthesized.body = Some(body.clone());
+        self.settle_synthesized(body, args)
+    }
+
+    /// Settles the synthesized aliases that are complete, after one more
+    /// was: each one's type parameters are those its body names and those
+    /// of the aliases its body refers to (a fixed point: a reference made
+    /// before an alias was complete passed none, and hid what it names),
+    /// and every reference to one, in their bodies and in the application
+    /// just completed (`body`, its label's `args`), passes its parameters.
+    /// A type that holds a reference to an alias not yet complete is
+    /// inside that alias's application, and is settled when it is.
+    fn settle_synthesized(
+        &mut self,
+        body: Type,
+        args: Vec<Type>,
+    ) -> Result<(Type, Vec<Type>), NotLowered> {
+        let index_of: FxHashMap<MangledName, usize> = self
+            .synthesized
+            .iter()
+            .enumerate()
+            .filter(|(_, alias)| alias.body.is_some())
+            .map(|(index, alias)| (alias.mangled.clone(), index))
+            .collect();
+        loop {
+            let mut grown = false;
+            for index in index_of.values().copied() {
+                let named: Vec<usize> = match self
+                    .synthesized
+                    .get(index)
+                    .and_then(|alias| alias.body.as_ref())
+                {
+                    Some(body) => synthesized_named(body, &index_of),
+                    None => continue,
+                };
+                let mut added: Vec<String> = Vec::new();
+                for other in named {
+                    if let Some(generics) = self
+                        .synthesized
+                        .get(other)
+                        .and_then(|alias| alias.generics.as_ref())
+                    {
+                        added.extend(generics.iter().cloned());
+                    }
+                }
+                if let Some(generics) = self
+                    .synthesized
+                    .get_mut(index)
+                    .and_then(|alias| alias.generics.as_mut())
+                {
+                    for name in added {
+                        if !generics.contains(&name) {
+                            generics.push(name);
+                            grown = true;
+                        }
+                    }
+                }
+            }
+            if !grown {
+                break;
+            }
+        }
+        let arguments: FxHashMap<MangledName, Vec<Type>> = index_of
+            .iter()
+            .filter_map(|(mangled, index)| {
+                let generics = self.synthesized.get(*index)?.generics.as_ref()?;
+                Some((
+                    mangled.clone(),
+                    generics.iter().cloned().map(Type::TypeVar).collect(),
+                ))
+            })
+            .collect();
+        for alias in &mut self.synthesized {
+            if let Some(stored) = alias.body.take() {
+                alias.body = Some(with_arguments(&stored, &arguments, 0)?);
+            }
+        }
+        let body = with_arguments(&body, &arguments, 0)?;
+        let mut label = Vec::with_capacity(args.len());
+        for arg in &args {
+            label.push(with_arguments(arg, &arguments, 1)?);
+        }
+        Ok((body, label))
+    }
+
+    /// The synthesized aliases as declarations of the tree, in the order
+    /// they were made.
+    pub(super) fn declare_synthesized_aliases(&mut self) -> Step<()> {
+        if self.synthesized.is_empty() {
+            return Ok(());
+        }
+        let span = self.script_start()?;
+        let synthesized = std::mem::take(&mut self.synthesized);
+        for alias in &synthesized {
+            // An application whose lowering stopped (outside the subset,
+            // where it was asked about on the side) gave its alias no body,
+            // and no type of the tree refers to the alias: a reference is
+            // written only inside the application's own lowering, and no
+            // type that holds one is kept above it.
+            let (Some(generics), Some(body)) = (&alias.generics, &alias.body) else {
+                continue;
+            };
+            self.typed_ast
+                .types
+                .push(TypedTypeDecl::Alias(TypedTypeAliasDecl {
+                    name: Ident {
+                        name: alias.key.clone(),
+                        span,
+                    },
+                    generics: GenericParameters::unconstrained(generics.clone()),
+                    ty: body.clone(),
+                    doc: None,
+                }));
+        }
+        self.synthesized = synthesized;
+        Ok(())
+    }
+}
+
+/// The type parameters `ty` names (`Type::TypeVar`), in the order it
+/// first names them. Iterative: a type nests as deep as its limits allow.
+fn type_variables(ty: &Type) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    let mut pending = vec![ty];
+    while let Some(ty) = pending.pop() {
+        if let Type::TypeVar(name) = ty
+            && !names.contains(name)
+        {
+            names.push(name.clone());
+        }
+        let mut children = Vec::new();
+        submilli_tsc_contract::type_size::for_each_child(ty, |child| children.push(child));
+        pending.extend(children.into_iter().rev());
+    }
+    names
+}
+
+/// `ty` with each reference to an alias of `arguments` passing that
+/// alias's arguments. The
+/// recursion is bounded by the contract's type depth, which every
+/// lowered type is within.
+fn with_arguments(
+    ty: &Type,
+    arguments: &FxHashMap<MangledName, Vec<Type>>,
+    depth: u32,
+) -> Result<Type, TypeTooLarge> {
+    if let Type::AliasRef {
+        mangled: target,
+        package,
+        name,
+        ..
+    } = ty
+        && let Some(args) = arguments.get(target)
+    {
+        return Ok(Type::alias_ref(
+            package.clone(),
+            name.clone(),
+            target.clone(),
+            args.clone(),
+        ));
+    }
+    // A defence: the body was lowered within the type depth.
+    if depth > submilli_tsc_contract::compiler_limits::MAX_TYPE_DEPTH {
+        return Err(TypeTooLarge::Depth);
+    }
+    submilli_tsc_contract::type_size::map_children(ty, |child| {
+        with_arguments(child, arguments, depth.saturating_add(1))
+    })
+}
+
+/// The synthesized aliases that `ty` refers to, by their index in
+/// `index_of`. Iterative: a type nests as deep as its limits allow.
+fn synthesized_named(ty: &Type, index_of: &FxHashMap<MangledName, usize>) -> Vec<usize> {
+    let mut named = Vec::new();
+    let mut pending = vec![ty];
+    while let Some(ty) = pending.pop() {
+        if let Type::AliasRef { mangled, .. } = ty
+            && let Some(index) = index_of.get(mangled)
+            && !named.contains(index)
+        {
+            named.push(*index);
+        }
+        submilli_tsc_contract::type_size::for_each_child(ty, |child| pending.push(child));
+    }
+    named
+}
+
+#[cfg(test)]
+#[allow(clippy::arithmetic_side_effects)]
+mod tests {
+    use super::recursive_nodes;
+
+    fn sorted(mut nodes: Vec<usize>) -> Vec<usize> {
+        nodes.sort_unstable();
+        nodes
+    }
+
+    #[test]
+    fn the_nodes_on_a_cycle_are_found() {
+        // 0 names itself; 1 and 2 name each other; 3 names 1 but is on
+        // no cycle; 4 names nothing.
+        let edges = vec![vec![0], vec![2], vec![1, 4], vec![1], vec![]];
+        assert_eq!(sorted(recursive_nodes(&edges)), [0, 1, 2]);
+        assert_eq!(recursive_nodes(&[vec![], vec![0]]), Vec::<usize>::new());
+        // A chain of 100,000 nodes that closes at its end is one cycle,
+        // found without recursion.
+        let count = 100_000;
+        let chain: Vec<Vec<usize>> = (0..count).map(|i| vec![(i + 1) % count]).collect();
+        assert_eq!(recursive_nodes(&chain).len(), count);
+        let open: Vec<Vec<usize>> = (0..count)
+            .map(|i| if i + 1 < count { vec![i + 1] } else { vec![] })
+            .collect();
+        assert!(recursive_nodes(&open).is_empty());
+    }
+}

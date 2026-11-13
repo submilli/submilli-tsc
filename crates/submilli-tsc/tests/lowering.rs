@@ -360,40 +360,24 @@ fn a_documented_declaration_waits_for_its_doc() {
 }
 
 #[test]
-fn a_type_the_script_declares_is_the_one_error_of_the_types_that_name_it() {
-    // A script's own `type`, `interface` and `enum` are INT-016's: the
-    // declaration's statement is refused, and a type that names it, in an
-    // annotation or by inference, is no error of its own.
-    let source = "type F = () => F;\nfunction f(): F {\n  return f;\n}\n";
+fn a_refused_type_declaration_is_the_one_error_of_the_types_that_name_it() {
+    // A script's own `type`, `interface` and `enum` lower (INT-016); one
+    // the lowering cannot express is refused at its declaration, and a
+    // type that names it, in an annotation or by inference, is no error of
+    // its own.
+    let source = "interface I {\n  a: any;\n}\ntype A = I[];\nfunction f(x: I, y: A, z: I | null, w: Partial<I>): I {\n  const v = x;\n  return v;\n}\n";
     assert_eq!(
         refused(source),
-        [not_lowered(
-            source,
-            "type F = () => F;",
-            "a `TypeAliasDeclaration`"
-        )]
-    );
-    let source = "interface I {\n  a: number;\n}\ntype A = I[];\nfunction f(x: I, y: A, z: I | null, w: Partial<I>): I {\n  const v = x;\n  return v;\n}\n";
-    assert_eq!(
-        refused(source),
-        [
-            not_lowered(
-                source,
-                "interface I {\n  a: number;\n}",
-                "an `InterfaceDeclaration`"
-            ),
-            not_lowered(source, "type A = I[];", "a `TypeAliasDeclaration`"),
-        ]
+        [not_lowered(source, "any", "the type `any`")]
     );
     // A type declared in a block is refused there.
-    let source =
-        "function f(): number {\n  type N = number | string;\n  const n: N = 1;\n  return 1;\n}\n";
+    let source = "function f(): number {\n  interface B extends Object {}\n  const n: B | null = null;\n  return 1;\n}\n";
     assert_eq!(
         refused(source),
         [not_lowered(
             source,
-            "type N = number | string;",
-            "a `TypeAliasDeclaration`"
+            "interface B extends Object {}",
+            "the inheritance of the interface `B`"
         )]
     );
 }
@@ -509,8 +493,9 @@ fn a_type_the_checker_shares_is_copied_within_the_type_limits() {
         "type is larger than the compiler limit of 65536 parts"
     );
     assert!(elapsed < std::time::Duration::from_secs(10), "{elapsed:?}");
-    // The same through aliases the script declares, which INT-016 lowers:
-    // a type that names one is not walked, so nothing grows.
+    // The same through aliases the script declares (INT-016): each alias
+    // is written out with the type it names (`Type::Alias`), so the type
+    // doubles at each level, to the same limit.
     let mut source = "type T0 = number;\n".to_string();
     for i in 1..=16 {
         let previous = i - 1;
@@ -521,15 +506,10 @@ fn a_type_the_checker_shares_is_copied_within_the_type_limits() {
         .unwrap();
     }
     source.push_str("function f(x: T16): void {}\n");
-    let started = std::time::Instant::now();
-    let diagnostics = refused(&source);
-    let elapsed = started.elapsed();
-    assert_eq!(diagnostics.len(), 17, "{diagnostics:#?}");
-    assert!(
-        diagnostics
-            .iter()
-            .all(|diagnostic| diagnostic.message.contains("a `TypeAliasDeclaration`")),
-        "{diagnostics:#?}"
+    let (message, elapsed) = limit_of(&source);
+    assert_eq!(
+        message,
+        "type is larger than the compiler limit of 65536 parts"
     );
     assert!(elapsed < std::time::Duration::from_secs(10), "{elapsed:?}");
 }
@@ -939,10 +919,11 @@ const GUARDS: [(&str, &str, &str); 49] = [
         "",
     ),
     ("function g<const T>(n: T): T {\n  return n;\n}\n", "", ""),
+    // A script's enum lowers (INT-016).
     (
         "enum E {\n  A,\n}\nfunction f(e: E): number {\n  return 1;\n}\n",
-        "enum E {\n  A,\n}",
-        "an `EnumDeclaration`",
+        "",
+        "",
     ),
     // A value of the global scope is read (INT-014); a namespace is not a
     // value.
@@ -1052,15 +1033,16 @@ fn each_construct_outside_the_subset_is_refused_at_its_guard() {
             "{source}"
         );
     }
-    // An enum-typed parameter: the enum's statement is refused, and the
-    // parameter's type, which names the enum, is no error of its own.
-    let source = "enum E {\n  A,\n}\nfunction f(e: E): number {\n  return 1;\n}\n";
+    // An enum-typed parameter of an enum the lowering cannot express: the
+    // enum's member is refused, and the parameter's type, which names the
+    // enum, is no error of its own.
+    let source = "enum E {\n  A = \"a\".length,\n}\nfunction f(e: E): number {\n  return 1;\n}\n";
     assert_eq!(
         refused(source),
         [not_lowered(
             source,
-            "enum E {\n  A,\n}",
-            "an `EnumDeclaration`"
+            "A = \"a\".length",
+            "the enum member `E.A` computed at run time"
         )]
     );
 }

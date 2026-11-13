@@ -130,6 +130,17 @@ impl Lowerer<'_, '_> {
     /// value of the global scope.
     fn lower_reference(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         if let Some(symbol) = self.unbound_symbol(node) {
+            // An enum's object (`Object.keys(E)`) has no value in the
+            // contract (EXT-001 proposes its form, D-214).
+            if self
+                .checker
+                .sym(symbol)
+                .flags
+                .intersects(crate::prelude::SymbolFlags::ENUM)
+            {
+                let name = crate::sources::text_of(node.text(self.ast));
+                return Err(self.refuse(node, &format!("the enum `{name}` as a value")));
+            }
             return self.lower_global_reference(node, symbol);
         }
         let binding = self.reference(node)?;

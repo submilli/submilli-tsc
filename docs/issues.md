@@ -1514,6 +1514,14 @@ fixes an entry removes it in the same change. IDs are never reused.
   Iterable<string> = "abc"` stops with `cast failure`, under upstream's
   own front end too. Records: parity script
   `tests/lowering/133_iterable_of_a_string.ts`, in the ledger; SUB-1832.
+- A script's own interface is the same case (INT-016, 2026-11-13, D-214):
+  `interface Lengthy { readonly length: number }` and `function len(x:
+  Lengthy): number { return x.length; }`, called with `"abc"`, with
+  `"a,b".split(",")`, and `x.toUpperCase()` through `interface Upper {
+  toUpperCase(): string }` on `"ab"`. JavaScript: `3`, `2`, `AB`. The back
+  end: `cast failure` at the first member read. Records: parity script
+  `tests/lowering/150_interface_carriers.ts`, in the ledger; SUB-1832;
+  row `interface-carriers`.
 
 ## I-100 — The package's own name is copied at every use of a script's function or global
 
@@ -1785,6 +1793,16 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Records: row `main-result-format` (§12, D-200); parity script
   `tests/lowering/136_main_template_literal_result.ts`, in the ledger
   (the result with its quotes).
+- A script's own string enum is the same case (INT-016, 2026-11-13):
+  `enum Dir { Up = "U", Down = "D" } function main(): Dir { return
+  Dir.Down; }` gives `"D"`, where JavaScript's result is `D`. Parity
+  script `tests/lowering/152_main_string_enum.ts`, in the ledger; a
+  number enum's `main` writes its number (script 151 runs), but a
+  member whose value is `NaN` or `Infinity` (`enum E { A = 0 / 0 }`) is
+  written `null`, where JavaScript's result is `NaN` (`Infinity`), and
+  `main(): number` of `0 / 0` gives `NaN` (the INT-016 review, round 1;
+  parity script `tests/lowering/156_main_enum_nan.ts`, in the ledger).
+  SUB-2269 commented with both enum cases (2026-11-13).
 
 ## I-110 — A host value is a carrier of its own interface only
 
@@ -1822,9 +1840,10 @@ fixes an entry removes it in the same change. IDs are never reused.
   mismatch: expected (ref null $type), found f64"). No declaration of the
   runtime's packages holds a refinement, and upstream's front end exports
   none; a hand-written `PackageDeclaration` can.
-- Owner: INT-016, which lowers the script's own generic declarations and
-  substitutes a declaration's type at type arguments for them. Pick it up
-  there, or earlier if a package's declaration holds such a type.
+- Owner: INT-007, which builds and imports packages' declarations
+  (re-owned by INT-016, D-214: a script cannot write a refinement, so its
+  own declarations hold none; only a package's declaration can). Pick it
+  up there, or earlier if a package's declaration holds such a type.
 
 ## I-112 — Upstream note: `JSON.stringify` of a `Map` and of a `Uint8Array`
 
@@ -2094,11 +2113,27 @@ fixes an entry removes it in the same change. IDs are never reused.
   Reachable since round 6 (before, the renderer wrote such an alias as a
   circular placeholder).
 - Pin behavior: accepted; the type is `{ v?: number; q?: … }`.
-- Owner: INT-016, which owns recursive aliases and a utility type applied
-  inside its own definition (SUB-2154) for a script's aliases: end the
-  walk at a back-edge where a utility's argument holds the alias being
-  lowered, for a caller's alias as for a script's. A planned refusal
-  until then (row `not-lowered`).
+- INT-016 (2026-11-13, D-214): at the same type arguments the
+  application is met inside itself and refers to the alias synthesized
+  for it (`main#Partial%u1`), for a caller's alias as for a script's
+  (`tests/lowering_types.rs`
+  `a_callers_recursive_alias_over_a_utility_type_is_a_synthesized_alias`).
+  At growing type arguments (`q: Q<T[]>`) no application recurs: each
+  level is a new instantiation of the utility, the checker keeps the
+  utility's alias and not `Q`'s (for a script's alias too), and the walk
+  ends at the 512-level type depth (`Limit`). Upstream's own front end
+  refuses both forms (SUB-2154).
+- The same rest holds for an alias of a generic function's block with
+  type parameters of its own (`type G<U> = { v: T; u: U; n: G<U[]> |
+  null }` in `make<T>`): the checker keeps no argument for the lifted `T`,
+  so such an alias is never written by a reference to itself, and its
+  application at growing arguments ends at the type depth (INT-016 review,
+  round 2; `tests/lowering_declarations.rs`
+  `a_lifted_generic_alias_at_growing_arguments_ends_at_the_type_depth`).
+- Owner of the rest: HRD-002, with the lowering's other bounds. A fix
+  recovers the alias from the checker's instantiations of `Q` (its
+  symbol's alias instantiation cache), so that `Q<T[]>` inside `Q<T>` is
+  the back-edge `AliasRef Q [T[]]`, as for an alias the checker keeps.
 
 ## I-122 — A call of a package's constant of a function type through its member is refused
 
@@ -2162,3 +2197,109 @@ fixes an entry removes it in the same change. IDs are never reused.
   what the issue tests (D-195): minor, recorded, no sweep of the
   library.
 
+
+## I-125 — A member named `@call` is refused: the contract names a call signature so
+
+- Program: `interface I { "@call"(): number }`, `interface I { (): string;
+  "@call"(): number }` or `interface I { "@call": number }` in a script
+  (found by the INT-016 review, round 2, 2026-11-13).
+- TypeScript: a member of that name, beside a call signature or not.
+- Here: STC0025 "the member `@call` of the interface `I` (the name the
+  contract gives a call signature)". The contract writes an interface's
+  call signature as the method `@call` (`TypeKind::Interface.methods`,
+  upstream's sentinel), so the member and a call signature would be one
+  key, and a call through the interface would reach the member. Upstream's
+  own front end has the same collision and tracks it as SUB-1524.
+- Owner: INT-017, if the re-pin brings SUB-1524's change of the
+  sentinel; a planned refusal until then (row `not-lowered`).
+
+## I-126 — Settling synthesized aliases is quadratic in their number
+
+- Program: a script of `n` aliases `type Ti = { a: Partial<Ti> | null;
+  b: number }` (found by the INT-016 review, round 5, 2026-11-13; a
+  D-204 observation: the work ends).
+- Here: each alias synthesized for a utility applied inside its own
+  argument's definition (SUB-2154, D-214) is completed, and every
+  completion runs `settle_synthesized` (`lowering/declarations.rs`) over
+  all the complete ones: it rebuilds the index and rewrites every
+  synthesized body, so the lowering's work grows with `n²`. Measured
+  (release, this Mac): 0.39 s at 1,000, 1.4 s at 2,000, 5.4 s at 4,000,
+  22 s at 8,000 (637 KB of source); without `Partial`, 0.13 s at 4,000.
+  Remeasured 2026-11-13 after round 5's fixes: 0.35 s, 1.3 s, 5.2 s at
+  1,000, 2,000, 4,000.
+- Proposed fix: settle once, after the last completion, or only the
+  aliases that the completed one names and that name it (its component).
+- The same review measured the reached set of `functions_run_before_enums`
+  cloned per enum (1.42 GB resident at one statement naming 8,000
+  functions followed by 8,000 enums). Round 5's restating of the walk
+  (`functions_run_early`, each function kept with the first statement
+  that names it) removed it: 101 MB resident and 0.22 s at 8,000 × 8,000.
+- Owner: HRD-002 (D-204: the lowering's work and memory that grow faster
+  than the source but end).
+
+## I-127 — An enum of a block is a `let`: a read that runs before its declaration throws
+
+- Program: `switch (k) { case 1: enum E { A = 1 } break; case 2: r = E.A; }`
+  with `k` of 2, in a function (found by INT-016's audit before review
+  round 6, 2026-11-13); and, once closures lower, a closure in a block
+  that reads the block's enum and is called before the enum's
+  declaration.
+- TypeScript: the checker accepts both (the read is after the
+  declaration in the source, or in a deferred function). Its emit writes
+  an enum that is not at the top level as `let E;` before the function
+  that fills it (`addVarForEnumOrModuleDeclaration`), so a `switch` that
+  jumps to `case 2` reads `E` in its temporal dead zone: `ReferenceError`.
+- Here: no program reaches it today: a `switch`, a label and a closure
+  are refused (`not-lowered`, INT-006). An enum declared in a `case`
+  clause is built with its values (`build_enum` accepts a `case` clause
+  as a block), so once INT-006 lowers `switch` the read would be the
+  member's value.
+- Fix: when INT-006 lowers `switch` (and closures), refuse or check a
+  read of a block's enum that may run before the enum's declaration (a
+  read in another clause of the `switch`; a closure's read, as O-119
+  does for a captured `let`), as the top level's early reads are
+  (`statement_reading_early`).
+- The same review found the late-enum walk's other gap (round 6): a
+  function's parameter defaults run when it is called, and
+  `functions_run_early` walks only a reached function's body, so once a
+  default that calls another function lowers (`function h(x: number =
+  g()): number`, `const v = h();` before `enum E`, `g` reading `E.A`),
+  `g`'s read would be the member's value where TypeScript reads
+  `undefined`. Today a default that is not a literal is refused (a
+  `Parameter`, INT-006). Fix: walk a reached function's parameters'
+  initializers with its body.
+- Owner: INT-006 (picked up when it lowers `switch`, closures or
+  defaults).
+
+## I-128 — Upstream note: codegen fails on a property read through a script's generic interface at a type parameter
+
+- Program: `interface N<T> { v: T; w: number }`, `function f<U>(n:
+  N<U>): number { return n.w; }`, `function main(): number { return 0;
+  }` (found by the INT-016 review, round 6, 2026-11-13, through
+  upstream's back end at `88625380`). The same for `n.v` returned as
+  `U`, and for an F-bound `function f<T extends N<T>>(n: T): T { return
+  n.v; }`; a read at a concrete argument (`N<string>`, `N<U[]>`), a
+  method call through `N<U>` and a call through a call signature run.
+- JavaScript (and tsc's emit): `main` gives `0`.
+- The back end: codegen fails internally, "validator environment
+  descriptor is not registered" (`CompilerFailure::Internal`, stage
+  `Codegen`, `crates/interpreter/src/codegen/cast_check.rs` at the pin):
+  it looks up the descriptor of `Type::Unknown` in
+  `type_descriptor_functions`, which no part of such a program
+  registered. Our tree is the plain `FieldAccess` on `InterfaceRef
+  main#N [TypeVar U]` with the member's type, the shape that runs at a
+  concrete argument; the installed upstream `submilli run` gives the
+  same failure for the program, so the fault is the back end's (D-190).
+- Proposed fix (a runtime change): register the `unknown` descriptor
+  whenever a validator environment is stored (or look it up through the
+  function that allocates descriptors on demand).
+- Upstream issue: to file in the Submilli team's `interpreter` project
+  (the session that found it had no Linear access; D-219). Search first
+  for an issue of the same failure.
+- Records: row `generic-interface-at-parameter` (§12); the tree-level
+  test `a_property_read_through_a_generic_interface_at_a_type_parameter_lowers`
+  (`tests/lowering_declarations.rs`). Once the issue is filed: the parity
+  script `tests/lowering/162_generic_interface_read.ts` stating `0` (the
+  program above, with `n.v` beside `n.w`) and its ledger entry (`codegen`,
+  "validator environment descriptor is not registered"), with
+  `SCRIPTS_AT_LEAST` raised to 162.

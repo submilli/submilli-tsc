@@ -29,6 +29,14 @@ impl Lowerer<'_, '_> {
                 self.lower_locals(statement)
             }
             SyntaxKind::ExpressionStatement => one(self.lower_expression_statement(statement)?),
+            // A type declared in a block runs nothing: it is lifted to the
+            // script's types (`declarations`).
+            SyntaxKind::InterfaceDeclaration
+            | SyntaxKind::TypeAliasDeclaration
+            | SyntaxKind::EnumDeclaration => {
+                self.lower_type_declaration(statement)?;
+                Ok(Vec::new())
+            }
             SyntaxKind::IfStatement => one(self.lower_if(statement)?),
             SyntaxKind::WhileStatement => {
                 // Both lowered: a refusal in one hides none in the other.

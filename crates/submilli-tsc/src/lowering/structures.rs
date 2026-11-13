@@ -29,6 +29,20 @@ impl Lowerer<'_, '_> {
         let TypeData::Union(union) = &self.checker.ty(t).data else {
             return Err(Outside::Unexpressed.into());
         };
+        // A union the checker flattened from one that names an alias of a
+        // union (`A | null`, and the `undefined` of an optional member
+        // added to one): the members as the source wrote them, the alias
+        // among them, so that this union met again inside the alias's
+        // body (`type A = { b: A | null } | string`) ends at the alias's
+        // back-edge, where the flattened union has no alias to end at.
+        let origin = union.origin;
+        if let Some(written) = self.written_union_members(t, origin) {
+            let members = self.lower_types_within(&written, depth.saturating_add(1), walk)?;
+            return Ok(Type::union(members));
+        }
+        let TypeData::Union(union) = &self.checker.ty(t).data else {
+            return Err(Outside::Unexpressed.into());
+        };
         // A unique symbol among the members is the internal file's (the
         // key of a collection's iteration protocol in `keyof string[]`):
         // no value of a program is one (STC0027), so the union is of the
@@ -49,8 +63,27 @@ impl Lowerer<'_, '_> {
         if members.is_empty() {
             return Err(Outside::Unexpressed.into());
         }
-        let members = self.lower_types_within(&members, depth.saturating_add(1), walk)?;
+        let below = depth.saturating_add(1);
+        let members = self.lower_types_within(&members, below, walk)?;
         Ok(Type::union(members))
+    }
+
+    /// The members of the union `origin` that the checker flattened into
+    /// `t`, where one of them is an alias of a union: what the source
+    /// wrote. `None` for a union of no such origin.
+    fn written_union_members(&self, t: TypeId, origin: TypeId) -> Option<Vec<TypeId>> {
+        if origin.is_nil() || origin == t {
+            return None;
+        }
+        let TypeData::Union(written) = &self.checker.ty(origin).data else {
+            return None;
+        };
+        let members: Vec<TypeId> = written.union_or_intersection.types.to_vec();
+        let names_an_aliased_union = members.iter().any(|member| {
+            let ty = self.checker.ty(*member);
+            ty.alias.is_some() && ty.flags.intersects(TypeFlags::UNION)
+        });
+        names_an_aliased_union.then_some(members)
     }
 
     /// An intersection that normalizes: of object types, the object type
@@ -513,7 +546,7 @@ impl Lowerer<'_, '_> {
     /// The type guard of `signature` (`x is T`), if it is one. An
     /// assertion signature (`asserts x is T`, `asserts x`) has no form in
     /// the contract until CD-012 (approved) is built, nor has a guard of `this`.
-    fn lower_type_predicate(
+    pub(super) fn lower_type_predicate(
         &mut self,
         signature: SignatureId,
         depth: u32,

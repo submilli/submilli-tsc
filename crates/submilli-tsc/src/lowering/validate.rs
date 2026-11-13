@@ -33,11 +33,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use submilli_tsc_contract::FieldNarrowingTest;
 use submilli_tsc_contract::compiler_error::{CompilerFailure, CompilerStage};
 use submilli_tsc_contract::typed_ast::{
-    Intrinsic, TypedArrayElement, TypedChainPart, TypedExprKind, TypedStmtKind,
+    Intrinsic, TypedArrayElement, TypedChainPart, TypedExprKind, TypedInterfaceMember,
+    TypedStmtKind, TypedTypeDecl,
 };
-use submilli_tsc_contract::{ExprId, MangledName, Shape, StmtId, Type, TypedAst};
+use submilli_tsc_contract::types::{EnumValue, LiteralF64};
+use submilli_tsc_contract::{ExprId, MangledName, Shape, StmtId, Type, TypedAst, mangle};
 
 use super::script::MAX_TYPED_HEIGHT;
 
@@ -62,6 +65,9 @@ pub(super) struct Externals {
     /// The properties read as fields (of an interface dispatched through
     /// a vtable), by name: a field read names no interface.
     pub(super) fields: BTreeSet<String>,
+    /// The members of the global scope's enums read, by the enum's
+    /// mangled name and the member's name, with their values.
+    pub(super) enum_members: BTreeMap<(MangledName, String), EnumValue>,
 }
 
 /// Where an expression is in its parent, for the nodes the lowering makes
@@ -127,6 +133,9 @@ pub(super) fn validate(typed_ast: &TypedAst, externals: &Externals) -> Result<()
     }
     let mut validator = Validator {
         typed_ast,
+        enums: declared_enums(typed_ast),
+        type_parameters: BTreeSet::new(),
+        in_scope_types: BTreeSet::new(),
         globals,
         functions,
         externals,
@@ -141,11 +150,14 @@ pub(super) fn validate(typed_ast: &TypedAst, externals: &Externals) -> Result<()
     };
     for global in &typed_ast.globals {
         validator.shaped(&global.ty, "a declaration's type has no shape")?;
+        validator.type_parameters_in_scope(&global.ty)?;
     }
     for statement in &typed_ast.top_level_statements {
         validator.statement(*statement, None)?;
     }
     for function in &typed_ast.functions {
+        validator.type_parameters = function.generics.names.iter().map(String::as_str).collect();
+        validator.in_scope_types.clear();
         for ty in function
             .params
             .iter()
@@ -153,6 +165,10 @@ pub(super) fn validate(typed_ast: &TypedAst, externals: &Externals) -> Result<()
             .chain(std::iter::once(&function.return_type))
         {
             validator.shaped(ty, "a declaration's type has no shape")?;
+            validator.type_parameters_in_scope(ty)?;
+        }
+        for bound in function.generics.constraints.values() {
+            validator.type_parameters_in_scope(bound)?;
         }
         validator.scopes.clear();
         validator.in_scope.clear();
@@ -167,7 +183,10 @@ pub(super) fn validate(typed_ast: &TypedAst, externals: &Externals) -> Result<()
         }
         validator.statement(function.body, None)?;
         validator.in_function = false;
+        validator.type_parameters.clear();
+        validator.in_scope_types.clear();
     }
+    declares_what_it_names(typed_ast)?;
     let authored = typed_ast.authored_arguments.values().flatten();
     for argument in authored {
         let reached = usize::try_from(argument.0)
@@ -180,8 +199,296 @@ pub(super) fn validate(typed_ast: &TypedAst, externals: &Externals) -> Result<()
     Ok(())
 }
 
+/// The members of each enum `typed_ast` declares, by the enum's mangled
+/// name, with their values.
+fn declared_enums(typed_ast: &TypedAst) -> BTreeMap<MangledName, BTreeMap<&str, EnumValue>> {
+    let package = &typed_ast.package_name;
+    typed_ast
+        .types
+        .iter()
+        .filter_map(|declaration| {
+            let (name, members): (&str, BTreeMap<&str, EnumValue>) = match declaration {
+                TypedTypeDecl::NumberEnum(declaration) => (
+                    &declaration.name.name,
+                    declaration
+                        .members
+                        .iter()
+                        .map(|member| {
+                            (
+                                member.name.name.as_str(),
+                                EnumValue::Number(LiteralF64(member.value)),
+                            )
+                        })
+                        .collect(),
+                ),
+                TypedTypeDecl::StringEnum(declaration) => (
+                    &declaration.name.name,
+                    declaration
+                        .members
+                        .iter()
+                        .map(|member| {
+                            (
+                                member.name.name.as_str(),
+                                EnumValue::String(member.value.clone()),
+                            )
+                        })
+                        .collect(),
+                ),
+                TypedTypeDecl::Interface(_) | TypedTypeDecl::Class(_) | TypedTypeDecl::Alias(_) => {
+                    return None;
+                }
+            };
+            Some((mangle::package_symbol(package, name), members))
+        })
+        .collect()
+}
+
+/// Whether every named type of the tree's package that the tree's types
+/// refer to (an interface, an alias, an enum) is a declaration of the
+/// tree: the back end finds a script's alias among the tree's
+/// declarations, and fails on one it lacks. The types read are the
+/// expressions' and the type arguments and result casts of their generic
+/// calls, the locals', the globals', the functions' signatures and
+/// bounds, the runtime tests' and the declarations' own. Iterative: a type nests as deep as
+/// its limits allow.
+fn declares_what_it_names(typed_ast: &TypedAst) -> Result<(), CompilerFailure> {
+    let package = typed_ast.package_name.as_str();
+    // Each declaration by its mangled name, with its count of type
+    // parameters (an enum and a class here have none).
+    let declared: BTreeMap<MangledName, usize> = typed_ast
+        .types
+        .iter()
+        .map(|declaration| {
+            let (name, generics) = match declaration {
+                TypedTypeDecl::Interface(declaration) => {
+                    (&declaration.name.name, declaration.generics.len())
+                }
+                TypedTypeDecl::Class(declaration) => (&declaration.name.name, 0),
+                TypedTypeDecl::NumberEnum(declaration) => (&declaration.name.name, 0),
+                TypedTypeDecl::StringEnum(declaration) => (&declaration.name.name, 0),
+                TypedTypeDecl::Alias(declaration) => {
+                    (&declaration.name.name, declaration.generics.len())
+                }
+            };
+            (mangle::package_symbol(package, name), generics)
+        })
+        .collect();
+    declarations_name_their_own_parameters(typed_ast)?;
+    let mut pending: Vec<&Type> = Vec::new();
+    for id in typed_ast.expr_ids().map_err(arena)? {
+        let expression = typed_ast.try_expr(id).map_err(arena)?;
+        pending.push(&expression.ty);
+        match &expression.kind {
+            TypedExprKind::GenericCall {
+                type_args,
+                return_cast,
+                ..
+            }
+            | TypedExprKind::GenericMethodCall {
+                type_args,
+                return_cast,
+                ..
+            } => {
+                pending.extend(type_args);
+                pending.extend(return_cast);
+            }
+            _ => {}
+        }
+    }
+    for id in typed_ast.stmt_ids().map_err(arena)? {
+        if let TypedStmtKind::Let { ty, .. } | TypedStmtKind::Const { ty, .. } =
+            &typed_ast.try_stmt(id).map_err(arena)?.kind
+        {
+            pending.push(ty);
+        }
+    }
+    pending.extend(typed_ast.globals.iter().map(|global| &global.ty));
+    for function in &typed_ast.functions {
+        pending.extend(function.params.iter().map(|param| &param.ty));
+        pending.push(&function.return_type);
+        pending.extend(function.generics.constraints.values());
+    }
+    for (key, test) in &typed_ast.runtime_type_tests {
+        pending.push(key);
+        match test {
+            FieldNarrowingTest::Shape(shape) => pending.push(shape),
+            FieldNarrowingTest::Interface(interface) => {
+                pending.extend(interface.members.values().map(|member| &member.ty));
+                if let Some(index) = &interface.index {
+                    pending.push(&index.key);
+                    pending.push(&index.value);
+                }
+            }
+            FieldNarrowingTest::NonNull
+            | FieldNarrowingTest::Substituted
+            | FieldNarrowingTest::Representation => {}
+        }
+    }
+    for declaration in &typed_ast.types {
+        match declaration {
+            TypedTypeDecl::Alias(alias) => {
+                pending.push(&alias.ty);
+                pending.extend(alias.generics.constraints.values());
+            }
+            TypedTypeDecl::Interface(interface) => {
+                pending.extend(interface.generics.constraints.values());
+                if let Some(index) = &interface.index {
+                    pending.push(&index.key);
+                    pending.push(&index.value);
+                }
+                for member in &interface.members {
+                    match member {
+                        TypedInterfaceMember::Property { ty, .. } => pending.push(ty),
+                        TypedInterfaceMember::Method {
+                            generics,
+                            params,
+                            return_type,
+                            ..
+                        } => {
+                            pending.extend(generics.constraints.values());
+                            pending.extend(params.iter().map(|param| &param.ty));
+                            pending.push(return_type);
+                        }
+                    }
+                }
+            }
+            TypedTypeDecl::NumberEnum(_)
+            | TypedTypeDecl::StringEnum(_)
+            | TypedTypeDecl::Class(_) => {}
+        }
+    }
+    let mut seen: BTreeSet<&Type> = BTreeSet::new();
+    while let Some(ty) = pending.pop() {
+        if !seen.insert(ty) {
+            continue;
+        }
+        if let Type::InterfaceRef {
+            mangled,
+            package: of,
+            ..
+        }
+        | Type::ClassRef {
+            mangled,
+            package: of,
+            ..
+        }
+        | Type::Alias {
+            mangled,
+            package: of,
+            ..
+        }
+        | Type::AliasRef {
+            mangled,
+            package: of,
+            ..
+        }
+        | Type::NumberEnum {
+            mangled,
+            package: of,
+            ..
+        }
+        | Type::StringEnum {
+            mangled,
+            package: of,
+            ..
+        } = ty
+            && of.0 == package
+        {
+            let Some(generics) = declared.get(mangled) else {
+                return Err(invalid(
+                    "a type names a type of the tree's package it does not declare",
+                ));
+            };
+            let passed = match ty {
+                Type::InterfaceRef { args, .. }
+                | Type::ClassRef { args, .. }
+                | Type::Alias { args, .. }
+                | Type::AliasRef { args, .. } => args.len(),
+                _ => 0,
+            };
+            if passed != *generics {
+                return Err(invalid(
+                    "a type names a declaration of the tree with another count of type arguments than its type parameters",
+                ));
+            }
+        }
+        submilli_tsc_contract::type_size::for_each_child(ty, |child| pending.push(child));
+    }
+    Ok(())
+}
+
+/// Whether each declaration of the tree names no type parameter but its
+/// own (and, in a method's signature, the method's).
+fn declarations_name_their_own_parameters(typed_ast: &TypedAst) -> Result<(), CompilerFailure> {
+    for declaration in &typed_ast.types {
+        match declaration {
+            TypedTypeDecl::Alias(alias) => {
+                let own: BTreeSet<&str> = alias.generics.iter().map(String::as_str).collect();
+                let mut types: Vec<&Type> = vec![&alias.ty];
+                types.extend(alias.generics.constraints.values());
+                names_only(types, &own)?;
+            }
+            TypedTypeDecl::Interface(interface) => {
+                let own: BTreeSet<&str> = interface.generics.iter().map(String::as_str).collect();
+                let mut types: Vec<&Type> = interface.generics.constraints.values().collect();
+                if let Some(index) = &interface.index {
+                    types.push(&index.key);
+                    types.push(&index.value);
+                }
+                for member in &interface.members {
+                    match member {
+                        TypedInterfaceMember::Property { ty, .. } => types.push(ty),
+                        TypedInterfaceMember::Method {
+                            generics,
+                            params,
+                            return_type,
+                            ..
+                        } => {
+                            let mut with_own = own.clone();
+                            with_own.extend(generics.iter().map(String::as_str));
+                            let mut signature: Vec<&Type> = generics.constraints.values().collect();
+                            signature.extend(params.iter().map(|param| &param.ty));
+                            signature.push(return_type);
+                            names_only(signature, &with_own)?;
+                        }
+                    }
+                }
+                names_only(types, &own)?;
+            }
+            TypedTypeDecl::NumberEnum(_)
+            | TypedTypeDecl::StringEnum(_)
+            | TypedTypeDecl::Class(_) => {}
+        }
+    }
+    Ok(())
+}
+
+/// Whether `types` name no type parameter but those of `allowed`.
+/// Iterative: a type nests as deep as its limits allow.
+fn names_only(types: Vec<&Type>, allowed: &BTreeSet<&str>) -> Result<(), CompilerFailure> {
+    let mut pending = types;
+    while let Some(ty) = pending.pop() {
+        if let Type::TypeVar(name) = ty
+            && !allowed.contains(name.as_str())
+        {
+            return Err(invalid(
+                "a declaration names a type parameter that is not its own",
+            ));
+        }
+        submilli_tsc_contract::type_size::for_each_child(ty, |child| pending.push(child));
+    }
+    Ok(())
+}
+
 struct Validator<'t> {
     typed_ast: &'t TypedAst,
+    /// The members of each enum the tree declares, by its mangled name.
+    enums: BTreeMap<MangledName, BTreeMap<&'t str, EnumValue>>,
+    /// The type parameters in scope: the function's whose body is walked
+    /// (none at the top level), and the types already found to name no
+    /// other.
+    type_parameters: BTreeSet<&'t str>,
+    in_scope_types: BTreeSet<&'t Type>,
     globals: BTreeSet<&'t MangledName>,
     functions: BTreeMap<&'t MangledName, Callee>,
     externals: &'t Externals,
@@ -245,6 +552,7 @@ impl<'t> Validator<'t> {
                     return Err(invalid("a local declaration outside a function"));
                 }
                 self.shaped(ty, "a declaration's type has no shape")?;
+                self.type_parameters_in_scope(ty)?;
                 self.expression(*value, None)?;
                 self.declare(&name.name)?;
             }
@@ -298,6 +606,59 @@ impl<'t> Validator<'t> {
         Ok(())
     }
 
+    /// Whether the type `ty`, of an expression or a local of the function
+    /// being walked, names no type parameter but the function's own (a
+    /// type of the top level names none). Iterative: a type nests as deep
+    /// as its limits allow; a type found so before is not walked again.
+    fn type_parameters_in_scope(&mut self, ty: &'t Type) -> Result<(), CompilerFailure> {
+        let mut pending = vec![ty];
+        while let Some(ty) = pending.pop() {
+            if !self.in_scope_types.insert(ty) {
+                continue;
+            }
+            if let Type::TypeVar(name) = ty
+                && !self.type_parameters.contains(name.as_str())
+            {
+                return Err(invalid("a type names a type parameter outside its scope"));
+            }
+            submilli_tsc_contract::type_size::for_each_child(ty, |child| pending.push(child));
+        }
+        Ok(())
+    }
+
+    /// A read of the member `variant` of the enum `enum_mangled`, of the
+    /// value `value` and the type `ty`: an enum the tree declares, or one
+    /// of the global scope the lowering read, has the member with the
+    /// value, and the read is of the enum's type.
+    fn enum_member(
+        &self,
+        ty: &Type,
+        enum_mangled: &MangledName,
+        variant: &str,
+        value: &EnumValue,
+    ) -> Result<(), CompilerFailure> {
+        let (Type::NumberEnum { mangled, .. } | Type::StringEnum { mangled, .. }) = ty.peel()
+        else {
+            return Err(invalid("an enum member's read is not of an enum's type"));
+        };
+        if mangled != enum_mangled {
+            return Err(invalid("an enum member's read is not of its enum's type"));
+        }
+        let found = match self.enums.get(enum_mangled) {
+            Some(members) => members.get(variant),
+            None => self
+                .externals
+                .enum_members
+                .get(&(enum_mangled.clone(), variant.to_string())),
+        };
+        if found != Some(value) {
+            return Err(invalid(
+                "an enum member's read names no member of that value",
+            ));
+        }
+        Ok(())
+    }
+
     /// The expression `id`, the child of an expression `parent` (`None` for
     /// one a statement holds).
     fn expression(&mut self, id: ExprId, parent: Option<ExprId>) -> Result<(), CompilerFailure> {
@@ -319,6 +680,7 @@ impl<'t> Validator<'t> {
         self.enter()?;
         let expression = self.typed_ast.try_expr(id).map_err(arena)?;
         once(&mut self.seen_exprs, id.0)?;
+        self.type_parameters_in_scope(&expression.ty)?;
         if !self
             .typed_ast
             .runtime_type_tests
@@ -340,6 +702,26 @@ impl<'t> Validator<'t> {
                     return Err(invalid("`null` or `undefined` is not of its own type"));
                 }
             }
+            TypedExprKind::NumberEnumMember {
+                enum_mangled,
+                variant,
+                value,
+            } => self.enum_member(
+                &expression.ty,
+                enum_mangled,
+                &variant.name,
+                &EnumValue::Number(LiteralF64(*value)),
+            )?,
+            TypedExprKind::StringEnumMember {
+                enum_mangled,
+                variant,
+                value,
+            } => self.enum_member(
+                &expression.ty,
+                enum_mangled,
+                &variant.name,
+                &EnumValue::String(value.clone()),
+            )?,
             TypedExprKind::LocalRef { ident, .. } => self.local(&ident.name)?,
             TypedExprKind::GlobalRef { mangled, .. } => self.global(mangled)?,
             TypedExprKind::FunctionRef { mangled, .. } => {

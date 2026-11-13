@@ -95,3 +95,6 @@ callers/a property of an interface an array carries	SUB-1832	throws	cast failure
 callers/a property of an interface a byte array carries	SUB-1832	throws	cast failure	(nothing)
 callers/a property of an interface an array carries into a parameter	SUB-1832	throws	cast failure	(nothing)
 callers/a method of an interface an array carries	SUB-1832	throws	cast failure	(nothing)
+150_interface_carriers.ts	SUB-1832	throws	cast failure	(nothing)
+152_main_string_enum.ts	SUB-2269	result	"D"	(nothing)
+156_main_enum_nan.ts	SUB-2269	result	null	(nothing)

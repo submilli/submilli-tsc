@@ -112,7 +112,8 @@ and a kept type that writes an alias out is not reused inside that
 alias's body, so a type's form does not depend on what was lowered
 first), and tells apart
 the two ways a type stays outside the tree, one the contract cannot
-express and one that names a declaration of the script (INT-016's);
+express and one that names a declaration of the script that was refused
+(whose error is the root);
 `structures` writes unions, intersections, objects, arrays, tuples,
 functions and template literals; `named` what has a name: an alias as the
 label upstream writes around its body, a utility type over a type
@@ -140,8 +141,27 @@ one for a value's type and one for a type held inside another, with the
 class tables beside them, bounded at 1,024 levels (chosen for the
 documented 16 MiB stack, which a test holds). The tree's `shapes`
 come from every type that enters it: an expression's, a global's, a
-parameter's, a result's and a local's. A type declared by the script is
-refused silently, with the error of the declaration itself, until INT-016.
+parameter's, a result's and a local's.
+
+The script's own `interface`, `type` and `enum` declarations (INT-016,
+D-214) are `declarations`': each is an entry of the script's package (a
+`TypeSymbol`, an interface dispatched through a vtable), found before
+anything is lowered (`ScriptTypes`, with the key, the type parameters, an
+enum's values and whether an alias names itself) and then built from the
+checker's types of its members into its `TypedTypeDecl`; `declared`'s
+`Library` answers a script's symbol or mangled name with its entry, so
+`named`, `interfaces`, `runtime_tests`, `members` and `calls` read it as
+one of the global scope. A type declared in a block is lifted under
+upstream's key (`Name%<block start>[%<lifted>]`), with the function's
+type parameters it lifts first in its declaration; a type of a lifted
+alias is the type it names at its instantiation, unlabelled, as the
+checker keeps no argument for the lifted parameters. A utility type, or
+a lifted alias, met inside its own application refers to an alias
+synthesized for that application (`<Name>%u<n>`, SUB-2154), declared
+with the script's types after the runtime tests. A union the checker
+flattened from `A | null` is lowered from what the source wrote (its
+origin), which inside `A`'s body ends at `A`'s back-edge. A declaration that is
+refused is the one error of the types that name it.
 
 ### The profile hooks (INT-013)
 

@@ -237,25 +237,45 @@ impl Lowerer<'_, '_> {
         &mut self,
         build: impl FnOnce(&mut Self, &mut Walk) -> Result<T, NotLowered>,
     ) -> Result<Option<T>, TypeLimit> {
+        Ok(self.lower_part_or_why(build)?.ok())
+    }
+
+    /// [`lower_part`](Self::lower_part), with why the part is outside the
+    /// subset where it is.
+    pub(super) fn lower_part_or_why<T>(
+        &mut self,
+        build: impl FnOnce(&mut Self, &mut Walk) -> Result<T, NotLowered>,
+    ) -> Result<Result<T, Outside>, TypeLimit> {
         // As `lower_type` starts its question (the callers ask for the
         // members of an instance just before, which starts one too).
         self.checker.begin_query();
         let mut walk = Walk::new();
         match build(self, &mut walk) {
-            Ok(part) => Ok(Some(part)),
-            Err(NotLowered::Outside(_)) => Ok(None),
+            Ok(part) => Ok(Ok(part)),
+            Err(NotLowered::Outside(outside)) => Ok(Err(outside)),
             Err(NotLowered::Limit(limit)) => Err(limit),
         }
     }
 
     /// Why `t`, which [`lower_type`](Self::lower_type) gave no lowering
-    /// of, is outside the subset.
-    pub(super) fn outside(&self, t: TypeId) -> Outside {
-        match self.lowered_types.get(&t) {
+    /// of, is outside the subset, as [`lower_type_within`] said it: a
+    /// failure left to an alias of the script is that alias's
+    /// (`leave_to_alias`).
+    ///
+    /// [`lower_type_within`]: Self::lower_type_within
+    pub(super) fn outside(&mut self, t: TypeId) -> Outside {
+        let outside = match self.lowered_types.get(&t) {
             Some(Err(outside)) => *outside,
-            // A defence: a type with no lowering is kept with its reason.
-            Some(Ok(_)) | None => Outside::Unexpressed,
-        }
+            // A failure left to an alias of the script, not kept
+            // (`lower_type_within`); a defence otherwise: a type with no
+            // lowering is kept with its reason.
+            Some(Ok(_)) | None => self
+                .unkept_outside
+                .get(&t)
+                .copied()
+                .unwrap_or(Outside::Unexpressed),
+        };
+        self.leave_to_alias(t, outside)
     }
 
     /// `t` lowered as a part at `depth` (the root at 1) of the type `walk`
@@ -283,7 +303,10 @@ impl Lowerer<'_, '_> {
         // does not depend on what was lowered first.
         let kept_elsewhere = self.kept_writes_out_an_alias_around(t, walk);
         let memo = match self.lowered_types.get(&t) {
-            Some(Err(outside)) => return Err((*outside).into()),
+            Some(Err(outside)) => {
+                let outside = *outside;
+                return Err(self.leave_to_alias(t, outside).into());
+            }
             Some(Ok(_)) if kept_elsewhere => None,
             // Measured before it is copied.
             Some(Ok(memo)) => Some(measure(memo, remaining, remaining_depth)?),
@@ -320,12 +343,13 @@ impl Lowerer<'_, '_> {
             .map(|(_, aliases)| *aliases);
         if entered.is_some_and(|aliases| aliases >= aliases_around) {
             self.lowered_types.insert(t, Err(Outside::Unexpressed));
-            return Err(Outside::Unexpressed.into());
+            return Err(self.leave_to_alias(t, Outside::Unexpressed).into());
         }
         self.charge_nodes(walk, 1)?;
         let back_edge_around = walk.outermost_back_edge.take();
         let labels_before = walk.labels.len();
         walk.active.push((t, aliases_around));
+        let left_before = self.left_to_aliases.len();
         let lowered = self.lower_type_kind(t, depth, walk);
         walk.active.pop();
         let own_back_edge = walk.outermost_back_edge;
@@ -353,12 +377,21 @@ impl Lowerer<'_, '_> {
                     self.lowered_labels.insert(t, labels.into_iter().collect());
                 }
             }
+            // A failure left to an alias of the script is this build's
+            // reading (`leave_to_alias`), not the type's.
+            Err(NotLowered::Outside(outside)) if self.left_to_aliases.len() > left_before => {
+                self.unkept_outside.insert(t, *outside);
+            }
             Err(NotLowered::Outside(outside)) => {
                 self.lowered_types.insert(t, Err(*outside));
             }
             Err(NotLowered::Limit(_)) => {}
         }
-        lowered
+        // The type's own failure is kept; whose it is, is this build's.
+        match lowered {
+            Err(NotLowered::Outside(outside)) => Err(self.leave_to_alias(t, outside).into()),
+            lowered => lowered,
+        }
     }
 
     /// Whether the kept lowering of `t` writes out an alias whose body is
@@ -533,6 +566,10 @@ impl Lowerer<'_, '_> {
     /// Any other type parameter (a `this` type, one of a declaration the
     /// script does not lower) is outside the subset.
     fn lower_type_parameter(&self, t: TypeId) -> Option<Type> {
+        // A lifted parameter that the declaration being built renames.
+        if let Some(name) = self.renamed_type_parameters.get(&t) {
+            return Some(Type::TypeVar(name.clone()));
+        }
         let ast = self.ast;
         let symbol = self.checker.ty(t).symbol;
         if symbol.is_nil() {
@@ -545,15 +582,23 @@ impl Lowerer<'_, '_> {
                 declaration.name(ast).text(ast),
             )));
         }
-        let function = declaration.parent(ast);
+        let owner = declaration.parent(ast);
         // A defence: no other type parameter reaches a type of the subset.
-        // A generic function type, a generic interface and a declaration
-        // the script does not lower are refused before their type
-        // parameters are met.
-        let of_script_function = declaration.kind(ast) == SyntaxKind::TypeParameter
-            && function.kind(ast) == SyntaxKind::FunctionDeclaration
-            && function.parent(ast) == self.root;
-        of_script_function
+        // A generic function type and a declaration the script does not
+        // lower are refused before their type parameters are met.
+        let of_script_function =
+            owner.kind(ast) == SyntaxKind::FunctionDeclaration && owner.parent(ast) == self.root;
+        // A type parameter of a type the script declares, or of a method
+        // or the call signature of one of its interfaces (`declarations`).
+        let of_script_type = self.library.script().is_some_and(|script| {
+            script.declares(owner)
+                || (matches!(
+                    owner.kind(ast),
+                    SyntaxKind::MethodSignature | SyntaxKind::CallSignature
+                ) && script.declares(owner.parent(ast)))
+        });
+        (declaration.kind(ast) == SyntaxKind::TypeParameter
+            && (of_script_function || of_script_type))
             .then(|| Type::TypeVar(crate::sources::text_of(declaration.name(ast).text(ast))))
     }
 

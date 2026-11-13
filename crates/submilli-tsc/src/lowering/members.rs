@@ -29,8 +29,10 @@ use submilli_tsc_contract::{Dispatch, Type, TypeKind, TypeSymbol, ValueKind, Val
 
 use super::declared::{InterfaceMember, Kept, MemberKind, TypeDeclaration};
 use super::script::{Lowerer, Step};
+use submilli_tsc_contract::types::{EnumValue, LiteralF64};
+
 use crate::prelude::{
-    Node, SymbolId, SyntaxKind, TypeData, TypeFlags, TypeId, is_entity_name_expression,
+    Node, SymbolFlags, SymbolId, SyntaxKind, TypeData, TypeFlags, TypeId, is_entity_name_expression,
 };
 use crate::sources::text_of;
 
@@ -118,6 +120,14 @@ impl<'l> Lowerer<'l, '_> {
         if node.question_dot_token(ast).is_some() {
             return self.lower_constraint_chain(node, member);
         }
+        if self
+            .checker
+            .sym(member)
+            .flags
+            .intersects(SymbolFlags::ENUM_MEMBER)
+        {
+            return self.lower_enum_member(node, member);
+        }
         if let Some(value) = self.declared_value(member) {
             // A member of a namespace or of a package's namespace binding
             // is named: its left side has no value and no effect.
@@ -152,6 +162,102 @@ impl<'l> Lowerer<'l, '_> {
             // A member of the script's own types (INT-006).
             None => Err(self.refuse_kind(node)),
         }
+    }
+
+    /// The read `node` (`E.A`) of the member `member` of an enum, of the
+    /// script or of the global scope: its value (`NumberEnumMember`,
+    /// `StringEnumMember`), of the member's type. The enum is named: its
+    /// left side has no value and no effect.
+    fn lower_enum_member(&mut self, node: Node, member: SymbolId) -> Step<(TypedExprKind, Type)> {
+        let ast = self.ast;
+        let enum_symbol = self.checker.sym(member).parent;
+        // The enum is named (`E.A`, `(E).A`); a member read from a value
+        // that holds the enum's object (`id(E).A`) evaluates it, which the
+        // contract cannot (an enum has no value, row `enum-forms`).
+        let left = super::expressions::skip_parentheses(ast, node.expression(ast));
+        if enum_symbol.is_nil() || !self.names_symbol(left, enum_symbol) {
+            return Err(self.refuse_kind(node));
+        }
+        let (entry, package) = match self.type_declaration(enum_symbol) {
+            TypeDeclaration::Declared(entry, package) => (entry, package),
+            // Its declaration's error is the root.
+            TypeDeclaration::Script => return Err(self.refused_elsewhere()),
+            TypeDeclaration::View(_) | TypeDeclaration::Unrendered => {
+                return Err(self.refuse_kind(node));
+            }
+        };
+        let variant = self.ident(node.name(ast))?;
+        // A function's read of a script's enum that a statement before the
+        // enum's declaration runs (TypeScript's enum is a `var` until
+        // then): its value alone does not say what the program does there.
+        let current = self.current_function;
+        let early = self.library.script().and_then(|script| {
+            let script_type = script.of_entry(entry)?;
+            script.statement_reading_early(script_type, current)
+        });
+        if let Some(statement) = early {
+            let function = current
+                .map(|function| crate::sources::text_of(function.name(ast).text(ast)))
+                .unwrap_or_default();
+            let construct = format!(
+                "the enum member `{}.{}` read in `{function}` before the enum is declared",
+                entry.name, variant.name
+            );
+            let note = format!(
+                "`{}` runs `{function}` before `{}` is declared, where TypeScript's enum is still `undefined`; declare `{}` before that statement, or make it a `const enum`",
+                shortened(&self.source_text(statement)),
+                entry.name,
+                entry.name
+            );
+            return Err(self.refuse_with_note(node, &construct, note));
+        }
+        // A defence: the checker resolved the member of this enum.
+        let Some(value) = self.library.enum_value(entry, &variant.name) else {
+            return Err(self.refuse_kind(node));
+        };
+        let ty = self.recorded_type(node)?;
+        // A member of the global scope's enum is one the tree names
+        // outside itself; the script's enums are declarations of the
+        // tree, which the validator reads.
+        if package != self.package_name() {
+            self.externals.enum_members.insert(
+                (entry.mangled_name.clone(), variant.name.clone()),
+                value.clone(),
+            );
+        }
+        let enum_mangled = entry.mangled_name.clone();
+        let kind = match value {
+            EnumValue::Number(number) => TypedExprKind::NumberEnumMember {
+                enum_mangled,
+                variant,
+                value: number.0,
+            },
+            EnumValue::String(text) => TypedExprKind::StringEnumMember {
+                enum_mangled,
+                variant,
+                value: text,
+            },
+        };
+        Ok((kind, ty))
+    }
+
+    /// Whether the name or the qualified name `node` names `symbol`, through
+    /// an import (not a value that holds what `symbol` declares, as a
+    /// parameter of type `typeof E` does).
+    fn names_symbol(&mut self, node: Node, symbol: SymbolId) -> bool {
+        if !is_entity_name_expression(self.ast, node) {
+            return false;
+        }
+        let named = self.checker.get_symbol_at_location(node, true);
+        if named.is_nil() {
+            return false;
+        }
+        let named = if self.checker.sym(named).flags.intersects(SymbolFlags::ALIAS) {
+            self.checker.resolve_alias(named)
+        } else {
+            named
+        };
+        named == symbol
     }
 
     /// The read `node` (`a.p`) of the property that the member `member`

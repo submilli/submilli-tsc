@@ -2280,12 +2280,12 @@ fn a_symbols_declarations_are_walked_once_for_all_its_instantiations() {
         let refusals = lowered.unwrap().err().map_or(0, |refusals| refusals.len());
         (work.listed_declarations, refusals)
     };
-    // The interface's three declarations are walked once for its type.
-    // A read asks whether the member is a value of the global scope and
-    // whether it is a member of one of its interfaces: its three
-    // declarations, twice.
+    // The interface's type is the script's own (`declarations`): no list
+    // is walked for it. A read asks whether the member is a value of the
+    // global scope and whether it is a member of one of its interfaces:
+    // its three declarations, twice.
     let (none, declared) = walked("");
-    assert_eq!(none, 3);
+    assert_eq!(none, 0);
     let (one, _) = walked("g<0>().a;\n");
     assert_eq!(one, none + 6);
     assert_eq!(
@@ -2303,9 +2303,9 @@ fn a_symbols_declarations_are_walked_once_for_all_its_instantiations() {
         &format!("{single}{}", statements(40, |i| format!("h<{i}>().a;\n"))),
         &[],
     );
-    // The interface's declaration is refused too; the function's type
-    // names it, and is no error of its own.
-    assert_eq!(lowered.unwrap().unwrap_err().len(), 1 + 40);
+    // The interface is the script's own, and its member a field of the
+    // value (INT-016).
+    assert!(lowered.unwrap().is_ok());
     assert_eq!(work.listed_declarations, 0);
 }
 
@@ -2738,5 +2738,257 @@ fn the_recursions_at_their_bounds_fit_the_documented_stack() {
     assert!(
         failure.contains("runtime type tests nest deeper than the compiler limit of 1024 levels"),
         "{failure}"
+    );
+}
+
+#[test]
+fn an_enum_members_read_names_a_member_of_that_value_of_its_enum() {
+    use submilli_tsc_contract::Package;
+    use submilli_tsc_contract::typed_ast::{
+        TypedNumberEnumDecl, TypedNumberEnumMember, TypedStringEnumDecl, TypedStringEnumMember,
+        TypedTypeDecl,
+    };
+    use submilli_tsc_contract::types::{EnumValue, LiteralF64};
+    let color = Type::number_enum(Package::user(), "Color", name("Color"));
+    let dir = Type::string_enum(Package::user(), "Dir", name("Dir"));
+    let read = |enum_mangled: MangledName, variant: &str, value: f64, ty: Type| {
+        let variant = ident(variant);
+        move |t: &mut TypedAst| {
+            t.types.push(TypedTypeDecl::NumberEnum(TypedNumberEnumDecl {
+                name: ident("Color"),
+                members: vec![TypedNumberEnumMember {
+                    name: ident("Green"),
+                    value: 5.0,
+                    doc: None,
+                }],
+                doc: None,
+            }));
+            expr(
+                t,
+                TypedExprKind::NumberEnumMember {
+                    enum_mangled,
+                    variant,
+                    value,
+                },
+                ty,
+            )
+        }
+    };
+    assert_eq!(
+        defect_of(read(name("Color"), "Green", 5.0, color.clone())),
+        "valid"
+    );
+    assert_eq!(
+        defect_of(read(name("Color"), "Green", 6.0, color.clone())),
+        "an enum member's read names no member of that value"
+    );
+    assert_eq!(
+        defect_of(read(name("Color"), "Red", 5.0, color.clone())),
+        "an enum member's read names no member of that value"
+    );
+    assert_eq!(
+        defect_of(read(name("Other"), "Green", 5.0, color)),
+        "an enum member's read is not of its enum's type"
+    );
+    assert_eq!(
+        defect_of(read(name("Color"), "Green", 5.0, Type::Number)),
+        "an enum member's read is not of an enum's type"
+    );
+    // A string enum's member.
+    let string_read = |value: &str| {
+        let value = value.to_string();
+        let dir = dir.clone();
+        move |t: &mut TypedAst| {
+            t.types.push(TypedTypeDecl::StringEnum(TypedStringEnumDecl {
+                name: ident("Dir"),
+                members: vec![TypedStringEnumMember {
+                    name: ident("Up"),
+                    value: "U".to_string(),
+                    doc: None,
+                }],
+                doc: None,
+            }));
+            expr(
+                t,
+                TypedExprKind::StringEnumMember {
+                    enum_mangled: name("Dir"),
+                    variant: ident("Up"),
+                    value,
+                },
+                dir,
+            )
+        }
+    };
+    assert_eq!(defect_of(string_read("U")), "valid");
+    assert_eq!(
+        defect_of(string_read("D")),
+        "an enum member's read names no member of that value"
+    );
+    // A member of the global scope's enum is one the lowering read.
+    let kit = submilli_tsc_contract::mangle::package_symbol("@acme/kit", "Level");
+    let level = Type::number_enum(Package("@acme/kit".to_string()), "Level", kit.clone());
+    let global_read = |t: &mut TypedAst| {
+        expr(
+            t,
+            TypedExprKind::NumberEnumMember {
+                enum_mangled: kit.clone(),
+                variant: ident("High"),
+                value: 5.0,
+            },
+            level.clone(),
+        )
+    };
+    assert_eq!(
+        defect_of(global_read),
+        "an enum member's read names no member of that value"
+    );
+    let mut externals = externals();
+    externals.enum_members.insert(
+        (kit.clone(), "High".to_string()),
+        EnumValue::Number(LiteralF64(5.0)),
+    );
+    assert_eq!(defect_with(&generic_tree(global_read), &externals), "valid");
+}
+
+#[test]
+fn a_type_of_the_trees_package_that_the_tree_does_not_declare_is_found() {
+    use submilli_tsc_contract::Package;
+    use submilli_tsc_contract::typed_ast::{TypedTypeAliasDecl, TypedTypeDecl};
+    let reference = Type::alias_ref(Package::user(), "Tree", name("Tree"), Vec::new());
+    let undeclared = |t: &mut TypedAst| expr(t, TypedExprKind::Number(1.0), reference.clone());
+    assert_eq!(
+        defect_of(undeclared),
+        "a type names a type of the tree's package it does not declare"
+    );
+    let declared = |t: &mut TypedAst| {
+        t.types.push(TypedTypeDecl::Alias(TypedTypeAliasDecl {
+            name: ident("Tree"),
+            generics: GenericParameters::default(),
+            ty: Type::Number,
+            doc: None,
+        }));
+        expr(t, TypedExprKind::Number(1.0), reference.clone())
+    };
+    assert_eq!(defect_of(declared), "valid");
+    // A type of another package is the global scope's.
+    let kit = Type::alias_ref(
+        Package("@acme/kit".to_string()),
+        "Tree",
+        submilli_tsc_contract::mangle::package_symbol("@acme/kit", "Tree"),
+        Vec::new(),
+    );
+    assert_eq!(
+        defect_of(|t| expr(t, TypedExprKind::Number(1.0), kit.clone())),
+        "valid"
+    );
+}
+
+#[test]
+fn a_type_parameter_outside_its_function_is_found() {
+    let of_t = |t: &mut TypedAst| {
+        let value = expr(
+            t,
+            TypedExprKind::Number(1.0),
+            Type::TypeVar("T".to_string()),
+        );
+        vec![stmt(t, TypedStmtKind::Expr(value))]
+    };
+    // `f` has no type parameter.
+    assert_eq!(
+        defect(&tree(of_t)),
+        "a type names a type parameter outside its scope"
+    );
+    // A generic `f<T>`.
+    let mut generic = tree(of_t);
+    generic.functions[0].generics.names.push("T".to_string());
+    assert_eq!(defect(&generic), "valid");
+    // Its local's type too.
+    let local = |t: &mut TypedAst| {
+        let one = number(t);
+        t.shapes.push(
+            submilli_tsc_contract::Shape::from_type(&Type::Array(Box::new(Type::TypeVar(
+                "U".to_string(),
+            ))))
+            .unwrap(),
+        );
+        vec![stmt(
+            t,
+            TypedStmtKind::Let {
+                name: ident("x"),
+                ty: Type::Array(Box::new(Type::TypeVar("U".to_string()))),
+                value: one,
+                boxed: false,
+                doc: None,
+            },
+        )]
+    };
+    assert_eq!(
+        defect(&tree(local)),
+        "a type names a type parameter outside its scope"
+    );
+    // A parameter's, a return's and a global's type too (round 5).
+    let foreign = Type::Array(Box::new(Type::TypeVar("U".to_string())));
+    let with_shape = |place: fn(&mut TypedAst, Type)| {
+        let mut typed_ast = tree(|_| Vec::new());
+        typed_ast
+            .shapes
+            .push(submilli_tsc_contract::Shape::from_type(&foreign).unwrap());
+        place(&mut typed_ast, foreign.clone());
+        typed_ast
+    };
+    let places: [fn(&mut TypedAst, Type); 3] = [
+        |t, ty| t.functions[0].params[0].ty = ty,
+        |t, ty| t.functions[0].return_type = ty,
+        |t, ty| t.globals[0].ty = ty,
+    ];
+    for place in places {
+        assert_eq!(
+            defect(&with_shape(place)),
+            "a type names a type parameter outside its scope"
+        );
+    }
+    // A generic `f<U>`'s parameter names its own.
+    let mut generic = with_shape(places[0]);
+    generic.functions[0].generics.names.push("U".to_string());
+    assert_eq!(defect(&generic), "valid");
+}
+
+#[test]
+fn a_reference_of_another_arity_and_a_declarations_foreign_parameter_are_found() {
+    use submilli_tsc_contract::Package;
+    use submilli_tsc_contract::typed_ast::{TypedTypeAliasDecl, TypedTypeDecl};
+    let declare = |t: &mut TypedAst, generics: Vec<&str>, ty: Type| {
+        t.types.push(TypedTypeDecl::Alias(TypedTypeAliasDecl {
+            name: ident("Box"),
+            generics: GenericParameters::unconstrained(
+                generics.into_iter().map(str::to_string).collect(),
+            ),
+            ty,
+            doc: None,
+        }));
+    };
+    let reference = |args: Vec<Type>| Type::alias_ref(Package::user(), "Box", name("Box"), args);
+    // `Box<T>` named with no argument.
+    let missing = |t: &mut TypedAst| {
+        declare(t, vec!["T"], Type::TypeVar("T".to_string()));
+        expr(t, TypedExprKind::Number(1.0), reference(Vec::new()))
+    };
+    assert_eq!(
+        defect_of(missing),
+        "a type names a declaration of the tree with another count of type arguments than its type parameters"
+    );
+    let right = |t: &mut TypedAst| {
+        declare(t, vec!["T"], Type::TypeVar("T".to_string()));
+        expr(t, TypedExprKind::Number(1.0), reference(vec![Type::Number]))
+    };
+    assert_eq!(defect_of(right), "valid");
+    // A body that names a parameter not its own.
+    let foreign = |t: &mut TypedAst| {
+        declare(t, Vec::new(), Type::TypeVar("U".to_string()));
+        expr(t, TypedExprKind::Number(1.0), reference(Vec::new()))
+    };
+    assert_eq!(
+        defect_of(foreign),
+        "a declaration names a type parameter that is not its own"
     );
 }

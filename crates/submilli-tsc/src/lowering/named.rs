@@ -99,9 +99,12 @@ impl<'l> Lowerer<'l, '_> {
         if !matches!(entry.kind, TypeKind::Alias { .. }) {
             return Ok(None);
         }
-        let names_itself = around.is_some()
-            && Utility::of(entry, package).is_none()
-            && self.is_recursive_alias(entry);
+        let utility = Utility::of(entry, package);
+        // An alias of a function's block that lifts its type parameters is
+        // written without its label (`lower_aliased_type`): like a utility
+        // type, it refers to itself through a synthesized alias.
+        let synthesized = utility.is_some() || self.is_lifted_alias(entry);
+        let names_itself = around.is_some() && !synthesized && self.is_recursive_alias(entry);
         if !same_application && !names_itself {
             return Ok(None);
         }
@@ -111,13 +114,66 @@ impl<'l> Lowerer<'l, '_> {
         // application is; with none around, nothing above is kept.)
         walk.note_back_edge(around.unwrap_or(0));
         self.charge_nodes(walk, 1)?;
-        let args = self.lower_types_within(&alias.type_arguments, depth.saturating_add(1), walk)?;
+        // A utility type applied inside its own argument's definition
+        // (`Partial<Tree>` in the `Tree` it maps, SUB-2154) refers to the
+        // alias synthesized for the application, whose body is the
+        // application's type: upstream's back end tests a recursive
+        // alias of the script, and accepts any value at a utility type's
+        // reference (`declarations`).
+        if synthesized {
+            return match self.synthesized_reference(t, entry) {
+                Some(reference) => Ok(Some(reference)),
+                // A defence: the reference names the alias just made.
+                None => Err(Outside::Unexpressed.into()),
+            };
+        }
+        let args = self.lower_label_arguments(
+            entry,
+            &alias.type_arguments,
+            depth.saturating_add(1),
+            walk,
+        )?;
         Ok(Some(Type::alias_ref(
             Package(package.to_string()),
             entry.name.clone(),
             entry.mangled_name.clone(),
             args,
         )))
+    }
+
+    /// The arguments `arguments` of an application of the alias `entry`,
+    /// as its label or back-edge writes them: each lowered at `depth`
+    /// where the alias's body names its parameter, and elsewhere the
+    /// parameter's bound, at the other arguments (`unknown` for a
+    /// parameter of no known bound, and inside a bound for a parameter
+    /// the body does not name). The checker interns a union by its
+    /// members, so an application that differs from another only at such
+    /// a parameter is the other's type, and keeps the other's arguments,
+    /// which may name a type parameter of another place (`type A<T, X> =
+    /// { k: A<X, number> } | null`) or have no lowering; there the
+    /// argument changes nothing of the type, and is not lowered.
+    pub(super) fn lower_label_arguments(
+        &mut self,
+        entry: &'l TypeSymbol,
+        arguments: &[TypeId],
+        depth: u32,
+        walk: &mut Walk,
+    ) -> Result<Vec<Type>, NotLowered> {
+        let Some(named) = self
+            .parameters_named(entry)
+            .filter(|named| named.len() == arguments.len())
+        else {
+            return self.lower_types_within(arguments, depth, walk);
+        };
+        let mut lowered = Vec::with_capacity(arguments.len());
+        for (argument, named) in arguments.iter().zip(named) {
+            lowered.push(if named {
+                Some(self.lower_type_within(*argument, depth, walk)?)
+            } else {
+                None
+            });
+        }
+        Ok(at_unnamed_parameters(entry, lowered))
     }
 
     /// The type `t` that the alias `alias` names.
@@ -159,8 +215,21 @@ impl<'l> Lowerer<'l, '_> {
                 args,
             ));
         }
+        // An alias of a function's block that lifts its type parameters:
+        // the type it names at its instantiation, with no label, since the
+        // checker keeps no argument for the parameters it lifts; met again
+        // inside itself, it is its synthesized alias.
+        if self.is_lifted_alias(entry) {
+            walk.enter_alias(alias.symbol);
+            let body = self.lower_unaliased_type(t, depth, walk);
+            walk.leave_alias();
+            return self.complete_synthesized(t, body?);
+        }
         if utility == Some(Utility::Bare) {
-            return self.lower_unaliased_type(t, depth, walk);
+            // Its synthesized alias's body too, if it was met inside
+            // itself.
+            let body = self.lower_unaliased_type(t, depth, walk)?;
+            return self.complete_synthesized(t, body);
         }
         // The label is a node of the type, above what it names.
         self.charge_nodes(walk, 1)?;
@@ -171,11 +240,28 @@ impl<'l> Lowerer<'l, '_> {
         // application is the reference to it there too, whatever was
         // lowered before.
         let args = match &body {
-            Ok(_) => Some(self.lower_types_within(&alias.type_arguments, below, walk)),
+            // A utility type's arguments are its synthesized alias's too.
+            Ok(_) if utility.is_some() => {
+                Some(self.lower_types_within(&alias.type_arguments, below, walk))
+            }
+            Ok(_) => Some(self.lower_label_arguments(entry, &alias.type_arguments, below, walk)),
             Err(_) => None,
         };
         walk.leave_alias();
+        // A script's alias that may report the failure itself is left it
+        // where the application is lowered (`leave_to_alias`).
         let body = body?;
+        // The body of the alias synthesized for this application, if it
+        // was met inside itself, in its body or in its label's arguments
+        // (`synthesized_reference`), and the references to it there.
+        let (body, args) = match args {
+            Some(Ok(args)) if utility.is_some() => {
+                let (body, args) = self.complete_synthesized_with(t, body, args)?;
+                (body, Some(Ok(args)))
+            }
+            args if utility.is_some() => (self.complete_synthesized(t, body)?, args),
+            args => (body, args),
+        };
         // Upstream's rule for these utility types, kept as a defence: the
         // checker keeps their alias on an object or a union only (an
         // array, a tuple or a primitive they give has none).
@@ -315,7 +401,11 @@ impl<'l> Lowerer<'l, '_> {
             return Err(Outside::Unexpressed.into());
         };
         let value = match literal.value.as_ref() {
-            Some(LiteralValue::Number(number)) => EnumValue::Number(LiteralF64(number.0)),
+            // The value the enum holds: TypeScript writes a member of `-0`
+            // as `0` (`declarations`).
+            Some(LiteralValue::Number(number)) => {
+                EnumValue::Number(LiteralF64(if number.0 == 0.0 { 0.0 } else { number.0 }))
+            }
             Some(LiteralValue::String(text)) => {
                 EnumValue::String(crate::sources::literal_text(text))
             }
@@ -571,4 +661,102 @@ fn is_prelude_byte_array(entry: &TypeSymbol) -> bool {
         .strip_prefix(mangle::PRELUDE_PACKAGE)
         .and_then(|rest| rest.strip_prefix(mangle::SEP))
         == Some("Uint8Array")
+}
+
+/// `arguments`, the label arguments of an application of the alias
+/// `entry` (`None` at a parameter its body does not name), with each
+/// `None` the parameter's bound at the arguments that are known
+/// (`lower_label_arguments`). A bound that names another such parameter
+/// is written once that one is (a fixed point, in at most a pass per
+/// parameter: TypeScript forbids circular bounds); one still unwritten
+/// after that, or of no bound, is `unknown`.
+fn at_unnamed_parameters(entry: &TypeSymbol, arguments: Vec<Option<Type>>) -> Vec<Type> {
+    let (names, bounds): (&[String], Option<&std::collections::BTreeMap<String, Type>>) =
+        match &entry.kind {
+            TypeKind::Alias { generics, .. } => (&generics.names, Some(&generics.constraints)),
+            _ => (&[], None),
+        };
+    let parameters: rustc_hash::FxHashSet<&str> = names.iter().map(String::as_str).collect();
+    let mut written = arguments;
+    for _ in 0..written.len() {
+        let mut grown = false;
+        for index in 0..written.len() {
+            if written.get(index).is_some_and(Option::is_some) {
+                continue;
+            }
+            let Some(name) = names.get(index) else {
+                continue;
+            };
+            let Some(bound) = bounds.and_then(|bounds| bounds.get(name)) else {
+                continue;
+            };
+            let known: rustc_hash::FxHashMap<&str, &Type> = names
+                .iter()
+                .zip(&written)
+                .filter_map(|(name, argument)| Some((name.as_str(), argument.as_ref()?)))
+                .collect();
+            if names_unknown_parameter(bound, &known, &parameters) {
+                continue;
+            }
+            let at = with_type_vars(bound, &known, &parameters, 0).unwrap_or(Type::Unknown);
+            if let Some(slot) = written.get_mut(index) {
+                *slot = Some(at);
+                grown = true;
+            }
+        }
+        if !grown {
+            break;
+        }
+    }
+    written
+        .into_iter()
+        .map(|argument| argument.unwrap_or(Type::Unknown))
+        .collect()
+}
+
+/// Whether `ty` names a type variable of `parameters` that `known` has no
+/// argument for. Iterative: a type nests as deep as its limits allow.
+fn names_unknown_parameter(
+    ty: &Type,
+    known: &rustc_hash::FxHashMap<&str, &Type>,
+    parameters: &rustc_hash::FxHashSet<&str>,
+) -> bool {
+    let mut pending = vec![ty];
+    while let Some(ty) = pending.pop() {
+        if let Type::TypeVar(name) = ty
+            && parameters.contains(name.as_str())
+            && !known.contains_key(name.as_str())
+        {
+            return true;
+        }
+        submilli_tsc_contract::type_size::for_each_child(ty, |child| pending.push(child));
+    }
+    false
+}
+
+/// `ty` with each type variable of `parameters` written as its argument in
+/// `known`, or `unknown`. `None` past the type depth (a bound is lowered
+/// within it, so a defence).
+fn with_type_vars(
+    ty: &Type,
+    known: &rustc_hash::FxHashMap<&str, &Type>,
+    parameters: &rustc_hash::FxHashSet<&str>,
+    depth: u32,
+) -> Option<Type> {
+    if let Type::TypeVar(name) = ty
+        && parameters.contains(name.as_str())
+    {
+        return Some(
+            known
+                .get(name.as_str())
+                .map_or(Type::Unknown, |argument| (*argument).clone()),
+        );
+    }
+    if depth > submilli_tsc_contract::compiler_limits::MAX_TYPE_DEPTH {
+        return None;
+    }
+    submilli_tsc_contract::type_size::map_children(ty, |child| {
+        with_type_vars(child, known, parameters, depth.saturating_add(1)).ok_or(())
+    })
+    .ok()
 }

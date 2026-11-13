@@ -1566,8 +1566,14 @@ fn aliases_that_name_each_other_end_where_the_walk_meets_itself() {
     assert_eq!(typed_with_types("", "types.Pong"), pong);
     // A utility type applied to the alias inside its own definition: the
     // application is written once, and inside itself it is the reference
-    // to the prelude's alias at the reference to this one.
-    let partial_tree = prelude_alias_ref("Partial", vec![types_alias_ref("Tree", Vec::new())]);
+    // to the alias synthesized for it (SUB-2154, INT-016), which the
+    // script's types declare.
+    let partial_tree = Type::alias_ref(
+        Package::user(),
+        "Partial%u1",
+        mangle::package_symbol(mangle::USER_PACKAGE, "Partial%u1"),
+        Vec::new(),
+    );
     let tree = types_alias(
         "Tree",
         Vec::new(),
@@ -1851,14 +1857,14 @@ fn a_callers_alias_of_a_utility_type_is_the_type_it_gives() {
 }
 
 #[test]
-fn a_callers_recursive_alias_over_a_utility_type_waits_for_int_016() {
+fn a_callers_recursive_alias_over_a_utility_type_is_a_synthesized_alias() {
     // A caller's alias whose body is a utility type of the prelude over an
     // object that names the alias again: the checker keeps the utility's
-    // alias on each instantiation, not the caller's, so the walk meets no
-    // back-edge to the caller's alias (I-121). At the same type arguments
-    // the type holds itself and is refused; at growing ones it is a limit
-    // of the walk. Both are planned (row `not-lowered`, INT-016), where
-    // TypeScript accepts the programs.
+    // alias on each instantiation, not the caller's (I-121). At the same
+    // type arguments the application is met inside itself and refers to
+    // the alias synthesized for it (INT-016); at growing ones no
+    // application recurs, and the walk ends at the limit of the type depth
+    // (I-121's rest), where TypeScript accepts the program.
     let partial_of = |q: Type| {
         prelude_alias_ref(
             "Partial",
@@ -1875,14 +1881,46 @@ fn a_callers_recursive_alias_over_a_utility_type_waits_for_int_016() {
         declaration
     };
     let source = format!("{IMPORT}function f(x: types.Q<number>): void {{\n  x;\n}}\n");
-    let (_, diagnostics) = inferred_with(&source, &[same]);
-    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
-    assert!(
-        diagnostics[0]
-            .message
-            .starts_with("this compiler cannot lower the type `Partial<"),
-        "{diagnostics:#?}"
+    let (typed_ast, diagnostics) = inferred_with(&source, &[same]);
+    assert_eq!(diagnostics, [], "{diagnostics:#?}");
+    let synthesized = Type::alias_ref(
+        Package::user(),
+        "Partial%u1",
+        mangle::package_symbol(mangle::USER_PACKAGE, "Partial%u1"),
+        Vec::new(),
     );
+    let body = object(vec![
+        (
+            "q",
+            ObjectField {
+                optional: true,
+                ..field(synthesized.clone())
+            },
+        ),
+        (
+            "v",
+            ObjectField {
+                optional: true,
+                ..field(Type::Number)
+            },
+        ),
+    ]);
+    assert_eq!(
+        typed_ast.functions[0].params[0].ty,
+        prelude_alias(
+            "Partial",
+            vec![object(vec![
+                ("q", field(synthesized)),
+                ("v", field(Type::Number))
+            ])],
+            body.clone()
+        )
+    );
+    assert!(typed_ast.types.iter().any(|declaration| matches!(
+        declaration,
+        submilli_tsc_contract::TypedTypeDecl::Alias(alias)
+            if alias.name.name == "Partial%u1" && alias.ty == body
+    )));
     let growing = {
         let mut declaration = PackageDeclaration::with_package(TYPES);
         declaration.types.extend([alias_of(
@@ -1905,4 +1943,90 @@ fn a_callers_recursive_alias_over_a_utility_type_waits_for_int_016() {
         ),
         "{failure:?}"
     );
+}
+
+#[test]
+fn a_member_of_a_packages_enum_is_read_as_its_value() {
+    // A member of an enum of the global scope is read as its value
+    // (INT-016), as one of the script's own.
+    let source = format!(
+        "{IMPORT}function f(): number {{\n  const high = types.Level.High;\n  const b = types.Kind.B;\n  return 1;\n}}\n"
+    );
+    let (typed_ast, diagnostics) = inferred_with(&source, &[types()]);
+    assert_eq!(diagnostics, []);
+    let reads: Vec<(TypedExprKind, Type)> = typed_ast
+        .expr_ids()
+        .unwrap()
+        .map(|id| {
+            let expr = typed_ast.try_expr(id).unwrap();
+            (expr.kind.clone(), expr.ty.clone())
+        })
+        .collect();
+    assert!(
+        reads.iter().any(|(kind, ty)| matches!(
+            kind,
+            TypedExprKind::NumberEnumMember { enum_mangled, variant, value }
+                if *enum_mangled == types_name("Level") && variant.name == "High" && value.total_cmp(&5.0).is_eq()
+        ) && *ty == level(Some(("High", 5.0)))),
+        "{reads:#?}"
+    );
+    assert!(
+        reads.iter().any(|(kind, ty)| matches!(
+            kind,
+            TypedExprKind::StringEnumMember { enum_mangled, variant, value }
+                if *enum_mangled == types_name("Kind") && variant.name == "B" && value == "b"
+        ) && *ty == kind_of(Some(("B", "b")))),
+        "{reads:#?}"
+    );
+}
+
+#[test]
+fn a_callers_alias_named_with_null_inside_its_own_union_refers_to_itself() {
+    // `A | null` inside `A`'s body is a union the checker flattens
+    // without the alias: it is the alias's back-edge and `null` (INT-016,
+    // as for a script's alias).
+    let a = types_alias_ref("A", Vec::new());
+    let body = Type::union(vec![
+        Type::String,
+        object(vec![("b", field(Type::union(vec![Type::Null, a])))]),
+    ]);
+    let mut declaration = PackageDeclaration::with_package(TYPES);
+    declaration
+        .types
+        .extend([alias_of("A", Vec::new(), body.clone())]);
+    let source = format!("{IMPORT}function f(x: types.A): void {{}}\n");
+    let (typed_ast, diagnostics) = inferred_with(&source, &[declaration]);
+    assert_eq!(diagnostics, [], "{diagnostics:#?}");
+    assert_eq!(
+        typed_ast.functions[0].params[0].ty,
+        types_alias("A", Vec::new(), body)
+    );
+}
+
+#[test]
+fn a_callers_application_met_again_in_its_labels_arguments_is_a_synthesized_alias() {
+    // As for a script's alias: `Partial<A>` met again only in `Pick`'s
+    // label arguments refers to the alias synthesized for it, which the
+    // script declares.
+    let a = types_alias_ref("A", Vec::new());
+    let body = object(vec![
+        ("k", field(Type::Number)),
+        (
+            "m",
+            field(Type::AliasRef {
+                mangled: mangle::prelude("Pick"),
+                package: Package::prelude(),
+                name: "Pick".to_string(),
+                args: vec![
+                    prelude_alias_ref("Partial", vec![a]),
+                    Type::StringLiteral("k".to_string()),
+                ],
+            }),
+        ),
+    ]);
+    let mut declaration = PackageDeclaration::with_package(TYPES);
+    declaration.types.extend([alias_of("A", Vec::new(), body)]);
+    let source = format!("{IMPORT}function f(x: types.A, y: types.A | null): void {{\n  x;\n}}\n");
+    let (_, diagnostics) = inferred_with(&source, &[declaration]);
+    assert_eq!(diagnostics, [], "{diagnostics:#?}");
 }

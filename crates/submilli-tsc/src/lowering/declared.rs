@@ -28,10 +28,12 @@ use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_tsc_contract::typed_ast::Intrinsic;
+use submilli_tsc_contract::types::{EnumValue, LiteralF64};
 use submilli_tsc_contract::{
     MangledName, MethodSig, Param, PropertySig, Type, TypeKind, TypeSymbol, ValueSymbol, mangle,
 };
 
+use super::declarations::ScriptTypes;
 use super::script::Lowerer;
 use super::validate::Arity;
 use crate::ast::get_source_file_of_node;
@@ -76,8 +78,17 @@ pub(super) struct Library<'l> {
     kept: FxHashMap<DeclaredType<'l>, Kept<'l>>,
     /// The names of the members of each enum asked about.
     enum_members: FxHashMap<TypeEntry<'l>, FxHashSet<&'l str>>,
+    /// For each alias of the scope whose application was labelled, whether
+    /// its body names each of its type parameters (INT-016).
+    parameters_named: FxHashMap<TypeEntry<'l>, Vec<bool>>,
+    /// The values of the members of each enum whose member was read, by
+    /// name (INT-016): a read looks its member up, not the list.
+    enum_values: FxHashMap<TypeEntry<'l>, FxHashMap<&'l str, EnumValue>>,
     /// The types of the scope by mangled name, once one is asked for.
     types_by_mangled: Option<FxHashMap<&'l str, (&'l TypeSymbol, &'l str)>>,
+    /// The types the script declares (`declarations`, INT-016), read as
+    /// the entries of the script's package.
+    script: Option<&'l ScriptTypes>,
 }
 
 impl<'l> Library<'l> {
@@ -107,8 +118,24 @@ impl<'l> Library<'l> {
             recursive_aliases: FxHashMap::default(),
             kept: FxHashMap::default(),
             enum_members: FxHashMap::default(),
+            enum_values: FxHashMap::default(),
+            parameters_named: FxHashMap::default(),
             types_by_mangled: None,
+            script: None,
         }
+    }
+
+    /// The library with the types the script declares, `script`.
+    pub(super) fn with_script(self, script: &'l ScriptTypes) -> Self {
+        Self {
+            script: Some(script),
+            ..self
+        }
+    }
+
+    /// The types the script declares.
+    pub(super) fn script(&self) -> Option<&'l ScriptTypes> {
+        self.script
     }
 
     /// The syntax trees of the scope's rendered files, with each one's
@@ -151,6 +178,11 @@ impl<'l> Library<'l> {
         &mut self,
         mangled: &MangledName,
     ) -> Option<(&'l TypeSymbol, &'l str)> {
+        if let Some(script) = self.script
+            && let Some(script_type) = script.of_mangled(mangled)
+        {
+            return Some((script_type.entry(), script.package()));
+        }
         let scope = self.scope;
         let by_mangled = self.types_by_mangled.get_or_insert_with(|| {
             let mut index: FxHashMap<&'l str, (&'l TypeSymbol, &'l str)> = FxHashMap::default();
@@ -382,6 +414,56 @@ impl<'l> Library<'l> {
                     FxHashSet::default()
                 }
             })
+    }
+
+    /// For each type parameter of the alias `entry` of the global scope,
+    /// whether its body names it; read once per alias.
+    fn global_parameters_named(&mut self, entry: &'l TypeSymbol) -> Vec<bool> {
+        self.parameters_named
+            .entry(TypeEntry(entry))
+            .or_insert_with(|| {
+                let TypeKind::Alias { generics, ty, .. } = &entry.kind else {
+                    return Vec::new();
+                };
+                let mut named: FxHashSet<&str> = FxHashSet::default();
+                let mut pending = vec![ty];
+                while let Some(ty) = pending.pop() {
+                    if let Type::TypeVar(name) = ty {
+                        named.insert(name.as_str());
+                    }
+                    submilli_tsc_contract::type_size::for_each_child(ty, |child| {
+                        pending.push(child)
+                    });
+                }
+                generics
+                    .iter()
+                    .map(|name| named.contains(name.as_str()))
+                    .collect()
+            })
+            .clone()
+    }
+
+    /// The value of the member `name` of the enum `entry`; `None` for a
+    /// name it has no member of, and for a type that is no enum. Its
+    /// members are read once per enum.
+    pub(super) fn enum_value(&mut self, entry: &'l TypeSymbol, name: &str) -> Option<EnumValue> {
+        self.enum_values
+            .entry(TypeEntry(entry))
+            .or_insert_with(|| match &entry.kind {
+                TypeKind::NumberEnum { variants, .. } => variants
+                    .iter()
+                    .map(|(name, value)| (name.as_str(), EnumValue::Number(LiteralF64(*value))))
+                    .collect(),
+                TypeKind::StringEnum { variants, .. } => variants
+                    .iter()
+                    .map(|(name, value)| (name.as_str(), EnumValue::String(value.clone())))
+                    .collect(),
+                TypeKind::Interface { .. } | TypeKind::Alias { .. } | TypeKind::Class { .. } => {
+                    FxHashMap::default()
+                }
+            })
+            .get(name)
+            .cloned()
     }
 
     /// The mangled name of the type that the internal file's name
@@ -848,6 +930,17 @@ impl<'l> Lowerer<'l, '_> {
     /// What declares the type that `symbol` names (see
     /// [`TypeDeclaration`]).
     pub(super) fn type_declaration(&mut self, symbol: SymbolId) -> TypeDeclaration<'l> {
+        // A type of the script: its entry, unless its declaration was
+        // refused (its error is the root of every use).
+        if let Some(script) = self.library.script
+            && let Some(script_type) = script.of_symbol(symbol)
+        {
+            return if script_type.is_refused() {
+                TypeDeclaration::Script
+            } else {
+                TypeDeclaration::Declared(script_type.entry(), script.package())
+            };
+        }
         if let Some((entry, package)) = self.rendered_type(symbol) {
             return TypeDeclaration::Declared(entry, package);
         }
@@ -875,6 +968,13 @@ impl<'l> Lowerer<'l, '_> {
     /// it, so the declarations say which aliases are recursive. Read once
     /// per alias.
     pub(super) fn is_recursive_alias(&mut self, entry: &'l TypeSymbol) -> bool {
+        if let Some(script_type) = self
+            .library
+            .script
+            .and_then(|script| script.of_entry(entry))
+        {
+            return script_type.is_recursive_alias();
+        }
         let key = TypeEntry(entry);
         if let Some(recursive) = self.library.recursive_aliases.get(&key) {
             return *recursive;
@@ -923,8 +1023,9 @@ impl<'l> Lowerer<'l, '_> {
     /// The member that `declaration`, a method, property or call signature
     /// of a rendered interface, renders; read once per declaration.
     pub(super) fn declared_member(&mut self, declaration: Node) -> Option<InterfaceMember<'l>> {
-        // A declaration of the script renders nothing.
-        self.library_file(declaration)?;
+        if self.library_file(declaration).is_none() {
+            return self.script_member(declaration);
+        }
         if let Some(member) = self.library.declared_members.get(&declaration) {
             return *member;
         }
@@ -966,6 +1067,55 @@ impl<'l> Lowerer<'l, '_> {
             }
             SyntaxKind::PropertySignature => {
                 MemberKind::Property(properties.get(&member_name(ast, declaration)?)?)
+            }
+            _ => return None,
+        };
+        Some(InterfaceMember { owner, kind })
+    }
+
+    /// For each type parameter of the alias `entry`, whether its body
+    /// names it; `None` where that is not known.
+    pub(super) fn parameters_named(&mut self, entry: &'l TypeSymbol) -> Option<Vec<bool>> {
+        match self
+            .library
+            .script
+            .and_then(|script| script.of_entry(entry))
+        {
+            Some(script_type) => script_type.parameters_named().map(<[bool]>::to_vec),
+            None => Some(self.library.global_parameters_named(entry)),
+        }
+    }
+
+    /// The member that `declaration`, a method, property or call
+    /// signature of an interface the script declares, is in the
+    /// interface's built entry.
+    fn script_member(&mut self, declaration: Node) -> Option<InterfaceMember<'l>> {
+        let ast = self.ast;
+        let owner = self
+            .library
+            .script?
+            .of_declaration(declaration.parent(ast))?
+            .built()?;
+        let TypeKind::Interface {
+            methods,
+            properties,
+            ..
+        } = &owner.kind
+        else {
+            return None;
+        };
+        let kind = match declaration.kind(ast) {
+            SyntaxKind::CallSignature => {
+                let (name, sig) = methods.get_key_value(CALL_MEMBER)?;
+                MemberKind::Method(name, sig)
+            }
+            SyntaxKind::MethodSignature => {
+                let (name, sig) =
+                    methods.get_key_value(&self.declared_member_name(declaration)?)?;
+                MemberKind::Method(name, sig)
+            }
+            SyntaxKind::PropertySignature => {
+                MemberKind::Property(properties.get(&self.declared_member_name(declaration)?)?)
             }
             _ => return None,
         };
