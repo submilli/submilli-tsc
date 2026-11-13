@@ -223,7 +223,7 @@ This is a working compiler. Its algorithms are the pin's and stay the pin's.
    transitions, caches and limits.
 5. **Product boundary:** new code for the API, the global scope from
    `PackageDeclaration`s, module resolution, typed-AST recording and lowering,
-   the Submilli rules and diagnostic hints.
+   and diagnostic hints (Submilli's rules are the engine's, D-225).
 6. **Profile:** gates, flags and hooks that only add diagnostics in `submilli`
    mode, and the recorded `model` and `relax` rows.
 

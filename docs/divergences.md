@@ -440,25 +440,25 @@ Listed so help text and generated documentation can state them. Rows marked
 ## 13. Submilli rules
 
 Upstream's post-check rules (`typechecker/rules/`) split by kind (D-125,
-operator review O-116). **TypeScript rules**, which the pin reports, are this
-checker's: submilli mode sets the option that makes each an error, upstream
-deletes its copy after the switch, and each difference from upstream's rule is
-a row here. **Submilli rules** stay in submilli-runtime and run on the
-`TypedAst` this compiler records, which must carry everything they read (doc
-comments, the mangled names of `check()` and `registerFinalizer` calls,
-`exports`, `unparsed_main`, the named declarations); INT-008 runs them on our
-output through the parity crate (upstream's public package entry point:
-SUB-2163). A Submilli rule upstream reports during inference is this
-checker's, since that inference is replaced; its wording follows upstream's
-(D-022), and a rule that differs needs an approved row in
-`docs/contract-divergences.md`.
+operator review O-116, restated by D-225). **TypeScript rules**, which the pin
+reports, are this checker's: submilli mode sets the option that makes each an
+error, and the checker reports it as the pin does (the engine's own copies run
+only in its own front end). **Submilli rules** are the engine's: a front end
+returns its tree, and the engine runs them on it whichever front end built it
+(SUB-2285). This compiler ports none, the two upstream reports during its
+inference included (a package's `main`, a non-exhaustive `switch`), which
+upstream moves into its rule pass (SUB-2289). The `TypedAst` this compiler
+records carries everything they read (doc comments, the mangled names of
+`check()` and `registerFinalizer` calls, `exports`, `unparsed_main`, the named
+declarations); INT-008 runs them on our output through this compiler's
+`FrontEnd` (INT-018).
 
 | ID | Rule | Severity | Owner | Status |
 |---|---|---|---|---|
-| main-required | a script declares exactly one `function main()` with no parameters; a package declares no `main`. The return type may be omitted and is inferred as for any function (D-084, O-06); the runtime encodes the result by that inferred type (spec §1.9), which lowering hands it. The script part is upstream's `main_required`, run on our `TypedAst`; upstream reports a package's `main` during inference, so that part is this checker's (D-125) | error | runtime (scripts); INT-008 (packages) | Planned |
+| main-required | a script declares exactly one `function main()` with no parameters; a package declares no `main`. The return type may be omitted and is inferred as for any function (D-084, O-06); the runtime encodes the result by that inferred type (spec §1.9), which lowering hands it. The script part is upstream's `main_required`, run on our `TypedAst`; upstream reports a package's `main` during its inference today, and moves it into its rule pass (SUB-2289) | error | runtime | Not in this compiler (operator, D-225): the engine runs it on our `TypedAst` |
 | missing-return | TS2366, and TS7030 under `noImplicitReturns`; upstream's `missing_return`, deleted upstream after the switch (D-125) | error | INT-008 | Planned |
 | no-fallthrough | TS7029 as an error (`noFallthroughCasesInSwitch`): a non-empty `case` that falls into the next. That is exactly the form the runtime cannot lower (`TypedSwitchCase` groups consecutive labels into one body, and `emit_switch` breaks after every body), so `fallthrough` is a TypeScript rule that upstream deletes (D-125, D-127). Upstream's rule also rejects a final case without `break`, which tsc and the runtime accept: a recorded relaxation | error | INT-008 | Planned |
-| exhaustive-switch | a `switch` without `default` whose cases leave values of its literal, enum or discriminated-union type unmatched: "non-exhaustive `switch`" (upstream's inference, `infer/switch_stmt.rs`, from the narrowed residual; no TypeScript equivalent). This checker's, since upstream's inference is replaced (D-125) | error | INT-008 | Planned |
+| exhaustive-switch | a `switch` without `default` whose cases leave values of its literal, enum or discriminated-union type unmatched: "non-exhaustive `switch`" (upstream's inference, `infer/switch_stmt.rs`, from the narrowed residual; no TypeScript equivalent). Upstream moves it into its rule pass over the `TypedAst` (SUB-2289) | error | runtime | Not in this compiler (operator, D-225): the engine runs it on our `TypedAst` |
 | unreachable-code | TS7027 is an error (`allowUnreachableCode: false`); upstream deletes `unreachable` (D-125) | error | INT-008 | Planned |
 | return-outside-function | a top-level `return` is TS1108, as the pin reports it in both modes; upstream deletes `return_outside_function` (D-125) | error | INT-008 | Planned |
 | definite-assignment | TS2564 (`strictPropertyInitialization`, part of `strict`); upstream deletes `definite_assignment` (D-125) | error | INT-008 | Planned |

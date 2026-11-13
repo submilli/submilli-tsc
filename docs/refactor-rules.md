@@ -93,8 +93,8 @@ extraction is fine when those contracts stay intact.
 ### 5. Product boundary
 
 New code for the API, the global scope from `PackageDeclaration`s, module
-resolution, typed-AST recording and lowering, the Submilli rules and
-diagnostic hints. New code meets the production lint end state from its first
+resolution, typed-AST recording and lowering, and diagnostic hints
+(Submilli's rules are the engine's, which runs them on the tree, D-225). New code meets the production lint end state from its first
 line. It reads checker facts; it does not change how the checker computes
 them, except through a named recording point (INT-004).
 
