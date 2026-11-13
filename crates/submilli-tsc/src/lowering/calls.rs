@@ -33,11 +33,9 @@
 
 use std::rc::Rc;
 
-use submilli_tsc_contract::type_size::check;
-use submilli_tsc_contract::typed_ast::{
-    GenericArgument, Intrinsic, TypedArrayElement, TypedExprKind,
-};
-use submilli_tsc_contract::{
+use submilli_front_end::type_size::check;
+use submilli_front_end::typed_ast::{GenericArgument, Intrinsic, TypedArrayElement, TypedExprKind};
+use submilli_front_end::{
     DefaultValue, ExprId, Ident, MangledName, MethodSig, Param, Type, TypeKind, TypeSymbol,
     ValueKind, ValueSymbol,
 };

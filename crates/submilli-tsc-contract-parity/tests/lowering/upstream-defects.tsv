@@ -1,5 +1,6 @@
-# The ledger of upstream defects (D-190): the run tests whose program upstream's
-# back end at the pin rejects or runs unlike JavaScript. Each test states
+# The ledger of upstream defects (D-190): the run tests whose program the
+# engine at the pin rejects (its Submilli rules or its back end) or runs
+# unlike JavaScript. Each test states
 # JavaScript's result and is held to the failure recorded here; one that passes
 # fails the gate, so the re-pin that brings a fix removes its entry. The format
 # is in tests/common/ledger.rs; the notes are in docs/issues.md, the rows in
@@ -26,6 +27,7 @@ limits/closure-arity/a parameter's type	SUB-2254	codegen	closure signature has 2
 limits/closure-arity/a parameter's interface	SUB-2254	codegen	closure signature has 256 parameter slots; the maximum is 255
 limits/closure-arity/a parameter's object type	SUB-2254	codegen	closure signature has 256 parameter slots; the maximum is 255
 limits/closure-arity/a later parameter's type	SUB-2254	codegen	closure signature has 256 parameter slots; the maximum is 255
+105_wide_function.ts	SUB-2254	codegen	closure signature has 256 parameter slots; the maximum is 255
 106_wide_function_value.ts	SUB-2254	codegen	closure signature has 256 parameter slots; the maximum is 255
 107_wide_function_type.ts	SUB-2254	codegen	closure signature has 256 parameter slots; the maximum is 255
 108_json_key_order.ts	SUB-2168	result	0	{"a":[1,2],"b":1}\n
@@ -61,4 +63,3 @@ callers/a method of an interface an array carries	SUB-1832	throws	cast failure	(
 152_main_string_enum.ts	SUB-2269	result	"D"	(nothing)
 156_main_enum_nan.ts	SUB-2269	result	null	(nothing)
 167_interface_base_function_alias.ts	SUB-2287	codegen	type nesting exceeds the compiler limit of 512 levels
-168_generic_interface_read.ts	SUB-2288	codegen	validator environment descriptor is not registered

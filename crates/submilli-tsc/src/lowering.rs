@@ -70,9 +70,9 @@ mod tests;
 mod types;
 mod validate;
 
-use submilli_tsc_contract::compiler_error::{CompilerFailure, CompilerStage};
-use submilli_tsc_contract::typed_ast::InternalModuleExports;
-use submilli_tsc_contract::{Diagnostic, ModulePath, Severity, TypedAst};
+use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};
+use submilli_front_end::typed_ast::InternalModuleExports;
+use submilli_front_end::{Diagnostic, ModulePath, Severity, TypedAst};
 
 use crate::global_scope::GlobalScope;
 use crate::prelude::Node;

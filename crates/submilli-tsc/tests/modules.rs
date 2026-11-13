@@ -15,12 +15,12 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use common::runtime;
-use submilli_tsc::SyntaxTree;
-use submilli_tsc::typechecker::infer::{infer_package_checked, infer_with_transitive_checked};
-use submilli_tsc_contract::{
+use submilli_front_end::{
     Diagnostic, Dispatch, FileId, GenericParameters, ModulePath, Package, PackageDeclaration,
     Param, PropertySig, Sources, Span, Type, TypeKind, TypeSymbol, ValueKind, ValueSymbol,
 };
+use submilli_tsc::SyntaxTree;
+use submilli_tsc::typechecker::infer::{infer_package_checked, infer_with_transitive_checked};
 
 /// One diagnostic as the tests compare it: the module it is in (`""` for
 /// none), its message, the text its span covers, and its help.
@@ -131,8 +131,8 @@ fn not_found(specifier: &str) -> String {
     format!("Cannot find module '{specifier}' or its corresponding type declarations.")
 }
 
-fn mangled(package: &str, name: &str) -> submilli_tsc_contract::MangledName {
-    submilli_tsc_contract::mangle::package_symbol(package, name)
+fn mangled(package: &str, name: &str) -> submilli_front_end::MangledName {
+    submilli_front_end::mangle::package_symbol(package, name)
 }
 
 fn interface(package: &str, name: &str, properties: &[(&str, Type)]) -> TypeSymbol {

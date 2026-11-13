@@ -8,7 +8,7 @@
     clippy::indexing_slicing
 )]
 
-use submilli_tsc_contract::{FileId, Type, ValueKind};
+use submilli_front_end::{FileId, Type, ValueKind};
 
 use super::declared::MemberKind;
 use super::script::Lowerer;
@@ -73,13 +73,13 @@ fn plain(ty: &Type) -> Type {
         Type::Readonly(inner) if !matches!(**inner, Type::Array(_) | Type::Tuple(_)) => {
             plain(inner)
         }
-        _ => submilli_tsc_contract::type_size::map_children_infallible(ty, plain),
+        _ => submilli_front_end::type_size::map_children_infallible(ty, plain),
     }
 }
 
 /// The type a declaration's parameter `param` has in its function's type.
-fn parameter_type(param: &submilli_tsc_contract::Param) -> Type {
-    submilli_tsc_contract::ObjectField::widen_optional(param.is_omittable(), param.ty.clone())
+fn parameter_type(param: &submilli_front_end::Param) -> Type {
+    submilli_front_end::ObjectField::widen_optional(param.is_omittable(), param.ty.clone())
 }
 
 /// Lowers the parameters' and the result's types of the signature that
@@ -89,7 +89,7 @@ fn lower_signature(
     sweep: &mut Sweep,
     place: &str,
     declaration: Node,
-    declared: Option<(&[submilli_tsc_contract::Param], &Type)>,
+    declared: Option<(&[submilli_front_end::Param], &Type)>,
 ) {
     let signature = lowerer.checker.get_signature_from_declaration(declaration);
     let parameters = lowerer.checker.sig(signature).parameters.clone();
@@ -162,7 +162,7 @@ fn lower_declaration(
                         let t = lowerer.checker.get_type_of_symbol(symbol);
                         let declared = match declared {
                             Some(MemberKind::Property(property)) => {
-                                Some(submilli_tsc_contract::ObjectField::widen_optional(
+                                Some(submilli_front_end::ObjectField::widen_optional(
                                     property.optional,
                                     property.ty.clone(),
                                 ))
@@ -211,7 +211,7 @@ fn lower_declaration(
 
 /// Lowers every type of the rendered declarations of the runtime's
 /// packages and `extra`.
-fn sweep(extra: &[submilli_tsc_contract::PackageDeclaration]) -> Sweep {
+fn sweep(extra: &[submilli_front_end::PackageDeclaration]) -> Sweep {
     let source = "function main(): number {\n  return 0;\n}\n";
     with_lowerer(source, extra, |lowerer, rendered, files| {
         lowerer.any_type_parameter = true;
@@ -232,7 +232,7 @@ fn sweep(extra: &[submilli_tsc_contract::PackageDeclaration]) -> Sweep {
 /// and the names of the global scope's files.
 fn with_lowerer<T: Send>(
     source: &str,
-    extra: &[submilli_tsc_contract::PackageDeclaration],
+    extra: &[submilli_front_end::PackageDeclaration],
     work: impl FnOnce(&mut Lowerer<'_, '_>, Vec<(Node, usize)>, Vec<String>) -> T + Send,
 ) -> T {
     let modules = [SourceModule {
@@ -257,7 +257,7 @@ fn with_lowerer<T: Send>(
         let files = crate::sources::Files::of(
             program,
             &modules,
-            submilli_tsc_contract::compiler_error::CompilerStage::Infer,
+            submilli_front_end::compiler_error::CompilerStage::Infer,
         )
         .unwrap();
         let root = files.roots().next().unwrap();
@@ -319,7 +319,7 @@ fn a_question_asked_of_the_checker_starts_its_instantiation_count_afresh() {
         );
         assert!(
             test.non_shape_carriers
-                .contains(&submilli_tsc_contract::InterfaceCarrier::String)
+                .contains(&submilli_front_end::InterfaceCarrier::String)
         );
         // A relation compares the members of two instances, which it
         // instantiates: out of its count it would take each for `any`.
@@ -367,10 +367,10 @@ const NOT_AS_DECLARED: [&str; 5] = [
     // declaration names by a reference to the alias (`AliasRef`) and the
     // lowering writes out under the alias's label: the union the alias
     // stands for.
-    "package.006.submilli-llm.d.ts:submilli:llm.batch(): Completion<T>[] / Completion<T>[]",
-    "package.006.submilli-llm.d.ts:submilli:llm.call(): Completion<T> / Completion<T>",
-    "package.006.submilli-llm.d.ts:submilli:llm.text(): Completion<string> / Completion<string>",
-    "package.006.submilli-llm.d.ts:submilli:llm.texts(): Completion<string>[] / Completion<string>[]",
+    "package.007.submilli-llm.d.ts:submilli:llm.batch(): Completion<T>[] / Completion<T>[]",
+    "package.007.submilli-llm.d.ts:submilli:llm.call(): Completion<T> / Completion<T>",
+    "package.007.submilli-llm.d.ts:submilli:llm.text(): Completion<string> / Completion<string>",
+    "package.007.submilli-llm.d.ts:submilli:llm.texts(): Completion<string>[] / Completion<string>[]",
 ];
 
 #[test]

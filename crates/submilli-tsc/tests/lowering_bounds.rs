@@ -20,15 +20,15 @@ use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use common::runtime;
-use submilli_tsc::SyntaxTree;
-use submilli_tsc::typechecker::infer::infer_with_transitive_checked;
-use submilli_tsc_contract::compiler_error::CompilerFailure;
-use submilli_tsc_contract::typed_ast::{FieldNarrowingTest, InterfaceCarrier};
-use submilli_tsc_contract::{
+use submilli_front_end::compiler_error::CompilerFailure;
+use submilli_front_end::typed_ast::{FieldNarrowingTest, InterfaceCarrier};
+use submilli_front_end::{
     AccessorSig, ClassExtends, Diagnostic, Dispatch, FieldSig, FileId, GenericParameters,
     MangledName, MethodSig, ObjectField, Package, PackageDeclaration, Param, PropertySig, Span,
     Type, TypeKind, TypeSymbol, TypedAst, ValueKind, ValueSymbol, Visibility, mangle,
 };
+use submilli_tsc::SyntaxTree;
+use submilli_tsc::typechecker::infer::infer_with_transitive_checked;
 
 const FILE: FileId = FileId(4);
 const KIT: &str = "@acme/kit";
@@ -615,7 +615,7 @@ fn an_interfaces_test_is_the_same_whatever_names_it_first() {
     // And by an interface's index signature.
     let (name, mut dict) = interface("Dict", Vec::new(), Vec::new(), Vec::new());
     if let TypeKind::Interface { index, .. } = &mut dict.kind {
-        *index = Some(submilli_tsc_contract::IndexSignature {
+        *index = Some(submilli_front_end::IndexSignature {
             string_keyof_includes_number: true,
             key: Box::new(Type::String),
             value: Box::new(sized()),
@@ -715,9 +715,9 @@ fn level(package: &str, member: Option<&str>) -> Type {
         package: Package(package.to_string()),
         name: "Level".to_string(),
         member: member.map(|name| {
-            submilli_tsc_contract::types::EnumMember::new(
+            submilli_front_end::types::EnumMember::new(
                 name,
-                submilli_tsc_contract::types::LiteralF64(0.0),
+                submilli_front_end::types::LiteralF64(0.0),
                 2,
             )
         }),

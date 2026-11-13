@@ -2944,7 +2944,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 [[package]]
 name = "submilli-engine"
 version = "0.6.2"
-source = "git+https://github.com/submilli/submilli-runtime?rev=b13b17275db3e0d498f77491583b624a2f01c9bc#b13b17275db3e0d498f77491583b624a2f01c9bc"
+source = "git+https://github.com/submilli/submilli-runtime?rev=aa40a20416b9ac0333056bc8820ac99af6ea6dbd#aa40a20416b9ac0333056bc8820ac99af6ea6dbd"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2976,6 +2976,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "similar",
+ "submilli-front-end",
  "submilli-wasm",
  "tempfile",
  "thiserror",
@@ -2994,15 +2995,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "submilli-front-end"
+version = "0.6.2"
+source = "git+https://github.com/submilli/submilli-runtime?rev=aa40a20416b9ac0333056bc8820ac99af6ea6dbd#aa40a20416b9ac0333056bc8820ac99af6ea6dbd"
+dependencies = [
+ "serde",
+ "unicode-ident",
+ "unicode-width",
+]
+
+[[package]]
 name = "submilli-tsc"
 version = "7.0.0-dev"
 dependencies = [
  "indexmap",
  "rustc-hash",
  "serde_json",
+ "submilli-front-end",
  "submilli-tsc-binder",
  "submilli-tsc-checker",
- "submilli-tsc-contract",
  "submilli-tsc-core",
  "submilli-tsc-program",
  "submilli-tsc-syntax",
@@ -3032,23 +3043,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "submilli-tsc-contract"
-version = "7.0.0-dev"
-dependencies = [
- "serde",
- "unicode-ident",
- "unicode-width",
-]
-
-[[package]]
 name = "submilli-tsc-contract-parity"
 version = "0.0.0"
 dependencies = [
  "serde",
  "serde_json",
  "submilli-engine",
+ "submilli-front-end",
  "submilli-tsc",
- "submilli-tsc-contract",
  "submilli-wasm",
  "tokio",
 ]
@@ -3067,7 +3069,7 @@ dependencies = [
  "rustix",
  "ryu-js",
  "siphasher",
- "submilli-tsc-contract",
+ "submilli-front-end",
 ]
 
 [[package]]

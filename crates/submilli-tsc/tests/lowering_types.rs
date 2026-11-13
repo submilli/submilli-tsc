@@ -15,16 +15,16 @@ mod common;
 use std::collections::BTreeMap;
 
 use common::runtime;
-use submilli_tsc::SyntaxTree;
-use submilli_tsc::compile::typecheck_to_typed_ast;
-use submilli_tsc::typechecker::infer::infer_with_transitive_checked;
-use submilli_tsc_contract::types::MappedModifier;
-use submilli_tsc_contract::types::{EnumMember, LiteralF64, TupleType};
-use submilli_tsc_contract::{
+use common::typecheck_to_typed_ast;
+use submilli_front_end::types::MappedModifier;
+use submilli_front_end::types::{EnumMember, LiteralF64, TupleType};
+use submilli_front_end::{
     Diagnostic, FileId, GenericParameters, IndexSignature, MangledName, ObjectField, Package,
     PackageDeclaration, Span, Type, TypeKind, TypePredicate, TypeSymbol, TypedAst, TypedExprKind,
     ValueKind, ValueSymbol, mangle,
 };
+use submilli_tsc::SyntaxTree;
+use submilli_tsc::typechecker::infer::infer_with_transitive_checked;
 
 const FILE: FileId = FileId(4);
 
@@ -565,7 +565,7 @@ fn a_function_type_has_its_optional_and_rest_parameters_and_its_guard() {
             optional: 0,
             ret: Box::new(Type::Boolean),
             predicate: Some(Box::new(TypePredicate {
-                kind: submilli_tsc_contract::PredicateKind::Guard,
+                kind: submilli_front_end::PredicateKind::Guard,
                 parameter_index: 1,
                 asserted_type: Type::String,
             })),
@@ -2080,7 +2080,7 @@ fn a_callers_recursive_alias_over_a_utility_type_is_a_synthesized_alias() {
     );
     assert!(typed_ast.types.iter().any(|declaration| matches!(
         declaration,
-        submilli_tsc_contract::TypedTypeDecl::Alias(alias)
+        submilli_front_end::TypedTypeDecl::Alias(alias)
             if alias.name.name == "Partial%u1" && alias.ty == body
     )));
     let growing = {
@@ -2100,7 +2100,7 @@ fn a_callers_recursive_alias_over_a_utility_type_is_a_synthesized_alias() {
     assert!(
         matches!(
             failure.fatal,
-            Some(submilli_tsc_contract::compiler_error::CompilerFailure::Limit { ref message, .. })
+            Some(submilli_front_end::compiler_error::CompilerFailure::Limit { ref message, .. })
                 if message == "type nesting exceeds the compiler limit of 512 levels"
         ),
         "{failure:?}"

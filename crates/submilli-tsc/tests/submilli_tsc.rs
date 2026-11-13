@@ -9,11 +9,13 @@
 //! diagnostics are the API's: each single-file test also runs
 //! `assert_api_agrees`.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use submilli_tsc_contract::{FileId, Severity, Span};
+use submilli_front_end::{FileId, Severity, Span};
 
 /// The probe of `docs/diagnostics.md` ("Today's output, and the target").
 const PROBE: &str = r#"interface User { id: number; name: string; email?: string }
@@ -150,7 +152,7 @@ fn assert_api_agrees(dir: &Path, file: &str) {
     let script = FileId(0);
     let range =
         |span: Span| (span.file == script).then(|| (u64::from(span.start), u64::from(span.end)));
-    let (_, diagnostics) = submilli_tsc::typecheck_to_typed_ast(&source, script);
+    let (_, diagnostics) = common::typecheck_to_typed_ast(&source, script);
     let api: Vec<Compared> = diagnostics
         .iter()
         .filter(|diagnostic| {

@@ -8,13 +8,13 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use submilli_tsc_contract::compiler_error::{CompilerFailure, CompilerStage};
-use submilli_tsc_contract::mangle;
-use submilli_tsc_contract::typed_ast::{
+use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};
+use submilli_front_end::mangle;
+use submilli_front_end::typed_ast::{
     GlobalKind, TypedExpr, TypedExprKind, TypedFunction, TypedGlobal, TypedParam, TypedStmt,
     TypedStmtKind,
 };
-use submilli_tsc_contract::{
+use submilli_front_end::{
     Diagnostic, ExprId, GenericParameters, Ident, MangledName, Shape, Span, StmtId, Type, TypedAst,
 };
 
@@ -250,7 +250,7 @@ pub(super) struct Work {
     pub(super) relations_asked: usize,
     /// The entries of the script's own types it built.
     #[cfg(test)]
-    pub(super) entries: Vec<submilli_tsc_contract::TypeSymbol>,
+    pub(super) entries: Vec<submilli_front_end::TypeSymbol>,
 }
 
 /// [`lower_script`], with the work it did.
@@ -756,7 +756,7 @@ impl Lowerer<'_, '_> {
             return Err(self.refuse_kind(statement));
         }
         let package = crate::sources::literal_text(specifier.text(ast));
-        if submilli_tsc_contract::source::is_relative_specifier(&package) {
+        if submilli_front_end::source::is_relative_specifier(&package) {
             return Err(self.refuse(statement, "an import of a relative module"));
         }
         if self.library.is_package(&package) {
@@ -811,11 +811,11 @@ impl Lowerer<'_, '_> {
                 } => {
                     pending.extend(fields.values().map(|field| &field.ty));
                     pending.extend(
-                        submilli_tsc_contract::stored_index_signatures(index, more_indexes)
+                        submilli_front_end::stored_index_signatures(index, more_indexes)
                             .map(|index| index.value.as_ref()),
                     );
                 }
-                _ => submilli_tsc_contract::type_size::for_each_child(ty, |child| {
+                _ => submilli_front_end::type_size::for_each_child(ty, |child| {
                     pending.push(child);
                 }),
             }

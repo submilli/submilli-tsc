@@ -1,28 +1,36 @@
 # Contract divergences
 
-The runtime contract is the compiler API, `PackageDeclaration` and `TypedAst`
-(with the types they carry: `Type`, `Diagnostic`, `CompileError`,
-`CompilerFailure`, `Span`, `FileId`, `Shape`, `TypeInfoTable`, ...). Here,
-"upstream" means the runtime that defines it: `~/git/submilli-public`, crate
-`submilli-engine`, at the pinned commit: `b13b1727` (upstream main on
-2026-11-13, D-081, D-126, D-130, D-221). The contract crate records the pin
-(`crates/submilli-tsc-contract`: `UPSTREAM_COMMIT`, `PROVENANCE.tsv`, D-090;
-INT-001 at `ecfff0c7`, INT-012 at `88625380`, INT-017 at `b13b1727`). The
-survey in `docs/runtime-contract.md` was taken at `e983a4f3`, re-surveyed
-at `ecfff0c7` (its §10), moved to `88625380` (its §11) and to the pin (its
-§12). Moving the pin again
-is the operator's call, recorded as a decision. The "Upstream at the pin"
-citations of the rows below were taken at `e983a4f3`, `ecfff0c7` or
-`88625380`, as each row says; a row's owner re-verifies them at the pin
-before the row goes to the operator. INT-012's re-pin needed no new row (D-130), and no row
-changed status with it. INT-017's re-pin needed none either: it implements
-CD-004, CD-005 and CD-013 as approved, and CD-012 is at the pin for INT-006
-(D-221, D-222).
+The runtime contract is the `FrontEnd` trait, `PackageDeclaration` and
+`TypedAst` (with the types they carry: `Type`, `Diagnostic`, `CompileError`,
+`CompilerFailure`, `Span`, `FileId`, `Shape`, ...). Here, "upstream" means
+the runtime that defines it: `~/git/submilli-public` at the pinned commit
+`aa40a204` (upstream main on 2026-11-13, D-081, D-224), whose crate
+`submilli-front-end` holds the contract since SUB-2285 (before it, the
+engine `submilli-engine` did). The pin is `CONTRACT_PIN` of
+`scripts/fetch-references.sh`, and the `contract` stage holds every git
+dependency on upstream to it (INT-001 pinned `ecfff0c7`, INT-012
+`88625380`, INT-017 `b13b1727`, INT-018 the pin). The survey in
+`docs/runtime-contract.md` was taken at `e983a4f3`, re-surveyed at
+`ecfff0c7` (its §10), moved to `88625380` (§11), `b13b1727` (§12) and the
+pin (§13). Moving the pin again is the operator's call, recorded as a
+decision. The "Upstream at the pin" citations of the rows below were taken
+at `e983a4f3`, `ecfff0c7` or `88625380`, as each row says; a row's owner
+re-verifies them at the pin before the row goes to the operator. INT-012's
+re-pin needed no new row (D-130), and no row changed status with it.
+INT-017's re-pin needed none either: it implements CD-004, CD-005 and
+CD-013 as approved, and CD-012 is at the pin for INT-006 (D-221, D-222).
+INT-018's needs none (D-226): the approved rows' shapes are in the crate,
+and CD-001's subject, upstream's `parse_script` and `infer*` entry points
+over its own `Ast`, is no contract item since the trait replaced them (a
+`ParsedScript` hides its tree); its row stays as the record of what was
+approved.
 
-This repository does not depend on upstream. It keeps its own copy of the
-contract (D-022). That copy stays as true to upstream as possible:
-**every divergence from upstream is a row in this file, and the operator
-approves it before any code depends on it.** This is the one area where the
+Since D-224 this repository depends on upstream's crate in product code
+and keeps no copy of the contract (D-022's mirror is superseded; the parity
+harness still runs upstream's back end on this compiler's output, D-167).
+**Every divergence from upstream is a row in this file, and the operator
+approves it before any code depends on it;** a difference of shape is then a
+change to upstream's crate and a re-pin. This is the one area where the
 agent proposes instead of deciding.
 
 ## What counts as a divergence

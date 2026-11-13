@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 
-use submilli_tsc_contract::{
+use submilli_front_end::{
     MangledName, MethodSig, PackageDeclaration, PropertySig, Type, TypeKind, TypeSymbol,
 };
 
@@ -19,7 +19,7 @@ use super::render::{
     Context, FileIndex, Position, READONLY_VIEWS, Renderer, generic_list, global_prelude_types,
     is_checker_typed, is_view_alias,
 };
-use submilli_tsc_contract::compiler_error::CompilerFailure;
+use submilli_front_end::compiler_error::CompilerFailure;
 
 /// The names user code cannot name (STC0027), besides placeholders.
 pub(crate) const CHECKER_ONLY: [&str; 10] = [
@@ -207,7 +207,7 @@ const UPSTREAM_UTILITIES: [(&str, usize); 15] = [
 pub(super) fn is_utility_alias(key: &str, symbol: &TypeSymbol) -> bool {
     UPSTREAM_UTILITIES.iter().any(|&(name, arity)| {
         name == key
-            && symbol.mangled_name == submilli_tsc_contract::mangle::prelude(name)
+            && symbol.mangled_name == submilli_front_end::mangle::prelude(name)
             && matches!(&symbol.kind, TypeKind::Alias { generics, .. } if generics.len() == arity)
     })
 }
@@ -383,8 +383,7 @@ fn iterated_element(iterator: &MethodSig) -> Option<&Type> {
     }
     match &iterator.ret {
         Type::InterfaceRef { mangled, args, .. }
-            if *mangled == submilli_tsc_contract::mangle::prelude("Iterator")
-                && args.len() == 1 =>
+            if *mangled == submilli_front_end::mangle::prelude("Iterator") && args.len() == 1 =>
         {
             args.first()
         }
@@ -408,7 +407,7 @@ fn iterables(
         let TypeKind::Interface {
             generics,
             methods,
-            dispatch: submilli_tsc_contract::Dispatch::Direct,
+            dispatch: submilli_front_end::Dispatch::Direct,
             ..
         } = &symbol.kind
         else {
@@ -526,7 +525,7 @@ fn readonly_members(
     for (name, sig) in properties {
         renderer.readonly_property(out, name, sig.optional, &sig.ty, ctx)?;
     }
-    let own = submilli_tsc_contract::mangle::prelude(collection);
+    let own = submilli_front_end::mangle::prelude(collection);
     for (name, sig) in methods {
         if !excluded.contains(&name.as_str()) && !is_checker_typed(collection, name) {
             renderer.method_of(out, name, &readonly_callback_receivers(sig, &own), ctx)?;

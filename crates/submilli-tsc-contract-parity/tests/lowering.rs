@@ -1,9 +1,9 @@
-//! The lowering through upstream's back end (INT-004, INT-014, D-154,
+//! The lowering through the engine (INT-004, INT-014, INT-018, D-154,
 //! D-167): for every script under `tests/lowering/`,
 //!
-//! - our front end accepts it, and our typed AST, converted to upstream's
-//!   types, passes upstream's `capture`, `desugar` and
-//!   `codegen_with_type_info`;
+//! - our front end accepts it, and the engine compiles it through our
+//!   `FrontEnd` (`compile_parsed_script`: our tree passes the engine's
+//!   Submilli rules, `capture`, `desugar` and codegen);
 //! - the module, run as upstream's fixture runner runs a script
 //!   (`crates/interpreter/tests/fixtures.rs` at the pin), gives what the
 //!   script states in its leading comment lines: `// result: <value>`,
@@ -15,11 +15,11 @@
 //!   gives no result states `undefined`.
 //!
 //! What a script states is what the program means in TypeScript:
-//! JavaScript's result. Where upstream's back end at the pin rejects our
-//! tree or runs it otherwise, the script is listed in the ledger of
+//! JavaScript's result. Where the engine at the pin rejects our tree or
+//! runs it otherwise, the script is listed in the ledger of
 //! upstream defects (`tests/lowering/upstream-defects.tsv`,
 //! `common::ledger`, D-190) with its upstream issue and the failure the
-//! back end gives, and is held to that failure; every other script is held
+//! engine gives, and is held to that failure; every other script is held
 //! to what it states. A listed script that passes fails the test.
 //!
 //! Our tree is not compared with what upstream's front end would build: it
@@ -29,7 +29,7 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use common::back_end::{Run, Runtime, dependencies, run_ours};
+use common::back_end::{Run, Runtime, run_ours, stdlib};
 use common::ledger::Ledger;
 use common::on_big_stack;
 use common::stated::Stated;
@@ -62,7 +62,7 @@ fn name_of(path: &Path) -> String {
 fn check_script(
     path: &Path,
     runtime: &Runtime,
-    dependencies: &[up::PackageDeclaration],
+    stdlib: &[up::PackageDeclaration],
     ledger: &Ledger,
 ) -> Result<(), String> {
     let source = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
@@ -71,7 +71,7 @@ fn check_script(
     if !stated.is_complete() {
         return Err("a script states its result or the failure of its run".to_string());
     }
-    let run = run_ours(&source, &filename, runtime, dependencies)?;
+    let run = run_ours(&source, &filename, runtime, stdlib)?;
     ledger
         .hold(&filename, &run, stated.is(&run))
         .map_err(|failure| format!("{failure}; the script states {stated:?}"))
@@ -118,12 +118,12 @@ fn our_typed_asts_compile_through_upstreams_back_end_and_run_as_they_state() {
     assert!(paths.len() >= SCRIPTS_AT_LEAST, "the lowering's scripts");
     let failures = on_big_stack(move || {
         let runtime = Runtime::new();
-        let dependencies = dependencies();
+        let stdlib = stdlib();
         let ledger = Ledger::read();
         paths
             .iter()
             .filter_map(|path| {
-                check_script(path, &runtime, &dependencies, &ledger)
+                check_script(path, &runtime, &stdlib, &ledger)
                     .err()
                     .map(|failure| format!("--- {}:\n{failure}", path.display()))
             })

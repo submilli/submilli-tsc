@@ -7,8 +7,8 @@
 use std::cell::Cell;
 use std::collections::BTreeMap;
 
-use submilli_tsc_contract::compiler_error::{CompilerFailure, CompilerStage};
-use submilli_tsc_contract::{IndexSignature, ObjectField, Type};
+use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};
+use submilli_front_end::{IndexSignature, ObjectField, Type};
 
 use super::render::deeper;
 

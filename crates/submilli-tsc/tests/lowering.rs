@@ -10,15 +10,15 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
+mod common;
+
 use std::fmt::Write;
 
-use submilli_tsc::compile::{typecheck_checked, typecheck_to_typed_ast};
-use submilli_tsc_contract::compiler_error::{CompilerFailure, CompilerStage};
-use submilli_tsc_contract::typed_ast::{GlobalKind, TypedExprKind, TypedStmtKind};
-use submilli_tsc_contract::types::LiteralF64;
-use submilli_tsc_contract::{
-    BinOp, Diagnostic, FileId, MangledName, Severity, Span, Type, TypedAst,
-};
+use common::{typecheck_checked, typecheck_to_typed_ast};
+use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};
+use submilli_front_end::typed_ast::{GlobalKind, TypedExprKind, TypedStmtKind};
+use submilli_front_end::types::LiteralF64;
+use submilli_front_end::{BinOp, Diagnostic, FileId, MangledName, Severity, Span, Type, TypedAst};
 
 const FILE: FileId = FileId(4);
 
@@ -53,7 +53,7 @@ fn not_lowered(source: &str, needle: &str, construct: &str) -> Diagnostic {
 }
 
 fn mangled(name: &str) -> MangledName {
-    submilli_tsc_contract::mangle::package_symbol("main", name)
+    submilli_front_end::mangle::package_symbol("main", name)
 }
 
 #[test]

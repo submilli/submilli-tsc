@@ -12,8 +12,8 @@
 //! statement is refused, and a type that names it is refused without an
 //! error of its own.
 
-use submilli_tsc_contract::types::{EnumValue, LiteralF64};
-use submilli_tsc_contract::{Package, Type, TypeKind, TypeSymbol, mangle};
+use submilli_front_end::types::{EnumValue, LiteralF64};
+use submilli_front_end::{Package, Type, TypeKind, TypeSymbol, mangle};
 
 use super::declared::TypeDeclaration;
 use super::script::Lowerer;
@@ -748,7 +748,7 @@ fn names_unknown_parameter(
         {
             return true;
         }
-        submilli_tsc_contract::type_size::for_each_child(ty, |child| pending.push(child));
+        submilli_front_end::type_size::for_each_child(ty, |child| pending.push(child));
     }
     false
 }
@@ -771,10 +771,10 @@ fn with_type_vars(
                 .map_or(Type::Unknown, |argument| (*argument).clone()),
         );
     }
-    if depth > submilli_tsc_contract::compiler_limits::MAX_TYPE_DEPTH {
+    if depth > submilli_front_end::compiler_limits::MAX_TYPE_DEPTH {
         return None;
     }
-    submilli_tsc_contract::type_size::map_children(ty, |child| {
+    submilli_front_end::type_size::map_children(ty, |child| {
         with_type_vars(child, known, parameters, depth.saturating_add(1)).ok_or(())
     })
     .ok()

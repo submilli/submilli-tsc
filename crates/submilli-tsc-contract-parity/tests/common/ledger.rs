@@ -1,5 +1,6 @@
 //! The ledger of upstream defects (D-190): the run tests whose program
-//! upstream's back end at the pin rejects or runs unlike JavaScript,
+//! the engine at the pin rejects (its Submilli rules or its back end) or
+//! runs unlike JavaScript,
 //! `tests/lowering/upstream-defects.tsv`.
 //!
 //! A run test states what the program means in TypeScript, which is
@@ -17,8 +18,8 @@
 //!   of `tests/limits.rs` as `limits/<name>` or of `tests/callers.rs` as
 //!   `callers/<name>`;
 //! - the upstream issue (`SUB-<n>`);
-//! - how far the run gets: `codegen` (upstream's `capture`, `desugar` or
-//!   `codegen` rejects our tree), `load` (its engine does not load the
+//! - how far the run gets: `codegen` (the engine rejects our tree: its
+//!   Submilli rules, `capture`, `desugar` or `codegen`), `load` (its engine does not load the
 //!   module), `throws` (the run fails) or `result` (the run ends);
 //! - the failure: a text the stage's failure contains (`codegen`, `load`,
 //!   `throws`), or `main`'s result (`result`; `undefined` for none);

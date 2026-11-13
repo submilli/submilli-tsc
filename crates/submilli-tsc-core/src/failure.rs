@@ -11,7 +11,7 @@
 //! [`CompilerFailure`] with the stage it ran and publishes nothing partial.
 //!
 //! [`CompilerStage`], [`CompilerFailure`], [`FileId`] and [`Span`] are the
-//! runtime's, from the contract crate (`submilli_tsc_contract`, INT-001).
+//! runtime's, from the contract crate (`submilli_front_end`, INT-001).
 //! Inside a compilation a [`Span`]'s file is the file id of the program's
 //! `Ast`, which means nothing once the program drops; the API maps it onto
 //! the caller's file ids at its boundary (`submilli_tsc::front_end`).
@@ -40,8 +40,8 @@ use std::borrow::Cow;
 
 use crate::budget::{Bound, Counter};
 
-pub use submilli_tsc_contract::compiler_error::{CompilerFailure, CompilerStage};
-pub use submilli_tsc_contract::span::{FileId, Span};
+pub use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};
+pub use submilli_front_end::span::{FileId, Span};
 
 /// A broken internal invariant: the compiler met a state the pin asserts is
 /// impossible. Never a source error; the message is for the compiler's

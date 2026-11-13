@@ -1,37 +1,43 @@
 <!--
 Adopted 2026-10-28 from a read-only survey of ~/git/submilli-public at e983a4f3.
-This describes the contract this compiler mirrors and produces for the
-runtime ("upstream", D-022). This repository keeps its own copy of these types
-and entry points and stays as true to upstream as possible; every divergence
-needs the operator's approval in docs/contract-divergences.md. Moving the pin
-to a newer upstream commit is its own change: re-survey, update this file and
-the contract crate's provenance, and propose a row for anything that cannot
-follow upstream.
-PIN: b13b1727 (upstream main, 2026-11-13, "SUB-2110: Allow several index
-signatures per object type"), the operator's choice (D-081, D-126, D-130,
-D-221). Sections 1 to 7 and 9 describe the pin b13b1727 (read with
-`git show b13b1727:<path>`). They were first surveyed at e983a4f3,
-re-surveyed at ecfff0c7 on 2026-11-07 for INT-001 from section 10, moved
-to 88625380 on 2026-11-09 for INT-012 from section 11, and to the pin on
-2026-11-13 for INT-017 from section 12, which lists every contract change
-from 88625380 to b13b1727; its last subsection says what INT-017 changed
-here. Section 8 is history.
+This describes the contract this compiler implements and produces for the
+runtime ("upstream"). Since D-224 (INT-018) the contract is upstream's crate
+`submilli-front-end`, which this repository's product crates depend on at
+the pin; every divergence needs the operator's approval in
+docs/contract-divergences.md. Moving the pin to a newer upstream commit is
+its own change: re-survey, update this file and the `rev`s that
+`scripts/check-contract.py` holds to CONTRACT_PIN, and propose a row for
+anything that cannot follow upstream.
+PIN: aa40a204 (upstream main, 2026-11-13, "SUB-2285: Move the front-end
+contract into a crate with a FrontEnd trait (#397)"), the operator's choice
+(D-081, D-224). Section 13 lists every contract change from b13b1727 to the
+pin and is the description of the API (§13.1); sections 1 to 7 and 9 were
+surveyed at b13b1727 (first at e983a4f3, re-surveyed at ecfff0c7 for
+INT-001, moved to 88625380 for INT-012 and to b13b1727 for INT-017, §10 to
+§12) and hold at the pin except where §13 says otherwise; their citations
+of the contract's files are at b13b1727 (`git show b13b1727:<path>`), whose
+files the pin moved to `crates/submilli-front-end/src/` (§13). Section 8 is
+history.
 -->
-# Submilli compiler/runtime contract (submilli-public, pin b13b1727)
+# Submilli compiler/runtime contract (submilli-public, pin aa40a204)
 
-Read-only survey. Repository: `~/git/submilli-public` at the pin `b13b1727`
-(2026-11-13, "SUB-2110: Allow several index signatures per object type
-(#394)"). The original survey (2026-10-28) was at `e983a4f3`;
-sections 1 to 9 were re-surveyed at `ecfff0c7` on 2026-11-07 for INT-001,
-moved to `88625380` on 2026-11-09 for INT-012 (§11.10) and to the pin on
-2026-11-13 for INT-017 (§12.9). Paths below are under
-`crates/interpreter/src/` unless they name another crate. Line numbers are at
-the pin. Signatures are abbreviated (`PD` = `PackageDeclaration`).
+Read-only survey. Repository: `~/git/submilli-public` at the pin `aa40a204`
+(2026-11-13, "SUB-2285: Move the front-end contract into a crate with a
+FrontEnd trait (#397)"). The original survey (2026-10-28) was at
+`e983a4f3`; sections 1 to 9 were re-surveyed at `ecfff0c7` on 2026-11-07
+for INT-001, moved to `88625380` on 2026-11-09 for INT-012 (§11.10), to
+`b13b1727` on 2026-11-13 for INT-017 (§12.9), and their changes to the pin
+are §13 (INT-018). Paths below are under `crates/interpreter/src/` unless
+they name another crate; sections 1 to 7 cite lines at `b13b1727`.
+Signatures are abbreviated (`PD` = `PackageDeclaration`).
 
 Headline facts:
 
 - The "compiler" and the "runtime" are the same Rust crate, `submilli-engine`
-  (`crates/interpreter`, Cargo.toml `name = "submilli-engine"`). The whole
+  (`crates/interpreter`, Cargo.toml `name = "submilli-engine"`), and since
+  the pin the contract between a front end and the engine is a crate of its
+  own, `submilli-front-end` (`crates/submilli-front-end`): the `FrontEnd`
+  trait and the types it carries (§13). The whole
   pipeline runs in the host process: source -> tokens -> AST -> TypedAst ->
   capture -> desugar -> codegen -> **WebAssembly module bytes** (Wasm GC +
   function references + exceptions). No TypedAst is ever serialized; `TypedAst`
@@ -2606,3 +2612,123 @@ one signature.
 - §6: several index signatures in one type are accepted.
 - §7: `MAX_FUNCTION_PARAMS`, `MAX_OPEN_INTERSECTIONS`,
   `TypeTooLarge::InvalidIntersection`, what `type_size` counts.
+
+## 13. Drift, b13b1727 to aa40a204 (surveyed 2026-11-13)
+
+`b13b1727` is an ancestor of `aa40a204` (2026-11-13, upstream main, the
+squash merge of PR #397): five commits, no merges: ad1e7d5b (verification
+only), fed090a1 (SUB-2280), 7816f114 (SUB-2205), 3bb86a8c (SUB-2288),
+aa40a204 (SUB-2285). Method as in §12: `git diff b13b1727 aa40a204`, each
+file of the contract compared with its new place
+(`git diff --no-index`). The workspace version stays 0.6.2,
+`submilli-wasm` 0.2.0, `ARTIFACT_SCHEMA_VERSION` 19.
+
+**13.1 The contract is a crate, and the API is the `FrontEnd` trait**
+(aa40a204, SUB-2285). `crates/submilli-front-end` (published as
+`submilli-front-end` 0.6.2; dependencies serde, unicode-ident and
+unicode-width; lints `unsafe_code = "forbid"` and the safety set denied
+outside tests; a `test-support` feature of fault-injection hooks, off in
+every build that ships) holds the files this repository mirrored, at the
+same module paths under `src/` except: `ast.rs` is `syntax.rs` (only the
+items the typed tree carries: `BinOp`, `BindingKind`, `ExprId`, `Ident`,
+`PostfixOp`, `StmtId`, `UnOp`, `Visibility`), `typechecker/infer/narrowing.rs`
+is `narrowing.rs`, `typechecker/infer/utility_types.rs` is
+`utility_names.rs` (the names only), `lower_local_types.rs` is
+`local_type_names.rs` (the names only), `runtime/number.rs` is
+`number_format.rs`, and the constants of `runtime/tools.rs` and
+`runtime/mcp.rs` are `mangle::{TOOLS_PACKAGE, TOOLS_MODULE_NAME,
+MCP_MODULE_NAME}`; `type_info.rs` (`TypeInfoTable`) stays the engine's. The
+engine re-exports the crate's modules at their old paths (`lib.rs`). Items
+that were crate-private and that the engine calls are public now, marked
+`#[doc(hidden)]` (`CompilerFailure::with_span`, `with_stage`,
+`CompileError::with_limit_span_cut`, `validate_span`, the arenas' helpers,
+`literal_units`, the renderers' writers and `CopyBudget`,
+`MethodSig::{from_function_type, try_map_types, append_signatures}`,
+`TypeLimits::{compare_methods, enter_intersection}`,
+`Type::{is_callable_intersection, interface_instance_union_members,
+primitive_union_members}`, `TypedAst::has_string_index`, ...);
+`types::named_index` (which read the engine's `property_keys`) left the
+contract. The bodies changed only to checked arithmetic and no-panic forms
+of the same results (`doc_comment.rs`, `diagnostics.rs`'s tab stops,
+`span.rs`'s line index, `literal_units.rs`, `type_size.rs`,
+`package_declaration.rs`'s namespace pruning without `expect`), and
+`CopyBudget::check_substitution` takes a lookup function where it took the
+engine's `TypeParamSubstitution`.
+
+`front_end.rs` (new) is the API. `FrontEnd: Send + Sync` has
+`parse_script(&self, source: String, file: FileId) -> Box<dyn
+ParsedScript>` and `check_package(&self, &PackageRequest) ->
+Result<CheckedPackage, CompileError>`; `ParsedScript: Send` has `source`,
+`file`, `diagnostics`, `has_errors` (any `Error`), `imports() ->
+Result<Vec<String>, CompileError>` ("each non-relative specifier as
+written, once, in source order"; what each is, is the engine's) and
+`check(self: Box<Self>, &ScriptRequest) -> Result<CheckedScript,
+CompileError>`. `ScriptRequest { owner: ScriptOwner, prelude, host, stdlib,
+dependencies, transitive, mcp }` (`ScriptOwner::{Main, Package(&str),
+Test(PackageTest { owner, surface, importer })}`), `PackageRequest { name,
+root_module, modules: &[PackageModule { path, file }], sources, prelude,
+host, stdlib, dependencies, transitive, config, surface }`, `CheckedScript
+{ typed_ast, diagnostics }`, `CheckedPackage { typed_ast, declaration,
+diagnostics }`; `PackageSurface` and `PackageTestSurface` moved here from
+`compile.rs`. The trait's promises: deterministic output, a front end runs
+on a stack it sizes itself, its diagnostics are complete for its own
+checks, and a program it can build a tree for comes back with its errors
+among the diagnostics, while one it can't is `Err` with them, and then the
+engine's rules don't run.
+
+The engine's side (`crates/interpreter`): `EngineFrontEnd` (its parser,
+inference and TypeScript rules, `front_end.rs`), `runtime_declarations()`
+and `script_request(stdlib)`; `compile_parsed_script(Box<dyn ParsedScript>,
+filename, &ScriptRequest)` and `check_parsed_script` (`compile.rs:77, 108`)
+run `ParsedScript::check`, then `rules::check_script_submilli` over the
+tree, then `capture`, `desugar` and codegen;
+`compile_package_request(&dyn FrontEnd, &PackageRequest)` (:274) does the
+same for a package. Import classification is `imports::classify_imports(&[String],
+stdlib) -> ScriptImports` (with `functions: bool` for `@functions`).
+`parse_script` is crate-private now (:811); `typecheck_checked`,
+`typecheck_to_typed_ast`, `typecheck_package_to_typed_ast`, the
+`compile_script*` and `compile_package*` entry points and their adapters
+stay, over `EngineFrontEnd` (:511-800); `compile_parsed_script_timed*`,
+`compile_parsed_script_with_transitive*`, `compile_package_test*`,
+`typecheck_parsed_checked`, `compile_package_with_transitive_checked_for`
+and `compile_package_configured` are gone (callers build a request, with
+the new `package_sources(&[PackageSourceModule]) -> Result<Sources,
+CompileError>` and `package_modules(&Sources) -> Vec<PackageModule>`,
+`compile.rs:250, 263`). `compiler_thread::run` gives
+`CompilerFailure::Unavailable` for a thread that cannot start or work that
+panics, and runs work in place on a thread it started.
+
+**13.2 Failures.** `CompilerFailure` gains `Unavailable { message }` (the
+compiler did not run; it says nothing about the program, and callers must
+not report it as the program's error): no stage, no span,
+`Display` "compiler unavailable: <message>", `into_diagnostics` an error at
+`FileId::COMPILER` with no help; `CompileError::unavailable()` returns it.
+
+**13.3 Files and packages.** `FileId::COST` (`u32::MAX - 26`, display
+`submilli:cost`) is a new reserved file, and `FIRST_RESERVED` is one lower
+(7816f114, SUB-2205). The core standard library gains `submilli:cost`
+(`report(entry: { label?, usage?: { [k: string]: number }, usd? })`), the
+second of its alphabetical list, so `stdlib_package_declarations()` has 14.
+`Sources::iter` is new.
+
+**13.4 `TypedAst`, `Type`, `PackageDeclaration`.** No shape changed: the
+same items, fields, variants and serde forms (`git diff --no-index` of each
+file shows only paths, visibility and checked arithmetic, 13.1).
+
+**13.5 Back end.** fed090a1 (SUB-2280) hides the iterator protocol's slots
+from `Object.keys`; 3bb86a8c (SUB-2288) registers the validator's
+environment descriptors of a generic interface, which fixes the ledger's
+script 168. The engine's rule `callable_arity` (a closure ABI's 255 slots,
+SUB-2254) now runs on every front end's tree, since the engine's pipeline
+runs its Submilli rules after `ParsedScript::check`.
+
+**Effect on this repository** (D-224, D-226). INT-018 deletes the mirror
+`crates/submilli-tsc-contract` and its provenance stage, depends on the
+crate at the pin, implements `FrontEnd` (`TscFrontEnd`), reports
+`Unavailable` from its compile thread, embeds the 14 standard-library
+declarations, and runs the parity harness's run tests through
+`compile_parsed_script`. No contract row is needed: CD-001's subject
+(upstream's `infer` and `parse_script` over its `Ast`) is no contract item
+any more, and CD-004, CD-005, CD-012 and CD-013 are in the crate as
+before.
+

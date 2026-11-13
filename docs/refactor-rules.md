@@ -98,17 +98,21 @@ resolution, typed-AST recording and lowering, and diagnostic hints
 line. It reads checker facts; it does not change how the checker computes
 them, except through a named recording point (INT-004).
 
-The contract (compiler API, `PackageDeclaration`, `TypedAst` and the types
-they carry) is a mirror of upstream (`docs/contract-divergences.md`, D-022):
+The contract (the `FrontEnd` trait, `PackageDeclaration`, `TypedAst` and the
+types they carry) is upstream's crate `submilli-front-end` at the pin, a git
+dependency of the product crates (`docs/contract-divergences.md`, D-224):
 
-- Names, fields, variants, field order, serde attributes, derives and
-  doc comments follow upstream at the pin. A mirrored file records its
-  upstream path and blob hash.
+- Its types are used as they are; this repository keeps no copy of them,
+  and a shape this compiler needs that the crate lacks is a `Proposed` row,
+  then a change to upstream's crate and a re-pin.
+- `TscFrontEnd` keeps the trait's promises (deterministic output, its own
+  stack, complete diagnostics, `Err` where it builds no tree).
 - What lowering produces has upstream's shape and meaning, upstream's back
   end accepts it, and the program runs correctly. It is tested on its own,
   not against what upstream's own front end would produce (D-167).
-- Ported upstream code (the rule passes, `mangle.rs`, limit checks) keeps its
-  algorithm and wording, as the checker keeps the pin's.
+- Ported upstream code (the engine's helpers a front end shares, such as
+  how a test's surface becomes its modules) keeps its algorithm and wording,
+  as the checker keeps the pin's.
 - Anything else is a divergence: write a `Proposed` row and do not depend on
   it until the operator approves it. Prefer the design that needs none.
 

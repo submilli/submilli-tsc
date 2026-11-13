@@ -24,20 +24,29 @@ ProgramInput ──> load ─────> bind ──────> check ──
 `docs/runtime-contract.md` is the boundary above this: inputs arrive in
 memory, and what leaves a compilation is owned data with no reference into it.
 
-### The API (INT-001)
+### The API (INT-001, INT-018)
 
-`compile` (`parse_script`, `typecheck_checked`, `typecheck_to_typed_ast`) and
-`typechecker::infer` (`infer` to `infer_package_checked`) have upstream's
-signatures over the contract's types, except CD-001: they take this
-compiler's `SyntaxTree`, which holds a parse's result (file id, source,
-import specifiers) because a parsed file belongs to its program's `Ast`,
-which is not `Send` (D-093). Each public entry point runs on a compile
+`compile` holds `TscFrontEnd`, this compiler as the engine's `FrontEnd`
+(the trait of upstream's crate `submilli-front-end` at the contract pin,
+D-224). Its parse is a `SyntaxTree`, which holds a parse's result (file id,
+source, the module specifiers the pin collects for the file) because a
+parsed file belongs to its program's `Ast`, which is not `Send` (D-093);
+`imports` gives each non-relative specifier once in source order. Its check
+infers against the request's declarations through `typechecker::infer`
+(`infer` to `infer_package_checked`, the phase entry points below the
+trait, with the engine's names, D-226) and returns the `TypedAst` of a
+program without errors, or `Err` with its diagnostics: Submilli's rules and
+the classification of imports are the engine's (D-225). A package is not
+lowered before INT-007, so `check_package` returns its TypeScript
+diagnostics or the lowering error of a package. Each step runs on a compile
 thread of `COMPILE_STACK_BYTES` behind the one `catch_unwind`
-(`compile_thread`, D-091). `front_end` makes one `Program` of the caller's
+(`compile_thread`, D-091), whose failures are `CompilerFailure::Unavailable`
+as upstream's. `front_end` makes one `Program` of the caller's
 sources over an in-memory file system (`memory_fs`, D-006) with `submilli`
 mode's options and the global scope rendered from the runtime's
-`PackageDeclaration`s (`global_scope`, INT-002, D-104): the caller's for
-`infer*`, the runtime's own (embedded, `declarations/`) for `compile`'s;
+`PackageDeclaration`s (`global_scope`, INT-002, D-104): the request's or
+the caller's, or for the command line the runtime's own (embedded,
+`declarations/`);
 the program resolves its imports by Submilli's rules (`modules`, INT-003,
 D-135: a relative specifier by `ModulePath` to a module of the package, any
 other to a package of the compile by its exact name, nothing else; the
@@ -265,15 +274,14 @@ directory `crates/<package>` with its own `src/lib.rs`, from the bottom:
 
 | Package | Holds | Depends on |
 |---|---|---|
-| `submilli-tsc-contract` | The runtime contract (INT-001, D-022, D-090): this repository's copy of the types upstream's compiler API carries (`TypedAst`, `Type`, `PackageDeclaration`, `Diagnostic`, `CompileError`, `CompilerFailure`, `Span`, `FileId`, `Shape`, `TypeInfoTable`, ...), at upstream's module paths, with `PROVENANCE.tsv` and `NOT-MIRRORED.tsv` | nothing of the compiler |
-| `submilli-tsc-core` | The syntax model (`astdata`), the message catalog (`diagnostics`, `diag`), compiler options and the option kinds of `flags` (`options`, `flags`), `jsnum`, the text of byte strings (`byte_text`), the panic emulation (`panic_value`, with the pin's `debug` checks), `gostd` (Go standard library behavior that std lacks, D-065), and the path and file system layer (`frontend`: `tspath`, `vfs`, `json`, `bundled` with the embedded `libs/`); its `failure` re-exports the contract's failure, stage and span types | contract |
+| `submilli-tsc-core` | The syntax model (`astdata`), the message catalog (`diagnostics`, `diag`), compiler options and the option kinds of `flags` (`options`, `flags`), `jsnum`, the text of byte strings (`byte_text`), the panic emulation (`panic_value`, with the pin's `debug` checks), `gostd` (Go standard library behavior that std lacks, D-065), and the path and file system layer (`frontend`: `tspath`, `vfs`, `json`, `bundled` with the embedded `libs/`); its `failure` re-exports the contract's failure, stage and span types | upstream's `submilli-front-end` at the contract pin (D-224) |
 | `submilli-tsc-syntax` | The node store and `Ast` (`ast`, with the parser-set fields of a file in `ast::file_info`), the handles, symbols and flow data (`core`), the scanner and the parser (`frontend::{scanner, parser}`), the printer (`printer`), the scanner's text helpers (`scanner_util`), the flags of syntax and symbols | core |
 | `submilli-tsc-binder` | The binder (`binder`) and its flags | core, syntax |
 | `submilli-tsc-program` | `Program` and its loader (`frontend::compiler`), module resolution (`frontend::module`, `frontend::packagejson`), module specifiers (`modulespecifiers`), the Go `Program` methods and the bind of a program (`program`) | core, syntax, binder |
 | `submilli-tsc-checker` | The checker with type display (`checker`), `evaluator`, `pseudochecker`, the checker's flags, and the checker pool with the diagnostics pipeline (`program`) | core, syntax, binder, program |
-| `submilli-tsc` | The facade: the runtime's API (`compile`, `typechecker::infer` and `SyntaxTree`, at upstream's paths, over the contract's types; behind them `front_end`, `sources` (the caller's sources and the diagnostic projection), `modules` (module resolution and the import checks), `bindings` (the rules of imports and scripts), `lowering`, `memory_fs` and `compile_thread`), the per-program boundary (`boundary`), the command line, its diagnostic writer, and the modules of the crates below at the paths they had before the split | all of the above |
+| `submilli-tsc` | The facade: the API (`compile`'s `TscFrontEnd`, the engine's `FrontEnd`, and below it `typechecker::infer` and `SyntaxTree`, over the contract's types; behind them `front_end`, `sources` (the caller's sources and the diagnostic projection), `modules` (module resolution and the import checks), `bindings` (the rules of imports and scripts), `lowering`, `memory_fs` and `compile_thread`), the per-program boundary (`boundary`), the command line, its diagnostic writer, and the modules of the crates below at the paths they had before the split | all of the above, and `submilli-front-end` |
 | `submilli-tsc-conformance` | The dev harness: the baseline writers (`baseline`) and the `baselines`, `soak`, `multi_program` and `program_drop` tests; nothing of it ships | `submilli-tsc` |
-| `submilli-tsc-contract-parity` | The contract parity harness (D-094), its own Cargo workspace, excluded from this one: `Mirror` conversions of every contract type to and from upstream's, round trips on upstream's output and behavior comparisons; nothing of it ships | contract, `submilli-tsc` (tests), upstream `submilli-engine` at the pin |
+| `submilli-tsc-contract-parity` | The parity harness (D-094, D-224), its own Cargo workspace, excluded from this one: the engine compiling through `TscFrontEnd` (its Submilli rules and back end on every run test, with the ledger of upstream defects), the lowering's limits, the runtime declarations the facade embeds, and the facade beside the engine where both decide the same thing; nothing of it ships | `submilli-tsc` (tests), upstream's `submilli-engine` and `submilli-front-end` at the pin |
 
 What each crate cannot see decided where its shared parts went: a type that a
 lower crate reads moved down to its owner (`SourceFileInfo` and the lazy JSDoc

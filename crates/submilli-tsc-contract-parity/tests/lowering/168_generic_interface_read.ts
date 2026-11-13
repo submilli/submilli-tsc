@@ -1,8 +1,9 @@
 // result: 0
 // Properties read through a script's generic interface at a type
-// parameter: `n.w`, and `n.v` returned at the parameter. Upstream defect,
-// row `generic-interface-at-parameter` (SUB-2288, I-128): codegen fails
-// internally ("validator environment descriptor is not registered").
+// parameter: `n.w`, and `n.v` returned at the parameter. Row
+// `generic-interface-at-parameter`: codegen failed internally ("validator
+// environment descriptor is not registered") until SUB-2288's fix
+// (`aa40a204`).
 interface N<T> {
   v: T;
   w: number;

@@ -17,15 +17,15 @@ mod common;
 use std::collections::BTreeMap;
 
 use common::runtime;
-use submilli_tsc::SyntaxTree;
-use submilli_tsc::compile::typecheck_to_typed_ast;
-use submilli_tsc::typechecker::infer::infer_with_transitive_checked;
-use submilli_tsc_contract::NamespaceSymbol;
-use submilli_tsc_contract::compiler_error::{CompileError, CompilerFailure, CompilerStage};
-use submilli_tsc_contract::{
+use common::typecheck_to_typed_ast;
+use submilli_front_end::NamespaceSymbol;
+use submilli_front_end::compiler_error::{CompileError, CompilerFailure, CompilerStage};
+use submilli_front_end::{
     Diagnostic, Dispatch, FileId, GenericParameters, MethodSig, Package, PackageDeclaration, Param,
     PropertySig, Severity, Span, Type, TypeKind, TypeSymbol, ValueKind, ValueSymbol,
 };
+use submilli_tsc::SyntaxTree;
+use submilli_tsc::typechecker::infer::infer_with_transitive_checked;
 
 const FILE: FileId = FileId(3);
 
@@ -384,8 +384,8 @@ fn standard_library_exports_are_imported_by_name_and_reserved_words_too() {
 }
 
 /// `name`'s mangled name in package `package`.
-fn mangled(package: &str, name: &str) -> submilli_tsc_contract::MangledName {
-    submilli_tsc_contract::mangle::package_symbol(package, name)
+fn mangled(package: &str, name: &str) -> submilli_front_end::MangledName {
+    submilli_front_end::mangle::package_symbol(package, name)
 }
 
 fn interface(package: &str, name: &str, properties: &[(&str, Type)]) -> TypeSymbol {
@@ -557,7 +557,7 @@ fn a_dependency_method_and_its_parameters_check_as_declared() {
                 Param {
                     name: "fill".to_string(),
                     ty: Type::String,
-                    default: Some(submilli_tsc_contract::DefaultValue::String(" ".to_string())),
+                    default: Some(submilli_front_end::DefaultValue::String(" ".to_string())),
                     optional: true,
                     rest: false,
                 },
@@ -817,7 +817,7 @@ fn an_enum_member_of_any_name_is_its_member_type() {
         mangled: mangled("@acme/e", "E"),
         package: Package("@acme/e".to_string()),
         name: "E".to_string(),
-        member: Some(submilli_tsc_contract::types::EnumMember::new(
+        member: Some(submilli_front_end::types::EnumMember::new(
             "my-key",
             "v1".to_string(),
             2,
@@ -846,7 +846,7 @@ fn an_enum_member_of_any_name_is_its_member_type() {
 
 #[test]
 fn a_class_extends_a_class_in_another_packages_namespace() {
-    use submilli_tsc_contract::{ClassExtends, Visibility};
+    use submilli_front_end::{ClassExtends, Visibility};
     let class = |package: &str,
                  name: &str,
                  local: &str,
@@ -1014,7 +1014,7 @@ fn a_callers_names_reach_the_declarations_only_as_names() {
 fn read_only_collections_of_a_callers_declaration_are_the_views() {
     // `AliasRef` to the prelude's `ReadonlyMap`, as a caller's declaration writes it.
     let readonly_map = Type::AliasRef {
-        mangled: submilli_tsc_contract::mangle::prelude("ReadonlyMap"),
+        mangled: submilli_front_end::mangle::prelude("ReadonlyMap"),
         package: Package::prelude(),
         name: "ReadonlyMap".to_string(),
         args: vec![Type::String, Type::Number],
@@ -1047,7 +1047,7 @@ fn generic_function(
 
 fn prelude_map(args: Vec<Type>) -> Type {
     Type::InterfaceRef {
-        mangled: submilli_tsc_contract::mangle::prelude("Map"),
+        mangled: submilli_front_end::mangle::prelude("Map"),
         package: Package::prelude(),
         name: "Map".to_string(),
         args,
@@ -1195,7 +1195,7 @@ fn a_type_parameter_does_not_capture_a_mapped_variable() {
     let record = Type::Object {
         more_indexes: Vec::new(),
         fields: BTreeMap::new(),
-        index: Some(submilli_tsc_contract::IndexSignature {
+        index: Some(submilli_front_end::IndexSignature {
             string_keyof_includes_number: false,
             key: Box::new(Type::String),
             value: Box::new(Type::TypeVar("key".to_string())),
@@ -1385,7 +1385,7 @@ fn a_parameter_with_a_default_may_be_left_out() {
                 Param {
                     name: "b".to_string(),
                     ty: Type::String,
-                    default: Some(submilli_tsc_contract::DefaultValue::String("x".to_string())),
+                    default: Some(submilli_front_end::DefaultValue::String("x".to_string())),
                     optional: false,
                     rest: false,
                 },
@@ -1520,10 +1520,10 @@ fn class_symbol(package: &str, name: &str, kind: TypeKind) -> TypeSymbol {
 }
 
 fn plain_class(
-    fields: BTreeMap<String, submilli_tsc_contract::FieldSig>,
+    fields: BTreeMap<String, submilli_front_end::FieldSig>,
     methods: BTreeMap<String, MethodSig>,
-    accessors: Vec<submilli_tsc_contract::AccessorSig>,
-    extends: Option<submilli_tsc_contract::ClassExtends>,
+    accessors: Vec<submilli_front_end::AccessorSig>,
+    extends: Option<submilli_front_end::ClassExtends>,
 ) -> TypeKind {
     TypeKind::Class {
         generics: GenericParameters::default(),
@@ -1533,7 +1533,7 @@ fn plain_class(
         method_visibility: BTreeMap::new(),
         accessors,
         constructor: Vec::new(),
-        constructor_visibility: submilli_tsc_contract::Visibility::Public,
+        constructor_visibility: submilli_front_end::Visibility::Public,
         statics: BTreeMap::new(),
         static_visibility: BTreeMap::new(),
         static_fields: BTreeMap::new(),
@@ -1545,9 +1545,9 @@ fn plain_class(
 
 #[test]
 fn a_private_accessor_is_private() {
-    let field = submilli_tsc_contract::FieldSig {
+    let field = submilli_front_end::FieldSig {
         ty: Type::Number,
-        visibility: submilli_tsc_contract::Visibility::Private,
+        visibility: submilli_front_end::Visibility::Private,
         readonly: true,
         optional: false,
         method: false,
@@ -1556,7 +1556,7 @@ fn a_private_accessor_is_private() {
     let kind = plain_class(
         BTreeMap::from([("x".to_string(), field)]),
         BTreeMap::new(),
-        vec![submilli_tsc_contract::AccessorSig::Getter {
+        vec![submilli_front_end::AccessorSig::Getter {
             name: "x".to_string(),
             ret_ty: Type::Number,
         }],
@@ -1592,7 +1592,7 @@ fn a_reference_that_would_not_resolve_is_an_unknown_type() {
                     mangled: mangled("dep", "E"),
                     package: Package("dep".to_string()),
                     name: "E".to_string(),
-                    member: Some(submilli_tsc_contract::types::EnumMember::new(
+                    member: Some(submilli_front_end::types::EnumMember::new(
                         "Missing",
                         "m".to_string(),
                         1,
@@ -1697,7 +1697,7 @@ fn a_callers_names_parse_as_the_names_they_are() {
                 more_indexes: Vec::new(),
                 fields: BTreeMap::from([(
                     odd,
-                    submilli_tsc_contract::ObjectField {
+                    submilli_front_end::ObjectField {
                         ty: Type::Number,
                         optional: false,
                         readonly: false,
@@ -1733,8 +1733,8 @@ fn parameters_and_members_name_only_themselves() {
         Type::Boolean,
     );
     if let ValueKind::Function { type_predicate, .. } = &mut is_str.kind {
-        *type_predicate = Some(submilli_tsc_contract::TypePredicate {
-            kind: submilli_tsc_contract::PredicateKind::Guard,
+        *type_predicate = Some(submilli_front_end::TypePredicate {
+            kind: submilli_front_end::PredicateKind::Guard,
             parameter_index: 1,
             asserted_type: Type::String,
         });
@@ -1801,8 +1801,8 @@ fn only_a_class_is_a_parent() {
                 BTreeMap::new(),
                 BTreeMap::new(),
                 Vec::new(),
-                Some(submilli_tsc_contract::ClassExtends {
-                    parent: submilli_tsc_contract::mangle::prelude("Map"),
+                Some(submilli_front_end::ClassExtends {
+                    parent: submilli_front_end::mangle::prelude("Map"),
                     args: vec![Type::String, Type::Number],
                 }),
             ),
@@ -1926,7 +1926,7 @@ fn imports_of_long_package_names_are_within_the_budget() {
         "Base".to_string(),
         TypeSymbol {
             name: "Base".to_string(),
-            mangled_name: submilli_tsc_contract::mangle::package_symbol("x", "m"),
+            mangled_name: submilli_front_end::mangle::package_symbol("x", "m"),
             declaration_span: Span::at(FileId(0)),
             kind: plain_class(BTreeMap::new(), BTreeMap::new(), Vec::new(), None),
         },
@@ -1943,8 +1943,8 @@ fn imports_of_long_package_names_are_within_the_budget() {
                     BTreeMap::new(),
                     BTreeMap::new(),
                     Vec::new(),
-                    Some(submilli_tsc_contract::ClassExtends::plain(
-                        submilli_tsc_contract::mangle::package_symbol("x", "m"),
+                    Some(submilli_front_end::ClassExtends::plain(
+                        submilli_front_end::mangle::package_symbol("x", "m"),
                     )),
                 ),
             ),
@@ -1970,9 +1970,9 @@ fn a_static_member_does_not_see_the_class_type_parameters() {
         generics.names.push("T".to_string());
         static_fields.insert(
             "s".to_string(),
-            submilli_tsc_contract::FieldSig {
+            submilli_front_end::FieldSig {
                 ty: Type::TypeVar("T".to_string()),
-                visibility: submilli_tsc_contract::Visibility::Public,
+                visibility: submilli_front_end::Visibility::Public,
                 readonly: true,
                 optional: false,
                 method: false,
@@ -2014,8 +2014,8 @@ fn a_predicate_names_its_own_parameter_among_equal_names() {
         Type::Boolean,
     );
     if let ValueKind::Function { type_predicate, .. } = &mut dup.kind {
-        *type_predicate = Some(submilli_tsc_contract::TypePredicate {
-            kind: submilli_tsc_contract::PredicateKind::Guard,
+        *type_predicate = Some(submilli_front_end::TypePredicate {
+            kind: submilli_front_end::PredicateKind::Guard,
             parameter_index: 1,
             asserted_type: Type::String,
         });
@@ -2153,7 +2153,7 @@ fn packages_are_ambient_modules_as_the_pin_finds_them() {
 fn an_index_typescript_cannot_index_by_relates_nothing() {
     // `{ [key: boolean]: number }`: TypeScript would drop the signature and
     // accept any value; upstream relates no value to it.
-    let index = |key: Type| submilli_tsc_contract::IndexSignature {
+    let index = |key: Type| submilli_front_end::IndexSignature {
         string_keyof_includes_number: false,
         key: Box::new(key),
         value: Box::new(Type::Number),
@@ -2369,7 +2369,7 @@ fn an_index_key_of_an_alias_indexes_by_its_body() {
     };
     let mut indexed = interface("@acme/ix", "I", &[]);
     if let TypeKind::Interface { index, .. } = &mut indexed.kind {
-        *index = Some(submilli_tsc_contract::IndexSignature {
+        *index = Some(submilli_front_end::IndexSignature {
             string_keyof_includes_number: true,
             key: Box::new(key),
             value: Box::new(Type::Number),
@@ -2776,7 +2776,7 @@ fn an_index_key_past_the_renderers_depth_is_a_limit() {
     }
     let mut indexed = interface("@acme/deepkey", "I", &[]);
     if let TypeKind::Interface { index, .. } = &mut indexed.kind {
-        *index = Some(submilli_tsc_contract::IndexSignature {
+        *index = Some(submilli_front_end::IndexSignature {
             string_keyof_includes_number: true,
             key: Box::new(key),
             value: Box::new(Type::Number),
@@ -2836,7 +2836,7 @@ fn a_recursive_alias_through_type_arguments_is_never_any() {
             more_indexes: Vec::new(),
             fields: BTreeMap::from([(
                 "v".to_string(),
-                submilli_tsc_contract::ObjectField::required(Type::TypeVar("T".to_string())),
+                submilli_front_end::ObjectField::required(Type::TypeVar("T".to_string())),
             )]),
             index: None,
         },
@@ -3241,7 +3241,7 @@ fn a_prelude_type_of_an_encoded_key_is_hidden_not_unknown() {
         .find(|declaration| declaration.package_name == "submilli:prelude")
         .unwrap();
     let mut config = interface("submilli:prelude", "my-type", &[("x", Type::Number)]);
-    config.mangled_name = submilli_tsc_contract::mangle::prelude("my-type");
+    config.mangled_name = submilli_front_end::mangle::prelude("my-type");
     prelude.types.insert("my-type".to_string(), config);
     prelude.values.insert(
         "cfg".to_string(),
@@ -3249,7 +3249,7 @@ fn a_prelude_type_of_an_encoded_key_is_hidden_not_unknown() {
             "submilli:prelude",
             "cfg",
             Type::InterfaceRef {
-                mangled: submilli_tsc_contract::mangle::prelude("my-type"),
+                mangled: submilli_front_end::mangle::prelude("my-type"),
                 package: Package::prelude(),
                 name: "my-type".to_string(),
                 args: Vec::new(),
@@ -3294,7 +3294,7 @@ fn a_parameter_does_not_capture_typeof_its_modules_enum() {
                 mangled: mangled("@acme/e2", "E"),
                 package: Package("@acme/e2".to_string()),
                 name: "E".to_string(),
-                member: Some(submilli_tsc_contract::types::EnumMember::new(
+                member: Some(submilli_front_end::types::EnumMember::new(
                     "my-key",
                     "v1".to_string(),
                     2,
@@ -3460,7 +3460,7 @@ console.log(partial, required, frozen, picked, omitted, excluded, extracted, pre
     // A caller's declaration names the prelude's: an application over a
     // type parameter (`AliasRef`) and a concrete one, labelled (`Alias`).
     let prelude_utility = |name: &str, args: Vec<Type>| Type::AliasRef {
-        mangled: submilli_tsc_contract::mangle::prelude(name),
+        mangled: submilli_front_end::mangle::prelude(name),
         package: Package::prelude(),
         name: name.to_string(),
         args,
@@ -3470,11 +3470,11 @@ console.log(partial, required, frozen, picked, omitted, excluded, extracted, pre
         fields: BTreeMap::from([
             (
                 "x".to_string(),
-                submilli_tsc_contract::ObjectField::required(Type::Number),
+                submilli_front_end::ObjectField::required(Type::Number),
             ),
             (
                 "y".to_string(),
-                submilli_tsc_contract::ObjectField::required(Type::String),
+                submilli_front_end::ObjectField::required(Type::String),
             ),
         ]),
         index: None,
@@ -3487,7 +3487,7 @@ console.log(partial, required, frozen, picked, omitted, excluded, extracted, pre
         prelude_utility("Partial", vec![Type::TypeVar("T".to_string())]),
     );
     let picked = Type::Alias {
-        mangled: submilli_tsc_contract::mangle::prelude("Pick"),
+        mangled: submilli_front_end::mangle::prelude("Pick"),
         package: Package::prelude(),
         name: "Pick".to_string(),
         args: vec![point, Type::StringLiteral("x".to_string())],
@@ -3495,7 +3495,7 @@ console.log(partial, required, frozen, picked, omitted, excluded, extracted, pre
             more_indexes: Vec::new(),
             fields: BTreeMap::from([(
                 "x".to_string(),
-                submilli_tsc_contract::ObjectField::required(Type::Number),
+                submilli_front_end::ObjectField::required(Type::Number),
             )]),
             index: None,
         }),
@@ -3708,7 +3708,7 @@ fn keyof_and_an_indexed_access_bind_as_typescript_reads_them() {
         more_indexes: Vec::new(),
         fields: BTreeMap::from([(
             "a".to_string(),
-            submilli_tsc_contract::ObjectField::required(Type::Number),
+            submilli_front_end::ObjectField::required(Type::Number),
         )]),
         index: None,
     };
@@ -3826,13 +3826,13 @@ fn only_the_preludes_utility_identity_of_typescripts_arity_is_typescripts_text()
         "const p: Partial<number> = { a: 1 };\nconsole.log(p);\n",
         |prelude| {
             if let Some(symbol) = prelude.types.get_mut("Partial") {
-                symbol.mangled_name = submilli_tsc_contract::mangle::prelude("MyPartial");
+                symbol.mangled_name = submilli_front_end::mangle::prelude("MyPartial");
                 if let TypeKind::Alias { ty, .. } = &mut symbol.kind {
                     *ty = Type::Object {
                         more_indexes: Vec::new(),
                         fields: BTreeMap::from([(
                             "a".to_string(),
-                            submilli_tsc_contract::ObjectField::required(Type::Number),
+                            submilli_front_end::ObjectField::required(Type::Number),
                         )]),
                         index: None,
                     };

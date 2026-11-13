@@ -30,12 +30,12 @@ use std::cell::{Cell, OnceCell};
 use std::collections::BTreeMap;
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use submilli_tsc_contract::compiler_error::CompilerFailure;
-use submilli_tsc_contract::typed_ast::{
+use submilli_front_end::compiler_error::CompilerFailure;
+use submilli_front_end::typed_ast::{
     TypedInterfaceDecl, TypedInterfaceMember, TypedNumberEnumDecl, TypedNumberEnumMember,
     TypedParam, TypedStringEnumDecl, TypedStringEnumMember, TypedTypeAliasDecl, TypedTypeDecl,
 };
-use submilli_tsc_contract::{
+use submilli_front_end::{
     Dispatch, GenericParameters, Ident, IndexSignature, MangledName, MethodSig, Param, PropertySig,
     Span, Type, TypeKind, TypeSymbol, mangle,
 };
@@ -51,7 +51,7 @@ use crate::prelude::{
 };
 use crate::scanner_util::get_token_pos_of_node;
 use crate::sources::{Files, literal_text, text_of};
-use submilli_tsc_contract::type_size::TypeTooLarge;
+use submilli_front_end::type_size::TypeTooLarge;
 
 /// The kind of a type the script declares.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -857,7 +857,7 @@ fn script_types_named(script: &ScriptTypes, entry: &TypeSymbol) -> Vec<usize> {
         {
             named.push(index);
         }
-        submilli_tsc_contract::type_size::for_each_child(ty, |child| pending.push(child));
+        submilli_front_end::type_size::for_each_child(ty, |child| pending.push(child));
     }
     named
 }
@@ -877,7 +877,7 @@ fn names_one_of(ty: &Type, names: &rustc_hash::FxHashSet<&MangledName>) -> bool 
         {
             return true;
         }
-        submilli_tsc_contract::type_size::for_each_child(ty, |child| pending.push(child));
+        submilli_front_end::type_size::for_each_child(ty, |child| pending.push(child));
     }
     false
 }
@@ -930,7 +930,7 @@ fn first_without_root(refused: &[Option<Refusal<'_>>]) -> Option<usize> {
 /// An internal failure of the lowering of the script's types.
 fn internal(message: &str) -> CompilerFailure {
     CompilerFailure::Internal {
-        stage: submilli_tsc_contract::compiler_error::CompilerStage::Infer,
+        stage: submilli_front_end::compiler_error::CompilerStage::Infer,
         span: None,
         message: format!("lowering: {message}"),
     }
@@ -1563,7 +1563,7 @@ impl Lowerer<'_, '_> {
                             signature.string_keyof_includes_number = true;
                             signature
                         };
-                        submilli_tsc_contract::split_index_signatures(
+                        submilli_front_end::split_index_signatures(
                             index
                                 .into_iter()
                                 .chain(more_indexes)
@@ -2334,7 +2334,7 @@ impl Lowerer<'_, '_> {
                 index
             }
         };
-        let package = submilli_tsc_contract::Package(self.package_name().to_string());
+        let package = submilli_front_end::Package(self.package_name().to_string());
         let synthesized = self.synthesized.get(index)?;
         Some(Type::alias_ref(
             package,
@@ -2545,10 +2545,10 @@ fn with_arguments(
         ));
     }
     // A defence: the body was lowered within the type depth.
-    if depth > submilli_tsc_contract::compiler_limits::MAX_TYPE_DEPTH {
+    if depth > submilli_front_end::compiler_limits::MAX_TYPE_DEPTH {
         return Err(TypeTooLarge::Depth);
     }
-    submilli_tsc_contract::type_size::map_children(ty, |child| {
+    submilli_front_end::type_size::map_children(ty, |child| {
         with_arguments(child, arguments, depth.saturating_add(1))
     })
 }
@@ -2565,7 +2565,7 @@ fn synthesized_named(ty: &Type, index_of: &FxHashMap<MangledName, usize>) -> Vec
         {
             named.push(*index);
         }
-        submilli_tsc_contract::type_size::for_each_child(ty, |child| pending.push(child));
+        submilli_front_end::type_size::for_each_child(ty, |child| pending.push(child));
     }
     named
 }

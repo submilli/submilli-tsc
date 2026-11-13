@@ -254,6 +254,7 @@ fn checkpoint(ast: &Ast, stage: CompilerStage) -> Result<(), ProgramFailure> {
         let failure = fatal.into_compiler_failure(stage);
         let span = match &failure {
             CompilerFailure::Limit { span, .. } | CompilerFailure::Internal { span, .. } => *span,
+            CompilerFailure::Unavailable { .. } => None,
         };
         ProgramFailure {
             location: span.and_then(|span| locate(ast, span)),

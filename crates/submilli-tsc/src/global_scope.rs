@@ -73,16 +73,16 @@ mod runtime;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use submilli_tsc_contract::compiler_error::{CompilerFailure, CompilerStage};
-use submilli_tsc_contract::mangle::PRELUDE_PACKAGE;
-use submilli_tsc_contract::{ModulePath, PackageDeclaration};
+use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};
+use submilli_front_end::mangle::PRELUDE_PACKAGE;
+use submilli_front_end::{ModulePath, PackageDeclaration};
 use submilli_tsc_core::options::SubmilliScope;
 
 pub(crate) use entries::{Entries, Entry, Key, Meaning, Symbol, path_of};
 pub(crate) use internal::{CHECKER_ONLY, PLACEHOLDER_PREFIX};
 pub(crate) use names::RESERVED_PREFIX;
 pub(crate) use render::viewed_collection;
-pub(crate) use runtime::{RuntimeDeclarations, stdlib};
+pub(crate) use runtime::RuntimeDeclarations;
 
 use render::{HOST_PACKAGES, ModuleForm, Renderer};
 
@@ -371,7 +371,7 @@ impl<'d> GlobalScope<'d> {
 /// relative specifier (`./x`, `../x`) as a module of the package, and the
 /// pin never resolves an empty one.
 fn is_importable_name(name: &str) -> bool {
-    !name.is_empty() && !submilli_tsc_contract::source::is_relative_specifier(name)
+    !name.is_empty() && !submilli_front_end::source::is_relative_specifier(name)
 }
 
 /// Whether the pin finds an ambient module declared as `name`: not empty,

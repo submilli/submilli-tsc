@@ -16,16 +16,18 @@
     clippy::float_cmp
 )]
 
+mod common;
+
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
-use submilli_tsc::compile::typecheck_to_typed_ast;
-use submilli_tsc_contract::typed_ast::{
+use common::typecheck_to_typed_ast;
+use submilli_front_end::typed_ast::{
     InterfaceNarrowingTest, TypedInterfaceDecl, TypedInterfaceMember, TypedTypeAliasDecl,
     TypedTypeDecl,
 };
-use submilli_tsc_contract::types::{EnumMember, LiteralF64, TupleType};
-use submilli_tsc_contract::{
+use submilli_front_end::types::{EnumMember, LiteralF64, TupleType};
+use submilli_front_end::{
     FieldNarrowingTest, FileId, IndexSignature, MangledName, ObjectField, Package, Type, TypedAst,
     TypedExprKind, mangle,
 };
@@ -161,7 +163,7 @@ fn expressions(typed_ast: &TypedAst) -> Vec<(TypedExprKind, Type)> {
 }
 
 /// The text of `source` at a declaration's name.
-fn text_at(source: &str, span: submilli_tsc_contract::Span) -> &str {
+fn text_at(source: &str, span: submilli_front_end::Span) -> &str {
     &source[span.start as usize..span.end as usize]
 }
 
@@ -1046,7 +1048,7 @@ fn script_aliases(ty: &Type, into: &mut BTreeSet<String>) {
         {
             into.insert(name.clone());
         }
-        submilli_tsc_contract::type_size::for_each_child(ty, |child| pending.push(child));
+        submilli_front_end::type_size::for_each_child(ty, |child| pending.push(child));
     }
 }
 
@@ -1531,7 +1533,7 @@ fn a_generic_synthesized_alias_is_passed_its_parameters_in_a_labels_arguments() 
             assert_eq!(args.len(), *count, "{name}");
             checked += 1;
         }
-        submilli_tsc_contract::type_size::for_each_child(ty, |child| pending.push(child));
+        submilli_front_end::type_size::for_each_child(ty, |child| pending.push(child));
     }
     assert!(checked > 0);
 }
@@ -1573,7 +1575,7 @@ fn synthesized_aliases_are_settled(typed_ast: &TypedAst) {
         {
             assert_eq!(args.len(), alias.generics.len(), "{name}: {ty:?}");
         }
-        submilli_tsc_contract::type_size::for_each_child(ty, |child| pending.push(child));
+        submilli_front_end::type_size::for_each_child(ty, |child| pending.push(child));
     }
     for alias in synthesized.values() {
         let mut names = Vec::new();
@@ -1582,7 +1584,7 @@ fn synthesized_aliases_are_settled(typed_ast: &TypedAst) {
             if let Type::TypeVar(name) = ty {
                 names.push(name.clone());
             }
-            submilli_tsc_contract::type_size::for_each_child(ty, |child| pending.push(child));
+            submilli_front_end::type_size::for_each_child(ty, |child| pending.push(child));
         }
         assert!(
             names.iter().all(|name| alias.generics.names.contains(name)),
@@ -1707,7 +1709,7 @@ fn an_alias_applied_where_its_union_was_made_elsewhere_names_no_parameter_of_the
                 let mut pending = vec![&param.ty];
                 while let Some(ty) = pending.pop() {
                     assert!(!matches!(ty, Type::TypeVar(_)), "{source}\n{:?}", param.ty);
-                    submilli_tsc_contract::type_size::for_each_child(ty, |child| {
+                    submilli_front_end::type_size::for_each_child(ty, |child| {
                         pending.push(child);
                     });
                 }
@@ -1994,9 +1996,9 @@ fn a_lifted_parameters_bound_of_no_lowering_is_the_functions_one_error() {
 
 #[test]
 fn a_property_read_through_a_generic_interface_at_a_type_parameter_lowers() {
-    // Upstream's codegen at the pin rejects the tree (I-128, row
-    // `generic-interface-at-parameter`): the plain field reads, of the
-    // members' types at `U`.
+    // The plain field reads, of the members' types at `U`, which upstream's
+    // codegen runs since SUB-2288's fix (row
+    // `generic-interface-at-parameter`; parity script 168).
     let source = "interface N<T> {\n  v: T;\n  w: number;\n}\nfunction f<U>(n: N<U>): number {\n  return n.w;\n}\nfunction g<U>(n: N<U>): U {\n  return n.v;\n}\nfunction main(): number {\n  return 0;\n}\n";
     let typed_ast = lowered(source);
     let reads: Vec<Type> = expressions(&typed_ast)
@@ -2053,7 +2055,7 @@ fn an_interfaces_declaration_stores_its_index_signatures_as_its_test_does() {
             .iter()
             .all(|index| index.string_keyof_includes_number)
     );
-    let (index, more) = submilli_tsc_contract::split_index_signatures(declared.clone());
+    let (index, more) = submilli_front_end::split_index_signatures(declared.clone());
     assert_eq!(stored(&index, &more), declared);
     assert_eq!(stored(&test.index, &test.more_indexes), declared);
 }

@@ -1,14 +1,15 @@
-//! This compiler's syntax tree at the API, where upstream passes its `Ast`
-//! (CD-001, approved): what `ParsedScript` holds and what the `infer` entry
-//! points take.
+//! This compiler's syntax tree of one source, which `TscFrontEnd`'s parsed
+//! script holds and the `infer` entry points take where the engine's own
+//! inference takes its `Ast`.
 //!
 //! A parsed file belongs to the `Ast` of the program that parsed it, which
 //! is not `Send` and goes with its program (`docs/architecture.md`), while
-//! a parsed script moves between threads (the runtime parses on a request
-//! thread and compiles on a compiler thread). So the tree a caller holds is
-//! the parse's result: the file, the source it was parsed from and the
-//! module specifiers of its imports; the program that checks it parses the
-//! source again, which gives the same tree (D-093).
+//! a parsed script moves between threads (the engine parses on a request
+//! thread and compiles on a compiler thread; the trait's `ParsedScript` is
+//! `Send`). So the tree a caller holds is the parse's result: the file, the
+//! source it was parsed from and the module specifiers it references; the
+//! program that checks it parses the source again, which gives the same
+//! tree (D-093).
 
 #![deny(
     clippy::unwrap_used,
@@ -28,9 +29,9 @@
     clippy::cast_precision_loss
 )]
 
-use submilli_tsc_contract::compiler_error::{CompileError, CompilerStage};
-use submilli_tsc_contract::source::SourceError;
-use submilli_tsc_contract::{Diagnostic, FileId, Span};
+use submilli_front_end::compiler_error::CompileError;
+use submilli_front_end::source::SourceError;
+use submilli_front_end::{Diagnostic, FileId, Span};
 
 /// A source file parsed by this compiler.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,7 +53,7 @@ impl SyntaxTree {
         source: &str,
         file: FileId,
     ) -> Result<(SyntaxTree, Vec<Diagnostic>), CompileError> {
-        crate::compile_thread::run("submilli-tsc-parse", CompilerStage::Parse, || {
+        crate::compile_thread::run("submilli-tsc-parse", || {
             crate::front_end::parse(source, file)
         })
         .unwrap_or_else(|failure| Err(failure.into()))
@@ -76,7 +77,8 @@ impl SyntaxTree {
         &self.source
     }
 
-    /// The module specifiers of the top-level import declarations, in order.
+    /// The module specifiers the source references, in source order (the
+    /// pin's collected module references, `front_end::parse`).
     pub(crate) fn imports(&self) -> &[String] {
         &self.imports
     }

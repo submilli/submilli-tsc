@@ -1,8 +1,9 @@
-//! The runtime's own declarations, which the entry points of `compile`
-//! check with (upstream's `front_end_with_transitive` passes the prelude and
-//! host lists of `cached_runtime_package_declarations()` and
-//! `stdlib_package_declarations()` to inference): upstream's values at the
-//! contract pin, serialized as serde JSON in `declarations/` (one file
+//! The runtime's own declarations, which the command line checks with (as
+//! the engine's callers pass the prelude and host lists of
+//! `cached_runtime_package_declarations()` and
+//! `stdlib_package_declarations()` to a front end; `TscFrontEnd` checks with
+//! the declarations a request supplies): upstream's values at the contract
+//! pin, serialized as serde JSON in `declarations/` (one file
 //! each, in upstream's order), embedded here and read on each compile. The
 //! parity harness regenerates the files and fails when they differ from
 //! upstream's (`tests/runtime_declarations.rs`, D-104).
@@ -11,8 +12,8 @@
 //! `submilli:mcp`, `submilli:tools`, the second `submilli:number`), is
 //! codegen's: inference never sees it, so it is not here (D-104).
 
-use submilli_tsc_contract::PackageDeclaration;
-use submilli_tsc_contract::compiler_error::{CompilerFailure, CompilerStage};
+use submilli_front_end::PackageDeclaration;
+use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};
 
 /// The JSON of `submilli:prelude`.
 const PRELUDE: &str = include_str!("../../declarations/prelude/00-submilli-prelude.json");
@@ -25,20 +26,21 @@ const HOST: [&str; 2] = [
 
 /// The JSON of the core standard library, in upstream's order (alphabetical;
 /// upstream's codegen relies on it).
-const STDLIB: [&str; 13] = [
+const STDLIB: [&str; 14] = [
     include_str!("../../declarations/stdlib/00-submilli-code.json"),
-    include_str!("../../declarations/stdlib/01-submilli-crypto.json"),
-    include_str!("../../declarations/stdlib/02-submilli-embedding.json"),
-    include_str!("../../declarations/stdlib/03-submilli-fs.json"),
-    include_str!("../../declarations/stdlib/04-submilli-git.json"),
-    include_str!("../../declarations/stdlib/05-submilli-http.json"),
-    include_str!("../../declarations/stdlib/06-submilli-llm.json"),
-    include_str!("../../declarations/stdlib/07-submilli-secrets.json"),
-    include_str!("../../declarations/stdlib/08-submilli-security.json"),
-    include_str!("../../declarations/stdlib/09-submilli-session.json"),
-    include_str!("../../declarations/stdlib/10-submilli-url.json"),
-    include_str!("../../declarations/stdlib/11-submilli-uuid.json"),
-    include_str!("../../declarations/stdlib/12-submilli-variables.json"),
+    include_str!("../../declarations/stdlib/01-submilli-cost.json"),
+    include_str!("../../declarations/stdlib/02-submilli-crypto.json"),
+    include_str!("../../declarations/stdlib/03-submilli-embedding.json"),
+    include_str!("../../declarations/stdlib/04-submilli-fs.json"),
+    include_str!("../../declarations/stdlib/05-submilli-git.json"),
+    include_str!("../../declarations/stdlib/06-submilli-http.json"),
+    include_str!("../../declarations/stdlib/07-submilli-llm.json"),
+    include_str!("../../declarations/stdlib/08-submilli-secrets.json"),
+    include_str!("../../declarations/stdlib/09-submilli-security.json"),
+    include_str!("../../declarations/stdlib/10-submilli-session.json"),
+    include_str!("../../declarations/stdlib/11-submilli-url.json"),
+    include_str!("../../declarations/stdlib/12-submilli-uuid.json"),
+    include_str!("../../declarations/stdlib/13-submilli-variables.json"),
 ];
 
 /// The runtime's declarations of one compile, owned by it.
@@ -73,24 +75,14 @@ impl RuntimeDeclarations {
         })
     }
 
-    /// The declarations upstream's `compile` entry points infer with: the
-    /// prelude, the host packages and the standard library, in that order.
+    /// The declarations a script is checked with: the prelude, the host
+    /// packages and the standard library, in that order.
     pub(crate) fn packages(&self) -> Vec<&PackageDeclaration> {
         std::iter::once(&self.prelude)
             .chain(&self.host)
             .chain(&self.stdlib)
             .collect()
     }
-}
-
-/// The core standard library alone, in upstream's order
-/// (`stdlib_package_declarations()`).
-///
-/// # Errors
-///
-/// As [`RuntimeDeclarations::read`].
-pub(crate) fn stdlib() -> Result<Vec<PackageDeclaration>, CompilerFailure> {
-    STDLIB.iter().map(|json| parse(json)).collect()
 }
 
 fn parse(json: &str) -> Result<PackageDeclaration, CompilerFailure> {
@@ -143,13 +135,13 @@ mod tests {
             .map(|declaration| declaration.package_name.as_str())
             .collect();
         assert_eq!(host, ["submilli:number", "submilli:temporal"]);
-        let names: Vec<String> = stdlib()
-            .unwrap()
-            .into_iter()
-            .map(|declaration| declaration.package_name)
+        let names: Vec<&str> = runtime
+            .stdlib
+            .iter()
+            .map(|declaration| declaration.package_name.as_str())
             .collect();
-        assert_eq!(names.len(), 13);
+        assert_eq!(names.len(), 14);
         assert!(names.windows(2).all(|pair| pair[0] < pair[1]), "{names:?}");
-        assert_eq!(runtime.packages().len(), 16);
+        assert_eq!(runtime.packages().len(), 17);
     }
 }

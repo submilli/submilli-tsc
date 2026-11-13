@@ -68,13 +68,15 @@ Before changing code, read:
   (`~/git/submilli/spec.md`) and code (`~/git/submilli-public`) are evidence
   of what the back end runs, not a reference for what the language accepts
   or means (D-173 supersedes D-007 there).
-- **Runtime contract:** the compiler API, `PackageDeclaration`, `TypedAst` and
-  the types they carry, as defined by `~/git/submilli-public` at the pinned
-  commit ("upstream" in `docs/contract-divergences.md`) and described in
-  `docs/runtime-contract.md`. This repository keeps its own copy and does not
-  depend on upstream in product code (D-022), but stays as true to it as
-  possible: every divergence from upstream needs the operator's approval (see
-  the decision policy).
+- **Runtime contract:** the `FrontEnd` trait, `PackageDeclaration`,
+  `TypedAst` and the types they carry: upstream's crate `submilli-front-end`
+  (`~/git/submilli-public`, "upstream" in `docs/contract-divergences.md`) at
+  the pinned commit, described in `docs/runtime-contract.md`. Product code
+  depends on that crate as a git dependency at the pin (D-224, superseding
+  D-022's mirror) and implements its trait (`TscFrontEnd`); no product crate
+  depends on the engine. Every divergence from upstream's contract needs the
+  operator's approval (see the decision policy), and a shape difference is a
+  change to upstream's crate.
 
 The reference checkouts are read-only data. Read them; never build or run
 them from this repository's tooling, and never edit them.

@@ -11,8 +11,8 @@
 
 use std::collections::BTreeMap;
 
-use submilli_tsc_contract::types::TupleType;
-use submilli_tsc_contract::{
+use submilli_front_end::types::TupleType;
+use submilli_front_end::{
     IndexSignature, ObjectField, PredicateKind, Type, TypePredicate, split_index_signatures,
 };
 

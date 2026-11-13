@@ -13,7 +13,7 @@
 
 use std::collections::BTreeMap;
 
-use submilli_tsc_contract::{NamespaceSymbol, TypeSymbol, ValueSymbol};
+use submilli_front_end::{NamespaceSymbol, TypeSymbol, ValueSymbol};
 
 use crate::ast::Ast;
 use crate::prelude::{Node, SyntaxKind};

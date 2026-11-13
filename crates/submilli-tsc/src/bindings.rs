@@ -35,8 +35,8 @@
 
 use std::collections::BTreeSet;
 
-use submilli_tsc_contract::compiler_error::CompilerFailure;
-use submilli_tsc_contract::{Diagnostic, Severity};
+use submilli_front_end::compiler_error::CompilerFailure;
+use submilli_front_end::{Diagnostic, Severity};
 use submilli_tsc_core::options::SubmilliScope;
 
 use crate::ast::{Ast, is_namespace_import};

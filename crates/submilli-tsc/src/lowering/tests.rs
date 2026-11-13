@@ -8,11 +8,11 @@
     clippy::indexing_slicing
 )]
 
-use submilli_tsc_contract::typed_ast::{
+use submilli_front_end::typed_ast::{
     FieldNarrowingTest, GlobalKind, TypedExpr, TypedExprKind, TypedFunction, TypedGlobal,
     TypedParam, TypedStmt, TypedStmtKind,
 };
-use submilli_tsc_contract::{
+use submilli_front_end::{
     ExprId, FileId, GenericParameters, Ident, MangledName, Span, StmtId, Type, TypedAst,
 };
 use submilli_tsc_core::options::Profile;
@@ -77,7 +77,7 @@ fn facts(
         let root = crate::sources::Files::of(
             program,
             &modules,
-            submilli_tsc_contract::compiler_error::CompilerStage::Infer,
+            submilli_front_end::compiler_error::CompilerStage::Infer,
         )
         .unwrap()
         .roots()
@@ -122,7 +122,7 @@ fn resolved_type_arguments(source: &str, text: &str) -> Option<usize> {
         let root = crate::sources::Files::of(
             program,
             &modules,
-            submilli_tsc_contract::compiler_error::CompilerStage::Infer,
+            submilli_front_end::compiler_error::CompilerStage::Infer,
         )
         .unwrap()
         .roots()
@@ -282,9 +282,9 @@ fn a_narrowed_read_records_a_type_other_than_its_declared_one() {
 #[expect(clippy::type_complexity, reason = "a test helper's whole outcome")]
 fn lowered_with_externals(
     source: &str,
-    extra: &[submilli_tsc_contract::PackageDeclaration],
+    extra: &[submilli_front_end::PackageDeclaration],
 ) -> (
-    Result<Result<(TypedAst, Externals), Vec<submilli_tsc_contract::Diagnostic>>, String>,
+    Result<Result<(TypedAst, Externals), Vec<submilli_front_end::Diagnostic>>, String>,
     super::script::Work,
 ) {
     lowered_asking(source, extra, &Asking::default())
@@ -294,17 +294,17 @@ fn lowered_with_externals(
 #[derive(Default)]
 pub(super) struct Asking<'p> {
     /// The prelude, in the place of the runtime's.
-    pub(super) prelude: Option<&'p submilli_tsc_contract::PackageDeclaration>,
+    pub(super) prelude: Option<&'p submilli_front_end::PackageDeclaration>,
 }
 
 /// [`lowered_with_externals`], finding the maps as `asking` says.
 #[expect(clippy::type_complexity, reason = "a test helper's whole outcome")]
 pub(super) fn lowered_asking(
     source: &str,
-    extra: &[submilli_tsc_contract::PackageDeclaration],
+    extra: &[submilli_front_end::PackageDeclaration],
     asking: &Asking<'_>,
 ) -> (
-    Result<Result<(TypedAst, Externals), Vec<submilli_tsc_contract::Diagnostic>>, String>,
+    Result<Result<(TypedAst, Externals), Vec<submilli_front_end::Diagnostic>>, String>,
     super::script::Work,
 ) {
     let modules = [SourceModule {
@@ -332,7 +332,7 @@ pub(super) fn lowered_asking(
         let files = crate::sources::Files::of(
             program,
             &modules,
-            submilli_tsc_contract::compiler_error::CompilerStage::Infer,
+            submilli_front_end::compiler_error::CompilerStage::Infer,
         )
         .unwrap();
         let root = files.roots().next().unwrap();
@@ -369,7 +369,7 @@ fn ident(name: &str) -> Ident {
 }
 
 fn name(text: &str) -> MangledName {
-    submilli_tsc_contract::mangle::package_symbol("main", text)
+    submilli_front_end::mangle::package_symbol("main", text)
 }
 
 /// An expression of `kind` and `ty`, with the runtime test and the shape
@@ -379,7 +379,7 @@ fn expr(typed_ast: &mut TypedAst, kind: TypedExprKind, ty: Type) -> ExprId {
         .runtime_type_tests
         .entry(ty.peel().clone())
         .or_insert_with(|| FieldNarrowingTest::Shape(ty.peel().clone()));
-    if let Some(shape) = submilli_tsc_contract::Shape::from_type(&ty)
+    if let Some(shape) = submilli_front_end::Shape::from_type(&ty)
         && !typed_ast.shapes.contains(&shape)
     {
         typed_ast.shapes.push(shape);
@@ -472,14 +472,17 @@ fn defect(typed_ast: &TypedAst) -> String {
 fn defect_with(typed_ast: &TypedAst, externals: &Externals) -> String {
     match super::validate::validate(typed_ast, externals) {
         Ok(()) => "valid".to_string(),
-        Err(submilli_tsc_contract::compiler_error::CompilerFailure::Internal {
-            message, ..
-        }) => message
-            .strip_prefix("lowering: the typed AST is invalid: ")
-            .unwrap_or(&message)
-            .to_string(),
-        Err(submilli_tsc_contract::compiler_error::CompilerFailure::Limit { .. }) => {
+        Err(submilli_front_end::compiler_error::CompilerFailure::Internal { message, .. }) => {
+            message
+                .strip_prefix("lowering: the typed AST is invalid: ")
+                .unwrap_or(&message)
+                .to_string()
+        }
+        Err(submilli_front_end::compiler_error::CompilerFailure::Limit { .. }) => {
             "limit".to_string()
+        }
+        Err(submilli_front_end::compiler_error::CompilerFailure::Unavailable { message }) => {
+            format!("unavailable: {message}")
         }
     }
 }
@@ -517,7 +520,7 @@ fn a_tree_of_every_produced_kind_is_valid() {
         let sum = expr(
             t,
             TypedExprKind::Binary {
-                op: submilli_tsc_contract::BinOp::Add,
+                op: submilli_front_end::BinOp::Add,
                 lhs: read,
                 rhs: param,
             },
@@ -560,7 +563,7 @@ fn a_tree_of_every_produced_kind_is_valid() {
         let negated = expr(
             t,
             TypedExprKind::Unary {
-                op: submilli_tsc_contract::UnOp::Neg,
+                op: submilli_front_end::UnOp::Neg,
                 operand: global,
             },
             Type::Number,
@@ -758,7 +761,7 @@ fn each_defect_is_found() {
         let unary = expr(
             t,
             TypedExprKind::Unary {
-                op: submilli_tsc_contract::UnOp::Neg,
+                op: submilli_front_end::UnOp::Neg,
                 operand: late,
             },
             Type::Number,
@@ -794,7 +797,7 @@ fn each_defect_is_found() {
         let sum = expr(
             t,
             TypedExprKind::Binary {
-                op: submilli_tsc_contract::BinOp::Add,
+                op: submilli_front_end::BinOp::Add,
                 lhs: one,
                 rhs: one,
             },
@@ -873,7 +876,7 @@ fn a_tree_taller_than_the_lowering_allows_is_a_defect() {
             value = expr(
                 t,
                 TypedExprKind::Unary {
-                    op: submilli_tsc_contract::UnOp::Neg,
+                    op: submilli_front_end::UnOp::Neg,
                     operand: value,
                 },
                 Type::Number,
@@ -895,7 +898,7 @@ fn a_tree_taller_than_the_lowering_allows_is_a_defect() {
 // ----------------------------------------------------------------------
 
 fn prelude(text: &str) -> MangledName {
-    submilli_tsc_contract::mangle::prelude(text)
+    submilli_front_end::mangle::prelude(text)
 }
 
 /// The values, functions and methods of the global scope the trees below
@@ -946,7 +949,7 @@ fn rest_array(t: &mut TypedAst, elements: Vec<ExprId>) -> ExprId {
         TypedExprKind::ArrayLiteral {
             elements: elements
                 .into_iter()
-                .map(submilli_tsc_contract::typed_ast::TypedArrayElement::Value)
+                .map(submilli_front_end::typed_ast::TypedArrayElement::Value)
                 .collect(),
             element_ty: Type::Unknown,
         },
@@ -1005,7 +1008,7 @@ fn defect_of(value: impl FnOnce(&mut TypedAst) -> ExprId) -> String {
 
 #[test]
 fn a_tree_of_every_kind_of_the_global_scope_is_valid() {
-    use submilli_tsc_contract::typed_ast::{GenericArgument, Intrinsic, TypedChainPart};
+    use submilli_front_end::typed_ast::{GenericArgument, Intrinsic, TypedChainPart};
     let typed_ast = tree(|t| {
         // `console.log("s", 1)`: the rest arguments packed.
         let receiver = console(t);
@@ -1014,8 +1017,8 @@ fn a_tree_of_every_kind_of_the_global_scope_is_valid() {
         t.record_authored_arguments(
             span(),
             vec![
-                submilli_tsc_contract::typed_ast::TypedArrayElement::Value(text),
-                submilli_tsc_contract::typed_ast::TypedArrayElement::Value(one),
+                submilli_front_end::typed_ast::TypedArrayElement::Value(text),
+                submilli_front_end::typed_ast::TypedArrayElement::Value(one),
             ],
         );
         let logged = log(t, receiver, vec![packed]);
@@ -1228,7 +1231,7 @@ fn a_tree_of_every_kind_of_the_global_scope_is_valid() {
 
 #[test]
 fn each_defect_of_a_node_of_the_global_scope_is_found() {
-    use submilli_tsc_contract::typed_ast::{
+    use submilli_front_end::typed_ast::{
         GenericArgument, Intrinsic, TypedArrayElement, TypedChainPart,
     };
     let generic_cast = |t: &mut TypedAst,
@@ -1498,8 +1501,8 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
     );
     // No call has a type predicate: the lowering refuses a type guard.
     let predicate = || {
-        Some(Box::new(submilli_tsc_contract::TypePredicate {
-            kind: submilli_tsc_contract::PredicateKind::Guard,
+        Some(Box::new(submilli_front_end::TypePredicate {
+            kind: submilli_front_end::PredicateKind::Guard,
             parameter_index: 0,
             asserted_type: Type::String,
         }))
@@ -1516,8 +1519,7 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
                 },
                 Type::Number,
             )
-        })
-            as fn(&mut TypedAst, Option<Box<submilli_tsc_contract::TypePredicate>>) -> ExprId,
+        }) as fn(&mut TypedAst, Option<Box<submilli_front_end::TypePredicate>>) -> ExprId,
         |t, type_predicate| {
             let one = number(t);
             expr(
@@ -1780,7 +1782,7 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
             expr(
                 t,
                 TypedExprKind::Unary {
-                    op: submilli_tsc_contract::UnOp::Neg,
+                    op: submilli_front_end::UnOp::Neg,
                     operand: array,
                 },
                 Type::Number,
@@ -2124,7 +2126,7 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
             change(&mut typed_ast, numbers());
             typed_ast
                 .shapes
-                .extend(submilli_tsc_contract::Shape::from_type(&numbers()));
+                .extend(submilli_front_end::Shape::from_type(&numbers()));
             defect_with(&typed_ast, &externals())
         };
         (no_shape, with_shape)
@@ -2155,7 +2157,7 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
         if with_shape {
             typed_ast
                 .shapes
-                .extend(submilli_tsc_contract::Shape::from_type(&Type::Union(vec![
+                .extend(submilli_front_end::Shape::from_type(&Type::Union(vec![
                     Type::Number,
                     Type::Undefined,
                 ])));
@@ -2197,7 +2199,7 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
             expr(
                 t,
                 TypedExprKind::Binary {
-                    op: submilli_tsc_contract::BinOp::Add,
+                    op: submilli_front_end::BinOp::Add,
                     lhs: access,
                     rhs: one,
                 },
@@ -2363,7 +2365,7 @@ fn an_interfaces_test_is_built_once_per_reference() {
     let mut generic = package.types["Tool"].clone();
     generic.name = "Box".to_string();
     generic.mangled_name = kit_name("Box");
-    if let submilli_tsc_contract::TypeKind::Interface { generics, .. } = &mut generic.kind {
+    if let submilli_front_end::TypeKind::Interface { generics, .. } = &mut generic.kind {
         *generics = GenericParameters::unconstrained(vec!["T".to_string()]);
     }
     package.types.insert("Box".to_string(), generic);
@@ -2409,17 +2411,17 @@ fn the_lowering_tells_the_validator_how_each_property_is_read() {
 const KIT: &str = "@acme/kit";
 
 fn kit_name(text: &str) -> MangledName {
-    submilli_tsc_contract::mangle::package_symbol(KIT, text)
+    submilli_front_end::mangle::package_symbol(KIT, text)
 }
 
 fn kit_value(
     text: &str,
     mangled_name: MangledName,
-    kind: submilli_tsc_contract::ValueKind,
-) -> (String, submilli_tsc_contract::ValueSymbol) {
+    kind: submilli_front_end::ValueKind,
+) -> (String, submilli_front_end::ValueSymbol) {
     (
         text.to_string(),
-        submilli_tsc_contract::ValueSymbol {
+        submilli_front_end::ValueSymbol {
             name: text.to_string(),
             mangled_name,
             declaration_span: Span::at(FileId(0)),
@@ -2429,10 +2431,10 @@ fn kit_value(
 }
 
 fn kit_function(
-    params: Vec<submilli_tsc_contract::Param>,
+    params: Vec<submilli_front_end::Param>,
     ret: Type,
-) -> submilli_tsc_contract::ValueKind {
-    submilli_tsc_contract::ValueKind::Function {
+) -> submilli_front_end::ValueKind {
+    submilli_front_end::ValueKind::Function {
         generics: GenericParameters::default(),
         params,
         ret,
@@ -2441,13 +2443,13 @@ fn kit_function(
     }
 }
 
-fn kit_const(ty: Type) -> submilli_tsc_contract::ValueKind {
-    submilli_tsc_contract::ValueKind::Const { ty, doc: None }
+fn kit_const(ty: Type) -> submilli_front_end::ValueKind {
+    submilli_front_end::ValueKind::Const { ty, doc: None }
 }
 
 /// A method of no parameter that returns `ret`.
-fn returning(ret: Type) -> submilli_tsc_contract::MethodSig {
-    submilli_tsc_contract::MethodSig {
+fn returning(ret: Type) -> submilli_front_end::MethodSig {
+    submilli_front_end::MethodSig {
         overloads: Vec::new(),
         optional: false,
         generics: GenericParameters::default(),
@@ -2465,18 +2467,18 @@ fn kit_interface(
     text: &str,
     mangled_name: MangledName,
     tag: Type,
-    dispatch: submilli_tsc_contract::Dispatch,
-) -> ((String, submilli_tsc_contract::TypeSymbol), Type) {
-    let run = submilli_tsc_contract::MethodSig {
+    dispatch: submilli_front_end::Dispatch,
+) -> ((String, submilli_front_end::TypeSymbol), Type) {
+    let run = submilli_front_end::MethodSig {
         overloads: Vec::new(),
         optional: false,
         generics: GenericParameters::default(),
-        params: vec![submilli_tsc_contract::Param::new("n", Type::Number)],
+        params: vec![submilli_front_end::Param::new("n", Type::Number)],
         ret: Type::Number,
         predicate: None,
         doc: None,
     };
-    let property = submilli_tsc_contract::PropertySig {
+    let property = submilli_front_end::PropertySig {
         ty: tag,
         readonly: true,
         optional: false,
@@ -2485,15 +2487,15 @@ fn kit_interface(
     };
     let reference = Type::InterfaceRef {
         mangled: mangled_name.clone(),
-        package: submilli_tsc_contract::Package(KIT.to_string()),
+        package: submilli_front_end::Package(KIT.to_string()),
         name: text.to_string(),
         args: Vec::new(),
     };
-    let symbol = submilli_tsc_contract::TypeSymbol {
+    let symbol = submilli_front_end::TypeSymbol {
         name: text.to_string(),
         mangled_name,
         declaration_span: Span::at(FileId(0)),
-        kind: submilli_tsc_contract::TypeKind::Interface {
+        kind: submilli_front_end::TypeKind::Interface {
             extends: Vec::new(),
             more_indexes: Vec::new(),
             generics: GenericParameters::default(),
@@ -2510,9 +2512,9 @@ fn kit_interface(
 /// `@acme/kit`: two interfaces, `Tool` (dispatched through a vtable) and
 /// `Host`, a constant of each (`tool`, `host`), a function `named` and a
 /// constant `limit`.
-fn kit() -> submilli_tsc_contract::PackageDeclaration {
-    use submilli_tsc_contract::Dispatch;
-    let mut declaration = submilli_tsc_contract::PackageDeclaration::with_package(KIT);
+fn kit() -> submilli_front_end::PackageDeclaration {
+    use submilli_front_end::Dispatch;
+    let mut declaration = submilli_front_end::PackageDeclaration::with_package(KIT);
     let (tool, tool_ref) = kit_interface("Tool", kit_name("Tool"), Type::Number, Dispatch::VTable);
     let (host, host_ref) = kit_interface("Host", kit_name("Host"), Type::Number, Dispatch::Direct);
     declaration.types.extend([tool, host]);
@@ -2540,11 +2542,11 @@ fn the_candidates_of_a_carrier_come_from_the_members_a_test_holds() {
         seq.name = "Seq".to_string();
         seq.mangled_name = kit_name("Seq");
         let mut at = returning(Type::Unknown);
-        at.params = vec![submilli_tsc_contract::Param::new("index", Type::Number)];
+        at.params = vec![submilli_front_end::Param::new("index", Type::Number)];
         let mut generic = returning(Type::Number);
         generic.optional = true;
         generic.generics = GenericParameters::unconstrained(vec!["U".to_string()]);
-        generic.params = vec![submilli_tsc_contract::Param::new(
+        generic.params = vec![submilli_front_end::Param::new(
             "x",
             Type::Object {
                 more_indexes: Vec::new(),
@@ -2552,8 +2554,8 @@ fn the_candidates_of_a_carrier_come_from_the_members_a_test_holds() {
                     .map(|index| {
                         (
                             format!("f{index}"),
-                            submilli_tsc_contract::ObjectField {
-                                ty: Type::NumberLiteral(submilli_tsc_contract::types::LiteralF64(
+                            submilli_front_end::ObjectField {
+                                ty: Type::NumberLiteral(submilli_front_end::types::LiteralF64(
                                     f64::from(u32::try_from(index).unwrap()),
                                 )),
                                 optional: false,
@@ -2566,7 +2568,7 @@ fn the_candidates_of_a_carrier_come_from_the_members_a_test_holds() {
                 index: None,
             },
         )];
-        if let submilli_tsc_contract::TypeKind::Interface {
+        if let submilli_front_end::TypeKind::Interface {
             generics,
             methods,
             properties,
@@ -2594,11 +2596,11 @@ fn the_candidates_of_a_carrier_come_from_the_members_a_test_holds() {
 /// recorded at the class's level), the last one's of an interface of no
 /// member at an object type of one field nested `deep` times; and a
 /// constant `first` of the first class.
-fn guarded_chain(links: usize, deep: usize) -> submilli_tsc_contract::PackageDeclaration {
-    use submilli_tsc_contract::typed_ast::{FieldNarrowingCheck, FieldNarrowingTest};
-    use submilli_tsc_contract::{Dispatch, FieldSig, Package, TypeKind, TypeSymbol, Visibility};
+fn guarded_chain(links: usize, deep: usize) -> submilli_front_end::PackageDeclaration {
+    use submilli_front_end::typed_ast::{FieldNarrowingCheck, FieldNarrowingTest};
+    use submilli_front_end::{Dispatch, FieldSig, Package, TypeKind, TypeSymbol, Visibility};
     const CHAIN: &str = "@acme/chain";
-    let name = |text: &str| submilli_tsc_contract::mangle::package_symbol(CHAIN, text);
+    let name = |text: &str| submilli_front_end::mangle::package_symbol(CHAIN, text);
     let symbol = |text: &str, kind: TypeKind| {
         (
             text.to_string(),
@@ -2622,7 +2624,7 @@ fn guarded_chain(links: usize, deep: usize) -> submilli_tsc_contract::PackageDec
             more_indexes: Vec::new(),
             fields: [(
                 "a".to_string(),
-                submilli_tsc_contract::ObjectField {
+                submilli_front_end::ObjectField {
                     ty: deepest,
                     optional: false,
                     readonly: false,
@@ -2639,7 +2641,7 @@ fn guarded_chain(links: usize, deep: usize) -> submilli_tsc_contract::PackageDec
         name: "Phantom".to_string(),
         args: vec![deepest],
     };
-    let mut declaration = submilli_tsc_contract::PackageDeclaration::with_package(CHAIN);
+    let mut declaration = submilli_front_end::PackageDeclaration::with_package(CHAIN);
     for index in 0..links {
         let next = if index.saturating_add(1) < links {
             class_ref(&format!("Link{}", index.saturating_add(1)))
@@ -2701,7 +2703,7 @@ fn guarded_chain(links: usize, deep: usize) -> submilli_tsc_contract::PackageDec
     )]);
     declaration.values.insert(
         "first".to_string(),
-        submilli_tsc_contract::ValueSymbol {
+        submilli_front_end::ValueSymbol {
             name: "first".to_string(),
             mangled_name: name("first"),
             declaration_span: Span::at(FileId(0)),
@@ -2762,12 +2764,12 @@ fn the_recursions_at_their_bounds_fit_the_documented_stack() {
 
 #[test]
 fn an_enum_members_read_names_a_member_of_that_value_of_its_enum() {
-    use submilli_tsc_contract::Package;
-    use submilli_tsc_contract::typed_ast::{
+    use submilli_front_end::Package;
+    use submilli_front_end::typed_ast::{
         TypedNumberEnumDecl, TypedNumberEnumMember, TypedStringEnumDecl, TypedStringEnumMember,
         TypedTypeDecl,
     };
-    use submilli_tsc_contract::types::{EnumValue, LiteralF64};
+    use submilli_front_end::types::{EnumValue, LiteralF64};
     let color = Type::number_enum(Package::user(), "Color", name("Color"));
     let dir = Type::string_enum(Package::user(), "Dir", name("Dir"));
     let read = |enum_mangled: MangledName, variant: &str, value: f64, ty: Type| {
@@ -2844,7 +2846,7 @@ fn an_enum_members_read_names_a_member_of_that_value_of_its_enum() {
         "an enum member's read names no member of that value"
     );
     // A member of the global scope's enum is one the lowering read.
-    let kit = submilli_tsc_contract::mangle::package_symbol("@acme/kit", "Level");
+    let kit = submilli_front_end::mangle::package_symbol("@acme/kit", "Level");
     let level = Type::number_enum(Package("@acme/kit".to_string()), "Level", kit.clone());
     let global_read = |t: &mut TypedAst| {
         expr(
@@ -2871,8 +2873,8 @@ fn an_enum_members_read_names_a_member_of_that_value_of_its_enum() {
 
 #[test]
 fn a_type_of_the_trees_package_that_the_tree_does_not_declare_is_found() {
-    use submilli_tsc_contract::Package;
-    use submilli_tsc_contract::typed_ast::{TypedTypeAliasDecl, TypedTypeDecl};
+    use submilli_front_end::Package;
+    use submilli_front_end::typed_ast::{TypedTypeAliasDecl, TypedTypeDecl};
     let reference = Type::alias_ref(Package::user(), "Tree", name("Tree"), Vec::new());
     let undeclared = |t: &mut TypedAst| expr(t, TypedExprKind::Number(1.0), reference.clone());
     assert_eq!(
@@ -2892,7 +2894,7 @@ fn a_type_of_the_trees_package_that_the_tree_does_not_declare_is_found() {
     // An interface's base too (CD-005).
     let base = |t: &mut TypedAst| {
         t.types.push(TypedTypeDecl::Interface(
-            submilli_tsc_contract::typed_ast::TypedInterfaceDecl {
+            submilli_front_end::typed_ast::TypedInterfaceDecl {
                 property_names: Default::default(),
                 index: None,
                 more_indexes: Vec::new(),
@@ -2913,7 +2915,7 @@ fn a_type_of_the_trees_package_that_the_tree_does_not_declare_is_found() {
     let kit = Type::alias_ref(
         Package("@acme/kit".to_string()),
         "Tree",
-        submilli_tsc_contract::mangle::package_symbol("@acme/kit", "Tree"),
+        submilli_front_end::mangle::package_symbol("@acme/kit", "Tree"),
         Vec::new(),
     );
     assert_eq!(
@@ -2945,7 +2947,7 @@ fn a_type_parameter_outside_its_function_is_found() {
     let local = |t: &mut TypedAst| {
         let one = number(t);
         t.shapes.push(
-            submilli_tsc_contract::Shape::from_type(&Type::Array(Box::new(Type::TypeVar(
+            submilli_front_end::Shape::from_type(&Type::Array(Box::new(Type::TypeVar(
                 "U".to_string(),
             ))))
             .unwrap(),
@@ -2971,7 +2973,7 @@ fn a_type_parameter_outside_its_function_is_found() {
         let mut typed_ast = tree(|_| Vec::new());
         typed_ast
             .shapes
-            .push(submilli_tsc_contract::Shape::from_type(&foreign).unwrap());
+            .push(submilli_front_end::Shape::from_type(&foreign).unwrap());
         place(&mut typed_ast, foreign.clone());
         typed_ast
     };
@@ -2994,8 +2996,8 @@ fn a_type_parameter_outside_its_function_is_found() {
 
 #[test]
 fn a_reference_of_another_arity_and_a_declarations_foreign_parameter_are_found() {
-    use submilli_tsc_contract::Package;
-    use submilli_tsc_contract::typed_ast::{TypedTypeAliasDecl, TypedTypeDecl};
+    use submilli_front_end::Package;
+    use submilli_front_end::typed_ast::{TypedTypeAliasDecl, TypedTypeDecl};
     let declare = |t: &mut TypedAst, generics: Vec<&str>, ty: Type| {
         t.types.push(TypedTypeDecl::Alias(TypedTypeAliasDecl {
             name: ident("Box"),
@@ -3043,8 +3045,8 @@ fn a_bound_type_variable_names_nothing_outside_its_type() {
         constraint: Box::new(Type::KeyOf(Box::new(Type::TypeVar("T".to_string())))),
         name: None,
         template: Box::new(template),
-        optional: submilli_tsc_contract::types::MappedModifier::Keep,
-        readonly: submilli_tsc_contract::types::MappedModifier::Keep,
+        optional: submilli_front_end::types::MappedModifier::Keep,
+        readonly: submilli_front_end::types::MappedModifier::Keep,
     };
     let conditional = |check: Type, true_ty: Type, false_ty: Type| Type::Conditional {
         check: Box::new(check),
@@ -3069,8 +3071,8 @@ fn a_bound_type_variable_names_nothing_outside_its_type() {
             constraint: Box::new(var("K")),
             name: None,
             template: Box::new(var("K")),
-            optional: submilli_tsc_contract::types::MappedModifier::Keep,
-            readonly: submilli_tsc_contract::types::MappedModifier::Keep,
+            optional: submilli_front_end::types::MappedModifier::Keep,
+            readonly: submilli_front_end::types::MappedModifier::Keep,
         },
         conditional(var("U"), var("U"), Type::Never),
         conditional(var("T"), var("U"), var("U")),
@@ -3112,7 +3114,7 @@ fn an_inherited_methods_type_parameter_is_named_apart_from_the_interfaces() {
                 .iter()
                 .find(|entry| entry.name == name)
                 .unwrap_or_else(|| panic!("no entry {name}"));
-            let submilli_tsc_contract::TypeKind::Interface { methods, .. } = &entry.kind else {
+            let submilli_front_end::TypeKind::Interface { methods, .. } = &entry.kind else {
                 panic!("{entry:?}");
             };
             let m = &methods["m"];
@@ -3144,7 +3146,7 @@ fn an_inherited_methods_optional_and_rest_parameters_are_as_declared() {
     let (lowered, work) = lowered_with_externals(source, &[]);
     assert!(lowered.unwrap().is_ok());
     let entry = work.entries.iter().find(|entry| entry.name == "B").unwrap();
-    let submilli_tsc_contract::TypeKind::Interface { methods, .. } = &entry.kind else {
+    let submilli_front_end::TypeKind::Interface { methods, .. } = &entry.kind else {
         panic!("{entry:?}");
     };
     let params: Vec<(bool, bool, Type)> = methods["m"]
@@ -3169,7 +3171,7 @@ fn an_inherited_methods_new_name_is_none_the_script_writes() {
     let (lowered, work) = lowered_with_externals(source, &[]);
     assert!(lowered.unwrap().is_ok());
     let entry = work.entries.iter().find(|entry| entry.name == "B").unwrap();
-    let submilli_tsc_contract::TypeKind::Interface { methods, .. } = &entry.kind else {
+    let submilli_front_end::TypeKind::Interface { methods, .. } = &entry.kind else {
         panic!("{entry:?}");
     };
     let m = &methods["m"];
@@ -3193,7 +3195,7 @@ fn an_inherited_methods_conditional_names_its_renamed_parameter() {
     let (lowered, work) = lowered_with_externals(source, &[]);
     assert!(lowered.unwrap().is_ok());
     let entry = work.entries.iter().find(|entry| entry.name == "B").unwrap();
-    let submilli_tsc_contract::TypeKind::Interface { methods, .. } = &entry.kind else {
+    let submilli_front_end::TypeKind::Interface { methods, .. } = &entry.kind else {
         panic!("{entry:?}");
     };
     let m = &methods["m"];
@@ -3210,8 +3212,8 @@ fn a_binder_inside_a_global_bases_method_avoids_its_type_parameters() {
     // `P`, so only the inherited method's names tell it), and the
     // template's `P` stays the method's.
     use std::collections::BTreeMap;
-    use submilli_tsc_contract::types::MappedModifier;
-    use submilli_tsc_contract::{
+    use submilli_front_end::types::MappedModifier;
+    use submilli_front_end::{
         Dispatch, FileId, GenericParameters, MethodSig, Package, PackageDeclaration, Param, Span,
         TypeKind, TypeSymbol, mangle,
     };
@@ -3305,8 +3307,8 @@ fn an_infer_name_named_before_an_inherited_method_does_not_capture_its_parameter
     // `X`'s inherited `n` writes its own `U` by another name, and the true
     // branch's second element stays the method's.
     use std::collections::BTreeMap;
-    use submilli_tsc_contract::types::TupleType;
-    use submilli_tsc_contract::{
+    use submilli_front_end::types::TupleType;
+    use submilli_front_end::{
         Dispatch, FileId, GenericParameters, MethodSig, Package, PackageDeclaration, Param, Span,
         TypeKind, TypeSymbol, mangle,
     };

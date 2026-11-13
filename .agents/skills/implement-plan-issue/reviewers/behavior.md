@@ -17,9 +17,10 @@ docs/runtime-contract.md, docs/contract-divergences.md, docs/diagnostics.md,
 docs/decisions.md headlines.
 Sources: the pin's Go source and baselines in {{REFS_DIR}}/typescript; the
 runtime's spec ~/git/submilli/spec.md and upstream's source
-~/git/submilli-public (at the contract pin: `UPSTREAM_COMMIT` in
-`crates/submilli-tsc-contract/src/lib.rs`, b13b1727 since INT-017, D-221;
-read it with `git show <pin>:<path>`). An installed `submilli`
+~/git/submilli-public (at the contract pin: `CONTRACT_PIN` in
+`scripts/fetch-references.sh`, aa40a204 since INT-018, D-224; read it with
+`git show <pin>:<path>`; the contract is its crate `submilli-front-end`,
+which cargo checks out under `~/.cargo/git/checkouts/`). An installed `submilli`
 CLI may be older than that commit; prefer the source.
 
 Check, in this order:
@@ -57,8 +58,9 @@ Check, in this order:
    minor: report it with its program and both results so it gets recorded,
    but it does not make the round major. Do not sweep the library.
 3. Runtime contract (INT issues and any typed-AST, declaration, API or
-   diagnostic-projection change): compare the contract code with upstream at
-   the pinned commit, type by type and entry point by entry point. Every
+   diagnostic-projection change): compare the code at the contract boundary
+   (the `FrontEnd` implementation, what it hands the engine) with upstream
+   at the pinned commit, trait method by trait method and type by type. Every
    difference in shape, meaning or behavior, as docs/contract-divergences.md
    defines them, must be an `Approved` (or `Implemented`) row of
    docs/contract-divergences.md; an unapproved difference, code that depends

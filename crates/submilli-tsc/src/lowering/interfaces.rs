@@ -28,10 +28,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use submilli_tsc_contract::compiler_limits::{MAX_TYPE_DEPTH, MAX_TYPE_NODES};
-use submilli_tsc_contract::type_size::{TypeTooLarge, for_each_child, map_children, measure};
-use submilli_tsc_contract::typed_ast::{InterfaceCarrier, InterfaceNarrowingTest};
-use submilli_tsc_contract::{
+use submilli_front_end::compiler_limits::{MAX_TYPE_DEPTH, MAX_TYPE_NODES};
+use submilli_front_end::type_size::{TypeTooLarge, for_each_child, map_children, measure};
+use submilli_front_end::typed_ast::{InterfaceCarrier, InterfaceNarrowingTest};
+use submilli_front_end::{
     Dispatch, IndexSignature, MethodSig, ObjectField, Param, Type, TypeKind, TypeSymbol, mangle,
     split_index_signatures,
 };
@@ -321,7 +321,7 @@ impl<'l> Lowerer<'l, '_> {
         instance: Option<TypeId>,
     ) -> Result<(Option<IndexSignature>, Vec<IndexSignature>), TypeLimit> {
         let declared: Vec<&IndexSignature> =
-            submilli_tsc_contract::stored_index_signatures(index, more_indexes).collect();
+            submilli_front_end::stored_index_signatures(index, more_indexes).collect();
         if declared.is_empty() {
             return Ok((None, Vec::new()));
         }
@@ -956,7 +956,7 @@ impl<'l> Lowerer<'l, '_> {
         let weak = required.is_empty() && names().next().is_some();
         // Every index signature (CD-013), as upstream's `carrier_fit`
         // reads `index_signatures`.
-        let index_constrains = submilli_tsc_contract::stored_index_signatures(index, more_indexes)
+        let index_constrains = submilli_front_end::stored_index_signatures(index, more_indexes)
             .any(|index| !matches!(index.value.peel(), Type::Unknown));
         let mut fits = [Fit::None; 8];
         for (family, fit) in FAMILIES.iter().zip(fits.iter_mut()) {
@@ -1112,7 +1112,7 @@ impl Lowerer<'_, '_> {
                 signatures.push(self.method_type(&signature, bindings)?);
             }
             let intersection = Type::intersection(signatures);
-            submilli_tsc_contract::type_size::check(&intersection)?;
+            submilli_front_end::type_size::check(&intersection)?;
             return Ok(intersection);
         }
         let mut params = Vec::with_capacity(sig.params.len());
@@ -1131,7 +1131,7 @@ impl Lowerer<'_, '_> {
         // parameter's: one at the limit is past it here. (Where the
         // instance is known the member is lowered from the checker's
         // type, which meets the limit in the walk.)
-        submilli_tsc_contract::type_size::check(&function)?;
+        submilli_front_end::type_size::check(&function)?;
         Ok(function)
     }
 
@@ -1166,7 +1166,7 @@ impl Lowerer<'_, '_> {
         let result = rebuild.substitute(ty, 1)?;
         // A defence: the rebuild counts what it writes, and a union's
         // canonical form writes no more.
-        submilli_tsc_contract::type_size::check(&result)?;
+        submilli_front_end::type_size::check(&result)?;
         Ok(result)
     }
 }

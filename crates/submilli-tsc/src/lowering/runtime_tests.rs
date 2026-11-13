@@ -27,13 +27,13 @@
 
 use std::collections::BTreeMap;
 
-use submilli_tsc_contract::compiler_error::{CompilerFailure, CompilerStage};
-use submilli_tsc_contract::compiler_limits::MAX_TYPE_DEPTH;
-use submilli_tsc_contract::typed_ast::{
+use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};
+use submilli_front_end::compiler_limits::MAX_TYPE_DEPTH;
+use submilli_front_end::typed_ast::{
     FieldNarrowingTest, InstanceTypeContext, InstantiatedFieldGuard, InterfaceNarrowingTest,
 };
-use submilli_tsc_contract::types::LiteralF64;
-use submilli_tsc_contract::{FieldSig, MangledName, ObjectField, Span, Type, TypeKind, TypeSymbol};
+use submilli_front_end::types::LiteralF64;
+use submilli_front_end::{FieldSig, MangledName, ObjectField, Span, Type, TypeKind, TypeSymbol};
 
 use super::declared::TypeEntry;
 use super::script::{Lowerer, Step, Stop};
@@ -230,7 +230,7 @@ impl<'l> Lowerer<'l, '_> {
                 index,
                 more_indexes,
             } => {
-                for index in submilli_tsc_contract::stored_index_signatures(index, more_indexes) {
+                for index in submilli_front_end::stored_index_signatures(index, more_indexes) {
                     self.record_test(&index.value, Mode::Held, active, depth)?;
                 }
                 for field in fields.values() {
@@ -332,7 +332,7 @@ impl<'l> Lowerer<'l, '_> {
             return Ok(());
         }
         let key = Type::interface_ref(
-            submilli_tsc_contract::Package(package.to_string()),
+            submilli_front_end::Package(package.to_string()),
             entry.name.clone(),
             entry.mangled_name.clone(),
             generics.iter().cloned().map(Type::TypeVar).collect(),
@@ -370,7 +370,7 @@ impl<'l> Lowerer<'l, '_> {
         // The union of an enum's values is a type of the tree: within the
         // type limits, as every type is.
         let members = Type::union(members);
-        self.limited(|_| Ok(submilli_tsc_contract::type_size::check(&members)?))?;
+        self.limited(|_| Ok(submilli_front_end::type_size::check(&members)?))?;
         Ok(Some(members))
     }
 
@@ -542,7 +542,7 @@ impl<'l> Lowerer<'l, '_> {
         // The object type of the fields is a type of the tree, a level
         // above its deepest field's and of all their nodes: within the
         // type limits, as every type is.
-        self.limited(|_| Ok(submilli_tsc_contract::type_size::check(&shape)?))?;
+        self.limited(|_| Ok(submilli_front_end::type_size::check(&shape)?))?;
         self.record_test(&shape, Mode::Held, active, depth)?;
         self.typed_ast
             .runtime_class_fields
@@ -603,7 +603,7 @@ fn is_testable(ty: &Type, mode: Mode) -> bool {
                 more_indexes,
             } => {
                 pending.extend(
-                    submilli_tsc_contract::stored_index_signatures(index, more_indexes)
+                    submilli_front_end::stored_index_signatures(index, more_indexes)
                         .map(|index| index.value.as_ref()),
                 );
                 pending.extend(fields.values().map(|field| &field.ty));

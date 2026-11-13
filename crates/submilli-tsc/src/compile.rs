@@ -1,17 +1,21 @@
-//! The runtime's front-end entry points of `compile.rs` (upstream
-//! `submilli-engine` at the contract pin, `docs/runtime-contract.md` §1.2):
-//! `parse_script` with `ParsedScript` and `ScriptImports`,
-//! `typecheck_checked` and `typecheck_to_typed_ast`, with upstream's
-//! signatures and behavior except the approved rows of
-//! `docs/contract-divergences.md` (CD-001: the syntax tree is this
-//! compiler's, `SyntaxTree`).
+//! This compiler as the engine's front end (D-224): [`TscFrontEnd`], an
+//! implementation of the `FrontEnd` trait of upstream's crate
+//! `submilli-front-end` at the contract pin, and its `ParsedScript`.
 //!
-//! Each entry point runs its compile on a compile thread behind the one
-//! panic backstop (`compile_thread`); callers need not give it a big stack.
-//! The global scope is the runtime's prelude, host and standard-library
-//! declarations at the contract pin (`global_scope::RuntimeDeclarations`),
-//! as upstream's `front_end_with_transitive` infers with them; until
-//! INT-008 no Submilli rule runs after the check.
+//! A front end parses and type-checks; the engine runs Submilli's rules on
+//! the tree it returns and decides what each import is (D-225). So a parse
+//! reports its syntax diagnostics and the module specifiers the script
+//! references, and a check returns the `TypedAst` of a program TypeScript
+//! accepts, with its warnings, or `Err` with TypeScript's diagnostics: the
+//! lowering takes only programs without errors, so a program with an error
+//! has no tree (the trait's "a front end that can't build a tree returns
+//! `Err` with the errors"). A package is not lowered before INT-007, so
+//! [`FrontEnd::check_package`] reports the package's TypeScript diagnostics
+//! and, when it has no error, the lowering error of a package (STC0025).
+//!
+//! Each step runs whole on a compile thread behind the one panic backstop
+//! (`compile_thread`), as the trait promises: callers need not size stacks,
+//! and nothing of a request is copied or walked on theirs.
 
 #![deny(
     clippy::unwrap_used,
@@ -31,265 +35,313 @@
     clippy::cast_precision_loss
 )]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use submilli_tsc_contract::compiler_error::{CompileError, CompilerFailure, CompilerStage};
-use submilli_tsc_contract::{Diagnostic, FileId, PackageDeclaration, Severity, TypedAst};
+use submilli_front_end::compiler_error::{CompileError, CompilerFailure, CompilerStage};
+use submilli_front_end::source::{SourceError, is_relative_specifier};
+use submilli_front_end::{
+    CheckedPackage, CheckedScript, Diagnostic, FileId, FrontEnd, InternalModuleExports,
+    PackageDeclaration, PackageModule, PackageRequest, PackageTest, ParsedScript, ScriptRequest,
+    Severity, Span,
+};
 
 use crate::front_end::has_errors;
-use crate::global_scope::RuntimeDeclarations;
 use crate::syntax_tree::SyntaxTree;
+use crate::typechecker::infer::{
+    TestModule, TestModules, check_declaration_types, infer_modules, infer_script,
+};
 
-/// Upstream's `runtime::TOOLS_PACKAGE` (`runtime/tools.rs:36`): the package
-/// of the session's application tools.
-const TOOLS_PACKAGE: &str = "@tools";
+/// This compiler's front end: the pin's checker in `submilli` mode over the
+/// declarations a request supplies, and the lowering to the `TypedAst`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TscFrontEnd;
 
-/// The package names of upstream's optional standard-library packages
-/// (`OptionalPackage::ALL` at the pin); the core ones are the runtime's
-/// declarations (`global_scope::RuntimeDeclarations`).
-const OPTIONAL_PACKAGES: [&str; 2] = ["submilli:agents", "submilli:skills"];
+impl FrontEnd for TscFrontEnd {
+    fn parse_script(&self, source: String, file: FileId) -> Box<dyn ParsedScript> {
+        Box::new(TscParsedScript::parse(source, file))
+    }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ScriptImports {
-    pub stdlib: BTreeSet<String>,
-    pub registry_packages: BTreeSet<String>,
-    pub mcp_servers: BTreeSet<String>,
-    /// The script imports `@tools`, the session's application tools.
-    pub tools: bool,
+    fn check_package(&self, request: &PackageRequest<'_>) -> Result<CheckedPackage, CompileError> {
+        check_package(request)
+    }
 }
 
-#[derive(Clone, Debug)]
-pub struct ParsedScript {
-    file: FileId,
+/// A script [`TscFrontEnd`] parsed: the tree, or the failure that stopped
+/// the parse, which the check returns again.
+#[derive(Debug)]
+struct TscParsedScript {
     source: String,
-    failure: Option<CompileError>,
-    ast: SyntaxTree,
+    file: FileId,
+    tree: Result<SyntaxTree, CompileError>,
+    /// The syntax diagnostics, or a failed parse's diagnostics with its
+    /// failure among them (`CompileError::into_diagnostics`).
     diagnostics: Vec<Diagnostic>,
 }
 
-impl ParsedScript {
-    pub fn external_imports(&self) -> Result<ScriptImports, CompileError> {
-        let stdlib = crate::global_scope::stdlib()?;
-        self.external_imports_with_stdlib(&stdlib)
-    }
-
-    /// Classify imports using declarations the caller already prepared, without
-    /// constructing the standard library a second time.
-    pub fn external_imports_with_stdlib(
-        &self,
-        stdlib: &[PackageDeclaration],
-    ) -> Result<ScriptImports, CompileError> {
-        let stdlib_names: BTreeSet<&str> = stdlib
-            .iter()
-            .map(|defs| defs.package_name.as_str())
-            .collect();
-        let mut imports = ScriptImports::default();
-        for module in self.ast.imports() {
-            if submilli_tsc_contract::source::is_relative_specifier(module) {
-                continue;
+impl TscParsedScript {
+    fn parse(source: String, file: FileId) -> Self {
+        let (tree, diagnostics) = match SyntaxTree::parse(&source, file) {
+            Ok((tree, diagnostics)) => (Ok(tree), diagnostics),
+            Err(error) => {
+                let diagnostics = error.clone().into_diagnostics(file);
+                (Err(error), diagnostics)
             }
-            if let Some(server) = module.strip_prefix("@mcp/") {
-                imports.mcp_servers.insert(server.to_string());
-            } else if module == TOOLS_PACKAGE {
-                imports.tools = true;
-            } else if stdlib_names.contains(module.as_str())
-                || OPTIONAL_PACKAGES.contains(&module.as_str())
-            {
-                // An optional package counts as stdlib whether or not the embedder
-                // enables it: a disabled one is reported as unavailable, never
-                // looked up as a registry package.
-                imports.stdlib.insert(module.clone());
-            } else {
-                imports.registry_packages.insert(module.clone());
-            }
+        };
+        Self {
+            source,
+            file,
+            tree,
+            diagnostics,
         }
-        Ok(imports)
+    }
+}
+
+impl ParsedScript for TscParsedScript {
+    fn source(&self) -> &str {
+        &self.source
     }
 
-    pub fn has_errors(&self) -> bool {
-        self.failure.is_some() || has_errors(&self.diagnostics)
+    fn file(&self) -> FileId {
+        self.file
     }
 
-    pub fn diagnostics(&self) -> &[Diagnostic] {
+    fn diagnostics(&self) -> &[Diagnostic] {
         &self.diagnostics
     }
-}
 
-pub fn parse_script(source: &str, file: FileId) -> ParsedScript {
-    crate::compile_thread::run("submilli-tsc-parse", CompilerStage::Parse, || {
-        parse_script_here(source, file)
-    })
-    .unwrap_or_else(|failure| failed_parse(source, file, failure.into()))
-}
+    /// Each non-relative specifier the script references, once, in source
+    /// order; none for a parse that failed, which has no tree.
+    fn imports(&self) -> Result<Vec<String>, CompileError> {
+        let Ok(tree) = &self.tree else {
+            return Ok(Vec::new());
+        };
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        Ok(tree
+            .imports()
+            .iter()
+            .filter(|specifier| !is_relative_specifier(specifier) && seen.insert(specifier))
+            .cloned()
+            .collect())
+    }
 
-/// `parse_script` on the calling thread.
-fn parse_script_here(source: &str, file: FileId) -> ParsedScript {
-    match crate::front_end::parse(source, file) {
-        Ok((ast, diagnostics)) => ParsedScript {
-            file,
-            source: source.to_owned(),
-            failure: None,
-            ast,
-            diagnostics,
-        },
-        Err(error) => failed_parse(source, file, error),
+    /// The whole check runs on a compile thread: the test modules a
+    /// request's surface becomes are built and dropped there, as the
+    /// engine's front end builds them on its compiler thread.
+    fn check(self: Box<Self>, request: &ScriptRequest<'_>) -> Result<CheckedScript, CompileError> {
+        let Self {
+            source,
+            tree,
+            diagnostics: syntax,
+            ..
+        } = *self;
+        let tree = tree?;
+        crate::compile_thread::run("submilli-tsc-check", || {
+            check_script(&source, &tree, syntax, request)
+        })
+        .unwrap_or_else(|failure| Err(failure.into()))
     }
 }
 
-/// The parsed script of a parse that failed with `error`.
-fn failed_parse(source: &str, file: FileId, error: CompileError) -> ParsedScript {
-    ParsedScript {
-        file,
-        source: source.to_owned(),
-        diagnostics: error.clone().into_diagnostics(file),
-        failure: Some(error),
-        ast: SyntaxTree::new(file, "", Vec::new()),
-    }
-}
-
-/// Run the front-end (infer → check) and return the typed AST alongside the
-/// accumulated diagnostics. Shared by [`typecheck_checked`] and
-/// [`typecheck_to_typed_ast`]; the typed AST is only meaningful when the
-/// diagnostics are error-free.
-fn front_end(
+/// [`ParsedScript::check`] on the calling thread, after the parse's `syntax`
+/// diagnostics.
+fn check_script(
     source: &str,
-    parsed: &ParsedScript,
-    packages: &[&PackageDeclaration],
-) -> Result<(TypedAst, Vec<Diagnostic>), CompileError> {
-    if source != parsed.source {
-        return Err(CompilerFailure::Internal {
-            stage: CompilerStage::Infer,
-            span: None,
-            message: "parsed script does not belong to the supplied source".into(),
-        }
-        .into());
-    }
-    if let Some(error) = &parsed.failure {
-        return Err(error.clone());
-    }
-    let mut diags = parsed.diagnostics.clone();
-    let runtime = RuntimeDeclarations::read()
-        .map_err(|failure| CompileError::from(failure).with_prior_diagnostics(&diags))?;
-    let mut infer_refs = runtime.packages();
-    infer_refs.extend_from_slice(packages);
-    let (ta, infer_diags) = crate::typechecker::infer::infer_script(
-        None,
+    tree: &SyntaxTree,
+    syntax: Vec<Diagnostic>,
+    request: &ScriptRequest<'_>,
+) -> Result<CheckedScript, CompileError> {
+    let test = request.owner.test();
+    let modules: BTreeMap<_, TestModule> = test
+        .map(|test| {
+            test.surface
+                .modules
+                .iter()
+                .map(|(path, exports)| Ok((path.clone(), test_module(test.owner, exports)?)))
+                .collect::<Result<_, CompilerFailure>>()
+        })
+        .transpose()
+        .map_err(|failure| CompileError::from(failure).with_prior_diagnostics(&syntax))?
+        .unwrap_or_default();
+    let test_modules = test.map(
+        |PackageTest {
+             owner, importer, ..
+         }| TestModules {
+            importer,
+            owner: &owner.package_name,
+            modules: &modules,
+        },
+    );
+    let importable = script_importable(request);
+    let (typed_ast, inferred) = infer_script(
+        request.owner.package(),
         source,
-        submilli_tsc_contract::mangle::USER_PACKAGE,
-        &parsed.ast,
-        &infer_refs,
-        &[],
-        None,
+        submilli_front_end::mangle::USER_PACKAGE,
+        tree,
+        &importable,
+        request.transitive,
+        test_modules,
     )
-    .map_err(|error| error.with_prior_diagnostics(&diags))?;
-    diags.extend(infer_diags);
-    Ok((ta, diags))
-}
-
-/// Typecheck only — runs the front-end and stops before codegen. Returns
-/// `Ok(warnings)` when the program is error-free (warnings are non-fatal),
-/// `Err(diagnostics)` if any phase errors. Backs `submilli check`.
-pub fn typecheck_checked(source: &str, file: FileId) -> Result<Vec<Diagnostic>, CompileError> {
-    crate::compile_thread::run("submilli-tsc-typecheck", CompilerStage::Infer, || {
-        typecheck_script(source, file)
-    })
-    .unwrap_or_else(|failure| Err(failure.into()))
-    .map_err(|error| with_limit_span_cut(error, |span_file| (span_file == file).then_some(source)))
-}
-
-fn typecheck_script(source: &str, file: FileId) -> Result<Vec<Diagnostic>, CompileError> {
-    let parsed = parse_script_here(source, file);
-    let (_ta, diags) = front_end(source, &parsed, &[])?;
-    if has_errors(&diags) {
-        return Err(diags.into());
+    .map_err(|error| error.with_prior_diagnostics(&syntax))?;
+    let mut diagnostics = syntax;
+    diagnostics.extend(inferred);
+    if has_errors(&diagnostics) {
+        return Err(diagnostics.into());
     }
-    Ok(warnings_only(diags))
-}
-
-/// Typecheck and return the typed AST together with every diagnostic, errors
-/// included. For tools that inspect what the typechecker inferred — the
-/// TypeScript baseline comparison in `crates/conformance` — rather than compile.
-/// The typed AST is only meaningful where the diagnostics are error-free.
-pub fn typecheck_to_typed_ast(source: &str, file: FileId) -> (TypedAst, Vec<Diagnostic>) {
-    let result = crate::compile_thread::run("submilli-tsc-typecheck", CompilerStage::Infer, || {
-        let parsed = parse_script_here(source, file);
-        front_end(source, &parsed, &[])
+    Ok(CheckedScript {
+        typed_ast,
+        diagnostics,
     })
-    .unwrap_or_else(|failure| Err(failure.into()));
-    match result {
-        Ok((ta, diags)) => (ta, diags),
-        Err(error) => (
-            TypedAst::new(),
-            with_limit_span_cut(error, |span_file| (span_file == file).then_some(source))
-                .into_diagnostics(file),
-        ),
-    }
 }
 
-/// Upstream's `CompileError::with_limit_span_cut` (`compiler_error.rs`, crate
-/// private there): cuts a limit failure's span to its first line. `text_of`
-/// returns a file's source.
-fn with_limit_span_cut<'a>(
-    mut error: CompileError,
-    text_of: impl Fn(FileId) -> Option<&'a str>,
-) -> CompileError {
-    if let Some(CompilerFailure::Limit {
-        span: Some(span), ..
-    }) = &mut error.fatal
-        && let Some(text) = text_of(span.file)
+/// What a script may import, in upstream's order (`script_importable` and
+/// `script_declarations` of the engine's front end): the prelude's, the
+/// host's and the stdlib's declarations, its dependencies, the MCP
+/// packages, and for a test the package under test when no dependency is
+/// it. The prelude and the host packages among them are global
+/// (`global_scope`).
+fn script_importable<'a>(request: &ScriptRequest<'a>) -> Vec<&'a PackageDeclaration> {
+    let mut importable: Vec<&PackageDeclaration> = request
+        .prelude
+        .iter()
+        .chain(request.host)
+        .chain(request.stdlib)
+        .chain(request.dependencies)
+        .chain(request.mcp)
+        .copied()
+        .collect();
+    if let Some(test) = request.owner.test()
+        && !request
+            .dependencies
+            .iter()
+            .chain(request.mcp)
+            .any(|declaration| declaration.package_name == test.owner.package_name)
     {
-        *span = span.first_line_of(text);
+        importable.push(test.owner);
     }
-    error
+    importable
 }
 
-fn warnings_only(diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
-    diagnostics
-        .into_iter()
-        .filter(|d| d.severity == Severity::Warning)
-        .collect()
+/// A non-entry module's exports as a declaration named after its package,
+/// so a test binds them as it binds a package's (upstream's `test_module`),
+/// checked against the type limits before its shapes are derived: a type
+/// past them would make `refresh_shapes` walk it whole.
+fn test_module(
+    owner: &PackageDeclaration,
+    exports: &InternalModuleExports,
+) -> Result<TestModule, CompilerFailure> {
+    let mut declaration = PackageDeclaration::with_package(owner.package_name.clone());
+    declaration.values = exports.values.clone();
+    declaration.types = exports.types.clone();
+    check_declaration_types([&declaration])?;
+    declaration.refresh_shapes();
+    Ok(TestModule {
+        declaration,
+        unexported: exports.unexported.clone(),
+    })
 }
 
-#[cfg(test)]
-#[allow(clippy::unwrap_used)]
-mod tests {
-    use submilli_tsc_contract::Span;
+/// [`FrontEnd::check_package`]: each module parsed, then the package checked
+/// against what it may import by name (the stdlib's, the prelude's, the
+/// host's and its dependencies' declarations, a dependency winning over a
+/// runtime package of its name) and the transitive declarations it may not
+/// import, as the engine's front end reads a request. A package has no tree
+/// before INT-007 (D-154), so the result is `Err`: the package's TypeScript
+/// diagnostics, and when none is an error, the lowering error of a package
+/// at the start of its root module (STC0025).
+fn check_package(request: &PackageRequest<'_>) -> Result<CheckedPackage, CompileError> {
+    crate::compile_thread::run("submilli-tsc-check", || check_package_here(request))
+        .unwrap_or_else(|failure| Err(failure.into()))
+}
 
-    use super::*;
-
-    fn limit(span: Option<Span>) -> CompileError {
-        CompilerFailure::Limit {
-            stage: CompilerStage::Infer,
-            span,
-            message: "too big".to_string(),
-            help: Vec::new(),
-        }
-        .into()
+/// [`check_package`] on the calling thread. The request's declarations are
+/// checked against the type limits before anything copies them (the
+/// engine's front end checks a package's dependencies and transitive
+/// declarations so, "before cloning them into the inference registries").
+fn check_package_here(request: &PackageRequest<'_>) -> Result<CheckedPackage, CompileError> {
+    let mut diagnostics = Vec::new();
+    let mut trees = Vec::with_capacity(request.modules.len());
+    for module in request.modules {
+        let source = request.sources.get(module.file).ok_or_else(|| {
+            CompileError::from(
+                SourceError::UnknownFile { file: module.file }
+                    .into_compiler_failure(CompilerStage::Parse),
+            )
+            .with_prior_diagnostics(&diagnostics)
+        })?;
+        let (tree, mut parsed) = crate::front_end::parse(source.text(), module.file)
+            .map_err(|error| error.with_prior_diagnostics(&diagnostics))?;
+        diagnostics.append(&mut parsed);
+        trees.push((module, tree));
     }
+    if has_errors(&diagnostics) {
+        return Err(diagnostics.into());
+    }
+    check_declaration_types(
+        request
+            .dependencies
+            .iter()
+            .chain(request.transitive)
+            .chain(request.stdlib)
+            .chain(request.prelude)
+            .chain(request.host)
+            .copied(),
+    )
+    .map_err(|failure| CompileError::from(failure).with_prior_diagnostics(&diagnostics))?;
+    let mut importable: BTreeMap<String, PackageDeclaration> = BTreeMap::new();
+    for declaration in request
+        .stdlib
+        .iter()
+        .chain(request.prelude)
+        .chain(request.host)
+        .chain(request.dependencies)
+    {
+        importable.insert(declaration.package_name.clone(), (*declaration).clone());
+    }
+    let transitive: BTreeMap<String, PackageDeclaration> = request
+        .transitive
+        .iter()
+        .filter(|declaration| !importable.contains_key(&declaration.package_name))
+        .map(|declaration| (declaration.package_name.clone(), (*declaration).clone()))
+        .collect();
+    let modules = trees
+        .iter()
+        .map(|(PackageModule { path, file }, tree)| ((*path).clone(), *file, tree))
+        .collect();
+    let (_, _, mut checked) = infer_modules(
+        request.name,
+        request.root_module,
+        modules,
+        request.sources,
+        &importable,
+        &transitive,
+    )
+    .map_err(|error| error.with_prior_diagnostics(&diagnostics))?;
+    diagnostics.append(&mut checked);
+    if !has_errors(&diagnostics) {
+        // The last module of the root's path, the one the check kept
+        // (`infer_modules`: a later module replaces an earlier one).
+        let root = request
+            .modules
+            .iter()
+            .rfind(|module| module.path == request.root_module)
+            .map_or(FileId(0), |module| module.file);
+        diagnostics.push(package_not_lowered(request.name, root));
+    }
+    Err(diagnostics.into())
+}
 
-    #[test]
-    fn a_limit_span_is_cut_to_its_first_line_in_its_own_file() {
-        let text = "let a = [\n  1,\n];";
-        let file = FileId(2);
-        let whole = Span::new(file, 8, 16).unwrap();
-        let cut = with_limit_span_cut(limit(Some(whole)), |span_file| {
-            (span_file == file).then_some(text)
-        });
-        assert_eq!(cut, limit(Some(Span::new(file, 8, 9).unwrap())));
-        let elsewhere = Span::new(FileId(3), 8, 16).unwrap();
-        let kept = with_limit_span_cut(limit(Some(elsewhere)), |span_file| {
-            (span_file == file).then_some(text)
-        });
-        assert_eq!(kept, limit(Some(elsewhere)));
-        let internal: CompileError = CompilerFailure::Internal {
-            stage: CompilerStage::Infer,
-            span: Some(whole),
-            message: "broken".to_string(),
-        }
-        .into();
-        assert_eq!(
-            with_limit_span_cut(internal.clone(), |_| Some(text)),
-            internal
-        );
+/// The STC0025 error of a package, which INT-007 lowers, at the start of its
+/// root module's file `root`.
+fn package_not_lowered(package_name: &str, root: FileId) -> Diagnostic {
+    Diagnostic {
+        severity: Severity::Error,
+        span: Span::at(root),
+        message: format!(
+            "this compiler cannot lower the package `{package_name}` to the runtime's typed AST yet"
+        ),
+        help: vec![
+            "the package type checks, but it cannot be compiled until the lowering supports packages".to_string(),
+        ],
+        notes: Vec::new(),
     }
 }

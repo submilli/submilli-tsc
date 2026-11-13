@@ -1,10 +1,12 @@
-//! The runtime's API through the facade (INT-001): a script and a
-//! two-module package check in `submilli` mode against the runtime's
-//! declarations and stub ones (the global scope's own tests are
-//! `tests/global_scope.rs`),
-//! the pin's diagnostics project onto the contract's `Diagnostic`, failures
-//! are one `CompileError`, and what the lowering cannot express yet is a
-//! lowering error naming it (D-087). Expected messages are the pin's.
+//! The compiler's API (INT-001, INT-018): `TscFrontEnd`, the engine's
+//! `FrontEnd`, and the phase entry points below it (`SyntaxTree`,
+//! `typechecker::infer`). A script and a two-module package check in
+//! `submilli` mode against the runtime's declarations and stub ones (the
+//! global scope's own tests are `tests/global_scope.rs`), the pin's
+//! diagnostics project onto the contract's `Diagnostic`, failures are one
+//! `CompileError`, a program with an error has no tree, and what the
+//! lowering cannot express yet is a lowering error naming it (D-087).
+//! Expected messages are the pin's.
 //!
 //! No result may hold a caught panic (`compile_thread`): every check goes
 //! through `no_panic`.
@@ -15,20 +17,17 @@ mod common;
 
 use std::collections::BTreeMap;
 
-use common::runtime;
-use submilli_tsc::SyntaxTree;
-use submilli_tsc::compile::{
-    ScriptImports, parse_script, typecheck_checked, typecheck_to_typed_ast,
+use common::{runtime, runtime_groups, typecheck_checked, typecheck_to_typed_ast};
+use submilli_front_end::compiler_error::{CompileError, CompilerFailure, CompilerStage};
+use submilli_front_end::typed_ast::InternalModuleExports;
+use submilli_front_end::{
+    Diagnostic, FileId, FrontEnd, GenericParameters, ModulePath, PackageDeclaration, PackageModule,
+    PackageRequest, PackageSurface, Severity, Sources, Span, Type, TypeKind, TypeSymbol, TypedAst,
 };
 use submilli_tsc::typechecker::infer::{
     infer, infer_package, infer_package_checked, infer_with_transitive_checked,
 };
-use submilli_tsc_contract::compiler_error::{CompileError, CompilerFailure, CompilerStage};
-use submilli_tsc_contract::typed_ast::InternalModuleExports;
-use submilli_tsc_contract::{
-    Diagnostic, FileId, GenericParameters, ModulePath, PackageDeclaration, Severity, Sources, Span,
-    Type, TypeKind, TypeSymbol, TypedAst,
-};
+use submilli_tsc::{SyntaxTree, TscFrontEnd};
 
 const FILE: FileId = FileId(7);
 
@@ -108,7 +107,7 @@ fn stub(name: &str) -> PackageDeclaration {
         "Point".to_string(),
         TypeSymbol {
             name: "Point".to_string(),
-            mangled_name: submilli_tsc_contract::mangle::package_symbol(name, "Point"),
+            mangled_name: submilli_front_end::mangle::package_symbol(name, "Point"),
             declaration_span: Span::at(FileId(0)),
             kind: TypeKind::Alias {
                 generics: GenericParameters::default(),
@@ -165,9 +164,9 @@ fn a_script_with_a_type_error_reports_the_pins_diagnostic_in_the_callers_file() 
     let failed = typecheck_checked(source, FILE).unwrap_err();
     no_panic_in(&failed);
     assert_eq!(failed, CompileError::from(expected.clone()));
+    // A program with an error has no tree: the check is the error.
     let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
     assert_eq!(diagnostics, expected);
-    assert_eq!(typed_ast.package_name, "main");
     assert_eq!(typed_ast.exprs_len(), 0);
 }
 
@@ -231,7 +230,7 @@ fn a_script_without_statements_lowers_to_the_empty_typed_ast_of_its_package() {
 #[test]
 fn syntax_errors_are_the_parses_and_are_reported_once() {
     let source = "const = ;";
-    let parsed = parse_script(source, FILE);
+    let parsed = TscFrontEnd.parse_script(source.to_string(), FILE);
     let expected = vec![error(
         span_of(FILE, source, "="),
         "Variable declaration expected.",
@@ -317,9 +316,28 @@ fn a_limit_is_one_failure_located_in_the_callers_file() {
         message,
         "syntax nests deeper than the parser's limit of 4096 levels"
     );
-    let parsed = parse_script(&source, FILE);
+    let parsed = TscFrontEnd.parse_script(source, FILE);
     assert!(parsed.has_errors());
     assert_eq!(parsed.diagnostics().len(), 1);
+    assert_eq!(parsed.imports(), Ok(Vec::new()));
+    // The check of a failed parse is its failure again.
+    let [prelude, host, stdlib] = runtime_groups();
+    let (prelude, host): (Vec<_>, Vec<_>) = (prelude.iter().collect(), host.iter().collect());
+    let stdlib: Vec<&PackageDeclaration> = stdlib.iter().collect();
+    let request = submilli_front_end::ScriptRequest {
+        stdlib: &stdlib,
+        ..submilli_front_end::ScriptRequest::new(&prelude, &host)
+    };
+    let again = parsed.check(&request).unwrap_err();
+    let Some(CompilerFailure::Limit {
+        stage: CompilerStage::Parse,
+        message: again,
+        ..
+    }) = again.fatal
+    else {
+        panic!("expected the parse's limit again");
+    };
+    assert_eq!(&again, message);
 }
 
 #[test]
@@ -398,32 +416,39 @@ fn a_tree_belongs_to_its_source() {
 }
 
 #[test]
-fn external_imports_are_classified_as_upstream_classifies_them() {
+fn a_parse_reports_each_module_the_script_references_once_in_source_order() {
+    // Every module the pin resolves for the file (its collected module
+    // references and its module augmentations): imports, `import type`,
+    // re-exports, a dynamic import, an `import()` type and a `declare
+    // module`; relative specifiers are the script's own and not the
+    // caller's to load, and `declare global` names none. Which package each
+    // one is, is the engine's.
     let source = "import { read } from \"submilli:fs\";\n\
-                  import { ask } from \"submilli:agents\";\n\
+                  import type { Point } from \"@acme/geometry\";\n\
+                  type Q = import(\"@acme/types\").Q;\n\
                   import { search } from \"@mcp/github\";\n\
-                  import { call } from \"@tools\";\n\
-                  import { Point } from \"@acme/geometry\";\n\
-                  import { local } from \"./local\";\n";
-    let parsed = parse_script(source, FILE);
-    assert!(!parsed.has_errors());
-    let set = |names: &[&str]| names.iter().map(|name| (*name).to_string()).collect();
+                  export { call } from \"@tools\";\n\
+                  import { local } from \"./local\";\n\
+                  import { again } from \"submilli:fs\";\n\
+                  const lazy = import(\"@acme/lazy\");\n\
+                  declare module \"@acme/augmented\" { interface Extra { z: number } }\n\
+                  declare global { interface Wide { w: number } }\n\
+                  export * from \"../up\";\n";
+    let parsed = TscFrontEnd.parse_script(source.to_string(), FILE);
+    assert_eq!(parsed.source(), source);
+    assert_eq!(parsed.file(), FILE);
+    assert!(!parsed.has_errors(), "{:?}", parsed.diagnostics());
     assert_eq!(
-        parsed.external_imports(),
-        Ok(ScriptImports {
-            stdlib: set(&["submilli:agents", "submilli:fs"]),
-            registry_packages: set(&["@acme/geometry"]),
-            mcp_servers: set(&["github"]),
-            tools: true,
-        })
-    );
-    // With the caller's standard library, a name it lacks is a registry package.
-    assert_eq!(
-        parsed
-            .external_imports_with_stdlib(&[PackageDeclaration::with_package("submilli:http")])
-            .unwrap()
-            .registry_packages,
-        set(&["@acme/geometry", "submilli:fs"])
+        parsed.imports().unwrap(),
+        [
+            "submilli:fs",
+            "@acme/geometry",
+            "@acme/types",
+            "@mcp/github",
+            "@tools",
+            "@acme/lazy",
+            "@acme/augmented"
+        ]
     );
 }
 
@@ -658,8 +683,11 @@ fn an_import_specifier_that_is_not_a_string_names_no_package() {
         "import { a } from `x`;\n",
         "import { a } from ;\n",
     ] {
-        let imports = parse_script(source, FILE).external_imports().unwrap();
-        assert_eq!(imports, ScriptImports::default(), "{source}");
+        let imports = TscFrontEnd
+            .parse_script(source.to_string(), FILE)
+            .imports()
+            .unwrap();
+        assert_eq!(imports, Vec::<String>::new(), "{source}");
     }
 }
 
@@ -669,7 +697,7 @@ fn many_diagnostics_after_escaped_text_are_located_in_linear_time() {
     // twice: locating every diagnostic must not rescan the text.
     let source = "\u{FDD0}".repeat(40_000);
     let started = std::time::Instant::now();
-    let parsed = parse_script(&source, FILE);
+    let parsed = TscFrontEnd.parse_script(source, FILE);
     assert!(
         started.elapsed() < std::time::Duration::from_secs(20),
         "{:?}",
@@ -832,9 +860,286 @@ fn a_package_records_its_modules_but_the_root_as_upstream_does() {
 fn a_lone_surrogate_in_a_specifier_is_upstreams_literal_text() {
     // Upstream's lexer escapes a lone surrogate as U+10FFFE and the code
     // point naming it; the import names that package, as upstream's does.
-    let parsed = parse_script("import { a } from \"\\uD800x\";\n", FILE);
+    let parsed = TscFrontEnd.parse_script("import { a } from \"\\uD800x\";\n".to_string(), FILE);
     assert_eq!(
-        parsed.external_imports().unwrap().registry_packages,
-        ["\u{10FFFE}\u{100000}x".to_string()].into()
+        parsed.imports().unwrap(),
+        ["\u{10FFFE}\u{100000}x".to_string()]
     );
+}
+
+/// A request for the package `@acme/app` of `modules` (root `lib`) against
+/// the runtime's declarations and `dependencies`.
+fn check_package_with_front_end(
+    sources: &Sources,
+    modules: &[PackageModule<'_>],
+    dependencies: &[&PackageDeclaration],
+) -> Result<submilli_front_end::CheckedPackage, CompileError> {
+    let [prelude, host, stdlib] = runtime_groups();
+    let (prelude, host): (Vec<_>, Vec<_>) = (prelude.iter().collect(), host.iter().collect());
+    let stdlib: Vec<&PackageDeclaration> = stdlib.iter().collect();
+    let root = ModulePath::from("lib");
+    TscFrontEnd.check_package(&PackageRequest {
+        name: "@acme/app",
+        root_module: &root,
+        modules,
+        sources,
+        prelude: &prelude,
+        host: &host,
+        stdlib: &stdlib,
+        dependencies,
+        transitive: &[],
+        config: None,
+        surface: PackageSurface::Public,
+    })
+}
+
+#[test]
+fn the_front_end_checks_a_package_and_lowers_none_before_int_007() {
+    // A package that type checks has no tree yet: the lowering's error of
+    // the package, at its root module (STC0025, INT-007).
+    let mut sources = Sources::new();
+    let util = sources.add("util", "// helpers\n").unwrap();
+    let lib = sources.add("lib", "// nothing\n").unwrap();
+    let (lib_path, util_path) = (ModulePath::from("lib"), ModulePath::from("util"));
+    let modules = [
+        PackageModule {
+            path: &util_path,
+            file: util,
+        },
+        PackageModule {
+            path: &lib_path,
+            file: lib,
+        },
+    ];
+    assert_eq!(
+        check_package_with_front_end(&sources, &modules, &[]).unwrap_err(),
+        CompileError::from(vec![error(
+            Span::at(lib),
+            "this compiler cannot lower the package `@acme/app` to the runtime's typed AST yet",
+            &[
+                "the package type checks, but it cannot be compiled until the lowering supports packages"
+            ],
+            Vec::new()
+        )])
+    );
+    // Of two modules at the root's path the check keeps the later, and the
+    // error is at it.
+    let mut sources = Sources::new();
+    let first = sources.add("lib", "// a\n").unwrap();
+    let second = sources.add("lib", "// b\n").unwrap();
+    let modules = [
+        PackageModule {
+            path: &lib_path,
+            file: first,
+        },
+        PackageModule {
+            path: &lib_path,
+            file: second,
+        },
+    ];
+    let failed = check_package_with_front_end(&sources, &modules, &[]).unwrap_err();
+    let files: Vec<FileId> = failed
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.span.file)
+        .collect();
+    assert_eq!(files, [second]);
+    // One with a TypeScript error reports it, against its dependencies.
+    let mut sources = Sources::new();
+    let text = "import { Point } from \"@acme/geometry\";\nexport const p: Point = \"a\";\n";
+    let lib = sources.add("lib", text).unwrap();
+    let modules = [PackageModule {
+        path: &lib_path,
+        file: lib,
+    }];
+    let geometry = stub("@acme/geometry");
+    let failed = check_package_with_front_end(&sources, &modules, &[&geometry]).unwrap_err();
+    no_panic_in(&failed);
+    let messages: Vec<&str> = failed
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect();
+    assert_eq!(
+        messages,
+        ["Type 'string' is not assignable to type 'number'."]
+    );
+    assert_eq!(failed.diagnostics[0].span, span_at(lib, text, "p:", 1));
+    // A syntax error stops it before the check; a module the registry
+    // lacks is the caller's mistake.
+    let mut sources = Sources::new();
+    let lib = sources.add("lib", "const = ;\n").unwrap();
+    let modules = [PackageModule {
+        path: &lib_path,
+        file: lib,
+    }];
+    let failed = check_package_with_front_end(&sources, &modules, &[]).unwrap_err();
+    assert_eq!(failed.fatal, None);
+    assert_eq!(failed.diagnostics.len(), 1);
+    assert_eq!(
+        failed.diagnostics[0].message,
+        "Variable declaration expected."
+    );
+    let modules = [PackageModule {
+        path: &lib_path,
+        file: FileId(9),
+    }];
+    let failed = check_package_with_front_end(&sources, &modules, &[]).unwrap_err();
+    assert!(
+        matches!(
+            &failed.fatal,
+            Some(CompilerFailure::Internal { message, .. }) if message.contains("unknown source file 9")
+        ),
+        "{failed:?}"
+    );
+}
+
+#[test]
+fn a_package_test_through_the_front_end_imports_its_owners_modules() {
+    // A test file sees its owner's non-entry modules by relative path
+    // (`PackageTest`'s surface, row `test-visibility`), as declarations
+    // named after the owner.
+    let owner_name = "@acme/paths";
+    let owner = PackageDeclaration::with_package(owner_name);
+    let mut geo = InternalModuleExports::default();
+    geo.types.insert(
+        "Meters".to_string(),
+        TypeSymbol {
+            name: "Meters".to_string(),
+            mangled_name: submilli_front_end::mangle::package_module_symbol(
+                owner_name, "geo", "Meters",
+            ),
+            declaration_span: Span::at(FileId(0)),
+            kind: TypeKind::Alias {
+                generics: GenericParameters::default(),
+                ty: Type::Number,
+                doc: None,
+            },
+        },
+    );
+    let surface = submilli_front_end::PackageTestSurface {
+        modules: BTreeMap::from([(ModulePath::from("geo"), geo)]),
+    };
+    let importer = ModulePath::from("tests/paths.test");
+    let [prelude, host, stdlib] = runtime_groups();
+    let (prelude, host): (Vec<_>, Vec<_>) = (prelude.iter().collect(), host.iter().collect());
+    let stdlib: Vec<&PackageDeclaration> = stdlib.iter().collect();
+    let request = submilli_front_end::ScriptRequest {
+        owner: submilli_front_end::ScriptOwner::Test(submilli_front_end::PackageTest {
+            owner: &owner,
+            surface: &surface,
+            importer: &importer,
+        }),
+        stdlib: &stdlib,
+        ..submilli_front_end::ScriptRequest::new(&prelude, &host)
+    };
+    let source = "import type { Meters } from \"../src/geo\";\nconst m: Meters = \"far\";\nconsole.log(m);\n";
+    let failed = TscFrontEnd
+        .parse_script(source.to_string(), FILE)
+        .check(&request)
+        .unwrap_err();
+    no_panic_in(&failed);
+    let messages: Vec<&str> = failed
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect();
+    assert_eq!(
+        messages,
+        ["Type 'string' is not assignable to type 'number'."]
+    );
+    // Without the test's owner the module is no module of the script's.
+    let plain = submilli_front_end::ScriptRequest {
+        stdlib: &stdlib,
+        ..submilli_front_end::ScriptRequest::new(&prelude, &host)
+    };
+    let failed = TscFrontEnd
+        .parse_script(source.to_string(), FILE)
+        .check(&plain)
+        .unwrap_err();
+    assert!(
+        failed.diagnostics[0]
+            .message
+            .starts_with("Cannot find module '../src/geo'"),
+        "{failed:?}"
+    );
+}
+
+#[test]
+fn a_script_that_type_checks_is_its_tree_and_its_warnings() {
+    let source = "const n: number = 1;\nconsole.log(n);\n";
+    let checked = common::check_script(source, FILE).unwrap();
+    assert_eq!(checked.diagnostics, []);
+    assert_eq!(checked.typed_ast.package_name, "main");
+    assert_eq!(checked.typed_ast.top_level_statements.len(), 2);
+}
+
+#[test]
+fn a_deep_declaration_is_the_type_limit_from_a_small_callers_stack() {
+    // The front end walks and copies a request's declarations on its own
+    // stack (the trait's promise): from a 2 MiB thread, as the engine's
+    // workers have, a declaration 100,000 types deep is the type limit, of
+    // a package's dependency and of a test's surface. The declarations are
+    // built and dropped on a big stack of the test's own.
+    let deep_type = |declaration: &PackageDeclaration| declaration.types["Point"].clone();
+    let checked = std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(move || {
+            let deep = nested("@acme/deep", 100_000);
+            let mut module = InternalModuleExports::default();
+            module.types.insert("Point".to_string(), deep_type(&deep));
+            let surface = submilli_front_end::PackageTestSurface {
+                modules: BTreeMap::from([(ModulePath::from("geo"), module)]),
+            };
+            let outcomes = std::thread::scope(|scope| {
+                std::thread::Builder::new()
+                    .stack_size(2 << 20)
+                    .spawn_scoped(scope, || {
+                        let mut sources = Sources::new();
+                        let lib = sources.add("lib", "export {};\n").unwrap();
+                        let lib_path = ModulePath::from("lib");
+                        let modules = [PackageModule {
+                            path: &lib_path,
+                            file: lib,
+                        }];
+                        let package = check_package_with_front_end(&sources, &modules, &[&deep])
+                            .unwrap_err()
+                            .fatal;
+                        let owner = PackageDeclaration::with_package("@acme/paths");
+                        let importer = ModulePath::from("tests/paths.test");
+                        let [prelude, host, stdlib] = runtime_groups();
+                        let (prelude, host): (Vec<_>, Vec<_>) =
+                            (prelude.iter().collect(), host.iter().collect());
+                        let stdlib: Vec<&PackageDeclaration> = stdlib.iter().collect();
+                        let request = submilli_front_end::ScriptRequest {
+                            owner: submilli_front_end::ScriptOwner::Test(
+                                submilli_front_end::PackageTest {
+                                    owner: &owner,
+                                    surface: &surface,
+                                    importer: &importer,
+                                },
+                            ),
+                            stdlib: &stdlib,
+                            ..submilli_front_end::ScriptRequest::new(&prelude, &host)
+                        };
+                        let test = TscFrontEnd
+                            .parse_script("console.log(1);\n".to_string(), FILE)
+                            .check(&request)
+                            .unwrap_err()
+                            .fatal;
+                        [package, test]
+                    })
+                    .unwrap()
+                    .join()
+                    .unwrap()
+            });
+            drop((deep, surface));
+            outcomes
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    let [package, test] = checked;
+    assert_eq!(package, Some(too_deep("@acme/deep")));
+    assert_eq!(test, Some(too_deep("@acme/paths")));
 }

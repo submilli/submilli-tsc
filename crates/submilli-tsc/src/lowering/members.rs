@@ -24,12 +24,12 @@
 //! typed otherwise (a narrowing) is outside the subset, as a narrowed
 //! read of a script's binding is (D-157).
 
-use submilli_tsc_contract::typed_ast::{TypedChainPart, TypedExprKind};
-use submilli_tsc_contract::{Dispatch, Type, TypeKind, TypeSymbol, ValueKind, ValueSymbol};
+use submilli_front_end::typed_ast::{TypedChainPart, TypedExprKind};
+use submilli_front_end::{Dispatch, Type, TypeKind, TypeSymbol, ValueKind, ValueSymbol};
 
 use super::declared::{InterfaceMember, Kept, MemberKind, TypeDeclaration};
 use super::script::{Lowerer, Step};
-use submilli_tsc_contract::types::{EnumValue, LiteralF64};
+use submilli_front_end::types::{EnumValue, LiteralF64};
 
 use crate::prelude::{
     Node, SymbolFlags, SymbolId, SyntaxKind, TypeData, TypeFlags, TypeId, is_entity_name_expression,
@@ -437,7 +437,7 @@ impl<'l> Lowerer<'l, '_> {
     /// lead to one of them; any value has the members of the prelude's
     /// `Object`. The base types are finite, and each is looked at once.
     fn is_instance_of(&mut self, apparent: TypeId, owner: &TypeSymbol) -> bool {
-        if owner.mangled_name == submilli_tsc_contract::mangle::prelude("Object") {
+        if owner.mangled_name == submilli_front_end::mangle::prelude("Object") {
             return true;
         }
         let mut pending = vec![apparent];
@@ -478,7 +478,7 @@ impl<'l> Lowerer<'l, '_> {
             // collection's.
             TypeDeclaration::Declared(entry, package) => {
                 entry.mangled_name == owner.mangled_name
-                    || (package == submilli_tsc_contract::mangle::PRELUDE_PACKAGE
+                    || (package == submilli_front_end::mangle::PRELUDE_PACKAGE
                         && crate::global_scope::viewed_collection(&entry.name)
                             .is_some_and(|collection| viewed(self, collection)))
             }
@@ -735,6 +735,6 @@ impl PropertyRead {
 fn kept_form(ty: &Type) -> Type {
     match ty {
         Type::Refined { ty, .. } => kept_form(ty),
-        other => submilli_tsc_contract::type_size::map_children_infallible(other, kept_form),
+        other => submilli_front_end::type_size::map_children_infallible(other, kept_form),
     }
 }

@@ -62,9 +62,9 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use submilli_tsc_contract::compiler_error::CompilerFailure;
-use submilli_tsc_contract::source::is_relative_specifier;
-use submilli_tsc_contract::{Diagnostic, ModulePath, Severity};
+use submilli_front_end::compiler_error::CompilerFailure;
+use submilli_front_end::source::is_relative_specifier;
+use submilli_front_end::{Diagnostic, ModulePath, Severity};
 
 use crate::ast::{Ast, source_file_imports};
 use crate::frontend::compiler::CreateModuleResolver;
@@ -821,7 +821,7 @@ fn specifier_span(
     files: &Files<'_>,
     root: Node,
     node: Node,
-) -> Result<submilli_tsc_contract::Span, CompilerFailure> {
+) -> Result<submilli_front_end::Span, CompilerFailure> {
     let ast = files.ast();
     files.span(
         root,

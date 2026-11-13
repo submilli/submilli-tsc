@@ -15,19 +15,19 @@ mod common;
 use std::collections::BTreeMap;
 
 use common::runtime;
-use submilli_tsc::SyntaxTree;
-use submilli_tsc::compile::{typecheck_checked, typecheck_to_typed_ast};
-use submilli_tsc::typechecker::infer::infer_with_transitive_checked;
-use submilli_tsc_contract::compiler_error::CompilerFailure;
-use submilli_tsc_contract::typed_ast::{
+use common::{typecheck_checked, typecheck_to_typed_ast};
+use submilli_front_end::compiler_error::CompilerFailure;
+use submilli_front_end::typed_ast::{
     FieldNarrowingTest, GenericArgument, Intrinsic, TypedArrayElement, TypedChainPart, TypedExpr,
     TypedExprKind, TypedStmtKind,
 };
-use submilli_tsc_contract::{
+use submilli_front_end::{
     DefaultValue, Diagnostic, Dispatch, ExprId, FileId, GenericParameters, MangledName, MethodSig,
     PackageDeclaration, Param, PropertySig, Severity, Shape, Span, Type, TypeKind, TypePredicate,
     TypeSymbol, TypedAst, ValueKind, ValueSymbol,
 };
+use submilli_tsc::SyntaxTree;
+use submilli_tsc::typechecker::infer::infer_with_transitive_checked;
 
 const FILE: FileId = FileId(4);
 
@@ -71,7 +71,7 @@ fn span_of(source: &str, needle: &str) -> Span {
 }
 
 fn prelude(name: &str) -> MangledName {
-    submilli_tsc_contract::mangle::prelude(name)
+    submilli_front_end::mangle::prelude(name)
 }
 
 /// Every expression of `typed_ast`, in the order it was pushed.
@@ -103,7 +103,7 @@ fn only<'t, T>(typed_ast: &'t TypedAst, pick: impl Fn(&'t TypedExpr) -> Option<T
 fn console_type() -> Type {
     Type::InterfaceRef {
         mangled: prelude("Console"),
-        package: submilli_tsc_contract::Package::prelude(),
+        package: submilli_front_end::Package::prelude(),
         name: "Console".to_string(),
         args: Vec::new(),
     }
@@ -142,7 +142,7 @@ fn console_log_is_a_method_call_of_the_declaring_interface_with_its_arguments_pa
         receiver.kind,
         TypedExprKind::GlobalRef {
             mangled: prelude("console"),
-            name: submilli_tsc_contract::Ident {
+            name: submilli_front_end::Ident {
                 name: "console".to_string(),
                 span: span_of(source, "console"),
             },
@@ -258,7 +258,7 @@ fn a_members_union_is_in_the_contracts_canonical_form() {
     let typed_ast = lowered("const big = BigInt;\n");
     let big = Type::InterfaceRef {
         mangled: prelude("BigIntConstructor"),
-        package: submilli_tsc_contract::Package::prelude(),
+        package: submilli_front_end::Package::prelude(),
         name: "BigIntConstructor".to_string(),
         args: Vec::new(),
     };
@@ -285,8 +285,8 @@ fn a_host_interface_is_carried_as_its_dispatch_says() {
     let typed_ast = lowered(source);
     let test_of = |name: &str| {
         let ty = Type::InterfaceRef {
-            mangled: submilli_tsc_contract::mangle::package_symbol("submilli:fs", name),
-            package: submilli_tsc_contract::Package("submilli:fs".to_string()),
+            mangled: submilli_front_end::mangle::package_symbol("submilli:fs", name),
+            package: submilli_front_end::Package("submilli:fs".to_string()),
             name: name.to_string(),
             args: Vec::new(),
         };
@@ -298,7 +298,7 @@ fn a_host_interface_is_carried_as_its_dispatch_says() {
     let writer = test_of("FileWriter");
     assert_eq!(
         writer.non_shape_carriers.iter().collect::<Vec<_>>(),
-        [&submilli_tsc_contract::typed_ast::InterfaceCarrier::FsFileWriter]
+        [&submilli_front_end::typed_ast::InterfaceCarrier::FsFileWriter]
     );
     assert!(!writer.shape_allowed);
     assert_eq!(
@@ -894,7 +894,7 @@ fn a_generic_function_keeps_its_type_parameters_and_its_calls_their_arguments() 
             _ => None,
         })
         .collect();
-    let one = Type::NumberLiteral(submilli_tsc_contract::types::LiteralF64(1.0));
+    let one = Type::NumberLiteral(submilli_front_end::types::LiteralF64(1.0));
     assert_eq!(
         calls,
         [
@@ -1060,7 +1060,7 @@ fn an_optional_property_read_through_a_bound_is_a_chain_through_its_constraint()
             },
             TypedChainPart::InterfaceProperty {
                 iface: prelude("String"),
-                name: submilli_tsc_contract::Ident {
+                name: submilli_front_end::Ident {
                     name: "length".to_string(),
                     span: length,
                 },
@@ -1075,7 +1075,7 @@ fn an_optional_property_read_through_a_bound_is_a_chain_through_its_constraint()
 fn number_constructor() -> Type {
     Type::InterfaceRef {
         mangled: prelude("NumberConstructor"),
-        package: submilli_tsc_contract::Package::prelude(),
+        package: submilli_front_end::Package::prelude(),
         name: "NumberConstructor".to_string(),
         args: Vec::new(),
     }
@@ -1489,7 +1489,7 @@ fn a_read_of_the_global_scope_the_checker_narrowed_is_refused() {
 const KIT: &str = "@acme/kit";
 
 fn kit_name(name: &str) -> MangledName {
-    submilli_tsc_contract::mangle::package_symbol(KIT, name)
+    submilli_front_end::mangle::package_symbol(KIT, name)
 }
 
 fn function(name: &str, params: Vec<Param>, ret: Type) -> (String, ValueSymbol) {
@@ -1578,7 +1578,7 @@ fn interface(
 fn indexed() -> (String, TypeSymbol) {
     let (name, mut symbol) = interface("Indexed", Vec::new(), vec![("kind", Type::String)]);
     if let TypeKind::Interface { index, .. } = &mut symbol.kind {
-        *index = Some(submilli_tsc_contract::IndexSignature {
+        *index = Some(submilli_front_end::IndexSignature {
             string_keyof_includes_number: false,
             key: Box::new(Type::String),
             value: Box::new(Type::String),
@@ -1592,7 +1592,7 @@ fn indexed() -> (String, TypeSymbol) {
 fn id_alias() -> Type {
     Type::Alias {
         mangled: kit_name("Id"),
-        package: submilli_tsc_contract::Package(KIT.to_string()),
+        package: submilli_front_end::Package(KIT.to_string()),
         name: "Id".to_string(),
         args: Vec::new(),
         ty: Box::new(Type::String),
@@ -1618,7 +1618,7 @@ fn alias() -> (String, TypeSymbol) {
 
 /// An object type of 300 `number` fields, and of `extra` when given.
 fn wide_object(extra: Option<Type>) -> Type {
-    let field = |ty| submilli_tsc_contract::ObjectField {
+    let field = |ty| submilli_front_end::ObjectField {
         ty,
         optional: false,
         readonly: false,
@@ -1686,7 +1686,7 @@ fn phantom() -> (String, TypeSymbol) {
 fn interface_ref(name: &str) -> Type {
     Type::InterfaceRef {
         mangled: kit_name(name),
-        package: submilli_tsc_contract::Package(KIT.to_string()),
+        package: submilli_front_end::Package(KIT.to_string()),
         name: name.to_string(),
         args: Vec::new(),
     }
@@ -1767,7 +1767,7 @@ fn kit() -> PackageDeclaration {
             vec![Param::new("x", Type::Unknown)],
             Type::Boolean,
             Some(TypePredicate {
-                kind: submilli_tsc_contract::PredicateKind::Guard,
+                kind: submilli_front_end::PredicateKind::Guard,
                 parameter_index: 0,
                 asserted_type: Type::String,
             }),
@@ -1791,7 +1791,7 @@ fn kit() -> PackageDeclaration {
             "phantom",
             Type::InterfaceRef {
                 mangled: kit_name("Phantom"),
-                package: submilli_tsc_contract::Package(KIT.to_string()),
+                package: submilli_front_end::Package(KIT.to_string()),
                 name: "Phantom".to_string(),
                 args: vec![Type::Number],
             },
@@ -1915,7 +1915,7 @@ fn kit_other_forms() -> Vec<(String, ValueSymbol)> {
         function("refine", Vec::new(), refinement),
         constant(
             "zero",
-            Type::NumberLiteral(submilli_tsc_contract::types::LiteralF64(-0.0)),
+            Type::NumberLiteral(submilli_front_end::types::LiteralF64(-0.0)),
         ),
         constant("fixed", Type::Readonly(Box::new(Type::Number))),
         // A rest parameter of tuples, and one of unions.
@@ -1946,7 +1946,7 @@ fn kit_named_types() -> Vec<(String, ValueSymbol)> {
             "aka",
             Type::AliasRef {
                 mangled: kit_name("Id"),
-                package: submilli_tsc_contract::Package(KIT.to_string()),
+                package: submilli_front_end::Package(KIT.to_string()),
                 name: "Id".to_string(),
                 args: Vec::new(),
             },
@@ -1976,7 +1976,7 @@ fn kit_named_types() -> Vec<(String, ValueSymbol)> {
                     more_indexes: Vec::new(),
                     fields: [(
                         "list".to_string(),
-                        submilli_tsc_contract::ObjectField {
+                        submilli_front_end::ObjectField {
                             ty: array_of(Type::Boolean),
                             optional: false,
                             readonly: false,
@@ -1997,7 +1997,7 @@ fn kit_named_types() -> Vec<(String, ValueSymbol)> {
                 array_of(Type::Object {
                     more_indexes: Vec::new(),
                     fields: std::collections::BTreeMap::new(),
-                    index: Some(submilli_tsc_contract::IndexSignature {
+                    index: Some(submilli_front_end::IndexSignature {
                         string_keyof_includes_number: false,
                         key: Box::new(Type::String),
                         value: Box::new(array_of(Type::String)),
@@ -2052,7 +2052,7 @@ fn kit_types() -> Vec<(String, TypeSymbol)> {
     };
     let guard = MethodSig {
         predicate: Some(TypePredicate {
-            kind: submilli_tsc_contract::PredicateKind::Guard,
+            kind: submilli_front_end::PredicateKind::Guard,
             parameter_index: 0,
             asserted_type: Type::String,
         }),
@@ -2221,7 +2221,7 @@ fn a_callers_interface_is_dispatched_through_its_vtable() {
                 span: level,
             },
             TypedChainPart::Field {
-                name: submilli_tsc_contract::Ident {
+                name: submilli_front_end::Ident {
                     name: "level".to_string(),
                     span: level,
                 },
@@ -2542,7 +2542,7 @@ fn kit_limit_of(source: &str) -> String {
 
 /// The levels of `ty`.
 fn depth_of(ty: &Type) -> u32 {
-    submilli_tsc_contract::type_size::measure(ty, u64::MAX, u32::MAX)
+    submilli_front_end::type_size::measure(ty, u64::MAX, u32::MAX)
         .unwrap()
         .depth
 }
@@ -2584,7 +2584,7 @@ fn a_declaration_named_by_a_type_alias_has_the_type_the_checker_gives_it() {
     // `a_declaration_by_an_alias_reference_compiles_and_loads`).
     let reference = Type::AliasRef {
         mangled: kit_name("Id"),
-        package: submilli_tsc_contract::Package(KIT.to_string()),
+        package: submilli_front_end::Package(KIT.to_string()),
         name: "Id".to_string(),
         args: Vec::new(),
     };
@@ -2665,7 +2665,7 @@ fn the_small_rules_of_calls_and_interfaces() {
     let typed_ast = lowered("const n = Number;\nconst m = n(\"3\");\n");
     let number = Type::InterfaceRef {
         mangled: prelude("NumberConstructor"),
-        package: submilli_tsc_contract::Package::prelude(),
+        package: submilli_front_end::Package::prelude(),
         name: "NumberConstructor".to_string(),
         args: Vec::new(),
     };
@@ -2695,7 +2695,7 @@ fn the_small_rules_of_calls_and_interfaces() {
     let typed_ast = lowered("function f(e: TextEncoder): void {\n  e;\n}\n");
     let encoder = Type::InterfaceRef {
         mangled: prelude("TextEncoder"),
-        package: submilli_tsc_contract::Package::prelude(),
+        package: submilli_front_end::Package::prelude(),
         name: "TextEncoder".to_string(),
         args: Vec::new(),
     };
@@ -2706,7 +2706,7 @@ fn the_small_rules_of_calls_and_interfaces() {
     assert!(test.shape_allowed);
     assert_eq!(
         test.non_shape_carriers.iter().collect::<Vec<_>>(),
-        [&submilli_tsc_contract::typed_ast::InterfaceCarrier::ObjectShape]
+        [&submilli_front_end::typed_ast::InterfaceCarrier::ObjectShape]
     );
     // A generic function whose bound is outside the subset is one error,
     // at the bound; its calls are none.
@@ -2781,7 +2781,7 @@ fn the_runtime_tests_and_shapes_of_types_only_a_declaration_or_a_call_names() {
         assert_eq!(diagnostics, [], "{call}");
         for element in held {
             let array = array_of(element.clone());
-            let shape = submilli_tsc_contract::Shape::from_type(&array).unwrap();
+            let shape = submilli_front_end::Shape::from_type(&array).unwrap();
             assert!(typed_ast.shapes.contains(&shape), "{call}: {shape:?}");
             for tested in [array, element] {
                 assert!(
@@ -2803,7 +2803,7 @@ fn numbers(parameters: usize) -> Vec<Param> {
 const WIDE: &str = "@acme/wide";
 
 fn wide_name(name: &str) -> MangledName {
-    submilli_tsc_contract::mangle::package_symbol(WIDE, name)
+    submilli_front_end::mangle::package_symbol(WIDE, name)
 }
 
 /// `@acme/wide`: callables of `parameters` parameters in a caller's
@@ -2820,7 +2820,7 @@ fn wide(parameters: usize) -> PackageDeclaration {
     };
     let reference = |name: &str| Type::InterfaceRef {
         mangled: wide_name(name),
-        package: submilli_tsc_contract::Package(WIDE.to_string()),
+        package: submilli_front_end::Package(WIDE.to_string()),
         name: name.to_string(),
         args: Vec::new(),
     };
@@ -2915,7 +2915,7 @@ fn a_declared_callable_of_any_arity_is_lowered() {
         // The member's function type, in its interface's runtime test.
         let holder = Type::InterfaceRef {
             mangled: wide_name("Holder"),
-            package: submilli_tsc_contract::Package(WIDE.to_string()),
+            package: submilli_front_end::Package(WIDE.to_string()),
             name: "Holder".to_string(),
             args: Vec::new(),
         };
@@ -2939,7 +2939,7 @@ fn heavy() -> PackageDeclaration {
     let union = Type::union(
         (0..60_000)
             .map(|index| {
-                Type::NumberLiteral(submilli_tsc_contract::types::LiteralF64(f64::from(index)))
+                Type::NumberLiteral(submilli_front_end::types::LiteralF64(f64::from(index)))
             })
             .chain([Type::Void])
             .collect(),
@@ -2948,7 +2948,7 @@ fn heavy() -> PackageDeclaration {
         "wide".to_string(),
         ValueSymbol {
             name: "wide".to_string(),
-            mangled_name: submilli_tsc_contract::mangle::package_symbol(HEAVY, "wide"),
+            mangled_name: submilli_front_end::mangle::package_symbol(HEAVY, "wide"),
             declaration_span: Span::at(FileId(0)),
             kind: ValueKind::Function {
                 generics: GenericParameters::default(),
@@ -3111,7 +3111,7 @@ fn a_declaration_is_read_as_the_global_scope_declares_it() {
     // (a refinement, `-0`, a read-only view of a primitive) is read as
     // the type the checker reads from the declaration, TypeScript's: the
     // refined type's original, `0`, the primitive (INT-005).
-    let zero = Type::NumberLiteral(submilli_tsc_contract::types::LiteralF64(0.0));
+    let zero = Type::NumberLiteral(submilli_front_end::types::LiteralF64(0.0));
     for (statement, ty) in [
         ("const a = kit.refined;", Type::Unknown),
         ("const b = kit.refine();", Type::Unknown),
@@ -3178,7 +3178,7 @@ fn a_value_moves_to_a_place_of_a_static_interfaces_type() {
 /// of the type `member`, and a value `value` of it.
 fn odd(member: Type) -> PackageDeclaration {
     let package = "@acme/odd";
-    let mangled = |name: &str| submilli_tsc_contract::mangle::package_symbol(package, name);
+    let mangled = |name: &str| submilli_front_end::mangle::package_symbol(package, name);
     let mut declaration = PackageDeclaration::with_package(package);
     let (name, mut symbol) = interface(
         "Odd",
@@ -3196,7 +3196,7 @@ fn odd(member: Type) -> PackageDeclaration {
             kind: ValueKind::Const {
                 ty: Type::InterfaceRef {
                     mangled: mangled("Odd"),
-                    package: submilli_tsc_contract::Package(package.to_string()),
+                    package: submilli_front_end::Package(package.to_string()),
                     name: "Odd".to_string(),
                     args: Vec::new(),
                 },
@@ -3214,7 +3214,7 @@ fn member_types() -> Vec<(&'static str, Type, bool)> {
         optional: 0,
         ret: Box::new(Type::Boolean),
         predicate: Some(Box::new(TypePredicate {
-            kind: submilli_tsc_contract::PredicateKind::Guard,
+            kind: submilli_front_end::PredicateKind::Guard,
             parameter_index: 0,
             asserted_type: Type::String,
         })),
@@ -3243,7 +3243,7 @@ fn member_types() -> Vec<(&'static str, Type, bool)> {
             "a class",
             Type::ClassRef {
                 mangled: prelude("Error"),
-                package: submilli_tsc_contract::Package::prelude(),
+                package: submilli_front_end::Package::prelude(),
                 name: "Error".to_string(),
                 args: Vec::new(),
             },
@@ -3278,8 +3278,8 @@ fn member_types() -> Vec<(&'static str, Type, bool)> {
         (
             "a number enum",
             Type::NumberEnum {
-                mangled: submilli_tsc_contract::mangle::package_symbol("@acme/odd", "Level"),
-                package: submilli_tsc_contract::Package("@acme/odd".to_string()),
+                mangled: submilli_front_end::mangle::package_symbol("@acme/odd", "Level"),
+                package: submilli_front_end::Package("@acme/odd".to_string()),
                 name: "Level".to_string(),
                 member: None,
             },
@@ -3288,8 +3288,8 @@ fn member_types() -> Vec<(&'static str, Type, bool)> {
         (
             "a string enum",
             Type::StringEnum {
-                mangled: submilli_tsc_contract::mangle::package_symbol("@acme/odd", "Kind"),
-                package: submilli_tsc_contract::Package("@acme/odd".to_string()),
+                mangled: submilli_front_end::mangle::package_symbol("@acme/odd", "Kind"),
+                package: submilli_front_end::Package("@acme/odd".to_string()),
                 name: "Kind".to_string(),
                 member: None,
             },
@@ -3309,8 +3309,8 @@ fn an_interface_has_its_runtime_test_whatever_its_members_types() {
     let (tree, diagnostics) = SyntaxTree::parse(source, FILE).unwrap();
     assert_eq!(diagnostics, []);
     let odd_ref = Type::InterfaceRef {
-        mangled: submilli_tsc_contract::mangle::package_symbol("@acme/odd", "Odd"),
-        package: submilli_tsc_contract::Package("@acme/odd".to_string()),
+        mangled: submilli_front_end::mangle::package_symbol("@acme/odd", "Odd"),
+        package: submilli_front_end::Package("@acme/odd".to_string()),
         name: "Odd".to_string(),
         args: Vec::new(),
     };
@@ -3466,7 +3466,7 @@ fn the_type_of_a_function_named_as_an_interface_is_the_functions() {
 /// `aka`, `flag`, `mkNum()`).
 fn aliases_package() -> PackageDeclaration {
     let package = "@acme/aliases";
-    let name = |text: &str| submilli_tsc_contract::mangle::package_symbol(package, text);
+    let name = |text: &str| submilli_front_end::mangle::package_symbol(package, text);
     let alias = |text: &str, ty: Type| {
         (
             text.to_string(),
@@ -3511,8 +3511,8 @@ fn aliases_package() -> PackageDeclaration {
         alias(
             "Dir",
             Type::union(vec![
-                Type::NumberLiteral(submilli_tsc_contract::types::LiteralF64(1.0)),
-                Type::NumberLiteral(submilli_tsc_contract::types::LiteralF64(2.0)),
+                Type::NumberLiteral(submilli_front_end::types::LiteralF64(1.0)),
+                Type::NumberLiteral(submilli_front_end::types::LiteralF64(2.0)),
             ]),
         ),
     ]);
@@ -3563,7 +3563,7 @@ fn aliases_package() -> PackageDeclaration {
 /// The enums of `@acme/aliases`: numeric `Level` and `Other`, string
 /// `Kind` and `Shade`.
 fn aliases_enums() -> [(String, TypeSymbol); 4] {
-    let name = |text: &str| submilli_tsc_contract::mangle::package_symbol("@acme/aliases", text);
+    let name = |text: &str| submilli_front_end::mangle::package_symbol("@acme/aliases", text);
     [
         (
             "Level".to_string(),
@@ -3619,8 +3619,8 @@ fn aliases_enums() -> [(String, TypeSymbol); 4] {
 /// The reference to the alias `text` of `@acme/aliases`.
 fn aliases_reference(text: &str) -> Type {
     Type::AliasRef {
-        mangled: submilli_tsc_contract::mangle::package_symbol("@acme/aliases", text),
-        package: submilli_tsc_contract::Package("@acme/aliases".to_string()),
+        mangled: submilli_front_end::mangle::package_symbol("@acme/aliases", text),
+        package: submilli_front_end::Package("@acme/aliases".to_string()),
         name: text.to_string(),
         args: Vec::new(),
     }
@@ -3908,7 +3908,7 @@ fn a_member_a_type_has_from_its_base_types_is_the_bases() {
             infer_with_transitive_checked(source, "main", &tree, &refs, &[])
                 .unwrap_or_else(|error| panic!("{source}: {error:?}"));
         assert_eq!(diagnostics, [], "{source}");
-        let array = submilli_tsc_contract::mangle::prelude("Array");
+        let array = submilli_front_end::mangle::prelude("Array");
         assert!(
             expressions(&typed_ast).iter().any(|expr| match &expr.kind {
                 TypedExprKind::InterfacePropertyAccess { iface, .. }
@@ -3955,7 +3955,7 @@ fn kit_with_bases() -> PackageDeclaration {
         *extends = vec![interface_ref("A")];
     }
     let mut over = method(vec![Param::new("x", Type::Number)], Type::Number);
-    over.overloads.push(submilli_tsc_contract::MethodOverload {
+    over.overloads.push(submilli_front_end::MethodOverload {
         generics: GenericParameters::default(),
         params: vec![Param::new("x", Type::String)],
         ret: Type::String,
@@ -3963,7 +3963,7 @@ fn kit_with_bases() -> PackageDeclaration {
     });
     // `m(x: number): number; m<T>(x: T): T`: its second signature generic.
     let mut mixed = method(vec![Param::new("x", Type::Number)], Type::Number);
-    mixed.overloads.push(submilli_tsc_contract::MethodOverload {
+    mixed.overloads.push(submilli_front_end::MethodOverload {
         generics: GenericParameters::unconstrained(vec!["T".to_string()]),
         params: vec![Param::new("x", Type::TypeVar("T".to_string()))],
         ret: Type::TypeVar("T".to_string()),
@@ -3971,10 +3971,10 @@ fn kit_with_bases() -> PackageDeclaration {
     });
     // `check(x: unknown): asserts x is string` (CD-012).
     let mut check = method(vec![Param::new("x", Type::Unknown)], Type::Void);
-    check.predicate = Some(submilli_tsc_contract::TypePredicate {
+    check.predicate = Some(submilli_front_end::TypePredicate {
         parameter_index: 0,
         asserted_type: Type::String,
-        kind: submilli_tsc_contract::PredicateKind::Asserts,
+        kind: submilli_front_end::PredicateKind::Asserts,
     });
     package.types.extend([
         interface("A", Vec::new(), vec![("a", Type::Number)]),
@@ -4000,7 +4000,7 @@ fn a_callers_interface_extends_its_bases_for_the_checker() {
         .types
         .iter()
         .find_map(|declaration| match declaration {
-            submilli_tsc_contract::typed_ast::TypedTypeDecl::Interface(interface)
+            submilli_front_end::typed_ast::TypedTypeDecl::Interface(interface)
                 if interface.name.name == "C" =>
             {
                 Some(interface)
@@ -4010,12 +4010,9 @@ fn a_callers_interface_extends_its_bases_for_the_checker() {
         .unwrap();
     assert_eq!(declaration.extends, [interface_ref("B")]);
     let c = Type::interface_ref(
-        submilli_tsc_contract::Package::user(),
+        submilli_front_end::Package::user(),
         "C",
-        submilli_tsc_contract::mangle::package_symbol(
-            submilli_tsc_contract::mangle::USER_PACKAGE,
-            "C",
-        ),
+        submilli_front_end::mangle::package_symbol(submilli_front_end::mangle::USER_PACKAGE, "C"),
         Vec::new(),
     );
     let Some(FieldNarrowingTest::Interface(test)) = typed_ast.runtime_type_tests.get(&c) else {

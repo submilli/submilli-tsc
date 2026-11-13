@@ -331,8 +331,8 @@ fn push_stc_json(out: &mut String, diagnostic: &StcDiagnostic<'_>) {
 /// the runtime's `CompileError::into_diagnostics` makes it. A limit is
 /// `STC0002` with the limit's message and help and exits 1, as a source error
 /// the author can fix; an internal error is `STC0001` with the failure's text
-/// and the runtime's help, and exits 3. The location is the failure's span,
-/// or none.
+/// and the runtime's help, and exits 3 (an unavailable compiler too, without
+/// the help). The location is the failure's span, or none.
 fn render_failure(
     failure: &ProgramFailure,
     format: Format,
@@ -346,6 +346,15 @@ fn render_failure(
             "STC0001",
             failure.failure.to_string(),
             vec!["report this compiler error with the source program".to_string()],
+            EXIT_INTERNAL,
+        ),
+        // Said of a compiler that did not run, as `into_diagnostics` says it:
+        // the failure's text and no help. The command line's boundary makes
+        // none (it latches limits and internal errors only).
+        CompilerFailure::Unavailable { .. } => (
+            "STC0001",
+            failure.failure.to_string(),
+            Vec::new(),
             EXIT_INTERNAL,
         ),
     };

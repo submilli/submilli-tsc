@@ -33,14 +33,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use submilli_tsc_contract::FieldNarrowingTest;
-use submilli_tsc_contract::compiler_error::{CompilerFailure, CompilerStage};
-use submilli_tsc_contract::typed_ast::{
+use submilli_front_end::FieldNarrowingTest;
+use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};
+use submilli_front_end::typed_ast::{
     Intrinsic, TypedArrayElement, TypedChainPart, TypedExprKind, TypedInterfaceMember,
     TypedStmtKind, TypedTypeDecl,
 };
-use submilli_tsc_contract::types::{EnumValue, LiteralF64};
-use submilli_tsc_contract::{ExprId, MangledName, Shape, StmtId, Type, TypedAst, mangle};
+use submilli_front_end::types::{EnumValue, LiteralF64};
+use submilli_front_end::{ExprId, MangledName, Shape, StmtId, Type, TypedAst, mangle};
 
 use super::script::MAX_TYPED_HEIGHT;
 
@@ -314,7 +314,7 @@ fn declares_what_it_names(typed_ast: &TypedAst) -> Result<(), CompilerFailure> {
             FieldNarrowingTest::Shape(shape) => pending.push(shape),
             FieldNarrowingTest::Interface(interface) => {
                 pending.extend(interface.members.values().map(|member| &member.ty));
-                for index in submilli_tsc_contract::stored_index_signatures(
+                for index in submilli_front_end::stored_index_signatures(
                     &interface.index,
                     &interface.more_indexes,
                 ) {
@@ -336,7 +336,7 @@ fn declares_what_it_names(typed_ast: &TypedAst) -> Result<(), CompilerFailure> {
             TypedTypeDecl::Interface(interface) => {
                 pending.extend(interface.generics.constraints.values());
                 pending.extend(&interface.extends);
-                for index in submilli_tsc_contract::stored_index_signatures(
+                for index in submilli_front_end::stored_index_signatures(
                     &interface.index,
                     &interface.more_indexes,
                 ) {
@@ -419,7 +419,7 @@ fn declares_what_it_names(typed_ast: &TypedAst) -> Result<(), CompilerFailure> {
                 ));
             }
         }
-        submilli_tsc_contract::type_size::for_each_child(ty, |child| pending.push(child));
+        submilli_front_end::type_size::for_each_child(ty, |child| pending.push(child));
     }
     Ok(())
 }
@@ -439,7 +439,7 @@ fn declarations_name_their_own_parameters(typed_ast: &TypedAst) -> Result<(), Co
                 let own: BTreeSet<&str> = interface.generics.iter().map(String::as_str).collect();
                 let mut types: Vec<&Type> = interface.generics.constraints.values().collect();
                 types.extend(&interface.extends);
-                for index in submilli_tsc_contract::stored_index_signatures(
+                for index in submilli_front_end::stored_index_signatures(
                     &interface.index,
                     &interface.more_indexes,
                 ) {
@@ -564,7 +564,7 @@ impl<'t> Binders<'t> {
                 pending.push((extends, inner));
                 pending.push((true_ty, inner));
             }
-            _ => submilli_tsc_contract::type_size::for_each_child(ty, |child| {
+            _ => submilli_front_end::type_size::for_each_child(ty, |child| {
                 pending.push((child, scope));
             }),
         }
@@ -1244,6 +1244,6 @@ fn invalid(defect: &str) -> CompilerFailure {
     }
 }
 
-fn arena(error: submilli_tsc_contract::arena::ArenaError) -> CompilerFailure {
+fn arena(error: submilli_front_end::arena::ArenaError) -> CompilerFailure {
     error.into_compiler_failure(CompilerStage::Infer)
 }

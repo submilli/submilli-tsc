@@ -9,8 +9,8 @@
 //! type, as the pin gives it. A read the checker narrowed (its recorded
 //! type is not its declared one) is outside the subset (D-157).
 
-use submilli_tsc_contract::typed_ast::TypedExprKind;
-use submilli_tsc_contract::{BinOp, ExprId, Ident, MangledName, Type, UnOp};
+use submilli_front_end::typed_ast::TypedExprKind;
+use submilli_front_end::{BinOp, ExprId, Ident, MangledName, Type, UnOp};
 
 use super::script::{Binding, Lowerer, Step, Stop};
 use crate::prelude::{LiteralValue, Node, SymbolId, SyntaxKind, TypeData, TypeId};

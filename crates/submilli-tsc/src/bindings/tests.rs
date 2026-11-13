@@ -9,8 +9,8 @@
 //! TypeScript's in both modes (D-173): an import named as a built-in, a
 //! type-only import, a namespace import's members, a script's export list.
 
-use submilli_tsc_contract::compiler_error::{CompilerFailure, CompilerStage};
-use submilli_tsc_contract::{
+use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};
+use submilli_front_end::{
     FileId, GenericParameters, ModulePath, PackageDeclaration, Span, Type, ValueKind, ValueSymbol,
 };
 use submilli_tsc_core::options::Profile;
@@ -138,7 +138,7 @@ fn calc(default: bool) -> PackageDeclaration {
             key.to_string(),
             ValueSymbol {
                 name: key.to_string(),
-                mangled_name: submilli_tsc_contract::mangle::package_symbol("@acme/calc", key),
+                mangled_name: submilli_front_end::mangle::package_symbol("@acme/calc", key),
                 declaration_span: Span::at(FileId(0)),
                 kind,
             },

@@ -15,8 +15,8 @@
 
 use std::collections::BTreeMap;
 
-use submilli_tsc_contract::types::LiteralF64;
-use submilli_tsc_contract::{
+use submilli_front_end::types::LiteralF64;
+use submilli_front_end::{
     ClassExtends, GenericParameters, IndexSignature, MangledName, MethodSig, ObjectField, Package,
     PackageDeclaration, Param, PropertySig, TupleType, Type, TypeKind, TypePredicate, ValueKind,
 };
@@ -289,7 +289,7 @@ impl<'s, 'd, 'c, 'a> Lowerer<'s, 'd, 'c, 'a> {
                     other => panic!("an intersection with {other:?}"),
                 }
             }
-            let (index, more_indexes) = submilli_tsc_contract::split_index_signatures(signatures);
+            let (index, more_indexes) = submilli_front_end::split_index_signatures(signatures);
             return Type::Object {
                 more_indexes,
                 fields,
@@ -333,7 +333,7 @@ impl<'s, 'd, 'c, 'a> Lowerer<'s, 'd, 'c, 'a> {
                         .iter()
                         .find(|(variant, _)| *variant == name)
                         .map_or(f64::NAN, |(_, value)| *value);
-                    submilli_tsc_contract::types::EnumMember::new(
+                    submilli_front_end::types::EnumMember::new(
                         &name,
                         LiteralF64(value),
                         variants.len(),
@@ -350,7 +350,7 @@ impl<'s, 'd, 'c, 'a> Lowerer<'s, 'd, 'c, 'a> {
                         .iter()
                         .find(|(variant, _)| *variant == name)
                         .map_or(String::new(), |(_, value)| value.clone());
-                    submilli_tsc_contract::types::EnumMember::new(&name, value, variants.len())
+                    submilli_front_end::types::EnumMember::new(&name, value, variants.len())
                 }),
                 mangled,
                 package,
@@ -433,7 +433,7 @@ impl<'s, 'd, 'c, 'a> Lowerer<'s, 'd, 'c, 'a> {
                 }
             })
             .collect();
-        let (index, more_indexes) = submilli_tsc_contract::split_index_signatures(signatures);
+        let (index, more_indexes) = submilli_front_end::split_index_signatures(signatures);
         Type::Object {
             more_indexes,
             fields,
@@ -465,7 +465,7 @@ impl<'s, 'd, 'c, 'a> Lowerer<'s, 'd, 'c, 'a> {
                 let generics = self.type_parameter_count(target);
                 lowered_args.truncate(generics);
                 let inner = Type::InterfaceRef {
-                    mangled: submilli_tsc_contract::mangle::prelude(collection),
+                    mangled: submilli_front_end::mangle::prelude(collection),
                     package: Package::prelude(),
                     name: (*collection).to_string(),
                     args: lowered_args,
@@ -485,7 +485,7 @@ impl<'s, 'd, 'c, 'a> Lowerer<'s, 'd, 'c, 'a> {
         let Some((mangled, package, name, class, _)) = self.named(symbol) else {
             panic!("a reference to `{name}`, which no entry declares");
         };
-        if mangled == submilli_tsc_contract::mangle::prelude("Uint8Array") {
+        if mangled == submilli_front_end::mangle::prelude("Uint8Array") {
             return Type::Uint8Array;
         }
         let generics = self.type_parameter_count(target);
@@ -603,7 +603,7 @@ impl<'s, 'd, 'c, 'a> Lowerer<'s, 'd, 'c, 'a> {
             (
                 Type::Boolean,
                 Some(TypePredicate {
-                    kind: submilli_tsc_contract::PredicateKind::Guard,
+                    kind: submilli_front_end::PredicateKind::Guard,
                     parameter_index: u32::try_from(index).unwrap(),
                     asserted_type: asserted,
                 }),
@@ -768,7 +768,7 @@ fn normalized(ty: &Type) -> Type {
             ret: Box::new(normalized(ret)),
             predicate: predicate.as_ref().map(|predicate| {
                 Box::new(TypePredicate {
-                    kind: submilli_tsc_contract::PredicateKind::Guard,
+                    kind: submilli_front_end::PredicateKind::Guard,
                     parameter_index: predicate.parameter_index,
                     asserted_type: normalized(&predicate.asserted_type),
                 })
@@ -895,7 +895,7 @@ impl Normalize for GenericParameters {
 impl Normalize for TypePredicate {
     fn normalize(&self) -> Self {
         TypePredicate {
-            kind: submilli_tsc_contract::PredicateKind::Guard,
+            kind: submilli_front_end::PredicateKind::Guard,
             parameter_index: self.parameter_index,
             asserted_type: normalized(&self.asserted_type),
         }
@@ -1109,7 +1109,7 @@ fn round_trip_entry(
                 let expected_methods: BTreeMap<String, (bool, Lowered)> = methods
                     .iter()
                     .filter(|(name, _)| {
-                        entry.package != submilli_tsc_contract::mangle::PRELUDE_PACKAGE
+                        entry.package != submilli_front_end::mangle::PRELUDE_PACKAGE
                             || !super::render::is_checker_typed(&symbol.name, name)
                     })
                     .map(|(name, sig)| (name.clone(), (sig.optional, expected_method(sig))))
@@ -1165,8 +1165,8 @@ fn round_trip_entry(
                 let accessor_names: Vec<&str> = accessors
                     .iter()
                     .map(|accessor| match accessor {
-                        submilli_tsc_contract::AccessorSig::Getter { name, .. }
-                        | submilli_tsc_contract::AccessorSig::Setter { name, .. } => name.as_str(),
+                        submilli_front_end::AccessorSig::Getter { name, .. }
+                        | submilli_front_end::AccessorSig::Setter { name, .. } => name.as_str(),
                     })
                     .collect();
                 let mut lowered_fields = BTreeMap::new();
@@ -1252,7 +1252,7 @@ fn round_trip_entry(
                     })
                     .collect();
                 compare(problems, label, "fields", &lowered_fields, &expected_fields);
-                let visibility = |table: &BTreeMap<String, submilli_tsc_contract::Visibility>,
+                let visibility = |table: &BTreeMap<String, submilli_front_end::Visibility>,
                                   name: &str| {
                     table
                         .get(name)
@@ -1333,10 +1333,10 @@ fn round_trip_entry(
                     .iter()
                     .map(|accessor| {
                         let (name, kind, ty) = match accessor {
-                            submilli_tsc_contract::AccessorSig::Getter { name, ret_ty } => {
+                            submilli_front_end::AccessorSig::Getter { name, ret_ty } => {
                                 (name, "get", ret_ty.clone())
                             }
-                            submilli_tsc_contract::AccessorSig::Setter { name, param } => {
+                            submilli_front_end::AccessorSig::Setter { name, param } => {
                                 (name, "set", param.ty.clone())
                             }
                         };
@@ -1419,7 +1419,7 @@ fn round_trip_with(
     // The loader adds the library to a program of at least one root file.
     let script = crate::sources::SourceModule {
         path: crate::front_end::SCRIPT_PATH,
-        file: submilli_tsc_contract::FileId(0),
+        file: submilli_front_end::FileId(0),
         text: "export {};",
     };
     let resolution = crate::modules::Resolution::new(crate::modules::Modules::default(), &scope);
@@ -1492,9 +1492,9 @@ fn round_trip_with(
 /// namespaces, the host packages' globals and modules, the standard
 /// library's modules): a rendered declaration with no entry, or an entry
 /// with no declaration, changes the count. 263 at `ecfff0c7`; the prelude
-/// at `88625380` adds its 15 utility aliases and `MissingValueError`, and
-/// `b13b1727` none.
-const RUNTIME_ENTRIES: usize = 279;
+/// at `88625380` adds its 15 utility aliases and `MissingValueError`,
+/// `b13b1727` none, and `aa40a204` the module `submilli:cost` (SUB-2205).
+const RUNTIME_ENTRIES: usize = 280;
 
 /// The entries of the alias namespaces the kitchen package's aliases add
 /// (`Keys`, bounded, among them).
@@ -1527,15 +1527,15 @@ fn every_prelude_and_stdlib_declaration_round_trips_through_the_checker() {
 /// members, a type of another module, a value named by a reserved word, a
 /// namespace, and a type that shadows a global it also names.
 fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
-    use submilli_tsc_contract::types::EnumMember;
-    use submilli_tsc_contract::{
+    use submilli_front_end::types::EnumMember;
+    use submilli_front_end::{
         AccessorSig, Dispatch, FieldSig, FileId, NamespaceSymbol, Span, TypeSymbol, ValueSymbol,
         Visibility,
     };
     const KITCHEN: &str = "@acme/kitchen";
     const BASE: &str = "@acme/base";
     let mangled =
-        |package: &str, name: &str| submilli_tsc_contract::mangle::package_symbol(package, name);
+        |package: &str, name: &str| submilli_front_end::mangle::package_symbol(package, name);
     let span = Span::at(FileId(0));
     let reference = |package: &str, name: &str, args: Vec<Type>| Type::InterfaceRef {
         mangled: mangled(package, name),
@@ -1835,7 +1835,7 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
                             optional: 0,
                             ret: Box::new(Type::Boolean),
                             predicate: Some(Box::new(TypePredicate {
-                                kind: submilli_tsc_contract::PredicateKind::Guard,
+                                kind: submilli_front_end::PredicateKind::Guard,
                                 parameter_index: 0,
                                 asserted_type: Type::String,
                             })),
@@ -1916,7 +1916,7 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
                     "global",
                     property(
                         Type::InterfaceRef {
-                            mangled: submilli_tsc_contract::mangle::prelude("Map"),
+                            mangled: submilli_front_end::mangle::prelude("Map"),
                             package: Package::prelude(),
                             name: "Map".to_string(),
                             args: vec![Type::String, Type::Number],
@@ -2231,7 +2231,7 @@ fn library_diagnostics(
     let scope = GlobalScope::new(declarations, transitive).unwrap();
     let script = crate::sources::SourceModule {
         path: crate::front_end::SCRIPT_PATH,
-        file: submilli_tsc_contract::FileId(0),
+        file: submilli_front_end::FileId(0),
         text: "export {};",
     };
     let options = crate::front_end::program_options_with(
@@ -2303,9 +2303,7 @@ fn a_prelude_whose_collections_bound_their_parameters_renders_clean_typescript()
     let mut prelude = runtime
         .packages()
         .into_iter()
-        .find(|declaration| {
-            declaration.package_name == submilli_tsc_contract::mangle::PRELUDE_PACKAGE
-        })
+        .find(|declaration| declaration.package_name == submilli_front_end::mangle::PRELUDE_PACKAGE)
         .unwrap()
         .clone();
     for collection in ["Array", "Set", "Map"] {
@@ -2323,7 +2321,7 @@ fn a_prelude_whose_collections_bound_their_parameters_renders_clean_typescript()
         .packages()
         .into_iter()
         .map(|declaration| {
-            if declaration.package_name == submilli_tsc_contract::mangle::PRELUDE_PACKAGE {
+            if declaration.package_name == submilli_front_end::mangle::PRELUDE_PACKAGE {
                 &prelude
             } else {
                 declaration
@@ -2375,7 +2373,7 @@ fn types_past_the_depth_limit() {
     let deep = nest(super::render::MAX_DEPTH + 1, array);
     assert!(matches!(
         renderer.ty(&mut out, &deep, &ctx, super::render::Position::Top, 0),
-        Err(submilli_tsc_contract::compiler_error::CompilerFailure::Limit { .. })
+        Err(submilli_front_end::compiler_error::CompilerFailure::Limit { .. })
     ));
     let mut out = String::new();
     let shallow = nest(super::render::MAX_DEPTH - 1, array);
@@ -2404,7 +2402,7 @@ fn renders_borrowed_to_a_limit(extra: &PackageDeclaration, stack: usize) -> bool
                 packages.push(extra);
                 matches!(
                     GlobalScope::new(&packages, &[]),
-                    Err(submilli_tsc_contract::compiler_error::CompilerFailure::Limit { .. })
+                    Err(submilli_front_end::compiler_error::CompilerFailure::Limit { .. })
                 )
             })
             .unwrap()
@@ -2424,7 +2422,7 @@ fn renders_to_a_limit(extra: PackageDeclaration, stack: usize) -> bool {
             packages.push(&extra);
             let limited = matches!(
                 GlobalScope::new(&packages, &[]),
-                Err(submilli_tsc_contract::compiler_error::CompilerFailure::Limit { .. })
+                Err(submilli_front_end::compiler_error::CompilerFailure::Limit { .. })
             );
             drop(packages);
             drop(runtime);
@@ -2438,11 +2436,11 @@ fn renders_to_a_limit(extra: PackageDeclaration, stack: usize) -> bool {
         .unwrap()
 }
 
-fn package_alias(name: &str, ty: Type) -> submilli_tsc_contract::TypeSymbol {
-    submilli_tsc_contract::TypeSymbol {
+fn package_alias(name: &str, ty: Type) -> submilli_front_end::TypeSymbol {
+    submilli_front_end::TypeSymbol {
         name: name.to_string(),
-        mangled_name: submilli_tsc_contract::mangle::package_symbol("@acme/deep", name),
-        declaration_span: submilli_tsc_contract::Span::at(submilli_tsc_contract::FileId(0)),
+        mangled_name: submilli_front_end::mangle::package_symbol("@acme/deep", name),
+        declaration_span: submilli_front_end::Span::at(submilli_front_end::FileId(0)),
         kind: TypeKind::Alias {
             generics: GenericParameters::default(),
             ty,
@@ -2458,7 +2456,7 @@ fn a_template_over_a_long_alias_chain_is_a_limit() {
     // depth bound, on the API's documented 16 MiB stack.
     let mut deep = PackageDeclaration::with_package("@acme/deep");
     let link = |index: usize| Type::AliasRef {
-        mangled: submilli_tsc_contract::mangle::package_symbol("@acme/deep", &format!("A{index}")),
+        mangled: submilli_front_end::mangle::package_symbol("@acme/deep", &format!("A{index}")),
         package: Package("@acme/deep".to_string()),
         name: format!("A{index}"),
         args: Vec::new(),
@@ -2497,10 +2495,10 @@ fn twin_declarations_of_a_deep_key_are_told_apart_by_identity() {
         }
         key
     };
-    let interface = |key: Type| submilli_tsc_contract::TypeSymbol {
+    let interface = |key: Type| submilli_front_end::TypeSymbol {
         name: "I".to_string(),
-        mangled_name: submilli_tsc_contract::mangle::package_symbol("@acme/deep", "I"),
-        declaration_span: submilli_tsc_contract::Span::at(submilli_tsc_contract::FileId(0)),
+        mangled_name: submilli_front_end::mangle::package_symbol("@acme/deep", "I"),
+        declaration_span: submilli_front_end::Span::at(submilli_front_end::FileId(0)),
         kind: TypeKind::Interface {
             extends: Vec::new(),
             more_indexes: Vec::new(),
@@ -2513,7 +2511,7 @@ fn twin_declarations_of_a_deep_key_are_told_apart_by_identity() {
                 value: Box::new(Type::Number),
                 readonly: false,
             }),
-            dispatch: submilli_tsc_contract::Dispatch::VTable,
+            dispatch: submilli_front_end::Dispatch::VTable,
             doc: None,
         },
     };
@@ -2546,14 +2544,14 @@ fn twin_declarations_of_a_deep_key_are_told_apart_by_identity() {
 /// of a `string` and a `number` index signature (CD-013); and mapped,
 /// conditional and intersection types that stay generic (CD-004).
 fn forms() -> (PackageDeclaration, PackageDeclaration) {
-    use submilli_tsc_contract::types::MappedModifier;
-    use submilli_tsc_contract::{
+    use submilli_front_end::types::MappedModifier;
+    use submilli_front_end::{
         Dispatch, FileId, MethodOverload, PredicateKind, Span, TypeSymbol, ValueSymbol,
     };
     const FORMS: &str = "@acme/forms";
     const BASES: &str = "@acme/bases";
     let mangled =
-        |package: &str, name: &str| submilli_tsc_contract::mangle::package_symbol(package, name);
+        |package: &str, name: &str| submilli_front_end::mangle::package_symbol(package, name);
     let var = |name: &str| Type::TypeVar(name.to_string());
     let generics = |names: &[&str]| GenericParameters {
         names: names.iter().map(|name| (*name).to_string()).collect(),
@@ -2948,8 +2946,8 @@ fn an_alias_body_of_the_new_forms_is_the_same_only_where_it_is() {
     // `aliases::same` of the forms of the new pin: an object's every
     // signature, a predicate's kind, a mapped type's key that a binding
     // would capture, and intersections.
-    use submilli_tsc_contract::PredicateKind;
-    use submilli_tsc_contract::types::MappedModifier;
+    use submilli_front_end::PredicateKind;
+    use submilli_front_end::types::MappedModifier;
     let steps = std::cell::Cell::new(0);
     let none = BTreeMap::new();
     let same = |a: &Type, b: &Type, bindings: &BTreeMap<&str, &Type>| {
@@ -3047,7 +3045,7 @@ fn many_infer_names_are_looked_up_in_linear_time() {
         true_ty: Box::new(Type::Number),
         false_ty: Box::new(Type::Never),
     };
-    if let Some(submilli_tsc_contract::ValueSymbol {
+    if let Some(submilli_front_end::ValueSymbol {
         kind: ValueKind::Function { ret, .. },
         ..
     }) = forms.values.get_mut("patch")

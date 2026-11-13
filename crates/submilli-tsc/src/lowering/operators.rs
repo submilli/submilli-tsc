@@ -13,8 +13,8 @@
 //! parameters passes through the bound names).
 
 use rustc_hash::FxHashSet;
-use submilli_tsc_contract::Type;
-use submilli_tsc_contract::types::MappedModifier;
+use submilli_front_end::Type;
+use submilli_front_end::types::MappedModifier;
 
 use super::script::Lowerer;
 use super::types::{Lowered, Outside, Walk};

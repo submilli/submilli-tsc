@@ -27,9 +27,9 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use submilli_tsc_contract::typed_ast::Intrinsic;
-use submilli_tsc_contract::types::{EnumValue, LiteralF64};
-use submilli_tsc_contract::{
+use submilli_front_end::typed_ast::Intrinsic;
+use submilli_front_end::types::{EnumValue, LiteralF64};
+use submilli_front_end::{
     MangledName, MethodSig, Param, PropertySig, Type, TypeKind, TypeSymbol, ValueSymbol, mangle,
 };
 
@@ -270,7 +270,7 @@ impl<'l> Library<'l> {
             {
                 return unkept;
             }
-            submilli_tsc_contract::type_size::for_each_child(ty, |child| pending.push(child));
+            submilli_front_end::type_size::for_each_child(ty, |child| pending.push(child));
         }
         Kept::AsDeclared(declared)
     }
@@ -394,7 +394,7 @@ impl<'l> Library<'l> {
             {
                 named.push(alias);
             }
-            submilli_tsc_contract::type_size::for_each_child(ty, |child| pending.push(child));
+            submilli_front_end::type_size::for_each_child(ty, |child| pending.push(child));
         }
         named
     }
@@ -431,9 +431,7 @@ impl<'l> Library<'l> {
                     if let Type::TypeVar(name) = ty {
                         named.insert(name.as_str());
                     }
-                    submilli_tsc_contract::type_size::for_each_child(ty, |child| {
-                        pending.push(child)
-                    });
+                    submilli_front_end::type_size::for_each_child(ty, |child| pending.push(child));
                 }
                 generics
                     .iter()
@@ -632,7 +630,7 @@ fn is_refined_declaration(ty: &Type) -> bool {
             Type::TypeVar(_) | Type::GenericParam { .. } => return false,
             _ => {}
         }
-        submilli_tsc_contract::type_size::for_each_child(ty, |child| pending.push(child));
+        submilli_front_end::type_size::for_each_child(ty, |child| pending.push(child));
     }
     refined
 }

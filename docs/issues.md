@@ -1113,7 +1113,10 @@ fixes an entry removes it in the same change. IDs are never reused.
   the wide parameter out). A script's function of 256 parameters called
   by its name runs, and a call of a compiled package's function of 256
   parameters compiles and loads. Upstream's own front end checks the same
-  reach before codegen (`typechecker/infer/closure_arity.rs`).
+  reach before codegen (`typechecker/infer/closure_arity.rs`), and since
+  `aa40a204` its rule `callable_arity`, which the engine's pipeline runs
+  on any front end's tree, rejects a script's function of 256 parameters
+  called by its name too, with the same message (INT-018).
 - Proposed fix (a runtime change): pass the parameters past the closure
   ABI's slots another way, or report the limit once, where the
   declaration is compiled.
@@ -1121,9 +1124,9 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Records: row `closure-arity` (§12; the refusals D-187 and D-189 added
   are removed, D-191, and so is INT-004's of a script's own function and
   function type, D-192); parity scripts
-  `tests/lowering/105_wide_function.ts` (runs),
-  `106_wide_function_value.ts` and `107_wide_function_type.ts` (in the
-  ledger, codegen's failure), and `tests/limits.rs`
+  `tests/lowering/105_wide_function.ts` (in the ledger, the engine's
+  rule), `106_wide_function_value.ts` and `107_wide_function_type.ts` (in
+  the ledger, codegen's failure), and `tests/limits.rs`
   (`a_callers_callables_compile_at_the_closure_abis_bound_and_past_it_are_the_back_ends`),
   nine uses in the ledger (`limits/closure-arity/…`, codegen's failure).
 
@@ -1898,35 +1901,6 @@ fixes an entry removes it in the same change. IDs are never reused.
   initializers with its body.
 - Owner: INT-006 (picked up when it lowers `switch`, closures or
   defaults).
-
-## I-128 — Upstream note: codegen fails on a property read through a script's generic interface at a type parameter
-
-- Program: `interface N<T> { v: T; w: number }`, `function f<U>(n:
-  N<U>): number { return n.w; }`, `function main(): number { return 0;
-  }` (found by the INT-016 review, round 6, 2026-11-13, through
-  upstream's back end at `88625380`). The same for `n.v` returned as
-  `U`, and for an F-bound `function f<T extends N<T>>(n: T): T { return
-  n.v; }`; a read at a concrete argument (`N<string>`, `N<U[]>`), a
-  method call through `N<U>` and a call through a call signature run.
-- JavaScript (and tsc's emit): `main` gives `0`.
-- The back end: codegen fails internally, "validator environment
-  descriptor is not registered" (`CompilerFailure::Internal`, stage
-  `Codegen`, `crates/interpreter/src/codegen/cast_check.rs` at the pin):
-  it looks up the descriptor of `Type::Unknown` in
-  `type_descriptor_functions`, which no part of such a program
-  registered. Our tree is the plain `FieldAccess` on `InterfaceRef
-  main#N [TypeVar U]` with the member's type, the shape that runs at a
-  concrete argument; the installed upstream `submilli run` gives the
-  same failure for the program, so the fault is the back end's (D-190).
-- Proposed fix (a runtime change): register the `unknown` descriptor
-  whenever a validator environment is stored (or look it up through the
-  function that allocates descriptors on demand).
-- Upstream issue: SUB-2288 (filed by INT-017, 2026-11-13; the failure is the same at `b13b1727`).
-- Records: row `generic-interface-at-parameter` (§12); the tree-level
-  test `a_property_read_through_a_generic_interface_at_a_type_parameter_lowers`
-  (`tests/lowering_declarations.rs`); the parity script
-  `tests/lowering/168_generic_interface_read.ts` stating `0`, in the
-  ledger (codegen's failure).
 
 ## I-129 — Upstream note: an interface whose base is an alias of a function type fails in codegen
 

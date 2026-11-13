@@ -31,8 +31,8 @@
     clippy::cast_precision_loss
 )]
 
-use submilli_tsc_contract::compiler_error::CompilerFailure;
-use submilli_tsc_contract::{Diagnostic, Severity};
+use submilli_front_end::compiler_error::CompilerFailure;
+use submilli_front_end::{Diagnostic, Severity};
 
 use crate::ast::get_source_file_of_node;
 use std::collections::{BTreeMap, BTreeSet};

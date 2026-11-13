@@ -8,11 +8,11 @@
 //! `boundary` is the per-program boundary that the command line checks
 //! through.
 //!
-//! The runtime's API (INT-001, `docs/runtime-contract.md` §1.2): `compile`
-//! and `typechecker::infer` hold upstream's front-end entry points at
-//! upstream's paths, over the contract's types (the crate
-//! `submilli_tsc_contract`), and `SyntaxTree` is this compiler's syntax tree
-//! where upstream has its `Ast` (CD-001). Behind them: `front_end` (the
+//! The API (INT-001, INT-018, `docs/runtime-contract.md` §1): `compile`
+//! holds [`TscFrontEnd`], this compiler as the engine's `FrontEnd` (the
+//! trait and the contract's types are upstream's crate
+//! `submilli_front_end`, D-224), and `typechecker::infer` with
+//! `SyntaxTree` the phase entry points below it. Behind them: `front_end` (the
 //! program of the caller's sources, the check, the diagnostic projection),
 //! `global_scope` (the global scope rendered from the runtime's
 //! `PackageDeclaration`s, INT-002), `unavailable` (the names only the
@@ -70,7 +70,7 @@ mod syntax_tree;
 pub mod typechecker;
 mod unavailable;
 
-pub use compile::{ParsedScript, ScriptImports, parse_script, typecheck_to_typed_ast};
+pub use compile::TscFrontEnd;
 pub use syntax_tree::SyntaxTree;
 pub use typechecker::{infer, infer_package};
 

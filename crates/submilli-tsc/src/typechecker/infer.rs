@@ -1,9 +1,13 @@
-//! The runtime's inference entry points (`typechecker/infer/mod.rs` of
-//! upstream `submilli-engine` at the contract pin): `infer`,
+//! The inference entry points below `TscFrontEnd` (`compile`): `infer`,
 //! `infer_with_transitive`, `infer_with_transitive_checked`, `infer_package`
-//! and `infer_package_checked`, with upstream's signatures except CD-001
-//! (approved: they take this compiler's `SyntaxTree` where upstream takes
-//! `&Ast`), and the crate-private `check_declaration_types`.
+//! and `infer_package_checked`, the crate-private owner-aware
+//! `infer_with_transitive_for_owner_checked` that the front end's check
+//! calls, and `check_declaration_types`. They keep the names and
+//! signatures of the engine's own inference (`typechecker/infer/mod.rs`,
+//! taking this compiler's `SyntaxTree` where the engine takes its `Ast`),
+//! which were the contract until the `FrontEnd` trait replaced them
+//! (D-224, D-226): they are this compiler's phase API, which its tests and
+//! the parity harness call.
 //!
 //! Inference here is the pin's checker over a program of the sources
 //! (`front_end`), then the lowering to the contract's `TypedAst`
@@ -37,9 +41,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use submilli_tsc_contract::compiler_error::{CompileError, CompilerFailure, CompilerStage};
-use submilli_tsc_contract::type_size::TypeTooLarge;
-use submilli_tsc_contract::{
+use submilli_front_end::compiler_error::{CompileError, CompilerFailure, CompilerStage};
+use submilli_front_end::type_size::TypeTooLarge;
+use submilli_front_end::{
     Diagnostic, FileId, ModulePath, PackageDeclaration, Severity, Sources, Span, TypedAst,
 };
 
@@ -48,7 +52,7 @@ use crate::global_scope::GlobalScope;
 use crate::modules::{ModuleTable, Modules, TestModuleTable};
 use crate::syntax_tree::SyntaxTree;
 
-pub use submilli_tsc_contract::typechecker::infer::narrowing;
+pub use submilli_front_end::narrowing;
 
 pub fn infer<'a>(
     source: &'a str,
@@ -106,7 +110,7 @@ pub(crate) fn infer_with_transitive_for_owner_checked<'a>(
     transitive: &'a [&'a PackageDeclaration],
     test_modules: Option<TestModules<'a>>,
 ) -> Result<(TypedAst, Vec<Diagnostic>), CompileError> {
-    crate::compile_thread::run("submilli-tsc-infer", CompilerStage::Infer, || {
+    crate::compile_thread::run("submilli-tsc-infer", || {
         infer_script(
             owning_package,
             source,
@@ -164,8 +168,8 @@ pub(crate) fn infer_script(
     let file = ast.file();
     ast.validate_source(source, file)
         .map_err(|error| error.into_compiler_failure(CompilerStage::Infer))?;
-    // The test's modules first, as upstream's `compile_package_test_checked`
-    // checks them before it infers.
+    // The test's modules first, as the engine's front end checks them
+    // before it infers (`EngineParsedScript::infer`).
     let rendered: Vec<(&ModulePath, &PackageDeclaration)> = test_modules
         .iter()
         .flat_map(|test| test.modules.iter())
@@ -232,7 +236,7 @@ pub fn infer_package_checked<'a>(
     // thread cannot start (the system refuses its stack or a thread) do they
     // drop on the caller's thread, where upstream always drops them; no
     // other owner could take them then.
-    crate::compile_thread::run("submilli-tsc-infer", CompilerStage::Infer, move || {
+    crate::compile_thread::run("submilli-tsc-infer", move || {
         infer_modules(
             package_name,
             &root_module,
@@ -246,7 +250,7 @@ pub fn infer_package_checked<'a>(
 }
 
 /// `infer_package_checked` on the calling thread.
-fn infer_modules(
+pub(crate) fn infer_modules(
     package_name: &str,
     root_module: &ModulePath,
     modules: Vec<(ModulePath, FileId, &SyntaxTree)>,

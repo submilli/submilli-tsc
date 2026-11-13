@@ -3,8 +3,8 @@
 //! `break`, `continue` and `return`. A statement's span is its node's, from
 //! its first token to its end.
 
-use submilli_tsc_contract::typed_ast::{GlobalKind, TypedStmtKind};
-use submilli_tsc_contract::{BinOp, ExprId, StmtId};
+use submilli_front_end::typed_ast::{GlobalKind, TypedStmtKind};
+use submilli_front_end::{BinOp, ExprId, StmtId};
 
 use super::expressions::{Assigned, is_first_subset};
 use super::script::{Lowerer, Step, Stop, binding_kind};

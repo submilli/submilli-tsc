@@ -1,7 +1,7 @@
-//! A caller's declarations through upstream's back end (INT-014, D-190):
+//! A caller's declarations through the engine (INT-014, D-190):
 //! what TypeScript's structural types let a script do with the interfaces
-//! of a caller's package. Our front end gives each script its tree, and
-//! upstream's back end at the pin compiles it. A script over a package
+//! of a caller's package. The engine at the pin compiles each script
+//! through our front end, the package among the request's dependencies. A script over a package
 //! that declares interfaces only is run, as its module imports nothing of
 //! the package: it states JavaScript's result, and where the pinned back
 //! end fails it the case is in the ledger of upstream defects
@@ -11,22 +11,22 @@
 
 mod common;
 
-use common::back_end::{Run, Runtime, load_ours_with, run_ours_with, runtime_declarations};
+use common::back_end::{Run, Runtime, load_ours_with, run_ours_with, stdlib};
 use common::ledger::Ledger;
 use common::on_big_stack;
 use common::stated::Stated;
-use submilli_tsc_contract_parity::ours;
+use submilli_tsc_contract_parity::contract;
 
 const KIT: &str = "@acme/kit";
 
-fn mangled(name: &str) -> ours::MangledName {
-    ours::mangle::package_symbol(KIT, name)
+fn mangled(name: &str) -> contract::MangledName {
+    contract::mangle::package_symbol(KIT, name)
 }
 
-fn reference(name: &str) -> ours::Type {
-    ours::Type::InterfaceRef {
+fn reference(name: &str) -> contract::Type {
+    contract::Type::InterfaceRef {
         mangled: mangled(name),
-        package: ours::Package(KIT.to_string()),
+        package: contract::Package(KIT.to_string()),
         name: name.to_string(),
         args: Vec::new(),
     }
@@ -34,22 +34,22 @@ fn reference(name: &str) -> ours::Type {
 
 /// An interface of `@acme/kit`, dispatched through a vtable, with the
 /// properties `properties`.
-fn interface(name: &str, properties: &[(&str, ours::Type)]) -> ours::TypeSymbol {
-    ours::TypeSymbol {
+fn interface(name: &str, properties: &[(&str, contract::Type)]) -> contract::TypeSymbol {
+    contract::TypeSymbol {
         name: name.to_string(),
         mangled_name: mangled(name),
-        declaration_span: ours::Span::at(ours::FileId(0)),
-        kind: ours::TypeKind::Interface {
+        declaration_span: contract::Span::at(contract::FileId(0)),
+        kind: contract::TypeKind::Interface {
             extends: Vec::new(),
             more_indexes: Vec::new(),
-            generics: ours::GenericParameters::default(),
+            generics: contract::GenericParameters::default(),
             methods: std::collections::BTreeMap::new(),
             properties: properties
                 .iter()
                 .map(|(name, ty)| {
                     (
                         (*name).to_string(),
-                        ours::PropertySig {
+                        contract::PropertySig {
                             ty: ty.clone(),
                             readonly: true,
                             optional: false,
@@ -60,26 +60,26 @@ fn interface(name: &str, properties: &[(&str, ours::Type)]) -> ours::TypeSymbol 
                 })
                 .collect(),
             index: None,
-            dispatch: ours::Dispatch::VTable,
+            dispatch: contract::Dispatch::VTable,
             doc: None,
         },
     }
 }
 
-fn value(name: &str, kind: ours::ValueKind) -> ours::ValueSymbol {
-    ours::ValueSymbol {
+fn value(name: &str, kind: contract::ValueKind) -> contract::ValueSymbol {
+    contract::ValueSymbol {
         name: name.to_string(),
         mangled_name: mangled(name),
-        declaration_span: ours::Span::at(ours::FileId(0)),
+        declaration_span: contract::Span::at(contract::FileId(0)),
         kind,
     }
 }
 
-fn function(params: Vec<ours::Param>) -> ours::ValueKind {
-    ours::ValueKind::Function {
-        generics: ours::GenericParameters::default(),
+fn function(params: Vec<contract::Param>) -> contract::ValueKind {
+    contract::ValueKind::Function {
+        generics: contract::GenericParameters::default(),
         params,
-        ret: ours::Type::Number,
+        ret: contract::Type::Number,
         type_predicate: None,
         doc: None,
     }
@@ -89,19 +89,22 @@ fn function(params: Vec<ours::Param>) -> ours::ValueKind {
 /// `Tool` is a `Leveled` to TypeScript) and `Sized` (`length`, which a
 /// string has too); a value of each of the first two; and functions that
 /// take a `Leveled`, maybe one, and a `Sized`.
-fn kit() -> ours::PackageDeclaration {
-    let mut declaration = ours::PackageDeclaration::with_package(KIT);
+fn kit() -> contract::PackageDeclaration {
+    let mut declaration = contract::PackageDeclaration::with_package(KIT);
     for symbol in [
-        interface("Leveled", &[("level", ours::Type::Number)]),
+        interface("Leveled", &[("level", contract::Type::Number)]),
         interface(
             "Tool",
-            &[("level", ours::Type::Number), ("name", ours::Type::String)],
+            &[
+                ("level", contract::Type::Number),
+                ("name", contract::Type::String),
+            ],
         ),
-        interface("Sized", &[("length", ours::Type::Number)]),
+        interface("Sized", &[("length", contract::Type::Number)]),
     ] {
         declaration.types.insert(symbol.name.clone(), symbol);
     }
-    let constant = |name: &str| ours::ValueKind::Const {
+    let constant = |name: &str| contract::ValueKind::Const {
         ty: reference(name),
         doc: None,
     };
@@ -110,18 +113,18 @@ fn kit() -> ours::PackageDeclaration {
         value("leveled", constant("Leveled")),
         value(
             "levelOf",
-            function(vec![ours::Param::new("l", reference("Leveled"))]),
+            function(vec![contract::Param::new("l", reference("Leveled"))]),
         ),
         value(
             "maybeLevel",
-            function(vec![ours::Param::optional(
+            function(vec![contract::Param::optional(
                 "l",
-                ours::Type::union(vec![reference("Leveled"), ours::Type::Undefined]),
+                contract::Type::union(vec![reference("Leveled"), contract::Type::Undefined]),
             )]),
         ),
         value(
             "sizeOf",
-            function(vec![ours::Param::new("s", reference("Sized"))]),
+            function(vec![contract::Param::new("s", reference("Sized"))]),
         ),
     ] {
         declaration.values.insert(symbol.name.clone(), symbol);
@@ -137,7 +140,7 @@ fn a_value_moves_to_a_place_of_an_interface_it_has_the_members_of() {
     // initializer, an assignment, a result, a type argument and a bound.
     let failures = on_big_stack(|| {
         let engine = Runtime::new();
-        let declarations = runtime_declarations();
+        let declarations = stdlib();
         let package = kit();
         let mut failures = Vec::new();
         for statements in [
@@ -169,11 +172,11 @@ fn a_value_moves_to_a_place_of_an_interface_it_has_the_members_of() {
 
 const SHAPES: &str = "@acme/shapes";
 
-fn method(params: Vec<ours::Param>, ret: ours::Type) -> ours::MethodSig {
-    ours::MethodSig {
+fn method(params: Vec<contract::Param>, ret: contract::Type) -> contract::MethodSig {
+    contract::MethodSig {
         overloads: Vec::new(),
         optional: false,
-        generics: ours::GenericParameters::default(),
+        generics: contract::GenericParameters::default(),
         params,
         ret,
         predicate: None,
@@ -186,17 +189,17 @@ fn method(params: Vec<ours::Param>, ret: ours::Type) -> ours::MethodSig {
 /// `Logger` (`log(...rest: unknown[]): void`), `HasMax` (`MAX_VALUE`),
 /// `Parser` (`parseFloat(s: string): number`), `Closer` (`close(): void`),
 /// `Callable` (a call signature) and `Dated` (`modifiedAt`).
-fn shapes() -> ours::PackageDeclaration {
+fn shapes() -> contract::PackageDeclaration {
     let symbol = |name: &str,
-                  methods: Vec<(&str, ours::MethodSig)>,
-                  properties: Vec<(&str, ours::Type)>| ours::TypeSymbol {
+                  methods: Vec<(&str, contract::MethodSig)>,
+                  properties: Vec<(&str, contract::Type)>| contract::TypeSymbol {
         name: name.to_string(),
-        mangled_name: ours::mangle::package_symbol(SHAPES, name),
-        declaration_span: ours::Span::at(ours::FileId(0)),
-        kind: ours::TypeKind::Interface {
+        mangled_name: contract::mangle::package_symbol(SHAPES, name),
+        declaration_span: contract::Span::at(contract::FileId(0)),
+        kind: contract::TypeKind::Interface {
             extends: Vec::new(),
             more_indexes: Vec::new(),
-            generics: ours::GenericParameters::default(),
+            generics: contract::GenericParameters::default(),
             methods: methods
                 .into_iter()
                 .map(|(name, sig)| (name.to_string(), sig))
@@ -206,7 +209,7 @@ fn shapes() -> ours::PackageDeclaration {
                 .map(|(name, ty)| {
                     (
                         name.to_string(),
-                        ours::PropertySig {
+                        contract::PropertySig {
                             ty,
                             readonly: true,
                             optional: false,
@@ -217,37 +220,40 @@ fn shapes() -> ours::PackageDeclaration {
                 })
                 .collect(),
             index: None,
-            dispatch: ours::Dispatch::VTable,
+            dispatch: contract::Dispatch::VTable,
             doc: None,
         },
     };
-    let rest = ours::Param::rest("rest", ours::Type::Array(Box::new(ours::Type::Unknown)));
-    let mut declaration = ours::PackageDeclaration::with_package(SHAPES);
+    let rest = contract::Param::rest(
+        "rest",
+        contract::Type::Array(Box::new(contract::Type::Unknown)),
+    );
+    let mut declaration = contract::PackageDeclaration::with_package(SHAPES);
     for symbol in [
         symbol(
             "Logger",
-            vec![("log", method(vec![rest], ours::Type::Void))],
+            vec![("log", method(vec![rest], contract::Type::Void))],
             Vec::new(),
         ),
         symbol(
             "HasMax",
             Vec::new(),
-            vec![("MAX_VALUE", ours::Type::Number)],
+            vec![("MAX_VALUE", contract::Type::Number)],
         ),
         symbol(
             "Parser",
             vec![(
                 "parseFloat",
                 method(
-                    vec![ours::Param::new("s", ours::Type::String)],
-                    ours::Type::Number,
+                    vec![contract::Param::new("s", contract::Type::String)],
+                    contract::Type::Number,
                 ),
             )],
             Vec::new(),
         ),
         symbol(
             "Closer",
-            vec![("close", method(Vec::new(), ours::Type::Void))],
+            vec![("close", method(Vec::new(), contract::Type::Void))],
             Vec::new(),
         ),
         symbol(
@@ -255,8 +261,8 @@ fn shapes() -> ours::PackageDeclaration {
             vec![(
                 "@call",
                 method(
-                    vec![ours::Param::new("n", ours::Type::Number)],
-                    ours::Type::Number,
+                    vec![contract::Param::new("n", contract::Type::Number)],
+                    contract::Type::Number,
                 ),
             )],
             Vec::new(),
@@ -264,7 +270,7 @@ fn shapes() -> ours::PackageDeclaration {
         symbol(
             "Dated",
             Vec::new(),
-            vec![("modifiedAt", ours::Type::Number)],
+            vec![("modifiedAt", contract::Type::Number)],
         ),
     ] {
         declaration.types.insert(symbol.name.clone(), symbol);
@@ -323,7 +329,7 @@ fn a_value_in_a_place_of_a_callers_interface_runs_as_javascript() {
     // to the failure the ledger records.
     let failures = on_big_stack(|| {
         let engine = Runtime::new();
-        let declarations = runtime_declarations();
+        let declarations = stdlib();
         let package = shapes();
         let ledger = Ledger::read();
         let mut failures = Vec::new();
@@ -363,8 +369,8 @@ fn a_value_in_a_place_of_a_callers_interface_runs_as_javascript() {
 
 const TYPES: &str = "@acme/types";
 
-fn types_name(name: &str) -> ours::MangledName {
-    ours::mangle::package_symbol(TYPES, name)
+fn types_name(name: &str) -> contract::MangledName {
+    contract::mangle::package_symbol(TYPES, name)
 }
 
 /// `@acme/types`: types only, so a module that names them imports
@@ -373,23 +379,23 @@ fn types_name(name: &str) -> ours::MangledName {
 /// `at(index): string | undefined`; `Fixed`: `toFixed(digits?)`), a
 /// generic one (`Holder<T>`: `held`), a number enum and a string enum, a
 /// generic alias, a recursive one, and a class.
-fn types() -> ours::PackageDeclaration {
-    let symbol = |name: &str, kind: ours::TypeKind| ours::TypeSymbol {
+fn types() -> contract::PackageDeclaration {
+    let symbol = |name: &str, kind: contract::TypeKind| contract::TypeSymbol {
         name: name.to_string(),
         mangled_name: types_name(name),
-        declaration_span: ours::Span::at(ours::FileId(0)),
+        declaration_span: contract::Span::at(contract::FileId(0)),
         kind,
     };
     let interface = |name: &str,
                      generics: Vec<&str>,
-                     methods: Vec<(&str, ours::MethodSig)>,
-                     properties: Vec<(&str, ours::Type)>| {
+                     methods: Vec<(&str, contract::MethodSig)>,
+                     properties: Vec<(&str, contract::Type)>| {
         symbol(
             name,
-            ours::TypeKind::Interface {
+            contract::TypeKind::Interface {
                 extends: Vec::new(),
                 more_indexes: Vec::new(),
-                generics: ours::GenericParameters::unconstrained(
+                generics: contract::GenericParameters::unconstrained(
                     generics.into_iter().map(str::to_string).collect(),
                 ),
                 methods: methods
@@ -401,7 +407,7 @@ fn types() -> ours::PackageDeclaration {
                     .map(|(name, ty)| {
                         (
                             name.to_string(),
-                            ours::PropertySig {
+                            contract::PropertySig {
                                 ty,
                                 readonly: true,
                                 optional: false,
@@ -412,18 +418,18 @@ fn types() -> ours::PackageDeclaration {
                     })
                     .collect(),
                 index: None,
-                dispatch: ours::Dispatch::VTable,
+                dispatch: contract::Dispatch::VTable,
                 doc: None,
             },
         )
     };
-    let field = |ty: ours::Type| ours::ObjectField {
+    let field = |ty: contract::Type| contract::ObjectField {
         ty,
         optional: false,
         readonly: false,
         method: false,
     };
-    let object = |fields: Vec<(&str, ours::Type)>| ours::Type::Object {
+    let object = |fields: Vec<(&str, contract::Type)>| contract::Type::Object {
         more_indexes: Vec::new(),
         fields: fields
             .into_iter()
@@ -431,18 +437,18 @@ fn types() -> ours::PackageDeclaration {
             .collect(),
         index: None,
     };
-    let var = || ours::Type::TypeVar("T".to_string());
-    let list = ours::Type::AliasRef {
+    let var = || contract::Type::TypeVar("T".to_string());
+    let list = contract::Type::AliasRef {
         mangled: types_name("List"),
-        package: ours::Package(TYPES.to_string()),
+        package: contract::Package(TYPES.to_string()),
         name: "List".to_string(),
         args: Vec::new(),
     };
-    let alias = |name: &str, generics: Vec<&str>, ty: ours::Type| {
+    let alias = |name: &str, generics: Vec<&str>, ty: contract::Type| {
         symbol(
             name,
-            ours::TypeKind::Alias {
-                generics: ours::GenericParameters::unconstrained(
+            contract::TypeKind::Alias {
+                generics: contract::GenericParameters::unconstrained(
                     generics.into_iter().map(str::to_string).collect(),
                 ),
                 ty,
@@ -450,13 +456,13 @@ fn types() -> ours::PackageDeclaration {
             },
         )
     };
-    let mut declaration = ours::PackageDeclaration::with_package(TYPES);
+    let mut declaration = contract::PackageDeclaration::with_package(TYPES);
     for symbol in [
         interface(
             "Sized",
             Vec::new(),
             Vec::new(),
-            vec![("length", ours::Type::Number)],
+            vec![("length", contract::Type::Number)],
         ),
         interface(
             "Named",
@@ -464,8 +470,8 @@ fn types() -> ours::PackageDeclaration {
             vec![(
                 "at",
                 method(
-                    vec![ours::Param::new("index", ours::Type::Number)],
-                    ours::Type::union(vec![ours::Type::String, ours::Type::Undefined]),
+                    vec![contract::Param::new("index", contract::Type::Number)],
+                    contract::Type::union(vec![contract::Type::String, contract::Type::Undefined]),
                 ),
             )],
             Vec::new(),
@@ -476,8 +482,8 @@ fn types() -> ours::PackageDeclaration {
             vec![(
                 "toFixed",
                 method(
-                    vec![ours::Param::optional("digits", ours::Type::Number)],
-                    ours::Type::String,
+                    vec![contract::Param::optional("digits", contract::Type::Number)],
+                    contract::Type::String,
                 ),
             )],
             Vec::new(),
@@ -485,14 +491,14 @@ fn types() -> ours::PackageDeclaration {
         interface("Holder", vec!["T"], Vec::new(), vec![("held", var())]),
         symbol(
             "Level",
-            ours::TypeKind::NumberEnum {
+            contract::TypeKind::NumberEnum {
                 variants: vec![("Low".to_string(), 0.0), ("High".to_string(), 5.0)],
                 doc: None,
             },
         ),
         symbol(
             "Kind",
-            ours::TypeKind::StringEnum {
+            contract::TypeKind::StringEnum {
                 variants: vec![
                     ("A".to_string(), "a".to_string()),
                     ("B".to_string(), "b".to_string()),
@@ -509,19 +515,22 @@ fn types() -> ours::PackageDeclaration {
             "List",
             Vec::new(),
             object(vec![
-                ("value", ours::Type::Number),
-                ("next", ours::Type::union(vec![list, ours::Type::Null])),
+                ("value", contract::Type::Number),
+                (
+                    "next",
+                    contract::Type::union(vec![list, contract::Type::Null]),
+                ),
             ]),
         ),
         symbol(
             "Plain",
-            ours::TypeKind::Class {
-                generics: ours::GenericParameters::default(),
+            contract::TypeKind::Class {
+                generics: contract::GenericParameters::default(),
                 fields: [(
                     "id".to_string(),
-                    ours::FieldSig {
-                        ty: ours::Type::Number,
-                        visibility: ours::Visibility::Public,
+                    contract::FieldSig {
+                        ty: contract::Type::Number,
+                        visibility: contract::Visibility::Public,
                         readonly: false,
                         optional: false,
                         method: false,
@@ -534,7 +543,7 @@ fn types() -> ours::PackageDeclaration {
                 method_visibility: std::collections::BTreeMap::new(),
                 accessors: Vec::new(),
                 constructor: Vec::new(),
-                constructor_visibility: ours::Visibility::Public,
+                constructor_visibility: contract::Visibility::Public,
                 statics: std::collections::BTreeMap::new(),
                 static_visibility: std::collections::BTreeMap::new(),
                 static_fields: std::collections::BTreeMap::new(),
@@ -617,7 +626,7 @@ fn the_types_of_a_callers_package_run_as_javascript() {
     // run tests fail without them.
     let failures = on_big_stack(|| {
         let engine = Runtime::new();
-        let declarations = runtime_declarations();
+        let declarations = stdlib();
         let package = types();
         let ledger = Ledger::read();
         let mut failures = Vec::new();
@@ -650,7 +659,7 @@ fn a_class_of_a_callers_package_compiles_and_loads() {
     // type argument and a declaration, alone and with `undefined`.
     on_big_stack(|| {
         let engine = Runtime::new();
-        let declarations = runtime_declarations();
+        let declarations = stdlib();
         let package = types();
         for statements in [
             "function plain(of: types.Plain | undefined): string {\n  return String(of);\n}\nconst s = plain(undefined);",
@@ -676,34 +685,34 @@ fn a_refined_declaration_of_a_callers_package_compiles_and_loads() {
     // expected (ref null $type), found f64").
     on_big_stack(|| {
         let engine = Runtime::new();
-        let declarations = runtime_declarations();
-        let refined = |original: ours::Type| ours::Type::Refined {
+        let declarations = stdlib();
+        let refined = |original: contract::Type| contract::Type::Refined {
             original: Box::new(original),
-            ty: Box::new(ours::Type::Number),
+            ty: Box::new(contract::Type::Number),
         };
-        let either = ours::Type::union(vec![ours::Type::Number, ours::Type::String]);
-        let mut package = ours::PackageDeclaration::with_package(KIT);
+        let either = contract::Type::union(vec![contract::Type::Number, contract::Type::String]);
+        let mut package = contract::PackageDeclaration::with_package(KIT);
         for symbol in [
             value(
                 "refined",
-                ours::ValueKind::Const {
-                    ty: refined(ours::Type::Unknown),
+                contract::ValueKind::Const {
+                    ty: refined(contract::Type::Unknown),
                     doc: None,
                 },
             ),
             value(
                 "either",
-                ours::ValueKind::Const {
+                contract::ValueKind::Const {
                     ty: refined(either),
                     doc: None,
                 },
             ),
             value(
                 "refine",
-                ours::ValueKind::Function {
-                    generics: ours::GenericParameters::default(),
+                contract::ValueKind::Function {
+                    generics: contract::GenericParameters::default(),
                     params: Vec::new(),
-                    ret: refined(ours::Type::Unknown),
+                    ret: refined(contract::Type::Unknown),
                     type_predicate: None,
                     doc: None,
                 },
@@ -737,45 +746,45 @@ fn a_declaration_by_an_alias_reference_compiles_and_loads() {
     // expected (ref null $type), found (ref $type)").
     on_big_stack(|| {
         let engine = Runtime::new();
-        let declarations = runtime_declarations();
+        let declarations = stdlib();
         let name = |text: &str| mangled(text);
-        let reference = |text: &str, args: Vec<ours::Type>| ours::Type::AliasRef {
+        let reference = |text: &str, args: Vec<contract::Type>| contract::Type::AliasRef {
             mangled: name(text),
-            package: ours::Package(KIT.to_string()),
+            package: contract::Package(KIT.to_string()),
             name: text.to_string(),
             args,
         };
-        let field = |ty: ours::Type| ours::ObjectField {
+        let field = |ty: contract::Type| contract::ObjectField {
             ty,
             optional: false,
             readonly: false,
             method: false,
         };
-        let alias = |text: &str, generics: Vec<&str>, ty: ours::Type| ours::TypeSymbol {
+        let alias = |text: &str, generics: Vec<&str>, ty: contract::Type| contract::TypeSymbol {
             name: text.to_string(),
             mangled_name: name(text),
-            declaration_span: ours::Span::at(ours::FileId(0)),
-            kind: ours::TypeKind::Alias {
-                generics: ours::GenericParameters::unconstrained(
+            declaration_span: contract::Span::at(contract::FileId(0)),
+            kind: contract::TypeKind::Alias {
+                generics: contract::GenericParameters::unconstrained(
                     generics.into_iter().map(str::to_string).collect(),
                 ),
                 ty,
                 doc: None,
             },
         };
-        let mut package = ours::PackageDeclaration::with_package(KIT);
+        let mut package = contract::PackageDeclaration::with_package(KIT);
         for symbol in [
-            alias("Id", Vec::new(), ours::Type::String),
-            alias("Num", Vec::new(), ours::Type::Number),
-            alias("Flag", Vec::new(), ours::Type::Boolean),
+            alias("Id", Vec::new(), contract::Type::String),
+            alias("Num", Vec::new(), contract::Type::Number),
+            alias("Flag", Vec::new(), contract::Type::Boolean),
             alias("NumAlias", Vec::new(), reference("Num", Vec::new())),
             alias(
                 "Handler",
                 Vec::new(),
-                ours::Type::Function {
-                    params: vec![ours::Type::Number],
+                contract::Type::Function {
+                    params: vec![contract::Type::Number],
                     optional: 0,
-                    ret: Box::new(ours::Type::Number),
+                    ret: Box::new(contract::Type::Number),
                     predicate: None,
                     has_rest: false,
                 },
@@ -783,16 +792,16 @@ fn a_declaration_by_an_alias_reference_compiles_and_loads() {
             alias(
                 "Dir",
                 Vec::new(),
-                ours::Type::union(vec![
-                    ours::Type::NumberLiteral(ours::types::LiteralF64(1.0)),
-                    ours::Type::NumberLiteral(ours::types::LiteralF64(2.0)),
+                contract::Type::union(vec![
+                    contract::Type::NumberLiteral(contract::types::LiteralF64(1.0)),
+                    contract::Type::NumberLiteral(contract::types::LiteralF64(2.0)),
                 ]),
             ),
-            ours::TypeSymbol {
+            contract::TypeSymbol {
                 name: "Level".to_string(),
                 mangled_name: name("Level"),
-                declaration_span: ours::Span::at(ours::FileId(0)),
-                kind: ours::TypeKind::NumberEnum {
+                declaration_span: contract::Span::at(contract::FileId(0)),
+                kind: contract::TypeKind::NumberEnum {
                     variants: vec![("Low".to_string(), 0.0), ("High".to_string(), 5.0)],
                     doc: None,
                 },
@@ -800,25 +809,25 @@ fn a_declaration_by_an_alias_reference_compiles_and_loads() {
             alias(
                 "Strs",
                 Vec::new(),
-                ours::Type::Array(Box::new(ours::Type::String)),
+                contract::Type::Array(Box::new(contract::Type::String)),
             ),
             alias(
                 "StrOrNum",
                 Vec::new(),
-                ours::Type::union(vec![ours::Type::String, ours::Type::Number]),
+                contract::Type::union(vec![contract::Type::String, contract::Type::Number]),
             ),
             alias(
                 "List",
                 Vec::new(),
-                ours::Type::Object {
+                contract::Type::Object {
                     more_indexes: Vec::new(),
                     fields: [
-                        ("value".to_string(), field(ours::Type::Number)),
+                        ("value".to_string(), field(contract::Type::Number)),
                         (
                             "next".to_string(),
-                            field(ours::Type::union(vec![
+                            field(contract::Type::union(vec![
                                 reference("List", Vec::new()),
-                                ours::Type::Null,
+                                contract::Type::Null,
                             ])),
                         ),
                     ]
@@ -829,16 +838,16 @@ fn a_declaration_by_an_alias_reference_compiles_and_loads() {
             alias(
                 "Pair",
                 vec!["T"],
-                ours::Type::Object {
+                contract::Type::Object {
                     more_indexes: Vec::new(),
                     fields: [
                         (
                             "first".to_string(),
-                            field(ours::Type::TypeVar("T".to_string())),
+                            field(contract::Type::TypeVar("T".to_string())),
                         ),
                         (
                             "second".to_string(),
-                            field(ours::Type::TypeVar("T".to_string())),
+                            field(contract::Type::TypeVar("T".to_string())),
                         ),
                     ]
                     .into(),
@@ -848,9 +857,9 @@ fn a_declaration_by_an_alias_reference_compiles_and_loads() {
         ] {
             package.types.insert(symbol.name.clone(), symbol);
         }
-        let constant = |ty: ours::Type| ours::ValueKind::Const { ty, doc: None };
-        let returning = |ret: ours::Type| ours::ValueKind::Function {
-            generics: ours::GenericParameters::default(),
+        let constant = |ty: contract::Type| contract::ValueKind::Const { ty, doc: None };
+        let returning = |ret: contract::Type| contract::ValueKind::Function {
+            generics: contract::GenericParameters::default(),
             params: Vec::new(),
             ret,
             type_predicate: None,
@@ -862,7 +871,7 @@ fn a_declaration_by_an_alias_reference_compiles_and_loads() {
             value("either", constant(reference("StrOrNum", Vec::new()))),
             value(
                 "pairBare",
-                constant(reference("Pair", vec![ours::Type::Number])),
+                constant(reference("Pair", vec![contract::Type::Number])),
             ),
             value("num", constant(reference("Num", Vec::new()))),
             value("flag", constant(reference("Flag", Vec::new()))),
@@ -1067,7 +1076,7 @@ fn a_script_that_does_not_parse_is_our_refusal() {
     // back end loaded.
     on_big_stack(|| {
         let engine = Runtime::new();
-        let declarations = runtime_declarations();
+        let declarations = stdlib();
         let run = load_ours_with(
             "import * as kit from \"@acme/kit\";\nconst n = kit.levelOf(kit.tool) +;\nfunction main(): number {\n  return 0;\n}\n",
             &engine,

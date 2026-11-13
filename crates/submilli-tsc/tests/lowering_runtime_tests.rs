@@ -14,20 +14,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use common::runtime;
-use submilli_tsc::SyntaxTree;
-use submilli_tsc::compile::{typecheck_checked, typecheck_to_typed_ast};
-use submilli_tsc::typechecker::infer::infer_with_transitive_checked;
-use submilli_tsc_contract::compiler_error::CompilerFailure;
-use submilli_tsc_contract::typed_ast::{
+use common::{typecheck_checked, typecheck_to_typed_ast};
+use submilli_front_end::compiler_error::CompilerFailure;
+use submilli_front_end::typed_ast::{
     FieldNarrowingTest, GenericArgument, InstanceTypeContext, InterfaceCarrier,
     InterfaceNarrowingTest, Intrinsic, TypedArrayElement, TypedExpr, TypedExprKind,
 };
-use submilli_tsc_contract::types::LiteralF64;
-use submilli_tsc_contract::{
+use submilli_front_end::types::LiteralF64;
+use submilli_front_end::{
     ClassExtends, Diagnostic, Dispatch, ExprId, FieldSig, FileId, GenericParameters, MangledName,
     MethodSig, ObjectField, Package, PackageDeclaration, Param, PropertySig, Shape, Span, Type,
     TypeKind, TypeSymbol, TypedAst, ValueKind, ValueSymbol, Visibility, mangle,
 };
+use submilli_tsc::SyntaxTree;
+use submilli_tsc::typechecker::infer::infer_with_transitive_checked;
 
 const FILE: FileId = FileId(4);
 
@@ -702,7 +702,7 @@ fn each_kind_of_type_has_its_runtime_test() {
     let typed_ast = lowered(source);
     let tests = &typed_ast.runtime_type_tests;
     let numbers = array_of(Type::Number);
-    let pair = Type::Tuple(submilli_tsc_contract::types::TupleType {
+    let pair = Type::Tuple(submilli_front_end::types::TupleType {
         elements: vec![
             Type::Number,
             Type::Union(vec![Type::String, Type::Undefined]),
@@ -1513,7 +1513,7 @@ fn what_the_lowering_writes_around_a_type_counts_to_its_limits() {
     let numbers = |elements: usize| vec!["number"; elements].join(", ");
     let parts_of = |source: &str| {
         let typed_ast = lowered(source);
-        submilli_tsc_contract::type_size::measure(
+        submilli_front_end::type_size::measure(
             &typed_ast.functions[0].params[0].ty,
             u64::MAX,
             u32::MAX,
@@ -1929,7 +1929,7 @@ fn what_an_index_signature_holds_is_followed_outside_its_interface() {
             generics: GenericParameters::unconstrained(vec!["T".to_string()]),
             methods: BTreeMap::new(),
             properties: BTreeMap::new(),
-            index: Some(submilli_tsc_contract::IndexSignature {
+            index: Some(submilli_front_end::IndexSignature {
                 string_keyof_includes_number: true,
                 key: Box::new(Type::String),
                 value: Box::new(var("T")),

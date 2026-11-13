@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use submilli_tsc_contract::{
+use submilli_front_end::{
     FieldSig, FileId, GenericParameters, ModulePath, PackageDeclaration, Span, Type, TypeKind,
     TypeSymbol, ValueKind, ValueSymbol, Visibility,
 };
@@ -58,11 +58,11 @@ fn infer_test(
         .collect()
 }
 
-fn module_mangled(module: &str, name: &str) -> submilli_tsc_contract::MangledName {
-    submilli_tsc_contract::mangle::package_module_symbol(OWNER, module, name)
+fn module_mangled(module: &str, name: &str) -> submilli_front_end::MangledName {
+    submilli_front_end::mangle::package_module_symbol(OWNER, module, name)
 }
 
-fn function(mangled: submilli_tsc_contract::MangledName, name: &str, ret: Type) -> ValueSymbol {
+fn function(mangled: submilli_front_end::MangledName, name: &str, ret: Type) -> ValueSymbol {
     ValueSymbol {
         name: name.to_string(),
         mangled_name: mangled,
@@ -118,7 +118,7 @@ fn point() -> TypeSymbol {
 fn point_ref() -> Type {
     Type::ClassRef {
         mangled: module_mangled("geo", "Point"),
-        package: submilli_tsc_contract::Package(OWNER.to_string()),
+        package: submilli_front_end::Package(OWNER.to_string()),
         name: "Point".to_string(),
         args: Vec::new(),
     }
@@ -131,7 +131,7 @@ fn owner_declaration() -> PackageDeclaration {
     declaration.values.insert(
         "join".to_string(),
         function(
-            submilli_tsc_contract::mangle::package_symbol(OWNER, "join"),
+            submilli_front_end::mangle::package_symbol(OWNER, "join"),
             "join",
             point_ref(),
         ),
@@ -139,7 +139,7 @@ fn owner_declaration() -> PackageDeclaration {
     declaration.values.insert(
         "finalizer".to_string(),
         function(
-            submilli_tsc_contract::mangle::package_symbol(OWNER, "finalizer"),
+            submilli_front_end::mangle::package_symbol(OWNER, "finalizer"),
             "finalizer",
             Type::Void,
         ),

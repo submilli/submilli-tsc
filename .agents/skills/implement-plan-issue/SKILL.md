@@ -41,7 +41,7 @@ row and its dependencies in `docs/plan.md`, the headlines of
 | SAF | `lints/README.md` and the ratchet (from SAF-001); the survey §4; `docs/architecture.md` |
 | DIA | `docs/diagnostics.md`; `docs/runtime-contract.md` §4; `docs/contract-divergences.md` |
 | PRF | the `docs/divergences.md` rows the issue owns and the hook table; the cited sections of `~/git/submilli/spec.md`; the runtime's code for each row |
-| INT | `docs/runtime-contract.md`; `docs/contract-divergences.md`; upstream's source in `~/git/submilli-public` at the commit the contract crate pins |
+| INT | `docs/runtime-contract.md`; `docs/contract-divergences.md`; upstream's source in `~/git/submilli-public` at the contract pin (`CONTRACT_PIN` of `scripts/fetch-references.sh`) |
 | HRD, CLN | the rows and documents the issue names |
 
 Select the issue the user named, else the first `Ready` row in table order.
@@ -73,9 +73,10 @@ belongs to a row, and each row names its kind from `docs/refactor-rules.md`:
 - **Profile:** the `docs/divergences.md` row, its hook site, its diagnostic,
   its tests in both modes.
 - **Product:** the `docs/runtime-contract.md` section implemented and how it
-  is verified against upstream; for contract code, the upstream file each
-  item mirrors, and every difference from upstream with its
-  `docs/contract-divergences.md` row.
+  is verified against upstream; for code at the contract boundary (the
+  `FrontEnd` implementation), the upstream definition it implements, and
+  every difference from upstream with its `docs/contract-divergences.md`
+  row.
 
 When the issue needs a judgment call, decide it under AGENTS.md's decision
 policy, append it to `docs/decisions.md`, and continue. Unwritten code and
@@ -120,9 +121,9 @@ verified external blocker.
 - Update `docs/divergences.md` rows, `docs/diagnostics.md` codes and
   `docs/architecture.md` in the same change. Mark an approved contract row
   `Implemented` in the change that implements it.
-- Contract code mirrors upstream exactly (`docs/refactor-rules.md`, Product
-  boundary); a difference without an `Approved` row is a defect, not a
-  design choice.
+- The contract is upstream's crate `submilli-front-end` at the pin
+  (`docs/refactor-rules.md`, Product boundary); a difference from it
+  without an `Approved` row is a defect, not a design choice.
 - When the floor breaks, find the cause and fix it. Do not exclude a
   configuration to turn a gate green.
 - Keep the change focused; no scaffolding for later issues. Fix small

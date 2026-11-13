@@ -35,9 +35,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use submilli_tsc_contract::compiler_error::{CompilerFailure, CompilerStage};
-use submilli_tsc_contract::types::MappedModifier;
-use submilli_tsc_contract::{
+use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};
+use submilli_front_end::types::MappedModifier;
+use submilli_front_end::{
     AccessorSig, FieldSig, GenericParameters, IndexSignature, MangledName, MethodSig,
     NamespaceSymbol, ObjectField, PackageDeclaration, Param, PredicateKind, Type, TypeKind,
     TypePredicate, TypeSymbol, ValueKind, ValueSymbol, Visibility,
@@ -1127,7 +1127,7 @@ impl<'d> Renderer<'d> {
                     let written = property_written(property);
                     self.property(out, &written, sig.readonly, sig.optional, &sig.ty, ctx)?;
                 }
-                for index in submilli_tsc_contract::stored_index_signatures(index, more_indexes) {
+                for index in submilli_front_end::stored_index_signatures(index, more_indexes) {
                     self.index_signature(out, index, ctx)?;
                 }
                 for (method, sig) in methods {
@@ -1835,7 +1835,7 @@ impl<'d> Renderer<'d> {
                 more_indexes,
             } => {
                 let signatures: Vec<&IndexSignature> =
-                    submilli_tsc_contract::stored_index_signatures(index, more_indexes).collect();
+                    submilli_front_end::stored_index_signatures(index, more_indexes).collect();
                 // `{ fields } & { [key in string]: V }` binds looser than `[]`.
                 let wrap =
                     position == Position::Element && is_intersection_of_mapped(fields, &signatures);
@@ -3295,7 +3295,7 @@ fn readonly_view_of(mangled: &MangledName) -> Option<&'static str> {
     READONLY_VIEWS
         .iter()
         .filter(|(collection, _, _)| *collection != "Array")
-        .find(|(collection, _, _)| *mangled == submilli_tsc_contract::mangle::prelude(collection))
+        .find(|(collection, _, _)| *mangled == submilli_front_end::mangle::prelude(collection))
         .map(|(_, view, _)| *view)
 }
 

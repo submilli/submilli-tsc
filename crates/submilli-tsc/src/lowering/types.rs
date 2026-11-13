@@ -28,11 +28,11 @@
 //!   (CD-004, approved: lowered after the re-pin that brings SUB-2265).
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use submilli_tsc_contract::compiler_error::{CompilerFailure, CompilerStage};
-use submilli_tsc_contract::compiler_limits::{MAX_TYPE_DEPTH, MAX_TYPE_NODES};
-use submilli_tsc_contract::type_size::{TypeTooLarge, measure};
-use submilli_tsc_contract::types::LiteralF64;
-use submilli_tsc_contract::{Span, Type};
+use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};
+use submilli_front_end::compiler_limits::{MAX_TYPE_DEPTH, MAX_TYPE_NODES};
+use submilli_front_end::type_size::{TypeTooLarge, measure};
+use submilli_front_end::types::LiteralF64;
+use submilli_front_end::{Span, Type};
 
 use super::script::{Lowerer, Step, Stop};
 use crate::prelude::{LiteralValue, Node, SymbolId, SyntaxKind, TypeData, TypeFlags, TypeId};
@@ -647,7 +647,7 @@ impl Lowerer<'_, '_> {
                 } else {
                     value.base10_value.clone()
                 };
-                Some(submilli_tsc_contract::types::bigint_literal_type(&digits))
+                Some(submilli_front_end::types::bigint_literal_type(&digits))
             }
         }
     }

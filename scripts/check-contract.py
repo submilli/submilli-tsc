@@ -1,404 +1,324 @@
 #!/usr/bin/env python3
-"""The `contract` stage of scripts/check.sh (INT-001, D-022, D-090).
+"""The `contract` stage of scripts/check.sh (INT-018, D-224).
 
-The contract crate (crates/submilli-tsc-contract) mirrors upstream's contract
-files at a pinned commit of submilli-public. This stage fails when:
+The runtime contract is upstream's crate `submilli-front-end`, which the
+product crates take as a git dependency at the contract pin, and the parity
+harness takes with the engine (`submilli-engine`) at the same commit. The
+pin is `CONTRACT_PIN` of scripts/fetch-references.sh. This stage fails when:
 
-- a mirrored upstream file's blob at the pin differs from PROVENANCE.tsv, or
-  the pin is missing from the upstream checkout;
-- the pin in PROVENANCE.tsv differs from the crate's `UPSTREAM_COMMIT`;
-- a module of the crate has no provenance row, or a row names no module;
-- NOT-MIRRORED.tsv differs from the upstream items that the crate's modules
-  do not have (top-level items, and the methods, associated constants and
-  types of each `impl` block, of the upstream file at the pin, without the
-  items under `#[cfg(test)]`);
-- an item the crate mirrors has another visibility than upstream's.
+- a manifest's dependency on submilli-runtime (`git =
+  "https://github.com/submilli/submilli-runtime"`) has no `rev`, or a `rev`
+  other than the pin, or a manifest turns on the crate's `test-support`
+  feature (in the dependency or through a `[features]` entry);
+- a crate that must take the contract from upstream does not
+  (`REQUIRED`: the facade and the core crate take `submilli-front-end`, the
+  parity harness both crates);
+- a lock file holds a package of submilli-runtime at another commit, a
+  `submilli-front-end` from another source, or two of them (the facade's
+  types and the engine's must be one crate);
+- cargo's own feature resolution of either workspace (`cargo metadata
+  --locked`, every target, dev-dependencies included) turns on a feature
+  of `submilli-front-end`, whatever spelling of TOML asked for it.
 
 usage: check-contract.py [check|selftest]
-
-Environment: SUBMILLI_PUBLIC_DIR, the submilli-public checkout (default
-~/git/submilli-public). It is read with `git rev-parse` and `git show` only.
 """
 
-import os
+import json
 import re
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-CRATE = ROOT / "crates" / "submilli-tsc-contract"
+FETCH = ROOT / "scripts" / "fetch-references.sh"
+UPSTREAM = "https://github.com/submilli/submilli-runtime"
+
+# Manifest (relative to ROOT) -> the upstream crates it must take at the pin.
+REQUIRED = {
+    "crates/submilli-tsc/Cargo.toml": {"submilli-front-end"},
+    "crates/submilli-tsc-core/Cargo.toml": {"submilli-front-end"},
+    "crates/submilli-tsc-contract-parity/Cargo.toml": {"submilli-front-end", "submilli-engine"},
+}
+LOCKS = ["Cargo.lock", "crates/submilli-tsc-contract-parity/Cargo.lock"]
+WORKSPACES = ["Cargo.toml", "crates/submilli-tsc-contract-parity/Cargo.toml"]
+
+DEPENDENCY = re.compile(r"^\s*(?P<name>[A-Za-z0-9_-]+)\s*=\s*\{(?P<body>.*)\}\s*(#.*)?$")
+FIELD = re.compile(r'(?P<key>[a-z-]+)\s*=\s*(?P<value>"[^"]*"|\[[^\]]*\]|true|false)')
 
 
-def upstream_dir():
-    return Path(os.environ.get("SUBMILLI_PUBLIC_DIR", Path.home() / "git" / "submilli-public"))
+def pin_of(script_text):
+    """`CONTRACT_PIN` of fetch-references.sh's text, or None."""
+    for line in script_text.splitlines():
+        match = re.fullmatch(r"CONTRACT_PIN=([0-9a-f]{40})", line.strip())
+        if match:
+            return match.group(1)
+    return None
 
 
-def git(upstream, *args):
-    result = subprocess.run(
-        ["git", "-C", str(upstream), *args], capture_output=True, text=True, check=False
-    )
-    return result.returncode, result.stdout
+TABLE = re.compile(r"^\s*\[(?P<path>[^\[\]]*dependencies\.(?P<name>[A-Za-z0-9_-]+))\]\s*(#.*)?$")
 
 
-# --- Rust items -------------------------------------------------------------
-
-HEAD = re.compile(
-    r"^(pub(\([^)]*\))?\s+)?((const|async|unsafe)\s+)*(?P<kind>struct|enum|fn|impl|mod|const|static|type|trait|use|macro_rules!)(?:(?<=!)|\b)\s*(?P<rest>.*)"
-)
-
-CHAR_LITERAL = re.compile(r"'(\\u\{[0-9a-fA-F]+\}|\\x[0-9a-fA-F]{2}|\\.|[^'\\\n])'")
-
-
-def code_of_text(text):
-    """`text` with the contents of its comments and of its string, byte
-    string, raw string and char literals blanked (newlines kept), so that
-    braces and item heads are read from code only, across lines."""
-    out = []
-    i = 0
-    n = len(text)
-
-    def blank(chunk):
-        out.append("".join(c if c == "\n" else " " for c in chunk))
-
-    while i < n:
-        if text.startswith("//", i):
-            j = text.find("\n", i)
-            j = n if j < 0 else j
-            blank(text[i:j])
-            i = j
+def dependency_entries(manifest_text):
+    """(local name, body) of each dependency given as an inline table
+    (`name = { ... }`) or as a table of its own (`[dependencies.name]`, in
+    any dependency section, a target's too), the body its `key = value`
+    text."""
+    entries = []
+    table = None
+    for line in manifest_text.splitlines():
+        header = TABLE.match(line)
+        if header:
+            table = [header.group("name"), ""]
+            entries.append(table)
             continue
-        if text.startswith("/*", i):
-            depth, j = 1, i + 2
-            while j < n and depth:
-                if text.startswith("/*", j):
-                    depth, j = depth + 1, j + 2
-                elif text.startswith("*/", j):
-                    depth, j = depth - 1, j + 2
-                else:
-                    j += 1
-            blank(text[i:j])
-            i = j
+        if line.lstrip().startswith("["):
+            table = None
             continue
-        raw = re.match(r'b?r(#*)"', text[i:])
-        if raw and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
-            close = '"' + raw.group(1)
-            j = text.find(close, i + len(raw.group(0)))
-            j = n if j < 0 else j + len(close)
-            out.append(raw.group(0))
-            blank(text[i + len(raw.group(0)) : j])
-            i = j
+        if table is not None:
+            table[1] += line + "\n"
             continue
-        if text[i] == '"':
-            j = i + 1
-            while j < n and text[j] != '"':
-                j += 2 if text[j] == "\\" else 1
-            out.append('"')
-            blank(text[i + 1 : j])
-            i = j + 1
+        match = DEPENDENCY.match(line)
+        if match:
+            entries.append([match.group("name"), match.group("body")])
+    return entries
+
+
+def upstream_dependencies(manifest_text):
+    """(crate, local name, fields) of each dependency on submilli-runtime,
+    the crate by its package name (`package = ...` when it renames one)."""
+    found = []
+    for name, body in dependency_entries(manifest_text):
+        fields = {m.group("key"): m.group("value") for m in FIELD.finditer(body)}
+        if fields.get("git", "").strip('"').removesuffix(".git") != UPSTREAM:
             continue
-        if text[i] == "'":
-            m = CHAR_LITERAL.match(text, i)
-            if m:
-                blank(m.group(0))
-                i = m.end()
-                continue
-        out.append(text[i])
-        i += 1
-    return "".join(out)
-
-
-def extent(lines, i):
-    """The index after the item that starts at `lines[i]`: its first line
-    and, when it opens a brace, every line to the matching close."""
-    depth = lines[i].count("{") - lines[i].count("}")
-    opened = "{" in lines[i]
-    ended = depth == 0 and (lines[i].rstrip().endswith(";") or opened)
-    j = i + 1
-    while not ended and j < len(lines):
-        depth += lines[j].count("{") - lines[j].count("}")
-        opened = opened or "{" in lines[j]
-        ended = depth == 0 and (opened or lines[j].rstrip().endswith(";"))
-        j += 1
-    return j
-
-
-def items(text):
-    """The top-level items of Rust source `text` but those under
-    `#[cfg(test)]`, as (kind, name, lines of code). An `impl` is named by
-    its header. `#[cfg(test)]` removes the next item, whatever it is."""
-    lines = code_of_text(text).split("\n")
-    result = []
-    i = 0
-    in_attribute = 0
-    test_only = False
-    while i < len(lines):
-        line = lines[i]
-        if line.startswith("#[cfg(test)]"):
-            test_only = True
-        if in_attribute or line.startswith("#["):
-            in_attribute += line.count("[") - line.count("]")
-            in_attribute = max(in_attribute, 0)
-            i += 1
-            continue
-        if not line.strip():
-            i += 1
-            continue
-        m = HEAD.match(line)
-        if test_only:
-            test_only = False
-            i = extent(lines, i)
-            continue
-        if not m:
-            i += 1
-            continue
-        kind, rest = m.group("kind"), m.group("rest")
-        name = rest.split("{")[0].strip() if kind == "impl" else re.split(r"[\s<({:;=!]", rest, maxsplit=1)[0]
-        j = extent(lines, i)
-        result.append((kind, name, lines[i:j]))
-        i = j
-    return result
-
-
-MEMBER = re.compile(
-    r"\s{4}(?P<vis>pub(\([^)]*\))? )?(((const|async|unsafe) )*fn|const|type) (?P<name>\w+)"
-)
-
-
-def members(body):
-    """The functions, constants and types of an `impl` block (its lines of
-    code, `items`), by name, with their visibility."""
-    found = {}
-    depth = 0
-    for line in body:
-        if depth == 1:
-            m = MEMBER.match(line)
-            if m:
-                found[m.group("name")] = (m.group("vis") or "").strip()
-        depth += line.count("{") - line.count("}")
+        crate = fields.get("package", '"' + name + '"').strip('"')
+        found.append((crate, name, fields))
     return found
 
 
-def methods(body):
-    return list(members(body))
+def check_manifest(label, text, pin, required):
+    problems = []
+    seen = set()
+    front_end_names = {"submilli-front-end"}
+    for crate, name, fields in upstream_dependencies(text):
+        seen.add(crate)
+        if crate == "submilli-front-end":
+            front_end_names.add(name)
+        rev = fields.get("rev", "").strip('"')
+        if rev != pin:
+            problems.append(f"{label}: {crate} is at rev {rev or '(none)'}, not the pin {pin}")
+        if "test-support" in fields.get("features", ""):
+            problems.append(f"{label}: {crate} turns on `test-support`")
+    for crate in sorted(required - seen):
+        problems.append(f"{label}: no {crate} from {UPSTREAM} at the pin")
+    for name in sorted(front_end_names):
+        if re.search(re.escape(name) + r"\??/test-support", text):
+            problems.append(f"{label}: a feature turns on submilli-front-end's `test-support` ({name})")
+    if re.search(r"(?m)^\s*submilli-tsc-contract\s*=", text) or re.search(
+        r"(?m)^\s*\[[^\]]*dependencies\.submilli-tsc-contract\]", text
+    ):
+        problems.append(f"{label}: depends on the retired mirror submilli-tsc-contract")
+    return problems
 
 
-def visibility(line):
-    m = re.match(r"(pub(\([^)]*\))?)\s", line)
-    return m.group(1) if m else ""
+def lock_packages(lock_text):
+    """(name, source) of each `[[package]]` of a Cargo.lock."""
+    packages = []
+    for block in lock_text.split("[[package]]")[1:]:
+        name = re.search(r'(?m)^name = "([^"]+)"', block)
+        source = re.search(r'(?m)^source = "([^"]+)"', block)
+        packages.append((name.group(1) if name else "", source.group(1) if source else None))
+    return packages
 
 
-def visibility_differences(upstream_text, here_text):
-    """The items both files have whose visibilities differ."""
-    def table(text):
-        found = {}
-        for kind, name, body in items(text):
-            if kind == "impl":
-                for member, vis in members(body).items():
-                    found[f"{name}::{member}"] = vis
-            elif kind != "use":
-                found[f"{kind} {name}"] = visibility(body[0])
-        return found
+def check_lock(label, text, pin):
+    problems = []
+    front_ends = 0
+    for name, source in lock_packages(text):
+        if name == "submilli-tsc-contract":
+            problems.append(f"{label}: holds the retired mirror submilli-tsc-contract")
+        from_upstream = source is not None and "github.com/submilli/submilli-runtime" in source
+        if from_upstream and source != f"git+{UPSTREAM}?rev={pin}#{pin}":
+            problems.append(f"{label}: {name} comes from {source}, not the pin {pin}")
+        if name == "submilli-front-end":
+            front_ends += 1
+            if not from_upstream:
+                problems.append(f"{label}: submilli-front-end comes from {source or 'a path'}")
+    if front_ends > 1:
+        problems.append(f"{label}: {front_ends} packages named submilli-front-end")
+    return problems
 
-    upstream, here = table(upstream_text), table(here_text)
-    return [
-        f"{item}: `{upstream[item] or 'private'}` upstream, `{here[item] or 'private'}` here"
-        for item in upstream
-        if item in here and upstream[item] != here[item]
+
+def check_features(label, metadata):
+    """Problems of a `cargo metadata` result: a resolved `submilli-front-end`
+    with any feature on, or none resolved at all."""
+    problems = []
+    nodes = [
+        node
+        for node in (metadata.get("resolve") or {}).get("nodes", [])
+        if re.search(r"[#/]submilli-front-end@", node.get("id", ""))
     ]
+    if not nodes:
+        problems.append(f"{label}: cargo resolves no submilli-front-end")
+    for node in nodes:
+        if node.get("features"):
+            problems.append(f"{label}: cargo turns on {node['features']} of {node['id']}")
+    return problems
 
 
-def missing_items(upstream_text, here_text):
-    """The items of upstream's file that the mirrored file lacks, by name. The
-    methods of every `impl` block with the same header count together, on
-    both sides (a file may split a type's methods over several blocks)."""
-    here_items = set()
-    here_methods = {}
-    for kind, name, body in items(here_text):
-        if kind == "use":
-            continue
-        here_items.add((kind, name))
-        if kind == "impl":
-            here_methods.setdefault(name, set()).update(methods(body))
-    missing = []
-    for kind, name, body in items(upstream_text):
-        if kind == "use":
-            continue
-        if kind == "impl" and methods(body):
-            have = here_methods.get(name, set())
-            missing += [f"{name}::{m}" for m in methods(body) if m not in have]
-        elif (kind, name) not in here_items:
-            missing.append(f"{kind} {name}")
-    return missing
+def resolved_features(manifest):
+    """`check_features` of the workspace of `manifest`, as cargo resolves it."""
+    result = subprocess.run(
+        ["cargo", "metadata", "--locked", "--format-version", "1", "--manifest-path", str(ROOT / manifest)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        return [f"{manifest}: cargo metadata failed: {result.stderr.strip()[-300:]}"]
+    return check_features(manifest, json.loads(result.stdout))
 
 
-# --- The check --------------------------------------------------------------
-
-
-def parse_provenance(text):
-    pin = None
-    rows = []
-    for line in text.splitlines():
-        if line.startswith("# pin\t"):
-            pin = line.split("\t", 1)[1].strip()
-        if not line or line.startswith("#"):
-            continue
-        fields = line.split("\t")
-        if len(fields) != 3:
-            raise ValueError(f"PROVENANCE.tsv: bad row {line!r}")
-        rows.append(tuple(fields))
-    return pin, rows
-
-
-def parse_not_mirrored(text):
-    rows = set()
-    for line in text.splitlines():
-        if not line or line.startswith("#"):
-            continue
-        fields = line.split("\t")
-        if len(fields) != 4 or not fields[2] or not fields[3]:
-            raise ValueError(f"NOT-MIRRORED.tsv: bad row {line!r}")
-        rows.add((fields[0], fields[1]))
-    return rows
-
-
-def check(crate, upstream):
-    """The errors of the contract crate at `crate` against `upstream`."""
-    errors = []
-    try:
-        pin, rows = parse_provenance((crate / "PROVENANCE.tsv").read_text())
-        listed = parse_not_mirrored((crate / "NOT-MIRRORED.tsv").read_text())
-    except (OSError, ValueError) as error:
-        return [str(error)]
+def check():
+    pin = pin_of(FETCH.read_text())
     if pin is None:
-        return ["PROVENANCE.tsv names no pin"]
-    constant = re.search(r'pub const UPSTREAM_COMMIT: &str = "([0-9a-f]+)";', (crate / "src" / "lib.rs").read_text())
-    if constant is None or constant.group(1) != pin:
-        errors.append(f"UPSTREAM_COMMIT in src/lib.rs is not the pin {pin}")
-    code, _ = git(upstream, "cat-file", "-e", f"{pin}^{{commit}}")
-    if code != 0:
-        return errors + [f"{upstream} has no commit {pin}; run scripts/fetch-references.sh"]
-    modules = {
-        str(path.relative_to(crate))
-        for path in (crate / "src").rglob("*.rs")
-        if path.name not in ("lib.rs", "mod.rs")
-    }
-    named = {row[0] for row in rows}
-    errors += [f"{module} has no PROVENANCE.tsv row" for module in sorted(modules - named)]
-    errors += [f"PROVENANCE.tsv names {file}, which does not exist" for file in sorted(named - modules)]
-    computed = set()
-    for file, upstream_path, blob in rows:
-        code, out = git(upstream, "rev-parse", f"{pin}:{upstream_path}")
-        if code != 0:
-            errors.append(f"{upstream_path} does not exist at {pin}")
-            continue
-        if out.strip() != blob:
-            errors.append(f"{upstream_path} at {pin} is blob {out.strip()}, PROVENANCE.tsv says {blob}")
-        if file not in modules:
-            continue
-        _, upstream_text = git(upstream, "show", f"{pin}:{upstream_path}")
-        short = upstream_path.removeprefix("crates/interpreter/src/")
-        here_text = (crate / file).read_text()
-        computed |= {(short, item) for item in missing_items(upstream_text, here_text)}
-        errors += [f"{file}: {difference}" for difference in visibility_differences(upstream_text, here_text)]
-    errors += [f"NOT-MIRRORED.tsv lacks {f}\t{i}" for f, i in sorted(computed - listed)]
-    errors += [f"NOT-MIRRORED.tsv lists {f}\t{i}, which is mirrored or not upstream's" for f, i in sorted(listed - computed)]
-    return errors
+        return ["scripts/fetch-references.sh sets no CONTRACT_PIN of 40 hex digits"]
+    problems = []
+    manifests = sorted({*REQUIRED, *(str(p.relative_to(ROOT)) for p in ROOT.glob("crates/*/Cargo.toml")), "Cargo.toml"})
+    for manifest in manifests:
+        path = ROOT / manifest
+        if path.exists():
+            problems += check_manifest(manifest, path.read_text(), pin, REQUIRED.get(manifest, set()))
+        else:
+            problems.append(f"{manifest} is missing")
+    for lock in LOCKS:
+        problems += check_lock(lock, (ROOT / lock).read_text(), pin)
+    for workspace in WORKSPACES:
+        problems += resolved_features(workspace)
+    if not problems:
+        print(f"contract: every dependency on {UPSTREAM} is at the pin {pin[:8]}")
+    return problems
 
 
-EXTRACTOR_CASES = {
-    "an item after a test module": (
-        "pub fn a() {}\n#[cfg(test)]\nmod tests {\n    fn t() {}\n}\npub struct After;\n",
-        "pub fn a() {}\n",
-        ["struct After"],
-    ),
-    "a test-only item is not upstream's surface": (
-        "#[cfg(test)]\n#[derive(Debug)]\npub struct Helper;\npub fn a() {}\n",
-        "pub fn a() {}\n",
-        [],
-    ),
-    "const, async and unsafe functions": (
-        "pub const fn alpha() {}\npub const fn beta() {}\npub async fn gamma() {}\npub unsafe fn delta() {}\n",
-        "pub const fn alpha() {}\n",
-        ["fn beta", "fn gamma", "fn delta"],
-    ),
-    "an attribute item after cfg(test) that is no item head": (
-        "#[cfg(test)]\nthread_local! {\n    static X: u8 = 0;\n}\n\npub fn after() {}\n",
-        "",
-        ["fn after"],
-    ),
-    "a macro after cfg(test), and one that is upstream's": (
-        "#[cfg(test)]\nmacro_rules! m { () => {} }\nmacro_rules! kept {\n    () => {};\n}\npub fn after() {}\n",
-        "",
-        ["macro_rules! kept", "fn after"],
-    ),
-    "braces in a multi-line string, a raw string, a char and a comment": (
-        'pub fn a() {\n    let s = "{\n";\n    let r = r#"}}"#;\n    let c = \'{\';\n    /* { */\n}\npub fn b() {}\n',
-        "",
-        ["fn a", "fn b"],
-    ),
-    "const, async and unsafe methods": (
-        "impl A {\n    pub const fn a() {}\n    pub async fn b() {}\n    unsafe fn c() {}\n}\n",
-        "impl A {\n    pub const fn a() {}\n}\n",
-        ["A::b", "A::c"],
-    ),
-}
-
-
-def selftest(upstream):
-    """Each kind of defect fails the check; the crate itself passes."""
+def selftest():
+    pin = "a" * 40
+    other = "b" * 40
+    git = f'git = "{UPSTREAM}"'
     failures = []
-    for name, (upstream_text, here_text, expected) in EXTRACTOR_CASES.items():
-        found = missing_items(upstream_text, here_text)
-        if found != expected:
-            failures.append(f"{name}: missing {found}, expected {expected}")
-    real = check(CRATE, upstream)
-    if real:
-        failures.append(f"the crate itself fails: {real[:3]}")
-    mutations = {
-        "a changed blob": lambda d: edit(d / "PROVENANCE.tsv", lambda t: re.sub(r"\t[0-9a-f]{40}\n", "\t" + "0" * 40 + "\n", t, count=1)),
-        "a missing row": lambda d: edit(d / "PROVENANCE.tsv", lambda t: "\n".join(l for l in t.split("\n") if not l.startswith("src/span.rs"))),
-        "another pin": lambda d: edit(d / "src" / "lib.rs", lambda t: t.replace("b13b1727", "88625380", 1)),
-        "a stale not-mirrored row": lambda d: edit(d / "NOT-MIRRORED.tsv", lambda t: t + "span.rs\tfn nothing\t—\tselftest\n"),
-        "an unlisted item": lambda d: edit(d / "NOT-MIRRORED.tsv", lambda t: "\n".join(l for l in t.split("\n") if not l.startswith("types.rs\tType::primitive_union_members\t"))),
-        "a removed item left unlisted": lambda d: edit(d / "src" / "mangle.rs", lambda t: t.replace("pub fn host(", "pub fn host_gone(", 1)),
-        "a removed associated constant left unlisted": lambda d: edit(d / "src" / "span.rs", lambda t: re.sub(r"\n[^\n]*pub const URL: FileId[^\n]*", "\n", t, count=1)),
-        "a narrowed visibility": lambda d: edit(d / "src" / "mangle.rs", lambda t: t.replace("pub fn host(", "pub(crate) fn host(", 1)),
-        "a mirrored item still listed": lambda d: edit(d / "NOT-MIRRORED.tsv", lambda t: t + "mangle.rs\tfn host\t—\tselftest\n"),
-    }
-    for name, mutate in mutations.items():
-        with tempfile.TemporaryDirectory() as scratch:
-            copy = Path(scratch) / "crate"
-            subprocess.run(["cp", "-R", str(CRATE), str(copy)], check=True)
-            subprocess.run(["rm", "-rf", str(copy / "target")], check=True)
-            mutate(copy)
-            if not check(copy, upstream):
-                failures.append(f"{name} passes")
+
+    def expect(label, problems, wanted):
+        text = "\n".join(problems)
+        if (wanted == "") != (not problems) or wanted not in text:
+            failures.append(f"{label}: expected {wanted!r}, got {problems!r}")
+
+    expect("the pin is read", [] if pin_of(f"x\nCONTRACT_PIN={pin}\n") == pin else ["no"], "")
+    expect("a short pin is none", [] if pin_of("CONTRACT_PIN=abc\n") is None else ["read"], "")
+    good = f'submilli-front-end = {{ {git}, rev = "{pin}" }}\n'
+    expect("a dependency at the pin", check_manifest("m", good, pin, {"submilli-front-end"}), "")
+    expect(
+        "another rev",
+        check_manifest("m", good.replace(pin, other), pin, {"submilli-front-end"}),
+        "is at rev " + other,
+    )
+    expect(
+        "no rev",
+        check_manifest("m", f"submilli-front-end = {{ {git} }}\n", pin, set()),
+        "at rev (none)",
+    )
+    expect(
+        "a renamed one",
+        check_manifest("m", f'engine = {{ package = "submilli-engine", {git}, rev = "{other}" }}\n', pin, set()),
+        "submilli-engine is at rev",
+    )
+    expect(
+        "the .git suffix",
+        check_manifest("m", good.replace(UPSTREAM, UPSTREAM + ".git").replace(pin, other), pin, set()),
+        "is at rev",
+    )
+    expect(
+        "test-support",
+        check_manifest("m", good.replace("}", ', features = ["test-support"] }'), pin, set()),
+        "turns on `test-support`",
+    )
+    expect(
+        "test-support through a feature",
+        check_manifest("m", good + '[features]\nx = ["submilli-front-end/test-support"]\n', pin, set()),
+        "a feature turns on",
+    )
+    expect(
+        "test-support through a weak feature",
+        check_manifest("m", good + 'x = ["submilli-front-end?/test-support"]\n', pin, set()),
+        "a feature turns on",
+    )
+    table = f'[dev-dependencies.submilli-front-end]\n{git}\nrev = "{pin}"\n'
+    expect("a table at the pin", check_manifest("m", table, pin, {"submilli-front-end"}), "")
+    expect(
+        "a table at another rev",
+        check_manifest("m", table.replace(pin, other), pin, set()),
+        "is at rev " + other,
+    )
+    expect(
+        "a table with test-support",
+        check_manifest("m", good + table + 'features = ["test-support"]\n', pin, set()),
+        "turns on `test-support`",
+    )
+    expect(
+        "a target table",
+        check_manifest("m", "[target.'cfg(unix)'.dependencies.submilli-front-end]\n" + git + "\n", pin, set()),
+        "at rev (none)",
+    )
+    expect(
+        "test-support through a renamed dependency's feature",
+        check_manifest(
+            "m",
+            f'fe = {{ package = "submilli-front-end", {git}, rev = "{pin}" }}\n[features]\nx = ["fe/test-support"]\n',
+            pin,
+            {"submilli-front-end"},
+        ),
+        "(fe)",
+    )
+    expect("a required crate missing", check_manifest("m", "", pin, {"submilli-engine"}), "no submilli-engine")
+    expect(
+        "the mirror",
+        check_manifest("m", good + 'submilli-tsc-contract = { path = "../x" }\n', pin, set()),
+        "retired mirror",
+    )
+    source = f"git+{UPSTREAM}?rev={pin}#{pin}"
+    lock = f'[[package]]\nname = "submilli-front-end"\nversion = "0.6.2"\nsource = "{source}"\n'
+    expect("a lock at the pin", check_lock("l", lock, pin), "")
+    expect("a lock at another commit", check_lock("l", lock.replace(f"#{pin}", f"#{other}"), pin), "not the pin")
+    ssh = f'[[package]]\nname = "submilli-engine"\nsource = "git+ssh://git@github.com/submilli/submilli-runtime?rev={other}#{other}"\n'
+    expect("another protocol at another commit", check_lock("l", ssh, pin), "not the pin")
+    expect("a path front end", check_lock("l", '[[package]]\nname = "submilli-front-end"\n', pin), "comes from a path")
+    expect("two front ends", check_lock("l", lock + lock, pin), "2 packages")
+    expect("the mirror in a lock", check_lock("l", '[[package]]\nname = "submilli-tsc-contract"\n', pin), "retired")
+    node = lambda features: {"id": f"git+{UPSTREAM}?rev={pin}#submilli-front-end@0.6.2", "features": features}
+    expect("no feature resolved", check_features("w", {"resolve": {"nodes": [node([])]}}), "")
+    expect(
+        "test-support resolved",
+        check_features("w", {"resolve": {"nodes": [node(["test-support"])]}}),
+        "turns on ['test-support']",
+    )
+    expect("no front end resolved", check_features("w", {"resolve": {"nodes": []}}), "resolves no")
+    for failure in failures:
+        print(failure)
+    if not failures:
+        print("check-contract selftest: ok")
     return failures
 
 
-def edit(path, change):
-    path.write_text(change(path.read_text()))
-
-
-def main():
-    command = sys.argv[1] if len(sys.argv) > 1 else "check"
-    upstream = upstream_dir()
+def main(argv):
+    command = argv[1] if len(argv) > 1 else "check"
+    if command == "selftest":
+        return 1 if selftest() else 0
     if command == "check":
-        errors = check(CRATE, upstream)
-    elif command == "selftest":
-        errors = selftest(upstream)
-    else:
-        print(__doc__, file=sys.stderr)
-        return 2
-    for error in errors:
-        print(f"contract: {error}")
-    if errors:
-        return 1
-    print(f"contract: {command} passed")
-    return 0
+        problems = check()
+        for problem in problems:
+            print(problem)
+        return 1 if problems else 0
+    print(__doc__)
+    return 2
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv))

@@ -7,8 +7,9 @@ license.workspace = true
 publish = false
 
 [dependencies]
-# failure.rs: the runtime's failure, stage and span types (INT-001).
-submilli-tsc-contract = { path = "../submilli-tsc-contract" }
+# failure.rs: the runtime's failure, stage and span types (INT-001), from
+# upstream's contract crate at the pin (D-224; the `contract` stage checks `rev`).
+submilli-front-end = { git = "https://github.com/submilli/submilli-runtime", rev = "aa40a20416b9ac0333056bc8820ac99af6ea6dbd" }
 rustc-hash = "=2.1.2"
 indexmap = "=2.14.0"
 memchr = "=2.8.2"

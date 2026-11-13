@@ -1,0 +1,117 @@
+{
+  "package_name": "submilli:cost",
+  "values": {
+    "report": {
+      "name": "report",
+      "mangled_name": "submilli:cost#report",
+      "declaration_span": {
+        "file": 4294967269,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "params": [
+            {
+              "name": "entry",
+              "ty": {
+                "Object": {
+                  "fields": {
+                    "label": {
+                      "ty": "String",
+                      "optional": true,
+                      "readonly": false,
+                      "method": false
+                    },
+                    "usage": {
+                      "ty": {
+                        "Object": {
+                          "fields": {},
+                          "index": {
+                            "string_keyof_includes_number": false,
+                            "key": "String",
+                            "value": "Number",
+                            "readonly": false
+                          }
+                        }
+                      },
+                      "optional": true,
+                      "readonly": false,
+                      "method": false
+                    },
+                    "usd": {
+                      "ty": "Number",
+                      "optional": true,
+                      "readonly": false,
+                      "method": false
+                    }
+                  },
+                  "index": null
+                }
+              },
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": "Void",
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967269,
+              "start": 0,
+              "end": 458
+            },
+            "summary": "Report what one of this package's calls cost, so the run's cost includes it. Packages only; the main module is always refused. The host records which package reported.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967269,
+                  "start": 178,
+                  "end": 184
+                },
+                "name": "entry",
+                "name_span": {
+                  "file": 4294967269,
+                  "start": 185,
+                  "end": 190
+                },
+                "description": "`usd` is the amount in US dollars. `usage` holds the counts behind it, keyed by unit, such as `input_tokens`. `label` names what was called, such as a model id. Give `usd`, `usage`, or both; a report without `usd` is listed as unpriced."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967269,
+                  "start": 431,
+                  "end": 442
+                },
+                "capability": "cost.report",
+                "capability_span": {
+                  "file": 4294967269,
+                  "start": 443,
+                  "end": 454
+                },
+                "bindings": [],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    }
+  },
+  "types": {},
+  "shapes": [],
+  "namespaces": {}
+}

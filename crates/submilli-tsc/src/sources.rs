@@ -33,9 +33,9 @@
 
 use std::collections::BTreeMap;
 
-use submilli_tsc_contract::compiler_error::{CompilerFailure, CompilerStage};
-use submilli_tsc_contract::source::SourceError;
-use submilli_tsc_contract::{Diagnostic, FileId, Severity, Span};
+use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};
+use submilli_front_end::source::SourceError;
+use submilli_front_end::{Diagnostic, FileId, Severity, Span};
 
 use crate::ast::Ast;
 use crate::diagnostics::Category;

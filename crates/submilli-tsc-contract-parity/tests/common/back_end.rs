@@ -1,5 +1,7 @@
-//! Upstream's back end at the pin, as the parity tests use it: our typed
-//! AST through `capture`, `desugar` and `codegen_with_type_info`, and the
+//! The engine at the pin, as the parity tests use it: a script compiled by
+//! the engine's own pipeline through this compiler's front end
+//! (`compile_parsed_script` with `TscFrontEnd`'s parse: our check, then the
+//! engine's Submilli rules, `capture`, `desugar` and codegen), and the
 //! module run as upstream's fixture runner runs a script
 //! (`crates/interpreter/tests/fixtures.rs` at the pin), with upstream's own
 //! versions of wasmtime and tokio.
@@ -7,7 +9,12 @@
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
-use submilli_tsc_contract_parity::{Mirror, ours, up};
+use submilli_front_end::{
+    CheckedScript, CompileError, Diagnostic, FileId, FrontEnd, PackageDeclaration, ParsedScript,
+    ScriptRequest,
+};
+use submilli_tsc::TscFrontEnd;
+use submilli_tsc_contract_parity::up;
 use up::runtime::{
     InMemorySessionKv, StoreData, Vfs, install_runtime_host_functions, install_runtime_store_bound,
     install_tenant_limits,
@@ -29,15 +36,17 @@ impl Output {
     }
 }
 
-/// How far a script got: through our front end, then through upstream's
-/// back end at the pin. The stages are held apart so that a test can tell
-/// our refusal of a program, which nothing excuses, from a failure of the
-/// pinned back end on our tree (D-190).
+/// How far a script got: through our front end, then through the engine
+/// at the pin. The stages are held apart so that a test can tell our
+/// refusal of a program, which nothing excuses, from a failure of the
+/// pinned engine on our tree (D-190).
 #[derive(Debug, PartialEq, Eq)]
 pub enum Run {
-    /// Our front end reported diagnostics, and built no tree.
+    /// Our front end reported diagnostics: the errors of a program it built
+    /// no tree for, or a tree's warnings.
     Refused(String),
-    /// Upstream's `capture`, `desugar` or `codegen` rejected our tree.
+    /// The engine rejected our tree: its Submilli rules (an error or a
+    /// warning), `capture`, `desugar` or codegen.
     Rejected(String),
     /// Upstream's engine did not load the module its codegen emitted.
     Unloaded(String),
@@ -134,52 +143,111 @@ impl Runtime {
     }
 }
 
-/// The declarations upstream's codegen links a script against
-/// (`compile_parsed_script`): prelude, host, internal and stdlib.
-pub fn dependencies() -> Vec<up::PackageDeclaration> {
-    let (prelude, host, internal) = up::runtime::prelude::cached_runtime_package_declarations();
-    prelude
-        .iter()
-        .chain(host)
-        .chain(internal)
-        .cloned()
-        .chain(up::runtime::stdlib_package_declarations())
-        .collect()
+/// The core standard library the engine's callers give a script
+/// (`stdlib_package_declarations()`), which a request's `stdlib` takes.
+pub fn stdlib() -> Vec<PackageDeclaration> {
+    up::runtime::stdlib_package_declarations()
 }
 
-/// Our typed AST of `source`, through upstream's back end.
+/// Our parse of a script, which notes what our check gave the engine when
+/// it calls the check: the diagnostics of a refusal, or none.
+struct Watched {
+    parsed: Box<dyn ParsedScript>,
+    refused: Arc<Mutex<Option<String>>>,
+}
+
+impl ParsedScript for Watched {
+    fn source(&self) -> &str {
+        self.parsed.source()
+    }
+
+    fn file(&self) -> FileId {
+        self.parsed.file()
+    }
+
+    fn diagnostics(&self) -> &[Diagnostic] {
+        self.parsed.diagnostics()
+    }
+
+    fn imports(&self) -> Result<Vec<String>, CompileError> {
+        self.parsed.imports()
+    }
+
+    fn check(self: Box<Self>, request: &ScriptRequest<'_>) -> Result<CheckedScript, CompileError> {
+        let file = self.parsed.file();
+        let checked = self.parsed.check(request);
+        let refusal = match &checked {
+            Ok(checked) if checked.diagnostics.is_empty() => None,
+            Ok(checked) => Some(messages(&checked.diagnostics)),
+            Err(error) => Some(messages(&error.clone().into_diagnostics(file))),
+        };
+        *self.refused.lock().expect("the note") = refusal;
+        checked
+    }
+}
+
+fn messages(diagnostics: &[Diagnostic]) -> String {
+    let messages: Vec<&str> = diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect();
+    format!("{messages:?}")
+}
+
+/// The engine's compile of the script `source` through our front end, as
+/// a caller compiles one (`compile_parsed_script`), against the runtime's
+/// declarations, `stdlib` and the caller's `dependencies`: the module and
+/// its type information, or how far the compile got.
 pub fn compile_ours(
     source: &str,
     filename: &str,
-    typed_ast: up::TypedAst,
-    dependencies: &[up::PackageDeclaration],
-) -> Result<(Vec<u8>, up::TypeInfoTable), String> {
-    let file = up::FileId(0);
-    let captured = up::capture(typed_ast).map_err(|failure| format!("capture: {failure:?}"))?;
-    let desugared =
-        up::desugar(captured, file).map_err(|failure| format!("desugar: {failure:?}"))?;
-    let dependencies: Vec<&up::PackageDeclaration> = dependencies.iter().collect();
-    let generated =
-        up::codegen::codegen_with_type_info(source, filename, file, &desugared, &dependencies)
-            .map_err(|failure| format!("codegen: {failure:?}"))?;
-    Ok((generated.wasm, generated.type_info))
+    stdlib: &[PackageDeclaration],
+    dependencies: &[&PackageDeclaration],
+) -> Result<(Vec<u8>, up::TypeInfoTable), Run> {
+    let refused = Arc::new(Mutex::new(None));
+    let parsed = Box::new(Watched {
+        parsed: TscFrontEnd.parse_script(source.to_string(), FileId(0)),
+        refused: Arc::clone(&refused),
+    });
+    let stdlib: Vec<&PackageDeclaration> = stdlib.iter().collect();
+    let request = ScriptRequest {
+        dependencies,
+        ..up::script_request(&stdlib)
+    };
+    let compiled = up::compile::compile_parsed_script(parsed, filename, &request);
+    if let Some(ours) = refused.lock().expect("the note").take() {
+        return Err(Run::Refused(ours));
+    }
+    match compiled {
+        Ok(compiled) if compiled.warnings.is_empty() => Ok((compiled.wasm, compiled.type_info)),
+        Ok(compiled) => Err(Run::Rejected(format!(
+            "the engine's warnings: {}",
+            messages(&compiled.warnings)
+        ))),
+        Err(error) => Err(Run::Rejected(format!("{error:?}"))),
+    }
 }
 
-/// Our compile of `source` through upstream's back end, and its run. An
-/// `Err` is the harness's own failure.
+/// The engine's compile of `source` through our front end against the
+/// runtime's declarations and `stdlib`, and its run. An `Err` is the
+/// harness's own failure.
 pub fn run_ours(
     source: &str,
     filename: &str,
     runtime: &Runtime,
-    dependencies: &[up::PackageDeclaration],
+    stdlib: &[PackageDeclaration],
 ) -> Result<Run, String> {
-    let (ours, our_diagnostics) = submilli_tsc::typecheck_to_typed_ast(source, ours::FileId(0));
-    if !our_diagnostics.is_empty() {
-        return Ok(Run::Refused(format!("{our_diagnostics:#?}")));
-    }
-    let (wasm, type_info) = match compile_ours(source, filename, ours.to_upstream(), dependencies) {
+    run_compiled(compile_ours(source, filename, stdlib, &[]), runtime)
+}
+
+/// Runs a compiled module, or gives back how far its compile got.
+fn run_compiled(
+    compiled: Result<(Vec<u8>, up::TypeInfoTable), Run>,
+    runtime: &Runtime,
+) -> Result<Run, String> {
+    let (wasm, type_info) = match compiled {
         Ok(compiled) => compiled,
-        Err(rejected) => return Ok(Run::Rejected(rejected)),
+        Err(stopped) => return Ok(stopped),
     };
     let tokio = tokio::runtime::Builder::new_current_thread()
         .build()
@@ -187,75 +255,17 @@ pub fn run_ours(
     tokio.block_on(runtime.run(&wasm, type_info))
 }
 
-/// The runtime's declarations as ours: the global scope of a script
-/// compiled over a caller's packages (`load_ours_with`).
-pub fn runtime_declarations() -> Vec<ours::PackageDeclaration> {
-    let (prelude, host, _) = up::runtime::prelude::cached_runtime_package_declarations();
-    prelude
-        .iter()
-        .chain(host)
-        .cloned()
-        .chain(up::runtime::stdlib_package_declarations())
-        .map(Mirror::from_upstream)
-        .collect()
-}
-
-/// Our compile of the script `source` over the runtime's declarations
-/// (`declarations`, [`runtime_declarations`]) and the caller's package
-/// `package`, through upstream's back end: the module and its type
-/// information, or how far the compile got (a script that does not parse
-/// or check is our refusal).
-fn compile_ours_with(
-    source: &str,
-    declarations: &[ours::PackageDeclaration],
-    package: &ours::PackageDeclaration,
-) -> Result<(Vec<u8>, up::TypeInfoTable), Run> {
-    let tree = match submilli_tsc::SyntaxTree::parse(source, ours::FileId(0)) {
-        Ok((tree, diagnostics)) if diagnostics.is_empty() => tree,
-        Ok((_, diagnostics)) => {
-            let messages: Vec<&str> = diagnostics
-                .iter()
-                .map(|diagnostic| diagnostic.message.as_str())
-                .collect();
-            return Err(Run::Refused(format!("{messages:?}")));
-        }
-        Err(error) => return Err(Run::Refused(format!("{error:?}"))),
-    };
-    let packages: Vec<&ours::PackageDeclaration> = declarations.iter().chain([package]).collect();
-    let inferred = submilli_tsc::typechecker::infer::infer_with_transitive_checked(
-        source,
-        "main",
-        &tree,
-        &packages,
-        &[],
-    );
-    let typed_ast = match inferred {
-        Ok((typed_ast, diagnostics)) if diagnostics.is_empty() => typed_ast,
-        Ok((_, diagnostics)) => {
-            let messages: Vec<&str> = diagnostics
-                .iter()
-                .map(|diagnostic| diagnostic.message.as_str())
-                .collect();
-            return Err(Run::Refused(format!("{messages:?}")));
-        }
-        Err(error) => return Err(Run::Refused(format!("{error:?}"))),
-    };
-    let mut linked = dependencies();
-    linked.push(package.clone().to_upstream());
-    compile_ours(source, "script.ts", typed_ast.to_upstream(), &linked).map_err(Run::Rejected)
-}
-
-/// Our compile of the script `source` over the runtime's declarations and
-/// the caller's package `package`, through upstream's back end and into
-/// its engine. The module is loaded and not run: for a package whose
+/// The engine's compile of the script `source` through our front end over
+/// the runtime's declarations, `stdlib` and the caller's package
+/// `package`, loaded into its engine and not run: for a package whose
 /// functions and values have no implementation here.
 pub fn load_ours_with(
     source: &str,
     runtime: &Runtime,
-    declarations: &[ours::PackageDeclaration],
-    package: &ours::PackageDeclaration,
+    stdlib: &[PackageDeclaration],
+    package: &PackageDeclaration,
 ) -> Run {
-    match compile_ours_with(source, declarations, package) {
+    match compile_ours(source, "script.ts", stdlib, &[package]) {
         Err(stopped) => stopped,
         Ok((wasm, _)) => match runtime.loads(&wasm) {
             Ok(()) => Run::Loaded,
@@ -264,22 +274,17 @@ pub fn load_ours_with(
     }
 }
 
-/// Our compile of the script `source` over the runtime's declarations and
-/// the caller's package `package`, through upstream's back end, and its
-/// run: for a package that declares types only, of which a module imports
-/// nothing. An `Err` is the harness's own failure.
+/// [`load_ours_with`]'s compile, and its run: for a package that declares
+/// types only, of which a module imports nothing. An `Err` is the
+/// harness's own failure.
 pub fn run_ours_with(
     source: &str,
     runtime: &Runtime,
-    declarations: &[ours::PackageDeclaration],
-    package: &ours::PackageDeclaration,
+    stdlib: &[PackageDeclaration],
+    package: &PackageDeclaration,
 ) -> Result<Run, String> {
-    let (wasm, type_info) = match compile_ours_with(source, declarations, package) {
-        Ok(compiled) => compiled,
-        Err(stopped) => return Ok(stopped),
-    };
-    let tokio = tokio::runtime::Builder::new_current_thread()
-        .build()
-        .map_err(|error| error.to_string())?;
-    tokio.block_on(runtime.run(&wasm, type_info))
+    run_compiled(
+        compile_ours(source, "script.ts", stdlib, &[package]),
+        runtime,
+    )
 }

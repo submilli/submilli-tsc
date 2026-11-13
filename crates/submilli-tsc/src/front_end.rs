@@ -39,10 +39,10 @@
 
 use std::rc::Rc;
 
-use submilli_tsc_contract::compiler_error::{CompileError, CompilerFailure, CompilerStage};
-use submilli_tsc_contract::{Diagnostic, FileId, ModulePath, Severity, Span, TypedAst};
+use submilli_front_end::compiler_error::{CompileError, CompilerFailure, CompilerStage};
+use submilli_front_end::{Diagnostic, FileId, ModulePath, Severity, Span, TypedAst};
 
-use crate::ast::Ast;
+use crate::ast::{Ast, source_file_info};
 use crate::bindings::Compile;
 use crate::boundary::{self, ProgramFailure};
 use crate::flags::ModuleDetectionKind;
@@ -63,7 +63,7 @@ use submilli_tsc_core::options::{Profile, SubmilliScope};
 pub const SCRIPT_PATH: &str = "/script.ts";
 
 /// Parses `source` alone: its syntactic diagnostics and the module
-/// specifiers of its top-level import declarations, in order.
+/// specifiers it references, in source order (`import_specifiers`).
 ///
 /// # Errors
 ///
@@ -275,15 +275,30 @@ pub(crate) fn program_options_with(
     })
 }
 
-/// The module specifiers of the top-level import declarations of `root`
-/// that are string literals (another specifier is an error the check
-/// reports, TS1141, and names no module).
+/// The module names of `root` that the pin's loader resolves
+/// (`fileloader.go`'s `resolveImportsAndModuleAugmentations`): the module
+/// references the parser collects (`collectExternalModuleReferences`: the
+/// string specifiers of imports and re-exports, the absolute ones inside an
+/// ambient module, dynamic imports and `import()` types), then the string
+/// names of module augmentations (`declare module "m" {}` in a module; a
+/// `declare global` names none), in source order (the parser collects the
+/// dynamic ones and the augmentations apart).
 fn import_specifiers(ast: &Ast, root: Node) -> Vec<String> {
-    root.statements(ast)
+    let info = source_file_info(ast, root);
+    let mut specifiers: Vec<Node> = info
+        .imports
         .iter()
-        .filter(|statement| statement.kind(ast) == SyntaxKind::ImportDeclaration)
-        .map(|statement| statement.module_specifier(ast))
-        .filter(|specifier| specifier.kind(ast) == SyntaxKind::StringLiteral)
+        .copied()
+        .chain(
+            info.module_augmentations
+                .iter()
+                .copied()
+                .filter(|name| name.kind(ast) == SyntaxKind::StringLiteral),
+        )
+        .collect();
+    specifiers.sort_by_key(|specifier| specifier.pos(ast));
+    specifiers
+        .into_iter()
         .map(|specifier| literal_text(specifier.text(ast)))
         .collect()
 }
@@ -318,6 +333,9 @@ fn located(failure: ProgramFailure, modules: &[SourceModule<'_>]) -> CompileErro
             span,
             message,
         },
+        // A failure of the program's work is never this one, which says the
+        // compiler did not run (`compile_thread`); it has no span to map.
+        unavailable @ CompilerFailure::Unavailable { .. } => unavailable,
     })
 }
 
