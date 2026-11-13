@@ -182,6 +182,53 @@ impl PackageDeclaration {
             })
     }
 
+    /// The `Dispatch::Static` interface `ty` names in this package, if any.
+    /// Direct calls on host constructor and namespace bindings (`Boolean`,
+    /// `console`, `Temporal.Instant`) drop the binding receiver, whereas
+    /// non-binding places of a satisfiable static interface (`const B:
+    /// BooleanConstructor = fn`) hold live runtime values.
+    pub fn static_interface_of(&self, ty: &Type) -> Option<&TypeSymbol> {
+        let Type::InterfaceRef { mangled, .. } = ty.peel() else {
+            return None;
+        };
+        self.type_symbol(mangled).filter(|symbol| {
+            matches!(
+                &symbol.kind,
+                TypeKind::Interface {
+                    dispatch: crate::Dispatch::Static,
+                    ..
+                }
+            )
+        })
+    }
+
+    /// Appends every value binding in this package whose declared type resolves
+    /// to a `Dispatch::Static` interface in this package.
+    pub fn collect_static_value_bindings(
+        &self,
+        out: &mut std::collections::BTreeSet<crate::MangledName>,
+    ) {
+        fn walk_values(
+            values: &BTreeMap<String, ValueSymbol>,
+            namespaces: &BTreeMap<String, NamespaceSymbol>,
+            declaration: &PackageDeclaration,
+            out: &mut std::collections::BTreeSet<crate::MangledName>,
+        ) {
+            for symbol in values.values() {
+                let (ValueKind::Let { ty, .. } | ValueKind::Const { ty, .. }) = &symbol.kind else {
+                    continue;
+                };
+                if declaration.static_interface_of(ty).is_some() {
+                    out.insert(symbol.mangled_name.clone());
+                }
+            }
+            for namespace in namespaces.values() {
+                walk_values(&namespace.values, &namespace.namespaces, declaration, out);
+            }
+        }
+        walk_values(&self.values, &self.namespaces, self, out);
+    }
+
     pub fn refresh_shapes(&mut self) {
         self.shapes = self.collect_shapes();
     }
@@ -244,9 +291,13 @@ impl PackageDeclaration {
             .for_each(|symbol| type_symbol_types(symbol, visit));
         for shape in shapes {
             match shape {
-                Shape::Object { fields, index } => {
+                Shape::Object {
+                    fields,
+                    index,
+                    more_indexes,
+                } => {
                     fields.values().for_each(|field| visit(&field.ty));
-                    if let Some(index) = index {
+                    for index in crate::stored_index_signatures(index, more_indexes) {
                         visit(&index.value);
                     }
                 }
@@ -367,18 +418,21 @@ fn type_symbol_types(symbol: &TypeSymbol, visit: &mut dyn FnMut(&Type)) {
     }
     match &symbol.kind {
         TypeKind::Interface {
+            extends,
             generics: _,
             methods,
             properties,
             index,
+            more_indexes,
             dispatch: _,
             doc: _,
         } => {
+            extends.iter().for_each(&mut *visit);
             methods
                 .values()
                 .for_each(|method| method_types(method, visit));
             properties.values().for_each(|property| visit(&property.ty));
-            if let Some(index) = index {
+            for index in crate::stored_index_signatures(index, more_indexes) {
                 visit(&index.value);
             }
         }
@@ -444,6 +498,7 @@ fn narrowing_check_types(check: &crate::FieldNarrowingCheck, visit: &mut dyn FnM
         crate::FieldNarrowingTest::Interface(interface) => {
             let crate::InterfaceNarrowingTest {
                 index,
+                more_indexes,
                 members,
                 methods: _,
                 non_shape_carriers,
@@ -451,13 +506,14 @@ fn narrowing_check_types(check: &crate::FieldNarrowingCheck, visit: &mut dyn FnM
                 nullable: _,
                 undefined: _,
             } = interface;
-            if let Some(index) = index {
+            for index in crate::stored_index_signatures(index, more_indexes) {
                 visit(&index.value);
             }
             members.values().for_each(|member| visit(&member.ty));
             for carrier in non_shape_carriers {
                 match carrier {
                     crate::InterfaceCarrier::Array(element)
+                    | crate::InterfaceCarrier::Function(element)
                     | crate::InterfaceCarrier::Set(element) => visit(element),
                     crate::InterfaceCarrier::Map(key, value) => {
                         visit(key);
@@ -470,6 +526,7 @@ fn narrowing_check_types(check: &crate::FieldNarrowingCheck, visit: &mut dyn FnM
                     | crate::InterfaceCarrier::BigInt
                     | crate::InterfaceCarrier::Uint8Array
                     | crate::InterfaceCarrier::ArrayAny
+                    | crate::InterfaceCarrier::FunctionAny
                     | crate::InterfaceCarrier::MapAny
                     | crate::InterfaceCarrier::SetAny
                     | crate::InterfaceCarrier::RegExp
@@ -504,9 +561,23 @@ fn narrowing_check_types(check: &crate::FieldNarrowingCheck, visit: &mut dyn FnM
     }
 }
 
-fn method_types(method: &MethodSig, visit: &mut dyn FnMut(&Type)) {
+pub(crate) fn method_types(method: &MethodSig, visit: &mut dyn FnMut(&Type)) {
+    for signature in &method.overloads {
+        signature
+            .generics
+            .constraints
+            .values()
+            .for_each(&mut *visit);
+        signature.params.iter().for_each(|param| visit(&param.ty));
+        visit(&signature.ret);
+        if let Some(predicate) = &signature.predicate {
+            visit(&predicate.asserted_type);
+        }
+    }
+
     method.generics.constraints.values().for_each(&mut *visit);
     let MethodSig {
+        overloads: _,
         optional: _,
         generics: _,
         params,
@@ -551,21 +622,28 @@ impl PackageShapeCollector {
     fn collect_type_symbol(&mut self, ty: &TypeSymbol) {
         match &ty.kind {
             TypeKind::Interface {
+                extends,
                 methods,
                 properties,
                 index,
+                more_indexes,
                 ..
             } => {
-                if let Some(index) = index {
+                for base in extends {
+                    self.collect_type(base);
+                }
+                for index in crate::stored_index_signatures(index, more_indexes) {
                     self.collect_type(&index.value);
                 }
                 for method in methods.values() {
-                    for param in &method.params {
-                        self.collect_type(&param.ty);
-                    }
-                    self.collect_type(&method.ret);
-                    if let Some(predicate) = &method.predicate {
-                        self.collect_type(&predicate.asserted_type);
+                    for method in method.signatures() {
+                        for param in &method.params {
+                            self.collect_type(&param.ty);
+                        }
+                        self.collect_type(&method.ret);
+                        if let Some(predicate) = &method.predicate {
+                            self.collect_type(&predicate.asserted_type);
+                        }
                     }
                 }
                 for property in properties.values() {
@@ -583,10 +661,12 @@ impl PackageShapeCollector {
                     self.collect_type(&field.ty);
                 }
                 for method in methods.values() {
-                    for param in &method.params {
-                        self.collect_type(&param.ty);
+                    for method in method.signatures() {
+                        for param in &method.params {
+                            self.collect_type(&param.ty);
+                        }
+                        self.collect_type(&method.ret);
                     }
-                    self.collect_type(&method.ret);
                 }
                 for acc in accessors {
                     match acc {
@@ -666,6 +746,9 @@ impl PackageShapeCollector {
             Type::IndexedAccess { object, index } => {
                 self.collect_type(object);
                 self.collect_type(index);
+            }
+            Type::Mapped { .. } | Type::Conditional { .. } | Type::Intersection(_) => {
+                crate::type_size::for_each_child(ty, |child| self.collect_type(child));
             }
             Type::Number
             | Type::BigInt
@@ -925,15 +1008,23 @@ pub struct TypeSymbol {
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum TypeKind {
-    /// Single declaration site per name — no reopening, no `extends` in v1.
+    /// Single declaration site per name; resolved bases accompany flattened members.
     /// Codegen has no Wasm representation for the interface itself; it only drives method dispatch.
     Interface {
+        /// Declared bases in source order, expressed in this interface's type parameters.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        extends: Vec<Type>,
         generics: GenericParameters,
         methods: BTreeMap<String, MethodSig>,
         /// Read via `expr.name` (not `expr.name()`). Writable unless the
         /// declaration carries a `readonly` modifier (`PropertySig.readonly`).
+        /// A name also present in `methods` has both the callable contract and
+        /// these additional constraints on the callable value.
         properties: BTreeMap<String, PropertySig>,
         index: Option<crate::IndexSignature>,
+        /// The signatures beside `index`, as on `Type::Object`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        more_indexes: Vec<crate::IndexSignature>,
         dispatch: Dispatch,
         doc: Option<crate::DocComment>,
     },
@@ -1042,15 +1133,51 @@ pub enum Dispatch {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MethodSig {
+    /// Additional callable signatures, in overload-resolution order after the
+    /// primary signature on this method. Kept flat so metadata cannot nest overload sets.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overloads: Vec<MethodOverload>,
     /// Declared `m?(…)`: the member may be absent, so a call goes through `?.`.
     #[serde(default)]
     pub optional: bool,
     pub generics: GenericParameters,
     pub params: Vec<Param>,
     pub ret: Type,
-    /// Type-guard predicate (`x is T`); `None` for ordinary methods.
+    /// Guard or assertion predicate (`x is T`, `asserts x is T`, `asserts x`);
+    /// `None` for ordinary methods.
     pub predicate: Option<crate::TypePredicate>,
     pub doc: Option<crate::DocComment>,
+}
+
+/// One additional signature of an overloaded method. Optionality and member
+/// documentation belong to the method, not to an individual signature.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MethodOverload {
+    pub generics: GenericParameters,
+    pub params: Vec<Param>,
+    pub ret: Type,
+    pub predicate: Option<crate::TypePredicate>,
+}
+
+impl MethodSig {
+    pub fn signatures(&self) -> impl Iterator<Item = MethodSig> + '_ {
+        std::iter::once(MethodOverload {
+            generics: self.generics.clone(),
+            params: self.params.clone(),
+            ret: self.ret.clone(),
+            predicate: self.predicate.clone(),
+        })
+        .chain(self.overloads.iter().cloned())
+        .map(|signature| MethodSig {
+            overloads: Vec::new(),
+            optional: self.optional,
+            generics: signature.generics,
+            params: signature.params,
+            ret: signature.ret,
+            predicate: signature.predicate,
+            doc: self.doc.clone(),
+        })
+    }
 }
 
 /// One accessor function on a class property. Getter and setter are independent

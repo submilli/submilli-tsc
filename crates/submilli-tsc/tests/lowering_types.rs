@@ -18,6 +18,7 @@ use common::runtime;
 use submilli_tsc::SyntaxTree;
 use submilli_tsc::compile::typecheck_to_typed_ast;
 use submilli_tsc::typechecker::infer::infer_with_transitive_checked;
+use submilli_tsc_contract::types::MappedModifier;
 use submilli_tsc_contract::types::{EnumMember, LiteralF64, TupleType};
 use submilli_tsc_contract::{
     Diagnostic, FileId, GenericParameters, IndexSignature, MangledName, ObjectField, Package,
@@ -96,6 +97,7 @@ fn field(ty: Type) -> ObjectField {
 
 fn object(fields: Vec<(&str, ObjectField)>) -> Type {
     Type::Object {
+        more_indexes: Vec::new(),
         fields: fields
             .into_iter()
             .map(|(name, field)| (name.to_string(), field))
@@ -325,6 +327,7 @@ fn an_object_type_has_its_fields_and_its_index_signature() {
 #[test]
 fn an_index_signature_is_the_contracts_with_its_key_and_value() {
     let indexed = |annotated: bool, key: Type, value: Type, readonly: bool| Type::Object {
+        more_indexes: Vec::new(),
         fields: BTreeMap::new(),
         index: Some(IndexSignature {
             string_keyof_includes_number: annotated,
@@ -360,15 +363,25 @@ fn an_index_signature_is_the_contracts_with_its_key_and_value() {
                 false,
             ),
         ),
-        // Signatures of one value are one signature of the keys' union.
+        // Each signature is its own (CD-013): the `string` one is
+        // `index`, the others are in `more_indexes`.
         (
             "{ [key: string]: number; [index: number]: number }",
-            indexed(
-                true,
-                Type::Union(vec![Type::Number, Type::String]),
-                Type::Number,
-                false,
-            ),
+            Type::Object {
+                fields: BTreeMap::new(),
+                index: Some(IndexSignature {
+                    string_keyof_includes_number: true,
+                    key: Box::new(Type::String),
+                    value: Box::new(Type::Number),
+                    readonly: false,
+                }),
+                more_indexes: vec![IndexSignature {
+                    string_keyof_includes_number: true,
+                    key: Box::new(Type::Number),
+                    value: Box::new(Type::Number),
+                    readonly: false,
+                }],
+            },
         ),
     ] {
         assert_eq!(lowered_type(annotation), expected, "{annotation}");
@@ -382,6 +395,7 @@ fn an_index_signature_is_the_contracts_with_its_key_and_value() {
     assert_eq!(
         lowered_type("{ kind: string; [key: string]: string }"),
         Type::Object {
+            more_indexes: Vec::new(),
             fields: [("kind".to_string(), field(Type::String))].into(),
             index: Some(IndexSignature {
                 string_keyof_includes_number: true,
@@ -391,15 +405,54 @@ fn an_index_signature_is_the_contracts_with_its_key_and_value() {
             }),
         }
     );
-    // Index signatures of different values have no form in the contract
-    // (CD-013, proposed).
-    let source =
-        "function f(x: { [key: string]: number | string; [index: number]: number }): void {}\n";
+}
+
+#[test]
+fn index_signatures_of_different_values_are_each_their_own() {
+    // Index signatures of different values, each its own (CD-013): the
+    // `string` one is `index`; the others are in `more_indexes`, in the
+    // contract's order (`Type`'s: `number`'s before a pattern's), each with its
+    // `readonly`.
+    let signature = |key: Type, value: Type, readonly: bool| IndexSignature {
+        string_keyof_includes_number: true,
+        key: Box::new(key),
+        value: Box::new(value),
+        readonly,
+    };
+    let pattern = Type::TemplateLiteral {
+        parts: vec!["id-".to_string(), String::new()],
+        substitutions: vec![Type::String],
+    };
     assert_eq!(
-        refused(source),
-        [no_type(
-            "{ [key: string]: string | number; [index: number]: number; }"
-        )]
+        lowered_type(
+            "{ readonly [index: number]: 1; [key: `id-${string}`]: number; [key: string]: number | string }"
+        ),
+        Type::Object {
+            fields: BTreeMap::new(),
+            index: Some(signature(
+                Type::String,
+                Type::Union(vec![Type::Number, Type::String]),
+                false
+            )),
+            more_indexes: vec![
+                signature(Type::Number, number_literal(1.0), true),
+                signature(pattern, Type::Number, false),
+            ],
+        }
+    );
+    // Without a `string` signature, `index` is the first in that order.
+    let Type::Object {
+        index: Some(first),
+        more_indexes,
+        ..
+    } = lowered_type("{ [key: `id-${string}`]: boolean; [index: number]: number }")
+    else {
+        panic!("an object type");
+    };
+    assert_eq!(
+        (*first.key, more_indexes.len()),
+        (Type::Number, 1),
+        "{more_indexes:?}"
     );
 }
 
@@ -512,6 +565,7 @@ fn a_function_type_has_its_optional_and_rest_parameters_and_its_guard() {
             optional: 0,
             ret: Box::new(Type::Boolean),
             predicate: Some(Box::new(TypePredicate {
+                kind: submilli_tsc_contract::PredicateKind::Guard,
                 parameter_index: 1,
                 asserted_type: Type::String,
             })),
@@ -698,25 +752,9 @@ fn a_type_parameters_refinement_and_what_stays_generic() {
     ] {
         assert_eq!(annotated(generics, annotation), expected, "{annotation}");
     }
-    // What stays generic and the contract cannot express (CD-004): a
-    // mapped or conditional type a program writes over a type parameter,
-    // an intersection of two type parameters, a `Record` of generic keys.
+    // A rest parameter of a type parameter's type, and of a tuple that
+    // spreads one, have no form in the contract.
     for (generics, annotation, text) in [
-        (
-            "<T>",
-            "{ [K in keyof T]: T[K] }",
-            "{ [K in keyof T]: T[K]; }",
-        ),
-        (
-            "<T>",
-            "T extends string ? 1 : 2",
-            "T extends string ? 1 : 2",
-        ),
-        ("<T, U>", "T & U", "T & U"),
-        // A type parameter with a type that is no object type.
-        ("<T>", "T & string", "T & string"),
-        // A rest parameter of a type parameter's type, and of a tuple
-        // that spreads one.
         (
             "<A extends unknown[]>",
             "(...rest: A) => void",
@@ -727,15 +765,114 @@ fn a_type_parameters_refinement_and_what_stays_generic() {
             "(...rest: [number, ...A]) => void",
             "(rest_0: number, ...rest: A) => void",
         ),
-        (
-            "<K extends string>",
-            "Record<K, number>",
-            "Record<K, number>",
-        ),
     ] {
         let source = format!("function f{generics}(x: {annotation}): void {{}}\n");
         assert_eq!(refused(&source), [no_type(text)], "{annotation}");
     }
+}
+
+#[test]
+fn what_stays_generic_is_the_contracts_type_operators() {
+    // CD-004 (D-205): a mapped or conditional type that names a type
+    // parameter, and an intersection that normalizes to neither an object
+    // type nor a refinement, as TypeScript writes them (`Display` is
+    // TypeScript's spelling).
+    for (generics, annotation, text) in [
+        (
+            "<T>",
+            "{ [K in keyof T]: T[K] }",
+            "{ [K in keyof T]: T[K] }",
+        ),
+        (
+            "<T>",
+            "{ -readonly [P in keyof T]+?: T[P] }",
+            "{ -readonly [P in keyof T]?: T[P] }",
+        ),
+        (
+            "<T>",
+            "{ readonly [K in keyof T as `get${K & string}`]-?: () => T[K] }",
+            "{ readonly [K in keyof T as `get${K & string}`]-?: () => T[K] }",
+        ),
+        (
+            "<K extends string>",
+            "Record<K, number>",
+            "{ [P in K]: number }",
+        ),
+        (
+            "<T>",
+            "T extends string ? 1 : 2",
+            "T extends string ? 1 : 2",
+        ),
+        (
+            "<T>",
+            "T extends [infer A, infer B] ? A | B : never",
+            "T extends [infer A, infer B] ? A | B : never",
+        ),
+        ("<T, U>", "T & U", "T & U"),
+        ("<T>", "T & string", "T & string"),
+    ] {
+        let lowered = annotated(generics, annotation);
+        assert_eq!(lowered.to_string(), text, "{annotation}: {lowered:?}");
+    }
+    let Type::Mapped {
+        key,
+        constraint,
+        name,
+        template,
+        optional,
+        readonly,
+    } = annotated("<T>", "{ readonly [K in keyof T]?: T[K] }")
+    else {
+        panic!("a mapped type");
+    };
+    // The template is the one written, without the `undefined` the
+    // checker's adds for `?`.
+    assert_eq!(
+        (
+            key.as_str(),
+            *constraint,
+            name,
+            *template,
+            optional,
+            readonly
+        ),
+        (
+            "K",
+            Type::KeyOf(Box::new(var("T"))),
+            None,
+            Type::indexed_access(var("T"), var("K")),
+            MappedModifier::Add,
+            MappedModifier::Add
+        )
+    );
+    let Type::Conditional { infers, .. } = annotated("<T>", "T extends (infer U)[] ? U : T") else {
+        panic!("a conditional type");
+    };
+    assert_eq!(infers, ["U"]);
+}
+
+#[test]
+fn a_bound_type_variable_is_named_apart_from_the_scripts_type_parameters() {
+    // A mapped type's key and an `infer` name differ from every type
+    // parameter of the script (the contract's rule: a substitution of a
+    // scope's type parameters passes through them), so `K` is `K_1`
+    // where `K` is a type parameter, here of the same function, and
+    // `U` is `U_1` where another function has one.
+    let source = "function f<K, T>(x: { [K in keyof T]: K }, k: K): void {}\nfunction g<T>(x: T extends (infer U)[] ? U : T): void {}\nfunction h<U>(u: U): void {}\n";
+    let typed_ast = lowered(source);
+    let types: Vec<String> = typed_ast
+        .functions
+        .iter()
+        .map(|function| function.params[0].ty.to_string())
+        .collect();
+    assert_eq!(
+        types,
+        [
+            "{ [K_1 in keyof T]: K_1 }",
+            "T extends (infer U_1)[] ? U_1 : T",
+            "U"
+        ]
+    );
 }
 
 #[test]
@@ -773,18 +910,38 @@ fn an_intersection_of_object_types_is_the_object_type_of_their_members() {
     assert_eq!(lowered_type("string & number"), Type::Never);
     assert_eq!(lowered_type("(string | number) & string"), Type::String);
     // One that holds an array, a function or a primitive does not
-    // normalize (CD-004).
-    for (annotation, text) in [
-        ("string[] & { tag: string }", "string[] & { tag: string; }"),
+    // normalize: the contract's intersection (CD-004), in the operand
+    // order, a branded primitive used as the primitive.
+    let tag = object(vec![("tag", field(Type::String))]);
+    for (annotation, expected) in [
+        (
+            "string[] & { tag: string }",
+            Type::Intersection(vec![array_of(Type::String), tag.clone()]),
+        ),
         (
             "(() => void) & { tag: string }",
-            "(() => void) & { tag: string; }",
+            Type::Intersection(vec![
+                Type::Function {
+                    params: Vec::new(),
+                    optional: 0,
+                    ret: Box::new(Type::Void),
+                    predicate: None,
+                    has_rest: false,
+                },
+                tag.clone(),
+            ]),
         ),
-        ("string & { brand: true }", "string & { brand: true; }"),
+        (
+            "string & { tag: string }",
+            Type::Intersection(vec![Type::String, tag]),
+        ),
     ] {
-        let source = format!("function f(x: {annotation}): void {{}}\n");
-        assert_eq!(refused(&source), [no_type(text)], "{annotation}");
+        assert_eq!(lowered_type(annotation), expected, "{annotation}");
     }
+    assert_eq!(
+        lowered_type("string & { tag: string }").peel(),
+        &Type::String
+    );
 }
 
 // ---------------------------------------------------------------------
@@ -1168,10 +1325,15 @@ fn a_mapped_type_over_a_collection_has_the_members_a_program_can_name() {
         panic!("a labelled type");
     };
     assert_eq!(name, "Readonly");
-    let Type::Object { fields, index } = *ty else {
+    let Type::Object {
+        fields,
+        index,
+        more_indexes,
+    } = *ty
+    else {
         panic!("an object type");
     };
-    assert_eq!(index, None);
+    assert_eq!((index, more_indexes), (None, Vec::new()));
     assert_eq!(
         fields.keys().map(String::as_str).collect::<Vec<_>>(),
         [
@@ -2029,4 +2191,181 @@ fn a_callers_application_met_again_in_its_labels_arguments_is_a_synthesized_alia
     let source = format!("{IMPORT}function f(x: types.A, y: types.A | null): void {{\n  x;\n}}\n");
     let (_, diagnostics) = inferred_with(&source, &[declaration]);
     assert_eq!(diagnostics, [], "{diagnostics:#?}");
+}
+
+// ---------------------------------------------------------------------
+// INT-017, review round 1
+// ---------------------------------------------------------------------
+
+#[test]
+fn an_alias_of_the_internal_file_nested_in_its_own_argument_is_written_out() {
+    // `Record` names itself nowhere in its declaration: an application in
+    // another's argument is written out as the base did (only an alias
+    // whose body applies it again, `FlatArray`, is refused inside itself).
+    assert_eq!(
+        lowered_type("Record<string, { a: Record<string, number> }>").to_string(),
+        "{ [key: string]: { a: { [key: string]: number } } }"
+    );
+    assert_eq!(
+        lowered_type("Record<\"a\" | \"b\", Record<\"c\", string>>").to_string(),
+        "{ a: { c: string }; b: { c: string } }"
+    );
+}
+
+#[test]
+fn a_conditional_types_branch_that_names_its_check_type_is_that_type() {
+    // In the true branch the checker writes the check type as a
+    // substitution type (`getConditionalFlowTypeOfType`), for checking
+    // only: TypeScript writes the type parameter.
+    let Type::Conditional { check, true_ty, .. } = annotated("<T>", "T extends string ? T : never")
+    else {
+        panic!("a conditional type");
+    };
+    assert_eq!((*check, *true_ty), (var("T"), var("T")));
+    let source = "type Ex<T, U> = T extends U ? T : never;\ntype Pair<X> = X extends (infer U)[] ? [X, U] : never;\nfunction f<T, U>(x: Ex<T, U>, y: Pair<T>): void {}\n";
+    let typed_ast = lowered(source);
+    assert_eq!(
+        typed_ast.functions[0]
+            .params
+            .iter()
+            .map(|param| param.ty.to_string())
+            .collect::<Vec<_>>(),
+        ["Ex<T, U>", "Pair<T>"]
+    );
+}
+
+#[test]
+fn an_infer_name_with_a_constraint_has_no_form() {
+    // The contract's `Conditional` keeps `infer` names only: dropping the
+    // constraint would change the type (at `number[]` TypeScript gives
+    // `never`), so the type is refused (planned, INT-006).
+    let source = "function f<T>(x: T extends (infer U extends string)[] ? U : never): void {}\n";
+    assert_eq!(
+        refused(source),
+        [no_type("T extends (infer U extends string)[] ? U : never")]
+    );
+}
+
+#[test]
+fn a_binder_inside_another_takes_a_name_of_its_own() {
+    // No two type variables the lowering binds share a name: an alias's
+    // body instantiated inside a mapped type, or `Record`'s own key, never
+    // captures the outer key its template names.
+    let source =
+        "function f<T, U>(t: T, u: U, x: { [P in keyof T]: Record<keyof U, P> }): void {}\n";
+    let typed_ast = lowered(source);
+    let Type::Mapped {
+        key: outer,
+        template,
+        ..
+    } = &typed_ast.functions[0].params[2].ty
+    else {
+        panic!("{:?}", typed_ast.functions[0].params[2].ty);
+    };
+    let Type::Mapped {
+        key: inner,
+        template: inner_template,
+        ..
+    } = template.peel()
+    else {
+        panic!("{template:?}");
+    };
+    assert_ne!(outer, inner);
+    assert_eq!(**inner_template, Type::TypeVar(outer.clone()));
+    let source = "type Opt<X> = { [K in keyof X]?: X[K] };\nfunction f<T>(x: { [K in keyof T]: Opt<T[K]> }): void {}\n";
+    let typed_ast = lowered(source);
+    let Type::Mapped {
+        key: outer,
+        template,
+        ..
+    } = &typed_ast.functions[0].params[0].ty
+    else {
+        panic!("{:?}", typed_ast.functions[0].params[0].ty);
+    };
+    let Type::Mapped {
+        key: inner,
+        template: inner_template,
+        ..
+    } = template.peel()
+    else {
+        panic!("{template:?}");
+    };
+    assert_ne!(outer, inner);
+    assert_eq!(
+        **inner_template,
+        Type::indexed_access(
+            Type::indexed_access(var("T"), Type::TypeVar(outer.clone())),
+            Type::TypeVar(inner.clone())
+        )
+    );
+}
+
+#[test]
+fn a_synthesized_alias_takes_no_bound_name_as_a_parameter() {
+    // `Partial<Tree<K>>` inside `Tree` is a synthesized alias, whose type
+    // parameters are the type variables its body names but the ones a
+    // mapped type binds there (`P`).
+    let source = "type Tree<K extends string> = { kids: Partial<Tree<K>>; m: { [P in K]: P } };\nfunction f<K extends string>(t: Tree<K>): void {}\n";
+    let typed_ast = lowered(source);
+    assert_eq!(typed_ast.functions[0].params[0].ty.to_string(), "Tree<K>");
+}
+
+// ---------------------------------------------------------------------
+// INT-017, review round 2
+// ---------------------------------------------------------------------
+
+#[test]
+fn a_distributed_type_parameter_is_the_one_it_copies() {
+    // Inside a conditional type whose check type is a bare type
+    // parameter, the checker reads the parameter as a distributed copy
+    // (`getDistributedTypeParameter`), which its printer reads as the
+    // original: so does the lowering, for a mapped type's key, an `infer`
+    // name and a type parameter alike.
+    // (The contract's `Display`, upstream's, writes a conditional in a
+    // branch without parentheses.)
+    for (generics, annotation, text) in [
+        (
+            "<T>",
+            "{ [K in keyof T as K extends \"a\" ? never : K]: T[K] }",
+            "{ [K in keyof T as K extends \"a\" ? never : K]: T[K] }",
+        ),
+        (
+            "<T>",
+            "{ [K in keyof T]: K extends string ? 1 : 2 }",
+            "{ [K in keyof T]: K extends string ? 1 : 2 }",
+        ),
+        (
+            "<T>",
+            "T extends { a: infer U } ? (U extends string ? U : 2) : 3",
+            "T extends { a: infer U } ? U extends string ? U : 2 : 3",
+        ),
+        (
+            "<T>",
+            "T extends (infer U)[] ? [U extends string ? U : 2] : 3",
+            "T extends (infer U)[] ? [U extends string ? U : 2] : 3",
+        ),
+    ] {
+        assert_eq!(
+            annotated(generics, annotation).to_string(),
+            text,
+            "{annotation}"
+        );
+    }
+    let source = "type Drop<T, X> = { [K in keyof T as K extends X ? never : K]: T[K] };\ntype Keys<T> = { [K in keyof T]: K extends string ? K : never };\nfunction f<T>(x: Drop<T, \"a\">, y: Keys<T>): void {}\n";
+    let typed_ast = lowered(source);
+    assert_eq!(typed_ast.functions[0].params.len(), 2);
+}
+
+#[test]
+fn a_member_of_a_branded_primitive_is_an_intersections() {
+    // `b.length` of `string & { __brand: "id" }`: the member of an
+    // intersection (INT-006 decides it by the value), not of an object
+    // type.
+    let source = "type Brand = string & { __brand: \"id\" };\nfunction len(b: Brand): number {\n  return b.length;\n}\n";
+    assert_eq!(
+        refused(source),
+        [
+            "this compiler cannot lower the member `b.length` of an intersection of types to the runtime's typed AST yet"
+        ]
+    );
 }

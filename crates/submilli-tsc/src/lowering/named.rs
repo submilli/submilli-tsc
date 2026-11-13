@@ -18,7 +18,9 @@ use submilli_tsc_contract::{Package, Type, TypeKind, TypeSymbol, mangle};
 use super::declared::TypeDeclaration;
 use super::script::Lowerer;
 use super::types::{Lowered, NotLowered, Outside, Walk};
-use crate::prelude::{LiteralValue, ObjectFlags, SymbolId, TypeAlias, TypeData, TypeFlags, TypeId};
+use crate::prelude::{
+    LiteralValue, Node, ObjectFlags, SymbolId, SyntaxKind, TypeAlias, TypeData, TypeFlags, TypeId,
+};
 use crate::sources::text_of;
 
 /// The prelude's utility types, which upstream evaluates itself
@@ -199,9 +201,26 @@ impl<'l> Lowerer<'l, '_> {
                 (entry, package)
             }
             TypeDeclaration::Script => return Err(Outside::ScriptDeclaration.into()),
-            TypeDeclaration::Declared(..)
-            | TypeDeclaration::View(_)
-            | TypeDeclaration::Unrendered => return self.lower_unaliased_type(t, depth, walk),
+            // An alias of the internal file has no reference in the
+            // contract: one whose declaration applies it again inside its
+            // own body (`FlatArray`, at growing arguments), met inside
+            // that body, has no form. Another (`Record`) met inside its
+            // own application, through an argument, is written out again.
+            TypeDeclaration::Unrendered => {
+                if !self.alias_names_itself(alias.symbol) {
+                    return self.lower_unaliased_type(t, depth, walk);
+                }
+                if walk.unrendered.contains(&alias.symbol) {
+                    return Err(Outside::Unexpressed.into());
+                }
+                walk.unrendered.push(alias.symbol);
+                let body = self.lower_unaliased_type(t, depth, walk);
+                walk.unrendered.pop();
+                return body;
+            }
+            TypeDeclaration::Declared(..) | TypeDeclaration::View(_) => {
+                return self.lower_unaliased_type(t, depth, walk);
+            }
         };
         let below = depth.saturating_add(1);
         let utility = Utility::of(entry, package);
@@ -759,4 +778,44 @@ fn with_type_vars(
         with_type_vars(child, known, parameters, depth.saturating_add(1)).ok_or(())
     })
     .ok()
+}
+
+impl Lowerer<'_, '_> {
+    /// Whether the declaration of the alias `symbol` names the alias
+    /// inside its own body (a type reference whose name the checker
+    /// resolves to it): asked once per alias, by a walk of its
+    /// declaration with a work list.
+    fn alias_names_itself(&mut self, symbol: SymbolId) -> bool {
+        if let Some(names) = self.aliases_naming_themselves.get(&symbol) {
+            return *names;
+        }
+        let ast = self.ast;
+        let declarations = self.checker.sym(symbol).declarations.clone();
+        let mut pending: Vec<Node> = declarations
+            .iter()
+            .filter(|declaration| declaration.kind(ast) == SyntaxKind::TypeAliasDeclaration)
+            .map(|declaration| declaration.type_(ast))
+            .collect();
+        let mut names = false;
+        while let Some(node) = pending.pop() {
+            if node.is_nil() {
+                continue;
+            }
+            if node.kind(ast) == SyntaxKind::TypeReference
+                && self
+                    .checker
+                    .get_symbol_at_location(node.type_name(ast), true)
+                    == symbol
+            {
+                names = true;
+                break;
+            }
+            node.for_each_child(ast, |child| {
+                pending.push(child);
+                false
+            });
+        }
+        self.aliases_naming_themselves.insert(symbol, names);
+        names
+    }
 }

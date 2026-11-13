@@ -38,10 +38,10 @@
     clippy::cast_precision_loss
 )]
 
-/// The upstream commit this crate mirrors (D-081, D-126, D-130):
-/// `submilli/submilli-runtime` main of 2026-11-09, "SUB-2167: Preserve missing
-/// reads through updates and optional chains".
-pub const UPSTREAM_COMMIT: &str = "88625380c7c95264f7195a5ad46015ff696f0e42";
+/// The upstream commit this crate mirrors (D-081, D-126, D-130, D-221):
+/// `submilli/submilli-runtime` main of 2026-11-13, "SUB-2110: Allow several
+/// index signatures per object type".
+pub const UPSTREAM_COMMIT: &str = "b13b17275db3e0d498f77491583b624a2f01c9bc";
 
 pub mod arena;
 pub(crate) mod artifact_f64;
@@ -77,8 +77,8 @@ pub use doc_comment::{
 pub use mangle::MangledName;
 pub use package_declaration::{
     AccessorSig, ClassExtends, DefaultValue, Dispatch, EnumVariantValue, FieldSig,
-    GenericParameters, MethodSig, NamespaceSymbol, PackageDeclaration, Param, PropertySig,
-    RuntimeFunction, TypeKind, TypeSymbol, ValueKind, ValueSymbol, VirtualDispatch,
+    GenericParameters, MethodOverload, MethodSig, NamespaceSymbol, PackageDeclaration, Param,
+    PropertySig, RuntimeFunction, TypeKind, TypeSymbol, ValueKind, ValueSymbol, VirtualDispatch,
 };
 pub use shape::Shape;
 pub use source::{ModulePath, SourceFile, Sources};
@@ -86,14 +86,18 @@ pub use span::{FileId, LineIndex, Span};
 pub use type_info::{FieldInfo, TypeInfo, TypeInfoId, TypeInfoIndex, TypeInfoKind, TypeInfoTable};
 pub use typed_ast::{
     CapturedVar, ClosureBody, EnumVariantPayload, ExportEntry, ExportKind, FieldNarrowingCheck,
-    FieldNarrowingTest, FinalizerArgumentCheck, ForOfKind, GenericArgument, GlobalKind,
-    InterfaceCarrier, InterfaceNarrowingTest, InternalModuleExports, Intrinsic, MaybeMissingLocal,
-    PostfixTarget, TypedArrayElement, TypedAst, TypedCatchClause, TypedChainPart,
-    TypedClassAccessor, TypedClassConstructor, TypedClassDecl, TypedClassField, TypedClassMethod,
-    TypedExpr, TypedExprKind, TypedFunction, TypedGlobal, TypedInterfaceDecl, TypedInterfaceMember,
-    TypedNumberEnumDecl, TypedNumberEnumMember, TypedObjectFieldOrigin, TypedObjectFieldSource,
-    TypedObjectLiteralField, TypedObjectMember, TypedParam, TypedStmt, TypedStmtKind,
-    TypedStringEnumDecl, TypedStringEnumMember, TypedSwitchCase, TypedSwitchValue,
-    TypedTypeAliasDecl, TypedTypeDecl, TypeofTagKind,
+    FieldNarrowingTest, FinalizerArgumentCheck, ForOfKind, FunctionArgumentCheck,
+    FunctionInvokePlan, GenericArgument, GlobalKind, InterfaceCarrier, InterfaceNarrowingTest,
+    InternalModuleExports, Intrinsic, MaybeMissingLocal, PostfixTarget, TypedArrayElement,
+    TypedAst, TypedCatchClause, TypedChainPart, TypedClassAccessor, TypedClassConstructor,
+    TypedClassDecl, TypedClassField, TypedClassMethod, TypedExpr, TypedExprKind, TypedFunction,
+    TypedGlobal, TypedInterfaceDecl, TypedInterfaceMember, TypedNumberEnumDecl,
+    TypedNumberEnumMember, TypedObjectFieldOrigin, TypedObjectFieldSource, TypedObjectLiteralField,
+    TypedObjectMember, TypedParam, TypedStmt, TypedStmtKind, TypedStringEnumDecl,
+    TypedStringEnumMember, TypedSwitchCase, TypedSwitchValue, TypedTypeAliasDecl, TypedTypeDecl,
+    TypeofTagKind,
 };
-pub use types::{IndexSignature, ObjectField, Package, TupleType, Type, TypePredicate};
+pub use types::{
+    IndexSignature, ObjectField, Package, PredicateKind, TupleType, Type, TypePredicate,
+    split_index_signatures, stored_index_signatures,
+};

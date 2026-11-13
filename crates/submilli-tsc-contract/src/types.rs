@@ -226,12 +226,95 @@ impl IndexSignature {
     pub fn read_ty(&self) -> Type {
         (*self.value).clone()
     }
+
+    /// Whether this is the `string` signature, which TypeScript applies to a
+    /// key only when no other signature does.
+    pub fn is_string(&self) -> bool {
+        matches!(self.key.peel(), Type::String)
+    }
 }
 
+/// Every index signature of an object type or interface: `index`, then
+/// `more_indexes`.
+pub fn stored_index_signatures<'a>(
+    index: &'a Option<IndexSignature>,
+    more_indexes: &'a [IndexSignature],
+) -> impl Iterator<Item = &'a IndexSignature> + Clone {
+    index.iter().chain(more_indexes)
+}
+
+/// `signatures` as an object type stores them (ts-rust contract CD-013): the
+/// `string` signature, else the first, as `index`, and the rest, in order, as
+/// `more_indexes`. Equal signatures collapse to one.
+pub fn split_index_signatures(
+    mut signatures: Vec<IndexSignature>,
+) -> (Option<IndexSignature>, Vec<IndexSignature>) {
+    signatures.sort();
+    signatures.dedup();
+    if signatures.is_empty() {
+        return (None, signatures);
+    }
+    let first = signatures
+        .iter()
+        .position(IndexSignature::is_string)
+        .unwrap_or(0);
+    // `Vec::remove(first)`, written without its panic path.
+    let mut index = None;
+    let mut rest = Vec::with_capacity(signatures.len().saturating_sub(1));
+    for (position, signature) in signatures.into_iter().enumerate() {
+        if position == first {
+            index = Some(signature);
+        } else {
+            rest.push(signature);
+        }
+    }
+    (index, rest)
+}
+
+/// What a function says about one of its parameters: a type guard
+/// (`x is T`) or an assertion (`asserts x is T`, `asserts x`).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct TypePredicate {
     pub parameter_index: u32,
     pub asserted_type: Type,
+    #[serde(default, skip_serializing_if = "PredicateKind::is_guard")]
+    pub kind: PredicateKind,
+}
+
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub enum PredicateKind {
+    /// `x is T`: returns `boolean`, and narrows where it returns `true`.
+    #[default]
+    Guard,
+    /// `asserts x is T`: returns `void`; the argument is `T` where a call
+    /// returns.
+    Asserts,
+    /// `asserts x`: returns `void`; the argument is truthy where a call
+    /// returns. `asserted_type` is `Type::Unknown`.
+    AssertsTruthy,
+}
+
+impl PredicateKind {
+    // `&self` because serde's `skip_serializing_if` passes a reference.
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    pub fn is_guard(&self) -> bool {
+        matches!(self, Self::Guard)
+    }
+
+    pub fn is_assertion(self) -> bool {
+        !self.is_guard()
+    }
+
+    /// What a call returns: a guard's `boolean`, an assertion's `void`.
+    pub fn return_type(self) -> Type {
+        if self.is_guard() {
+            Type::Boolean
+        } else {
+            Type::Void
+        }
+    }
 }
 
 /// Tuple positions and the number of trailing positions that may be omitted.
@@ -339,9 +422,16 @@ pub enum Type {
         has_rest: bool,
     },
     /// `BTreeMap` gives structural `==`, deterministic iteration, and canonical field order for codegen.
+    /// An object's index signatures (ts-rust contract CD-013): `index` is the
+    /// `string` signature if there is one, otherwise the first;
+    /// `more_indexes` holds the others, each with its own key, value and
+    /// `readonly`, in `IndexSignature` order. One signature leaves
+    /// `more_indexes` empty. See [`index_signatures`].
     Object {
         fields: BTreeMap<String, ObjectField>,
         index: Option<IndexSignature>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        more_indexes: Vec<IndexSignature>,
     },
     Array(Box<Type>),
     /// Parser rejects empty tuples. Index access requires an integer literal; out-of-range and
@@ -459,6 +549,56 @@ pub enum Type {
         object: Box<Type>,
         index: Box<Type>,
     },
+    /// `{ [K in C as N]: X }` while its constraint `C` mentions a type
+    /// parameter (tsc's MappedType). A concrete constraint resolves to an
+    /// object type, so this only appears in generic signatures and bodies,
+    /// and lowers like a type parameter. `name` and `template` refer to the
+    /// key as `Type::TypeVar(key)`. The key's name differs from every type
+    /// parameter in scope (a front end renames it if needed), so substituting
+    /// those passes through it.
+    Mapped {
+        key: String,
+        constraint: Box<Type>,
+        /// The `as` clause.
+        name: Option<Box<Type>>,
+        template: Box<Type>,
+        optional: MappedModifier,
+        readonly: MappedModifier,
+    },
+    /// `C extends E ? X : Y` while `C` mentions a type parameter (tsc's
+    /// ConditionalType). A concrete check type resolves to one branch, so
+    /// this only appears in generic signatures and bodies, and lowers like a
+    /// type parameter. Each name in `infers` is declared by `infer N` in
+    /// `extends`, and is a `Type::TypeVar` there and in `true_ty`. Like a
+    /// mapped type's key, these names differ from every type parameter in
+    /// scope.
+    Conditional {
+        check: Box<Type>,
+        extends: Box<Type>,
+        infers: Vec<String>,
+        true_ty: Box<Type>,
+        false_ty: Box<Type>,
+    },
+    /// `A & B` that normalizes to neither an object type nor a refinement:
+    /// `T & U`, `string & { brand: true }`. At least two members, flat,
+    /// deduplicated in operand order; build it with
+    /// [`Type::intersection`]. One with a primitive member is used as that
+    /// primitive: [`Type::peel`] reads it as the primitive, so a cast to
+    /// `string & { brand: true }` checks for a string. Any other lowers like
+    /// a type parameter.
+    Intersection(Vec<Type>),
+}
+
+/// How a [`Type::Mapped`] changes each property's `?` or `readonly`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum MappedModifier {
+    /// Keeps the modifier of the property it maps (none, over a non-`keyof`
+    /// constraint).
+    Keep,
+    /// `?` or `readonly`, also spelled `+?` or `+readonly`.
+    Add,
+    /// `-?` or `-readonly`.
+    Remove,
 }
 
 impl Type {
@@ -814,8 +954,9 @@ impl Type {
     }
 
     /// Whether a value of this type sits in the erased generic slot, as a
-    /// type parameter's does: a type parameter itself, `keyof T`, `T[K]`, or
-    /// a utility application over a type parameter (`Partial<T>`).
+    /// type parameter's does: a type parameter itself, `keyof T`, `T[K]`, a
+    /// mapped, conditional or intersection type over one, or a utility
+    /// application over a type parameter (`Partial<T>`).
     pub fn lowers_to_erased_slot(&self) -> bool {
         let ty = self.peel();
         matches!(ty, Type::TypeVar(_) | Type::GenericParam { .. }) || ty.is_type_operator()
@@ -829,12 +970,24 @@ impl Type {
             if crate::typechecker::infer::utility_types::utility(mangled).is_some())
     }
 
-    /// Whether this is `keyof T`, `T[K]` or a utility application over a
-    /// type parameter: a type computed from type parameters, known only once
-    /// a call instantiates them.
+    /// Whether this is `keyof T`, `T[K]`, a mapped, conditional or
+    /// intersection type, or a utility application over a type parameter: a
+    /// type computed from type parameters, known only once a call
+    /// instantiates them. Concrete callable overload intersections are excluded.
+    /// An intersection with a primitive member counts, which [`Type::peel`] reads as that primitive, so a
+    /// caller asking of a peeled type never sees it.
     pub fn is_type_operator(&self) -> bool {
-        matches!(self, Type::KeyOf(_) | Type::IndexedAccess { .. })
-            || crate::typechecker::infer::utility_types::deferred_application(self).is_some()
+        if self.is_callable_intersection() {
+            return false;
+        }
+        matches!(
+            self,
+            Type::KeyOf(_)
+                | Type::IndexedAccess { .. }
+                | Type::Mapped { .. }
+                | Type::Conditional { .. }
+                | Type::Intersection(_)
+        ) || crate::typechecker::infer::utility_types::deferred_application(self).is_some()
     }
 
     /// Remove display aliases while retaining generic guard identity.
@@ -894,12 +1047,20 @@ impl Type {
             if matches!(original.peel(), Type::GenericParam { .. }))
     }
 
+    /// The type a value is used at: through aliases, refinements, `readonly`,
+    /// and an intersection with a primitive member, which is that primitive
+    /// (`string & { brand: true }` is a `string`).
     pub fn peel(&self) -> &Type {
         let mut t = self;
-        while let Type::Alias { ty, .. } | Type::Refined { ty, .. } | Type::Readonly(ty) = t {
-            t = ty;
+        loop {
+            t = match t {
+                Type::Alias { ty, .. } | Type::Refined { ty, .. } | Type::Readonly(ty) => ty,
+                Type::Intersection(members) if let Some(primitive) = primitive_member(members) => {
+                    primitive
+                }
+                _ => return t,
+            };
         }
-        t
     }
 
     /// `{ [key: string]: unknown }`: any object, interface or class instance,
@@ -907,6 +1068,7 @@ impl Type {
     /// also holds primitives that have no object representation.
     pub fn any_object() -> Type {
         Type::Object {
+            more_indexes: Vec::new(),
             index: Some(IndexSignature {
                 string_keyof_includes_number: false,
                 key: Box::new(crate::Type::String),
@@ -922,6 +1084,7 @@ impl Type {
         Type::Object {
             fields: BTreeMap::new(),
             index: None,
+            more_indexes: Vec::new(),
         }
     }
 
@@ -934,7 +1097,7 @@ impl Type {
         while let Type::Alias { ty, .. } | Type::Readonly(ty) = t {
             t = ty;
         }
-        matches!(t, Type::Object { fields, index: None } if fields.is_empty())
+        matches!(t, Type::Object { fields, index: None, .. } if fields.is_empty())
     }
 
     /// [`peel`](Self::peel), with `{}` and `object` read as `unknown`: the type whose
@@ -1177,6 +1340,47 @@ impl Type {
             .then_some(widened)
     }
 
+    /// The unboxed primitive (`Type::Number` for `f64`, `Type::Boolean` for `i32`)
+    /// a homogeneous union collapses to in Wasm value lowering, if any.
+    ///
+    /// Must agree with [`crate::codegen::SymbolTable::value_type`], which lowers a
+    /// union whose members share one lowering to that lowering, so typecheck-time
+    /// box/cast gates and JSON/output encoders match signature lowering. Members
+    /// are compared after `lowered()`, as `value_type` does. Numeric enums stay
+    /// excluded because they lower to `(ref $BoxedNumber)`, not `f64`.
+    pub fn unboxed_union_primitive(&self) -> Option<&'static Type> {
+        let Type::Union(members) = self.lowered() else {
+            return None;
+        };
+        if members.is_empty() {
+            return None;
+        }
+        if Self::all_lowered_members(members, &|member| {
+            matches!(member, Type::Number | Type::NumberLiteral(_))
+        }) {
+            Some(&Type::Number)
+        } else if Self::all_lowered_members(members, &|member| {
+            matches!(member, Type::Boolean | Type::BooleanLiteral(_))
+        }) {
+            Some(&Type::Boolean)
+        } else {
+            None
+        }
+    }
+
+    /// Whether this union lowers to a reference slot (`$Object` and friends)
+    /// rather than an unboxed scalar.
+    pub fn is_boxed_union(&self) -> bool {
+        matches!(self.peel(), Type::Union(_)) && self.unboxed_union_primitive().is_none()
+    }
+
+    fn all_lowered_members(members: &[Type], leaf: &dyn Fn(&Type) -> bool) -> bool {
+        members.iter().all(|member| match member.lowered() {
+            Type::Union(inner) => Self::all_lowered_members(inner, leaf),
+            lowered => leaf(lowered),
+        })
+    }
+
     /// Whether every part of this type is a string — a `string`, a
     /// string-literal type, or a union of those.
     ///
@@ -1240,7 +1444,8 @@ impl Type {
     }
 
     /// Whether a value of the member type `leaf` has no JSON text at the
-    /// document root, so `JSON.stringify` returns `undefined` for it.
+    /// document root, so `JSON.stringify` would return `undefined` for it.
+    /// The call is typed `string`; that missing text is a missing read.
     /// Objects and arrays holding such values still produce a document.
     pub fn stringifies_to_undefined(leaf: &Type) -> bool {
         // `{}` may hold a function, as `unknown` may.
@@ -1251,6 +1456,9 @@ impl Type {
                 | Type::Unknown
                 | Type::GenericParam { .. }
                 | Type::TypeVar(_)
+                | Type::IndexedAccess { .. }
+                | Type::Conditional { .. }
+                | Type::Intersection(_)
                 | Type::Function { .. }
         )
     }
@@ -1291,16 +1499,7 @@ impl Type {
                 _ => flat.push(m),
             }
         }
-        // Sorting by the peeled key groups alias-labelled duplicates next to
-        // their body; aliases rank 0 so they sort first within the group, and
-        // `dedup_by` keeps the earlier element — the name the user wrote.
-        let alias_rank = |t: &Type| u8::from(!matches!(t, Type::Alias { .. }));
-        flat.sort_by(|a, b| {
-            a.without_aliases()
-                .cmp(b.without_aliases())
-                .then_with(|| alias_rank(a).cmp(&alias_rank(b)))
-        });
-        flat.dedup_by(|a, b| a.without_aliases() == b.without_aliases());
+        sort_and_dedup_members(&mut flat);
         fold_boolean_literals(&mut flat);
         fold_enum_members(&mut flat);
         // `T | (T & {})` holds `T`'s values: the refinement adds nothing.
@@ -1325,6 +1524,60 @@ impl Type {
             Some(member) => member,
             None => Type::Never,
         }
+    }
+
+    /// The concrete function intersection used for an overload set, whose
+    /// values are callable and cannot be nullish despite the erased ABI.
+    pub(crate) fn is_callable_intersection(&self) -> bool {
+        matches!(self.peel(), Type::Intersection(members) if members.len() >= 2 && members.iter().all(|member| matches!(member.peel(), Type::Function { .. })))
+    }
+
+    /// The canonical [`Type::Intersection`] of `members`: nested
+    /// intersections flattened and members deduplicated through aliases,
+    /// preserving operand order for overload resolution. `unknown` members add nothing, nor
+    /// does a primitive another member narrows (`"a" & string` is `"a"`). A
+    /// `never` member makes it `never`, as do two different primitives
+    /// (`number & string`, `string & null`) or literals (`"a" & "b"`). One
+    /// member left is that member.
+    ///
+    /// It doesn't otherwise evaluate: object members aren't merged, an
+    /// intersection with a union isn't distributed, and other empty
+    /// intersections (`null & { a: 1 }`, `E.A & E.B`) are kept. A front end
+    /// builds one only where the intersection stays generic or keeps a
+    /// primitive.
+    pub fn intersection(members: Vec<Type>) -> Type {
+        if members.iter().any(|m| matches!(m.peel(), Type::Error)) {
+            return Type::Error;
+        }
+        if members.iter().any(|m| matches!(m.peel(), Type::Never)) {
+            return Type::Never;
+        }
+        let mut flat: Vec<Type> = Vec::new();
+        for member in members {
+            match member.without_aliases() {
+                Type::Intersection(inner) => flat.extend(inner.iter().cloned()),
+                Type::Unknown => {}
+                _ => flat.push(member),
+            }
+        }
+        if has_no_common_value(&flat) {
+            return Type::Never;
+        }
+        // `"a" & string` is `"a"`. Only a bare base goes: a refinement or a
+        // branded primitive that peels to it carries more than the base.
+        let narrowed: BTreeSet<Type> = flat
+            .iter()
+            .filter_map(|member| narrowed_base(member.peel()))
+            .collect();
+        flat.retain(|member| !narrowed.contains(member.without_aliases()));
+        // Callable intersections resolve overloads from left to right. Keep
+        // the first occurrence of a member instead of sorting away that order.
+        let mut seen = BTreeSet::new();
+        flat.retain(|member| seen.insert(member.without_aliases().clone()));
+        if flat.len() > 1 {
+            return Type::Intersection(flat);
+        }
+        flat.into_iter().next().unwrap_or(Type::Unknown)
     }
 
     /// For method dispatch. Erased generics route to `Object`. Aliases peel. Returns `None`
@@ -1636,6 +1889,93 @@ pub fn union_display_order(members: &[Type]) -> Vec<&Type> {
         _ => 0,
     });
     ordered
+}
+
+/// Sorts union members by their peeled key, which groups
+/// alias-labelled duplicates next to their body, and drops the duplicates.
+/// Aliases rank first within a group, so `dedup_by` keeps the earlier
+/// element: the name the user wrote.
+fn sort_and_dedup_members(members: &mut Vec<Type>) {
+    let alias_rank = |t: &Type| u8::from(!matches!(t, Type::Alias { .. }));
+    members.sort_by(|a, b| {
+        a.without_aliases()
+            .cmp(b.without_aliases())
+            .then_with(|| alias_rank(a).cmp(&alias_rank(b)))
+    });
+    members.dedup_by(|a, b| a.without_aliases() == b.without_aliases());
+}
+
+/// The primitive an intersection's `members` are used as, peeled: `string`
+/// in `string & { brand: true }`. A literal, template or enum member is
+/// preferred to its base, since it is the narrower of the two. Each member
+/// is peeled once, so nested intersections cost linear time.
+fn primitive_member(members: &[Type]) -> Option<&Type> {
+    let mut base_member = None;
+    for member in members {
+        let peeled = member.peel();
+        if narrowed_base(peeled).is_some() {
+            return Some(peeled);
+        }
+        if primitive_base(peeled).is_some() {
+            base_member = base_member.or(Some(peeled));
+        }
+    }
+    base_member
+}
+
+/// The base primitive a peeled literal, template or enum type narrows:
+/// `string` for `"a"`. `None` for a base primitive itself and for any other
+/// type.
+fn narrowed_base(ty: &Type) -> Option<Type> {
+    primitive_base(ty).filter(|base| base != ty)
+}
+
+/// Whether no value is in every one of `members`: two of them hold
+/// different primitives (`null` and `undefined` included), or different
+/// literals.
+fn has_no_common_value(members: &[Type]) -> bool {
+    let peeled: Vec<&Type> = members.iter().map(Type::peel).collect();
+    let kind = |ty: &Type| match ty {
+        Type::Null => Some(Type::Null),
+        Type::Undefined | Type::Void => Some(Type::Undefined),
+        ty => primitive_base(ty),
+    };
+    let mut kinds = peeled.iter().filter_map(|ty| kind(ty));
+    if let Some(first) = kinds.next()
+        && kinds.any(|other| other != first)
+    {
+        return true;
+    }
+    let literals: BTreeSet<&Type> = peeled
+        .into_iter()
+        .filter(|ty| {
+            matches!(
+                ty,
+                Type::NumberLiteral(_)
+                    | Type::StringLiteral(_)
+                    | Type::BooleanLiteral(_)
+                    | Type::BigIntLiteral(_)
+            )
+        })
+        .collect();
+    literals.len() > 1
+}
+
+/// The primitive whose values a peeled type holds: its base type for a
+/// literal, template or enum. Unlike [`Type::primitive_behavior`], a union of
+/// literals has none: an intersection's member gives the intersection a
+/// primitive representation only when it is one primitive type.
+fn primitive_base(ty: &Type) -> Option<Type> {
+    Some(match ty {
+        Type::Number | Type::NumberLiteral(_) | Type::NumberEnum { .. } => Type::Number,
+        Type::BigInt | Type::BigIntLiteral(_) => Type::BigInt,
+        Type::String
+        | Type::StringLiteral(_)
+        | Type::TemplateLiteral { .. }
+        | Type::StringEnum { .. } => Type::String,
+        Type::Boolean | Type::BooleanLiteral(_) => Type::Boolean,
+        _ => return None,
+    })
 }
 
 impl fmt::Display for Type {

@@ -334,18 +334,17 @@ fn a_question_asked_of_the_checker_starts_its_instantiation_count_afresh() {
 /// checker needs in the global scope and no program may name (STC0027),
 /// or a type that stays generic. None is a type of the prelude, of a
 /// host package or of the standard library.
-const INTERNAL_ONLY: [&str; 14] = [
+const INTERNAL_ONLY: [&str; 13] = [
     // Symbols (row `symbols`).
     "submilli.internal.d.ts:__submilli_function: unique symbol",
     "submilli.internal.d.ts:__submilli_index: unique symbol",
     "submilli.internal.d.ts:SymbolConstructor.iterator: unique symbol",
     "submilli.internal.d.ts:Symbol: SymbolConstructor",
     // `flat`'s result as TypeScript's library declares it: a conditional
-    // type over the method's own type parameters.
+    // type over the method's own type parameters, which applies the
+    // internal file's alias again inside itself at growing arguments
+    // (no reference in the contract ends it: `named`'s `unrendered`).
     "submilli.internal.d.ts:FlatArray: FlatArray<Arr, Depth>",
-    // `Record` at its own type parameters: a mapped type that stays
-    // generic (CD-004; a use resolves to an object type).
-    "submilli.internal.d.ts:Record: Record<K, T>",
     // The checker's intrinsic aliases have no body.
     "submilli.internal.d.ts:Uppercase: intrinsic",
     "submilli.internal.d.ts:Lowercase: intrinsic",

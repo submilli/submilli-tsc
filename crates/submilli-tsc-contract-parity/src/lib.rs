@@ -377,7 +377,7 @@ mirror_enum!(ours::package_declaration::ValueKind => up::package_declaration::Va
 mirror_struct!(ours::package_declaration::GenericParameters => up::package_declaration::GenericParameters { names, constraints });
 mirror_struct!(ours::package_declaration::TypeSymbol => up::package_declaration::TypeSymbol { name, mangled_name, declaration_span, kind });
 mirror_enum!(ours::package_declaration::TypeKind => up::package_declaration::TypeKind {
-    Interface { generics, methods, properties, index, dispatch, doc },
+    Interface { extends, generics, methods, properties, index, more_indexes, dispatch, doc },
     NumberEnum { variants, doc },
     StringEnum { variants, doc },
     Alias { generics, ty, doc },
@@ -389,7 +389,8 @@ mirror_enum!(ours::package_declaration::Dispatch => up::package_declaration::Dis
     Static,
     VTable,
 });
-mirror_struct!(ours::package_declaration::MethodSig => up::package_declaration::MethodSig { optional, generics, params, ret, predicate, doc });
+mirror_struct!(ours::package_declaration::MethodSig => up::package_declaration::MethodSig { overloads, optional, generics, params, ret, predicate, doc });
+mirror_struct!(ours::package_declaration::MethodOverload => up::package_declaration::MethodOverload { generics, params, ret, predicate });
 mirror_enum!(ours::package_declaration::AccessorSig => up::package_declaration::AccessorSig {
     Getter { name, ret_ty },
     Setter { name, param },
@@ -398,7 +399,7 @@ mirror_struct!(ours::package_declaration::PropertySig => up::package_declaration
 mirror_struct!(ours::package_declaration::FieldSig => up::package_declaration::FieldSig { ty, visibility, readonly, optional, method, doc });
 mirror_struct_by_ref!(ours::package_declaration::NamespaceSymbol => up::package_declaration::NamespaceSymbol { name, mangled_prefix, declaration_span, values, types, namespaces, doc });
 mirror_enum!(ours::shape::Shape => up::shape::Shape {
-    Object { fields, index },
+    Object { fields, index, more_indexes },
     Array(f0),
     Tuple(f0),
     Union(f0),
@@ -438,6 +439,7 @@ mirror_enum!(ours::type_info::TypeInfoKind => up::type_info::TypeInfoKind {
 mirror_struct!(ours::type_info::FieldInfo => up::type_info::FieldInfo { name, optional, type_id });
 mirror_enum!(ours::type_size::TypeTooLarge => up::type_size::TypeTooLarge {
     InvalidTemplate,
+    InvalidIntersection,
     Allocation,
     Nodes,
     Depth,
@@ -621,6 +623,11 @@ mirror_enum!(ours::typed_ast::EnumVariantPayload => up::typed_ast::EnumVariantPa
 });
 mirror_struct!(ours::typed_ast::TypedParam => up::typed_ast::TypedParam { name, optional, ty, boxed, rest, default });
 mirror_struct!(ours::typed_ast::FinalizerArgumentCheck => up::typed_ast::FinalizerArgumentCheck { target, check });
+mirror_struct!(ours::typed_ast::FunctionInvokePlan => up::typed_ast::FunctionInvokePlan { arguments, return_type });
+mirror_enum!(ours::typed_ast::FunctionArgumentCheck => up::typed_ast::FunctionArgumentCheck {
+    Checked(f0),
+    Uncastable { reason },
+});
 mirror_struct!(ours::typed_ast::InstanceTypeContext => up::typed_ast::InstanceTypeContext { declaration, args });
 mirror_struct!(ours::typed_ast::InternalModuleExports => up::typed_ast::InternalModuleExports { values, types, unexported });
 mirror_struct!(ours::typed_ast::ExportEntry => up::typed_ast::ExportEntry { public_name, target, kind, span });
@@ -642,7 +649,7 @@ mirror_enum!(ours::typed_ast::TypedTypeDecl => up::typed_ast::TypedTypeDecl {
     StringEnum(f0),
     Alias(f0),
 });
-mirror_struct!(ours::typed_ast::TypedClassDecl => up::typed_ast::TypedClassDecl { name, fields, static_methods, static_fields, constructor, inherited_ctor_params, methods, accessors, extends, implements, mangled_name, doc });
+mirror_struct!(ours::typed_ast::TypedClassDecl => up::typed_ast::TypedClassDecl { name, generics, fields, static_methods, static_fields, constructor, inherited_ctor_params, methods, accessors, extends, implements, mangled_name, doc });
 mirror_enum!(ours::typed_ast::TypedClassAccessor => up::typed_ast::TypedClassAccessor {
     Getter { name, ret_ty, visibility, body },
     Setter { name, param, visibility, body },
@@ -657,7 +664,7 @@ mirror_enum!(ours::typed_ast::FieldNarrowingTest => up::typed_ast::FieldNarrowin
     Substituted,
     Representation,
 });
-mirror_struct!(ours::typed_ast::InterfaceNarrowingTest => up::typed_ast::InterfaceNarrowingTest { index, members, methods, non_shape_carriers, shape_allowed, nullable, undefined });
+mirror_struct!(ours::typed_ast::InterfaceNarrowingTest => up::typed_ast::InterfaceNarrowingTest { index, more_indexes, members, methods, non_shape_carriers, shape_allowed, nullable, undefined });
 mirror_enum!(ours::typed_ast::InterfaceCarrier => up::typed_ast::InterfaceCarrier {
     Number,
     Boolean,
@@ -666,6 +673,8 @@ mirror_enum!(ours::typed_ast::InterfaceCarrier => up::typed_ast::InterfaceCarrie
     Uint8Array,
     ArrayAny,
     Array(f0),
+    FunctionAny,
+    Function(f0),
     MapAny,
     Map(f0, f1),
     SetAny,
@@ -696,7 +705,7 @@ mirror_enum!(ours::typed_ast::InterfaceCarrier => up::typed_ast::InterfaceCarrie
 });
 mirror_struct!(ours::typed_ast::TypedClassConstructor => up::typed_ast::TypedClassConstructor { doc, span, params, body });
 mirror_struct!(ours::typed_ast::TypedClassMethod => up::typed_ast::TypedClassMethod { name, generics, params, return_type, body, visibility, doc });
-mirror_struct!(ours::typed_ast::TypedInterfaceDecl => up::typed_ast::TypedInterfaceDecl { property_names, index, name, generics, members, doc });
+mirror_struct!(ours::typed_ast::TypedInterfaceDecl => up::typed_ast::TypedInterfaceDecl { property_names, index, more_indexes, name, generics, extends, members, doc });
 mirror_enum!(ours::typed_ast::TypedInterfaceMember => up::typed_ast::TypedInterfaceMember {
     Method { name, generics, params, return_type, doc },
     Property { name, ty, readonly, optional, doc },
@@ -715,7 +724,17 @@ mirror_newtype!(ours::types::LiteralF64 => up::types::LiteralF64);
 mirror_newtype!(ours::types::Package => up::types::Package);
 mirror_struct!(ours::types::ObjectField => up::types::ObjectField { ty, optional, readonly, method });
 mirror_struct!(ours::types::IndexSignature => up::types::IndexSignature { string_keyof_includes_number, key, value, readonly });
-mirror_struct!(ours::types::TypePredicate => up::types::TypePredicate { parameter_index, asserted_type });
+mirror_struct!(ours::types::TypePredicate => up::types::TypePredicate { parameter_index, asserted_type, kind });
+mirror_enum!(ours::types::PredicateKind => up::types::PredicateKind {
+    Guard,
+    Asserts,
+    AssertsTruthy,
+});
+mirror_enum!(ours::types::MappedModifier => up::types::MappedModifier {
+    Keep,
+    Add,
+    Remove,
+});
 mirror_struct!(ours::types::TupleType => up::types::TupleType { elements, optional });
 mirror_enum!(ours::types::Type => up::types::Type {
     Number,
@@ -733,7 +752,7 @@ mirror_enum!(ours::types::Type => up::types::Type {
     Void,
     Unknown,
     Function { params, optional, ret, predicate, has_rest },
-    Object { fields, index },
+    Object { fields, index, more_indexes },
     Array(f0),
     Tuple(f0),
     Readonly(f0),
@@ -752,6 +771,9 @@ mirror_enum!(ours::types::Type => up::types::Type {
     NonPrimitive,
     KeyOf(f0),
     IndexedAccess { object, index },
+    Mapped { key, constraint, name, template, optional, readonly },
+    Conditional { check, extends, infers, true_ty, false_ty },
+    Intersection(f0),
 });
 
 mirror_struct!(ours::rendering::RenderLimits => up::rendering::RenderLimits { bytes, steps, type_depth });
@@ -914,9 +936,9 @@ impl Mirror for ours::typed_ast::TypedAst {
             internal_modules,
             test_exports,
             finalizer_argument,
+            function_invoke,
             runtime_type_tests,
             runtime_class_fields,
-            runtime_class_parameters,
             runtime_class_contexts,
             runtime_field_guards,
             ..
@@ -959,9 +981,9 @@ impl Mirror for ours::typed_ast::TypedAst {
         target.internal_modules = internal_modules.to_upstream();
         target.test_exports = test_exports.to_upstream();
         target.finalizer_argument = finalizer_argument.to_upstream();
+        target.function_invoke = function_invoke.to_upstream();
         target.runtime_type_tests = runtime_type_tests.to_upstream();
         target.runtime_class_fields = runtime_class_fields.to_upstream();
-        target.runtime_class_parameters = runtime_class_parameters.to_upstream();
         target.runtime_class_contexts = runtime_class_contexts.to_upstream();
         target.runtime_field_guards = runtime_field_guards.to_upstream();
         target
@@ -1025,9 +1047,9 @@ impl Mirror for ours::typed_ast::TypedAst {
             internal_modules,
             test_exports,
             finalizer_argument,
+            function_invoke,
             runtime_type_tests,
             runtime_class_fields,
-            runtime_class_parameters,
             runtime_class_contexts,
             runtime_field_guards,
             ..
@@ -1070,9 +1092,9 @@ impl Mirror for ours::typed_ast::TypedAst {
         target.internal_modules = Mirror::from_upstream(internal_modules);
         target.test_exports = Mirror::from_upstream(test_exports);
         target.finalizer_argument = Mirror::from_upstream(finalizer_argument);
+        target.function_invoke = Mirror::from_upstream(function_invoke);
         target.runtime_type_tests = Mirror::from_upstream(runtime_type_tests);
         target.runtime_class_fields = Mirror::from_upstream(runtime_class_fields);
-        target.runtime_class_parameters = Mirror::from_upstream(runtime_class_parameters);
         target.runtime_class_contexts = Mirror::from_upstream(runtime_class_contexts);
         target.runtime_field_guards = Mirror::from_upstream(runtime_field_guards);
         target

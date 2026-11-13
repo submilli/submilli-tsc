@@ -7,14 +7,7 @@
 # A listed script that checks itself prints the number of each check that
 # fails, so its entry's console records every one.
 # test	issue	stage	failure	console (of a run)
-100_static_interface_value.ts	SUB-2252	result	1	1\n2\n3\n4\n5\n6\n7\n8\n
-101_static_interface_value_read.ts	SUB-2252	codegen	a static binding read as a value has a recorded tag
-103_remainder_edges.ts	SUB-2201	result	1	1\n2\n3\n4\n5\n6\n7\n
-104_remainder_assignment_edges.ts	SUB-2201	result	1	1\n2\n
-80_static_binding_early_read.ts	SUB-2246	result	0	x\n
 81_json_parse_range.ts	SUB-2247	throws	RangeError: JSON.parse: number out of range	1.7976931348623157e+308\n
-83_json_stringify_undefined.ts	SUB-2190	throws	cast failure	before\n
-85_json_stringify_void.ts	SUB-2190	throws	cast failure	before\n
 87_console_format.ts	SUB-2251	result	0	%s is %d x 5\n0\n[object Object]\n1,s,\n[object Function]\n
 89_function_to_string.ts	SUB-2241	result	1	1\n2\n3\n
 90_has_own_host_values.ts	SUB-2242	result	2	2\n3\n4\n
@@ -22,11 +15,8 @@
 92_nan_digits.ts	SUB-2243	throws	RangeError: toFixed digits must be between 0 and 100	(nothing)
 93_last_index_of_nan.ts	SUB-2244	result	1	1\n2\n
 94_static_property_receiver.ts	SUB-2245	result	2	2\n4\n
-95_generic_main.ts	SUB-2248	load	type mismatch: expected (ref $type) but nothing on stack
-96_json_stringify_no_text.ts	SUB-2190	throws	cast failure	(nothing)
 97_math_round_edges.ts	SUB-2249	result	1	1\n2\n3\n4\n
-98_number_two_signs.ts	SUB-2250	result	1	1\n2\n3\n4\n
-99_parse_int_precision.ts	SUB-2250	result	1	1\n2\n3\n
+99_parse_int_precision.ts	SUB-2250	result	2	2\n3\n
 limits/closure-arity/an interface's value	SUB-2254	codegen	closure signature has 256 parameter slots; the maximum is 255
 limits/closure-arity/an interface's property	SUB-2254	codegen	closure signature has 256 parameter slots; the maximum is 255
 limits/closure-arity/an interface's method	SUB-2254	codegen	closure signature has 256 parameter slots; the maximum is 255
@@ -39,13 +29,8 @@ limits/closure-arity/a later parameter's type	SUB-2254	codegen	closure signature
 106_wide_function_value.ts	SUB-2254	codegen	closure signature has 256 parameter slots; the maximum is 255
 107_wide_function_type.ts	SUB-2254	codegen	closure signature has 256 parameter slots; the maximum is 255
 108_json_key_order.ts	SUB-2168	result	0	{"a":[1,2],"b":1}\n
-limits/module-limits/a host function's parameters	SUB-2253	load	function params size is out of bounds
-109_number_format_edges.ts	SUB-2255	throws	RangeError: toPrecision precision must be between 1 and 100	1\n2\n
-110_number_to_string_radix.ts	SUB-2256	result	4	4\n5\n6\n
-111_repeat_infinity.ts	SUB-2257	result	0	(nothing)
-112_locale_compare.ts	SUB-2258	result	4	4\n5\n6\n
+limits/module-limits/a host function's parameters	SUB-2253	codegen	takes 1001 WebAssembly parameters, more than the 1000 a function may have
 114_object_is_identity.ts	SUB-2259	result	2	2\n3\n4\n
-115_has_own_of_null.ts	SUB-2260	throws	Error: Object.hasOwn called on null or undefined	(nothing)
 116_to_string_not_callable.ts	SUB-1741	result	[object Object]	(nothing)
 callers/console at a method interface	SUB-2114	throws	TypeError: Member is not callable	(nothing)
 callers/a constructor at a property interface	SUB-2114	throws	cast failure	(nothing)
@@ -57,8 +42,6 @@ callers/a method of an interface a string carries	SUB-1832	throws	cast failure	(
 callers/a method of an interface a number carries	SUB-1832	throws	cast failure	(nothing)
 127_iterator_result_key_order.ts	SUB-2168	result	{"done":false,"value":[0,"a"]}	(nothing)
 129_built_in_in_an_object_type.ts	SUB-2263	throws	cast failure	(nothing)
-131_main_number_literal_union.ts	SUB-2264	load	type mismatch: expected (ref null $type), found f64
-132_wrapper_interface_method.ts	SUB-2266	load	type mismatch: expected f64, found (ref $type)
 133_iterable_of_a_string.ts	SUB-1832	throws	cast failure	(nothing)
 135_built_in_in_a_refinement.ts	SUB-2263	throws	cast failure	(nothing)
 136_main_template_literal_result.ts	SUB-2269	result	"id-1"	(nothing)
@@ -68,29 +51,8 @@ callers/a method of an interface a number carries	SUB-1832	throws	cast failure	(
 limits/validator-steps/a fan of interfaces	SUB-2272	codegen	the runtime check of `F1` exceeds the compiler limit of 32768 steps
 limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too deep: found depth 64, cannot exceed depth 63
 140_utility_of_a_primitive.ts	SUB-2263	throws	cast failure	(nothing)
-callers/a method of a string kept as an alias reference	SUB-2273	load	type mismatch: expected (ref $type), found (ref null $type)
-callers/a method of a result kept as an alias reference	SUB-2273	load	type mismatch: expected (ref $type), found (ref null $type)
-callers/a method of an array kept as an alias reference	SUB-2273	load	type mismatch: expected (ref $type), found (ref null $type)
-callers/a method of a number kept as an alias reference	SUB-2273	load	type mismatch: expected f64, found (ref null $type)
-callers/arithmetic on a number kept as an alias reference	SUB-2273	load	type mismatch: expected f64, found (ref null $type)
-callers/arithmetic on a result kept as an alias reference	SUB-2273	load	type mismatch: expected f64, found (ref null $type)
-callers/a negation of a number kept as an alias reference	SUB-2273	load	type mismatch: expected f64, found (ref null $type)
-callers/a comparison of a number kept as an alias reference	SUB-2273	load	type mismatch: expected f64, found (ref null $type)
-callers/a comparison of two values kept as alias references	SUB-2273	load	type mismatch: expected f64, found (ref null $type)
-callers/a remainder assignment of a number kept as an alias reference	SUB-2273	load	type mismatch: expected f64, found (ref null $type)
-callers/a global of a boolean kept as an alias reference	SUB-2273	codegen	value representation does not fit the recorded slot
-callers/a global declared boolean of a boolean kept as an alias reference	SUB-2273	codegen	value representation does not fit the recorded slot
-callers/a local of a boolean kept as an alias reference	SUB-2273	codegen	value representation does not fit the recorded slot
-callers/an assignment of a boolean kept as an alias reference	SUB-2273	codegen	value representation does not fit the recorded slot
-callers/an argument of a boolean kept as an alias reference	SUB-2273	codegen	value representation does not fit the recorded slot
-callers/a result of a boolean kept as an alias reference	SUB-2273	codegen	value representation does not fit the recorded slot
-callers/arithmetic on a value kept as a union alias reference	SUB-2273	load	type mismatch: expected f64, found (ref null $type)
-callers/a comparison of a string kept as an alias reference	SUB-2273	load	type mismatch: expected f64, found (ref $type)
-callers/arithmetic on a value kept as a reference to an alias of an alias	SUB-2273	load	type mismatch: expected f64, found (ref null $type)
 141_bound_of_another_type_parameter.ts	SUB-2270	codegen	type descriptor allocated
-142_union_of_interface_instances.ts	SUB-2274	codegen	method dispatch was not registered for `submilli:prelude#Iterator.next`
-143_iterator_to_string.ts	SUB-2275	result	[object Object]	(nothing)
-144_wrapper_union_method.ts	SUB-2266	load	type mismatch: expected (ref $type), found (ref null $type)
+142_union_of_interface_instances.ts	SUB-2168	result	{"done":false,"value":"a"}	(nothing)
 callers/a property of an interface an array carries	SUB-1832	throws	cast failure	(nothing)
 callers/a property of an interface a byte array carries	SUB-1832	throws	cast failure	(nothing)
 callers/a property of an interface an array carries into a parameter	SUB-1832	throws	cast failure	(nothing)
@@ -98,3 +60,5 @@ callers/a method of an interface an array carries	SUB-1832	throws	cast failure	(
 150_interface_carriers.ts	SUB-1832	throws	cast failure	(nothing)
 152_main_string_enum.ts	SUB-2269	result	"D"	(nothing)
 156_main_enum_nan.ts	SUB-2269	result	null	(nothing)
+167_interface_base_function_alias.ts	SUB-2287	codegen	type nesting exceeds the compiler limit of 512 levels
+168_generic_interface_read.ts	SUB-2288	codegen	validator environment descriptor is not registered

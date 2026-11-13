@@ -768,33 +768,6 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Owner: DIA-001 (structured diagnostics: "primary span (byte range, ...)"),
   whose renderers give byte offsets of the caller's text.
 
-## I-069 — Upstream note: `%` is not JavaScript's remainder
-
-- Repro: a script of `function rem(a: number, b: number): number { return
-  a % b; }` and `main` returning a sum of checks of `1 / rem(-1, 1) < 0`,
-  `rem(5, 1e400) === 5` and `rem(1e17, 3) === 1` (found by the INT-004
-  review, round 8, 2026-11-10, with the lowering of `%` enabled, through
-  upstream's back end at `88625380`).
-- Observed: `0`; JavaScript gives `111`.
-- Upstream: codegen lowers `BinOp::Rem` on numbers to `a - trunc(a / b) *
-  b` (`crates/interpreter/src/codegen/function_emitter/expr.rs:4106-4129`),
-  which loses the sign of a zero result, is `NaN` for an infinite divisor,
-  `0` where the quotient rounds to an integer (`1 % 0.1`; found by the
-  INT-015 review, round 1) and inexact for large quotients; an exact remainder (fmod) needs a host
-  call or a longer sequence.
-- Pin behavior: TypeScript types `%` as `number`; JavaScript computes the
-  exact remainder.
-- Owner: upstream (a note for the runtime team; SUB-2201, done after the
-  pin, gives JavaScript's remainder). An upstream defect (D-173, D-190):
-  since INT-015 `%` and `%=` lower, and row `remainder-operator` (§12, a
-  `runtime` row) states the difference (D-172). Since INT-014 (D-191) the
-  parity scripts `103_remainder_edges.ts` and
-  `104_remainder_assignment_edges.ts` state JavaScript's results at the
-  edge values and are in the ledger of upstream defects (`result 1`
-  each); `41_remainder.ts` and `42_remainder_assignment.ts` keep the
-  operands the back end computes as JavaScript does. The re-pin that
-  brings SUB-2201 removes the two entries and the row.
-
 ## I-070 — The prelude lacks TypeScript's typing of array, set and object members
 
 - Repro: through the API, `const ys: number[] = xs.filter((x): x is number
@@ -954,29 +927,6 @@ fixes an entry removes it in the same change. IDs are never reused.
   `tests/lowering/94_static_property_receiver.ts`, in the ledger (`result
   2`).
 
-## I-078 — Upstream note: a global of a static-dispatch interface type is read before its declaration without `ReferenceError`
-
-- Program: `function early(): Console { return out; } early().log("x");
-  const out = console; function main(): number { return 0; }` (found by
-  the INT-014 review, round 3, 2026-11-11, through upstream's back end at
-  `88625380`). TypeScript accepts it (row `nested-function-tdz`, O-119).
-- JavaScript: throws `ReferenceError: Cannot access 'out' before
-  initialization`.
-- The back end: prints `x`, result `0`. The same for `let numbers =
-  Number` (a method call and a property read on the early value) and
-  `const strings = String` (a call of it). A global of type `number`,
-  `string`, `boolean`, a function type, `unknown` or the vtable interface
-  `Stat` throws. Upstream: `emit_global_ref`
-  (`codegen/function_emitter/expr.rs:731`) gives a value of a
-  static-dispatch interface by its type (`emit_static_value`) and returns
-  before `init_guard::emit_check`.
-- Proposed fix (a runtime change): run the init guard before giving the
-  static value.
-- Upstream issue: SUB-2246.
-- Records: row `static-binding-tdz` (§12, D-183); parity script
-  `tests/lowering/80_static_binding_early_read.ts`, in the ledger
-  (`result 0`, where the script states a `ReferenceError`).
-
 ## I-079 — Upstream note: `JSON.parse` throws for a number outside the double range
 
 - Program: a `main` that prints `String(JSON.parse("1e400"))` and
@@ -1044,29 +994,6 @@ fixes an entry removes it in the same change. IDs are never reused.
   is returned and calls the script's function. The same owner and fix: a
   caller's declaration may not take a name of the package being compiled.
 
-## I-082 — Upstream note: a generic `main` compiles to a module that does not load
-
-- Program: `function main<T>(): number { console.log("in main"); return
-  0; }` (found by the INT-014 review, round 4, 2026-11-11, through
-  upstream's back end at `88625380`); also with a bound, and with a
-  top-level call `main<string>()`.
-- JavaScript: prints `in main`, result `0`. TypeScript accepts the
-  program.
-- The back end: codegen returns bytes, and `Module::new` fails with `type
-  mismatch: expected (ref $type) but nothing on stack`. Upstream's own
-  front end accepts the program and its tree fails the same way. Upstream:
-  the entry shim `__main_output` calls `main` with no argument
-  (`crates/interpreter/src/codegen/mod.rs:1561`), while a generic function
-  takes its type arguments' descriptors; the rule `main_required`
-  (`typechecker/rules/main_required.rs`) checks presence, parameters and
-  duplicates, not type parameters.
-- Proposed fix (a runtime change): the shim passes a descriptor for each
-  type parameter of `main`, its bound or `unknown`.
-- Upstream issue: SUB-2248.
-- Records: row `generic-main` (§12; the refusal D-185 added is removed,
-  D-191); parity script `tests/lowering/95_generic_main.ts`, in the ledger
-  (the module does not load).
-
 ## I-083 — Upstream note: `Math.round` is not JavaScript's where `x + 0.5` rounds
 
 - Program: a `main` that reads `Math.round(0.49999999999999994)`,
@@ -1095,12 +1022,17 @@ fixes an entry removes it in the same change. IDs are never reused.
   `1.436287679432363e+45`), and `parseInt("9007199254740993", 36)` is
   `1.989698611603181e+24` (JavaScript `1.9896986116031812e+24`; found by
   the round-9 sweep).
-- Proposed fix (a runtime change): `Number` accepts at most one sign;
-  `parseInt` parses the digit string as a whole.
+- At `b13b1727` (INT-017's re-pin, D-221): `Number` reads one sign, as
+  JavaScript does, and `parseInt` in radix 10 is the nearest double; in
+  radix 36 both texts above are still one unit off.
+- Proposed fix (a runtime change): `parseInt` parses the digit string as
+  a whole in every radix.
 - Upstream issue: SUB-2250.
-- Records: rows `number-two-signs` and `parse-int-precision` (§12,
-  D-185); parity scripts `tests/lowering/98_number_two_signs.ts` and
-  `99_parse_int_precision.ts`, in the ledger (`result 1` each).
+- Records: row `parse-int-precision` (§12, D-185); parity script
+  `tests/lowering/99_parse_int_precision.ts`, in the ledger (`result 2`:
+  checks 2 and 3 fail). Row `number-two-signs` and script
+  `98_number_two_signs.ts` hold JavaScript's result since the re-pin, with
+  no ledger entry.
 
 ## I-085 — Upstream note: `console.log` substitutes no format specifier and prints values as `String` does
 
@@ -1123,73 +1055,6 @@ fixes an entry removes it in the same change. IDs are never reused.
   `tests/lowering/87_console_format.ts`, in the ledger (the console text
   above).
 
-## I-086 — Upstream note: a `JSON.stringify` call typed `string` stops the program on `undefined`
-
-- Program: `function main(): number { const u: unknown = main;
-  console.log("before"); const s = JSON.stringify(u);
-  console.log("after"); return s.length; }`, the call typed `string`, as
-  TypeScript types it; and `JSON.stringify` of a function, of a
-  constructor and of a value of a type parameter bounded by a function
-  type (found by the INT-014 review, round 3, 2026-11-11, through
-  upstream's back end at `88625380`).
-- JavaScript: the call gives `undefined` and the run goes on (the read of
-  `s.length` then throws a `TypeError`); `console.log(JSON.stringify(f))`
-  prints `undefined`.
-- The back end: the run ends at the call in `cast failure`. Upstream:
-  `emit_stringify` (`crates/interpreter/src/codegen/function_emitter/json.rs`)
-  computes `string | undefined` where the argument's type may give
-  `undefined` and coerces it to the node's type; upstream's own front end
-  at the pin types the call `string | undefined` there, which TypeScript
-  does not.
-- Proposed fix (a runtime change): carry `undefined` out of a call typed
-  `string`, as JavaScript does. Upstream decided otherwise after the pin
-  (SUB-2190, done): the call is typed `string` and throws a named error
-  where the result would be `undefined`, and returns `undefined` where the
-  expected type includes it. That is still not JavaScript's result where
-  the type is `string`. The operator decided (2026-11-12, D-198, O-126)
-  that this is the target: the call stays `string` and throws a named
-  error. SUB-2262 asks for that error in every case below; at the re-pin
-  that brings it, the scripts are restated to expect it and the ledger's
-  entries go.
-- Upstream issues: SUB-2190 (it existed), SUB-2262 (every case, O-126).
-- Records: row `json-stringify-undefined` (§12, D-183, D-185; the
-  refusal D-183 added, row `json-stringify-no-text`, is removed, D-191);
-  parity scripts `tests/lowering/83_json_stringify_undefined.ts`,
-  `85_json_stringify_void.ts` and `96_json_stringify_no_text.ts`, in the
-  ledger (the run throws `cast failure`).
-
-## I-087 — Upstream note: a value of a static-dispatch interface type that is not the built-in is used as the built-in
-
-- Program: `function never(v: unknown): boolean { return false; } const
-  B: BooleanConstructor = never; function main(): boolean { return B(1);
-  }` (found by the INT-014 review, round 5, 2026-11-11, through upstream's
-  back end at `88625380`). TypeScript accepts it: the rendered prelude
-  declares `BooleanConstructor` as `{ (value?: unknown): boolean }`, and
-  its types are structural. Our tree: a call of the interface's `@call`
-  on the read of `B`.
-- JavaScript: `false`: the call reaches `never`. `String(B)` is the
-  function's text.
-- The back end: `true`: the call reaches the built-in `Boolean`. The same
-  through a parameter, a result, an assignment (`let B = Boolean; B =
-  never`), an explicit type argument (`id<BooleanConstructor>(never)(1)`),
-  a bound (`T extends BooleanConstructor`), a bound's own type argument
-  (`up<U, T extends U>(never, Boolean)`) and a function type. With
-  `String(B)`, codegen fails: "a static binding read as a value has a
-  recorded tag". Upstream: a value of a `Dispatch::Static` interface type
-  is not carried: a call drops its receiver and a read emits the static
-  value by its type (`emit_static_value`,
-  `codegen/function_emitter/expr.rs`). Upstream's own front end rejects
-  the assignment (``expected `BooleanConstructor`, got `(arg0: unknown)
-  => boolean` ``).
-- Proposed fix (a runtime change): carry the value in a place of such a
-  type, and call or read what the place holds.
-- Upstream issue: SUB-2252 (the opposite direction, a constructor where a
-  function is expected, is SUB-1827).
-- Records: row `static-interface-value` (§12; the refusal D-187 added,
-  `lowering/flows.rs`, is removed, D-191); parity scripts
-  `tests/lowering/100_static_interface_value.ts` (`result 1`) and
-  `101_static_interface_value_read.ts` (codegen's failure), in the ledger.
-
 ## I-088 — Upstream note: codegen returns a module its engine does not load, past Wasm's implementation limits
 
 - Program: a caller's package with a host function `f(p0: number, …,
@@ -1208,6 +1073,12 @@ fixes an entry removes it in the same change. IDs are never reused.
   codegen checks the bodies of a program's own functions
   (`MAX_FUNCTION_BODY_BYTES`, `codegen/mod.rs`) but not the function it
   generates for a tree's shapes, and no parameter count of a host import.
+- At `b13b1727` (INT-017's re-pin): codegen checks a host import's
+  parameters (`MAX_FUNCTION_PARAMS`, 1,000) and reports a
+  `CompilerFailure::Limit` ("the host function `f` of package `@acme/wide`
+  takes 1001 WebAssembly parameters, more than the 1000 a function may
+  have"): a limit of the back end on a program TypeScript accepts, still
+  the defect. The object-type and class-chain cases are not re-measured.
 - Proposed fix (a runtime change): split the generated code to stay
   within the engine's limits, or report a `CompilerFailure::Limit` that
   names the declaration.
@@ -1215,8 +1086,8 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Records: row `module-limits` (§12, D-189); parity `tests/limits.rs`
   (`a_host_function_past_the_engines_parameters_is_the_back_ends`): the
   host function loads at 1,000 parameters and is in the ledger at 1,001
-  (`limits/module-limits/a host function's parameters`, the load's
-  failure). The object-type cases have no parity test: the declarations
+  (`limits/module-limits/a host function's parameters`, codegen's `Limit`
+  since `b13b1727`, the load's failure before). The object-type cases have no parity test: the declarations
   are megabytes, and the module's load takes seconds (measured once, in
   round 6). HRD-002 (budgets and adversarial closure) decides whether
   this compiler adds a budget of its own on a declaration's object types.
@@ -1276,7 +1147,9 @@ fixes an entry removes it in the same change. IDs are never reused.
   `tests/lowering/108_json_key_order.ts`, in the ledger (the run prints
   the sorted text); `127_iterator_result_key_order.ts` (INT-005): an
   iterator's result, which the runtime makes, prints `done` before
-  `value` where JavaScript has `value` first.
+  `value` where JavaScript has `value` first; and, since `b13b1727`
+  dispatches its call (SUB-2274), `142_union_of_interface_instances.ts`,
+  whose result is such an iterator result (`{"done":false,"value":"a"}`).
 
 ## I-091 — Specifiers of a long module name cost its length each in the checker
 
@@ -1314,81 +1187,6 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Since D-204 (2026-11-12, INT-005): the copy budget is removed, so the
   script is no `Limit` and lowers with what it holds; HRD-002 bounds the
   lowering's work and memory by one mechanism.
-
-## I-093 — Upstream note: `toExponential` of `-0` keeps the sign, and `toPrecision` checks its range before a non-finite value
-
-- Program: a `main` that reads `(-0).toExponential()`,
-  `(-0).toExponential(2)`, `(1 / 0).toPrecision(200)`, `(-1 /
-  0).toPrecision(0)` and `(0 / 0).toPrecision(101)` (found by the INT-014
-  review, round 9, 2026-11-11, through upstream's back end at `88625380`).
-- JavaScript: `0e+0`, `0.00e+0`, `Infinity`, `-Infinity`, `NaN`.
-- The back end: `-0e+0`, `-0.00e+0`, and a `RangeError: toPrecision
-  precision must be between 1 and 100` for each of the three. Upstream:
-  `crates/interpreter/src/runtime/number.rs:127-160`: `to_exponential_js`
-  formats `-0.0` with `{x:e}`; `to_precision_js` checks the range before
-  `!x.is_finite()`. `(-0).toFixed(2)` and `(-0).toPrecision(2)` are right.
-- Proposed fix (a runtime change): no sign for `-0`; the value's name
-  before the range check.
-- Upstream issue: SUB-2255.
-- Records: row `number-format-edges` (§12, D-193); parity script
-  `tests/lowering/109_number_format_edges.ts`, in the ledger (checks 1
-  and 2 fail, then the run throws the `RangeError`).
-
-## I-094 — Upstream note: `Number#toString(radix)` cuts a fraction at 32 digits
-
-- Program: a `main` that reads `(0.1).toString(2)`, `(0.1).toString(36)`
-  and `(1e21).toString(36)` (found by the INT-014 review, round 9,
-  2026-11-11, through upstream's back end at `88625380`).
-- JavaScript (node 24): `0.0001100110011001100110011001100110011001100110011001101`
-  (55 fraction digits), `0.3lllllllllm`, `5v1j4f4ds7c000`: the digits
-  that tell the double from its neighbors. ECMA-262 leaves the algorithm
-  for a radix other than 10 to the implementation, as a generalization of
-  radix 10's.
-- The back end: `0.00011001100110011001100110011001` (every fraction is
-  cut at 32 digits; `(5e-324).toString(2)` is 34 characters of zeros),
-  `0.3llllllllllqsn8td1p464unmi` and `5v1j4f4ds79m9s` (digits past a
-  double's precision).
-- Proposed fix (a runtime change): the shortest digits that identify the
-  double in the radix, as V8 writes them; or document the text as the
-  runtime's.
-- Upstream issue: SUB-2256.
-- Records: row `number-radix-digits` (§12, D-193); parity script
-  `tests/lowering/110_number_to_string_radix.ts`, in the ledger (checks
-  4 to 6 fail).
-
-## I-095 — Upstream note: `"".repeat(Infinity)` returns the empty string
-
-- Program: `function main(): number { const s = "".repeat(Infinity);
-  return s.length; }` (found by INT-014's sweep of the library, round 9,
-  2026-11-11, through upstream's back end at `88625380`).
-- JavaScript: throws `RangeError` (the count is checked before the
-  string).
-- The back end: `0`. A string that is not empty throws, and so does a
-  negative count.
-- Proposed fix (a runtime change): check the count first.
-- Upstream issue: SUB-2257.
-- Records: row `repeat-infinity` (§12, D-193); parity script
-  `tests/lowering/111_repeat_infinity.ts`, in the ledger (`result 0`).
-
-## I-096 — Upstream note: `localeCompare` compares code units
-
-- Program: a `main` that reads `"a".localeCompare("B")`,
-  `"a".localeCompare("A")`, `"ä".localeCompare("z")` and
-  `"résumé".localeCompare("resume")` (found by the INT-014 review, round
-  9, 2026-11-11, through upstream's back end at `88625380`).
-- JavaScript (node 24, ICU's root collation): `-1 -1 -1 1`. The
-  collation is the host's, not ECMA-262's; the sign is what a program
-  reads.
-- The back end: `31 32 106 132`: the difference of the first code units
-  that differ, so a capital sorts before a lower-case letter and an
-  accented letter after `z`. Of the sweep's 364 pairs, 93 have another
-  sign than node's.
-- Proposed fix (a runtime change): the root collation, or document the
-  code-unit order as the runtime's.
-- Upstream issue: SUB-2258.
-- Records: row `locale-compare` (§12, D-193; row `string-api` names the
-  code-unit order); parity script `tests/lowering/112_locale_compare.ts`,
-  in the ledger (checks 4 to 6 fail).
 
 ## I-097 — A generic interface's members are instantiated for each instantiation the lowering meets
 
@@ -1568,24 +1366,6 @@ fixes an entry removes it in the same change. IDs are never reused.
   `tests/lowering/114_object_is_identity.ts`, in the ledger (checks 2 to
   4 fail).
 
-## I-102 — Upstream note: `Object.hasOwn(null, key)` throws an `Error`, not a `TypeError`
-
-- Program: `function main(): string { return
-  String(Object.hasOwn(JSON.parse("null"), "a")); }` (found by the
-  INT-014 review, round 11, 2026-11-11, through upstream's back end at
-  `88625380`, by probing beyond what the issue tests: minor, D-195).
-- JavaScript: throws `TypeError: Cannot convert undefined or null to
-  object`.
-- The back end: throws `Error: Object.hasOwn called on null or
-  undefined`. `Object.hasOwn` on parsed arrays, strings, numbers and
-  nested objects agrees with JavaScript.
-- Proposed fix (a runtime change): throw a `TypeError`.
-- Upstream issue: SUB-2260 (filed 2026-11-11; none existed; SUB-2242 is
-  the host values' case).
-- Records: row `has-own-null` (§12, D-196); parity script
-  `tests/lowering/115_has_own_of_null.ts`, in the ledger (the failure's
-  text).
-
 ## I-103 — A merged generic interface's method costs its declarations at each instantiation, in the check
 
 - Repro: `interface I<T> { m(): T; }` written K times, `function g<T>():
@@ -1702,54 +1482,16 @@ fixes an entry removes it in the same change. IDs are never reused.
   upstream's `return_erases_to_object_slot` asks for every union, and
   the back end keeps a union whose members all lower alike in their one
   representation. Upstream's own front end fails the same way.
-- Proposed fix (a runtime change): make the entry shim agree with the
+- At `b13b1727` (INT-017's re-pin): `main` loads and returns `2`; the
+  generic function still does not load.
+- Proposed fix (a runtime change): make the call's cast agree with the
   function on the representation of a union of number literals.
 - Upstream issue: SUB-2264 (filed 2026-11-12, extended to the generic
   function).
-- Records: row `main-number-literal-union` (§12, D-200); parity scripts
-  `tests/lowering/131_main_number_literal_union.ts` and
-  `137_generic_number_literal_union.ts`, in the ledger (the module does
-  not load).
-
-## I-107 — Upstream note: a method called on a value typed `Number`, `String` or `Boolean` does not load
-
-- Program: `function main(): string { const n: Number = 5; return
-  n.toFixed(1); }`; the same with `const s: String = "abc";
-  s.toUpperCase()`, `const b: Boolean = true; String(b.valueOf())`, a
-  parameter (`function show(n: Number): string { return n.toString(); }`
-  called with `5`) and a bounded type parameter (`function num<T extends
-  Number>(x: T): string { return x.toFixed(1); }`) (found by the INT-005
-  review, round 1, 2026-11-12, through upstream's back end at `88625380`;
-  INT-005 lowers the types `Number`, `String` and `Boolean`, which the
-  base refused). Our tree is the plain lowering: the value's type is the
-  reference to the prelude's interface, the call the interface's method.
-- JavaScript: `5.0`, `ABC`, `true`, `5`, `5.0`: a primitive is a value of
-  its wrapper's interface, and the method is the primitive's.
-- The back end: codegen accepts the tree, and the engine does not load
-  the module: `type mismatch: expected f64, found (ref $type)` for
-  `Number`, `expected (ref $type), found (ref $type)` for `String`,
-  `expected i32, found (ref $type)` for `Boolean`. A property read
-  (`s.length`) and a conversion (`String(n)`) run. Upstream's own front
-  end builds the same tree for the local and the bounded type parameter
-  and fails the same way; for the parameter its tree holds the callee as
-  a value (`FunctionRef`), which widens the function's parameters, and
-  the module runs; with `const f: (n: Number) => string = show;` added,
-  our tree runs too.
-- Proposed fix (a runtime change): unbox the receiver to the primitive's
-  representation before a method of `Number`, `String` or `Boolean` is
-  called on a value typed by the interface, or dispatch the method by the
-  interface.
-- Upstream issue: SUB-2266 (filed 2026-11-12).
-- Records: row `wrapper-interface-method` (§12, D-200); parity script
-  `tests/lowering/132_wrapper_interface_method.ts`, in the ledger (the
-  module does not load).
-- And a method called on a union of a primitive and its wrapper (the
-  INT-005 review, round 12): `function f(x: string | String): string {
-  return x.toString(); }` with `f("a")` (JavaScript: `a`) does not load,
-  `type mismatch: expected (ref $type), found (ref null $type)`; the
-  tree is `String#toString` on the union receiver, and `x.length` of it
-  runs. Records: a comment on SUB-2266; parity script
-  `tests/lowering/144_wrapper_union_method.ts`, in the ledger.
+- Records: row `main-number-literal-union` (§12, D-200); parity script
+  `tests/lowering/137_generic_number_literal_union.ts`, in the ledger (the
+  module does not load); `131_main_number_literal_union.ts` holds
+  JavaScript's result since the re-pin, with no ledger entry.
 
 ## I-108 — A question the lowering asks of the checker past its instantiation depth is "no lowering"
 
@@ -1954,72 +1696,6 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Owner: INT-006 (with the run test of the carriers its acceptance
   requires). Found by the INT-005 review, round 4.
 
-## I-117 — Upstream note: a member call or an operator on a value typed by a bare alias reference does not load
-
-- Program: a caller's package with `type Id = string`, `type Num =
-  number`, `type Strs = string[]`, constants `aka`, `num` and `strs` and
-  functions `mkId()` and `mkNum()` that the declaration types by a
-  reference to the alias (`Type::AliasRef`, where upstream's own
-  declarations write the alias out), and the scripts `const u =
-  kit.aka.toUpperCase();`, `kit.mkId().toUpperCase()`,
-  `kit.strs.join(",")`, `kit.num.toFixed(1)`, `const y = kit.num + 1;`,
-  `kit.mkNum() * 2`, `-kit.num`, `kit.num < 3` and `kit.mkNum() <
-  kit.num`, and (round 6) `let x: number = 7; x %= kit.num;` (found by
-  the INT-005 review, round 5, 2026-11-12, through
-  upstream's back end at `88625380`). TypeScript reads each value as the
-  alias's type, and accepts every script. Our tree is the plain lowering:
-  the read has the declaration's own type, the reference, which is what
-  the back end keeps the value as (typed as the alias's type, the read
-  alone did not load: D-200, round 4), and the method or the operator is
-  TypeScript's on the alias's type.
-- JavaScript: the method's or the operator's result on the string, the
-  number or the array.
-- The back end: codegen accepts the tree, and the engine does not load
-  the module: `type mismatch: expected (ref $type), found (ref null
-  $type)` for a method of the string or the array, `expected f64, found
-  (ref null $type)` for a method of the number and for the arithmetic,
-  the negation, the comparisons and the remainder assignment. The
-  receiver or the operand is
-  emitted as the reference the value is kept as. A property read
-  (`kit.aka.length`), an equality (`kit.num === 1`, `kit.aka === "x"`),
-  a condition (`if (kit.flag)`, `while (kit.flag)` of a `type Flag =
-  boolean`) and, for a number and a string, the same uses through a local (`const a = kit.aka;
-  a.toUpperCase()`, `const x = kit.num; x + 1`) load. Upstream's own
-  front end gives the same failure for the function results
-  (`kit.mkId().toUpperCase()`, `kit.mkNum() + 1`). A boolean so kept
-  fails earlier, in codegen, at its plainest uses (round 7): `const f =
-  kit.flag;`, `const f: boolean = kit.flag;`, a local of it, `b =
-  kit.flag`, `h(kit.flag)` of a `boolean` parameter and `return
-  kit.flag` give `internal compiler failure during Codegen: value
-  representation does not fit the recorded slot` (codegen's
-  `emit_coerce_to_wasm_slot` converts a reference to an `f64` or a
-  reference, and to an `i32` only from `unknown`); and `kit.dir + 1` of a
-  `type Dir = 1 | 2` fails to load as the arithmetic does.
-- Proposed fix (a runtime change): where codegen emits a receiver or an
-  operand whose type is a reference to an alias, convert the kept
-  reference to the representation of the alias's body wherever the value
-  reaches a slot or an operation of that representation (an `i32` for a
-  boolean too).
-- Upstream issue: SUB-2273 (filed 2026-11-12; the `%=` case and the
-  boolean's codegen failure added as comments, rounds 6 and 7).
-- Records: row `alias-reference-value` (§12, D-203); parity
-  `tests/callers.rs` (`a_declaration_by_an_alias_reference_compiles_and_loads`):
-  thirty-five uses, each compiled and loaded, nineteen of them in the
-  ledger (`callers/a method of a string kept as an alias reference` and
-  the eighteen beside it: the load's or codegen's failure; round 8 added
-  `kit.aka < "x"`, a string comparison emitted as a numeric one, and
-  `kit.numAlias + 1` of an alias of an alias reference), sixteen
-  passing (nine of them, round 7: operators on a number enum and on a
-  union alias of number literals, and calls of a value of an alias of a
-  function type, by its label and kept as the reference). Before round 5 the lowering
-  refused the operators (its operand check read the kept form), and
-  until round 6 a remainder assignment and an `if` or `while` condition
-  too, and until round 7 an operand typed by an alias's label or an
-  enum: the refusal is removed for every operand check (D-190;
-  `tests/lowering_global_scope.rs`
-  `an_operator_on_a_value_kept_as_an_alias_reference_is_typescripts` and
-  the two tests after it).
-
 ## I-118 — Upstream note: codegen fails on a member called through a bound that is an interface of another type parameter
 
 - Program: `function step<T, I extends Iterator<T>>(it: I): number {
@@ -2149,55 +1825,6 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Owner: INT-006 (a call of a value read from a member: `CallClosure` of
   the `GlobalRef`); a planned refusal until then (row `not-lowered`).
 
-## I-123 — Upstream note: a method call on a union of one interface's instances fails in codegen
-
-- Program: `function g(x: Iterator<number> | Iterator<string>): string {
-  return JSON.stringify(x.next()); } function main(): string { const
-  parts = "a,b".split(","); return g(parts.values()); }` (found by the
-  INT-005 review, round 9, 2026-11-12, through upstream's back end at
-  `88625380`); and a caller's vtable interface `Box<T> { name(): string;
-  get(): T; held: T }` with `b.name()` and `b.get()` on a `Box<number> |
-  Box<string>`.
-- JavaScript: `{"value":"a","done":false}`; the methods' results.
-- The back end: our tree is the interface's `MethodCall` (or
-  `GenericMethodCall`) on the union receiver with the union's result
-  cast, which the validator, capture and desugar accept; codegen fails,
-  "internal compiler failure during Codegen: method dispatch was not
-  registered for `submilli:prelude#Iterator.next`"
-  (`codegen/function_emitter/expr.rs`, about line 6340: a vtable
-  dispatch is taken only when the receiver's type lowers to the
-  interface's reference). With `x: Iterator<string>` the program runs;
-  the field read `b.held` of the union compiles.
-- Proposed fix (a runtime change): dispatch a method on a receiver
-  whose type is a union of instances of the call's interface as on an
-  instance of it.
-- Upstream issue: SUB-2274 (filed 2026-11-12).
-- Records: row `union-receiver-dispatch` (§12, D-209); parity
-  `tests/lowering/142_union_of_interface_instances.ts` in the ledger
-  (codegen's failure).
-
-## I-124 — Upstream note: `toString` of an array iterator is `[object Object]`
-
-- Program: `function s(x: Iterator<string>): string { return x.toString();
-  } function main(): string { return s("a,b".split(",").values()); }`
-  (found by the INT-005 review, round 11, 2026-11-12, through upstream's
-  back end at `88625380`; also through `Iterator<string> |
-  Iterator<number>` and `Iterator<string> | object`).
-- JavaScript: `[object Array Iterator]` (`Object.prototype.toString`
-  reads the array iterator's `Symbol.toStringTag`).
-- The back end: `[object Object]`. Our tree is the prelude's
-  `Object#toString` by vtable.
-- Proposed fix (a runtime change): give the built-in iterators (of an
-  array, a `Map`, a `Set`, a string) their JavaScript tags in
-  `Object#toString`.
-- Upstream issue: SUB-2275 (filed 2026-11-12).
-- Records: row `iterator-to-string` (§12); parity
-  `tests/lowering/143_iterator_to_string.ts` in the ledger (the run's
-  result). A difference of the runtime library found by probing beyond
-  what the issue tests (D-195): minor, recorded, no sweep of the
-  library.
-
-
 ## I-125 — A member named `@call` is refused: the contract names a call signature so
 
 - Program: `interface I { "@call"(): number }`, `interface I { (): string;
@@ -2294,13 +1921,106 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Proposed fix (a runtime change): register the `unknown` descriptor
   whenever a validator environment is stored (or look it up through the
   function that allocates descriptors on demand).
-- Upstream issue: to file in the Submilli team's `interpreter` project
-  (the session that found it had no Linear access; D-219). Search first
-  for an issue of the same failure.
+- Upstream issue: SUB-2288 (filed by INT-017, 2026-11-13; the failure is the same at `b13b1727`).
 - Records: row `generic-interface-at-parameter` (§12); the tree-level
   test `a_property_read_through_a_generic_interface_at_a_type_parameter_lowers`
-  (`tests/lowering_declarations.rs`). Once the issue is filed: the parity
-  script `tests/lowering/162_generic_interface_read.ts` stating `0` (the
-  program above, with `n.v` beside `n.w`) and its ledger entry (`codegen`,
-  "validator environment descriptor is not registered"), with
-  `SCRIPTS_AT_LEAST` raised to 162.
+  (`tests/lowering_declarations.rs`); the parity script
+  `tests/lowering/168_generic_interface_read.ts` stating `0`, in the
+  ledger (codegen's failure).
+
+## I-129 — Upstream note: an interface whose base is an alias of a function type fails in codegen
+
+- Program: `type Fn = (x: number) => number; interface FnOp extends Fn {}
+  function applyFn(f: FnOp, x: number): number { return f(x); }
+  function double(x: number): number { return x * 2; } function main():
+  number { return applyFn(double, 7); }` (found by the INT-017 review,
+  round 1, 2026-11-13, through upstream's back end at `b13b1727`). The
+  same without the call, and with `type P = { (x: number): number }` as
+  the base; an alias of an object type without a call signature as the
+  base compiles.
+- JavaScript (and tsc's emit): `main` gives `14`.
+- The back end: codegen fails, "type nesting exceeds the compiler limit
+  of 512 levels" (`CompilerFailure::Limit`, stage `Codegen`). Our tree is
+  upstream's own form of an alias base (`TypedInterfaceDecl.extends`
+  holds `Type::Alias` with its body) and the entry's inherited `@call`
+  (CD-005, D-220); upstream's own front end rejects the program ("interface
+  base must be an interface or structural object type").
+- Proposed fix (a runtime change): take a base of a function type or a
+  callable object type, whose call signature is the interface's `@call`,
+  without walking the base's type again.
+- Upstream issue: SUB-2287 (filed 2026-11-13).
+- Records: row `function-type-base` (§12); the tree-level test
+  `a_call_signature_inherited_from_an_alias_is_called_through_the_interfaces`
+  (`tests/lowering_declarations.rs`); the parity script
+  `tests/lowering/167_interface_base_function_alias.ts` stating `14`, in
+  the ledger (codegen's failure).
+
+## I-130 — A lowered conditional type keeps no mark of distributivity
+
+- Repro: `type IsS<X> = X extends string ? 1 : 2;` applied at `U[K]`
+  inside a mapped type (found by the INT-017 review, round 1): the body
+  of the label is written `U[K] extends string ? 1 : 2`, whose check type
+  is no naked type parameter, so a reader of the contract's
+  `Type::Conditional` alone would not distribute it over a union where
+  TypeScript (its `root.isDistributive`, from the alias's own check type
+  `X`) does.
+- Observed: the `Alias` label names `IsS`, and no reachable case changes a
+  result: the back end evaluates no conditional type (it lowers it as a
+  type parameter), and the renderer writes the label.
+- Pin behavior: `getConditionalType` distributes by the root's flag, not
+  by the instantiated check type's form.
+- Owner: INT-007 (a package's exported declaration that writes such a
+  body, where a consumer's checker reads it), with a contract proposal
+  (a `distributive` flag in `Type::Conditional`) if a case needs it.
+
+## I-131 — An interface's runtime test never names the function carriers
+
+- Repro: `interface WithLen { (x: number): number; readonly length:
+  number }`, `function double(x: number): number { return x * 2; }`,
+  `const s: WithLen = double; s.length; s(4)` (found by the INT-017
+  review, round 2, 2026-11-13, through upstream's back end at
+  `b13b1727`).
+- Observed: the run traps with `cast failure`; the base (at `88625380`)
+  gives the same.
+- JavaScript (and the pin's emit): the run reads `length` and calls the
+  function.
+- Cause: since `b13b1727` (c303ebed, SUB-2252) the contract has
+  `InterfaceCarrier::{FunctionAny, Function(T)}`, by which the back end
+  decides whether an interface's value may be a closure; the lowering's
+  `interface_carriers` (`crates/submilli-tsc/src/lowering/interfaces.rs`)
+  writes neither, so a function held at an interface with members beside
+  its call signature fails the interface's test.
+- Owner: INT-006 (the interfaces' runtime tests with every value that
+  satisfies them), with a parity script that holds a function at such an
+  interface.
+
+## I-132 — An interface that extends `Iterable` is not iterable
+
+- Repro: `interface S extends Iterable<number> { tag: string }`,
+  `function f(s: S): void { for (const x of s) {} }` (found by the INT-017
+  review, round 2): the check reports "Type 'S' must have a
+  '[Symbol.iterator]()' method that returns an iterator." The base reports
+  the same.
+- Pin behavior: TypeScript accepts it (`S` inherits `[Symbol.iterator]`).
+- Cause: the global scope's `Iterable` (the prelude's `iterator()`, row
+  `named-iterator-protocol`) gives no `[Symbol.iterator]` member that an
+  interface extending it inherits; iteration-type resolution reads the
+  prelude's own receivers only.
+- Owner: PRF-001 (row `named-iterator-protocol`'s hook in iteration-type
+  resolution), which should read an interface's bases.
+
+## I-133 — Nested conditional types take the checker exponential time
+
+- Repro: `function f<T>(x: (T extends [infer U0] ? (T extends [infer U1] ?
+  … T … : never) : never)): void {}`: 15 levels check in 0.27 s, 20
+  levels in 33.8 s (found by the INT-017 review, round 2). A caller's
+  package can deliver such a type through the global scope since INT-017
+  (the renderer writes conditional types), as source could before.
+- Observed: the time is in `get_conditional_flow_type_of_type`,
+  `get_implied_constraint` and `add_conditional_flow_constraint`, from
+  `check_parameter`; the same at the base.
+- Pin behavior: TypeScript's `getConditionalFlowTypeOfType` walks the
+  same way, uncached, so the pin is presumably as slow (not measured).
+- Owner: SAF-010 (instantiation and inference bounded, `perf`), with a
+  work budget at the walk.
+

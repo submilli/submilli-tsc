@@ -40,6 +40,8 @@ fn interface(name: &str, properties: &[(&str, ours::Type)]) -> ours::TypeSymbol 
         mangled_name: mangled(name),
         declaration_span: ours::Span::at(ours::FileId(0)),
         kind: ours::TypeKind::Interface {
+            extends: Vec::new(),
+            more_indexes: Vec::new(),
             generics: ours::GenericParameters::default(),
             methods: std::collections::BTreeMap::new(),
             properties: properties
@@ -169,6 +171,7 @@ const SHAPES: &str = "@acme/shapes";
 
 fn method(params: Vec<ours::Param>, ret: ours::Type) -> ours::MethodSig {
     ours::MethodSig {
+        overloads: Vec::new(),
         optional: false,
         generics: ours::GenericParameters::default(),
         params,
@@ -191,6 +194,8 @@ fn shapes() -> ours::PackageDeclaration {
         mangled_name: ours::mangle::package_symbol(SHAPES, name),
         declaration_span: ours::Span::at(ours::FileId(0)),
         kind: ours::TypeKind::Interface {
+            extends: Vec::new(),
+            more_indexes: Vec::new(),
             generics: ours::GenericParameters::default(),
             methods: methods
                 .into_iter()
@@ -382,6 +387,8 @@ fn types() -> ours::PackageDeclaration {
         symbol(
             name,
             ours::TypeKind::Interface {
+                extends: Vec::new(),
+                more_indexes: Vec::new(),
                 generics: ours::GenericParameters::unconstrained(
                     generics.into_iter().map(str::to_string).collect(),
                 ),
@@ -417,6 +424,7 @@ fn types() -> ours::PackageDeclaration {
         method: false,
     };
     let object = |fields: Vec<(&str, ours::Type)>| ours::Type::Object {
+        more_indexes: Vec::new(),
         fields: fields
             .into_iter()
             .map(|(name, ty)| (name.to_string(), field(ty)))
@@ -803,6 +811,7 @@ fn a_declaration_by_an_alias_reference_compiles_and_loads() {
                 "List",
                 Vec::new(),
                 ours::Type::Object {
+                    more_indexes: Vec::new(),
                     fields: [
                         ("value".to_string(), field(ours::Type::Number)),
                         (
@@ -821,6 +830,7 @@ fn a_declaration_by_an_alias_reference_compiles_and_loads() {
                 "Pair",
                 vec!["T"],
                 ours::Type::Object {
+                    more_indexes: Vec::new(),
                     fields: [
                         (
                             "first".to_string(),
@@ -885,9 +895,10 @@ fn a_declaration_by_an_alias_reference_compiles_and_loads() {
         }
         // A member called on such a value where it is read, and an
         // operator on it: TypeScript reads the value as the alias's type.
-        // The pinned back end emits the receiver or the operand as the
-        // reference it keeps (row `alias-reference-value`): each case is
-        // held to the failure the ledger records.
+        // Until `b13b1727` the back end emitted the receiver or the operand
+        // as the reference it keeps (row `alias-reference-value`,
+        // SUB-2273); each case loads since, and one the ledger listed
+        // again would be held to its recorded failure.
         let ledger = Ledger::read();
         let mut failures = Vec::new();
         for (name, statements) in ALIAS_USES {

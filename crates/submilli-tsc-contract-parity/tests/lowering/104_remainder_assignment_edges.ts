@@ -1,7 +1,7 @@
 // result: 0
 // `%=` at the edge values of `%`: a zero result has the dividend's sign,
-// and an infinite divisor gives the dividend. Upstream defect, row
-// `remainder-operator` (SUB-2201): the back end gives +0 and NaN.
+// and an infinite divisor gives the dividend. The back end gave +0 and NaN
+// until `b13b1727` (row `remainder-operator`, SUB-2201).
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {

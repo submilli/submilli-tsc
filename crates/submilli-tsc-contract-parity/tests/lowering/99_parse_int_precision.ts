@@ -1,8 +1,8 @@
 // result: 0
 // parseInt of an integer of more digits than a double holds is the
 // double nearest to the digits, in any radix. Upstream defect, row
-// `parse-int-precision`: the back end gives 1.2345678901234566e+29, one
-// unit in the last place below, and in radix 36 one above.
+// `parse-int-precision`: since `b13b1727` the back end gives the nearest
+// double in radix 10, but not in radix 36 (checks 2 and 3).
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {

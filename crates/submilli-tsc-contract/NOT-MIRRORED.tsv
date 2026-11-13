@@ -69,6 +69,7 @@ ast.rs	From<Ident> for TypeParameterAnnotation::from	—	upstream's syntax tree,
 ast.rs	std::ops::Deref for TypeParameterAnnotation::Target	—	upstream's syntax tree, replaced by this compiler's (CD-001)
 ast.rs	std::ops::Deref for TypeParameterAnnotation::deref	—	upstream's syntax tree, replaced by this compiler's (CD-001)
 ast.rs	struct TypeParameterAnnotation	—	upstream's syntax tree, replaced by this compiler's (CD-001)
+ast.rs	TypePredicateAnnotation::kind	—	upstream's syntax tree, replaced by this compiler's (CD-001)
 compiler_error.rs	CompilerFailure::with_span	—	crate-private, and no mirrored item calls it
 compiler_error.rs	CompilerFailure::with_stage	—	crate-private, and no mirrored item calls it
 compiler_error.rs	CompileError::with_limit_span_cut	—	crate-private, and no mirrored item calls it
@@ -143,6 +144,9 @@ lower_local_types.rs	Lifter::walk_constraints	—	the lifting pass over upstream
 package_declaration.rs	PackageDeclaration::without_finalizer	—	crate-private, and no mirrored item calls it
 package_declaration.rs	fn optional_parameter_count	—	crate-private, and no mirrored item calls it
 package_declaration.rs	GenericParameters::select_names	—	crate-private, and no mirrored item calls it
+package_declaration.rs	MethodSig::append_signatures	—	crate-private, and no mirrored item calls it
+package_declaration.rs	MethodSig::from_function_type	—	crate-private, and no mirrored item calls it
+package_declaration.rs	MethodSig::try_map_types	—	crate-private, and no mirrored item calls it
 runtime/mcp.rs	const MCP_MAX_RESPONSE_BYTES	—	the runtime's virtual package: neither a carried type, a method of one nor an API entry point (its package names alone are copied for import classification)
 runtime/mcp.rs	mod response	—	the runtime's virtual package: neither a carried type, a method of one nor an API entry point (its package names alone are copied for import classification)
 runtime/mcp.rs	enum McpCallError	—	the runtime's virtual package: neither a carried type, a method of one nor an API entry point (its package names alone are copied for import classification)
@@ -181,6 +185,11 @@ runtime/number.rs	fn strip_hex_prefix	—	the runtime's public number functions:
 runtime/number.rs	fn float_prefix	—	the runtime's public number functions: neither a carried type, a method of one nor an API entry point (`format_number_js` alone is copied, crate-private, for type display)
 runtime/number.rs	fn is_js_whitespace	—	the runtime's public number functions: neither a carried type, a method of one nor an API entry point (`format_number_js` alone is copied, crate-private, for type display)
 runtime/number.rs	fn pow_js	—	the runtime's public number functions: neither a carried type, a method of one nor an API entry point (`format_number_js` alone is copied, crate-private, for type display)
+runtime/number.rs	const TWO_POW_53	—	the runtime's public number functions: neither a carried type, a method of one nor an API entry point (`format_number_js` alone is copied, crate-private, for type display)
+runtime/number.rs	fn digits_to_f64	—	the runtime's public number functions: neither a carried type, a method of one nor an API entry point (`format_number_js` alone is copied, crate-private, for type display)
+runtime/number.rs	fn radix_fraction_digits	—	the runtime's public number functions: neither a carried type, a method of one nor an API entry point (`format_number_js` alone is copied, crate-private, for type display)
+runtime/number.rs	fn radix_integer_digits	—	the runtime's public number functions: neither a carried type, a method of one nor an API entry point (`format_number_js` alone is copied, crate-private, for type display)
+runtime/number.rs	fn round_up	—	the runtime's public number functions: neither a carried type, a method of one nor an API entry point (`format_number_js` alone is copied, crate-private, for type display)
 runtime/tools.rs	const TOOLS_CAPABILITY	—	the runtime's virtual package: neither a carried type, a method of one nor an API entry point (its package names alone are copied for import classification)
 runtime/tools.rs	enum ToolCallError	—	the runtime's virtual package: neither a carried type, a method of one nor an API entry point (its package names alone are copied for import classification)
 runtime/tools.rs	ToolCallError::record	—	the runtime's virtual package: neither a carried type, a method of one nor an API entry point (its package names alone are copied for import classification)
@@ -200,6 +209,7 @@ type_rendering.rs	fn check_for_copy	—	crate-private, and no mirrored item call
 type_rendering.rs	fn validate_function_metadata	—	crate-private, and no mirrored item calls it
 type_rendering.rs	fn copied_text_bytes	—	crate-private, and no mirrored item calls it
 type_rendering.rs	fn render_field_name	—	crate-private, and no mirrored item calls it
+type_rendering.rs	fn validate_predicate	—	crate-private, and no mirrored item calls it
 type_size.rs	TypeLimits::with_work_allowance	—	crate-private, and no mirrored item calls it
 type_size.rs	fn child_count	—	crate-private, and no mirrored item calls it
 typechecker/infer/narrowing.rs	struct TypeFacts	—	upstream's flow inference (its narrowing state and public helpers): neither a type a TypedAst, declaration or API value carries nor a method of one; this compiler's checker narrows
@@ -324,6 +334,11 @@ typechecker/infer/narrowing.rs	std::ops::BitOr for TypeFacts::Output	—	upstrea
 typechecker/infer/narrowing.rs	std::ops::Deref for NarrowEnv::Target	—	upstream's flow inference (its narrowing state and public helpers): neither a type a TypedAst, declaration or API value carries nor a method of one; this compiler's checker narrows
 typechecker/infer/narrowing.rs	std::ops::Not for TypeFacts::Output	—	upstream's flow inference (its narrowing state and public helpers): neither a type a TypedAst, declaration or API value carries nor a method of one; this compiler's checker narrows
 typechecker/infer/narrowing.rs	fn holds_any_value_of_a_parameter	—	upstream's flow inference (its narrowing state and public helpers): neither a type a TypedAst, declaration or API value carries nor a method of one; this compiler's checker narrows
+typechecker/infer/narrowing.rs	fn interface_may_be_typeof_function	—	upstream's flow inference (its narrowing state and public helpers): neither a type a TypedAst, declaration or API value carries nor a method of one; this compiler's checker narrows
+typechecker/infer/narrowing.rs	fn intersect_with_types	—	upstream's flow inference (its narrowing state and public helpers): neither a type a TypedAst, declaration or API value carries nor a method of one; this compiler's checker narrows
+typechecker/infer/narrowing.rs	fn is_typeof_function	—	upstream's flow inference (its narrowing state and public helpers): neither a type a TypedAst, declaration or API value carries nor a method of one; this compiler's checker narrows
+typechecker/infer/narrowing.rs	fn subtract_types	—	upstream's flow inference (its narrowing state and public helpers): neither a type a TypedAst, declaration or API value carries nor a method of one; this compiler's checker narrows
+typechecker/infer/narrowing.rs	fn type_matches_facts_with_types	—	upstream's flow inference (its narrowing state and public helpers): neither a type a TypedAst, declaration or API value carries nor a method of one; this compiler's checker narrows
 typechecker/infer/utility_types.rs	Drop for Evaluating::drop	—	upstream's evaluation of the utility types (its inference): neither a type a TypedAst, declaration or API value carries nor a method of one; only the identities `Type::is_utility_application` and `Type::is_type_operator` read are copied
 typechecker/infer/utility_types.rs	Drop for SettledForms::drop	—	upstream's evaluation of the utility types (its inference): neither a type a TypedAst, declaration or API value carries nor a method of one; only the identities `Type::is_utility_application` and `Type::is_type_operator` read are copied
 typechecker/infer/utility_types.rs	Evaluating::enter	—	upstream's evaluation of the utility types (its inference): neither a type a TypedAst, declaration or API value carries nor a method of one; only the identities `Type::is_utility_application` and `Type::is_type_operator` read are copied
@@ -379,7 +394,7 @@ typechecker/infer/utility_types.rs	fn normalize	—	upstream's evaluation of the
 typechecker/infer/utility_types.rs	fn normalize_node	—	upstream's evaluation of the utility types (its inference): neither a type a TypedAst, declaration or API value carries nor a method of one; only the identities `Type::is_utility_application` and `Type::is_type_operator` read are copied
 typechecker/infer/utility_types.rs	fn normalize_reporting	—	upstream's evaluation of the utility types (its inference): neither a type a TypedAst, declaration or API value carries nor a method of one; only the identities `Type::is_utility_application` and `Type::is_type_operator` read are copied
 typechecker/infer/utility_types.rs	fn refers_to_itself	—	upstream's evaluation of the utility types (its inference): neither a type a TypedAst, declaration or API value carries nor a method of one; only the identities `Type::is_utility_application` and `Type::is_type_operator` read are copied
-typechecker/infer/utility_types.rs	fn shared_index	—	upstream's evaluation of the utility types (its inference): neither a type a TypedAst, declaration or API value carries nor a method of one; only the identities `Type::is_utility_application` and `Type::is_type_operator` read are copied
+typechecker/infer/utility_types.rs	fn shared_indexes	—	upstream's evaluation of the utility types (its inference): neither a type a TypedAst, declaration or API value carries nor a method of one; only the identities `Type::is_utility_application` and `Type::is_type_operator` read are copied
 typechecker/infer/utility_types.rs	fn structure_known	—	upstream's evaluation of the utility types (its inference): neither a type a TypedAst, declaration or API value carries nor a method of one; only the identities `Type::is_utility_application` and `Type::is_type_operator` read are copied
 typechecker/infer/utility_types.rs	fn symbolic_chain	—	upstream's evaluation of the utility types (its inference): neither a type a TypedAst, declaration or API value carries nor a method of one; only the identities `Type::is_utility_application` and `Type::is_type_operator` read are copied
 typechecker/infer/utility_types.rs	struct Evaluating	—	upstream's evaluation of the utility types (its inference): neither a type a TypedAst, declaration or API value carries nor a method of one; only the identities `Type::is_utility_application` and `Type::is_type_operator` read are copied
@@ -393,3 +408,9 @@ typed_ast.rs	fn runtime_type_is_testable_inner	—	crate-private, and no mirrore
 typed_ast.rs	TypedAst::has_string_index	—	crate-private, and no mirrored item calls it
 types.rs	Type::primitive_union_members	—	crate-private, and no mirrored item calls it
 types.rs	fn shown_beside_optional_marker	—	crate-private, and no mirrored item calls it
+types.rs	Type::interface_instance_union_members	—	crate-private, and no mirrored item calls it
+types.rs	fn named_index	—	upstream's inference helper (a property's index signature where no resolver is at hand; it reads `property_keys`, upstream's inference): neither a carried type, a method of one nor an API entry point
+type_size.rs	struct OpenIntersection	—	crate-private, and no mirrored item calls it
+type_size.rs	Drop for OpenIntersection<'_>::drop	—	crate-private, and no mirrored item calls it
+type_size.rs	TypeLimits::compare_methods	—	crate-private, and no mirrored item calls it
+type_size.rs	TypeLimits::enter_intersection	—	crate-private, and no mirrored item calls it

@@ -1,10 +1,9 @@
 // result: {"value":"a","done":false}
 // A method called on a union of two instances of one interface of the
 // global scope: each value of the union is an `Iterator`, and `next` is
-// its method. (The back end at the pin fails in codegen, "method
-// dispatch was not registered": it dispatches a method only on a
-// receiver of the interface's own type, an upstream defect, row
-// `union-receiver-dispatch`.)
+// its method. (The back end dispatches it since `b13b1727`, SUB-2274;
+// it writes the result's keys in sorted order, `{"done":false,
+// "value":"a"}`, an upstream defect, row `sorted-keys`.)
 function g(x: Iterator<number> | Iterator<string>): string {
   return JSON.stringify(x.next());
 }

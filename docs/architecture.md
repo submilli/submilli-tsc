@@ -114,8 +114,12 @@ first), and tells apart
 the two ways a type stays outside the tree, one the contract cannot
 express and one that names a declaration of the script that was refused
 (whose error is the root);
-`structures` writes unions, intersections, objects, arrays, tuples,
-functions and template literals; `named` what has a name: an alias as the
+`structures` writes unions, intersections, objects (each index signature
+its own, CD-013), arrays, tuples, functions and template literals;
+`operators` the types that stay generic (INT-017, CD-004): a mapped type,
+a deferred conditional type and an intersection that is neither an object
+type nor a refinement, each as the checker keeps it, with the variables
+they bind named apart from the script's type parameters; `named` what has a name: an alias as the
 label upstream writes around its body, a utility type over a type
 parameter as the prelude's `AliasRef`, enums with their members' values,
 and the interfaces and classes of the global scope by mangled name with
@@ -148,7 +152,9 @@ D-214) are `declarations`': each is an entry of the script's package (a
 `TypeSymbol`, an interface dispatched through a vtable), found before
 anything is lowered (`ScriptTypes`, with the key, the type parameters, an
 enum's values and whether an alias names itself) and then built from the
-checker's types of its members into its `TypedTypeDecl`; `declared`'s
+checker's types of its members into its `TypedTypeDecl` (an interface's
+bases as written, and in its entry every member the checker resolves
+through them, CD-005, INT-017); `declared`'s
 `Library` answers a script's symbol or mangled name with its entry, so
 `named`, `interfaces`, `runtime_tests`, `members` and `calls` read it as
 one of the global scope. A type declared in a block is lifted under

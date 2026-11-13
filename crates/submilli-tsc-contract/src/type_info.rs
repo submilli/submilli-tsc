@@ -131,6 +131,7 @@ impl TypeInfoTable {
         let Type::Object {
             fields,
             index: None,
+            ..
         } = ty.peel()
         else {
             return false;
@@ -346,7 +347,12 @@ impl TypeInfoBuilder {
 
 fn canonical_type(shape: &Shape) -> Type {
     match shape {
-        Shape::Object { fields, index } => Type::Object {
+        Shape::Object {
+            fields,
+            index,
+            more_indexes,
+        } => Type::Object {
+            more_indexes: more_indexes.clone(),
             index: index.clone(),
             fields: fields.clone(),
         },

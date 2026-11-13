@@ -36,10 +36,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use submilli_tsc_contract::compiler_error::{CompilerFailure, CompilerStage};
+use submilli_tsc_contract::types::MappedModifier;
 use submilli_tsc_contract::{
     AccessorSig, FieldSig, GenericParameters, IndexSignature, MangledName, MethodSig,
-    NamespaceSymbol, ObjectField, PackageDeclaration, Param, Type, TypeKind, TypePredicate,
-    TypeSymbol, ValueKind, ValueSymbol, Visibility,
+    NamespaceSymbol, ObjectField, PackageDeclaration, Param, PredicateKind, Type, TypeKind,
+    TypePredicate, TypeSymbol, ValueKind, ValueSymbol, Visibility,
 };
 
 use super::entries::{Entries, Symbol};
@@ -94,6 +95,8 @@ const TEST_ALIAS_PREFIX: &str = "__submilli_t_";
 const MODULE_ALIAS_PREFIX: &str = "__submilli_m_";
 /// The start of the global `var` that holds a parent class.
 const PARENT_PREFIX: &str = "__submilli_parent_";
+/// The start of the global alias that names an interface's base.
+const BASE_PREFIX: &str = "__submilli_base_";
 /// A mapped type's variable.
 const MAPPED_KEY: &str = "__submilli_key";
 /// The start of a parameter's name where the caller's is taken.
@@ -278,6 +281,11 @@ pub(super) struct Renderer<'d> {
     /// and how many of each name, so that a lookup is a map read.
     generics: Vec<String>,
     in_scope: BTreeMap<String, usize>,
+    /// The names the `extends` clauses of the conditional types being
+    /// written declare with `infer` (each `Type::TypeVar` of one there is
+    /// written `infer N`), with how many open clauses declare each: a
+    /// lookup is a map read.
+    infers: BTreeMap<String, usize>,
     /// The ids of the module exports' keys, by key, so that whether a type
     /// parameter shadows a reference's place is a lookup by id.
     name_ids: BTreeMap<String, usize>,
@@ -297,6 +305,10 @@ pub(super) struct Renderer<'d> {
     /// no value, and `extends` takes one), and their declarations, which
     /// the internal file holds.
     parents: BTreeMap<&'d str, String>,
+    /// The reserved names of the internal file's aliases of interface
+    /// bases ([`Self::interface_bases`]), by their declarations' mangled
+    /// names; their declarations go with the parents'.
+    bases: BTreeMap<&'d str, String>,
     parent_declarations: String,
     /// The read-only views the internal file declares, with their numbers
     /// of type parameters.
@@ -370,12 +382,14 @@ impl<'d> Renderer<'d> {
             placeholders: BTreeMap::new(),
             generics: Vec::new(),
             in_scope: BTreeMap::new(),
+            infers: BTreeMap::new(),
             name_ids: BTreeMap::new(),
             shadowed_names: BTreeMap::new(),
             module_namespaces: Vec::new(),
             hidden: Vec::new(),
             hidden_names: BTreeMap::new(),
             parents: BTreeMap::new(),
+            bases: BTreeMap::new(),
             parent_declarations: String::new(),
             views: BTreeMap::new(),
             module_aliases: Vec::new(),
@@ -1033,7 +1047,7 @@ impl<'d> Renderer<'d> {
             } => {
                 out.push_str("function ");
                 out.push_str(name);
-                self.signature(out, generics, params, ret, type_predicate.as_ref(), ctx)?;
+                self.function_signature(out, generics, params, ret, type_predicate.as_ref(), ctx)?;
             }
             ValueKind::Let { ty, .. } | ValueKind::Const { ty, .. } => {
                 out.push_str(if matches!(symbol.kind, ValueKind::Let { .. }) {
@@ -1085,10 +1099,12 @@ impl<'d> Renderer<'d> {
         }
         match &symbol.kind {
             TypeKind::Interface {
+                extends,
                 generics,
                 methods,
                 properties,
                 index,
+                more_indexes,
                 ..
             } => {
                 out.push_str(scope.type_prefix());
@@ -1105,12 +1121,13 @@ impl<'d> Renderer<'d> {
                 } else {
                     self.type_parameters(out, generics, ctx)?;
                 }
+                self.interface_bases(out, extends, ctx)?;
                 out.push_str(" {\n");
                 for (property, sig) in properties {
                     let written = property_written(property);
                     self.property(out, &written, sig.readonly, sig.optional, &sig.ty, ctx)?;
                 }
-                if let Some(index) = index {
+                for index in submilli_tsc_contract::stored_index_signatures(index, more_indexes) {
                     self.index_signature(out, index, ctx)?;
                 }
                 for (method, sig) in methods {
@@ -1322,33 +1339,40 @@ impl<'d> Renderer<'d> {
         ctx: &Context,
     ) -> Result<(), CompilerFailure> {
         match name {
-            CALL_MEMBER => {
-                self.signature(
-                    out,
-                    &sig.generics,
-                    &sig.params,
-                    &sig.ret,
-                    sig.predicate.as_ref(),
-                    ctx,
-                )?;
-                out.push_str(";\n");
-                Ok(())
-            }
+            CALL_MEMBER => self.signatures(out, "", sig, ctx),
             NEW_MEMBER => {
-                out.push_str("new ");
-                self.signature(
-                    out,
-                    &sig.generics,
-                    &sig.params,
-                    &sig.ret,
-                    sig.predicate.as_ref(),
-                    ctx,
-                )?;
-                out.push_str(";\n");
+                self.signatures(out, "new ", sig, ctx)?;
                 self.method(out, name, sig, ctx)
             }
             _ => self.method(out, name, sig, ctx),
         }
+    }
+
+    /// `<prefix><signature>;` of each of a method's signatures, in their
+    /// order (`MethodSig::signatures`: its own, then its overloads), as
+    /// TypeScript's overloads.
+    fn signatures(
+        &mut self,
+        out: &mut String,
+        prefix: &str,
+        sig: &MethodSig,
+        ctx: &Context,
+    ) -> Result<(), CompilerFailure> {
+        let signatures = std::iter::once((&sig.generics, &sig.params, &sig.ret, &sig.predicate))
+            .chain(sig.overloads.iter().map(|overload| {
+                (
+                    &overload.generics,
+                    &overload.params,
+                    &overload.ret,
+                    &overload.predicate,
+                )
+            }));
+        for (generics, params, ret, predicate) in signatures {
+            out.push_str(prefix);
+            self.function_signature(out, generics, params, ret, predicate.as_ref(), ctx)?;
+            out.push_str(";\n");
+        }
+        Ok(())
     }
 
     /// A read-only property, for a declaration the internal file derives.
@@ -1394,20 +1418,11 @@ impl<'d> Renderer<'d> {
         sig: &MethodSig,
         ctx: &Context,
     ) -> Result<(), CompilerFailure> {
-        out.push_str(written);
+        let mut prefix = String::from(written);
         if sig.optional {
-            out.push('?');
+            prefix.push('?');
         }
-        self.signature(
-            out,
-            &sig.generics,
-            &sig.params,
-            &sig.ret,
-            sig.predicate.as_ref(),
-            ctx,
-        )?;
-        out.push_str(";\n");
-        Ok(())
+        self.signatures(out, &prefix, sig, ctx)
     }
 
     /// A property whose name is `written` as source.
@@ -1509,7 +1524,7 @@ impl<'d> Renderer<'d> {
     }
 
     /// `<G>(params): ret` of a declared function or method.
-    fn signature(
+    fn function_signature(
         &mut self,
         out: &mut String,
         generics: &GenericParameters,
@@ -1587,13 +1602,22 @@ impl<'d> Renderer<'d> {
             let index = usize::try_from(predicate.parameter_index).ok()?;
             Some((names.get(index)?, &predicate.asserted_type))
         });
-        match subject {
-            Some((name, asserted)) => {
+        // `x is T`, `asserts x is T` or `asserts x` (CD-012).
+        match (subject, predicate.map(|predicate| predicate.kind)) {
+            (Some((name, _)), Some(PredicateKind::AssertsTruthy)) => {
+                out.push_str("asserts ");
+                out.push_str(name);
+                Ok(())
+            }
+            (Some((name, asserted)), kind) => {
+                if kind == Some(PredicateKind::Asserts) {
+                    out.push_str("asserts ");
+                }
                 out.push_str(name);
                 out.push_str(" is ");
                 self.ty(out, asserted, ctx, Position::Top, depth)
             }
-            None => self.ty(out, ret, ctx, Position::Top, depth),
+            (None, _) => self.ty(out, ret, ctx, Position::Top, depth),
         }
     }
 
@@ -1679,6 +1703,20 @@ impl<'d> Renderer<'d> {
             Type::Error => out.push_str("any"),
             Type::Never => out.push_str("never"),
             Type::NonPrimitive => out.push_str("object"),
+            // A name the `extends` clause around it declares: `infer N`,
+            // which binds tighter than nothing, so an array of it is
+            // `(infer N)[]`.
+            Type::TypeVar(name) if self.is_infer(name) => {
+                let wrap = position == Position::Element;
+                if wrap {
+                    out.push('(');
+                }
+                out.push_str("infer ");
+                out.push_str(&names::binding(name));
+                if wrap {
+                    out.push(')');
+                }
+            }
             // A type variable no declaration around it declares means nothing
             // a program may use: `unknown`, which upstream's unbound
             // variable is as much.
@@ -1690,6 +1728,75 @@ impl<'d> Renderer<'d> {
                 }
             }
             Type::Refined { original, .. } => self.ty(out, original, ctx, position, depth)?,
+            // The type operators that stay generic (CD-004), present only
+            // while they mention a type parameter: TypeScript's own syntax.
+            Type::Mapped {
+                key,
+                constraint,
+                name,
+                template,
+                optional,
+                readonly,
+            } => self.mapped(
+                out,
+                Mapped {
+                    key,
+                    constraint,
+                    name: name.as_deref(),
+                    template,
+                    optional: *optional,
+                    readonly: *readonly,
+                },
+                ctx,
+                depth,
+            )?,
+            Type::Conditional {
+                check,
+                extends,
+                infers,
+                true_ty,
+                false_ty,
+            } => {
+                // It binds looser than a union, an intersection or an array.
+                let wrap = position != Position::Top;
+                if wrap {
+                    out.push('(');
+                }
+                self.ty(out, check, ctx, Position::Member, depth)?;
+                out.push_str(" extends ");
+                self.enter_infers(infers);
+                let extended = self.ty(out, extends, ctx, Position::Member, depth);
+                self.leave_infers(infers);
+                extended?;
+                out.push_str(" ? ");
+                // The `infer` names are in scope in the true branch only.
+                let scope = self.enter_generics(infers);
+                let written = self.ty(out, true_ty, ctx, Position::Top, depth);
+                self.leave_generics(scope);
+                written?;
+                out.push_str(" : ");
+                self.ty(out, false_ty, ctx, Position::Top, depth)?;
+                if wrap {
+                    out.push(')');
+                }
+            }
+            // A union, function or conditional member is wrapped, as in an
+            // array; the whole binds tighter than a union.
+            Type::Intersection(members) => {
+                let wrap = position == Position::Element;
+                if wrap {
+                    out.push('(');
+                }
+                for (index, member) in members.iter().enumerate() {
+                    if index > 0 {
+                        out.push_str(" & ");
+                    }
+                    self.ty(out, member, ctx, Position::Element, depth)?;
+                }
+                if wrap {
+                    out.push(')');
+                }
+            }
             // `keyof T` and `T[K]` over a type parameter (upstream's
             // `KeyOf` and `IndexedAccess`, present only while an operand
             // mentions one): TypeScript's own operators. The operand of
@@ -1722,15 +1829,20 @@ impl<'d> Renderer<'d> {
                     out.push(')');
                 }
             }
-            Type::Object { fields, index } => {
+            Type::Object {
+                fields,
+                index,
+                more_indexes,
+            } => {
+                let signatures: Vec<&IndexSignature> =
+                    submilli_tsc_contract::stored_index_signatures(index, more_indexes).collect();
                 // `{ fields } & { [key in string]: V }` binds looser than `[]`.
-                let wrap = position == Position::Element
-                    && !fields.is_empty()
-                    && index.as_ref().is_some_and(is_mapped);
+                let wrap =
+                    position == Position::Element && is_intersection_of_mapped(fields, &signatures);
                 if wrap {
                     out.push('(');
                 }
-                self.object_type(out, fields, index.as_ref(), ctx, depth)?;
+                self.object_type(out, fields, &signatures, ctx, depth)?;
                 if wrap {
                     out.push(')');
                 }
@@ -2478,19 +2590,25 @@ impl<'d> Renderer<'d> {
         self.return_type(out, ret, predicate.as_deref(), &names, ctx, depth)
     }
 
+    /// An object type of `fields` and the index signatures `signatures`
+    /// (`index`, then `more_indexes`, CD-013).
     fn object_type(
         &mut self,
         out: &mut String,
         fields: &BTreeMap<String, ObjectField>,
-        index: Option<&IndexSignature>,
+        signatures: &[&IndexSignature],
         ctx: &Context,
         depth: usize,
     ) -> Result<(), CompilerFailure> {
         // A string key whose `keyof` holds no number is a mapped type's
         // (`Record<string, V>`); an index signature's `keyof` holds `number`.
-        let mapped = index.filter(|index| is_mapped(index));
-        if let Some(index) = mapped
+        let (mapped, members): (Vec<&IndexSignature>, Vec<&IndexSignature>) = signatures
+            .iter()
+            .copied()
+            .partition(|index| is_mapped(index));
+        if let [index] = mapped.as_slice()
             && fields.is_empty()
+            && members.is_empty()
         {
             return self.mapped_type(out, index, ctx, depth);
         }
@@ -2517,18 +2635,89 @@ impl<'d> Renderer<'d> {
             }
             out.push_str("; ");
         }
-        if let Some(index) = index
-            && mapped.is_none()
-        {
+        for index in members {
             self.index_member(out, index, ctx, depth)?;
             out.push(' ');
         }
         out.push('}');
-        if let Some(index) = mapped {
+        for index in mapped {
             out.push_str(" & ");
             self.mapped_type(out, index, ctx, depth)?;
         }
         Ok(())
+    }
+
+    /// `{ readonly [K in C as N]?: X }` of a mapped type that stays generic
+    /// (CD-004): its key is in scope in `as` and the template, not in the
+    /// constraint.
+    fn mapped(
+        &mut self,
+        out: &mut String,
+        mapped: Mapped<'_>,
+        ctx: &Context,
+        depth: usize,
+    ) -> Result<(), CompilerFailure> {
+        out.push_str(match mapped.readonly {
+            MappedModifier::Keep => "{ [",
+            MappedModifier::Add => "{ readonly [",
+            MappedModifier::Remove => "{ -readonly [",
+        });
+        out.push_str(&names::binding(mapped.key));
+        out.push_str(" in ");
+        self.ty(out, mapped.constraint, ctx, Position::Top, depth)?;
+        let scope = self.enter_generics(std::slice::from_ref(mapped.key));
+        let written = self.mapped_rest(out, &mapped, ctx, depth);
+        self.leave_generics(scope);
+        written?;
+        out.push_str("; }");
+        Ok(())
+    }
+
+    /// The `as` clause, the modifier and the template of [`Self::mapped`].
+    fn mapped_rest(
+        &mut self,
+        out: &mut String,
+        mapped: &Mapped<'_>,
+        ctx: &Context,
+        depth: usize,
+    ) -> Result<(), CompilerFailure> {
+        if let Some(name) = mapped.name {
+            out.push_str(" as ");
+            self.ty(out, name, ctx, Position::Top, depth)?;
+        }
+        out.push_str(match mapped.optional {
+            MappedModifier::Keep => "]: ",
+            MappedModifier::Add => "]?: ",
+            MappedModifier::Remove => "]-?: ",
+        });
+        self.ty(out, mapped.template, ctx, Position::Top, depth)
+    }
+
+    /// Whether `name` is declared by an `extends` clause being written
+    /// (`infer name`), as upstream's `is_infer` reads it: an `extends`
+    /// clause inside another's is still inside the outer one.
+    fn is_infer(&self, name: &str) -> bool {
+        self.infers.contains_key(name)
+    }
+
+    /// Opens an `extends` clause that declares `names` with `infer`.
+    fn enter_infers(&mut self, names: &[String]) {
+        for name in names {
+            let count = self.infers.entry(name.clone()).or_insert(0);
+            *count = count.saturating_add(1);
+        }
+    }
+
+    /// Closes the clause [`Self::enter_infers`] opened for `names`.
+    fn leave_infers(&mut self, names: &[String]) {
+        for name in names {
+            if let Some(count) = self.infers.get_mut(name) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    self.infers.remove(name);
+                }
+            }
+        }
     }
 
     /// `{ [k in K]: V }`, readonly or not, its variable a reserved name.
@@ -2740,6 +2929,118 @@ impl<'d> Renderer<'d> {
             self.parent_declarations.push_str(&declaration);
         }
         self.type_arguments(out, args, ctx, 0)
+    }
+
+    /// ` extends <base>, ...` of an interface's bases (CD-005, D-220), in
+    /// their order. TypeScript takes a base only as a name with type
+    /// arguments, and an `import()` type is none, so each base declaration
+    /// is a global alias of a reserved name that the internal file
+    /// declares, one per declaration, over its global or first exported
+    /// place: `type __submilli_base_N<P0, ...> = <place><P0, ...>`. A base
+    /// that names no declaration a rendered package holds, or names one at
+    /// another arity, gives no clause: the members it gave are the
+    /// interface's own already (`TypeKind::Interface` keeps every member
+    /// TypeScript resolves), and TypeScript would take no such base.
+    fn interface_bases(
+        &mut self,
+        out: &mut String,
+        extends: &[Type],
+        ctx: &Context,
+    ) -> Result<(), CompilerFailure> {
+        let mut first = true;
+        for base in extends {
+            let Some((mangled, args)) = base_reference(base) else {
+                continue;
+            };
+            let Some(alias) = self.base_alias(mangled, args.len())? else {
+                continue;
+            };
+            out.push_str(if first { " extends " } else { ", " });
+            first = false;
+            out.push_str("globalThis.");
+            out.push_str(&alias);
+            self.type_arguments(out, args, ctx, 0)?;
+        }
+        Ok(())
+    }
+
+    /// The reserved name of the internal file's alias of the base
+    /// declaration `mangled` (see [`Self::interface_bases`]), declared the
+    /// first time a base names it; `None` where no rendered package
+    /// declares it at `arity` type parameters, or it is an enum.
+    fn base_alias(
+        &mut self,
+        mangled: &MangledName,
+        arity: usize,
+    ) -> Result<Option<String>, CompilerFailure> {
+        let Some((&key, place)) = self
+            .places
+            .get_key_value(mangled.as_str())
+            .and_then(|(key, places)| Some((key, places.shared()?)))
+        else {
+            return Ok(None);
+        };
+        if !matches!(
+            place.target.kind,
+            TypeKind::Interface { .. } | TypeKind::Alias { .. } | TypeKind::Class { .. }
+        ) || self::arity(place.target) != Some(arity)
+        {
+            return Ok(None);
+        }
+        if let Some(alias) = self.bases.get(key) {
+            return Ok(Some(alias.clone()));
+        }
+        let alias = format!("{BASE_PREFIX}{}", self.bases.len());
+        let target = place.target;
+        let mut written_place = String::new();
+        write_parent_place(&mut written_place, place);
+        // The declaration's own type parameters with their bounds, written
+        // in the internal file's scope, where no type parameter of the
+        // interface being rendered is (TypeScript checks a base's
+        // arguments against them, TS2344).
+        let generics = match &target.kind {
+            TypeKind::Interface { generics, .. }
+            | TypeKind::Alias { generics, .. }
+            | TypeKind::Class { generics, .. } => generics.clone(),
+            TypeKind::NumberEnum { .. } | TypeKind::StringEnum { .. } => {
+                GenericParameters::default()
+            }
+        };
+        let in_scope = std::mem::take(&mut self.in_scope);
+        let around = std::mem::take(&mut self.generics);
+        let depth = self.enter_generics(&generics);
+        let mut parameters = String::new();
+        let written = self.type_parameters(
+            &mut parameters,
+            &generics,
+            &Context::global(super::INTERNAL_INDEX),
+        );
+        self.leave_generics(depth);
+        self.in_scope = in_scope;
+        self.generics = around;
+        written?;
+        let mut arguments = String::new();
+        if !generics.is_empty() {
+            arguments.push('<');
+            for (index, name) in generics.iter().enumerate() {
+                if index > 0 {
+                    arguments.push_str(", ");
+                }
+                arguments.push_str(&names::binding(name));
+            }
+            arguments.push('>');
+        }
+        let mut declaration = String::from("type ");
+        declaration.push_str(&alias);
+        declaration.push_str(&parameters);
+        declaration.push_str(" = ");
+        declaration.push_str(&written_place);
+        declaration.push_str(&arguments);
+        declaration.push_str(";\n");
+        self.charge(declaration.len())?;
+        self.parent_declarations.push_str(&declaration);
+        self.bases.insert(key, alias.clone());
+        Ok(Some(alias))
     }
 
     /// The packages' namespaces, as global namespaces of the file `file`.
@@ -3189,6 +3490,18 @@ fn arity(target: &TypeSymbol) -> Option<usize> {
     }
 }
 
+/// The declaration and type arguments an interface's base names: a
+/// reference, or an alias's label carrying its body.
+fn base_reference(base: &Type) -> Option<(&MangledName, &[Type])> {
+    match base {
+        Type::InterfaceRef { mangled, args, .. }
+        | Type::ClassRef { mangled, args, .. }
+        | Type::AliasRef { mangled, args, .. }
+        | Type::Alias { mangled, args, .. } => Some((mangled, args)),
+        _ => None,
+    }
+}
+
 /// An interface's or object type's property name as source.
 fn property_written(name: &str) -> String {
     let mut written = String::new();
@@ -3337,6 +3650,26 @@ fn is_index_key_within(key: &Type, depth: usize) -> bool {
 /// whose `keyof` holds no number (`IndexSignature::string_keyof_includes_number`).
 fn is_mapped(index: &IndexSignature) -> bool {
     !index.string_keyof_includes_number && *index.key == Type::String
+}
+
+/// Whether [`Renderer::object_type`] writes `fields` and `signatures` as an
+/// intersection with a mapped type, which binds looser than `[]`.
+fn is_intersection_of_mapped(
+    fields: &BTreeMap<String, ObjectField>,
+    signatures: &[&IndexSignature],
+) -> bool {
+    let mapped = signatures.iter().filter(|index| is_mapped(index)).count();
+    mapped > 0 && (!fields.is_empty() || signatures.len() > 1)
+}
+
+/// The parts of a [`Type::Mapped`].
+struct Mapped<'t> {
+    key: &'t String,
+    constraint: &'t Type,
+    name: Option<&'t Type>,
+    template: &'t Type,
+    optional: MappedModifier,
+    readonly: MappedModifier,
 }
 
 /// `depth` one level down, or a failure past [`MAX_DEPTH`].

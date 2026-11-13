@@ -12,7 +12,9 @@
 use std::collections::BTreeMap;
 
 use submilli_tsc_contract::types::TupleType;
-use submilli_tsc_contract::{IndexSignature, ObjectField, Type, TypePredicate};
+use submilli_tsc_contract::{
+    IndexSignature, ObjectField, PredicateKind, Type, TypePredicate, split_index_signatures,
+};
 
 use super::script::Lowerer;
 use super::types::{Lowered, NotLowered, Outside, Walk};
@@ -88,8 +90,8 @@ impl Lowerer<'_, '_> {
 
     /// An intersection that normalizes: of object types, the object type
     /// of their members; of one type parameter and one object type, the
-    /// parameter's refinement by it (`T & {}`). Any other is outside the
-    /// subset (CD-004).
+    /// parameter's refinement by it (`T & {}`). Any other is the contract's
+    /// intersection of its members (CD-004).
     pub(super) fn lower_intersection_type(
         &mut self,
         t: TypeId,
@@ -117,7 +119,7 @@ impl Lowerer<'_, '_> {
                 (*second, *first)
             };
             if !self.is_plain_object_type(shape) {
-                return Err(Outside::Unexpressed.into());
+                return self.lower_generic_intersection(&members, depth, walk);
             }
             let original = self.lower_type_within(parameter, below, walk)?;
             let ty = self.lower_type_within(shape, below, walk)?;
@@ -128,7 +130,7 @@ impl Lowerer<'_, '_> {
         }
         for member in members.iter() {
             if !self.is_plain_object_type(*member) {
-                return Err(Outside::Unexpressed.into());
+                return self.lower_generic_intersection(&members, depth, walk);
             }
         }
         // The members of the intersection, each of the type the checker
@@ -174,12 +176,13 @@ impl Lowerer<'_, '_> {
             return self.lower_named_type(t, symbol, &[], depth, walk);
         }
         // A tuple's own target and an array that is still evolving are
-        // no types of a value; a mapped type over a type parameter stays
-        // generic (CD-004).
-        if object_flags.intersects(ObjectFlags::TUPLE | ObjectFlags::EVOLVING_ARRAY)
-            || self.checker.is_generic_mapped_type(t)
-        {
+        // no types of a value.
+        if object_flags.intersects(ObjectFlags::TUPLE | ObjectFlags::EVOLVING_ARRAY) {
             return Err(Outside::Unexpressed.into());
+        }
+        // A mapped type over a type parameter stays generic (CD-004).
+        if self.checker.is_generic_mapped_type(t) {
+            return self.lower_mapped_type(t, depth, walk);
         }
         self.lower_structural_type(t, depth, walk)
     }
@@ -364,50 +367,50 @@ impl Lowerer<'_, '_> {
             };
             fields.insert(text_of(self.ast.names.text(&name)), field);
         }
-        let index = self.lower_index_signature(indexes, below, walk)?;
-        Ok(Type::Object { fields, index })
+        let (index, more_indexes) = self.lower_index_signatures(indexes, below, walk)?;
+        Ok(Type::Object {
+            fields,
+            index,
+            more_indexes,
+        })
     }
 
-    /// The contract's one index signature of the index signatures
-    /// `indexes`: its key the union of their keys, its value the one
-    /// value they all have. Signatures of different values have no form
-    /// in the contract until the re-pin that brings CD-013 (approved).
-    pub(super) fn lower_index_signature(
+    /// The contract's index signatures of the index signatures `indexes`
+    /// (CD-013): one per signature, each with its own key, value and
+    /// `readonly`, stored as an object type stores them
+    /// (`split_index_signatures`: the `string` signature, else the first,
+    /// as `index`, the rest in order as `more_indexes`).
+    pub(super) fn lower_index_signatures(
         &mut self,
         indexes: &[IndexInfoId],
         depth: u32,
         walk: &mut Walk,
-    ) -> Result<Option<IndexSignature>, NotLowered> {
-        let mut keys = Vec::with_capacity(indexes.len());
-        let mut value = None;
-        let mut readonly = true;
-        // A signature a program wrote (`{ [key: string]: V }`), which
-        // `keyof` reads as `string | number`; a mapped type's
-        // (`Record<string, V>`) has no declaration, and its `keyof` is
-        // its key.
-        let mut annotated = false;
+    ) -> Result<(Option<IndexSignature>, Vec<IndexSignature>), NotLowered> {
+        let mut signatures = Vec::with_capacity(indexes.len());
         for index in indexes {
-            let info = self.checker.index_info(*index);
-            match value {
-                None => value = Some(info.value_type),
-                Some(same) if same == info.value_type => {}
-                Some(_) => return Err(Outside::Unexpressed.into()),
-            }
-            keys.push(info.key_type);
-            readonly &= info.is_readonly;
-            annotated |= info.declaration.is_some();
+            let (key, value, readonly, annotated) = {
+                let info = self.checker.index_info(*index);
+                // A signature a program wrote (`{ [key: string]: V }`),
+                // which `keyof` reads as `string | number`; a mapped
+                // type's (`Record<string, V>`) has no declaration, and its
+                // `keyof` is its key.
+                (
+                    info.key_type,
+                    info.value_type,
+                    info.is_readonly,
+                    info.declaration.is_some(),
+                )
+            };
+            let key = self.lower_type_within(key, depth, walk)?;
+            let value = self.lower_type_within(value, depth, walk)?;
+            signatures.push(IndexSignature {
+                string_keyof_includes_number: annotated,
+                key: Box::new(key),
+                value: Box::new(value),
+                readonly,
+            });
         }
-        let Some(value) = value else {
-            return Ok(None);
-        };
-        let keys = self.lower_types_within(&keys, depth, walk)?;
-        let value = self.lower_type_within(value, depth, walk)?;
-        Ok(Some(IndexSignature {
-            string_keyof_includes_number: annotated,
-            key: Box::new(Type::union(keys)),
-            value: Box::new(value),
-            readonly,
-        }))
+        Ok(split_index_signatures(signatures))
     }
 
     /// The type of a function of the signature `signature`: its
@@ -572,6 +575,8 @@ impl Lowerer<'_, '_> {
         Ok(Some(TypePredicate {
             parameter_index,
             asserted_type,
+            // An assertion signature (CD-012) is refused above: INT-006's.
+            kind: PredicateKind::Guard,
         }))
     }
 

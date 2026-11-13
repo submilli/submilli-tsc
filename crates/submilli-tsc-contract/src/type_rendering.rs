@@ -1,6 +1,7 @@
 //! Iterative type spelling; frames borrow the input and never clone recursive types.
 use crate::lower_local_types::{display_type_name, written_type_args};
 use crate::rendering::{RenderError, RenderLimits, RenderedText, Writer};
+use crate::types::MappedModifier;
 use crate::{IndexSignature, ObjectField, Type};
 
 /// What a [`Frame::List`] writes, which decides how each item is spelled.
@@ -8,14 +9,22 @@ use crate::{IndexSignature, ObjectField, Type};
 enum ListKind {
     /// Type arguments.
     Plain,
-    /// Union members: a function member is parenthesized.
+    /// Union members: a function, refinement or conditional member is
+    /// parenthesized.
     Union,
+    /// Intersection members: parenthesized as a union's, and a union member
+    /// too.
+    Intersection,
     /// A function's parameters, named `argN`; items from `optional_from` on
     /// are optional, and the last is the rest parameter when `rest`.
     Params { rest: bool, optional_from: usize },
     /// Tuple positions; items from `optional_from` on are optional.
     Tuple { optional_from: usize },
 }
+
+/// An object type's index signatures, `index` then `more_indexes`.
+type IndexSignatures<'a> =
+    std::iter::Chain<std::option::Iter<'a, IndexSignature>, std::slice::Iter<'a, IndexSignature>>;
 
 enum Frame<'a> {
     Type(&'a Type, usize),
@@ -36,10 +45,14 @@ enum Frame<'a> {
     Optional(&'a Type, usize),
     Fields {
         fields: std::collections::btree_map::Iter<'a, String, ObjectField>,
-        index: Option<&'a IndexSignature>,
+        indexes: IndexSignatures<'a>,
         first: bool,
         depth: usize,
     },
+    /// Starts a conditional type's `extends` clause, where its `infer`
+    /// names are spelled `infer N`.
+    EnterInfers(&'a [String]),
+    LeaveInfers,
 }
 
 pub(crate) fn render(ty: &Type, limits: RenderLimits) -> Result<RenderedText, RenderError> {
@@ -48,6 +61,7 @@ pub(crate) fn render(ty: &Type, limits: RenderLimits) -> Result<RenderedText, Re
 
 pub(crate) fn write_type(out: &mut Writer, ty: &Type) -> Result<(), RenderError> {
     let mut frames = Vec::new();
+    let mut infers: Vec<&[String]> = Vec::new();
     push(&mut frames, Frame::Type(ty, 1))?;
     while let Some(frame) = frames.pop() {
         out.step()?;
@@ -60,7 +74,14 @@ pub(crate) fn write_type(out: &mut Writer, ty: &Type) -> Result<(), RenderError>
             )?,
             Frame::Type(ty, depth) => {
                 out.depth(depth)?;
-                write_node(out, &mut frames, ty, depth)?;
+                write_node(out, &mut frames, ty, depth, &infers)?;
+            }
+            Frame::EnterInfers(names) => {
+                infers.try_reserve(1).map_err(|_| RenderError::Allocation)?;
+                infers.push(names);
+            }
+            Frame::LeaveInfers => {
+                infers.pop();
             }
             Frame::List {
                 mut remaining,
@@ -89,8 +110,12 @@ pub(crate) fn write_type(out: &mut Writer, ty: &Type) -> Result<(), RenderError>
                 )?;
                 match kind {
                     ListKind::Plain => push(&mut frames, Frame::Type(ty, depth))?,
-                    ListKind::Union => {
-                        let parens = matches!(ty, Type::Function { .. } | Type::Refined { .. });
+                    ListKind::Union | ListKind::Intersection => {
+                        let parens = matches!(
+                            ty,
+                            Type::Function { .. } | Type::Refined { .. } | Type::Conditional { .. }
+                        ) || (matches!(kind, ListKind::Intersection)
+                            && matches!(ty, Type::Union(_)));
                         if parens {
                             out.push("(")?;
                             push(&mut frames, Frame::Text(")"))?;
@@ -137,12 +162,12 @@ pub(crate) fn write_type(out: &mut Writer, ty: &Type) -> Result<(), RenderError>
                             _ => push(&mut frames, union_list(present, depth))?,
                         }
                     }
-                    _ => write_node(out, &mut frames, ty, depth)?,
+                    _ => write_node(out, &mut frames, ty, depth, &infers)?,
                 }
             }
             Frame::Fields {
                 mut fields,
-                index,
+                mut indexes,
                 first,
                 depth,
             } => {
@@ -159,13 +184,22 @@ pub(crate) fn write_type(out: &mut Writer, ty: &Type) -> Result<(), RenderError>
                         &mut frames,
                         Frame::Fields {
                             fields,
-                            index,
+                            indexes,
                             first: false,
                             depth,
                         },
                     )?;
                     push(&mut frames, Frame::Type(&field.ty, depth))?;
-                } else if let Some(index) = index {
+                } else if let Some(index) = indexes.next() {
+                    push(
+                        &mut frames,
+                        Frame::Fields {
+                            fields,
+                            indexes,
+                            first: false,
+                            depth,
+                        },
+                    )?;
                     if !first {
                         out.push("; ")?;
                     }
@@ -188,6 +222,7 @@ fn write_node<'a>(
     frames: &mut Vec<Frame<'a>>,
     ty: &'a Type,
     depth: usize,
+    infers: &[&[String]],
 ) -> Result<(), RenderError> {
     let child = depth.checked_add(1).ok_or(RenderError::Truncated)?;
     match ty {
@@ -228,12 +263,22 @@ fn write_node<'a>(
         Type::NonPrimitive => out.push("object"),
         Type::Error => out.push("<error>"),
         Type::Never => out.push("never"),
-        Type::TypeVar(name) | Type::GenericParam { name, .. } => out.push(display_type_name(name)),
+        Type::TypeVar(name) => {
+            if is_infer(ty, infers) {
+                out.push("infer ")?;
+            }
+            out.push(display_type_name(name))
+        }
+        Type::GenericParam { name, .. } => out.push(display_type_name(name)),
         Type::KeyOf(inner) => {
             let parens = matches!(
                 inner.as_ref(),
-                Type::Union(_) | Type::Function { .. } | Type::Refined { .. }
-            );
+                Type::Union(_)
+                    | Type::Function { .. }
+                    | Type::Refined { .. }
+                    | Type::Conditional { .. }
+                    | Type::Intersection(_)
+            ) || is_infer(inner, infers);
             out.push(if parens { "keyof (" } else { "keyof " })?;
             if parens {
                 push(frames, Frame::Text(")"))?;
@@ -243,8 +288,13 @@ fn write_node<'a>(
         Type::IndexedAccess { object, index } => {
             let parens = matches!(
                 object.as_ref(),
-                Type::Union(_) | Type::Function { .. } | Type::Refined { .. } | Type::KeyOf(_)
-            );
+                Type::Union(_)
+                    | Type::Function { .. }
+                    | Type::Refined { .. }
+                    | Type::KeyOf(_)
+                    | Type::Conditional { .. }
+                    | Type::Intersection(_)
+            ) || is_infer(object, infers);
             if parens {
                 out.push("(")?;
             }
@@ -253,6 +303,83 @@ fn write_node<'a>(
             push(frames, Frame::Text(if parens { ")[" } else { "[" }))?;
             push(frames, Frame::Type(object, child))
         }
+        // `{ readonly [K in keyof T as N]?: T[K] }`, as tsc prints it.
+        Type::Mapped {
+            key,
+            constraint,
+            name,
+            template,
+            optional,
+            readonly,
+        } => {
+            out.push(match readonly {
+                MappedModifier::Keep => "{ [",
+                MappedModifier::Add => "{ readonly [",
+                MappedModifier::Remove => "{ -readonly [",
+            })?;
+            out.push(display_type_name(key))?;
+            out.push(" in ")?;
+            push(frames, Frame::Text(" }"))?;
+            push(frames, Frame::Type(template, child))?;
+            push(
+                frames,
+                Frame::Text(match optional {
+                    MappedModifier::Keep => "]: ",
+                    MappedModifier::Add => "]?: ",
+                    MappedModifier::Remove => "]-?: ",
+                }),
+            )?;
+            if let Some(name) = name {
+                push(frames, Frame::Type(name, child))?;
+                push(frames, Frame::Text(" as "))?;
+            }
+            push(frames, Frame::Type(constraint, child))
+        }
+        // The check and `extends` types bind tighter than the conditional,
+        // so a function or conditional there is parenthesized.
+        Type::Conditional {
+            check,
+            extends,
+            infers: names,
+            true_ty,
+            false_ty,
+        } => {
+            let operand =
+                |ty: &Type| matches!(ty, Type::Function { .. } | Type::Conditional { .. });
+            let (check_parens, extends_parens) = (operand(check), operand(extends));
+            push(frames, Frame::Type(false_ty, child))?;
+            push(frames, Frame::Text(" : "))?;
+            push(frames, Frame::Type(true_ty, child))?;
+            push(frames, Frame::Text(" ? "))?;
+            if extends_parens {
+                push(frames, Frame::Text(")"))?;
+            }
+            push(frames, Frame::LeaveInfers)?;
+            push(frames, Frame::Type(extends, child))?;
+            push(frames, Frame::EnterInfers(names))?;
+            if extends_parens {
+                push(frames, Frame::Text("("))?;
+            }
+            push(frames, Frame::Text(" extends "))?;
+            if check_parens {
+                push(frames, Frame::Text(")"))?;
+            }
+            push(frames, Frame::Type(check, child))?;
+            if check_parens {
+                out.push("(")?;
+            }
+            Ok(())
+        }
+        Type::Intersection(members) => push(
+            frames,
+            Frame::List {
+                remaining: members.iter().rev().collect(),
+                index: 0,
+                separator: " & ",
+                kind: ListKind::Intersection,
+                depth: child,
+            },
+        ),
         Type::NumberEnum { name, .. } | Type::StringEnum { name, .. } => {
             out.push(display_type_name(name))?;
             match ty.enum_member_name() {
@@ -293,7 +420,11 @@ fn write_node<'a>(
                 },
             )
         }
-        Type::Object { fields, index } => {
+        Type::Object {
+            fields,
+            index,
+            more_indexes,
+        } => {
             if fields.is_empty() && index.is_none() {
                 return out.push("{}");
             }
@@ -303,7 +434,7 @@ fn write_node<'a>(
                 frames,
                 Frame::Fields {
                     fields: fields.iter(),
-                    index: index.as_ref(),
+                    indexes: index.iter().chain(more_indexes),
                     first: true,
                     depth: child,
                 },
@@ -313,10 +444,13 @@ fn write_node<'a>(
             let parens = match inner.as_ref() {
                 // `ReadonlyMap<K, V>[]` needs no parentheses.
                 Type::Readonly(element) => !matches!(element.as_ref(), Type::InterfaceRef { .. }),
-                Type::Union(_) | Type::Function { .. } | Type::Refined { .. } | Type::KeyOf(_) => {
-                    true
-                }
-                _ => false,
+                Type::Union(_)
+                | Type::Function { .. }
+                | Type::Refined { .. }
+                | Type::KeyOf(_)
+                | Type::Conditional { .. }
+                | Type::Intersection(_) => true,
+                inner => is_infer(inner, infers),
             };
             if parens {
                 out.push("(")?;
@@ -387,6 +521,12 @@ fn write_node<'a>(
             union_list(crate::types::union_display_order(members), child),
         ),
     }
+}
+
+/// Whether `ty` is a name an enclosing conditional's `extends` clause
+/// declares with `infer`.
+fn is_infer(ty: &Type, infers: &[&[String]]) -> bool {
+    matches!(ty, Type::TypeVar(name) if infers.iter().any(|names| names.contains(name)))
 }
 
 fn union_list(members: Vec<&Type>, depth: usize) -> Frame<'_> {

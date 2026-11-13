@@ -371,13 +371,13 @@ fn a_refused_type_declaration_is_the_one_error_of_the_types_that_name_it() {
         [not_lowered(source, "any", "the type `any`")]
     );
     // A type declared in a block is refused there.
-    let source = "function f(): number {\n  interface B extends Object {}\n  const n: B | null = null;\n  return 1;\n}\n";
+    let source = "function f(): number {\n  interface B {\n    new (): number;\n  }\n  const n: B | null = null;\n  return 1;\n}\n";
     assert_eq!(
         refused(source),
         [not_lowered(
             source,
-            "interface B extends Object {}",
-            "the inheritance of the interface `B`"
+            "new (): number;",
+            "a `ConstructSignature`"
         )]
     );
 }

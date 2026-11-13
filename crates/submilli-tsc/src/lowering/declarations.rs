@@ -36,8 +36,8 @@ use submilli_tsc_contract::typed_ast::{
     TypedParam, TypedStringEnumDecl, TypedStringEnumMember, TypedTypeAliasDecl, TypedTypeDecl,
 };
 use submilli_tsc_contract::{
-    Dispatch, GenericParameters, Ident, MangledName, MethodSig, Param, PropertySig, Span, Type,
-    TypeKind, TypeSymbol, mangle,
+    Dispatch, GenericParameters, Ident, IndexSignature, MangledName, MethodSig, Param, PropertySig,
+    Span, Type, TypeKind, TypeSymbol, mangle,
 };
 
 use super::declared::CALL_MEMBER;
@@ -45,7 +45,10 @@ use super::script::{Lowerer, Step, Stop, present};
 use super::structures::without_undefined;
 use super::types::{Lowered, NotLowered, Outside, Walk};
 use crate::ast::Ast;
-use crate::prelude::{Checker, LiteralValue, ModifierFlags, Node, SymbolId, SyntaxKind, TypeId};
+use crate::prelude::{
+    Checker, LiteralValue, ModifierFlags, Node, SignatureId, SignatureKind, SymbolFlags, SymbolId,
+    SyntaxKind, TypeId,
+};
 use crate::scanner_util::get_token_pos_of_node;
 use crate::sources::{Files, literal_text, text_of};
 use submilli_tsc_contract::type_size::TypeTooLarge;
@@ -390,10 +393,12 @@ impl ScriptTypes {
             };
             let stub_kind = match (kind, enum_values) {
                 (DeclarationKind::Interface, _) => TypeKind::Interface {
+                    extends: Vec::new(),
                     generics,
                     methods: BTreeMap::new(),
                     properties: BTreeMap::new(),
                     index: None,
+                    more_indexes: Vec::new(),
                     dispatch: Dispatch::VTable,
                     doc: None,
                 },
@@ -487,6 +492,15 @@ impl ScriptTypes {
     /// The type of the script whose mangled name is `mangled`.
     pub(super) fn of_mangled(&self, mangled: &MangledName) -> Option<&ScriptType> {
         self.types.get(*self.by_mangled.get(mangled)?)
+    }
+
+    /// Every entry built, in the declarations' order.
+    #[cfg(test)]
+    pub(super) fn built_entries(&self) -> Vec<TypeSymbol> {
+        self.types
+            .iter()
+            .filter_map(|script_type| script_type.built().cloned())
+            .collect()
     }
 
     /// The script type whose entry `entry` is, built or not.
@@ -1435,13 +1449,8 @@ impl Lowerer<'_, '_> {
     fn build_interface(&mut self, script_type: &ScriptType) -> Step<(TypeSymbol, TypedTypeDecl)> {
         let ast = self.ast;
         let declaration = script_type.declaration;
-        if !declaration.heritage_clauses(ast).nodes(ast).is_empty() {
-            // CD-005 (approved, D-220; built by INT-017 after the
-            // re-pin): the pinned contract keeps no base of an interface.
-            let construct = format!("the inheritance of the interface `{}`", script_type.name);
-            return Err(self.refuse(declaration, &construct));
-        }
         let generics = self.declared_generics(script_type)?;
+        let (extends, heritage) = self.interface_bases(script_type)?;
         let mut methods: BTreeMap<String, MethodSig> = BTreeMap::new();
         let mut properties: BTreeMap<String, PropertySig> = BTreeMap::new();
         let mut members = Vec::new();
@@ -1525,21 +1534,47 @@ impl Lowerer<'_, '_> {
                 _ => return Err(self.refuse_kind(member)),
             }
         }
-        let index = match first_index {
+        // The members TypeScript's checker resolves beside the own ones
+        // (`resolveObjectTypeMembers`, D-220): each base's properties
+        // and methods of a name not present yet, its call signatures after
+        // the own ones, and its index signatures of a key not present yet.
+        if let Some(heritage) = heritage {
+            self.inherit_members(script_type, heritage, &mut properties, &mut methods)?;
+        }
+        // The own and inherited index signatures, as the checker resolves
+        // them, each its own (CD-013).
+        let (index, more_indexes) = match first_index.or(heritage) {
             Some(at) => {
                 let declared = self.checker.get_declared_type_of_symbol(script_type.symbol);
                 let infos = self.checker.get_index_infos_of_type(declared);
                 let lowered = self.lower_part_or_why(|lowerer, walk| {
-                    lowerer.lower_index_signature(&infos, 1, walk)
+                    lowerer.lower_index_signatures(&infos, 1, walk)
                 });
                 match lowered {
-                    Ok(Ok(index)) => index,
+                    // An interface's `keyof` holds `number` beside a
+                    // `string` signature, wherever the signature comes
+                    // from (one inherited from `Record<string, V>`, a
+                    // mapped type's, too): only a mapped type's own
+                    // `keyof` is its key. Stored again after (the order
+                    // `split_index_signatures` gives reads the flag), as
+                    // the interface's runtime test stores them.
+                    Ok(Ok((index, more_indexes))) => {
+                        let of_interface = |mut signature: IndexSignature| {
+                            signature.string_keyof_includes_number = true;
+                            signature
+                        };
+                        submilli_tsc_contract::split_index_signatures(
+                            index
+                                .into_iter()
+                                .chain(more_indexes)
+                                .map(of_interface)
+                                .collect(),
+                        )
+                    }
                     // A type the script declares, refused at its own
                     // declaration.
                     Ok(Err(Outside::ScriptDeclaration)) => return Err(self.refused_elsewhere()),
-                    // Index signatures of different values (CD-013,
-                    // approved: built after the re-pin that brings
-                    // SUB-2110), or a key or value of no lowering.
+                    // A key or value of no lowering.
                     Ok(Err(_)) => {
                         let construct = format!(
                             "the index signatures of the interface `{}`",
@@ -1553,15 +1588,17 @@ impl Lowerer<'_, '_> {
                     }
                 }
             }
-            None => None,
+            None => (None, Vec::new()),
         };
         let property_names = properties.keys().cloned().collect();
         let entry = TypeSymbol {
             kind: TypeKind::Interface {
+                extends: extends.clone(),
                 generics: generics.clone(),
                 methods,
                 properties,
                 index: index.clone(),
+                more_indexes: more_indexes.clone(),
                 dispatch: Dispatch::VTable,
                 doc: None,
             },
@@ -1570,12 +1607,354 @@ impl Lowerer<'_, '_> {
         let declaration = TypedTypeDecl::Interface(TypedInterfaceDecl {
             property_names,
             index,
+            more_indexes,
             name: self.declared_ident(script_type),
             generics,
+            extends,
             members,
             doc: None,
         });
         Ok((entry, declaration))
+    }
+
+    /// The bases of the interface `script_type` (CD-005, D-220): the type
+    /// each base of its `extends` clauses names, in their order, written
+    /// as the source writes it (a reference to an interface or an alias,
+    /// of the script or the global scope, with its type arguments in the
+    /// interface's own type parameters), and the first clause, where its
+    /// inherited members' failures are located. A class is no base the
+    /// contract holds yet (INT-006, D-220).
+    fn interface_bases(&mut self, script_type: &ScriptType) -> Step<(Vec<Type>, Option<Node>)> {
+        let ast = self.ast;
+        let mut extends = Vec::new();
+        let mut first = None;
+        for clause in script_type
+            .declaration
+            .heritage_clauses(ast)
+            .nodes(ast)
+            .iter()
+        {
+            first.get_or_insert(clause);
+            for base in clause.types(ast).nodes(ast).iter() {
+                let base_type = self.checker.get_type_from_type_node(base);
+                let symbol = self.checker.ty(base_type).symbol;
+                if !symbol.is_nil()
+                    && self
+                        .checker
+                        .sym(symbol)
+                        .flags
+                        .intersects(SymbolFlags::CLASS)
+                {
+                    let construct =
+                        format!("the class base of the interface `{}`", script_type.name);
+                    return Err(self.refuse(base, &construct));
+                }
+                extends.push(self.lower_annotated_type_at(base_type, base, Some(base))?);
+            }
+        }
+        Ok((extends, first))
+    }
+
+    /// Adds to `properties` and `methods` the members of the interface
+    /// `script_type` that it inherits: each property of the checker's
+    /// declared type of the interface that is none of its own, of the
+    /// checker's type of it there (the bases' type arguments applied), and
+    /// the call signature where the interface declares none. A base's
+    /// method of more than one signature, or a call signature beside the
+    /// own one, is an overload set (row `overloads`), and a base's
+    /// construct signature is refused as an own one is (row
+    /// `construct-signatures`); a failure is located at the `extends`
+    /// clause `heritage`.
+    fn inherit_members(
+        &mut self,
+        script_type: &ScriptType,
+        heritage: Node,
+        properties: &mut BTreeMap<String, PropertySig>,
+        methods: &mut BTreeMap<String, MethodSig>,
+    ) -> Step<()> {
+        let declared = self.checker.get_declared_type_of_symbol(script_type.symbol);
+        let symbols = self.checker.get_properties_of_type(declared);
+        // The interface's type parameters, once for all its methods.
+        let interface_names: FxHashSet<String> = match &script_type.stub.kind {
+            TypeKind::Interface { generics, .. } => generics.names.iter().cloned().collect(),
+            _ => FxHashSet::default(),
+        };
+        for symbol in symbols.iter().copied() {
+            let (name, flags) = {
+                let data = self.checker.sym(symbol);
+                (data.name, data.flags)
+            };
+            // A member keyed by a symbol is no member a program names
+            // (row `symbols`); the global scope's iteration protocol has
+            // them.
+            if name.is_internal() {
+                continue;
+            }
+            let name = text_of(self.ast.names.text(&name));
+            if properties.contains_key(&name) || methods.contains_key(&name) {
+                continue;
+            }
+            if name == CALL_MEMBER {
+                return Err(self.refuse_call_member_name(heritage, script_type));
+            }
+            let member = self.checker.get_type_of_symbol(symbol);
+            let optional = flags.intersects(SymbolFlags::OPTIONAL);
+            if flags.intersects(SymbolFlags::METHOD) {
+                let without = self.checker.get_non_nullable_type(member);
+                let signatures = self
+                    .checker
+                    .get_signatures_of_type(without, SignatureKind::CALL);
+                let [signature] = *signatures else {
+                    let construct = format!(
+                        "the overloads of `{name}` that the interface `{}` inherits",
+                        script_type.name
+                    );
+                    return Err(self.refuse(heritage, &construct));
+                };
+                let member = format!("the method `{}`", super::members::shortened(&name));
+                let sig = self.inherited_method(
+                    script_type,
+                    &interface_names,
+                    heritage,
+                    (signature, &member),
+                    optional,
+                )?;
+                methods.insert(name, sig);
+            } else {
+                let ty = self.lower_annotated_type_at(member, heritage, None)?;
+                // An optional member's type is written without the
+                // `undefined` the checker adds.
+                let ty = if optional { without_undefined(ty) } else { ty };
+                properties.insert(
+                    name,
+                    PropertySig {
+                        ty,
+                        readonly: self.checker.is_readonly_symbol(symbol),
+                        optional,
+                        intrinsic: false,
+                        doc: None,
+                    },
+                );
+            }
+        }
+        // A construct signature is no member of the contract's interfaces
+        // (row `construct-signatures`), inherited or own.
+        if !self
+            .checker
+            .get_signatures_of_type(declared, SignatureKind::CONSTRUCT)
+            .is_empty()
+        {
+            let construct = format!(
+                "the construct signature that the interface `{}` inherits",
+                script_type.name
+            );
+            return Err(self.refuse(heritage, &construct));
+        }
+        let calls = self
+            .checker
+            .get_signatures_of_type(declared, SignatureKind::CALL);
+        match (&*calls, methods.contains_key(CALL_MEMBER)) {
+            // None, or the own one alone.
+            ([], _) | ([_], true) => {}
+            ([signature], false) => {
+                let sig = self.inherited_method(
+                    script_type,
+                    &interface_names,
+                    heritage,
+                    (*signature, "the call signature"),
+                    false,
+                )?;
+                methods.insert(CALL_MEMBER.to_string(), sig);
+            }
+            _ => {
+                let construct = format!(
+                    "the overloads of the call signature of the interface `{}`",
+                    script_type.name
+                );
+                return Err(self.refuse(heritage, &construct));
+            }
+        }
+        Ok(())
+    }
+
+    /// The method of the checker's `signature`, inherited by the interface
+    /// `script_type`: its type parameters (each renamed where the
+    /// interface has one of its name), parameters and return type as the
+    /// checker instantiates them for the interface. `member` names it in
+    /// a refusal ("the method `flat`", "the call signature").
+    fn inherited_method(
+        &mut self,
+        script_type: &ScriptType,
+        interface_names: &FxHashSet<String>,
+        heritage: Node,
+        (signature, member): (SignatureId, &str),
+        optional: bool,
+    ) -> Step<MethodSig> {
+        let (type_parameters, parameters, has_this) = {
+            let data = self.checker.sig(signature);
+            (
+                data.type_parameters.clone(),
+                data.parameters.clone(),
+                data.this_parameter.is_some(),
+            )
+        };
+        if has_this {
+            let construct = format!(
+                "{member} with a `this` parameter that the interface `{}` inherits",
+                script_type.name
+            );
+            return Err(self.refuse(heritage, &construct));
+        }
+        // The method's own type parameters: each by its own name where the
+        // interface has no type parameter of that name, else by a name no
+        // type parameter of the script, no other written name and none of
+        // the method's own has (`fresh_type_variable_name`), and so where
+        // a type variable the lowering bound before has it: an `infer`
+        // name is one type parameter for every instantiation of its
+        // conditional, so it may be named outside the method first. One
+        // bound inside the signature later avoids them (`inherited_names`).
+        let mut own_names = Vec::with_capacity(type_parameters.len());
+        for parameter in type_parameters.iter().copied() {
+            let symbol = self.checker.ty(parameter).symbol;
+            own_names.push(if symbol.is_nil() {
+                "T".to_string()
+            } else {
+                text_of(self.ast.names.text(&self.checker.sym(symbol).name))
+            });
+        }
+        let method_names: FxHashSet<String> = own_names.iter().cloned().collect();
+        let mut names = Vec::with_capacity(type_parameters.len());
+        for own in &own_names {
+            let name = if interface_names.contains(own) || self.generated_names.contains(own) {
+                self.fresh_type_variable_name(own, &method_names)
+            } else {
+                own.clone()
+            };
+            names.push(name);
+        }
+        let renames: Vec<(TypeId, String)> = type_parameters
+            .iter()
+            .copied()
+            .zip(names.iter().cloned())
+            .collect();
+        // A type parameter written by another name than its own: what is
+        // lowered of the signature names it so, and so is lowered with
+        // memos of its own (as `build_type_renaming` builds a declaration
+        // that renames a lifted parameter), never reused where the
+        // parameter has its own name, nor reusing a type lowered there.
+        let renamed = renames
+            .iter()
+            .zip(&own_names)
+            .any(|((_, name), own)| name != own);
+        let memos = renamed.then(|| {
+            (
+                std::mem::take(&mut self.lowered_types),
+                std::mem::take(&mut self.lowered_labels),
+                std::mem::take(&mut self.synthesized_by_type),
+            )
+        });
+        for (parameter, name) in &renames {
+            self.renamed_type_parameters
+                .insert(*parameter, name.clone());
+        }
+        // A mapped type's key or an `infer` name inside the signature
+        // avoids the method's type parameters (`binder_name`).
+        let outer_names =
+            std::mem::replace(&mut self.inherited_names, names.iter().cloned().collect());
+        let built = self
+            .inherited_signature(heritage, &type_parameters, &names, &parameters, signature)
+            .and_then(|built| {
+                match self
+                    .lower_part(|lowerer, walk| lowerer.lower_type_predicate(signature, 1, walk))
+                {
+                    Ok(predicate) => Ok((built, predicate)),
+                    Err(limit) => {
+                        let span = self.span(heritage)?;
+                        Err(Stop::Failed(limit.into_failure(Some(span))))
+                    }
+                }
+            });
+        self.inherited_names = outer_names;
+        for (parameter, _) in &renames {
+            self.renamed_type_parameters.remove(parameter);
+        }
+        if let Some((types, labels, synthesized)) = memos {
+            self.lowered_types = types;
+            self.lowered_labels = labels;
+            self.synthesized_by_type = synthesized;
+        }
+        let ((generics, params, ret), predicate) = built?;
+        let predicate = match predicate {
+            Some(predicate) => predicate,
+            // An assertion signature (CD-012) or a guard of `this`.
+            None => {
+                let construct = format!(
+                    "the assertion signature of {member} that the interface `{}` inherits",
+                    script_type.name
+                );
+                return Err(self.refuse(heritage, &construct));
+            }
+        };
+        Ok(MethodSig {
+            overloads: Vec::new(),
+            optional,
+            generics,
+            params,
+            ret,
+            predicate,
+            doc: None,
+        })
+    }
+
+    /// The type parameters (named `names`), parameters and return type of
+    /// an inherited method's `signature`, its type parameters renamed as
+    /// [`Self::inherited_method`] renames them.
+    fn inherited_signature(
+        &mut self,
+        heritage: Node,
+        type_parameters: &[TypeId],
+        names: &[String],
+        parameters: &[SymbolId],
+        signature: SignatureId,
+    ) -> Step<(GenericParameters, Vec<Param>, Type)> {
+        let ast = self.ast;
+        let mut generics = GenericParameters::default();
+        for (parameter, name) in type_parameters.iter().zip(names) {
+            let constraint = self.checker.get_constraint_of_type_parameter(*parameter);
+            if constraint.is_some() {
+                let bound = self.lower_annotated_type_at(constraint, heritage, None)?;
+                generics.constraints.insert(name.clone(), bound);
+            }
+            generics.names.push(name.clone());
+        }
+        let mut params = Vec::with_capacity(parameters.len());
+        for parameter in parameters.iter().copied() {
+            let (optional, rest) = match self.checker.sym(parameter).declarations.first() {
+                Some(declaration) => (
+                    declaration.question_token(ast).is_some()
+                        || declaration.initializer(ast).is_some(),
+                    declaration.dot_dot_dot_token(ast).is_some(),
+                ),
+                None => (false, false),
+            };
+            let name = text_of(self.ast.names.text(&self.checker.sym(parameter).name));
+            let declared = self.checker.get_type_of_symbol(parameter);
+            let ty = self.lower_annotated_type_at(declared, heritage, None)?;
+            // An optional parameter's type is written without the
+            // `undefined` the checker adds, as the contract's `optional`
+            // says it.
+            let ty = if optional { without_undefined(ty) } else { ty };
+            params.push(Param {
+                name,
+                ty,
+                default: None,
+                optional,
+                rest,
+            });
+        }
+        let return_type = self.checker.get_return_type_of_signature(signature);
+        let ret = self.lower_annotated_type_at(return_type, heritage, None)?;
+        Ok((generics, params, ret))
     }
 
     /// The refusal of a member named `@call`, the name the contract gives
@@ -1663,6 +2042,7 @@ impl Lowerer<'_, '_> {
             }
         };
         let sig = MethodSig {
+            overloads: Vec::new(),
             optional: member.question_token(ast).is_some(),
             generics: generics.clone(),
             params,
@@ -2118,18 +2498,23 @@ impl Lowerer<'_, '_> {
 }
 
 /// The type parameters `ty` names (`Type::TypeVar`), in the order it
-/// first names them. Iterative: a type nests as deep as its limits allow.
+/// first names them: not a mapped type's key or an `infer` name inside
+/// the type that binds it (CD-004, the validator's scopes). Iterative: a
+/// type nests as deep as its limits allow.
 fn type_variables(ty: &Type) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
-    let mut pending = vec![ty];
-    while let Some(ty) = pending.pop() {
+    let mut seen: FxHashSet<&str> = FxHashSet::default();
+    let mut binders = super::validate::Binders::default();
+    let mut pending = vec![(ty, 0)];
+    while let Some((ty, scope)) = pending.pop() {
         if let Type::TypeVar(name) = ty
-            && !names.contains(name)
+            && !binders.binds(scope, name)
+            && seen.insert(name.as_str())
         {
             names.push(name.clone());
         }
         let mut children = Vec::new();
-        submilli_tsc_contract::type_size::for_each_child(ty, |child| children.push(child));
+        binders.push_children(ty, scope, &mut children);
         pending.extend(children.into_iter().rev());
     }
     names

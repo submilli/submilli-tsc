@@ -8,7 +8,7 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 
 use submilli_tsc_contract::compiler_error::{CompilerFailure, CompilerStage};
-use submilli_tsc_contract::{ObjectField, Type};
+use submilli_tsc_contract::{IndexSignature, ObjectField, Type};
 
 use super::render::deeper;
 
@@ -103,18 +103,27 @@ pub(super) fn same(
                     (None, None) => true,
                     (Some(predicate), Some(carried)) => {
                         predicate.parameter_index == carried.parameter_index
+                            && predicate.kind == carried.kind
                             && one(&predicate.asserted_type, &carried.asserted_type)?
                     }
                     _ => false,
                 }
         }
         (
-            Type::Object { fields, index },
+            Type::Object {
+                fields,
+                index,
+                more_indexes,
+            },
             Type::Object {
                 fields: carried_fields,
                 index: carried_index,
+                more_indexes: carried_more_indexes,
             },
         ) => {
+            if more_indexes.len() != carried_more_indexes.len() {
+                return Ok(false);
+            }
             if fields.len() != carried_fields.len() {
                 return Ok(false);
             }
@@ -126,17 +135,89 @@ pub(super) fn same(
                     return Ok(false);
                 }
             }
-            match (index, carried_index) {
-                (None, None) => true,
-                (Some(index), Some(carried)) => {
+            let same_index = |index: &IndexSignature, carried: &IndexSignature| {
+                Ok::<bool, CompilerFailure>(
                     index.string_keyof_includes_number == carried.string_keyof_includes_number
                         && index.readonly == carried.readonly
                         && one(&index.key, &carried.key)?
-                        && one(&index.value, &carried.value)?
-                }
+                        && one(&index.value, &carried.value)?,
+                )
+            };
+            let first = match (index, carried_index) {
+                (None, None) => true,
+                (Some(index), Some(carried)) => same_index(index, carried)?,
                 _ => false,
+            };
+            if !first {
+                return Ok(false);
             }
+            for (index, carried) in more_indexes.iter().zip(carried_more_indexes) {
+                if !same_index(index, carried)? {
+                    return Ok(false);
+                }
+            }
+            true
         }
+        // A mapped type's key and a conditional type's `infer` names are
+        // bound inside it. A declaration whose type parameter has the
+        // same name (the contract rules it out) is compared as different,
+        // which writes the body the reference carries instead.
+        (
+            Type::Mapped {
+                key,
+                constraint,
+                name,
+                template,
+                optional,
+                readonly,
+            },
+            Type::Mapped {
+                key: carried_key,
+                constraint: carried_constraint,
+                name: carried_name,
+                template: carried_template,
+                optional: carried_optional,
+                readonly: carried_readonly,
+            },
+        ) => {
+            key == carried_key
+                && !bindings.contains_key(key.as_str())
+                && optional == carried_optional
+                && readonly == carried_readonly
+                && one(constraint, carried_constraint)?
+                && match (name, carried_name) {
+                    (None, None) => true,
+                    (Some(name), Some(carried)) => one(name, carried)?,
+                    _ => false,
+                }
+                && one(template, carried_template)?
+        }
+        (
+            Type::Conditional {
+                check,
+                extends,
+                infers,
+                true_ty,
+                false_ty,
+            },
+            Type::Conditional {
+                check: carried_check,
+                extends: carried_extends,
+                infers: carried_infers,
+                true_ty: carried_true,
+                false_ty: carried_false,
+            },
+        ) => {
+            infers == carried_infers
+                && !infers
+                    .iter()
+                    .any(|name| bindings.contains_key(name.as_str()))
+                && one(check, carried_check)?
+                && one(extends, carried_extends)?
+                && one(true_ty, carried_true)?
+                && one(false_ty, carried_false)?
+        }
+        (Type::Intersection(members), Type::Intersection(carried)) => all(members, carried)?,
         (Type::Array(element), Type::Array(carried))
         | (Type::Readonly(element), Type::Readonly(carried))
         | (Type::KeyOf(element), Type::KeyOf(carried)) => one(element, carried)?,

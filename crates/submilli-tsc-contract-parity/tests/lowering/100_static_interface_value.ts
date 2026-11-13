@@ -1,11 +1,11 @@
 // result: 0
 // TypeScript's types are structural: a function of the script is a
-// `BooleanConstructor`, whose one member is its call signature, and a
-// call of the value calls the function, wherever the value moved: an
+// `BooleanConstructor`, whose one member is its call signature, and a call
+// of the value calls the function, wherever the value moved: an
 // initializer, an argument, a result, an assignment, a type argument, a
-// bound and its own type argument, and through a function type. Upstream
-// defect, row `static-interface-value`: the back end keeps no value of
-// such a type and calls the built-in `Boolean`, which gives true.
+// bound and its own type argument, and through a function type. The back
+// end called the built-in `Boolean` (true) until `b13b1727` (row
+// `static-interface-value`, SUB-2252).
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {

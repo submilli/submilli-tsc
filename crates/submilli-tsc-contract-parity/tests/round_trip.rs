@@ -72,6 +72,35 @@ fn added_at_the_pin(typed_ast: &up::TypedAst) -> Vec<&'static str> {
                 .iter()
                 .any(|function| !function.generics.constraints.is_empty()),
         ),
+        // The re-pin to `b13b1727` (D-221).
+        ("Type::Mapped", printed.contains("Mapped {")),
+        ("Type::Conditional", printed.contains("Conditional {")),
+        ("Type::Intersection", printed.contains("Intersection(")),
+        ("more_indexes", printed.contains("more_indexes: [Index")),
+        (
+            "TypedInterfaceDecl::extends",
+            typed_ast.types.iter().any(|declaration| {
+                matches!(declaration, up::TypedTypeDecl::Interface(interface) if !interface.extends.is_empty())
+            }),
+        ),
+        (
+            "PredicateKind::Asserts",
+            printed.contains("kind: Asserts") || printed.contains("kind: AssertsTruthy"),
+        ),
+        (
+            "TypedArrayElement::Spread in authored_arguments",
+            typed_ast
+                .authored_arguments
+                .values()
+                .flatten()
+                .any(|element| matches!(element, up::TypedArrayElement::Spread(_))),
+        ),
+        (
+            "TypedClassDecl::generics",
+            typed_ast.types.iter().any(|declaration| {
+                matches!(declaration, up::TypedTypeDecl::Class(class) if !class.generics.is_empty())
+            }),
+        ),
     ] {
         if present {
             found.push(label);
@@ -103,9 +132,14 @@ fn typed_asts_and_diagnostics_of_upstreams_fixtures_round_trip() {
         with_statements > 500,
         "only {with_statements} typed ASTs with statements"
     );
+    // Upstream's own front end writes no `Type::Mapped` or
+    // `Type::Conditional` at `b13b1727` (CD-004 has it lower neither), so
+    // its fixtures reach every addition but those two, which
+    // `tests/surface.rs` converts from types of ours
+    // (`the_types_of_the_new_pin_behave_as_upstreams`).
     assert_eq!(
         added.len(),
-        11,
+        17,
         "fixtures reach only these additions of the pin: {added:?}"
     );
 }

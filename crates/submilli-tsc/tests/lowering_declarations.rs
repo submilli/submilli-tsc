@@ -92,6 +92,7 @@ fn optional(ty: Type) -> ObjectField {
 
 fn object(fields: Vec<(&str, ObjectField)>) -> Type {
     Type::Object {
+        more_indexes: Vec::new(),
         fields: fields
             .into_iter()
             .map(|(name, field)| (name.to_string(), field))
@@ -584,13 +585,176 @@ fn a_type_declared_in_a_generic_function_lifts_its_functions_type_parameters() {
 // What is still refused
 // ---------------------------------------------------------------------
 
+/// The runtime test of the interface reference `key` in `typed_ast`.
+fn interface_test<'t>(typed_ast: &'t TypedAst, key: &Type) -> &'t InterfaceNarrowingTest {
+    match typed_ast.runtime_type_tests.get(key) {
+        Some(FieldNarrowingTest::Interface(test)) => test,
+        _ => panic!("no test of {key}: {:#?}", typed_ast.runtime_type_tests),
+    }
+}
+
+/// The names and types of a runtime test's members.
+fn member_types(test: &InterfaceNarrowingTest) -> Vec<(&str, &Type)> {
+    test.members
+        .iter()
+        .map(|(name, member)| (name.as_str(), &member.ty))
+        .collect()
+}
+
 #[test]
-fn an_interface_that_extends_another_waits_for_cd_005() {
-    let source = "interface A {\n  a: number;\n}\ninterface B extends A {\n  b: string;\n}\nfunction f(x: B): void {}\n";
+fn an_interface_that_extends_another_keeps_its_bases_and_inherits_their_members() {
+    // CD-005 (D-220): the bases as written, in the interface's own type
+    // parameters; the declaration's own members in `members`, every
+    // property in `property_names`; the entry (here its runtime test at
+    // `B<number>`) with every member TypeScript resolves.
+    let source = "interface A<T> {\n  a: T;\n  m(x: T): T;\n}\ninterface B<U> extends A<U[]> {\n  b: U;\n}\nfunction f(x: B<number>): B<number> {\n  return x;\n}\n";
+    let typed_ast = lowered(source);
+    let b = interface_declaration(&typed_ast, "B");
+    assert_eq!(b.extends, [interface("A", vec![array_of(var("U"))])]);
+    assert_eq!(b.generics.names, ["U"]);
     assert_eq!(
-        refused(source),
-        [not_lowered("the inheritance of the interface `B`")]
+        b.members
+            .iter()
+            .map(|member| match member {
+                TypedInterfaceMember::Property { name, .. }
+                | TypedInterfaceMember::Method { name, .. } => name.name.as_str(),
+            })
+            .collect::<Vec<_>>(),
+        ["b"]
     );
+    assert_eq!(
+        b.property_names
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["a", "b"]
+    );
+    assert!(interface_declaration(&typed_ast, "A").extends.is_empty());
+    let test = interface_test(&typed_ast, &interface("B", vec![Type::Number]));
+    let m = Type::Function {
+        params: vec![array_of(Type::Number)],
+        optional: 0,
+        ret: Box::new(array_of(Type::Number)),
+        predicate: None,
+        has_rest: false,
+    };
+    assert_eq!(
+        member_types(test),
+        [
+            ("a", &array_of(Type::Number)),
+            ("b", &Type::Number),
+            ("m", &m)
+        ]
+    );
+    assert_eq!(
+        test.methods.iter().map(String::as_str).collect::<Vec<_>>(),
+        ["m"]
+    );
+}
+
+#[test]
+fn an_own_member_overrides_an_inherited_one_and_two_bases_give_one() {
+    // `resolveObjectTypeMembers`: an own member of a name hides the
+    // base's; a member both bases declare (TypeScript requires them to
+    // agree, TS2320) is the interface's once; an index signature and a
+    // generic method are inherited.
+    let source = "interface A {\n  a: number;\n  m<U>(x: U): U;\n  [k: string]: unknown;\n}\ninterface Over extends A {\n  a: 1;\n}\ninterface O1 {\n  x: number;\n  f(): void;\n}\ninterface O2 {\n  x: number;\n  f(): void;\n}\ninterface Two extends O1, O2 {\n  y: number;\n}\nfunction f(o: Over, t: Two): Two {\n  return t;\n}\nfunction g(o: Over): Over {\n  return o;\n}\n";
+    let typed_ast = lowered(source);
+    let over = interface_test(&typed_ast, &interface("Over", Vec::new()));
+    assert_eq!(
+        member_types(over),
+        [("a", &Type::NumberLiteral(LiteralF64(1.0)))]
+    );
+    assert_eq!(over.methods.iter().collect::<Vec<_>>(), ["m"]);
+    assert_eq!(
+        over.index
+            .as_ref()
+            .map(|index| (&*index.key, &*index.value)),
+        Some((&Type::String, &Type::Unknown))
+    );
+    let over_declaration = interface_declaration(&typed_ast, "Over");
+    assert!(over_declaration.index.is_some(), "{over_declaration:#?}");
+    let two = interface_test(&typed_ast, &interface("Two", Vec::new()));
+    assert_eq!(
+        two.members.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["f", "x", "y"]
+    );
+    assert_eq!(
+        interface_declaration(&typed_ast, "Two").extends,
+        [interface("O1", Vec::new()), interface("O2", Vec::new())]
+    );
+}
+
+#[test]
+fn a_base_may_be_an_alias_of_an_object_type_a_utility_type_or_a_call_signature() {
+    // TypeScript's bases are any object type of statically known members
+    // (D-220): an alias, written back as its label, `Partial<Q>`, and an
+    // interface whose call signature is inherited as `@call`.
+    let source = "type P = { p: number };\ninterface Q extends P {\n  q: string;\n}\ninterface R extends Partial<Q> {\n  r: boolean;\n}\ninterface Cb {\n  (x: number): string;\n}\ninterface D extends Cb {\n  d: number;\n}\nfunction f(q: Q, r: R, d: D): D {\n  return d;\n}\nfunction g(q: Q): Q {\n  return q;\n}\nfunction h(r: R): R {\n  return r;\n}\n";
+    let typed_ast = lowered(source);
+    let p_body = object(vec![("p", field(Type::Number))]);
+    assert_eq!(
+        interface_declaration(&typed_ast, "Q").extends,
+        [alias("P", Vec::new(), p_body)]
+    );
+    let [Type::Alias { name, args, .. }] =
+        interface_declaration(&typed_ast, "R").extends.as_slice()
+    else {
+        panic!("{:#?}", interface_declaration(&typed_ast, "R"));
+    };
+    assert_eq!(
+        (name.as_str(), args.as_slice()),
+        ("Partial", &[interface("Q", Vec::new())][..])
+    );
+    assert_eq!(
+        member_types(interface_test(&typed_ast, &interface("Q", Vec::new()))),
+        [("p", &Type::Number), ("q", &Type::String)]
+    );
+    let r = interface_test(&typed_ast, &interface("R", Vec::new()));
+    assert_eq!(
+        r.members
+            .iter()
+            .map(|(name, member)| (name.as_str(), member.optional))
+            .collect::<Vec<_>>(),
+        [("p", true), ("q", true), ("r", false)]
+    );
+    let d = interface_test(&typed_ast, &interface("D", Vec::new()));
+    assert_eq!(
+        d.methods.iter().map(String::as_str).collect::<Vec<_>>(),
+        ["@call"]
+    );
+}
+
+#[test]
+fn a_base_the_contract_does_not_hold_is_refused_at_it() {
+    // A class base is INT-006's (D-220); a construct signature is no
+    // member of the contract's interfaces, inherited (here from the
+    // global scope's `RegExpConstructor`) or own (row
+    // `construct-signatures`). An inherited overload set is
+    // `lowering_global_scope.rs`'s (a caller's method of two signatures).
+    for (source, construct) in [
+        (
+            "interface S extends Error {\n  code: number;\n}\nfunction f(s: S): void {}\n",
+            "the class base of the interface `S`",
+        ),
+        (
+            "interface Made extends RegExpConstructor {}\nfunction f(m: Made): void {}\n",
+            "the construct signature that the interface `Made` inherits",
+        ),
+        // The global scope's `Array#flat` has a `this` parameter (a
+        // function type with one is INT-006's): every interface that
+        // extends `Array<T>` or `ReadonlyArray<T>` is refused until then.
+        (
+            "interface A2 extends Array<number> {\n  readonly tag?: number;\n}\nfunction f(s: A2): void {}\n",
+            "the method `flat` with a `this` parameter that the interface `A2` inherits",
+        ),
+        (
+            "interface R2 extends ReadonlyArray<string> {}\nfunction f(s: R2): void {}\n",
+            "the method `flat` with a `this` parameter that the interface `R2` inherits",
+        ),
+    ] {
+        assert_eq!(refused(source), [not_lowered(construct)], "{source}");
+    }
 }
 
 #[test]
@@ -703,10 +867,6 @@ fn an_interface_member_outside_the_contract_is_refused_at_it() {
         (
             "interface I {\n  (a: number): number;\n  (a: string): string;\n}\nfunction f(x: I): void {}\n",
             "the overloads of the call signature of the interface `I`",
-        ),
-        (
-            "interface I {\n  [key: string]: string | number;\n  [index: number]: number;\n}\nfunction f(x: I): void {}\n",
-            "the index signatures of the interface `I`",
         ),
         (
             "interface I {\n  m(this: I): void;\n}\nfunction f(x: I): void {}\n",
@@ -943,14 +1103,14 @@ fn a_lifted_parameter_that_the_declarations_own_shadows_has_a_name_of_its_own() 
 #[test]
 fn which_declarations_are_refused_does_not_depend_on_their_order() {
     let a = "interface A {\n  b: B;\n}\n";
-    let b = "interface B extends Object {}\n";
+    let b = "interface B {\n  new (): number;\n}\n";
     // A use of `A` whose initializer is no construct of the subset: its
     // statement stops at `A`'s type, refused with `B`, in either order.
     let uses = "function f(x: A): number {\n  const a: A = 1 as unknown as A;\n  return 1;\n}\n";
     let first = refused(&format!("{a}{b}{uses}"));
     let second = refused(&format!("{b}{a}{uses}"));
     assert_eq!(first, second);
-    assert_eq!(first, [not_lowered("the inheritance of the interface `B`")]);
+    assert_eq!(first, [not_lowered("a `ConstructSignature`")]);
 }
 
 #[test]
@@ -1287,12 +1447,11 @@ fn an_enum_that_code_before_it_may_read_through_a_function_is_refused_there() {
 #[test]
 fn a_declarations_own_error_is_reported_whichever_of_a_component_comes_first() {
     // `X` and `Y` name each other; each has an error of its own.
-    let base = "interface Base {\n  a: number;\n}\n";
     let x = "interface X {\n  y: Y | null;\n  bad: <U>(x: U) => U;\n}\n";
-    let y = "interface Y extends Base {\n  x: X | null;\n}\n";
+    let y = "interface Y {\n  x: X | null;\n  new (): number;\n}\n";
     let main = "function main(): number {\n  return 1;\n}\n";
-    let first = refused(&format!("{base}{x}{y}{main}"));
-    let mut second = refused(&format!("{base}{y}{x}{main}"));
+    let first = refused(&format!("{x}{y}{main}"));
+    let mut second = refused(&format!("{y}{x}{main}"));
     let mut sorted = first.clone();
     sorted.sort();
     second.sort();
@@ -1382,11 +1541,8 @@ fn declarations_that_name_each_other_and_are_refused_give_one_error() {
     // `I` and `J` name each other, so `I` is built first, at `J`'s stub;
     // `J` is refused, and so is `I` after it. A use of `J` is no error of
     // its own.
-    let source = "interface I {\n  j: J | null;\n}\ninterface J extends Object {\n  i: I;\n  a: number;\n}\nfunction f(x: J): number {\n  return x.a;\n}\nfunction g(y: I): number {\n  return 1;\n}\n";
-    assert_eq!(
-        refused(source),
-        [not_lowered("the inheritance of the interface `J`")]
-    );
+    let source = "interface I {\n  j: J | null;\n}\ninterface J {\n  i: I;\n  a: number;\n  new (): number;\n}\nfunction f(x: J): number {\n  return x.a;\n}\nfunction g(y: I): number {\n  return 1;\n}\n";
+    assert_eq!(refused(source), [not_lowered("a `ConstructSignature`")]);
 }
 
 // ---------------------------------------------------------------------
@@ -1562,7 +1718,7 @@ fn an_alias_applied_where_its_union_was_made_elsewhere_names_no_parameter_of_the
 
 #[test]
 fn an_alias_on_a_cycle_whose_body_has_no_lowering_is_the_one_error() {
-    let source = "interface C {\n  r: D | null;\n  q: number;\n}\ntype D = { f0: Bad } | number;\ntype Bad = { [k: string]: number; [k: number]: 1 } | C;\nfunction main(): number {\n  return 1;\n}\n";
+    let source = "interface C {\n  r: D | null;\n  q: number;\n}\ntype D = { f0: Bad } | number;\ntype Bad = { c: new () => number } | C;\nfunction main(): number {\n  return 1;\n}\n";
     let messages = refused(source);
     assert_eq!(messages.len(), 1, "{messages:#?}");
 }
@@ -1850,4 +2006,185 @@ fn a_property_read_through_a_generic_interface_at_a_type_parameter_lowers() {
         .collect();
     assert_eq!(reads.len(), 2, "{reads:#?}");
     assert!(reads.contains(&Type::Number) && reads.contains(&Type::TypeVar("U".to_string())));
+}
+
+#[test]
+fn an_interfaces_test_has_each_of_its_index_signatures() {
+    // CD-013: the runtime test of an interface of a `string` and a
+    // `number` signature of different values holds both.
+    let source = "interface Table {\n  [name: string]: number | string;\n  [index: number]: number;\n}\nfunction f(t: Table): Table {\n  return t;\n}\n";
+    let typed_ast = lowered(source);
+    let test = interface_test(&typed_ast, &interface("Table", Vec::new()));
+    let keys = |test: &InterfaceNarrowingTest| {
+        test.index
+            .iter()
+            .chain(&test.more_indexes)
+            .map(|index| ((*index.key).clone(), (*index.value).clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        keys(test),
+        [
+            (Type::String, Type::Union(vec![Type::Number, Type::String])),
+            (Type::Number, Type::Number)
+        ]
+    );
+    let declaration = interface_declaration(&typed_ast, "Table");
+    assert_eq!(declaration.more_indexes.len(), 1, "{declaration:#?}");
+}
+
+#[test]
+fn an_interfaces_declaration_stores_its_index_signatures_as_its_test_does() {
+    // An inherited mapped signature (`Record`'s, of no declaration) and an
+    // own one: with every one's `keyof` flag the interface's, the
+    // declaration stores them in `split_index_signatures`' order, the
+    // runtime test's.
+    let source = "interface I extends Record<`a${string}`, number> {\n  readonly [k: number]: string;\n}\nfunction f(i: I): I {\n  return i;\n}\n";
+    let typed_ast = lowered(source);
+    let test = interface_test(&typed_ast, &interface("I", Vec::new()));
+    let declaration = interface_declaration(&typed_ast, "I");
+    let stored = |index: &Option<IndexSignature>, more: &[IndexSignature]| {
+        index.iter().chain(more).cloned().collect::<Vec<_>>()
+    };
+    let declared = stored(&declaration.index, &declaration.more_indexes);
+    assert_eq!(declared.len(), 2, "{declaration:#?}");
+    assert!(
+        declared
+            .iter()
+            .all(|index| index.string_keyof_includes_number)
+    );
+    let (index, more) = submilli_tsc_contract::split_index_signatures(declared.clone());
+    assert_eq!(stored(&index, &more), declared);
+    assert_eq!(stored(&test.index, &test.more_indexes), declared);
+}
+
+#[test]
+fn an_instances_index_signatures_are_the_declarations_of_their_keys() {
+    // `G<string>`'s test reads each signature of the instance: an own
+    // `string` and `readonly number` one and `Record`'s template one,
+    // whose `keyof` flags the instance and the declaration store apart.
+    // Each keeps its own key, value and `readonly`, whatever the order.
+    let source = "interface G<T> extends Record<`a${string}`, T> {\n  [k: string]: unknown;\n  readonly [k: number]: number;\n}\nfunction f(g: G<string>): G<string> {\n  return g;\n}\n";
+    let typed_ast = lowered(source);
+    let test = interface_test(&typed_ast, &interface("G", vec![Type::String]));
+    let mut signatures: Vec<(Type, Type, bool)> = test
+        .index
+        .iter()
+        .chain(&test.more_indexes)
+        .map(|index| ((*index.key).clone(), (*index.value).clone(), index.readonly))
+        .collect();
+    assert_eq!(*test.index.as_ref().unwrap().key, Type::String, "{test:#?}");
+    signatures.sort();
+    let template = Type::TemplateLiteral {
+        parts: vec!["a".to_string(), String::new()],
+        substitutions: vec![Type::String],
+    };
+    assert_eq!(
+        signatures,
+        [
+            (Type::Number, Type::Number, true),
+            (Type::String, Type::Unknown, false),
+            (template, Type::String, false),
+        ]
+    );
+}
+
+#[test]
+fn a_call_signature_inherited_from_an_alias_is_called_through_the_interfaces() {
+    // `G extends F`, an alias of a function type: the call is of `G`'s
+    // `@call`, which its entry holds.
+    let source = "type F = (x: number) => number;\ninterface G extends F {}\nfunction k(f: G): number {\n  return f(1);\n}\n";
+    let typed_ast = lowered(source);
+    let kinds: Vec<TypedExprKind> = expressions(&typed_ast)
+        .into_iter()
+        .map(|(kind, _)| kind)
+        .collect();
+    assert!(
+        kinds.iter().any(|kind| matches!(
+            kind,
+            TypedExprKind::MethodCall { iface, name, .. }
+                if *iface == main_name("G") && name.name == "@call"
+        )),
+        "{kinds:#?}"
+    );
+}
+
+#[test]
+fn a_member_inherited_from_a_base_that_is_no_interface_is_the_interfaces() {
+    // A base that is an alias of an object type, `Pick<…>` or an
+    // intersection gives the interface members whose declarations are no
+    // interface's: read and called through the interface's own entry,
+    // which holds them (CD-005).
+    for (source, iface) in [
+        (
+            "type O = { x: number };\ninterface I extends O {\n  z: boolean;\n}\nfunction f(i: I): number {\n  return i.x;\n}\n",
+            "I",
+        ),
+        (
+            "interface A {\n  x: number;\n  y: string;\n}\ninterface I extends Pick<A, \"x\"> {}\nfunction f(i: I): number {\n  return i.x;\n}\n",
+            "I",
+        ),
+        (
+            "interface A {\n  x: number;\n}\ninterface B {\n  y: string;\n}\ntype AB = A & B;\ninterface I extends AB {}\nfunction f(i: I): number {\n  return i.x;\n}\n",
+            "I",
+        ),
+    ] {
+        let typed_ast = lowered(source);
+        let kinds: Vec<TypedExprKind> = expressions(&typed_ast)
+            .into_iter()
+            .map(|(kind, _)| kind)
+            .collect();
+        assert!(
+            kinds.iter().any(|kind| matches!(
+                kind,
+                TypedExprKind::FieldAccess { name, .. } if name.name == "x"
+            ) || matches!(
+                kind,
+                TypedExprKind::InterfacePropertyAccess { iface: owner, name, .. }
+                    if *owner == main_name(iface) && name.name == "x"
+            )),
+            "{source}\n{kinds:#?}"
+        );
+    }
+    // A method, and a call signature from a type literal.
+    let source = "type M = { m(): number };\ninterface J extends M {}\nfunction f(j: J): number {\n  return j.m();\n}\ntype T1 = { (x: number): number };\ninterface K extends T1 {}\nfunction g(k: K): number {\n  return k(1);\n}\n";
+    let typed_ast = lowered(source);
+    let calls: Vec<(String, String)> = expressions(&typed_ast)
+        .into_iter()
+        .filter_map(|(kind, _)| match kind {
+            TypedExprKind::MethodCall { iface, name, .. } => {
+                Some((iface.as_str().to_string(), name.name))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            ("main#J".to_string(), "m".to_string()),
+            ("main#K".to_string(), "@call".to_string())
+        ]
+    );
+}
+
+#[test]
+fn an_interfaces_string_signature_reads_numbers_too_wherever_it_comes_from() {
+    // `keyof I` of an interface with a `string` signature is `string |
+    // number`, also when the signature comes from `Record<string, V>`,
+    // whose own `keyof` is `string`; the base, which the contract names
+    // nowhere (`Record` is the internal file's), is its object type.
+    let source = "interface I extends Record<string, number> {\n  a: number;\n}\nfunction f(i: I): I {\n  return i;\n}\n";
+    let typed_ast = lowered(source);
+    let declaration = interface_declaration(&typed_ast, "I");
+    assert!(
+        declaration
+            .index
+            .as_ref()
+            .is_some_and(|index| index.string_keyof_includes_number),
+        "{declaration:#?}"
+    );
+    assert!(
+        matches!(declaration.extends.as_slice(), [Type::Object { .. }]),
+        "{declaration:#?}"
+    );
 }

@@ -183,7 +183,15 @@ fn console_log_is_a_method_call_of_the_declaring_interface_with_its_arguments_pa
         ]
     );
     // The written arguments are the call's authored ones.
-    assert_eq!(typed_ast.authored_call_arguments(call_span), Some(&written));
+    let written: Vec<TypedArrayElement> = written
+        .iter()
+        .copied()
+        .map(TypedArrayElement::Value)
+        .collect();
+    assert_eq!(
+        typed_ast.authored_call_arguments(call_span),
+        Some(written.as_slice())
+    );
     // The array's shape, and nothing else.
     assert_eq!(typed_ast.shapes, [Shape::Array(Box::new(Type::Unknown))]);
 }
@@ -351,7 +359,10 @@ fn an_omitted_argument_is_its_parameters_default_and_the_written_ones_are_kept()
     // argument records none.
     let authored = typed_ast.authored_call_arguments(*first).unwrap();
     assert_eq!(authored.len(), 1);
-    assert_eq!(at(&typed_ast, authored[0]).kind, TypedExprKind::Number(1.0));
+    assert_eq!(
+        at(&typed_ast, authored[0].expr_id()).kind,
+        TypedExprKind::Number(1.0)
+    );
     assert_eq!(slice.len(), 2);
     assert_eq!(typed_ast.authored_call_arguments(*second), None);
     // `toString()`: the radix, and no authored argument.
@@ -362,7 +373,7 @@ fn an_omitted_argument_is_its_parameters_default_and_the_written_ones_are_kept()
         (&radix.kind, &radix.ty),
         (&TypedExprKind::Number(10.0), &Type::Number)
     );
-    assert_eq!(typed_ast.authored_call_arguments(*third), Some(&Vec::new()));
+    assert_eq!(typed_ast.authored_call_arguments(*third), Some(&[][..]));
 }
 
 #[test]
@@ -569,7 +580,7 @@ fn a_method_whose_parameter_sits_in_the_erased_slot_boxes_its_argument() {
     );
     assert_eq!(
         typed_ast.authored_call_arguments(span_of(source, "String()")),
-        Some(&Vec::new())
+        Some(&[][..])
     );
 }
 
@@ -1511,6 +1522,7 @@ fn function_of(
 
 fn method(params: Vec<Param>, ret: Type) -> MethodSig {
     MethodSig {
+        overloads: Vec::new(),
         optional: false,
         generics: GenericParameters::default(),
         params,
@@ -1532,6 +1544,8 @@ fn interface(
             mangled_name: kit_name(name),
             declaration_span: Span::at(FileId(0)),
             kind: TypeKind::Interface {
+                extends: Vec::new(),
+                more_indexes: Vec::new(),
                 generics: GenericParameters::default(),
                 methods: methods
                     .into_iter()
@@ -1611,6 +1625,7 @@ fn wide_object(extra: Option<Type>) -> Type {
         method: false,
     };
     Type::Object {
+        more_indexes: Vec::new(),
         fields: (0..300)
             .map(|index| (format!("field{index}"), field(Type::Number)))
             .chain(extra.map(|ty| ("extra".to_string(), field(ty))))
@@ -1752,6 +1767,7 @@ fn kit() -> PackageDeclaration {
             vec![Param::new("x", Type::Unknown)],
             Type::Boolean,
             Some(TypePredicate {
+                kind: submilli_tsc_contract::PredicateKind::Guard,
                 parameter_index: 0,
                 asserted_type: Type::String,
             }),
@@ -1957,6 +1973,7 @@ fn kit_named_types() -> Vec<(String, ValueSymbol)> {
             vec![Param::rest(
                 "xs",
                 array_of(Type::Object {
+                    more_indexes: Vec::new(),
                     fields: [(
                         "list".to_string(),
                         submilli_tsc_contract::ObjectField {
@@ -1978,6 +1995,7 @@ fn kit_named_types() -> Vec<(String, ValueSymbol)> {
             vec![Param::rest(
                 "xs",
                 array_of(Type::Object {
+                    more_indexes: Vec::new(),
                     fields: std::collections::BTreeMap::new(),
                     index: Some(submilli_tsc_contract::IndexSignature {
                         string_keyof_includes_number: false,
@@ -2034,6 +2052,7 @@ fn kit_types() -> Vec<(String, TypeSymbol)> {
     };
     let guard = MethodSig {
         predicate: Some(TypePredicate {
+            kind: submilli_tsc_contract::PredicateKind::Guard,
             parameter_index: 0,
             asserted_type: Type::String,
         }),
@@ -3195,6 +3214,7 @@ fn member_types() -> Vec<(&'static str, Type, bool)> {
         optional: 0,
         ret: Box::new(Type::Boolean),
         predicate: Some(Box::new(TypePredicate {
+            kind: submilli_tsc_contract::PredicateKind::Guard,
             parameter_index: 0,
             asserted_type: Type::String,
         })),
@@ -3899,4 +3919,195 @@ fn a_member_a_type_has_from_its_base_types_is_the_bases() {
             "{source}"
         );
     }
+}
+
+// ---------------------------------------------------------------------
+// INT-017: a caller's interfaces with bases and overloads
+// ---------------------------------------------------------------------
+
+/// The typed AST and the messages of the diagnostics of `source` inferred
+/// with the runtime's declarations and `package`.
+fn with_package(source: &str, package: PackageDeclaration) -> (TypedAst, Vec<String>) {
+    let (tree, diagnostics) = SyntaxTree::parse(source, FILE).unwrap();
+    assert_eq!(diagnostics, []);
+    let all: Vec<PackageDeclaration> = runtime().into_iter().chain([package]).collect();
+    let refs: Vec<&PackageDeclaration> = all.iter().collect();
+    let (typed_ast, diagnostics) =
+        infer_with_transitive_checked(source, "main", &tree, &refs, &[]).unwrap();
+    let messages = diagnostics
+        .into_iter()
+        .map(|diagnostic| diagnostic.message)
+        .collect();
+    (typed_ast, messages)
+}
+
+/// `@acme/kit` with `A { a }`, `B extends A { a, b }` (the members
+/// TypeScript resolves, CD-005), and `Over`, whose `m` has two
+/// signatures (`MethodSig::overloads`).
+fn kit_with_bases() -> PackageDeclaration {
+    let mut package = PackageDeclaration::with_package(KIT);
+    let (b_name, mut b) = interface(
+        "B",
+        Vec::new(),
+        vec![("a", Type::Number), ("b", Type::String)],
+    );
+    if let TypeKind::Interface { extends, .. } = &mut b.kind {
+        *extends = vec![interface_ref("A")];
+    }
+    let mut over = method(vec![Param::new("x", Type::Number)], Type::Number);
+    over.overloads.push(submilli_tsc_contract::MethodOverload {
+        generics: GenericParameters::default(),
+        params: vec![Param::new("x", Type::String)],
+        ret: Type::String,
+        predicate: None,
+    });
+    // `m(x: number): number; m<T>(x: T): T`: its second signature generic.
+    let mut mixed = method(vec![Param::new("x", Type::Number)], Type::Number);
+    mixed.overloads.push(submilli_tsc_contract::MethodOverload {
+        generics: GenericParameters::unconstrained(vec!["T".to_string()]),
+        params: vec![Param::new("x", Type::TypeVar("T".to_string()))],
+        ret: Type::TypeVar("T".to_string()),
+        predicate: None,
+    });
+    // `check(x: unknown): asserts x is string` (CD-012).
+    let mut check = method(vec![Param::new("x", Type::Unknown)], Type::Void);
+    check.predicate = Some(submilli_tsc_contract::TypePredicate {
+        parameter_index: 0,
+        asserted_type: Type::String,
+        kind: submilli_tsc_contract::PredicateKind::Asserts,
+    });
+    package.types.extend([
+        interface("A", Vec::new(), vec![("a", Type::Number)]),
+        (b_name, b),
+        interface("Over", vec![("m", over)], Vec::new()),
+        interface("Mixed", vec![("m", mixed)], vec![("p", Type::Number)]),
+        interface("Check", vec![("check", check)], Vec::new()),
+    ]);
+    package
+}
+
+#[test]
+fn a_callers_interface_extends_its_bases_for_the_checker() {
+    // The renderer writes `B`'s base, so the checker's `B` is an `A`: a
+    // `B` is assignable where an `A` is, its member reads, and a script's
+    // interface extends a caller's.
+    let source = format!(
+        "{IMPORT}interface C extends kit.B {{\n  c: boolean;\n}}\nfunction f(x: kit.B): number {{\n  return x.a;\n}}\nfunction g(x: kit.B): kit.A {{\n  return x;\n}}\nfunction h(c: C): C {{\n  return c;\n}}\n"
+    );
+    let (typed_ast, messages) = with_package(&source, kit_with_bases());
+    assert_eq!(messages, Vec::<String>::new());
+    let declaration = typed_ast
+        .types
+        .iter()
+        .find_map(|declaration| match declaration {
+            submilli_tsc_contract::typed_ast::TypedTypeDecl::Interface(interface)
+                if interface.name.name == "C" =>
+            {
+                Some(interface)
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(declaration.extends, [interface_ref("B")]);
+    let c = Type::interface_ref(
+        submilli_tsc_contract::Package::user(),
+        "C",
+        submilli_tsc_contract::mangle::package_symbol(
+            submilli_tsc_contract::mangle::USER_PACKAGE,
+            "C",
+        ),
+        Vec::new(),
+    );
+    let Some(FieldNarrowingTest::Interface(test)) = typed_ast.runtime_type_tests.get(&c) else {
+        panic!("{:#?}", typed_ast.runtime_type_tests);
+    };
+    assert_eq!(
+        test.members.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["a", "b", "c"]
+    );
+}
+
+#[test]
+fn a_callers_overloaded_method_is_no_call_and_no_inherited_member_yet() {
+    // The contract keeps a caller's overloads (`MethodSig::overloads`);
+    // the lowering's call names one signature, and an interface's entry
+    // holds one a member (row `overloads`).
+    let call = format!("{IMPORT}function f(o: kit.Over): string {{\n  return o.m(\"s\");\n}}\n");
+    assert_eq!(
+        with_package(&call, kit_with_bases()).1,
+        [
+            "this compiler cannot lower a call of the overloaded method `m` of `Over` to the runtime's typed AST yet"
+        ]
+    );
+    let inherited =
+        format!("{IMPORT}interface X extends kit.Over {{}}\nfunction f(x: X): void {{}}\n");
+    assert_eq!(
+        with_package(&inherited, kit_with_bases()).1,
+        [
+            "this compiler cannot lower the overloads of `m` that the interface `X` inherits to the runtime's typed AST yet"
+        ]
+    );
+}
+
+#[test]
+fn an_overloaded_methods_member_in_an_interfaces_test_is_every_signature() {
+    // `Over#m` has two signatures (`MethodSig::overloads`): in `Over`'s
+    // runtime test the member is the intersection of their function types,
+    // in order, as upstream's `method_type` writes it.
+    let source = format!("{IMPORT}function f(o: kit.Over): kit.Over {{\n  return o;\n}}\n");
+    let (typed_ast, messages) = with_package(&source, kit_with_bases());
+    assert_eq!(messages, Vec::<String>::new());
+    let Some(FieldNarrowingTest::Interface(test)) =
+        typed_ast.runtime_type_tests.get(&interface_ref("Over"))
+    else {
+        panic!("{:#?}", typed_ast.runtime_type_tests);
+    };
+    let function = |param: Type, ret: Type| Type::Function {
+        params: vec![param],
+        optional: 0,
+        ret: Box::new(ret),
+        predicate: None,
+        has_rest: false,
+    };
+    assert_eq!(
+        test.members.get("m").map(|member| &member.ty),
+        Some(&Type::Intersection(vec![
+            function(Type::Number, Type::Number),
+            function(Type::String, Type::String)
+        ]))
+    );
+}
+
+#[test]
+fn an_inherited_assertion_signature_is_refused_by_its_methods_name() {
+    // A script interface inherits a caller's `Check#check`, an assertion
+    // signature: no method of the contract's interfaces holds one until
+    // INT-006 (CD-012), so the base is refused, naming the method.
+    let source = format!(
+        "{IMPORT}interface D extends kit.Check {{}}\nfunction f(d: D): D {{\n  return d;\n}}\n"
+    );
+    let (_, messages) = with_package(&source, kit_with_bases());
+    assert_eq!(
+        messages,
+        [
+            "this compiler cannot lower the assertion signature of the method `check` that the interface `D` inherits to the runtime's typed AST yet"
+        ]
+    );
+}
+
+#[test]
+fn a_method_with_a_generic_signature_is_left_out_of_an_interfaces_test() {
+    // `Mixed#m`'s second signature is generic: the method has no function
+    // type of the tree, so `Mixed`'s runtime test leaves it out (upstream's
+    // `interface_full_form`), whichever of its signatures is generic.
+    let source = format!("{IMPORT}function f(o: kit.Mixed): kit.Mixed {{\n  return o;\n}}\n");
+    let (typed_ast, messages) = with_package(&source, kit_with_bases());
+    assert_eq!(messages, Vec::<String>::new());
+    let Some(FieldNarrowingTest::Interface(test)) =
+        typed_ast.runtime_type_tests.get(&interface_ref("Mixed"))
+    else {
+        panic!("{:#?}", typed_ast.runtime_type_tests);
+    };
+    assert!(test.members.contains_key("p"), "{test:#?}");
+    assert!(!test.members.contains_key("m"), "{test:#?}");
 }

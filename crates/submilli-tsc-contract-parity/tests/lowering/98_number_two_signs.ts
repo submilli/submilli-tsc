@@ -1,7 +1,7 @@
 // result: 0
-// Number of a text with two signs is NaN (ECMA-262, StringToNumber).
-// Upstream defect, row `number-two-signs`: the back end reads both signs
-// (1, 1, -1, -1).
+// Number of a text with two signs is NaN (ECMA-262, StringToNumber). The
+// back end read both signs (1, 1, -1, -1) until `b13b1727` (row
+// `number-two-signs`, SUB-2250).
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {

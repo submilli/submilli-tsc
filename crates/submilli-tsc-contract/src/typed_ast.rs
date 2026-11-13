@@ -80,7 +80,7 @@ pub enum TypedExprKind {
     Call {
         mangled: MangledName,
         args: Vec<ExprId>,
-        /// Type guard predicate from callee's signature; codegen ignores it.
+        /// Guard or assertion predicate from callee's signature; codegen ignores it.
         type_predicate: Option<Box<crate::TypePredicate>>,
     },
     /// `call_ref` dispatch; distinct from `Call` (direct `call` instruction).
@@ -152,7 +152,7 @@ pub enum TypedExprKind {
         type_args: Vec<Type>,
         args: Vec<GenericArgument>,
         return_cast: Option<crate::Type>,
-        /// Guard predicate after type-arg substitution; codegen ignores it.
+        /// Guard or assertion predicate after type-arg substitution; codegen ignores it.
         type_predicate: Option<Box<crate::TypePredicate>>,
     },
     /// `fields` records the static shape in canonical order. `members` retains
@@ -470,6 +470,7 @@ pub fn object_literal_layout(ty: &Type, fields: &[TypedObjectFieldOrigin]) -> Ty
         .collect();
     Type::Object {
         index: None,
+        more_indexes: Vec::new(),
         fields,
     }
 }
@@ -978,7 +979,7 @@ pub struct TypedAst {
     /// then, so they are never called: a non-void one traps if it is.
     pub placeholder_closures: std::collections::BTreeSet<ExprId>,
     /// Arguments before omitted defaults and rest packing, keyed by call span.
-    pub authored_arguments: std::collections::BTreeMap<(u32, u32, u32), Vec<ExprId>>,
+    pub authored_arguments: std::collections::BTreeMap<(u32, u32, u32), Vec<TypedArrayElement>>,
     /// Parameter declaration types before optional/default ABI input widening.
     pub authored_parameter_types: std::collections::BTreeMap<(u32, u32, u32), Type>,
     /// The type a binding's postfix `++`/`--` reads it at, keyed by the name's
@@ -1059,13 +1060,15 @@ pub struct TypedAst {
     /// `finalizer`, in the hidden export embedders call to restore it; `None`
     /// without one.
     pub finalizer_argument: Option<FinalizerArgumentCheck>,
+    /// Host-invocation argument checks and return-encoding metadata for a
+    /// `@functions/<name>` module's exported `run` function; `None` elsewhere.
+    pub function_invoke: Option<FunctionInvokePlan>,
     /// Concrete runtime validators resolved while inference still has access to
     /// interface declarations and generic substitutions. Codegen consults this
     /// for narrowed reads instead of re-deriving type structure.
     pub runtime_type_tests: std::collections::BTreeMap<Type, FieldNarrowingTest>,
     /// Substituted data fields for generic-class runtime validation.
     pub runtime_class_fields: std::collections::BTreeMap<Type, Type>,
-    pub runtime_class_parameters: std::collections::BTreeMap<MangledName, Vec<String>>,
     pub runtime_class_contexts: std::collections::BTreeMap<Type, Vec<InstanceTypeContext>>,
     pub runtime_field_guards: std::collections::BTreeMap<Type, Vec<InstantiatedFieldGuard>>,
 }
@@ -1076,6 +1079,27 @@ pub struct TypedAst {
 pub struct FinalizerArgumentCheck {
     pub target: Type,
     pub check: Type,
+}
+
+/// Non-generic host-invocation metadata recorded for a `@functions/<name>`
+/// module's exported `run` function. Generic `run` exports leave
+/// `TypedAst::function_invoke` as `None`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FunctionInvokePlan {
+    pub arguments: Vec<FunctionArgumentCheck>,
+    pub return_type: Type,
+}
+
+/// How one parameter of a function's `run` export is checked when invoked from
+/// the host with JSON arguments.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FunctionArgumentCheck {
+    /// Castable from `unknown` (`JSON.parse` output) via `value as T`.
+    Checked(Box<FinalizerArgumentCheck>),
+    /// Not runtime-castable from JSON (e.g. a closure or nominal class).
+    /// Compilation still succeeds for guest `@functions` callers; direct host
+    /// invocation rejects supplying this parameter with `InvalidArguments`.
+    Uncastable { reason: String },
 }
 
 #[derive(Clone, Debug)]
@@ -1138,7 +1162,8 @@ pub struct TypedFunction {
     pub generics: crate::GenericParameters,
     pub params: Vec<TypedParam>,
     pub return_type: Type,
-    /// Type guard predicate. When set, `return_type` is always `Type::Boolean`.
+    /// Guard or assertion predicate. When set, `return_type` is `Type::Boolean`
+    /// for a guard and `Type::Void` for an assertion.
     pub type_predicate: Option<crate::TypePredicate>,
     pub body: StmtId,
     pub doc: Option<crate::DocComment>,
@@ -1160,6 +1185,7 @@ pub enum TypedTypeDecl {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TypedClassDecl {
     pub name: Ident,
+    pub generics: crate::GenericParameters,
     pub fields: Vec<TypedClassField>,
     /// Static member visibility retained for analyses that run after package
     /// declarations have been reduced to their runtime surface.
@@ -1183,7 +1209,7 @@ pub struct TypedClassDecl {
     /// both). They are *not* in `methods`; codegen synthesizes the vtable method
     /// per entry (see `codegen::classes`).
     pub accessors: Vec<TypedClassAccessor>,
-    pub extends: Option<crate::MangledName>,
+    pub extends: Option<crate::ClassExtends>,
     pub implements: Vec<crate::MangledName>,
     pub mangled_name: crate::MangledName,
     pub doc: Option<crate::DocComment>,
@@ -1322,6 +1348,9 @@ pub enum FieldNarrowingTest {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct InterfaceNarrowingTest {
     pub index: Option<crate::IndexSignature>,
+    /// The signatures beside `index`, as on `Type::Object`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub more_indexes: Vec<crate::IndexSignature>,
     pub members: std::collections::BTreeMap<String, crate::ObjectField>,
     pub methods: std::collections::BTreeSet<String>,
     pub non_shape_carriers: std::collections::BTreeSet<InterfaceCarrier>,
@@ -1348,6 +1377,8 @@ pub enum InterfaceCarrier {
     Uint8Array,
     ArrayAny,
     Array(Type),
+    FunctionAny,
+    Function(Type),
     MapAny,
     Map(Type, Type),
     SetAny,
@@ -1378,6 +1409,11 @@ pub enum InterfaceCarrier {
 }
 
 impl TypedClassDecl {
+    /// The class `extends` names, without the type arguments it passes.
+    pub fn parent(&self) -> Option<&crate::MangledName> {
+        self.extends.as_ref().map(|extends| &extends.parent)
+    }
+
     /// The constructor signature this class exposes: its own if it declares
     /// one, otherwise the inherited signature. Callers should prefer this over
     /// reading either field directly — `inherited_ctor_params` is meaningful
@@ -1414,8 +1450,12 @@ pub struct TypedInterfaceDecl {
     /// Complete property names, including inherited properties, for payload validation.
     pub property_names: std::collections::BTreeSet<String>,
     pub index: Option<crate::IndexSignature>,
+    /// The signatures beside `index`, as on `Type::Object`.
+    pub more_indexes: Vec<crate::IndexSignature>,
     pub name: Ident,
     pub generics: crate::GenericParameters,
+    /// The bases the `extends` clause names, with their type arguments.
+    pub extends: Vec<Type>,
     pub members: Vec<TypedInterfaceMember>,
     pub doc: Option<crate::DocComment>,
 }
@@ -1491,14 +1531,15 @@ impl TypedAst {
         }
     }
 
-    pub fn record_authored_arguments(&mut self, span: Span, args: Vec<ExprId>) {
+    pub fn record_authored_arguments(&mut self, span: Span, args: Vec<TypedArrayElement>) {
         self.authored_arguments
             .insert((span.file.0, span.start, span.end), args);
     }
 
-    pub fn authored_call_arguments(&self, span: Span) -> Option<&Vec<ExprId>> {
+    pub fn authored_call_arguments(&self, span: Span) -> Option<&[TypedArrayElement]> {
         self.authored_arguments
             .get(&(span.file.0, span.start, span.end))
+            .map(Vec::as_slice)
     }
 
     /// Checked allocation; failure leaves the arena unchanged.

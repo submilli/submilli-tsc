@@ -58,6 +58,7 @@ mod expressions;
 mod interfaces;
 mod members;
 mod named;
+mod operators;
 mod runtime_tests;
 mod script;
 mod statements;

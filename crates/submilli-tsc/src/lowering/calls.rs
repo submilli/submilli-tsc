@@ -43,13 +43,16 @@ use submilli_tsc_contract::{
 };
 
 use super::declared::{
-    InterfaceMember, MemberKind, ParameterFacts, RestParameter, generic_result_is_erased,
-    needs_box, result_is_erased,
+    CALL_MEMBER, InterfaceMember, MemberKind, ParameterFacts, RestParameter, TypeDeclaration,
+    generic_result_is_erased, needs_box, result_is_erased,
 };
 use super::members::shortened;
 use super::script::{GenericSignature, Lowerer, Step, Stop};
 use super::types::TypeLimit;
-use crate::prelude::{Node, SignatureId, SyntaxKind, TypeFlags, TypeId, is_entity_name_expression};
+use crate::prelude::{
+    Node, ObjectFlags, SignatureId, SymbolFlags, SyntaxKind, TypeFlags, TypeId,
+    is_entity_name_expression,
+};
 use crate::sources::text_of;
 
 impl<'l> Lowerer<'l, '_> {
@@ -114,11 +117,18 @@ impl<'l> Lowerer<'l, '_> {
             };
         }
         // A method that is not one interface's own for every value of the
-        // receiver is decided by the value (INT-006).
-        if let Some(why) = self.member_not_of_one_interface(left, member) {
-            return Err(self.refuse_member_not_of_one_interface(callee, why));
-        }
-        match self.interface_member(member) {
+        // receiver is decided by the value (INT-006), but one the
+        // receiver's interface inherits from a base that is no interface.
+        let found = match self.member_not_of_one_interface(left, member) {
+            None => self
+                .interface_member(member)
+                .or_else(|| self.receiver_entry_member(left, member)),
+            Some(why) => match self.receiver_entry_member(left, member) {
+                Some(found) => Some(found),
+                None => return Err(self.refuse_member_not_of_one_interface(callee, why)),
+            },
+        };
+        match found {
             Some(InterfaceMember {
                 owner,
                 kind: MemberKind::Method(name, sig),
@@ -134,6 +144,51 @@ impl<'l> Lowerer<'l, '_> {
             // A property that holds a function, or a member of the
             // script's own types (INT-006).
             _ => Err(self.refuse(node, "a call of a callee that is not a name")),
+        }
+    }
+
+    /// The `@call` member of the entry of the interface `ty` (an instance
+    /// of a script's or the global scope's interface), where its call
+    /// signature is declared by no call signature of an interface.
+    fn inherited_call_member(&mut self, ty: TypeId) -> Option<InterfaceMember<'l>> {
+        let owner = self.interface_entry_of(ty)?;
+        let TypeKind::Interface { methods, .. } = &owner.kind else {
+            return None;
+        };
+        let (name, sig) = methods.get_key_value(CALL_MEMBER)?;
+        Some(InterfaceMember {
+            owner,
+            kind: MemberKind::Method(name, sig),
+        })
+    }
+
+    /// The entry of the interface `ty` is an instance of (a script's or
+    /// the global scope's), if it is one.
+    pub(super) fn interface_entry_of(&mut self, ty: TypeId) -> Option<&'l TypeSymbol> {
+        let (flags, object_flags, symbol) = {
+            let data = self.checker.ty(ty);
+            (data.flags, data.object_flags, data.symbol)
+        };
+        if !flags.intersects(TypeFlags::OBJECT) || symbol.is_nil() {
+            return None;
+        }
+        let is_interface = object_flags.intersects(ObjectFlags::INTERFACE)
+            || (object_flags.intersects(ObjectFlags::REFERENCE)
+                && self
+                    .checker
+                    .sym(symbol)
+                    .flags
+                    .intersects(SymbolFlags::INTERFACE));
+        if !is_interface {
+            return None;
+        }
+        match self.type_declaration(symbol) {
+            TypeDeclaration::Declared(owner, _)
+                if matches!(owner.kind, TypeKind::Interface { .. }) =>
+            {
+                Some(owner)
+            }
+            _ => None,
         }
     }
 
@@ -172,7 +227,18 @@ impl<'l> Lowerer<'l, '_> {
             .filter(|declaration| {
                 declaration.is_some() && declaration.kind(ast) == SyntaxKind::CallSignature
             });
-        let member = declaration.and_then(|declaration| self.declared_member(declaration));
+        let member = match declaration {
+            // A call signature of an interface, or one an interface
+            // inherits from an alias of an object type (its type
+            // literal's): its entry's `@call`.
+            Some(declaration) => self
+                .declared_member(declaration)
+                .or_else(|| callee_ty.and_then(|ty| self.inherited_call_member(ty))),
+            // A call signature an interface inherits from a base that is no
+            // interface (an alias of a function type, CD-005): its entry's
+            // `@call`, the interface's own in the contract.
+            None => callee_ty.and_then(|ty| self.inherited_call_member(ty)),
+        };
         match member {
             // A call signature's member is the method `@call` (`declared`).
             Some(InterfaceMember {
@@ -269,7 +335,13 @@ impl<'l> Lowerer<'l, '_> {
         method: &Method<'l>,
     ) -> Step<(TypedExprKind, Type)> {
         let (owner, sig) = (method.owner, method.sig);
-        let refusal = if !sig.generics.is_empty() {
+        let refusal = if !sig.overloads.is_empty() {
+            // A caller's method of several signatures (the contract keeps
+            // them since the re-pin of INT-017): the call names one
+            // `MethodSig`, the first, whatever signature the checker
+            // resolved (row `overloads`).
+            Some("a call of the overloaded method")
+        } else if !sig.generics.is_empty() {
             Some("a call of the generic method")
         } else if sig.predicate.is_some() {
             Some("a call of the type guard")
@@ -611,7 +683,8 @@ impl<'l> Lowerer<'l, '_> {
         }
         let span = self.span(node)?;
         if rest_element.is_some() || args.len() < params.len() {
-            self.typed_ast.record_authored_arguments(span, args.clone());
+            let authored = args.iter().copied().map(TypedArrayElement::Value).collect();
+            self.typed_ast.record_authored_arguments(span, authored);
         }
         let omitted = params
             .iter()

@@ -23,6 +23,9 @@ use crate::span::Span;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TypeTooLarge {
     InvalidTemplate,
+    /// An intersection with fewer than two members, which
+    /// [`Type::intersection`] never builds.
+    InvalidIntersection,
     /// Temporary traversal storage could not be allocated.
     Allocation,
     Nodes,
@@ -35,7 +38,10 @@ pub enum TypeTooLarge {
 
 impl TypeTooLarge {
     pub fn into_failure(self, stage: CompilerStage, span: Option<Span>) -> CompilerFailure {
-        if matches!(self, Self::Allocation | Self::InvalidTemplate) {
+        if matches!(
+            self,
+            Self::Allocation | Self::InvalidTemplate | Self::InvalidIntersection
+        ) {
             return CompilerFailure::Internal {
                 stage,
                 span,
@@ -43,7 +49,7 @@ impl TypeTooLarge {
             };
         }
         let help = match self {
-            Self::Allocation | Self::InvalidTemplate => Vec::new(),
+            Self::Allocation | Self::InvalidTemplate | Self::InvalidIntersection => Vec::new(),
             Self::NamespaceMetadata => vec![
                 "reduce namespace nesting, exported namespace count, or qualified name lengths".into(),
             ],
@@ -74,6 +80,9 @@ impl std::fmt::Display for TypeTooLarge {
         match self {
             Self::InvalidTemplate => {
                 f.write_str("template type has inconsistent parts and substitutions")
+            }
+            Self::InvalidIntersection => {
+                f.write_str("intersection type has fewer than two members")
             }
             Self::Allocation => f.write_str("could not allocate type traversal frames"),
             Self::NamespaceMetadata => write!(
@@ -114,21 +123,25 @@ pub struct TypeExtent {
 /// bound; a stopped measurement reports the count that crossed it. Temporary
 /// ancestor-frame allocation failures are returned without a partial extent.
 pub fn measure(ty: &Type, max_nodes: u64, max_depth: u32) -> Result<TypeExtent, TypeTooLarge> {
-    let invalid = Cell::new(false);
+    let invalid = Cell::new(None);
     let extent = crate::type_walk::measure(ty, max_nodes, max_depth, |ty| {
-        if let Type::TemplateLiteral {
-            parts,
-            substitutions,
-        } = ty
-            && parts.len() != substitutions.len().saturating_add(1)
-        {
-            invalid.set(true);
+        match ty {
+            Type::TemplateLiteral {
+                parts,
+                substitutions,
+            } if parts.len() != substitutions.len().saturating_add(1) => {
+                invalid.set(Some(TypeTooLarge::InvalidTemplate));
+            }
+            Type::Intersection(members) if members.len() < 2 => {
+                invalid.set(Some(TypeTooLarge::InvalidIntersection));
+            }
+            _ => {}
         }
         TypeChildren::new(ty)
     })
     .map_err(|_| TypeTooLarge::Allocation)?;
-    if invalid.get() {
-        return Err(TypeTooLarge::InvalidTemplate);
+    if let Some(invalid) = invalid.get() {
+        return Err(invalid);
     }
     Ok(extent)
 }
@@ -196,15 +209,35 @@ impl TypeBudget<'_> {
 }
 
 /// Type limit state for one compiler phase: the work allowance its
-/// substitutions and comparisons draw from, and the first limit met where the caller could not
-/// return an error, such as inside assignability or diagnostic rendering. Such
-/// a caller continues with [`Type::Error`], which suppresses follow-on
-/// diagnostics, and the phase turns the recorded failure into a compiler limit
-/// error at its next checkpoint, so compilation never succeeds past it.
-#[derive(Debug)]
+/// substitutions and comparisons draw from, the method comparisons open
+/// across assignability walks, how many index-value intersections are open
+/// (which bounds their re-entry), and the first limit met where the caller
+/// could not return an error, such as inside assignability or diagnostic
+/// rendering. Such a caller continues with [`Type::Error`], which suppresses
+/// follow-on diagnostics, and the phase turns the recorded failure into a
+/// compiler limit error at its next checkpoint, so compilation never succeeds
+/// past it.
 pub struct TypeLimits {
     work_left: Cell<u64>,
     exceeded: Cell<Option<TypeTooLarge>>,
+    #[allow(
+        dead_code,
+        reason = "upstream's field, read by its method relations (`compare_methods`), which are not mirrored"
+    )]
+    method_comparisons: Cell<Vec<(crate::MethodSig, crate::MethodSig)>>,
+    /// How many index-value intersections are open (see
+    /// [`enter_intersection`](Self::enter_intersection)).
+    open_intersections: Cell<u32>,
+}
+
+impl std::fmt::Debug for TypeLimits {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TypeLimits")
+            .field("work_left", &self.work_left)
+            .field("exceeded", &self.exceeded)
+            .field("open_intersections", &self.open_intersections)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for TypeLimits {
@@ -212,6 +245,8 @@ impl Default for TypeLimits {
         Self {
             work_left: Cell::new(MAX_TYPE_WORK),
             exceeded: Cell::new(None),
+            method_comparisons: Cell::default(),
+            open_intersections: Cell::new(0),
         }
     }
 }
@@ -291,9 +326,13 @@ pub fn for_each_child<'t>(ty: &'t Type, mut visit: impl FnMut(&'t Type)) {
                 visit(&predicate.asserted_type);
             }
         }
-        Type::Object { fields, index } => {
+        Type::Object {
+            fields,
+            index,
+            more_indexes,
+        } => {
             fields.values().for_each(|field| visit(&field.ty));
-            if let Some(index) = index {
+            for index in crate::stored_index_signatures(index, more_indexes) {
                 visit(&index.key);
                 visit(&index.value);
             }
@@ -303,12 +342,37 @@ pub fn for_each_child<'t>(ty: &'t Type, mut visit: impl FnMut(&'t Type)) {
             visit(object);
             visit(index);
         }
+        Type::Mapped {
+            constraint,
+            name,
+            template,
+            ..
+        } => {
+            visit(constraint);
+            if let Some(name) = name {
+                visit(name);
+            }
+            visit(template);
+        }
+        Type::Conditional {
+            check,
+            extends,
+            true_ty,
+            false_ty,
+            ..
+        } => {
+            visit(check);
+            visit(extends);
+            visit(true_ty);
+            visit(false_ty);
+        }
         Type::Tuple(members) => members.iter().for_each(visit),
         Type::TemplateLiteral {
             substitutions: members,
             ..
         }
-        | Type::Union(members) => members.iter().for_each(visit),
+        | Type::Union(members)
+        | Type::Intersection(members) => members.iter().for_each(visit),
         Type::Refined { original, ty } => {
             visit(original);
             visit(ty);
@@ -377,6 +441,7 @@ pub fn map_children<E>(
                     Some(predicate) => Some(Box::new(crate::TypePredicate {
                         parameter_index: predicate.parameter_index,
                         asserted_type: map(&predicate.asserted_type)?,
+                        kind: predicate.kind,
                     })),
                     None => None,
                 },
@@ -384,7 +449,15 @@ pub fn map_children<E>(
                 optional: *optional,
             }
         }
-        Type::Object { fields, index } => Type::Object {
+        Type::Object {
+            fields,
+            index,
+            more_indexes,
+        } => Type::Object {
+            more_indexes: more_indexes
+                .iter()
+                .map(|index| index.try_map_types(&mut map))
+                .collect::<Result<_, E>>()?,
             fields: fields
                 .iter()
                 .map(|(name, field)| {
@@ -411,6 +484,38 @@ pub fn map_children<E>(
             object: Box::new(map(object)?),
             index: Box::new(map(index)?),
         },
+        Type::Mapped {
+            key,
+            constraint,
+            name,
+            template,
+            optional,
+            readonly,
+        } => Type::Mapped {
+            key: key.clone(),
+            constraint: Box::new(map(constraint)?),
+            name: match name {
+                Some(name) => Some(Box::new(map(name)?)),
+                None => None,
+            },
+            template: Box::new(map(template)?),
+            optional: *optional,
+            readonly: *readonly,
+        },
+        Type::Conditional {
+            check,
+            extends,
+            infers,
+            true_ty,
+            false_ty,
+        } => Type::Conditional {
+            check: Box::new(map(check)?),
+            extends: Box::new(map(extends)?),
+            infers: infers.clone(),
+            true_ty: Box::new(map(true_ty)?),
+            false_ty: Box::new(map(false_ty)?),
+        },
+        Type::Intersection(members) => Type::intersection(map_all(members)?),
         Type::Tuple(members) => Type::Tuple(crate::types::TupleType {
             elements: map_all(members)?,
             optional: members.optional,
@@ -504,7 +609,12 @@ pub fn map_children<E>(
 struct TypeChildren<'a> {
     members: std::slice::Iter<'a, Type>,
     fields: Option<std::collections::btree_map::Values<'a, String, crate::ObjectField>>,
-    trailing: [Option<&'a Type>; 2],
+    trailing: [Option<&'a Type>; 4],
+    /// An object's signatures beyond the first, whose keys and values come
+    /// before the trailing children (`index`'s), last first.
+    more_indexes: std::slice::Iter<'a, crate::IndexSignature>,
+    /// The value of the signature whose key `next` just gave.
+    index_value: Option<&'a Type>,
 }
 
 impl<'a> TypeChildren<'a> {
@@ -512,7 +622,9 @@ impl<'a> TypeChildren<'a> {
         let mut children = Self {
             members: [].iter(),
             fields: None,
-            trailing: [None, None],
+            trailing: [None; 4],
+            more_indexes: [].iter(),
+            index_value: None,
         };
         match ty {
             Type::Function {
@@ -522,18 +634,42 @@ impl<'a> TypeChildren<'a> {
                 ..
             } => {
                 children.members = params.iter();
-                children.trailing = [Some(ret), predicate.as_ref().map(|p| &p.asserted_type)];
+                children.trailing[0] = Some(ret);
+                children.trailing[1] = predicate.as_ref().map(|p| &p.asserted_type);
             }
-            Type::Object { fields, index } => {
+            Type::Object {
+                fields,
+                index,
+                more_indexes,
+            } => {
                 children.fields = Some(fields.values());
                 children.trailing[0] = index.as_ref().map(|index| index.key.as_ref());
                 children.trailing[1] = index.as_ref().map(|index| index.value.as_ref());
+                children.more_indexes = more_indexes.iter();
             }
             Type::Array(inner) | Type::Readonly(inner) | Type::KeyOf(inner) => {
                 children.trailing[0] = Some(inner);
             }
             Type::IndexedAccess { object, index } => {
-                children.trailing = [Some(object), Some(index)];
+                children.trailing[0] = Some(object);
+                children.trailing[1] = Some(index);
+            }
+            Type::Mapped {
+                constraint,
+                name,
+                template,
+                ..
+            } => {
+                children.trailing = [Some(constraint), name.as_deref(), Some(template), None];
+            }
+            Type::Conditional {
+                check,
+                extends,
+                true_ty,
+                false_ty,
+                ..
+            } => {
+                children.trailing = [Some(check), Some(extends), Some(true_ty), Some(false_ty)];
             }
             Type::Tuple(tuple) => children.members = tuple.elements.iter(),
             Type::TemplateLiteral {
@@ -541,10 +677,14 @@ impl<'a> TypeChildren<'a> {
                 ..
             }
             | Type::Union(members)
+            | Type::Intersection(members)
             | Type::InterfaceRef { args: members, .. }
             | Type::ClassRef { args: members, .. }
             | Type::AliasRef { args: members, .. } => children.members = members.iter(),
-            Type::Refined { original, ty } => children.trailing = [Some(original), Some(ty)],
+            Type::Refined { original, ty } => {
+                children.trailing[0] = Some(original);
+                children.trailing[1] = Some(ty);
+            }
             Type::Alias { args, ty, .. } => {
                 children.members = args.iter();
                 children.trailing[0] = Some(ty);
@@ -578,10 +718,14 @@ impl<'a> Iterator for TypeChildren<'a> {
     type Item = &'a Type;
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.trailing
-            .iter_mut()
-            .rev()
-            .find_map(Option::take)
+        self.index_value
+            .take()
+            .or_else(|| {
+                let index = self.more_indexes.next_back()?;
+                self.index_value = Some(&index.key);
+                Some(&index.value)
+            })
+            .or_else(|| self.trailing.iter_mut().rev().find_map(Option::take))
             .or_else(|| self.fields.as_mut()?.next_back().map(|field| &field.ty))
             .or_else(|| self.members.next_back())
     }

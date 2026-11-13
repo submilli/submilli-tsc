@@ -16,6 +16,7 @@
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use common::runtime;
@@ -71,6 +72,7 @@ fn type_symbol(name: &str, kind: TypeKind) -> (String, TypeSymbol) {
 
 fn method(params: Vec<Param>, ret: Type) -> MethodSig {
     MethodSig {
+        overloads: Vec::new(),
         optional: false,
         generics: GenericParameters::default(),
         params,
@@ -99,6 +101,8 @@ fn interface(
     type_symbol(
         name,
         TypeKind::Interface {
+            extends: Vec::new(),
+            more_indexes: Vec::new(),
             generics: GenericParameters::unconstrained(
                 generics.into_iter().map(str::to_string).collect(),
             ),
@@ -191,6 +195,7 @@ fn var(name: &str) -> Type {
 
 fn object_of(fields: usize) -> Type {
     Type::Object {
+        more_indexes: Vec::new(),
         fields: (0..fields)
             .map(|index| {
                 (
@@ -288,6 +293,7 @@ fn a_class_of_many_accessors_is_read_once() {
     assert_eq!(
         typed_ast.runtime_class_fields.values().collect::<Vec<_>>(),
         [&Type::Object {
+            more_indexes: Vec::new(),
             fields: BTreeMap::new(),
             index: None,
         }]
@@ -348,6 +354,7 @@ fn the_tables_are_the_same_in_any_order_of_statements() {
     };
     let mut declaration = PackageDeclaration::with_package(KIT);
     let looped = Type::Object {
+        more_indexes: Vec::new(),
         fields: [("p".to_string(), field(reference("Loop", Vec::new())))].into(),
         index: None,
     };
@@ -907,6 +914,7 @@ fn the_aliases_an_alias_leads_to_are_read_once_and_on_no_stack() {
         TypeKind::Alias {
             generics: GenericParameters::unconstrained(vec!["T".to_string()]),
             ty: Type::Object {
+                more_indexes: Vec::new(),
                 fields: [
                     ("a".to_string(), field(var("T"))),
                     ("next".to_string(), field(next(0))),
@@ -921,6 +929,7 @@ fn the_aliases_an_alias_leads_to_are_read_once_and_on_no_stack() {
         declaration.types.extend([alias(
             &name(index),
             Type::Object {
+                more_indexes: Vec::new(),
                 fields: [("next".to_string(), field(next(index)))].into(),
                 index: None,
             },
@@ -936,4 +945,61 @@ fn the_aliases_an_alias_leads_to_are_read_once_and_on_no_stack() {
         other => panic!("{:?}", other.map(|(_, diagnostics)| diagnostics)),
     }
     assert!(elapsed < SOON, "{elapsed:?}");
+}
+
+#[test]
+fn the_names_given_to_type_variables_are_found_in_linear_time() {
+    // An interface of the type parameters `U, U_1 .. U_n` inherits `k`
+    // methods `m_j<U>`, each renamed apart from them; one function of the
+    // type parameters `K, K_1 .. K_n` writes `n` mapped types keyed `K`.
+    // Each new name is tried once per own name (3,000 renames took 15 s
+    // when every search began at `_1`).
+    let n = 3_000;
+    let parameters: Vec<String> = std::iter::once("U".to_string())
+        .chain((1..=n).map(|i| format!("U_{i}")))
+        .collect();
+    let mut source = String::from("interface A {\n");
+    for j in 0..n {
+        let _ = writeln!(source, "  m{j}<U>(x: U): U;");
+    }
+    let _ = write!(
+        source,
+        "}}\ninterface B<{}> extends A {{}}\nfunction f(b: B<{}>): void {{}}\n",
+        parameters.join(", "),
+        vec!["number"; parameters.len()].join(", ")
+    );
+    let (outcome, elapsed) = timed(&source, &[]);
+    let (_, diagnostics) = outcome.unwrap();
+    assert_eq!(diagnostics, []);
+    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+    let keys: Vec<String> = std::iter::once("K".to_string())
+        .chain((1..=n).map(|i| format!("K_{i}")))
+        .collect();
+    let mut source = format!("function f<T, {}>(", keys.join(", "));
+    for j in 0..n {
+        let _ = write!(source, "x{j}: {{ [K in keyof T]: {j} }}, ");
+    }
+    source.push_str("): void {}\n");
+    let (outcome, elapsed) = timed(&source, &[]);
+    let (_, diagnostics) = outcome.unwrap();
+    assert_eq!(diagnostics, []);
+    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+}
+
+#[test]
+fn many_infer_names_of_a_script_are_validated_in_linear_time() {
+    // A conditional type of 20,000 `infer` names, each named again in its
+    // true branch: the validator looks each up in a set of its scope.
+    let n = 20_000;
+    let infers: Vec<String> = (0..n).map(|i| format!("infer A{i}")).collect();
+    let names: Vec<String> = (0..n).map(|i| format!("A{i}")).collect();
+    let source = format!(
+        "function f<T>(x: T extends [{}] ? [{}] : never): void {{}}\n",
+        infers.join(", "),
+        names.join(", ")
+    );
+    let (outcome, elapsed) = timed(&source, &[]);
+    let (_, diagnostics) = outcome.unwrap();
+    assert_eq!(diagnostics, []);
+    assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
 }

@@ -189,7 +189,7 @@ pub(super) fn validate(typed_ast: &TypedAst, externals: &Externals) -> Result<()
     declares_what_it_names(typed_ast)?;
     let authored = typed_ast.authored_arguments.values().flatten();
     for argument in authored {
-        let reached = usize::try_from(argument.0)
+        let reached = usize::try_from(argument.expr_id().0)
             .ok()
             .and_then(|index| validator.seen_exprs.get(index));
         if reached != Some(&true) {
@@ -314,7 +314,10 @@ fn declares_what_it_names(typed_ast: &TypedAst) -> Result<(), CompilerFailure> {
             FieldNarrowingTest::Shape(shape) => pending.push(shape),
             FieldNarrowingTest::Interface(interface) => {
                 pending.extend(interface.members.values().map(|member| &member.ty));
-                if let Some(index) = &interface.index {
+                for index in submilli_tsc_contract::stored_index_signatures(
+                    &interface.index,
+                    &interface.more_indexes,
+                ) {
                     pending.push(&index.key);
                     pending.push(&index.value);
                 }
@@ -332,7 +335,11 @@ fn declares_what_it_names(typed_ast: &TypedAst) -> Result<(), CompilerFailure> {
             }
             TypedTypeDecl::Interface(interface) => {
                 pending.extend(interface.generics.constraints.values());
-                if let Some(index) = &interface.index {
+                pending.extend(&interface.extends);
+                for index in submilli_tsc_contract::stored_index_signatures(
+                    &interface.index,
+                    &interface.more_indexes,
+                ) {
                     pending.push(&index.key);
                     pending.push(&index.value);
                 }
@@ -431,7 +438,11 @@ fn declarations_name_their_own_parameters(typed_ast: &TypedAst) -> Result<(), Co
             TypedTypeDecl::Interface(interface) => {
                 let own: BTreeSet<&str> = interface.generics.iter().map(String::as_str).collect();
                 let mut types: Vec<&Type> = interface.generics.constraints.values().collect();
-                if let Some(index) = &interface.index {
+                types.extend(&interface.extends);
+                for index in submilli_tsc_contract::stored_index_signatures(
+                    &interface.index,
+                    &interface.more_indexes,
+                ) {
                     types.push(&index.key);
                     types.push(&index.value);
                 }
@@ -466,18 +477,98 @@ fn declarations_name_their_own_parameters(typed_ast: &TypedAst) -> Result<(), Co
 /// Whether `types` name no type parameter but those of `allowed`.
 /// Iterative: a type nests as deep as its limits allow.
 fn names_only(types: Vec<&Type>, allowed: &BTreeSet<&str>) -> Result<(), CompilerFailure> {
-    let mut pending = types;
-    while let Some(ty) = pending.pop() {
-        if let Type::TypeVar(name) = ty
-            && !allowed.contains(name.as_str())
-        {
-            return Err(invalid(
-                "a declaration names a type parameter that is not its own",
-            ));
+    for ty in types {
+        let mut binders = Binders::default();
+        let mut pending = vec![(ty, 0)];
+        while let Some((ty, scope)) = pending.pop() {
+            if let Type::TypeVar(name) = ty
+                && !allowed.contains(name.as_str())
+                && !binders.binds(scope, name)
+            {
+                return Err(invalid(
+                    "a declaration names a type parameter that is not its own",
+                ));
+            }
+            binders.push_children(ty, scope, &mut pending);
         }
-        submilli_tsc_contract::type_size::for_each_child(ty, |child| pending.push(child));
     }
     Ok(())
+}
+
+/// The type variables bound inside a type being walked: a mapped type's key
+/// in its `as` clause and template, a conditional type's `infer` names in
+/// its `extends` type and true branch (CD-004). Each scope is its parent
+/// and the names one type binds, and a walk carries the scope of each type
+/// it has yet to visit; scope `0` binds none.
+#[derive(Default)]
+pub(super) struct Binders<'t> {
+    /// Each scope past `0`: its parent and the names it binds, a set so
+    /// that a lookup costs one read per scope around it (as deep as the
+    /// type, which its limits bound).
+    scopes: Vec<(usize, rustc_hash::FxHashSet<&'t str>)>,
+}
+
+impl<'t> Binders<'t> {
+    /// Whether `scope` (or a scope around it) binds `name`. A chain of
+    /// scopes is as deep as the type, which its limits bound.
+    pub(super) fn binds(&self, mut scope: usize, name: &str) -> bool {
+        while let Some((parent, names)) = scope.checked_sub(1).and_then(|at| self.scopes.get(at)) {
+            if names.contains(name) {
+                return true;
+            }
+            scope = *parent;
+        }
+        false
+    }
+
+    /// The scope inside `scope` that binds `names` as well.
+    fn enter(&mut self, scope: usize, names: &'t [String]) -> usize {
+        self.scopes
+            .push((scope, names.iter().map(String::as_str).collect()));
+        self.scopes.len()
+    }
+
+    /// Pushes the children of `ty`, which is in `scope`, each with the
+    /// scope it is in.
+    pub(super) fn push_children(
+        &mut self,
+        ty: &'t Type,
+        scope: usize,
+        pending: &mut Vec<(&'t Type, usize)>,
+    ) {
+        match ty {
+            Type::Mapped {
+                key,
+                constraint,
+                name,
+                template,
+                ..
+            } => {
+                pending.push((constraint, scope));
+                let inner = self.enter(scope, std::slice::from_ref(key));
+                if let Some(name) = name {
+                    pending.push((name, inner));
+                }
+                pending.push((template, inner));
+            }
+            Type::Conditional {
+                check,
+                extends,
+                infers,
+                true_ty,
+                false_ty,
+            } => {
+                pending.push((check, scope));
+                pending.push((false_ty, scope));
+                let inner = self.enter(scope, infers);
+                pending.push((extends, inner));
+                pending.push((true_ty, inner));
+            }
+            _ => submilli_tsc_contract::type_size::for_each_child(ty, |child| {
+                pending.push((child, scope));
+            }),
+        }
+    }
 }
 
 struct Validator<'t> {
@@ -611,17 +702,21 @@ impl<'t> Validator<'t> {
     /// type of the top level names none). Iterative: a type nests as deep
     /// as its limits allow; a type found so before is not walked again.
     fn type_parameters_in_scope(&mut self, ty: &'t Type) -> Result<(), CompilerFailure> {
-        let mut pending = vec![ty];
-        while let Some(ty) = pending.pop() {
-            if !self.in_scope_types.insert(ty) {
+        let mut binders = Binders::default();
+        let mut pending = vec![(ty, 0)];
+        while let Some((ty, scope)) = pending.pop() {
+            // Only a type outside every binder names nothing but what any
+            // place of it may.
+            if scope == 0 && !self.in_scope_types.insert(ty) {
                 continue;
             }
             if let Type::TypeVar(name) = ty
                 && !self.type_parameters.contains(name.as_str())
+                && !binders.binds(scope, name)
             {
                 return Err(invalid("a type names a type parameter outside its scope"));
             }
-            submilli_tsc_contract::type_size::for_each_child(ty, |child| pending.push(child));
+            binders.push_children(ty, scope, &mut pending);
         }
         Ok(())
     }

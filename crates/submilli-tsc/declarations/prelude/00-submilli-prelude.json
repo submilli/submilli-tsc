@@ -3925,6 +3925,7 @@
               "ty": {
                 "Union": [
                   "Number",
+                  "Boolean",
                   "String",
                   "BigInt",
                   "Undefined"
@@ -23773,6 +23774,13 @@
               "default": null,
               "optional": false,
               "rest": false
+            },
+            {
+              "name": "arg3",
+              "ty": "Unknown",
+              "default": null,
+              "optional": false,
+              "rest": false
             }
           ],
           "ret": "Unknown",
@@ -30382,6 +30390,7 @@
                   "ty": {
                     "Union": [
                       "Number",
+                      "Boolean",
                       "String",
                       "BigInt",
                       "Undefined"
@@ -30403,9 +30412,9 @@
                 "span": {
                   "file": 4294967295,
                   "start": 0,
-                  "end": 329
+                  "end": 390
                 },
-                "summary": "Convert a `number`, `string`, `bigint`, or `undefined` to a `number`. - A number is returned as it is; called with no argument, the result is 0. - String input is parsed (empty / whitespace → 0, malformed → NaN); undefined becomes NaN. - BigInt input is converted lossily to the nearest representable f64.",
+                "summary": "Convert a `number`, `boolean`, `string`, `bigint`, or `undefined` to a `number`. - A number is returned as it is; called with no argument, the result is 0. - A boolean becomes 1 for true or 0 for false. - String input is parsed (empty / whitespace → 0, malformed → NaN); undefined becomes NaN. - BigInt input is converted lossily to the nearest representable f64.",
                 "params": [],
                 "returns": null,
                 "capabilities": [],
@@ -31038,21 +31047,21 @@
                 "span": {
                   "file": 4294967295,
                   "start": 0,
-                  "end": 301
+                  "end": 305
                 },
-                "summary": "Returns `[name, value]` pairs in canonical sorted key order. The values are typed as `Object.values` types them. A string or array lists its indices and elements; other non-object values yield `[]`; `null` or `undefined` throws a catchable `Error`.",
+                "summary": "Returns `[name, value]` pairs in canonical sorted key order. The values are typed as `Object.values` types them. A string or array lists its indices and elements; other non-object values yield `[]`; `null` or `undefined` throws a catchable `TypeError`.",
                 "params": [
                   {
                     "tag_span": {
                       "file": 4294967295,
-                      "start": 262,
-                      "end": 268
+                      "start": 266,
+                      "end": 272
                     },
                     "name": "obj",
                     "name_span": {
                       "file": 4294967295,
-                      "start": 269,
-                      "end": 272
+                      "start": 273,
+                      "end": 276
                     },
                     "description": "The object to enumerate."
                   }
@@ -31325,35 +31334,35 @@
                 "span": {
                   "file": 4294967295,
                   "start": 0,
-                  "end": 292
+                  "end": 296
                 },
-                "summary": "Returns `true` when `obj` has a field named `key`: an omitted optional field answers `false`, one holding `undefined` answers `true`. Non-object values have no fields; `null` or `undefined` throws a catchable `Error`.",
+                "summary": "Returns `true` when `obj` has a field named `key`: an omitted optional field answers `false`, one holding `undefined` answers `true`. Non-object values have no fields; `null` or `undefined` throws a catchable `TypeError`.",
                 "params": [
                   {
                     "tag_span": {
                       "file": 4294967295,
-                      "start": 228,
-                      "end": 234
+                      "start": 232,
+                      "end": 238
                     },
                     "name": "obj",
                     "name_span": {
                       "file": 4294967295,
-                      "start": 235,
-                      "end": 238
+                      "start": 239,
+                      "end": 242
                     },
                     "description": "The object to test."
                   },
                   {
                     "tag_span": {
                       "file": 4294967295,
-                      "start": 262,
-                      "end": 268
+                      "start": 266,
+                      "end": 272
                     },
                     "name": "key",
                     "name_span": {
                       "file": 4294967295,
-                      "start": 269,
-                      "end": 272
+                      "start": 273,
+                      "end": 276
                     },
                     "description": "The field name."
                   }
@@ -31429,21 +31438,21 @@
                 "span": {
                   "file": 4294967295,
                   "start": 0,
-                  "end": 304
+                  "end": 308
                 },
-                "summary": "Returns the object's field names in canonical sorted order (the same order JSON output uses). An omitted optional field is not listed; one set to `undefined` or `null` is. Non-object values yield `[]`; `null` or `undefined` throws a catchable `Error`.",
+                "summary": "Returns the object's field names in canonical sorted order (the same order JSON output uses). An omitted optional field is not listed; one set to `undefined` or `null` is. Non-object values yield `[]`; `null` or `undefined` throws a catchable `TypeError`.",
                 "params": [
                   {
                     "tag_span": {
                       "file": 4294967295,
-                      "start": 265,
-                      "end": 271
+                      "start": 269,
+                      "end": 275
                     },
                     "name": "obj",
                     "name_span": {
                       "file": 4294967295,
-                      "start": 272,
-                      "end": 275
+                      "start": 276,
+                      "end": 279
                     },
                     "description": "The object to enumerate."
                   }
@@ -31479,21 +31488,21 @@
                 "span": {
                   "file": 4294967295,
                   "start": 0,
-                  "end": 747
+                  "end": 751
                 },
-                "summary": "Returns the object's field values, aligned with `Object.keys` order. They keep the value type of a record or index signature, the field types of an object type (an optional field adds `undefined`), or the element type of an array or string. They are `unknown` for an interface without an index signature, a class-instance argument, a union of unrelated value types, or values a run-time check can't verify (class instances, interfaces with methods, type parameters) — narrow with `typeof` / `as`. A string or array lists its elements; other non-object values yield `[]`; `null` or `undefined` throws a catchable `Error`. A field holding a value outside its declared type throws a `TypeError`.",
+                "summary": "Returns the object's field values, aligned with `Object.keys` order. They keep the value type of a record or index signature, the field types of an object type (an optional field adds `undefined`), or the element type of an array or string. They are `unknown` for an interface without an index signature, a class-instance argument, a union of unrelated value types, or values a run-time check can't verify (class instances, interfaces with methods, type parameters) — narrow with `typeof` / `as`. A string or array lists its elements; other non-object values yield `[]`; `null` or `undefined` throws a catchable `TypeError`. A field holding a value outside its declared type throws a `TypeError`.",
                 "params": [
                   {
                     "tag_span": {
                       "file": 4294967295,
-                      "start": 708,
-                      "end": 714
+                      "start": 712,
+                      "end": 718
                     },
                     "name": "obj",
                     "name_span": {
                       "file": 4294967295,
-                      "start": 715,
-                      "end": 718
+                      "start": 719,
+                      "end": 722
                     },
                     "description": "The object to enumerate."
                   }
@@ -34776,21 +34785,21 @@
                 "span": {
                   "file": 4294967295,
                   "start": 0,
-                  "end": 266
+                  "end": 502
                 },
-                "summary": "Compares this string with `other` in UTF-16 code-unit order.",
+                "summary": "Compares this string with `other` by the Unicode root collation, the order `Intl.Collator` gives for the root or an English locale: lower case before upper case, accented letters beside their base letter.",
                 "params": [
                   {
                     "tag_span": {
                       "file": 4294967295,
-                      "start": 71,
-                      "end": 77
+                      "start": 215,
+                      "end": 221
                     },
                     "name": "other",
                     "name_span": {
                       "file": 4294967295,
-                      "start": 78,
-                      "end": 83
+                      "start": 222,
+                      "end": 227
                     },
                     "description": "The string to compare against."
                   }
@@ -34798,10 +34807,10 @@
                 "returns": {
                   "tag_span": {
                     "file": 4294967295,
-                    "start": 118,
-                    "end": 126
+                    "start": 262,
+                    "end": 270
                   },
-                  "description": "A negative number if this sorts before `other`, `0` if equal, a positive number if after. No locale awareness — pure code-unit order."
+                  "description": "`-1` if this sorts before `other`, `0` if they are equal (including canonically equivalent spellings), `1` if after. The order is the same on every machine; the relational operators (`<`, `>`) compare UTF-16 code units instead."
                 },
                 "capabilities": [],
                 "throws": [],

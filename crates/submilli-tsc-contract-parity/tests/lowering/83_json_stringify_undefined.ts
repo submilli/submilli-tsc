@@ -1,12 +1,10 @@
-// throws: TypeError
+// throws: MissingValueError: JSON.stringify: a function has no JSON text
 // console: before
-// console: after
-// JSON.stringify of an `unknown` value that holds a function gives
-// `undefined`, at the type `string` TypeScript gives the call (row
-// `json-stringify-result`): the run goes on, and the read of a member of
-// `undefined` throws TypeError. Upstream defect, row
-// `json-stringify-undefined`: the back end stops the program at the call
-// (`cast failure`).
+// JSON.stringify of an `unknown` value that holds a function, where
+// JavaScript gives `undefined` at the type `string` TypeScript gives the
+// call: the run throws a named error there (O-126, D-198: the call stays
+// `string`), which the back end does since `b13b1727` (SUB-2262; row
+// `json-stringify-undefined`).
 function main(): number {
   const u: unknown = main;
   console.log("before");

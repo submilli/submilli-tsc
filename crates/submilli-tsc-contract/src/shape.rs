@@ -11,6 +11,9 @@ pub enum Shape {
     Object {
         fields: BTreeMap<String, ObjectField>,
         index: Option<crate::IndexSignature>,
+        /// The signatures beside `index`, as on `Type::Object`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        more_indexes: Vec<crate::IndexSignature>,
     },
     Array(Box<Type>),
     /// Lowers to `$Array`; no distinct Wasm type is emitted.
@@ -21,7 +24,12 @@ pub enum Shape {
 impl Shape {
     pub fn from_type(ty: &Type) -> Option<Shape> {
         match ty {
-            Type::Object { fields, index } => Some(Shape::Object {
+            Type::Object {
+                fields,
+                index,
+                more_indexes,
+            } => Some(Shape::Object {
+                more_indexes: more_indexes.clone(),
                 index: index.clone(),
                 fields: fields.clone(),
             }),
@@ -41,7 +49,12 @@ impl Shape {
 impl fmt::Display for Shape {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Shape::Object { fields, index } => Type::Object {
+            Shape::Object {
+                fields,
+                index,
+                more_indexes,
+            } => Type::Object {
+                more_indexes: more_indexes.clone(),
                 fields: fields.clone(),
                 index: index.clone(),
             }
@@ -49,7 +62,10 @@ impl fmt::Display for Shape {
             // Mirrors `Type`'s array arm — `canonical_display` is a dedup key
             // compared against it.
             Shape::Array(elem) => match &**elem {
-                Type::Union(_) | Type::Function { .. } => write!(f, "({elem})[]"),
+                Type::Union(_)
+                | Type::Function { .. }
+                | Type::Conditional { .. }
+                | Type::Intersection(_) => write!(f, "({elem})[]"),
                 _ => write!(f, "{elem}[]"),
             },
             Shape::Tuple(elements) => Type::Tuple(elements.clone()).fmt(f),

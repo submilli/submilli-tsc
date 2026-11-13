@@ -335,6 +335,8 @@ fn wide(parameters: usize) -> ours::PackageDeclaration {
         mangled_name: mangled(name),
         declaration_span: ours::Span::at(ours::FileId(0)),
         kind: ours::TypeKind::Interface {
+            extends: Vec::new(),
+            more_indexes: Vec::new(),
             generics: ours::GenericParameters::default(),
             methods: methods
                 .into_iter()
@@ -350,6 +352,7 @@ fn wide(parameters: usize) -> ours::PackageDeclaration {
         },
     };
     let run = ours::MethodSig {
+        overloads: Vec::new(),
         optional: false,
         generics: ours::GenericParameters::default(),
         params: (0..parameters)
@@ -388,6 +391,7 @@ fn wide(parameters: usize) -> ours::PackageDeclaration {
         doc: None,
     };
     let holding = ours::Type::Object {
+        more_indexes: Vec::new(),
         fields: [(
             "cb".to_string(),
             ours::ObjectField {
@@ -599,10 +603,11 @@ const HOST_PARAMETERS: &str = "limits/module-limits/a host function's parameters
 fn a_host_function_past_the_engines_parameters_is_the_back_ends() {
     // A call of a caller's host function of 1,000 parameters compiles to
     // a module upstream's engine takes. With 1,001 our tree is the same
-    // call, upstream's codegen returns a module, and its engine does not
-    // load it (Wasm's implementation limit on a function's parameters):
-    // upstream's defect (D-190, row `module-limits`), held to the failure
-    // the ledger records.
+    // call, and upstream's codegen refuses it as a `Limit` (since
+    // `b13b1727`, `MAX_FUNCTION_PARAMS`; before, it returned a module its
+    // engine did not load), a limit of the back end on a program
+    // TypeScript accepts: upstream's defect (D-190, row `module-limits`),
+    // held to the failure the ledger records.
     let failures = on_big_stack(|| {
         let engine = Runtime::new();
         let declarations = runtime_declarations();
@@ -682,6 +687,8 @@ fn fan_of_interfaces(levels: usize) -> ours::PackageDeclaration {
                 mangled_name: ours::mangle::package_symbol(package, &name),
                 declaration_span: ours::Span::at(ours::FileId(0)),
                 kind: ours::TypeKind::Interface {
+                    extends: Vec::new(),
+                    more_indexes: Vec::new(),
                     generics: ours::GenericParameters::default(),
                     methods: std::collections::BTreeMap::new(),
                     properties: [("l".to_string(), property()), ("r".to_string(), property())]

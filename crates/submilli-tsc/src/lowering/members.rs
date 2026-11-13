@@ -141,11 +141,18 @@ impl<'l> Lowerer<'l, '_> {
             return self.global_reference(value, name, ty);
         }
         // A member that is not one interface's own for every value of the
-        // receiver is decided by the value (INT-006).
-        if let Some(why) = self.member_not_of_one_interface(left, member) {
-            return Err(self.refuse_member_not_of_one_interface(node, why));
-        }
-        match self.interface_member(member) {
+        // receiver is decided by the value (INT-006), but one the
+        // receiver's interface inherits from a base that is no interface.
+        let found = match self.member_not_of_one_interface(left, member) {
+            None => self
+                .interface_member(member)
+                .or_else(|| self.receiver_entry_member(left, member)),
+            Some(why) => match self.receiver_entry_member(left, member) {
+                Some(found) => Some(found),
+                None => return Err(self.refuse_member_not_of_one_interface(node, why)),
+            },
+        };
+        match found {
             Some(InterfaceMember {
                 owner,
                 kind: MemberKind::Property(_),
@@ -299,6 +306,42 @@ impl<'l> Lowerer<'l, '_> {
         Ok((kind, ty))
     }
 
+    /// The member `member` of the entry of the interface the value
+    /// `receiver` is an instance of (no union), where the entry holds a
+    /// member of its name: a member the interface inherits from a base
+    /// that is no interface (an alias of an object type, `Pick<A, "x">`,
+    /// an intersection), whose declaration is no interface's but which
+    /// the entry holds, as it holds every member TypeScript resolves
+    /// (CD-005).
+    pub(super) fn receiver_entry_member(
+        &mut self,
+        receiver: Node,
+        member: SymbolId,
+    ) -> Option<InterfaceMember<'l>> {
+        let receiver_ty = self
+            .checker
+            .typed_facts()
+            .expression(receiver)
+            .map(|facts| facts.ty)?;
+        let apparent = self.checker.get_apparent_type_exported(receiver_ty);
+        let owner = self.interface_entry_of(apparent)?;
+        let name = text_of(self.ast.names.text(&self.checker.sym(member).name));
+        let TypeKind::Interface {
+            methods,
+            properties,
+            ..
+        } = &owner.kind
+        else {
+            return None;
+        };
+        let kind = match (properties.get(&name), methods.get_key_value(&name)) {
+            (Some(property), _) => MemberKind::Property(property),
+            (None, Some((name, sig))) => MemberKind::Method(name, sig),
+            (None, None) => return None,
+        };
+        Some(InterfaceMember { owner, kind })
+    }
+
     /// Whether the member `member` read from the value `receiver` is one
     /// interface's own member for every value TypeScript lets the
     /// receiver hold (`None`), or why not: each type the receiver may be
@@ -333,8 +376,30 @@ impl<'l> Lowerer<'l, '_> {
                 return Some(NotOneInterface::Intersection);
             }
             let found = self.interface_member(member)?;
-            return (!self.is_instance_of(apparent, found.owner))
-                .then_some(NotOneInterface::ObjectType);
+            if self.is_instance_of(apparent, found.owner) {
+                return None;
+            }
+            // A member of an intersection that holds a primitive (`b.length`
+            // of a branded string, `string & { brand: "id" }`) is the
+            // intersection's, not an object type's.
+            let branded = match &self.checker.ty(receiver_ty).data {
+                TypeData::Intersection(intersection) => intersection
+                    .union_or_intersection
+                    .types
+                    .iter()
+                    .any(|member| {
+                        self.checker
+                            .ty(*member)
+                            .flags
+                            .intersects(TypeFlags::PRIMITIVE)
+                    }),
+                _ => false,
+            };
+            return Some(if branded {
+                NotOneInterface::Intersection
+            } else {
+                NotOneInterface::ObjectType
+            });
         };
         let constituents: Vec<TypeId> = union.union_or_intersection.types.to_vec();
         let name = text_of(self.ast.names.text(&self.checker.sym(member).name));

@@ -2,8 +2,9 @@
 // Number formatting at negative zero and at values that are no finite
 // number: toExponential writes no sign for -0, and toPrecision of NaN or
 // an infinity is its name, whatever the precision (the precision's range
-// is checked after). Upstream defect, row `number-format-edges`: the back
-// end writes `-0e+0`, and checks the range first (RangeError).
+// is checked after). The back end wrote `-0e+0` and checked the range
+// first (RangeError) until `b13b1727` (row `number-format-edges`,
+// SUB-2255).
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {

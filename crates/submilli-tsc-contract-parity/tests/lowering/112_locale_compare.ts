@@ -2,8 +2,8 @@
 // localeCompare orders strings as a JavaScript host's collation does
 // (node, ICU's root collation: a letter before its capital, before the
 // next letter; an accented letter beside its base). Its sign is what a
-// program reads. Upstream defect, row `locale-compare`: the back end
-// compares code units.
+// program reads. The back end compared code units until `b13b1727` (row
+// `locale-compare`, SUB-2258).
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {

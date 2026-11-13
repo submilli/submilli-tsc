@@ -394,6 +394,8 @@ fn interface(package: &str, name: &str, properties: &[(&str, Type)]) -> TypeSymb
         mangled_name: mangled(package, name),
         declaration_span: Span::at(FileId(0)),
         kind: TypeKind::Interface {
+            extends: Vec::new(),
+            more_indexes: Vec::new(),
             generics: GenericParameters::default(),
             methods: BTreeMap::new(),
             properties: properties
@@ -547,6 +549,7 @@ fn a_dependency_method_and_its_parameters_check_as_declared() {
     methods.insert(
         "pad".to_string(),
         MethodSig {
+            overloads: Vec::new(),
             optional: false,
             generics: GenericParameters::default(),
             params: vec![
@@ -571,6 +574,8 @@ fn a_dependency_method_and_its_parameters_check_as_declared() {
             mangled_name: mangled("@acme/text", "Text"),
             declaration_span: Span::at(FileId(0)),
             kind: TypeKind::Interface {
+                extends: Vec::new(),
+                more_indexes: Vec::new(),
                 generics: GenericParameters::default(),
                 methods,
                 properties: BTreeMap::new(),
@@ -871,6 +876,7 @@ fn a_class_extends_a_class_in_another_packages_namespace() {
         },
     };
     let hello = MethodSig {
+        overloads: Vec::new(),
         optional: false,
         generics: GenericParameters::default(),
         params: Vec::new(),
@@ -1187,6 +1193,7 @@ fn a_type_parameter_does_not_capture_a_module_type() {
 fn a_type_parameter_does_not_capture_a_mapped_variable() {
     // A type parameter named as a mapped type's variable.
     let record = Type::Object {
+        more_indexes: Vec::new(),
         fields: BTreeMap::new(),
         index: Some(submilli_tsc_contract::IndexSignature {
             string_keyof_includes_number: false,
@@ -1687,6 +1694,7 @@ fn a_callers_names_parse_as_the_names_they_are() {
             "dep",
             "v",
             Type::Object {
+                more_indexes: Vec::new(),
                 fields: BTreeMap::from([(
                     odd,
                     submilli_tsc_contract::ObjectField {
@@ -1726,6 +1734,7 @@ fn parameters_and_members_name_only_themselves() {
     );
     if let ValueKind::Function { type_predicate, .. } = &mut is_str.kind {
         *type_predicate = Some(submilli_tsc_contract::TypePredicate {
+            kind: submilli_tsc_contract::PredicateKind::Guard,
             parameter_index: 1,
             asserted_type: Type::String,
         });
@@ -1746,6 +1755,7 @@ fn parameters_and_members_name_only_themselves() {
     );
     // A class method named `constructor` is no constructor.
     let method = MethodSig {
+        overloads: Vec::new(),
         optional: false,
         generics: GenericParameters::default(),
         params: vec![Param::new("s", Type::String)],
@@ -2005,6 +2015,7 @@ fn a_predicate_names_its_own_parameter_among_equal_names() {
     );
     if let ValueKind::Function { type_predicate, .. } = &mut dup.kind {
         *type_predicate = Some(submilli_tsc_contract::TypePredicate {
+            kind: submilli_tsc_contract::PredicateKind::Guard,
             parameter_index: 1,
             asserted_type: Type::String,
         });
@@ -2161,6 +2172,7 @@ fn an_index_typescript_cannot_index_by_relates_nothing() {
                 vec![Param::new(
                     "x",
                     Type::Object {
+                        more_indexes: Vec::new(),
                         fields: BTreeMap::new(),
                         index: Some(index(Type::Boolean)),
                     },
@@ -2821,6 +2833,7 @@ fn a_recursive_alias_through_type_arguments_is_never_any() {
         "Wrap",
         &["T"],
         Type::Object {
+            more_indexes: Vec::new(),
             fields: BTreeMap::from([(
                 "v".to_string(),
                 submilli_tsc_contract::ObjectField::required(Type::TypeVar("T".to_string())),
@@ -3120,6 +3133,7 @@ fn a_static_member_names_its_modules_type_past_the_class_parameter() {
         statics.insert(
             "make".to_string(),
             MethodSig {
+                overloads: Vec::new(),
                 optional: false,
                 generics: GenericParameters::default(),
                 params: Vec::new(),
@@ -3452,6 +3466,7 @@ console.log(partial, required, frozen, picked, omitted, excluded, extracted, pre
         args,
     };
     let point = Type::Object {
+        more_indexes: Vec::new(),
         fields: BTreeMap::from([
             (
                 "x".to_string(),
@@ -3477,6 +3492,7 @@ console.log(partial, required, frozen, picked, omitted, excluded, extracted, pre
         name: "Pick".to_string(),
         args: vec![point, Type::StringLiteral("x".to_string())],
         ty: Box::new(Type::Object {
+            more_indexes: Vec::new(),
             fields: BTreeMap::from([(
                 "x".to_string(),
                 submilli_tsc_contract::ObjectField::required(Type::Number),
@@ -3689,6 +3705,7 @@ fn keyof_and_an_indexed_access_bind_as_typescript_reads_them() {
             .insert("T".to_string(), Type::NonPrimitive);
     }
     let with_a = || Type::Object {
+        more_indexes: Vec::new(),
         fields: BTreeMap::from([(
             "a".to_string(),
             submilli_tsc_contract::ObjectField::required(Type::Number),
@@ -3747,6 +3764,7 @@ fn an_alias_reaching_itself_through_keyof_or_an_index_is_unknown() {
         Type::indexed_access(back(), Type::StringLiteral("a".to_string())),
         Type::indexed_access(
             Type::Object {
+                more_indexes: Vec::new(),
                 fields: BTreeMap::new(),
                 index: None,
             },
@@ -3811,6 +3829,7 @@ fn only_the_preludes_utility_identity_of_typescripts_arity_is_typescripts_text()
                 symbol.mangled_name = submilli_tsc_contract::mangle::prelude("MyPartial");
                 if let TypeKind::Alias { ty, .. } = &mut symbol.kind {
                     *ty = Type::Object {
+                        more_indexes: Vec::new(),
                         fields: BTreeMap::from([(
                             "a".to_string(),
                             submilli_tsc_contract::ObjectField::required(Type::Number),

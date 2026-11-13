@@ -1,9 +1,9 @@
 // result: 0
-// A function of the script held at the type `BooleanConstructor`, read
-// as a value: String of it is a text (the function's; what the text is
-// is script 89's). Upstream defect, row `static-interface-value`: the
-// back end's codegen rejects the read ("a static binding read as a value
-// has a recorded tag").
+// A function of the script held at the type `BooleanConstructor`, read as
+// a value: String of it is a text (the function's; what the text is is
+// script 89's). The back end's codegen rejected the read until `b13b1727`
+// ("a static binding read as a value has a recorded tag"; row
+// `static-interface-value`, SUB-2252).
 function never(v: unknown): boolean {
   return false;
 }

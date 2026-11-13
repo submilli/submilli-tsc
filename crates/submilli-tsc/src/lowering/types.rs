@@ -126,6 +126,12 @@ pub(super) struct Walk {
     /// in the order written: what a kept type writes out is what was
     /// written since it was entered.
     pub(super) labels: Vec<SymbolId>,
+    /// The aliases no declaration of the contract holds (the internal
+    /// file's, `TypeDeclaration::Unrendered`) whose bodies are being
+    /// lowered around this place: one met again inside itself has no
+    /// reference to end at (`FlatArray`, whose conditional body applies
+    /// it again at growing arguments).
+    pub(super) unrendered: Vec<SymbolId>,
 }
 
 impl Walk {
@@ -523,15 +529,20 @@ impl Lowerer<'_, '_> {
         if flags.intersects(TypeFlags::OBJECT) {
             return self.lower_object_type(t, depth, walk);
         }
-        // `NoInfer<T>`: a mark on a place that inference skips. A value
-        // there is a `T` (upstream's `NoInfer` gives its operand).
-        if self.checker.is_no_infer_type(t)
-            && let TypeData::Substitution(substitution) = &self.checker.ty(t).data
-        {
-            let marked = substitution.base_type;
-            return self.lower_type_within(marked, depth.saturating_add(1), walk);
+        // A substitution type: `NoInfer<T>`, a mark on a place that
+        // inference skips, and a conditional type's check type where its
+        // true branch names it (`T extends string ? T : never`, the
+        // checker's `getConditionalFlowTypeOfType`, which narrows it for
+        // checking only). A value there is of its base type, as
+        // TypeScript writes it (upstream's `NoInfer` gives its operand).
+        if let TypeData::Substitution(substitution) = &self.checker.ty(t).data {
+            let base = substitution.base_type;
+            return self.lower_type_within(base, depth.saturating_add(1), walk);
         }
-        // A conditional or substitution type that stays generic (CD-004).
+        // A conditional type that stays generic (CD-004).
+        if flags.intersects(TypeFlags::CONDITIONAL) {
+            return self.lower_conditional_type(t, depth, walk);
+        }
         Err(Outside::Unexpressed.into())
     }
 
@@ -566,8 +577,19 @@ impl Lowerer<'_, '_> {
     /// Any other type parameter (a `this` type, one of a declaration the
     /// script does not lower) is outside the subset.
     fn lower_type_parameter(&self, t: TypeId) -> Option<Type> {
+        // A conditional type whose check type is a bare type parameter
+        // reads it, inside, as a distributed copy of it
+        // (`getDistributedTypeParameter`), which the checker's printer
+        // and mapper read as the original
+        // (`getNonDistributedTypeParameter`): so does the lowering.
+        let t = self.checker.get_non_distributed_type_parameter(t);
         // A lifted parameter that the declaration being built renames.
         if let Some(name) = self.renamed_type_parameters.get(&t) {
+            return Some(Type::TypeVar(name.clone()));
+        }
+        // A mapped type's key or a name `infer` declares, inside the type
+        // that binds it (`operators`).
+        if let Some(name) = self.binder_names.get(&t) {
             return Some(Type::TypeVar(name.clone()));
         }
         let ast = self.ast;

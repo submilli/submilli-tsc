@@ -158,6 +158,23 @@ pub(super) struct Lowerer<'l, 'a> {
     /// The names a declaration that renames the type parameters it lifts
     /// writes them by, while it is built (`declarations`).
     pub(super) renamed_type_parameters: FxHashMap<TypeId, String>,
+    /// The names of the type variables that mapped types and `infer` bind
+    /// (`operators`), by the checker's type parameter, and the names of the
+    /// script's own type parameters they avoid, found once.
+    pub(super) binder_names: FxHashMap<TypeId, String>,
+    pub(super) script_type_parameters: std::cell::OnceCell<super::operators::ScriptNames>,
+    /// The names the lowering gave type variables (`operators`), and the
+    /// next suffix to try for each own name.
+    pub(super) generated_names: FxHashSet<String>,
+    pub(super) next_name_suffix: FxHashMap<String, u32>,
+    /// The names of an inherited method's type parameters while its
+    /// signature is lowered (`declarations`), which a type variable bound
+    /// inside it avoids: a base of the global scope declares them, so
+    /// the script's names do not hold them.
+    pub(super) inherited_names: FxHashSet<String>,
+    /// For each alias of the internal file met, whether its declaration
+    /// names it inside its own body (`named`).
+    pub(super) aliases_naming_themselves: FxHashMap<SymbolId, bool>,
     /// The top-level function whose body is being lowered.
     pub(super) current_function: Option<Node>,
     /// The declaration of the script whose entry is being built.
@@ -217,7 +234,7 @@ pub(super) fn lower_script<'a>(
 }
 
 /// What a lowering did that its bounds are stated in.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct Work {
     /// How many times it asked the checker's text of a type, for its
     /// refusals.
@@ -231,6 +248,9 @@ pub(super) struct Work {
     pub(super) interface_tests_built: usize,
     /// How many questions it asked the checker's relation.
     pub(super) relations_asked: usize,
+    /// The entries of the script's own types it built.
+    #[cfg(test)]
+    pub(super) entries: Vec<submilli_tsc_contract::TypeSymbol>,
 }
 
 /// [`lower_script`], with the work it did.
@@ -288,6 +308,8 @@ pub(super) fn lower_script_counting<'a>(
         listed_declarations: lowerer.library.listed_declarations(),
         interface_tests_built: lowerer.interfaces.built(),
         relations_asked: lowerer.interfaces.related(),
+        #[cfg(test)]
+        entries: script_types.built_entries(),
     };
     if lowerer.refusals.is_empty() {
         // A defence: a construct refused for a declaration of the script
@@ -348,6 +370,12 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             synthesized: Vec::new(),
             synthesized_by_type: FxHashMap::default(),
             renamed_type_parameters: FxHashMap::default(),
+            binder_names: FxHashMap::default(),
+            script_type_parameters: std::cell::OnceCell::new(),
+            generated_names: FxHashSet::default(),
+            next_name_suffix: FxHashMap::default(),
+            inherited_names: FxHashSet::default(),
+            aliases_naming_themselves: FxHashMap::default(),
             current_function: None,
             building: None,
             left_to_aliases: Vec::new(),
@@ -776,11 +804,16 @@ impl Lowerer<'_, '_> {
                     pending.extend(params.iter());
                     pending.push(ret);
                 }
-                Type::Object { fields, index } => {
+                Type::Object {
+                    fields,
+                    index,
+                    more_indexes,
+                } => {
                     pending.extend(fields.values().map(|field| &field.ty));
-                    if let Some(index) = index {
-                        pending.push(&index.value);
-                    }
+                    pending.extend(
+                        submilli_tsc_contract::stored_index_signatures(index, more_indexes)
+                            .map(|index| index.value.as_ref()),
+                    );
                 }
                 _ => submilli_tsc_contract::type_size::for_each_child(ty, |child| {
                     pending.push(child);

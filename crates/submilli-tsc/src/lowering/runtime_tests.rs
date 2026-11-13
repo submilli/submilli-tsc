@@ -225,8 +225,12 @@ impl<'l> Lowerer<'l, '_> {
                     self.record_test(member, Mode::Held, active, depth)?;
                 }
             }
-            Type::Object { fields, index } => {
-                if let Some(index) = index {
+            Type::Object {
+                fields,
+                index,
+                more_indexes,
+            } => {
+                for index in submilli_tsc_contract::stored_index_signatures(index, more_indexes) {
                     self.record_test(&index.value, Mode::Held, active, depth)?;
                 }
                 for field in fields.values() {
@@ -266,7 +270,10 @@ impl<'l> Lowerer<'l, '_> {
             | Type::AliasRef { .. }
             | Type::NonPrimitive
             | Type::KeyOf(_)
-            | Type::IndexedAccess { .. } => {}
+            | Type::IndexedAccess { .. }
+            | Type::Mapped { .. }
+            | Type::Conditional { .. }
+            | Type::Intersection(_) => {}
         }
         Ok(())
     }
@@ -530,6 +537,7 @@ impl<'l> Lowerer<'l, '_> {
         let shape = Type::Object {
             fields,
             index: None,
+            more_indexes: Vec::new(),
         };
         // The object type of the fields is a type of the tree, a level
         // above its deepest field's and of all their nodes: within the
@@ -589,10 +597,15 @@ fn is_testable(ty: &Type, mode: Mode) -> bool {
             Type::Array(element) => pending.push(element),
             Type::Tuple(elements) => pending.extend(elements.iter()),
             Type::Union(members) => pending.extend(members.iter()),
-            Type::Object { fields, index } => {
-                if let Some(index) = index {
-                    pending.push(&index.value);
-                }
+            Type::Object {
+                fields,
+                index,
+                more_indexes,
+            } => {
+                pending.extend(
+                    submilli_tsc_contract::stored_index_signatures(index, more_indexes)
+                        .map(|index| index.value.as_ref()),
+                );
                 pending.extend(fields.values().map(|field| &field.ty));
             }
             // What the back end has no structural test of (upstream's
@@ -609,7 +622,10 @@ fn is_testable(ty: &Type, mode: Mode) -> bool {
             | Type::Readonly(_)
             | Type::NonPrimitive
             | Type::KeyOf(_)
-            | Type::IndexedAccess { .. } => return false,
+            | Type::IndexedAccess { .. }
+            | Type::Mapped { .. }
+            | Type::Conditional { .. }
+            | Type::Intersection(_) => return false,
         }
     }
     true

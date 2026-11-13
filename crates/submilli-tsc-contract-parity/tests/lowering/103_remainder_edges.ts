@@ -1,9 +1,9 @@
 // result: 0
-// `%` where the quotient is not computed exactly, or the result is a
-// zero, or the divisor is infinite: a zero result has the dividend's
-// sign, an infinite divisor gives the dividend, and the remainder is
-// exact. Upstream defect, row `remainder-operator` (SUB-2201): the back
-// end computes `a - trunc(a / b) * b` (+0, NaN, 0).
+// `%` where the quotient is not computed exactly, or the result is a zero,
+// or the divisor is infinite: a zero result has the dividend's sign, an
+// infinite divisor gives the dividend, and the remainder is exact. The
+// back end computed `a - trunc(a / b) * b` (+0, NaN, 0) until `b13b1727`
+// (row `remainder-operator`, SUB-2201).
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {

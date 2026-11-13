@@ -1011,7 +1011,13 @@ fn a_tree_of_every_kind_of_the_global_scope_is_valid() {
         let receiver = console(t);
         let (text, one) = (string(t), number(t));
         let packed = rest_array(t, vec![text, one]);
-        t.record_authored_arguments(span(), vec![text, one]);
+        t.record_authored_arguments(
+            span(),
+            vec![
+                submilli_tsc_contract::typed_ast::TypedArrayElement::Value(text),
+                submilli_tsc_contract::typed_ast::TypedArrayElement::Value(one),
+            ],
+        );
         let logged = log(t, receiver, vec![packed]);
         // `parseInt("s")`: the radix spliced.
         let text = string(t);
@@ -1493,6 +1499,7 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
     // No call has a type predicate: the lowering refuses a type guard.
     let predicate = || {
         Some(Box::new(submilli_tsc_contract::TypePredicate {
+            kind: submilli_tsc_contract::PredicateKind::Guard,
             parameter_index: 0,
             asserted_type: Type::String,
         }))
@@ -2158,10 +2165,10 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
     assert_eq!((local(false), local(true)), (no_shape, "valid".to_string()));
     // A call's authored arguments are expressions of the tree.
     let mut typed_ast = generic_tree(number);
-    typed_ast.record_authored_arguments(span(), vec![ExprId(0)]);
+    typed_ast.record_authored_arguments(span(), vec![TypedArrayElement::Value(ExprId(0))]);
     assert_eq!(defect_with(&typed_ast, &externals()), "valid");
     let unreached = ExprId(typed_ast.exprs_len().try_into().unwrap());
-    typed_ast.record_authored_arguments(span(), vec![unreached]);
+    typed_ast.record_authored_arguments(span(), vec![TypedArrayElement::Value(unreached)]);
     assert_eq!(
         defect_with(&typed_ast, &externals()),
         "an authored argument is no expression of the tree"
@@ -2325,10 +2332,14 @@ fn a_declarations_entry_is_looked_up_once_for_all_the_symbols_made_of_it() {
         let refusals = lowered.unwrap().err().map_or(0, |refusals| refusals.len());
         (work.entry_lookups, refusals)
     };
+    // `g`'s own signature is the mapped type over `typeof kit` (CD-004):
+    // lowering it looks up its two members' entries (`named`, `limit`)
+    // once each. A read of a member looks its declaration up once more,
+    // whatever the number of reads and instantiations.
     let (none, declared) = lookups("");
-    assert_eq!(none, 0);
+    assert_eq!(none, 2);
     let (one, _) = lookups("g<0>().named;\n");
-    assert_eq!(one, 1);
+    assert_eq!(one, none + 1);
     assert_eq!(
         lookups(&statements(40, |i| format!("g<{i}>().named;\n"))),
         (one, declared + 40)
@@ -2338,7 +2349,7 @@ fn a_declarations_entry_is_looked_up_once_for_all_the_symbols_made_of_it() {
         lookups(&statements(40, |i| format!(
             "g<{i}>().named;\ng<{i}>().limit;\n"
         ))),
-        (2, declared + 80)
+        (one + 1, declared + 80)
     );
 }
 
@@ -2437,6 +2448,7 @@ fn kit_const(ty: Type) -> submilli_tsc_contract::ValueKind {
 /// A method of no parameter that returns `ret`.
 fn returning(ret: Type) -> submilli_tsc_contract::MethodSig {
     submilli_tsc_contract::MethodSig {
+        overloads: Vec::new(),
         optional: false,
         generics: GenericParameters::default(),
         params: Vec::new(),
@@ -2456,6 +2468,7 @@ fn kit_interface(
     dispatch: submilli_tsc_contract::Dispatch,
 ) -> ((String, submilli_tsc_contract::TypeSymbol), Type) {
     let run = submilli_tsc_contract::MethodSig {
+        overloads: Vec::new(),
         optional: false,
         generics: GenericParameters::default(),
         params: vec![submilli_tsc_contract::Param::new("n", Type::Number)],
@@ -2481,6 +2494,8 @@ fn kit_interface(
         mangled_name,
         declaration_span: Span::at(FileId(0)),
         kind: submilli_tsc_contract::TypeKind::Interface {
+            extends: Vec::new(),
+            more_indexes: Vec::new(),
             generics: GenericParameters::default(),
             methods: [("run".to_string(), run)].into(),
             properties: [("tag".to_string(), property)].into(),
@@ -2532,6 +2547,7 @@ fn the_candidates_of_a_carrier_come_from_the_members_a_test_holds() {
         generic.params = vec![submilli_tsc_contract::Param::new(
             "x",
             Type::Object {
+                more_indexes: Vec::new(),
                 fields: (0..fields)
                     .map(|index| {
                         (
@@ -2603,6 +2619,7 @@ fn guarded_chain(links: usize, deep: usize) -> submilli_tsc_contract::PackageDec
     let mut deepest = Type::Number;
     for _ in 0..deep {
         deepest = Type::Object {
+            more_indexes: Vec::new(),
             fields: [(
                 "a".to_string(),
                 submilli_tsc_contract::ObjectField {
@@ -2672,6 +2689,8 @@ fn guarded_chain(links: usize, deep: usize) -> submilli_tsc_contract::PackageDec
     declaration.types.extend([symbol(
         "Phantom",
         TypeKind::Interface {
+            extends: Vec::new(),
+            more_indexes: Vec::new(),
             generics: GenericParameters::unconstrained(vec!["T".to_string()]),
             methods: std::collections::BTreeMap::new(),
             properties: std::collections::BTreeMap::new(),
@@ -2870,6 +2889,26 @@ fn a_type_of_the_trees_package_that_the_tree_does_not_declare_is_found() {
         expr(t, TypedExprKind::Number(1.0), reference.clone())
     };
     assert_eq!(defect_of(declared), "valid");
+    // An interface's base too (CD-005).
+    let base = |t: &mut TypedAst| {
+        t.types.push(TypedTypeDecl::Interface(
+            submilli_tsc_contract::typed_ast::TypedInterfaceDecl {
+                property_names: Default::default(),
+                index: None,
+                more_indexes: Vec::new(),
+                name: ident("Leaf"),
+                generics: GenericParameters::default(),
+                extends: vec![reference.clone()],
+                members: Vec::new(),
+                doc: None,
+            },
+        ));
+        expr(t, TypedExprKind::Number(1.0), Type::Number)
+    };
+    assert_eq!(
+        defect_of(base),
+        "a type names a type of the tree's package it does not declare"
+    );
     // A type of another package is the global scope's.
     let kit = Type::alias_ref(
         Package("@acme/kit".to_string()),
@@ -2991,4 +3030,377 @@ fn a_reference_of_another_arity_and_a_declarations_foreign_parameter_are_found()
         defect_of(foreign),
         "a declaration names a type parameter that is not its own"
     );
+}
+
+#[test]
+fn a_bound_type_variable_names_nothing_outside_its_type() {
+    // A mapped type's key is bound in its `as` clause and template, and a
+    // conditional type's `infer` names in its `extends` type and true
+    // branch (CD-004): there they name no type parameter; anywhere else
+    // they are type parameters out of scope.
+    let mapped = |template: Type| Type::Mapped {
+        key: "K".to_string(),
+        constraint: Box::new(Type::KeyOf(Box::new(Type::TypeVar("T".to_string())))),
+        name: None,
+        template: Box::new(template),
+        optional: submilli_tsc_contract::types::MappedModifier::Keep,
+        readonly: submilli_tsc_contract::types::MappedModifier::Keep,
+    };
+    let conditional = |check: Type, true_ty: Type, false_ty: Type| Type::Conditional {
+        check: Box::new(check),
+        extends: Box::new(Type::Array(Box::new(Type::TypeVar("U".to_string())))),
+        infers: vec!["U".to_string()],
+        true_ty: Box::new(true_ty),
+        false_ty: Box::new(false_ty),
+    };
+    let var = |name: &str| Type::TypeVar(name.to_string());
+    let of = |ty: Type| defect_of(move |t| expr(t, TypedExprKind::Number(1.0), ty));
+    assert_eq!(
+        of(mapped(Type::indexed_access(var("T"), var("K")))),
+        "valid"
+    );
+    assert_eq!(of(conditional(var("T"), var("U"), Type::Never)), "valid");
+    // The key or the name outside the type that binds it, in its
+    // constraint, a conditional's check or false branch.
+    for outside in [
+        Type::Union(vec![mapped(var("K")), var("K")]),
+        Type::Mapped {
+            key: "K".to_string(),
+            constraint: Box::new(var("K")),
+            name: None,
+            template: Box::new(var("K")),
+            optional: submilli_tsc_contract::types::MappedModifier::Keep,
+            readonly: submilli_tsc_contract::types::MappedModifier::Keep,
+        },
+        conditional(var("U"), var("U"), Type::Never),
+        conditional(var("T"), var("U"), var("U")),
+        // A name no binder around it binds, inside a binder.
+        mapped(var("Z")),
+        conditional(var("T"), var("Z"), Type::Never),
+    ] {
+        assert_eq!(
+            of(outside.clone()),
+            "a type names a type parameter outside its scope",
+            "{outside}"
+        );
+    }
+    // A type seen inside a binder is no proof for a place outside one.
+    assert_eq!(
+        of(Type::Union(vec![
+            mapped(Type::Array(Box::new(var("K")))),
+            Type::Array(Box::new(var("K")))
+        ])),
+        "a type names a type parameter outside its scope"
+    );
+}
+
+#[test]
+fn an_inherited_methods_type_parameter_is_named_apart_from_the_interfaces() {
+    // `B<U>` inherits `A`'s `m<U>`: in `B`'s entry the method's own `U` is
+    // `U_1`, as the parameter of `B` keeps `U`; `A`'s own entry keeps `U`
+    // whichever is built first (the renamed signature is lowered with
+    // memos of its own).
+    for source in [
+        "interface A {\n  m<U>(x: U): U;\n}\ninterface B<U> extends A {\n  b: U;\n}\nfunction f(a: A, b: B<number>): void {}\n",
+        "interface B<U> extends A {\n  b: U;\n}\ninterface A {\n  m<U>(x: U): U;\n}\nfunction f(b: B<number>, a: A): void {}\n",
+    ] {
+        let (lowered, work) = lowered_with_externals(source, &[]);
+        assert!(lowered.unwrap().is_ok(), "{source}");
+        let method = |name: &str| {
+            let entry = work
+                .entries
+                .iter()
+                .find(|entry| entry.name == name)
+                .unwrap_or_else(|| panic!("no entry {name}"));
+            let submilli_tsc_contract::TypeKind::Interface { methods, .. } = &entry.kind else {
+                panic!("{entry:?}");
+            };
+            let m = &methods["m"];
+            (
+                m.generics.names.clone(),
+                m.params[0].ty.clone(),
+                m.ret.clone(),
+            )
+        };
+        let u = |name: &str| Type::TypeVar(name.to_string());
+        assert_eq!(
+            method("A"),
+            (vec!["U".to_string()], u("U"), u("U")),
+            "{source}"
+        );
+        assert_eq!(
+            method("B"),
+            (vec!["U_1".to_string()], u("U_1"), u("U_1")),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn an_inherited_methods_optional_and_rest_parameters_are_as_declared() {
+    // An optional parameter is written without the `undefined` the
+    // checker adds, and a rest parameter is the base's array.
+    let source = "interface A {\n  m(x?: number, ...more: string[]): void;\n}\ninterface B extends A {}\nfunction f(b: B): void {}\n";
+    let (lowered, work) = lowered_with_externals(source, &[]);
+    assert!(lowered.unwrap().is_ok());
+    let entry = work.entries.iter().find(|entry| entry.name == "B").unwrap();
+    let submilli_tsc_contract::TypeKind::Interface { methods, .. } = &entry.kind else {
+        panic!("{entry:?}");
+    };
+    let params: Vec<(bool, bool, Type)> = methods["m"]
+        .params
+        .iter()
+        .map(|param| (param.optional, param.rest, param.ty.clone()))
+        .collect();
+    assert_eq!(
+        params,
+        [
+            (true, false, Type::Number),
+            (false, true, Type::Array(Box::new(Type::String)))
+        ]
+    );
+}
+
+#[test]
+fn an_inherited_methods_new_name_is_none_the_script_writes() {
+    // `A<T>`'s `m<U>` binds `U_1` in a mapped type: `B<U>`'s rename of
+    // the method's `U` is no `U_1`, which would be captured by the key.
+    let source = "interface A<T> {\n  m<U>(x: { [U_1 in keyof T]: U }): U;\n}\ninterface B<U> extends A<U> {}\nfunction f(b: B<number>): void {}\n";
+    let (lowered, work) = lowered_with_externals(source, &[]);
+    assert!(lowered.unwrap().is_ok());
+    let entry = work.entries.iter().find(|entry| entry.name == "B").unwrap();
+    let submilli_tsc_contract::TypeKind::Interface { methods, .. } = &entry.kind else {
+        panic!("{entry:?}");
+    };
+    let m = &methods["m"];
+    let [parameter] = m.generics.names.as_slice() else {
+        panic!("{m:?}");
+    };
+    let Type::Mapped { key, template, .. } = &m.params[0].ty else {
+        panic!("{m:?}");
+    };
+    assert_ne!(key, parameter);
+    assert_eq!(**template, Type::TypeVar(parameter.clone()));
+    assert_eq!(m.ret, Type::TypeVar(parameter.clone()));
+}
+
+#[test]
+fn an_inherited_methods_conditional_names_its_renamed_parameter() {
+    // `B<T>` inherits `m<T>(x: T): T extends string ? 1 : 2`: the check
+    // type, which the checker reads as a distributed copy of the method's
+    // `T`, is the renamed `T_1`, not `B`'s `T`.
+    let source = "interface A {\n  m<T>(x: T): T extends string ? 1 : 2;\n}\ninterface B<T> extends A {\n  v: T;\n}\nfunction f(b: B<number>): void {}\n";
+    let (lowered, work) = lowered_with_externals(source, &[]);
+    assert!(lowered.unwrap().is_ok());
+    let entry = work.entries.iter().find(|entry| entry.name == "B").unwrap();
+    let submilli_tsc_contract::TypeKind::Interface { methods, .. } = &entry.kind else {
+        panic!("{entry:?}");
+    };
+    let m = &methods["m"];
+    assert_eq!(m.generics.names, ["T_1"]);
+    assert_eq!(m.params[0].ty, Type::TypeVar("T_1".to_string()));
+    assert_eq!(m.ret.to_string(), "T_1 extends string ? 1 : 2");
+}
+
+#[test]
+fn a_binder_inside_a_global_bases_method_avoids_its_type_parameters() {
+    // The caller's `Base` declares `m<P>(x: Rec<keyof P, P>)`, whose alias
+    // body `{ [P in K]: T }` binds `P` too: inherited by `X`, the mapped
+    // key is written apart from the method's `P` (no script name holds
+    // `P`, so only the inherited method's names tell it), and the
+    // template's `P` stays the method's.
+    use std::collections::BTreeMap;
+    use submilli_tsc_contract::types::MappedModifier;
+    use submilli_tsc_contract::{
+        Dispatch, FileId, GenericParameters, MethodSig, Package, PackageDeclaration, Param, Span,
+        TypeKind, TypeSymbol, mangle,
+    };
+    const KIT: &str = "@acme/kit";
+    let variable = |name: &str| Type::TypeVar(name.to_string());
+    let mut package = PackageDeclaration::with_package(KIT);
+    let rec = TypeSymbol {
+        name: "Rec".into(),
+        mangled_name: mangle::package_symbol(KIT, "Rec"),
+        declaration_span: Span::at(FileId(0)),
+        kind: TypeKind::Alias {
+            generics: GenericParameters::unconstrained(vec!["K".into(), "T".into()]),
+            ty: Type::Mapped {
+                key: "P".into(),
+                constraint: Box::new(variable("K")),
+                name: None,
+                template: Box::new(variable("T")),
+                optional: MappedModifier::Keep,
+                readonly: MappedModifier::Keep,
+            },
+            doc: None,
+        },
+    };
+    // `m<P, P_1>(x: Rec<keyof P, P_1>)`, whose key is written by neither
+    // of its names (lowered first: no other binder holds `P_1` yet), and
+    // `n<P>(x: Rec<keyof P, P>)`.
+    let method = |generics: &[&str], value: &str| MethodSig {
+        overloads: Vec::new(),
+        optional: false,
+        generics: GenericParameters::unconstrained(
+            generics.iter().map(|name| (*name).to_string()).collect(),
+        ),
+        params: vec![Param::new(
+            "x",
+            Type::alias_ref(
+                Package(KIT.into()),
+                "Rec",
+                mangle::package_symbol(KIT, "Rec"),
+                vec![Type::KeyOf(Box::new(variable("P"))), variable(value)],
+            ),
+        )],
+        ret: Type::Void,
+        predicate: None,
+        doc: None,
+    };
+    let base = TypeSymbol {
+        name: "Base".into(),
+        mangled_name: mangle::package_symbol(KIT, "Base"),
+        declaration_span: Span::at(FileId(0)),
+        kind: TypeKind::Interface {
+            extends: Vec::new(),
+            more_indexes: Vec::new(),
+            generics: GenericParameters::default(),
+            methods: BTreeMap::from([
+                ("m".to_string(), method(&["P", "P_1"], "P_1")),
+                ("n".to_string(), method(&["P"], "P")),
+            ]),
+            properties: BTreeMap::new(),
+            index: None,
+            dispatch: Dispatch::VTable,
+            doc: None,
+        },
+    };
+    package.types.insert("Rec".into(), rec);
+    package.types.insert("Base".into(), base);
+    let source = "import * as kit from \"@acme/kit\";\ninterface X extends kit.Base {}\nfunction f(x: X): X {\n  return x;\n}\n";
+    let (lowered, work) = lowered_with_externals(source, &[package]);
+    assert!(lowered.unwrap().is_ok());
+    let entry = work.entries.iter().find(|entry| entry.name == "X").unwrap();
+    let TypeKind::Interface { methods, .. } = &entry.kind else {
+        panic!("{entry:?}");
+    };
+    for (name, value) in [("m", "P_1"), ("n", "P")] {
+        let m = &methods[name];
+        let Type::Alias { ty, .. } = &m.params[0].ty else {
+            panic!("{m:?}");
+        };
+        let Type::Mapped { key, template, .. } = &**ty else {
+            panic!("{m:?}");
+        };
+        assert!(!m.generics.names.contains(key), "{m:?}");
+        assert_eq!(**template, Type::TypeVar(value.to_string()), "{m:?}");
+    }
+}
+
+#[test]
+fn an_infer_name_named_before_an_inherited_method_does_not_capture_its_parameter() {
+    // The caller's `Pair<T, D> = T extends Array<infer U> ? [U, D] : D`
+    // and `Base { n<U>(x: Pair<U, U>) }`: `W`, built before `X`, names the
+    // `infer U` first (one type parameter for every instantiation), so
+    // `X`'s inherited `n` writes its own `U` by another name, and the true
+    // branch's second element stays the method's.
+    use std::collections::BTreeMap;
+    use submilli_tsc_contract::types::TupleType;
+    use submilli_tsc_contract::{
+        Dispatch, FileId, GenericParameters, MethodSig, Package, PackageDeclaration, Param, Span,
+        TypeKind, TypeSymbol, mangle,
+    };
+    const KIT: &str = "@acme/kit";
+    let variable = |name: &str| Type::TypeVar(name.to_string());
+    let mut package = PackageDeclaration::with_package(KIT);
+    let pair = TypeSymbol {
+        name: "Pair".into(),
+        mangled_name: mangle::package_symbol(KIT, "Pair"),
+        declaration_span: Span::at(FileId(0)),
+        kind: TypeKind::Alias {
+            generics: GenericParameters::unconstrained(vec!["T".into(), "D".into()]),
+            ty: Type::Conditional {
+                check: Box::new(variable("T")),
+                extends: Box::new(Type::Array(Box::new(variable("U")))),
+                infers: vec!["U".into()],
+                true_ty: Box::new(Type::Tuple(TupleType {
+                    elements: vec![variable("U"), variable("D")],
+                    optional: 0,
+                })),
+                false_ty: Box::new(variable("D")),
+            },
+            doc: None,
+        },
+    };
+    let n = MethodSig {
+        overloads: Vec::new(),
+        optional: false,
+        generics: GenericParameters::unconstrained(vec!["U".into()]),
+        params: vec![Param::new(
+            "x",
+            Type::alias_ref(
+                Package(KIT.into()),
+                "Pair",
+                mangle::package_symbol(KIT, "Pair"),
+                vec![variable("U"), variable("U")],
+            ),
+        )],
+        ret: Type::Void,
+        predicate: None,
+        doc: None,
+    };
+    let base = TypeSymbol {
+        name: "Base".into(),
+        mangled_name: mangle::package_symbol(KIT, "Base"),
+        declaration_span: Span::at(FileId(0)),
+        kind: TypeKind::Interface {
+            extends: Vec::new(),
+            more_indexes: Vec::new(),
+            generics: GenericParameters::default(),
+            methods: BTreeMap::from([("n".to_string(), n)]),
+            properties: BTreeMap::new(),
+            index: None,
+            dispatch: Dispatch::VTable,
+            doc: None,
+        },
+    };
+    package.types.insert("Pair".into(), pair);
+    package.types.insert("Base".into(), base);
+    for source in [
+        "import * as kit from \"@acme/kit\";\ninterface W<Y> {\n  p: kit.Pair<Y, Y>;\n}\ninterface X extends kit.Base {}\nfunction f(x: X, w: W<number>): X {\n  return x;\n}\n",
+        "import * as kit from \"@acme/kit\";\ninterface X extends kit.Base {}\ninterface W<Y> {\n  p: kit.Pair<Y, Y>;\n}\nfunction f(w: W<number>, x: X): X {\n  return x;\n}\n",
+    ] {
+        let (lowered, work) = lowered_with_externals(source, &[package.clone()]);
+        assert!(lowered.unwrap().is_ok(), "{source}");
+        let entry = work.entries.iter().find(|entry| entry.name == "X").unwrap();
+        let TypeKind::Interface { methods, .. } = &entry.kind else {
+            panic!("{entry:?}");
+        };
+        let n = &methods["n"];
+        let [parameter] = n.generics.names.as_slice() else {
+            panic!("{n:?}");
+        };
+        let Type::Alias { ty, .. } = &n.params[0].ty else {
+            panic!("{n:?}");
+        };
+        let Type::Conditional {
+            check,
+            infers,
+            true_ty,
+            ..
+        } = &**ty
+        else {
+            panic!("{n:?}");
+        };
+        assert!(!infers.contains(parameter), "{source}\n{n:?}");
+        assert_eq!(**check, Type::TypeVar(parameter.clone()), "{source}");
+        let Type::Tuple(tuple) = &**true_ty else {
+            panic!("{n:?}");
+        };
+        assert_eq!(
+            tuple.elements.get(1),
+            Some(&Type::TypeVar(parameter.clone())),
+            "{source}\n{n:?}"
+        );
+    }
 }

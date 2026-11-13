@@ -111,6 +111,7 @@ fn field(ty: Type) -> ObjectField {
 
 fn object(fields: Vec<(&str, ObjectField)>) -> Type {
     Type::Object {
+        more_indexes: Vec::new(),
         fields: fields
             .into_iter()
             .map(|(name, field)| (name.to_string(), field))
@@ -183,6 +184,7 @@ fn type_symbol(name: &str, kind: TypeKind) -> (String, TypeSymbol) {
 
 fn method(params: Vec<Param>, ret: Type) -> MethodSig {
     MethodSig {
+        overloads: Vec::new(),
         optional: false,
         generics: GenericParameters::default(),
         params,
@@ -212,6 +214,8 @@ fn interface(
     type_symbol(
         name,
         TypeKind::Interface {
+            extends: Vec::new(),
+            more_indexes: Vec::new(),
             generics: GenericParameters::unconstrained(
                 generics.into_iter().map(str::to_string).collect(),
             ),
@@ -1578,6 +1582,8 @@ fn chain(links: usize) -> PackageDeclaration {
                 mangled_name: mangle::package_symbol(package, &name(index)),
                 declaration_span: Span::at(FileId(0)),
                 kind: TypeKind::Interface {
+                    extends: Vec::new(),
+                    more_indexes: Vec::new(),
                     generics: GenericParameters::default(),
                     methods: BTreeMap::new(),
                     properties: [("next".to_string(), property(next, false))].into(),
@@ -1636,6 +1642,8 @@ fn big(members: usize) -> PackageDeclaration {
             mangled_name: mangle::package_symbol(package, "Big"),
             declaration_span: Span::at(FileId(0)),
             kind: TypeKind::Interface {
+                extends: Vec::new(),
+                more_indexes: Vec::new(),
                 generics: GenericParameters::unconstrained(vec!["T".to_string()]),
                 methods: BTreeMap::new(),
                 properties: (0..members)
@@ -1916,6 +1924,8 @@ fn what_an_index_signature_holds_is_followed_outside_its_interface() {
     declaration.types.extend([type_symbol(
         "Dict",
         TypeKind::Interface {
+            extends: Vec::new(),
+            more_indexes: Vec::new(),
             generics: GenericParameters::unconstrained(vec!["T".to_string()]),
             methods: BTreeMap::new(),
             properties: BTreeMap::new(),

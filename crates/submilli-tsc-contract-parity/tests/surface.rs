@@ -75,6 +75,37 @@ fn types_behave(label: &str, o: &ours::Type, u: &up::Type) {
     same!(label, o.is_type_operator(), u.is_type_operator());
     same!(
         label,
+        o.unboxed_union_primitive(),
+        u.unboxed_union_primitive()
+    );
+    same!(label, o.is_boxed_union(), u.is_boxed_union());
+    if let (
+        ours::Type::Object {
+            index,
+            more_indexes,
+            ..
+        },
+        up::Type::Object {
+            index: index_up,
+            more_indexes: more_up,
+            ..
+        },
+    ) = (o, u)
+    {
+        let stored: Vec<_> = ours::stored_index_signatures(index, more_indexes).collect();
+        let stored_up: Vec<_> = up::stored_index_signatures(index_up, more_up).collect();
+        same!(label, stored, stored_up);
+        for (signature, signature_up) in stored.iter().zip(&stored_up) {
+            same!(label, signature.is_string(), signature_up.is_string());
+        }
+        same!(
+            label,
+            ours::split_index_signatures(stored.into_iter().cloned().rev().collect()),
+            up::split_index_signatures(stored_up.into_iter().cloned().rev().collect())
+        );
+    }
+    same!(
+        label,
         ours::Type::indexed_access(o.clone(), ours::Type::String),
         up::Type::indexed_access(u.clone(), up::Type::String)
     );
@@ -226,6 +257,16 @@ fn sets_behave(label: &str, types: &[ours::Type], types_up: &[up::Type]) {
             ours::Type::tuple(with.clone()),
             up::Type::tuple(with_up.clone())
         );
+        same!(
+            label,
+            ours::Type::intersection(pair.to_vec()),
+            up::Type::intersection(pair_up.to_vec())
+        );
+        same!(
+            label,
+            ours::Type::intersection(with.clone()),
+            up::Type::intersection(with_up.clone())
+        );
     }
 }
 
@@ -363,8 +404,14 @@ fn typed_ast_behaves(label: &str, o: &ours::TypedAst, u: &up::TypedAst) {
         );
     }
     let (mut recorded, mut recorded_up) = (o.clone(), u.clone());
-    recorded.record_authored_arguments(ours::Span::at(ours::FileId(9)), vec![ours::ExprId(0)]);
-    recorded_up.record_authored_arguments(up::Span::at(up::FileId(9)), vec![up::ExprId(0)]);
+    recorded.record_authored_arguments(
+        ours::Span::at(ours::FileId(9)),
+        vec![ours::TypedArrayElement::Value(ours::ExprId(0))],
+    );
+    recorded_up.record_authored_arguments(
+        up::Span::at(up::FileId(9)),
+        vec![up::TypedArrayElement::Value(up::ExprId(0))],
+    );
     same!(
         label,
         recorded.authored_arguments,
@@ -507,6 +554,47 @@ fn declarations_behave(label: &str, o: &ours::PackageDeclaration, u: &up::Packag
                     label,
                     ours::Param::with_default("p", param.ty.clone(), ours::DefaultValue::Undefined),
                     up::Param::with_default("p", param_up.ty.clone(), up::DefaultValue::Undefined)
+                );
+            }
+        }
+    }
+    let mut bindings = std::collections::BTreeSet::new();
+    o.collect_static_value_bindings(&mut bindings);
+    let mut bindings_up = std::collections::BTreeSet::new();
+    u.collect_static_value_bindings(&mut bindings_up);
+    same!(label, bindings, bindings_up);
+    for (symbol, symbol_up) in o.types.values().zip(u.types.values()) {
+        let reference = ours::Type::interface_ref(
+            ours::Package::prelude(),
+            &symbol.name,
+            symbol.mangled_name.clone(),
+            Vec::new(),
+        );
+        let reference_up = up::Type::interface_ref(
+            up::Package::prelude(),
+            &symbol_up.name,
+            symbol_up.mangled_name.clone(),
+            Vec::new(),
+        );
+        same!(
+            label,
+            o.static_interface_of(&reference).map(|symbol| &symbol.name),
+            u.static_interface_of(&reference_up)
+                .map(|symbol| &symbol.name)
+        );
+        if let (
+            ours::TypeKind::Interface { methods, .. },
+            up::TypeKind::Interface {
+                methods: methods_up,
+                ..
+            },
+        ) = (&symbol.kind, &symbol_up.kind)
+        {
+            for (method, method_up) in methods.values().zip(methods_up.values()) {
+                same!(
+                    label,
+                    method.signatures().collect::<Vec<_>>(),
+                    method_up.signatures().collect::<Vec<_>>()
                 );
             }
         }
@@ -1099,4 +1187,138 @@ impl FromUpstreamVec for Vec<up::Diagnostic> {
     fn into_ours(self) -> Vec<ours::Diagnostic> {
         self.into_iter().map(Mirror::from_upstream).collect()
     }
+}
+
+/// Types of the variants and fields the re-pin to `b13b1727` brings
+/// (CD-004, CD-012, CD-013, D-221), which upstream's fixtures may not
+/// hold: each through every method as `types_behave` and `sets_behave`
+/// run them, built in ours and converted.
+#[test]
+fn the_types_of_the_new_pin_behave_as_upstreams() {
+    use ours::types::MappedModifier;
+    let var = |name: &str| ours::Type::TypeVar(name.to_string());
+    let signature = |key: ours::Type, value: ours::Type| ours::IndexSignature {
+        string_keyof_includes_number: true,
+        key: Box::new(key),
+        value: Box::new(value),
+        readonly: false,
+    };
+    let brand = ours::Type::Object {
+        fields: [(
+            "brand".to_string(),
+            ours::ObjectField::required(ours::Type::StringLiteral("id".to_string())),
+        )]
+        .into(),
+        index: None,
+        more_indexes: Vec::new(),
+    };
+    let function = |ret: ours::Type| ours::Type::Function {
+        params: vec![ours::Type::Number],
+        optional: 0,
+        ret: Box::new(ret),
+        predicate: None,
+        has_rest: false,
+    };
+    let types = vec![
+        ours::Type::Object {
+            fields: Default::default(),
+            index: Some(signature(ours::Type::String, ours::Type::Unknown)),
+            more_indexes: vec![
+                signature(ours::Type::Number, ours::Type::Number),
+                signature(
+                    ours::Type::TemplateLiteral {
+                        parts: vec!["id-".to_string(), String::new()],
+                        substitutions: vec![ours::Type::String],
+                    },
+                    ours::Type::Boolean,
+                ),
+            ],
+        },
+        ours::Type::Mapped {
+            key: "K".to_string(),
+            constraint: Box::new(ours::Type::KeyOf(Box::new(var("T")))),
+            name: Some(Box::new(var("K"))),
+            template: Box::new(ours::Type::indexed_access(var("T"), var("K"))),
+            optional: MappedModifier::Add,
+            readonly: MappedModifier::Remove,
+        },
+        ours::Type::Conditional {
+            check: Box::new(var("T")),
+            extends: Box::new(ours::Type::Array(Box::new(var("U")))),
+            infers: vec!["U".to_string()],
+            true_ty: Box::new(var("U")),
+            false_ty: Box::new(function(ours::Type::Never)),
+        },
+        ours::Type::intersection(vec![ours::Type::String, brand.clone()]),
+        ours::Type::intersection(vec![var("T"), var("U")]),
+        ours::Type::intersection(vec![
+            function(ours::Type::Number),
+            function(ours::Type::String),
+        ]),
+        ours::Type::Array(Box::new(ours::Type::intersection(vec![var("T"), brand]))),
+        ours::Type::Function {
+            params: vec![ours::Type::Unknown],
+            optional: 0,
+            ret: Box::new(ours::Type::Void),
+            predicate: Some(Box::new(ours::TypePredicate {
+                parameter_index: 0,
+                asserted_type: ours::Type::String,
+                kind: ours::PredicateKind::Asserts,
+            })),
+            has_rest: false,
+        },
+    ];
+    let types_up: Vec<up::Type> = types.iter().cloned().map(Mirror::to_upstream).collect();
+    on_big_stack(move || {
+        for (ty, ty_up) in types.iter().zip(&types_up) {
+            types_behave("new pin", ty, ty_up);
+            same!(
+                "new pin",
+                ours::type_size::check(ty),
+                up::type_size::check(ty_up)
+            );
+        }
+        sets_behave("new pin", &types, &types_up);
+    });
+    for kind in [
+        ours::PredicateKind::Guard,
+        ours::PredicateKind::Asserts,
+        ours::PredicateKind::AssertsTruthy,
+    ] {
+        let kind_up = kind.to_upstream();
+        same!("predicate", kind.is_guard(), kind_up.is_guard());
+        same!("predicate", kind.is_assertion(), kind_up.is_assertion());
+        same!("predicate", kind.return_type(), kind_up.return_type());
+    }
+    same!(
+        "an intersection of fewer than two members",
+        ours::type_size::check(&ours::Type::Intersection(vec![ours::Type::String])),
+        up::type_size::check(&up::Type::Intersection(vec![up::Type::String]))
+    );
+    same!(
+        "functions",
+        ours::FileId::FUNCTIONS.reserved_path(),
+        up::FileId::FUNCTIONS.reserved_path()
+    );
+    same!(
+        "function argument",
+        ours::mangle::function_argument("p", 2),
+        up::mangle::function_argument("p", 2)
+    );
+    same!(
+        "function invoke",
+        ours::mangle::function_invoke("p"),
+        up::mangle::function_invoke("p")
+    );
+    same!(
+        "limits",
+        (
+            ours::compiler_limits::MAX_OPEN_INTERSECTIONS,
+            ours::compiler_limits::MAX_FUNCTION_PARAMS
+        ),
+        (
+            up::compiler_limits::MAX_OPEN_INTERSECTIONS,
+            up::compiler_limits::MAX_FUNCTION_PARAMS
+        )
+    );
 }

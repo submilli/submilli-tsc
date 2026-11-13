@@ -33,6 +33,7 @@ use submilli_tsc_contract::type_size::{TypeTooLarge, for_each_child, map_childre
 use submilli_tsc_contract::typed_ast::{InterfaceCarrier, InterfaceNarrowingTest};
 use submilli_tsc_contract::{
     Dispatch, IndexSignature, MethodSig, ObjectField, Param, Type, TypeKind, TypeSymbol, mangle,
+    split_index_signatures,
 };
 
 use super::declared::{CALL_MEMBER, TypeEntry};
@@ -269,6 +270,7 @@ impl<'l> Lowerer<'l, '_> {
             generics,
             methods,
             index,
+            more_indexes,
             dispatch,
             ..
         } = &entry.kind
@@ -287,13 +289,12 @@ impl<'l> Lowerer<'l, '_> {
             .zip(args.iter())
             .collect();
         let (members, seeds) = self.interface_members(entry, &bindings, instance)?;
-        let index = match index {
-            Some(index) => Some(self.interface_index(index, &bindings, instance)?),
-            None => None,
-        };
+        let (index, more_indexes) =
+            self.interface_indexes(index, more_indexes, &bindings, instance)?;
         let non_shape_carriers = self.interface_carriers(entry, package, args, instance, seeds)?;
         Ok(Some(InterfaceNarrowingTest {
             index,
+            more_indexes,
             members,
             methods: methods.keys().cloned().collect(),
             shape_allowed: *dispatch == Dispatch::VTable
@@ -304,33 +305,61 @@ impl<'l> Lowerer<'l, '_> {
         }))
     }
 
-    /// The index signature `index` of an interface's declaration in an
-    /// instance: its key and value of the checker's types in `instance`,
-    /// lowered, or, where there are none, of the declaration's with
-    /// `bindings` for the type parameters.
-    fn interface_index(
+    /// The index signatures `index` and `more_indexes` of an interface's
+    /// declaration in an instance: their keys and values of the checker's
+    /// types in `instance`, lowered, or, where there are none (or another
+    /// number of them), of the declaration's with `bindings` for the type
+    /// parameters. A signature's key names no type parameter (TypeScript's
+    /// keys are `string`, `number`, `symbol` and patterns), so each of the
+    /// instance's signatures is the declaration's of its key (not of its
+    /// place: the two are stored by flags that may differ).
+    fn interface_indexes(
         &mut self,
-        index: &IndexSignature,
+        index: &Option<IndexSignature>,
+        more_indexes: &[IndexSignature],
         bindings: &BTreeMap<&str, &Type>,
         instance: Option<TypeId>,
-    ) -> Result<IndexSignature, TypeLimit> {
+    ) -> Result<(Option<IndexSignature>, Vec<IndexSignature>), TypeLimit> {
+        let declared: Vec<&IndexSignature> =
+            submilli_tsc_contract::stored_index_signatures(index, more_indexes).collect();
+        if declared.is_empty() {
+            return Ok((None, Vec::new()));
+        }
         let in_instance = match instance {
             Some(instance) => {
                 let infos = self.checker.get_index_infos_of_type(instance);
-                self.lower_part(|lowerer, walk| lowerer.lower_index_signature(&infos, 1, walk))?
-                    .flatten()
+                self.lower_part(|lowerer, walk| lowerer.lower_index_signatures(&infos, 1, walk))?
+                    .map(|(index, more)| index.into_iter().chain(more).collect::<Vec<_>>())
+                    .filter(|lowered| lowered.len() == declared.len())
             }
             None => None,
         };
+        let mut signatures = Vec::with_capacity(declared.len());
         match in_instance {
-            Some(lowered) => Ok(IndexSignature {
-                string_keyof_includes_number: index.string_keyof_includes_number,
-                key: lowered.key,
-                value: lowered.value,
-                readonly: index.readonly,
-            }),
-            None => self.substituted_index(index, bindings),
+            Some(lowered) => {
+                let mut by_key: BTreeMap<Type, IndexSignature> = lowered
+                    .into_iter()
+                    .map(|signature| ((*signature.key).clone(), signature))
+                    .collect();
+                for index in declared {
+                    match by_key.remove(&*index.key) {
+                        Some(lowered) => signatures.push(IndexSignature {
+                            string_keyof_includes_number: index.string_keyof_includes_number,
+                            key: lowered.key,
+                            value: lowered.value,
+                            readonly: index.readonly,
+                        }),
+                        None => signatures.push(self.substituted_index(index, bindings)?),
+                    }
+                }
+            }
+            None => {
+                for index in declared {
+                    signatures.push(self.substituted_index(index, bindings)?);
+                }
+            }
         }
+        Ok(split_index_signatures(signatures))
     }
 
     /// The members of the interface `entry` in an instance (upstream's
@@ -363,9 +392,7 @@ impl<'l> Lowerer<'l, '_> {
             let symbols = self.checker.get_properties_of_type(instance);
             for symbol in symbols.iter().copied() {
                 let name = text_of(self.ast.names.text(&self.checker.sym(symbol).name));
-                let is_member = methods
-                    .get(&name)
-                    .is_some_and(|sig| sig.generics.is_empty())
+                let is_member = methods.get(&name).is_some_and(is_plain_method)
                     || properties.contains_key(&name);
                 if !is_member {
                     continue;
@@ -377,9 +404,7 @@ impl<'l> Lowerer<'l, '_> {
                 }
             }
             // The call signature is no property of the instance.
-            if methods
-                .get(CALL_MEMBER)
-                .is_some_and(|sig| sig.generics.is_empty())
+            if methods.get(CALL_MEMBER).is_some_and(is_plain_method)
                 && let [signature] = *self
                     .checker
                     .get_signatures_of_type(instance, SignatureKind::CALL)
@@ -391,7 +416,9 @@ impl<'l> Lowerer<'l, '_> {
         }
         let mut members = BTreeMap::new();
         for (name, sig) in methods {
-            if !sig.generics.is_empty() {
+            // A generic method has no function type in the test (any of
+            // its signatures generic, as upstream's `interface_full_form`).
+            if !is_plain_method(sig) {
                 continue;
             }
             let ty = match in_instance.remove(name).map(without_undefined) {
@@ -908,6 +935,7 @@ impl<'l> Lowerer<'l, '_> {
             methods,
             properties,
             index,
+            more_indexes,
             ..
         } = &entry.kind
         else {
@@ -926,9 +954,10 @@ impl<'l> Lowerer<'l, '_> {
         let required: Vec<&str> = required.collect();
         let names = || methods.keys().chain(properties.keys()).map(String::as_str);
         let weak = required.is_empty() && names().next().is_some();
-        let index_constrains = index
-            .as_ref()
-            .is_some_and(|index| !matches!(index.value.peel(), Type::Unknown));
+        // Every index signature (CD-013), as upstream's `carrier_fit`
+        // reads `index_signatures`.
+        let index_constrains = submilli_tsc_contract::stored_index_signatures(index, more_indexes)
+            .any(|index| !matches!(index.value.peel(), Type::Unknown));
         let mut fits = [Fit::None; 8];
         for (family, fit) in FAMILIES.iter().zip(fits.iter_mut()) {
             let Some(members) = families.get(family.index()) else {
@@ -1074,6 +1103,18 @@ impl Lowerer<'_, '_> {
         sig: &MethodSig,
         bindings: &BTreeMap<&str, &Type>,
     ) -> Result<Type, TypeLimit> {
+        // A method of several signatures (`MethodSig::overloads`) is the
+        // intersection of their function types, in their order (upstream's
+        // `method_type`): what TypeScript's overloads accept.
+        if !sig.overloads.is_empty() {
+            let mut signatures = Vec::with_capacity(sig.overloads.len().saturating_add(1));
+            for signature in sig.signatures() {
+                signatures.push(self.method_type(&signature, bindings)?);
+            }
+            let intersection = Type::intersection(signatures);
+            submilli_tsc_contract::type_size::check(&intersection)?;
+            return Ok(intersection);
+        }
         let mut params = Vec::with_capacity(sig.params.len());
         for param in &sig.params {
             let ty = self.substituted(&param.ty, bindings)?;
@@ -1220,4 +1261,11 @@ fn direct_interface_carriers(
     };
     carriers.extend(by_package);
     carriers
+}
+
+/// Whether the method `sig` has a function type in an interface's test:
+/// none of its signatures is generic.
+fn is_plain_method(sig: &MethodSig) -> bool {
+    sig.signatures()
+        .all(|signature| signature.generics.is_empty())
 }

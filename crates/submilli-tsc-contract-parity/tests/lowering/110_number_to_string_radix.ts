@@ -1,10 +1,10 @@
 // result: 0
 // A number's text in another radix, as a JavaScript host writes it (node:
 // the digits that tell the double from its neighbors; ECMA-262 leaves the
-// algorithm to the implementation, as a generalization of radix 10's).
-// Upstream defect, row `number-radix-digits`: the back end cuts a
-// fraction at 32 digits, and past 2^53 writes digits the double does not
-// have.
+// algorithm to the implementation, as a generalization of radix 10's). The
+// back end cut a fraction at 32 digits, and past 2^53 wrote digits the
+// double does not have, until `b13b1727` (row `number-radix-digits`,
+// SUB-2256).
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {

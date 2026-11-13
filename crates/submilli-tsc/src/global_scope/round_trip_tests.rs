@@ -275,20 +275,26 @@ impl<'s, 'd, 'c, 'a> Lowerer<'s, 'd, 'c, 'a> {
                 .types()
                 .to_vec();
             let mut fields = BTreeMap::new();
-            let mut index = None;
+            let mut signatures = Vec::new();
             for member in members {
                 match self.lower(member) {
                     Type::Object {
                         fields: own,
                         index: own_index,
+                        more_indexes: own_more,
                     } => {
                         fields.extend(own);
-                        index = own_index.or(index);
+                        signatures.extend(own_index.into_iter().chain(own_more));
                     }
                     other => panic!("an intersection with {other:?}"),
                 }
             }
-            return Type::Object { fields, index };
+            let (index, more_indexes) = submilli_tsc_contract::split_index_signatures(signatures);
+            return Type::Object {
+                more_indexes,
+                fields,
+                index,
+            };
         }
         panic!("a type of flags {flags:?}");
     }
@@ -414,17 +420,25 @@ impl<'s, 'd, 'c, 'a> Lowerer<'s, 'd, 'c, 'a> {
             let (name, field) = self.object_field(property);
             fields.insert(name, field);
         }
-        let index = indexes.first().map(|index| {
-            let info = self.checker.index_info(*index).clone();
-            let key = self.lower(info.key_type);
-            IndexSignature {
-                string_keyof_includes_number: !mapped && key == Type::String,
-                key: Box::new(key),
-                value: Box::new(self.lower(info.value_type)),
-                readonly: info.is_readonly,
-            }
-        });
-        Type::Object { fields, index }
+        let signatures = indexes
+            .iter()
+            .map(|index| {
+                let info = self.checker.index_info(*index).clone();
+                let key = self.lower(info.key_type);
+                IndexSignature {
+                    string_keyof_includes_number: !mapped && key == Type::String,
+                    key: Box::new(key),
+                    value: Box::new(self.lower(info.value_type)),
+                    readonly: info.is_readonly,
+                }
+            })
+            .collect();
+        let (index, more_indexes) = submilli_tsc_contract::split_index_signatures(signatures);
+        Type::Object {
+            more_indexes,
+            fields,
+            index,
+        }
     }
 
     /// A reference to a rendered interface or class, by the side table.
@@ -589,6 +603,7 @@ impl<'s, 'd, 'c, 'a> Lowerer<'s, 'd, 'c, 'a> {
             (
                 Type::Boolean,
                 Some(TypePredicate {
+                    kind: submilli_tsc_contract::PredicateKind::Guard,
                     parameter_index: u32::try_from(index).unwrap(),
                     asserted_type: asserted,
                 }),
@@ -672,7 +687,7 @@ fn expected_method(sig: &MethodSig) -> Lowered {
 
 /// `ty` with what names one type in two ways made one: a union's members
 /// flattened and sorted (a set; the runtime's hand-written declarations do
-/// not always build them through `Type::union`: at `88625380` the
+/// not always build them through `Type::union`: at `88625380` and `b13b1727` the
 /// prelude's `Temporal.PlainDate#toZonedDateTime` takes `A | (string | B)`),
 /// and an alias as its name and arguments (its body is compared at the
 /// alias's own declaration).
@@ -753,13 +768,26 @@ fn normalized(ty: &Type) -> Type {
             ret: Box::new(normalized(ret)),
             predicate: predicate.as_ref().map(|predicate| {
                 Box::new(TypePredicate {
+                    kind: submilli_tsc_contract::PredicateKind::Guard,
                     parameter_index: predicate.parameter_index,
                     asserted_type: normalized(&predicate.asserted_type),
                 })
             }),
             has_rest: *has_rest,
         },
-        Type::Object { fields, index } => Type::Object {
+        Type::Object {
+            fields,
+            index,
+            more_indexes,
+        } => Type::Object {
+            more_indexes: more_indexes
+                .iter()
+                .map(|index| IndexSignature {
+                    key: Box::new(normalized(&index.key)),
+                    value: Box::new(normalized(&index.value)),
+                    ..index.clone()
+                })
+                .collect(),
             fields: fields
                 .iter()
                 .map(|(name, field)| {
@@ -867,6 +895,7 @@ impl Normalize for GenericParameters {
 impl Normalize for TypePredicate {
     fn normalize(&self) -> Self {
         TypePredicate {
+            kind: submilli_tsc_contract::PredicateKind::Guard,
             parameter_index: self.parameter_index,
             asserted_type: normalized(&self.asserted_type),
         }
@@ -1463,7 +1492,8 @@ fn round_trip_with(
 /// namespaces, the host packages' globals and modules, the standard
 /// library's modules): a rendered declaration with no entry, or an entry
 /// with no declaration, changes the count. 263 at `ecfff0c7`; the prelude
-/// at `88625380` adds its 15 utility aliases and `MissingValueError`.
+/// at `88625380` adds its 15 utility aliases and `MissingValueError`, and
+/// `b13b1727` none.
 const RUNTIME_ENTRIES: usize = 279;
 
 /// The entries of the alias namespaces the kitchen package's aliases add
@@ -1534,6 +1564,8 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
         mangled_name: mangled(package, name),
         declaration_span: span,
         kind: TypeKind::Interface {
+            extends: Vec::new(),
+            more_indexes: Vec::new(),
             generics: GenericParameters::default(),
             methods: methods
                 .into_iter()
@@ -1558,6 +1590,7 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
             doc: None,
         };
     let method = |generics: Vec<&str>, params: Vec<Param>, ret: Type| MethodSig {
+        overloads: Vec::new(),
         optional: false,
         generics: GenericParameters::unconstrained(
             generics.into_iter().map(str::to_string).collect(),
@@ -1681,6 +1714,7 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
             kind: TypeKind::Alias {
                 generics: GenericParameters::default(),
                 ty: Type::Object {
+                    more_indexes: Vec::new(),
                     fields: BTreeMap::from([
                         (
                             "value".to_string(),
@@ -1801,6 +1835,7 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
                             optional: 0,
                             ret: Box::new(Type::Boolean),
                             predicate: Some(Box::new(TypePredicate {
+                                kind: submilli_tsc_contract::PredicateKind::Guard,
                                 parameter_index: 0,
                                 asserted_type: Type::String,
                             })),
@@ -1814,6 +1849,7 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
                     "record",
                     property(
                         Type::Object {
+                            more_indexes: Vec::new(),
                             fields: BTreeMap::from([(
                                 "get".to_string(),
                                 ObjectField {
@@ -1844,6 +1880,7 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
                     "dict",
                     property(
                         Type::Object {
+                            more_indexes: Vec::new(),
                             fields: BTreeMap::new(),
                             index: Some(IndexSignature {
                                 string_keyof_includes_number: true,
@@ -2465,6 +2502,8 @@ fn twin_declarations_of_a_deep_key_are_told_apart_by_identity() {
         mangled_name: submilli_tsc_contract::mangle::package_symbol("@acme/deep", "I"),
         declaration_span: submilli_tsc_contract::Span::at(submilli_tsc_contract::FileId(0)),
         kind: TypeKind::Interface {
+            extends: Vec::new(),
+            more_indexes: Vec::new(),
             generics: GenericParameters::default(),
             methods: BTreeMap::new(),
             properties: BTreeMap::new(),
@@ -2494,4 +2533,535 @@ fn twin_declarations_of_a_deep_key_are_told_apart_by_identity() {
         .join()
         .unwrap();
     assert!(limited);
+}
+
+// ---------------------------------------------------------------------
+// INT-017: the contract's forms at `b13b1727`
+// ---------------------------------------------------------------------
+
+/// `@acme/forms`: a declaration of each form the contract holds since the
+/// re-pin of INT-017 (D-221): an interface's bases (CD-005), of this
+/// package and of another, generic and not; a method of two signatures
+/// (`MethodSig::overloads`); assertion predicates (CD-012); an object type
+/// of a `string` and a `number` index signature (CD-013); and mapped,
+/// conditional and intersection types that stay generic (CD-004).
+fn forms() -> (PackageDeclaration, PackageDeclaration) {
+    use submilli_tsc_contract::types::MappedModifier;
+    use submilli_tsc_contract::{
+        Dispatch, FileId, MethodOverload, PredicateKind, Span, TypeSymbol, ValueSymbol,
+    };
+    const FORMS: &str = "@acme/forms";
+    const BASES: &str = "@acme/bases";
+    let mangled =
+        |package: &str, name: &str| submilli_tsc_contract::mangle::package_symbol(package, name);
+    let var = |name: &str| Type::TypeVar(name.to_string());
+    let generics = |names: &[&str]| GenericParameters {
+        names: names.iter().map(|name| (*name).to_string()).collect(),
+        constraints: Box::default(),
+    };
+    let property = |ty: Type| PropertySig {
+        ty,
+        readonly: false,
+        optional: false,
+        intrinsic: false,
+        doc: None,
+    };
+    let method = |params: Vec<Param>, ret: Type, predicate: Option<TypePredicate>| MethodSig {
+        overloads: Vec::new(),
+        optional: false,
+        generics: GenericParameters::default(),
+        params,
+        ret,
+        predicate,
+        doc: None,
+    };
+    let interface = |package: &str,
+                     name: &str,
+                     generics: GenericParameters,
+                     extends: Vec<Type>,
+                     properties: Vec<(&str, Type)>,
+                     methods: Vec<(&str, MethodSig)>| TypeSymbol {
+        name: name.to_string(),
+        mangled_name: mangled(package, name),
+        declaration_span: Span::at(FileId(0)),
+        kind: TypeKind::Interface {
+            extends,
+            generics,
+            methods: methods
+                .into_iter()
+                .map(|(name, sig)| (name.to_string(), sig))
+                .collect(),
+            properties: properties
+                .into_iter()
+                .map(|(name, ty)| (name.to_string(), property(ty)))
+                .collect(),
+            index: None,
+            more_indexes: Vec::new(),
+            dispatch: Dispatch::VTable,
+            doc: None,
+        },
+    };
+    let reference = |package: &str, name: &str, args: Vec<Type>| {
+        Type::interface_ref(
+            Package(package.to_string()),
+            name,
+            mangled(package, name),
+            args,
+        )
+    };
+    let function =
+        |name: &str, generics: GenericParameters, params: Vec<Param>, ret: Type| ValueSymbol {
+            name: name.to_string(),
+            mangled_name: mangled(FORMS, name),
+            declaration_span: Span::at(FileId(0)),
+            kind: ValueKind::Function {
+                generics,
+                params,
+                ret,
+                type_predicate: None,
+                doc: None,
+            },
+        };
+    let mut bases = PackageDeclaration::with_package(BASES);
+    bases.types.insert(
+        "Named".to_string(),
+        interface(
+            BASES,
+            "Named",
+            GenericParameters::default(),
+            Vec::new(),
+            vec![("name", Type::String)],
+            Vec::new(),
+        ),
+    );
+    let mut forms = PackageDeclaration::with_package(FORMS);
+    let mut overloaded = method(vec![Param::new("x", Type::Number)], Type::Number, None);
+    overloaded.overloads.push(MethodOverload {
+        generics: GenericParameters::default(),
+        params: vec![Param::new("x", Type::String)],
+        ret: Type::String,
+        predicate: None,
+    });
+    let asserts = method(
+        vec![Param::new("x", Type::Unknown)],
+        Type::Void,
+        Some(TypePredicate {
+            parameter_index: 0,
+            asserted_type: Type::String,
+            kind: PredicateKind::Asserts,
+        }),
+    );
+    let truthy = method(
+        vec![Param::new("x", Type::Unknown)],
+        Type::Void,
+        Some(TypePredicate {
+            parameter_index: 0,
+            asserted_type: Type::Unknown,
+            kind: PredicateKind::AssertsTruthy,
+        }),
+    );
+    forms.types.extend([
+        (
+            "Box".to_string(),
+            interface(
+                FORMS,
+                "Box",
+                generics(&["T"]),
+                Vec::new(),
+                vec![("value", var("T"))],
+                Vec::new(),
+            ),
+        ),
+        (
+            "Labelled".to_string(),
+            interface(
+                FORMS,
+                "Labelled",
+                generics(&["U"]),
+                vec![
+                    reference(FORMS, "Box", vec![Type::Array(Box::new(var("U")))]),
+                    reference(BASES, "Named", Vec::new()),
+                ],
+                vec![
+                    ("value", Type::Array(Box::new(var("U")))),
+                    ("name", Type::String),
+                    ("label", Type::String),
+                ],
+                vec![("pick", overloaded), ("check", asserts), ("ok", truthy)],
+            ),
+        ),
+    ]);
+    let signature = |key: Type, value: Type| IndexSignature {
+        string_keyof_includes_number: true,
+        key: Box::new(key),
+        value: Box::new(value),
+        readonly: false,
+    };
+    let table = Type::Object {
+        fields: BTreeMap::new(),
+        index: Some(signature(
+            Type::String,
+            Type::union(vec![Type::Number, Type::String]),
+        )),
+        more_indexes: vec![signature(Type::Number, Type::Number)],
+    };
+    let mapped = Type::Mapped {
+        key: "K".to_string(),
+        constraint: Box::new(Type::KeyOf(Box::new(var("T")))),
+        name: None,
+        template: Box::new(Type::indexed_access(var("T"), var("K"))),
+        optional: MappedModifier::Add,
+        readonly: MappedModifier::Keep,
+    };
+    let conditional = Type::Conditional {
+        check: Box::new(var("T")),
+        extends: Box::new(Type::Array(Box::new(var("U")))),
+        infers: vec!["U".to_string()],
+        true_ty: Box::new(var("U")),
+        false_ty: Box::new(Type::Never),
+    };
+    let branded = Type::intersection(vec![
+        Type::String,
+        Type::Object {
+            fields: BTreeMap::from([(
+                "brand".to_string(),
+                ObjectField {
+                    ty: Type::StringLiteral("id".to_string()),
+                    optional: false,
+                    readonly: true,
+                    method: false,
+                },
+            )]),
+            index: None,
+            more_indexes: Vec::new(),
+        },
+    ]);
+    forms.values.extend([
+        (
+            "count".to_string(),
+            function(
+                "count",
+                GenericParameters::default(),
+                vec![Param::new("t", table)],
+                Type::Number,
+            ),
+        ),
+        (
+            "patch".to_string(),
+            function(
+                "patch",
+                generics(&["T"]),
+                vec![Param::new("base", var("T")), Param::new("change", mapped)],
+                var("T"),
+            ),
+        ),
+        (
+            "element".to_string(),
+            function(
+                "element",
+                generics(&["T"]),
+                vec![Param::new("xs", var("T"))],
+                conditional,
+            ),
+        ),
+        (
+            "brand".to_string(),
+            function(
+                "brand",
+                GenericParameters::default(),
+                vec![Param::new("s", Type::String)],
+                branded,
+            ),
+        ),
+        (
+            "both".to_string(),
+            function(
+                "both",
+                generics(&["T", "U"]),
+                vec![Param::new(
+                    "x",
+                    Type::intersection(vec![var("T"), var("U")]),
+                )],
+                Type::intersection(vec![var("T"), var("U")]),
+            ),
+        ),
+    ]);
+    // An interface of a `string` and a `number` signature, whose base
+    // names a declaration at another arity (no clause).
+    let mut table = interface(
+        FORMS,
+        "Table",
+        GenericParameters::default(),
+        vec![reference(FORMS, "Box", Vec::new())],
+        Vec::new(),
+        Vec::new(),
+    );
+    if let TypeKind::Interface {
+        index,
+        more_indexes,
+        ..
+    } = &mut table.kind
+    {
+        *index = Some(signature(Type::String, Type::Unknown));
+        *more_indexes = vec![signature(Type::Number, Type::Number)];
+    }
+    forms.types.insert("Table".to_string(), table);
+    // A base whose declaration bounds its type parameter.
+    let mut bounded_generics = generics(&["T"]);
+    bounded_generics
+        .constraints
+        .insert("T".to_string(), Type::String);
+    forms.types.extend([
+        (
+            "Bounded".to_string(),
+            interface(
+                FORMS,
+                "Bounded",
+                bounded_generics,
+                Vec::new(),
+                vec![("value", var("T"))],
+                Vec::new(),
+            ),
+        ),
+        (
+            "Sub".to_string(),
+            interface(
+                FORMS,
+                "Sub",
+                GenericParameters::default(),
+                vec![reference(
+                    FORMS,
+                    "Bounded",
+                    vec![Type::StringLiteral("a".to_string())],
+                )],
+                vec![("value", Type::StringLiteral("a".to_string()))],
+                Vec::new(),
+            ),
+        ),
+    ]);
+    // An `infer` name inside a conditional type inside an `extends`
+    // clause; a conditional type as an array's element; a union as an
+    // intersection's member.
+    let inner = Type::Conditional {
+        check: Box::new(var("T")),
+        extends: Box::new(Type::String),
+        infers: Vec::new(),
+        true_ty: Box::new(var("A")),
+        false_ty: Box::new(Type::Never),
+    };
+    let nested = Type::Conditional {
+        check: Box::new(var("T")),
+        extends: Box::new(Type::Array(Box::new(inner))),
+        infers: vec!["A".to_string()],
+        true_ty: Box::new(var("A")),
+        false_ty: Box::new(Type::Never),
+    };
+    let simple = Type::Conditional {
+        check: Box::new(var("T")),
+        extends: Box::new(Type::String),
+        infers: Vec::new(),
+        true_ty: Box::new(Type::NumberLiteral(LiteralF64(1.0))),
+        false_ty: Box::new(Type::NumberLiteral(LiteralF64(2.0))),
+    };
+    forms.values.extend([
+        (
+            "nested".to_string(),
+            function(
+                "nested",
+                generics(&["T"]),
+                vec![Param::new("x", var("T"))],
+                nested,
+            ),
+        ),
+        (
+            "wrapped".to_string(),
+            function(
+                "wrapped",
+                generics(&["T"]),
+                vec![Param::new("x", Type::Array(Box::new(simple)))],
+                Type::intersection(vec![
+                    Type::union(vec![Type::Number, Type::String]),
+                    var("T"),
+                ]),
+            ),
+        ),
+    ]);
+    (forms, bases)
+}
+
+#[test]
+fn the_forms_of_the_new_pin_render_as_typescript_writes_them() {
+    let runtime = RuntimeDeclarations::read().unwrap();
+    let (forms, bases) = forms();
+    let mut packages: Vec<&PackageDeclaration> = runtime.packages();
+    packages.extend([&forms, &bases]);
+    let scope = GlobalScope::new(&packages, &[]).unwrap();
+    let text: String = scope
+        .files()
+        .iter()
+        .map(|file| file.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for expected in [
+        // Each base by a global alias of a reserved name, which an
+        // `extends` clause takes (an `import()` type it does not).
+        "interface Labelled<U> extends globalThis.__submilli_base_0<U[]>, globalThis.__submilli_base_1 {",
+        "type __submilli_base_0<T> = import(\"@acme/forms\").Box<T>;",
+        "type __submilli_base_1 = import(\"@acme/bases\").Named;",
+        "= import(\"@acme/forms\").Bounded<T>;",
+        "<T extends string> = import(\"@acme/forms\").Bounded<T>;",
+        // A method's overloads, in their order.
+        "pick(x: number): number;\npick(x: string): string;",
+        // Assertion signatures.
+        "check(x: unknown): asserts x is string;",
+        "ok(x: unknown): asserts x;",
+        // Every index signature.
+        "[key: string]: number | string; [key: number]: number;",
+        // The type operators that stay generic.
+        "change: { [K in keyof T]?: T[K]; }",
+        "T extends (infer U)[] ? U : never",
+        "string & { readonly brand: \"id\"; }",
+        "x: T & U): T & U",
+        "interface Table {",
+        "[key: string]: unknown;\n[key: number]: number;",
+        "T extends (T extends string ? infer A : never)[] ? A : never",
+        "x: (T extends string ? 1 : 2)[]): (number | string) & T",
+    ] {
+        assert!(text.contains(expected), "no `{expected}` in\n{text}");
+    }
+}
+
+#[test]
+fn the_forms_of_the_new_pin_render_clean_typescript() {
+    // The rendered files, checked as TypeScript checks a library, report
+    // nothing the runtime's own declarations do not.
+    let runtime = RuntimeDeclarations::read().unwrap();
+    let (forms, bases) = forms();
+    let base = library_diagnostics(&runtime.packages(), &[]);
+    let mut packages: Vec<&PackageDeclaration> = runtime.packages();
+    packages.extend([&forms, &bases]);
+    assert_eq!(library_diagnostics(&packages, &[]), base);
+}
+
+#[test]
+fn an_alias_body_of_the_new_forms_is_the_same_only_where_it_is() {
+    // `aliases::same` of the forms of the new pin: an object's every
+    // signature, a predicate's kind, a mapped type's key that a binding
+    // would capture, and intersections.
+    use submilli_tsc_contract::PredicateKind;
+    use submilli_tsc_contract::types::MappedModifier;
+    let steps = std::cell::Cell::new(0);
+    let none = BTreeMap::new();
+    let same = |a: &Type, b: &Type, bindings: &BTreeMap<&str, &Type>| {
+        super::aliases::same(a, b, bindings, &steps, 0).unwrap()
+    };
+    let signature = |key: Type| IndexSignature {
+        string_keyof_includes_number: true,
+        key: Box::new(key),
+        value: Box::new(Type::Number),
+        readonly: false,
+    };
+    let object = |more: Vec<IndexSignature>| Type::Object {
+        fields: BTreeMap::new(),
+        index: Some(signature(Type::String)),
+        more_indexes: more,
+    };
+    assert!(same(
+        &object(vec![signature(Type::Number)]),
+        &object(vec![signature(Type::Number)]),
+        &none
+    ));
+    assert!(!same(
+        &object(vec![signature(Type::Number)]),
+        &object(Vec::new()),
+        &none
+    ));
+    let guard = |kind: PredicateKind| Type::Function {
+        params: vec![Type::Unknown],
+        optional: 0,
+        ret: Box::new(Type::Void),
+        predicate: Some(Box::new(TypePredicate {
+            parameter_index: 0,
+            asserted_type: Type::String,
+            kind,
+        })),
+        has_rest: false,
+    };
+    assert!(same(
+        &guard(PredicateKind::Asserts),
+        &guard(PredicateKind::Asserts),
+        &none
+    ));
+    assert!(!same(
+        &guard(PredicateKind::Asserts),
+        &guard(PredicateKind::Guard),
+        &none
+    ));
+    let mapped = Type::Mapped {
+        key: "K".to_string(),
+        constraint: Box::new(Type::KeyOf(Box::new(Type::TypeVar("T".to_string())))),
+        name: None,
+        template: Box::new(Type::TypeVar("K".to_string())),
+        optional: MappedModifier::Keep,
+        readonly: MappedModifier::Keep,
+    };
+    assert!(same(&mapped, &mapped, &none));
+    let number = Type::Number;
+    let capturing = BTreeMap::from([("K", &number)]);
+    assert!(!same(&mapped, &mapped, &capturing));
+    // The key is the mapped type's own, not the binding of that name: a
+    // carried template of the binding's type is no match.
+    let of_number = Type::Mapped {
+        key: "K".to_string(),
+        constraint: Box::new(Type::KeyOf(Box::new(Type::TypeVar("T".to_string())))),
+        name: None,
+        template: Box::new(Type::Number),
+        optional: MappedModifier::Keep,
+        readonly: MappedModifier::Keep,
+    };
+    assert!(!same(&mapped, &of_number, &capturing));
+    let both = Type::intersection(vec![Type::TypeVar("T".to_string()), Type::String]);
+    assert!(same(&both, &both, &none));
+    assert!(!same(
+        &both,
+        &Type::intersection(vec![Type::TypeVar("T".to_string()), Type::Number]),
+        &none
+    ));
+}
+
+#[test]
+fn many_infer_names_are_looked_up_in_linear_time() {
+    // A caller's conditional type of 200,000 `infer` names whose `extends`
+    // names a type variable 30,000 times: each is looked up once in the
+    // open names (a map), not in each list of them.
+    let runtime = RuntimeDeclarations::read().unwrap();
+    let (mut forms, bases) = forms();
+    let infers: Vec<String> = (0..200_000).map(|index| format!("I{index}")).collect();
+    let conditional = Type::Conditional {
+        check: Box::new(Type::TypeVar("T".to_string())),
+        extends: Box::new(Type::Tuple(TupleType {
+            elements: vec![Type::TypeVar("T".to_string()); 30_000],
+            optional: 0,
+        })),
+        infers,
+        true_ty: Box::new(Type::Number),
+        false_ty: Box::new(Type::Never),
+    };
+    if let Some(submilli_tsc_contract::ValueSymbol {
+        kind: ValueKind::Function { ret, .. },
+        ..
+    }) = forms.values.get_mut("patch")
+    {
+        *ret = conditional;
+    }
+    let mut packages: Vec<&PackageDeclaration> = runtime.packages();
+    packages.extend([&forms, &bases]);
+    let started = std::time::Instant::now();
+    let scope = GlobalScope::new(&packages, &[]);
+    assert!(scope.is_ok());
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
 }
