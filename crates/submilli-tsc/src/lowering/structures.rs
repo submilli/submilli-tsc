@@ -338,7 +338,7 @@ impl Lowerer<'_, '_> {
     /// The contract's one index signature of the index signatures
     /// `indexes`: its key the union of their keys, its value the one
     /// value they all have. Signatures of different values have no form
-    /// in the contract (CD-013, proposed).
+    /// in the contract until the re-pin that brings CD-013 (approved).
     pub(super) fn lower_index_signature(
         &mut self,
         indexes: &[IndexInfoId],
@@ -384,7 +384,7 @@ impl Lowerer<'_, '_> {
     /// as: one for each element, and the array of the tuple's own rest
     /// element. A signature with type parameters is a generic closure's
     /// (row `generic-closures`), and one with a `this` parameter, an
-    /// assertion signature (CD-012, proposed) or a rest parameter of a
+    /// assertion signature (CD-012, approved, not built) or a rest parameter of a
     /// type parameter's type has no form in the contract.
     pub(super) fn lower_function_type(
         &mut self,
@@ -512,7 +512,7 @@ impl Lowerer<'_, '_> {
 
     /// The type guard of `signature` (`x is T`), if it is one. An
     /// assertion signature (`asserts x is T`, `asserts x`) has no form in
-    /// the contract (CD-012, proposed), nor has a guard of `this`.
+    /// the contract until CD-012 (approved) is built, nor has a guard of `this`.
     fn lower_type_predicate(
         &mut self,
         signature: SignatureId,

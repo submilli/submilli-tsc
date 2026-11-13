@@ -18,8 +18,10 @@
 //! - `any` (row `any-ban`), a symbol (row `symbols`), a generic closure,
 //!   a class's constructor value, a tuple's rest element (the Cargo
 //!   features of CD-008), an overload set, a function type with a `this`
-//!   parameter or an assertion signature (CD-012, proposed), an object
-//!   type with index signatures of different values (CD-013, proposed);
+//!   parameter or an assertion signature (CD-012, approved: lowered
+//!   after the re-pin that brings SUB-2276), an object type with index
+//!   signatures of different values (CD-013, approved: lowered after the
+//!   re-pin that brings SUB-2110);
 //! - what stays generic and `Type` cannot express: a mapped or
 //!   conditional type a program writes over a type parameter, an
 //!   intersection that does not normalize, a `Record` of generic keys

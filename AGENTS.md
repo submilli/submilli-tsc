@@ -282,10 +282,11 @@ decision or exclusion; a contract divergence from upstream without an
 `Approved` row, or an agent-written approval; a change outside the refactor
 boundary; a missing required test or gate; a lowering that does not mean
 what the program means in TypeScript; a test that states the back end's
-wrong result instead of JavaScript's; a back-end defect (codegen rejects
-the tree, or the run differs from JavaScript) that the issue's own tests or
-lowering hit, without its upstream note, Linear issue, `runtime` row and
-ledger entry; a refusal, rule or rewrite added because of the back end.
+wrong result instead of JavaScript's; a refusal, rule or rewrite added
+because of the back end. A back-end defect (codegen rejects the tree, or
+the run differs from JavaScript) that the issue's own tests or lowering
+hit, without its upstream note, Linear issue, `runtime` row and ledger
+entry, is minor (D-213): it is still recorded before the issue is done.
 That the pinned back end rejects or misruns a correct tree is not itself a
 finding against the lowering (D-190). A difference of the runtime library
 from JavaScript that a reviewer finds by probing beyond what the issue

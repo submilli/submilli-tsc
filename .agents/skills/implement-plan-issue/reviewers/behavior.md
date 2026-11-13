@@ -50,9 +50,9 @@ Check, in this order:
    program, JavaScript's result, the back end's and a proposed fix; its
    Linear issue; a `runtime` row; the script in the parity crate's ledger of
    upstream defects with its recorded failure). Never ask for a refusal.
-   Severity (D-195): a test that states the back end's wrong result,
-   or a failure the issue's own tests or lowering hit with its records
-   missing, is major. A difference of the runtime library from JavaScript
+   Severity (D-195, D-213): a test that states the back end's wrong result
+   is major. A failure the issue's own tests or lowering hit with its
+   records missing is minor: report it so it gets recorded. A difference of the runtime library from JavaScript
    that you find by probing beyond what the issue lowers and tests is
    minor: report it with its program and both results so it gets recorded,
    but it does not make the round major. Do not sweep the library.
