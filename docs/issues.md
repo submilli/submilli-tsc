@@ -2210,8 +2210,9 @@ fixes an entry removes it in the same change. IDs are never reused.
   upstream's sentinel), so the member and a call signature would be one
   key, and a call through the interface would reach the member. Upstream's
   own front end has the same collision and tracks it as SUB-1524.
-- Owner: INT-017, if the re-pin brings SUB-1524's change of the
-  sentinel; a planned refusal until then (row `not-lowered`).
+- Owner: INT-009, once a re-pin brings SUB-1524's change of the
+  sentinel (INT-017's pin `b13b1727` does not, D-221); a planned refusal
+  until then (row `not-lowered`).
 
 ## I-126 — Settling synthesized aliases is quadratic in their number
 
