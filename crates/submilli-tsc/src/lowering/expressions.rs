@@ -7,13 +7,17 @@
 //! Every expression has the type the checker recorded for it
 //! (`checker::typed_facts`, D-156), lowered: a literal's is its literal
 //! type, as the pin gives it. A read the checker narrowed (its recorded
-//! type is not its declared one) is outside the subset (D-157).
+//! type is not its declared one) is the read behind a `Narrowed`
+//! (`narrowing`, INT-006). `!`, `&&`, `||`, `===` and `!==` take values
+//! of any type; `? :`, `??`, `typeof` beside a tag and `x!` are
+//! `conditions`'.
 
+use submilli_front_end::narrowing::BindingId;
 use submilli_front_end::typed_ast::TypedExprKind;
 use submilli_front_end::{BinOp, ExprId, Ident, MangledName, Type, UnOp};
 
-use super::script::{Binding, Lowerer, Step, Stop};
-use crate::prelude::{LiteralValue, Node, SymbolId, SyntaxKind, TypeData, TypeId};
+use super::script::{Binding, Lowerer, Step};
+use crate::prelude::{LiteralValue, Node, SymbolId, SyntaxKind, TypeData};
 use crate::scanner_util::token_to_string;
 use crate::sources::literal_text;
 
@@ -23,7 +27,17 @@ impl Lowerer<'_, '_> {
         // The contract has no parenthesized expression: the expression
         // inside is the node, with its own span and type (the pin's type of
         // the parentheses).
-        let node = skip_parentheses(self.ast, node);
+        let mut node = skip_parentheses(self.ast, node);
+        // An `&&`, `||` or `??` whose right operand TypeScript leaves out
+        // of its type is its left operand (`conditions`): that operand is
+        // the node, with its own span and type, so that what is kept by a
+        // node's span (a call's authored arguments) names the node there
+        // is. The tree has no level for such an operator, and the walk
+        // counts none: a chain of them is as long as its author made it,
+        // and each turn goes one operator down it.
+        while let Some(left) = self.sole_left_operand(node) {
+            node = skip_parentheses(self.ast, left);
+        }
         self.enter(node)?;
         let lowered = self.lower_expression_kind(node);
         self.leave();
@@ -53,6 +67,8 @@ impl Lowerer<'_, '_> {
             SyntaxKind::Identifier => self.lower_reference(node)?,
             SyntaxKind::PrefixUnaryExpression => self.lower_prefix_unary(node)?,
             SyntaxKind::BinaryExpression => self.lower_binary(node)?,
+            SyntaxKind::ConditionalExpression => self.lower_conditional(node)?,
+            SyntaxKind::NonNullExpression => self.lower_non_null(node)?,
             SyntaxKind::CallExpression => self.lower_call(node)?,
             SyntaxKind::PropertyAccessExpression => self.lower_property_access(node)?,
             _ => return Err(self.refuse_kind(node)),
@@ -72,30 +88,9 @@ impl Lowerer<'_, '_> {
             .is_some_and(|symbol| symbol == self.checker.undefined_symbol)
     }
 
-    /// The refusal of the read `reference`, which the checker narrowed to
-    /// `narrowed` from its declared type `declared` (when it recorded one).
-    fn refuse_narrowing_of(
-        &mut self,
-        reference: Node,
-        narrowed: TypeId,
-        declared: Option<TypeId>,
-    ) -> Stop {
-        let name = crate::sources::text_of(reference.text(self.ast));
-        let note = match declared {
-            Some(declared) => format!(
-                "the type checker narrows `{name}` to `{}` here; it is declared `{}`",
-                self.type_text(narrowed),
-                self.type_text(declared)
-            ),
-            None => format!("the type checker recorded no declared type for `{name}` here"),
-        };
-        self.refuse_with_note(reference, &format!("the narrowing of `{name}`"), note)
-    }
-
     /// What the identifier `node` names, when the subset can read it there:
-    /// a binding it knows, which the checker did not narrow at this read
-    /// (the type it recorded is the symbol's declared type; INT-006 lowers
-    /// a narrowed read, D-157).
+    /// a binding it knows. Whether the checker narrowed the read is the
+    /// read's to ask ([`Self::narrowed_to`]).
     pub(super) fn reference(&mut self, node: Node) -> Step<Binding> {
         let facts = self.checker.typed_facts().expression(node).copied();
         let Some(symbol) = facts.and_then(|facts| facts.symbol) else {
@@ -103,7 +98,7 @@ impl Lowerer<'_, '_> {
         };
         if self.is_refused(symbol) {
             // Its declaration's error is the root.
-            return Err(Stop::Refused);
+            return Err(super::script::Stop::Refused);
         }
         let Some(binding) = self.binding(symbol).cloned() else {
             // A name of the global scope (INT-014), or a declaration the
@@ -111,18 +106,6 @@ impl Lowerer<'_, '_> {
             let name = crate::sources::text_of(node.text(self.ast));
             return Err(self.refuse(node, &format!("the reference to `{name}`")));
         };
-        if matches!(binding, Binding::Local(_) | Binding::Global(..)) {
-            // Fails closed: a read of a variable with no declared type
-            // recorded is refused too (a defence: the check of every
-            // variable read records it).
-            // A place declared `NoInfer<T>` holds a `T`: the mark is no
-            // narrowing.
-            if let Some(facts) = facts
-                && facts.declared.map(|declared| self.unmarked(declared)) != Some(facts.ty)
-            {
-                return Err(self.refuse_narrowing_of(node, facts.ty, facts.declared));
-            }
-        }
         Ok(binding)
     }
 
@@ -145,32 +128,43 @@ impl Lowerer<'_, '_> {
         }
         let binding = self.reference(node)?;
         let ident = self.ident(node)?;
-        Ok(match binding {
-            Binding::Local(ty) => (
-                TypedExprKind::LocalRef {
-                    ident,
-                    boxed: false,
-                },
-                ty,
-            ),
-            Binding::Global(mangled, ty) => (
-                TypedExprKind::GlobalRef {
-                    mangled,
-                    name: ident,
-                },
-                ty,
-            ),
+        // A variable's plain read at its declared type, and the binding
+        // it names.
+        let (read, declared, root) = match binding {
             Binding::Function(mangled) => {
                 let ty = self.recorded_type(node)?;
-                (
+                return Ok((
                     TypedExprKind::FunctionRef {
                         mangled,
                         name: ident,
                     },
                     ty,
-                )
+                ));
             }
-        })
+            Binding::Local(ty, scope) => (
+                TypedExprKind::LocalRef {
+                    ident: ident.clone(),
+                    boxed: false,
+                },
+                ty,
+                BindingId::Local {
+                    name: ident.name,
+                    decl_scope: scope,
+                },
+            ),
+            Binding::Global(mangled, ty) => (
+                TypedExprKind::GlobalRef {
+                    mangled: mangled.clone(),
+                    name: ident,
+                },
+                ty,
+                BindingId::Global(mangled),
+            ),
+        };
+        // Where the checker narrowed the read, the `Narrowed` around it
+        // (`narrowing`).
+        let narrowed = self.narrowed_to(node)?;
+        self.narrowed_read(node, read, declared, narrowed, root)
     }
 
     /// The symbol the identifier `node` resolved to, when the script
@@ -185,7 +179,8 @@ impl Lowerer<'_, '_> {
         (!self.is_refused(symbol) && self.binding(symbol).is_none()).then_some(symbol)
     }
 
-    /// `-`, `+`, `~` on a number and `!` on a boolean.
+    /// `-`, `+`, `~` on a number, and `!` on a value of any type, whose
+    /// truth is JavaScript's.
     fn lower_prefix_unary(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
         let op = match node.operator(ast) {
@@ -199,8 +194,8 @@ impl Lowerer<'_, '_> {
         let (operand, operand_ty) = self.lower_expression(operand_node)?;
         let operand_ty = self.read_type(operand_node, operand_ty)?;
         let admitted = match op {
-            UnOp::Not => is_boolean(&operand_ty),
-            _ => operand_ty.widen_literal() == Type::Number,
+            UnOp::Not => true,
+            _ => is_operand_of(&operand_ty, &Type::Number),
         };
         if !admitted {
             let construct = format!(
@@ -230,13 +225,26 @@ impl Lowerer<'_, '_> {
         Ok(operand_reading(&ty))
     }
 
-    /// The operators of the subset on numbers, strings and booleans; `+` on
-    /// numbers only (on strings it is INT-006's concatenation). `%` is the
-    /// runtime's remainder, which differs from JavaScript's at edge values
-    /// (row `remainder-operator`, a §12 `runtime` row, D-172).
+    /// The operators of the subset: arithmetic and bitwise ones on
+    /// numbers, comparisons on numbers and on strings, and, on values of
+    /// any type, `===`, `!==`, `&&`, `||` and `??` (`conditions`; one of
+    /// the last three whose right operand TypeScript leaves out of its
+    /// type is its left operand, and never reaches here:
+    /// [`Self::lower_expression`]). `+` is
+    /// on numbers only (on strings it is INT-020's concatenation); `==`
+    /// and `!=` wait for the operator's rows `eq-null` and
+    /// `loose-eq-as-strict` (PRF-003). `%` is the runtime's remainder,
+    /// which differs from JavaScript's at edge values (row
+    /// `remainder-operator`, a §12 `runtime` row, D-172).
     fn lower_binary(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
         let token = node.operator_token(ast).kind(ast);
+        if token == SyntaxKind::QuestionQuestionToken {
+            return self.lower_nullish_coalesce(node);
+        }
+        if let Some(comparison) = self.typeof_comparison(node) {
+            return self.lower_typeof_comparison(node, comparison);
+        }
         let Some((op, operands)) = binary_op(token) else {
             let construct = format!("the operator `{}`", token_to_string(token));
             return Err(self.refuse(node, &construct));
@@ -246,17 +254,13 @@ impl Lowerer<'_, '_> {
         let (rhs, right_ty) = self.lower_expression(right)?;
         let left_ty = self.read_type(left, left_ty)?;
         let right_ty = self.read_type(right, right_ty)?;
-        let (left_base, right_base) = (left_ty.widen_literal(), right_ty.widen_literal());
+        let both = |base: &Type| is_operand_of(&left_ty, base) && is_operand_of(&right_ty, base);
         let admitted = match operands {
-            Operands::Numbers => left_base == Type::Number && right_base == Type::Number,
-            Operands::Comparable => {
-                left_base == right_base && matches!(left_base, Type::Number | Type::String)
-            }
-            Operands::Booleans => is_boolean(&left_ty) && is_boolean(&right_ty),
-            // The pin checks that the two sides are comparable. A value of
-            // the global scope's types or of a type parameter is compared
-            // as INT-006 lowers it.
-            Operands::Same => is_first_subset(&left_ty) && is_first_subset(&right_ty),
+            Operands::Numbers => both(&Type::Number),
+            Operands::Comparable => both(&Type::Number) || both(&Type::String),
+            // A value of any type has a truth, and the pin checks that
+            // the two sides of an equality are comparable.
+            Operands::Any => true,
         };
         if !admitted {
             let construct = format!(
@@ -313,11 +317,20 @@ impl Lowerer<'_, '_> {
             .expression(callee)
             .and_then(|facts| facts.symbol)
             .and_then(|symbol| match self.binding(symbol) {
-                Some(Binding::Local(ty) | Binding::Global(_, ty)) => Some(ty.clone()),
+                Some(Binding::Local(ty, _) | Binding::Global(_, ty)) => Some(ty.clone()),
                 Some(Binding::Function(_)) | None => None,
             });
-        if let Some(ty) = held
-            && !matches!(self.read_type(callee, ty)?, Type::Function { .. })
+        // A variable holds what the checker reads at this call: its
+        // declared type, or the one the checker narrowed it to.
+        let held = match held {
+            Some(declared) => Some(match self.narrowed_to(callee)? {
+                Some(narrowed) => self.lower_type_at(narrowed, callee)?,
+                None => declared,
+            }),
+            None => None,
+        };
+        if let Some(ty) = &held
+            && !matches!(self.read_type(callee, ty.clone())?, Type::Function { .. })
         {
             return self.lower_value_call(node, callee);
         }
@@ -329,13 +342,13 @@ impl Lowerer<'_, '_> {
         if !node.type_arguments(ast).is_empty() {
             return Err(self.refuse_kind(node));
         }
-        let callee_ty = match &binding {
-            Binding::Local(ty) | Binding::Global(_, ty) => ty.clone(),
-            Binding::Function(_) => self.recorded_type(callee)?,
+        let callee_ty = match (&binding, held) {
+            (Binding::Local(..) | Binding::Global(..), Some(held)) => held,
+            _ => self.recorded_type(callee)?,
         };
         // A call of a function value whose type has an optional or a rest
         // parameter binds its arguments as a call into the global scope
-        // does (omitted ones, the rest's array): INT-006's. The callee's
+        // does (omitted ones, the rest's array): INT-021's. The callee's
         // type is the one TypeScript reads it as (an alias's label is the
         // function type it names).
         let Type::Function {
@@ -356,24 +369,9 @@ impl Lowerer<'_, '_> {
         // named by the `Call`.
         let callee = match binding {
             Binding::Function(mangled) => Callee::Function(mangled),
-            Binding::Local(callee_ty) => {
-                let ident = self.ident(callee)?;
-                Callee::Value(self.push_read(
-                    callee,
-                    TypedExprKind::LocalRef {
-                        ident,
-                        boxed: false,
-                    },
-                    callee_ty,
-                )?)
-            }
-            Binding::Global(mangled, callee_ty) => {
-                let name = self.ident(callee)?;
-                Callee::Value(self.push_read(
-                    callee,
-                    TypedExprKind::GlobalRef { mangled, name },
-                    callee_ty,
-                )?)
+            // The variable's read, narrowed where the checker narrowed it.
+            Binding::Local(..) | Binding::Global(..) => {
+                Callee::Value(self.lower_expression(callee)?.0)
             }
         };
         let mut args = Vec::with_capacity(params.len());
@@ -392,27 +390,16 @@ impl Lowerer<'_, '_> {
         Ok((kind, result_ty))
     }
 
-    /// A read of a name the walk builds for `node` rather than lowers (the
-    /// callee of a `CallClosure`, the target a compound assignment reads):
-    /// a level of the typed tree below its parent.
-    fn push_read(&mut self, node: Node, kind: TypedExprKind, ty: Type) -> Step<ExprId> {
-        self.enter(node)?;
-        let pushed = self
-            .span(node)
-            .and_then(|span| self.push_expr(kind, span, ty));
-        self.leave();
-        pushed
-    }
-
     /// The target of an assignment, `node`: a local or a global the subset
-    /// binds, at a read the checker did not narrow, and its name.
+    /// binds, with its declared type, which is what a write is checked
+    /// against (the checker narrows no target), and its name.
     pub(super) fn assignment_target(&mut self, node: Node) -> Step<(Assigned, Ident)> {
         // A defence: `reference` refuses any other target with the same error.
         if node.kind(self.ast) != SyntaxKind::Identifier {
             return Err(self.refuse_kind(node));
         }
         let assigned = match self.reference(node)? {
-            Binding::Local(ty) => Assigned::Local(ty),
+            Binding::Local(ty, _) => Assigned::Local(ty),
             Binding::Global(mangled, ty) => Assigned::Global(mangled, ty),
             // A defence: an assignment to a function is the pin's error
             // (TS2630).
@@ -440,23 +427,8 @@ impl Lowerer<'_, '_> {
     fn lower_compound_value(&mut self, node: Node, op: BinOp) -> Step<(Assigned, Ident, ExprId)> {
         let target = node.left(self.ast);
         let (assigned, ident) = self.assignment_target(target)?;
-        let (read, read_ty) = match &assigned {
-            Assigned::Local(ty) => (
-                TypedExprKind::LocalRef {
-                    ident: ident.clone(),
-                    boxed: false,
-                },
-                ty.clone(),
-            ),
-            Assigned::Global(mangled, ty) => (
-                TypedExprKind::GlobalRef {
-                    mangled: mangled.clone(),
-                    name: ident.clone(),
-                },
-                ty.clone(),
-            ),
-        };
-        let lhs = self.push_read(target, read, read_ty.clone())?;
+        // The target's read, which the checker narrows as any read.
+        let (lhs, read_ty) = self.lower_expression(target)?;
         let right = node.right(self.ast);
         let (rhs, right_ty) = self.lower_expression(right)?;
         let right_ty = self.read_type(right, right_ty)?;
@@ -464,7 +436,7 @@ impl Lowerer<'_, '_> {
         // A defence: the pin rejects `%=` of operands other than numbers
         // and bigints (TS2362, TS2363), and a bigint's type is refused at
         // its declaration.
-        if target_ty.widen_literal() != Type::Number || right_ty.widen_literal() != Type::Number {
+        if !is_operand_of(&target_ty, &Type::Number) || !is_operand_of(&right_ty, &Type::Number) {
             let construct = format!(
                 "the operator `{}` on `{}` and `{}`",
                 token_to_string(node.operator_token(self.ast).kind(self.ast)),
@@ -528,14 +500,12 @@ enum Operands {
     Numbers,
     /// `<`, `>`, `<=`, `>=`: two numbers or two strings.
     Comparable,
-    /// `&&`, `||`: two booleans.
-    Booleans,
-    /// `===`, `!==`: two values the pin compares.
-    Same,
+    /// `&&`, `||`, `===`, `!==`: two values of any type.
+    Any,
 }
 
 fn binary_op(token: SyntaxKind) -> Option<(BinOp, Operands)> {
-    use Operands::{Booleans, Comparable, Numbers, Same};
+    use Operands::{Any, Comparable, Numbers};
     Some(match token {
         SyntaxKind::PlusToken => (BinOp::Add, Numbers),
         SyntaxKind::MinusToken => (BinOp::Sub, Numbers),
@@ -553,10 +523,10 @@ fn binary_op(token: SyntaxKind) -> Option<(BinOp, Operands)> {
         SyntaxKind::GreaterThanToken => (BinOp::Gt, Comparable),
         SyntaxKind::LessThanEqualsToken => (BinOp::Le, Comparable),
         SyntaxKind::GreaterThanEqualsToken => (BinOp::Ge, Comparable),
-        SyntaxKind::EqualsEqualsEqualsToken => (BinOp::Eq, Same),
-        SyntaxKind::ExclamationEqualsEqualsToken => (BinOp::NotEq, Same),
-        SyntaxKind::AmpersandAmpersandToken => (BinOp::And, Booleans),
-        SyntaxKind::BarBarToken => (BinOp::Or, Booleans),
+        SyntaxKind::EqualsEqualsEqualsToken => (BinOp::Eq, Any),
+        SyntaxKind::ExclamationEqualsEqualsToken => (BinOp::NotEq, Any),
+        SyntaxKind::AmpersandAmpersandToken => (BinOp::And, Any),
+        SyntaxKind::BarBarToken => (BinOp::Or, Any),
         _ => return None,
     })
 }
@@ -589,26 +559,12 @@ fn operand_reading(ty: &Type) -> Type {
     }
 }
 
-fn is_boolean(ty: &Type) -> bool {
-    matches!(ty, Type::Boolean | Type::BooleanLiteral(_))
-}
-
-/// Whether `ty` is a type of the first lowering (D-154): a number, a
-/// string, a boolean, one of their literals, `void` or a function. The
-/// types INT-014 adds (`unknown`, a type parameter, an interface of the
-/// global scope) are values the operators and conditions do not take yet.
-pub(super) fn is_first_subset(ty: &Type) -> bool {
-    matches!(
-        ty,
-        Type::Number
-            | Type::NumberLiteral(_)
-            | Type::String
-            | Type::StringLiteral(_)
-            | Type::Boolean
-            | Type::BooleanLiteral(_)
-            | Type::Void
-            | Type::Function { .. }
-    )
+/// Whether a value of `ty` is an operand of an operator on `base` (a
+/// number or a string): a value of `base` or of one of its literals, or
+/// of `never`, which no value is (a read after every member of its type
+/// was ruled out), so that the pin types the operator as on `base`.
+fn is_operand_of(ty: &Type, base: &Type) -> bool {
+    matches!(ty, Type::Never) || ty.widen_literal() == *base
 }
 
 /// `node` without the parentheses around it.

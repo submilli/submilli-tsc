@@ -3,8 +3,9 @@
 //! names, kinds and side tables, its types the checker's and its spans the
 //! syntax tree's (the parity crate runs such trees through upstream's back
 //! end, `submilli-tsc-contract-parity/tests/lowering.rs`); every construct
-//! outside the subset, and every read the checker narrowed, is one STC0025
-//! error at the construct, with the others still reported; a tree past the
+//! outside the subset is one STC0025 error at the construct, with the
+//! others still reported (a read the checker narrowed is a narrowed read
+//! since INT-006, `tests/lowering_narrowing.rs`); a tree past the
 //! back end's height and a type past its limits are limits, a recursive
 //! type a refusal, never a crash.
 
@@ -196,9 +197,9 @@ fn a_construct_outside_the_subset_is_an_error_at_it_and_the_rest_is_still_report
 }
 
 #[test]
-fn a_condition_lowers_and_a_read_it_narrows_is_an_error_at_the_read() {
-    // Conditions the pin's binder narrows on: no read below them is
-    // narrowed, so they lower.
+fn a_condition_lowers_and_a_read_it_narrows_is_a_narrowed_read() {
+    // Conditions the pin's binder narrows on: they lower, and so does a
+    // read below them, narrowed or not.
     for condition in [
         "n === 1",
         "1 !== n",
@@ -219,28 +220,21 @@ fn a_condition_lowers_and_a_read_it_narrows_is_an_error_at_the_read() {
         "function f(n: number): number {\n  if (n === 1) {\n    return 1;\n  }\n  return n;\n}\n",
     );
     // A read the condition narrows: `n` is `1` there, `b` is `true`.
-    for (condition, read, facts) in [
-        ("n === 1", "n", ("1", "number")),
-        ("b", "b", ("true", "boolean")),
-        ("!(n !== 1)", "n", ("1", "number")),
-        ("!b", "b", ("false", "boolean")),
+    for (condition, read, narrowed) in [
+        ("n === 1", "n", Type::NumberLiteral(LiteralF64(1.0))),
+        ("b", "b", Type::BooleanLiteral(true)),
+        ("!(n !== 1)", "n", Type::NumberLiteral(LiteralF64(1.0))),
+        ("!b", "b", Type::BooleanLiteral(false)),
     ] {
         let source = format!(
             "function f(n: number, b: boolean): number {{\n  if ({condition}) {{\n    const m = {read};\n  }}\n  return 0;\n}}\n"
         );
-        let name = format!("the narrowing of `{read}`");
-        assert_eq!(
-            refused(&source),
-            [not_lowered(&source, &format!("= {read};"), &name)
-                .with_span_of_last(&source, &format!("{read};"))
-                .with_narrowing(read, facts)],
-            "{condition}"
-        );
+        assert_eq!(narrowed_reads(&lowered(&source)), [narrowed], "{condition}");
     }
 }
 
 #[test]
-fn a_boolean_binding_lowers_where_the_checker_does_not_narrow_it() {
+fn a_boolean_binding_lowers_narrowed_or_not() {
     // A parameter, a local of a function with a loop, a global assigned in
     // a function: each read has the declared `boolean`.
     lowered("function f(flag: boolean): boolean {\n  return flag;\n}\n");
@@ -249,14 +243,11 @@ fn a_boolean_binding_lowers_where_the_checker_does_not_narrow_it() {
     );
     lowered("let done = false;\nfunction finish(): void {\n  done = true;\n}\n");
     // After an assignment, the pin narrows a `boolean` binding (a union of
-    // `true` and `false`) to the value's type: that read is refused.
-    let source = "function main(): boolean {\n  let b: boolean = true;\n  return b;\n}\n";
-    assert_eq!(
-        refused(source),
-        [not_lowered(source, "b;", "the narrowing of `b`")
-            .with_span_of_last(source, "b;")
-            .with_narrowing("b", ("true", "boolean"))]
-    );
+    // `true` and `false`) to the value's type: that read is a narrowed
+    // one (INT-006; `tests/lowering_narrowing.rs`).
+    let typed_ast =
+        lowered("function main(): boolean {\n  let b: boolean = true;\n  return b;\n}\n");
+    assert_eq!(narrowed_reads(&typed_ast), [Type::BooleanLiteral(true)]);
     // A boolean value that no binding holds lowers.
     lowered("function f(n: number): boolean {\n  return !(n > 3) === n < 2;\n}\n");
 }
@@ -276,14 +267,21 @@ fn logical_operators_lower_on_booleans() {
         .collect();
     assert_eq!(operators, [BinOp::And, BinOp::Lt, BinOp::And, BinOp::Or]);
     // The right operand is checked under the left's truth: a read narrowed
-    // there is refused.
-    let source = "function f(b: boolean): boolean {\n  return b && b;\n}\n";
-    assert_eq!(
-        refused(source),
-        [not_lowered(source, "b;", "the narrowing of `b`")
-            .with_span_of_last(source, "b;")
-            .with_narrowing("b", ("true", "boolean"))]
-    );
+    // there is a narrowed read.
+    let typed_ast = lowered("function f(b: boolean): boolean {\n  return b && b;\n}\n");
+    assert_eq!(narrowed_reads(&typed_ast), [Type::BooleanLiteral(true)]);
+}
+
+/// The types of the tree's narrowed reads, in the tree's order.
+fn narrowed_reads(typed_ast: &TypedAst) -> Vec<Type> {
+    typed_ast
+        .expr_ids()
+        .unwrap()
+        .filter_map(|id| {
+            let expression = typed_ast.try_expr(id).unwrap();
+            matches!(expression.kind, TypedExprKind::Narrowed { .. }).then(|| expression.ty.clone())
+        })
+        .collect()
 }
 
 // D-173 (PRF-011): no operator decision refuses a type deeper than the
@@ -788,7 +786,7 @@ fn every_expression_has_the_type_the_checker_gave_it() {
 /// One program per refusal guard, each of which type checks: the source,
 /// the refused construct's text and its phrase (an empty needle: the
 /// program lowers).
-const GUARDS: [(&str, &str, &str); 49] = [
+const GUARDS: [(&str, &str, &str); 52] = [
     // An inferred return type is located at the function's name.
     (
         "function h<T>(x: T): T {\n  return x;\n}\nfunction g() {\n  return h;\n}\n",
@@ -823,11 +821,8 @@ const GUARDS: [(&str, &str, &str); 49] = [
         "",
         "",
     ),
-    (
-        "function f(): number {\n  return 1 && 2;\n}\n",
-        "1 && 2",
-        "the operator `&&` on `1` and `2`",
-    ),
+    // `&&` and `!` take a value of any type (INT-006).
+    ("function f(): number {\n  return 1 && 2;\n}\n", "", ""),
     (
         "function f(b: boolean): boolean {\n  return b || 1 < 2;\n}\n",
         "",
@@ -850,15 +845,26 @@ const GUARDS: [(&str, &str, &str); 49] = [
         "the operator `+` on `\"a\"` and `\"b\"`",
     ),
     (
+        "function f(n: number, s: string): string {\n  return n + s;\n}\n",
+        "n + s",
+        "the operator `+` on `number` and `string`",
+    ),
+    (
+        "function f(n: number, s: string): string {\n  return s + n;\n}\n",
+        "s + n",
+        "the operator `+` on `string` and `number`",
+    ),
+    (
+        "function f(u: number | string, s: string): boolean {\n  return u < s;\n}\n",
+        "u < s",
+        "the operator `<` on `string | number` and `string`",
+    ),
+    (
         "function f(): boolean {\n  return 1 < 2 === 3 < 4;\n}\n",
         "",
         "",
     ),
-    (
-        "function f(): boolean {\n  return !1;\n}\n",
-        "!1",
-        "the operator `!` on `1`",
-    ),
+    ("function f(): boolean {\n  return !1;\n}\n", "", ""),
     (
         "function f(): number {\n  return -\"1\";\n}\n",
         "-\"1\"",
@@ -1240,41 +1246,14 @@ fn a_documented_local_waits_for_its_doc() {
 
 trait Respan {
     fn with_span_of(self, source: &str, needle: &str) -> Self;
-    fn with_span_of_last(self, source: &str, needle: &str) -> Self;
-    fn with_narrowing(self, name: &str, types: (&str, &str)) -> Self;
 }
 
 impl Respan for Diagnostic {
-    /// The diagnostic with the note of a narrowed read of `name`: its
-    /// narrowed and its declared type.
-    fn with_narrowing(self, name: &str, (narrowed, declared): (&str, &str)) -> Self {
-        let note = format!(
-            "the type checker narrows `{name}` to `{narrowed}` here; it is declared `{declared}`"
-        );
-        Diagnostic {
-            notes: vec![(self.span, note)],
-            ..self
-        }
-    }
-
     /// The diagnostic at the first token of the first `needle` at or after
     /// its own start, one name long.
     fn with_span_of(self, source: &str, needle: &str) -> Self {
         let from = self.span.start as usize;
         let at = from + source[from..].find(needle).unwrap();
-        let name_len = needle
-            .find(|c: char| !c.is_alphanumeric() && c != '_')
-            .unwrap_or(needle.len());
-        let start = u32::try_from(at).unwrap();
-        Diagnostic {
-            span: Span::new(FILE, start, start + u32::try_from(name_len).unwrap()).unwrap(),
-            ..self
-        }
-    }
-
-    /// The diagnostic at the last `needle` of `source`, one name long.
-    fn with_span_of_last(self, source: &str, needle: &str) -> Self {
-        let at = source.rfind(needle).unwrap();
         let name_len = needle
             .find(|c: char| !c.is_alphanumeric() && c != '_')
             .unwrap_or(needle.len());

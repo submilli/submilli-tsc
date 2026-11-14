@@ -63,3 +63,7 @@ callers/a method of an interface an array carries	SUB-1832	throws	cast failure	(
 152_main_string_enum.ts	SUB-2269	result	"D"	(nothing)
 156_main_enum_nan.ts	SUB-2269	result	null	(nothing)
 167_interface_base_function_alias.ts	SUB-2287	codegen	type nesting exceeds the compiler limit of 512 levels
+188_enum_member_in_a_union.ts	SUB-2293	result	2	2\n4\n7\n
+189_bigint_zero_in_a_union.ts	SUB-2294	result	3	3\n4\n
+190_number_narrowed_to_an_enum.ts	SUB-2295	load	type mismatch: expected ref but found f64
+191_falsy_primitive_at_an_object_type.ts	SUB-1848	result	2	2\n3\n4\n6\n8\n10\n12\n14\n

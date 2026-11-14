@@ -1,5 +1,5 @@
-//! The lowering's limits at their own bounds (INT-004, INT-014, D-158,
-//! D-167): the limits this compiler keeps on a typed AST, which bound its
+//! The lowering's limits at their own bounds (INT-004, INT-014, INT-006,
+//! D-158, D-167): the limits this compiler keeps on a typed AST, which bound its
 //! own walks as they bound the back end's (its height,
 //! `MAX_TYPED_HEIGHT`, at each kind of level the lowering makes; the size
 //! of its types, `type_size`). At each bound our tree passes upstream's
@@ -176,6 +176,164 @@ fn returned_function_types(k: usize) -> String {
     )
 }
 
+/// `0 + (0 + (… inner))` with `k` additions in the `return` of a function
+/// of `header`, after the statements `before`, which `main` calls as
+/// `call`: `inner` is at level `k + 3` of the typed tree.
+fn nested_after(
+    header: &str,
+    before: &str,
+    k: usize,
+    inner: &str,
+    call: &str,
+    result: &str,
+) -> String {
+    format!(
+        "// result: {result}\n{header} {{\n{before}  return {}{inner}{};\n}}\nfunction main(): number {{\n  return {call};\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+const NOT_NULL: &str = "  if (x === null) {\n    return 0;\n  }\n";
+
+/// A narrowed read below `k` additions: the read, then its source and its
+/// binding's read, `k + 4` levels (INT-006).
+fn nested_narrowed_read(k: usize) -> String {
+    nested_after(
+        "function f(x: number | null): number",
+        NOT_NULL,
+        k,
+        "x",
+        "f(7)",
+        "7",
+    )
+}
+
+/// A narrowed read of a global below `k` additions: `k + 4` levels.
+fn nested_narrowed_global(k: usize) -> String {
+    format!(
+        "// result: 7\nlet g: number | null = 7;\n{}",
+        nested_after(
+            "function f(): number",
+            "  if (g === null) {\n    return 0;\n  }\n",
+            k,
+            "g",
+            "f()",
+            "7"
+        )
+        .split_once('\n')
+        .map_or("", |(_, rest)| rest)
+    )
+}
+
+/// `c ? 1 : 2` below `k` additions: the conditional and its operands, `k +
+/// 4` levels.
+fn nested_conditional(k: usize) -> String {
+    nested_after(
+        "function f(c: boolean): number",
+        "",
+        k,
+        "(c ? 1 : 2)",
+        "f(true)",
+        "1",
+    )
+}
+
+/// `n ?? 1` below `k` additions: `k + 4` levels.
+fn nested_coalesce(k: usize) -> String {
+    nested_after(
+        "function f(n: number | null): number",
+        "",
+        k,
+        "(n ?? 1)",
+        "f(null)",
+        "1",
+    )
+}
+
+/// `n!` below `k` additions: `k + 4` levels.
+fn nested_non_null(k: usize) -> String {
+    nested_after(
+        "function f(n: number | null): number",
+        "",
+        k,
+        "n!",
+        "f(5)",
+        "5",
+    )
+}
+
+/// `typeof x === "string"` as a conditional's test below `k` additions:
+/// the conditional, the test and its operand, `k + 5` levels.
+fn nested_typeof_test(k: usize) -> String {
+    nested_after(
+        "function f(x: unknown): number",
+        "",
+        k,
+        "(typeof x === \"string\" ? 1 : 2)",
+        "f(\"s\")",
+        "1",
+    )
+}
+
+/// `typeof x !== "string"` as a conditional's test below `k` additions:
+/// the test is under its negation, `k + 6` levels.
+fn nested_negated_typeof_test(k: usize) -> String {
+    nested_after(
+        "function f(x: unknown): number",
+        "",
+        k,
+        "(typeof x !== \"string\" ? 1 : 2)",
+        "f(\"s\")",
+        "2",
+    )
+}
+
+/// `typeof x === "symbol"` as a conditional's test below `k` additions:
+/// the `false` after the operand, `k + 5` levels.
+fn nested_symbol_test(k: usize) -> String {
+    nested_after(
+        "function f(x: unknown): number",
+        "",
+        k,
+        "(typeof x === \"symbol\" ? 1 : 2)",
+        "f(\"s\")",
+        "2",
+    )
+}
+
+/// A call of a narrowed variable below `k` additions: the call, its
+/// callee's narrowed read, and that read's source, `k + 5` levels.
+fn nested_narrowed_callee(k: usize) -> String {
+    format!(
+        "// result: 7\nfunction h(): number {{\n  return 7;\n}}\n{}",
+        nested_after(
+            "function f(x: (() => number) | null): number",
+            NOT_NULL,
+            k,
+            "x()",
+            "f(h)",
+            "7"
+        )
+        .split_once('\n')
+        .map_or("", |(_, rest)| rest)
+    )
+}
+
+/// `x ?? y` whose right operand TypeScript leaves out, below `k`
+/// additions: the left operand's narrowed read in the operator's place,
+/// `k + 4` levels.
+fn nested_sole_left_operand(k: usize) -> String {
+    nested_after(
+        "function f(x: number | null, y: number): number",
+        NOT_NULL,
+        k,
+        "(x ?? y)",
+        "f(7, 1)",
+        "7",
+    )
+}
+
 /// A limit: its name, a script of size `k`, the largest size within it, and
 /// what one size more gives.
 type Limit<'a> = (&'a str, fn(usize) -> String, usize, &'a str);
@@ -214,7 +372,7 @@ const TYPE_DEPTH: &str = "Limit: type nesting exceeds the compiler limit of 512 
 
 #[test]
 fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
-    let limits: [Limit<'_>; 13] = [
+    let limits: [Limit<'_>; 23] = [
         ("typed height, left-deep", left_chain, 1022, TYPED_HEIGHT),
         (
             "typed height, right-nested",
@@ -257,6 +415,66 @@ fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
             "typed height, a chain through a bound",
             nested_bound_chain,
             1019,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a narrowed read",
+            nested_narrowed_read,
+            1020,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a narrowed global",
+            nested_narrowed_global,
+            1020,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a conditional",
+            nested_conditional,
+            1020,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a coalescing",
+            nested_coalesce,
+            1020,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a non-null assertion",
+            nested_non_null,
+            1020,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a typeof test",
+            nested_typeof_test,
+            1019,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a negated typeof test",
+            nested_negated_typeof_test,
+            1018,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a test of a tag no value has",
+            nested_symbol_test,
+            1019,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a narrowed callee",
+            nested_narrowed_callee,
+            1019,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, an operand TypeScript leaves out",
+            nested_sole_left_operand,
+            1020,
             TYPED_HEIGHT,
         ),
         ("type nodes, shared", typeof_chain, 9, TYPE_NODES),

@@ -8,7 +8,7 @@
 //! What a name stands for is its declaration's (`declared`): nothing is
 //! asked of an interface's or a class's members here, so a reference costs
 //! its own type arguments (I-097). A type the script declares is INT-016's
-//! (an `interface`, a `type`, an `enum`) or INT-006's (a `class`): its
+//! (an `interface`, a `type`, an `enum`) or INT-024's (a `class`): its
 //! statement is refused, and a type that names it is refused without an
 //! error of its own.
 

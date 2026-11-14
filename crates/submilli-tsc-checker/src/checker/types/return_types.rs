@@ -391,10 +391,18 @@ impl<'a> Checker<'a> {
                     has_return_of_type_never = true;
                     return false;
                 }
-                let mut t = self.check_expression_cached_ex(
-                    expr,
-                    check_mode.without(CheckMode::SKIP_GENERIC_FUNCTIONS),
-                );
+                // SUBMILLI INTERVENTION (D-230): the function's return
+                // type comes from this check where the pin keeps it, so
+                // the typed facts' record of the returned expression is
+                // pinned to it (`Checker::pinning`: the same call, the
+                // same type); Go:
+                // checker.go:checkAndAggregateReturnExpressionTypes
+                let mut t = self.pinning(expr, |checker| {
+                    checker.check_expression_cached_ex(
+                        expr,
+                        check_mode.without(CheckMode::SKIP_GENERIC_FUNCTIONS),
+                    )
+                });
                 if function_flags.intersects(FunctionFlags::ASYNC) {
                     // From within an async function you can return either a non-promise value or a promise. Any
                     // Promise/A+ compatible implementation will always assimilate any foreign promise, so the

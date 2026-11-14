@@ -13,7 +13,7 @@
 //! lacks:
 //!
 //! - a type the script declares (an `interface`, a `type`, an `enum`:
-//!   INT-016; a `class`: INT-006), which is refused at its declaration,
+//!   INT-016; a `class`: INT-024), which is refused at its declaration,
 //!   so a type that names it is no error of its own;
 //! - `any` (row `any-ban`), a symbol (row `symbols`), a generic closure,
 //!   a class's constructor value, a tuple's rest element (the Cargo
@@ -62,7 +62,7 @@ pub(super) enum Outside {
     /// The lowering does not express it (STC0025, "the type `<T>`").
     Unexpressed,
     /// It names a type the script declares (an `interface`, a `type`, an
-    /// `enum`, a `class`), which INT-016 and INT-006 lower: the
+    /// `enum`, a `class`), which INT-016 and INT-024 lower: the
     /// declaration's statement is refused, and its error is the root.
     ScriptDeclaration,
     /// It names a type that no supplied package declares (I-048): the
@@ -220,18 +220,6 @@ impl Lowerer<'_, '_> {
             Ok(lowered) => Ok(Some(lowered)),
             Err(NotLowered::Outside(_)) => Ok(None),
             Err(NotLowered::Limit(limit)) => Err(limit),
-        }
-    }
-
-    /// `t` without `NoInfer`'s mark: the operand, which a value of a place
-    /// declared `NoInfer<T>` has the type of.
-    pub(super) fn unmarked(&self, t: TypeId) -> TypeId {
-        if self.checker.is_no_infer_type(t)
-            && let TypeData::Substitution(substitution) = &self.checker.ty(t).data
-        {
-            substitution.base_type
-        } else {
-            t
         }
     }
 

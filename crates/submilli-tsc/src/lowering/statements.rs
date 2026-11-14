@@ -6,7 +6,7 @@
 use submilli_front_end::typed_ast::{GlobalKind, TypedStmtKind};
 use submilli_front_end::{BinOp, ExprId, StmtId};
 
-use super::expressions::{Assigned, is_first_subset};
+use super::expressions::Assigned;
 use super::script::{Lowerer, Step, Stop, binding_kind};
 use crate::prelude::{Node, SyntaxKind};
 
@@ -79,6 +79,13 @@ impl Lowerer<'_, '_> {
     /// express is reported, and the block's other statements are still
     /// lowered, so each is reported.
     pub(super) fn lower_block(&mut self, block: Node) -> Step<StmtId> {
+        self.enter_scope();
+        let lowered = self.lower_block_statements(block);
+        self.leave_scope();
+        lowered
+    }
+
+    fn lower_block_statements(&mut self, block: Node) -> Step<StmtId> {
         let ast = self.ast;
         let mut statements = Vec::new();
         let mut refused = false;
@@ -149,19 +156,11 @@ impl Lowerer<'_, '_> {
         )
     }
 
-    /// The condition of an `if` or a `while`: a value of the first
-    /// lowering's types. The truth of a value of the global scope's types
-    /// or of a type parameter (`unknown`, an interface) is INT-006's. The
-    /// condition's type is the one TypeScript reads it as
-    /// ([`Self::read_type`]).
+    /// The condition of an `if` or a `while`: a value of any type, whose
+    /// truth is JavaScript's (`ToBoolean`), which the back end decides by
+    /// the value's type.
     fn lower_condition(&mut self, condition: Node) -> Step<ExprId> {
-        let (id, ty) = self.lower_expression(condition)?;
-        let ty = self.read_type(condition, ty)?;
-        if !is_first_subset(&ty) {
-            let construct = format!("a condition of type `{}`", self.recorded_text(condition));
-            return Err(self.refuse(condition, &construct));
-        }
-        Ok(id)
+        Ok(self.lower_expression(condition)?.0)
     }
 
     /// A function-local `let` or `const` statement: one `Let` or `Const`
@@ -200,7 +199,7 @@ impl Lowerer<'_, '_> {
 
     /// An expression statement: an assignment to a local or global
     /// (`AssignLocal`, `AssignGlobal`), `=` or `%=` (D-172; the other
-    /// compound operators are INT-006's), or an expression evaluated for
+    /// compound operators are INT-020's), or an expression evaluated for
     /// its effect (`Expr`).
     fn lower_expression_statement(&mut self, statement: Node) -> Step<StmtId> {
         let ast = self.ast;
@@ -244,7 +243,7 @@ impl Lowerer<'_, '_> {
 /// A step whose siblings are lowered whatever it gives: its value, `None`
 /// when it was refused (its error recorded), or the failure that stops the
 /// whole lowering.
-fn sibling<T>(step: Step<T>) -> Result<Option<T>, Stop> {
+pub(super) fn sibling<T>(step: Step<T>) -> Result<Option<T>, Stop> {
     match step {
         Ok(value) => Ok(Some(value)),
         Err(Stop::Refused) => Ok(None),

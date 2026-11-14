@@ -4,6 +4,44 @@
 //! into a table the checker owns. The lowering reads the table after the
 //! check; it never checks an expression again.
 //!
+//! SUBMILLI INTERVENTION (D-230): this module is Submilli's (INT-004,
+//! D-156), with no counterpart in the pin. INT-006 changed how a record
+//! is made, so that a node and its operands are of one check: the table
+//! follows the checks in progress (`Recorded`, `Standing`, `Frame`,
+//! `Operands` and the functions of `TypedFacts` over them;
+//! `Checker::enter_expression`, `parent_expressions`, `expression_of`,
+//! `record_expression` and `pinning`). The three that the
+//! pin's code calls are marked below. It changes no type and no
+//! diagnostic of the checker, and nothing in `pin` mode; Go:
+//! checker.go:checkExpressionEx (the recording point is its end).
+//!
+//! A node and its operands are of one check (INT-006, D-230). The pin
+//! checks an expression more than once: a call checks an argument to
+//! infer and again to see that it applies, and the flow walk, a contextual
+//! type and some diagnostics check a sub-expression again after the
+//! statement that holds it was checked, while a loop's flow analysis is
+//! unfinished or after it finished, with another answer. A node typed by
+//! one check over an operand recorded by another is no tree. So the table
+//! follows the checks in progress ([`Frame`]): a check of an expression
+//! under the check of its parent is part of that check, and the records
+//! of one check reach the table together, when its outermost expression's
+//! check ends; and a check of an expression from outside its parent's
+//! check, of a node that a check of its parent recorded, records
+//! nothing, with all under it. So an operand's record is of the check
+//! that made its parent's record. What waits is a record a node of the
+//! expression being checked, however often the pin checks a node again
+//! within one check (a call checks its arguments once for each overload
+//! it tries). (A call whose signature the pin kept
+//! is typed from it by a later pass that checks its callee and arguments
+//! no more: their records are those of the pass that resolved it, a
+//! provisional one too, as a provisional pass records what is under
+//! it.)
+//!
+//! The property is audited in tests ([`TypedFacts::mixed_record`], with the
+//! crate's `test-support`): each record keeps the types its check got
+//! from the node's operands, and the lowering fails where one is not the
+//! type of that operand's record. Without `test-support` nothing is kept.
+//!
 //! The table is filled in `submilli` mode only. In `pin` mode the recording
 //! point returns at once: it computes, allocates and changes nothing, so the
 //! pin's results stay as they were.
@@ -58,7 +96,94 @@ pub struct ExpressionFacts {
 pub struct TypedFacts {
     /// Whether the checker records: in `submilli` mode only.
     recording: bool,
-    expressions: FxHashMap<Node, ExpressionFacts>,
+    expressions: FxHashMap<Node, Recorded>,
+    // SUBMILLI INTERVENTION (D-230): the three fields below, by which the
+    // table follows the checks in progress; Go: checker.go:checkExpressionEx
+    /// The checks of expressions in progress, innermost last.
+    frames: Vec<Frame>,
+    /// The records of the checks in progress that are not in the table
+    /// yet: for each outermost check in progress that records, innermost
+    /// last, the last record of each node checked as part of it.
+    pending: Vec<FxHashMap<Node, Recorded>>,
+    /// The expression whose check, when it comes, is pinned
+    /// ([`Checker::pinning`]).
+    to_pin: Option<Node>,
+}
+
+/// A node's record, and how its check stood to the node's parent.
+#[derive(Debug)]
+struct Recorded {
+    facts: ExpressionFacts,
+    standing: Standing,
+    /// What its check got from the node's operands (the audit's).
+    operands: Operands,
+}
+
+/// The types a check got from the checks of the node's operands that were
+/// part of it, the last of each: kept for the audit of the table's
+/// property ([`TypedFacts::mixed_record`]), and so with `test-support`
+/// only. Without it this is nothing.
+#[derive(Debug, Default)]
+struct Operands {
+    #[cfg(any(test, feature = "test-support"))]
+    seen: FxHashMap<Node, TypeId>,
+}
+
+impl Operands {
+    /// A check of `operand`, part of this check, gave `ty`.
+    #[inline]
+    fn saw(&mut self, operand: Node, ty: TypeId) {
+        #[cfg(any(test, feature = "test-support"))]
+        self.seen.insert(operand, ty);
+        #[cfg(not(any(test, feature = "test-support")))]
+        let _ = (operand, ty);
+    }
+}
+
+/// A record that is of another check than an operand's (the audit,
+/// [`TypedFacts::mixed_record`]): the check that made the record of `node`
+/// got the type `seen` from `operand`, whose record has `recorded`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MixedRecord {
+    pub node: Node,
+    pub operand: Node,
+    pub seen: TypeId,
+    pub recorded: TypeId,
+}
+
+/// What may replace a record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Standing {
+    /// Any later check: the record of a check started from outside a
+    /// check of the node's parent (the top of an expression; a
+    /// sub-expression something asked about before its parent was
+    /// checked).
+    Open,
+    /// Only a check that is part of a check of the node's parent: the
+    /// record of such a check, which made the parent's record from it.
+    Held,
+    /// Nothing: the check gave a type that something outside the tree was
+    /// typed from ([`Checker::pinning`]).
+    Pinned,
+}
+
+/// The check of an expression in progress.
+#[derive(Debug)]
+struct Frame {
+    node: Node,
+    /// Whether the check is part of the check below it, of the node's
+    /// parent.
+    under_parent: bool,
+    /// Whether the check records nothing: on its own account, or as a
+    /// part of a check that records nothing.
+    discarded: bool,
+    /// Whether the check's record is pinned.
+    pinned: bool,
+    /// How many outermost checks that record were in progress once it
+    /// started, its own counted.
+    outermost: usize,
+    /// What it got from the node's operands so far (the audit's).
+    operands: Operands,
 }
 
 impl TypedFacts {
@@ -68,13 +193,166 @@ impl TypedFacts {
         TypedFacts {
             recording,
             expressions: FxHashMap::default(),
+            frames: Vec::new(),
+            pending: Vec::new(),
+            to_pin: None,
         }
     }
 
     /// The facts of the expression `node`, when its check recorded any.
     #[must_use]
     pub fn expression(&self, node: Node) -> Option<&ExpressionFacts> {
-        self.expressions.get(&node)
+        self.expressions.get(&node).map(|recorded| &recorded.facts)
+    }
+
+    /// Starts the check of the expression `node`, which is part of the
+    /// check in progress if that is of one of `parents`
+    /// ([`Checker::parent_expressions`]), and gives how many checks were
+    /// in progress before it: the token its end is told by
+    /// ([`Self::leave`]).
+    fn enter(&mut self, node: Node, parents: [Node; 2]) -> usize {
+        let depth = self.frames.len();
+        let parent = self
+            .frames
+            .last()
+            .filter(|below| parents.contains(&below.node));
+        let standing = self
+            .expressions
+            .get(&node)
+            .map(|recorded| recorded.standing);
+        let pinned = self.to_pin == Some(node);
+        let discarded = match parent {
+            // Part of its parent's check, and nothing if that records
+            // nothing: on its own account only where its record is
+            // pinned.
+            Some(parent) => parent.discarded || standing == Some(Standing::Pinned),
+            // A check from outside its parent's: of a node whose record
+            // is held or pinned it records nothing, unless it is the
+            // check to pin.
+            None => !pinned && matches!(standing, Some(Standing::Held | Standing::Pinned)),
+        };
+        let under_parent = parent.is_some();
+        if !under_parent && !discarded {
+            self.pending.push(FxHashMap::default());
+        }
+        self.frames.push(Frame {
+            node,
+            under_parent,
+            discarded,
+            pinned,
+            outermost: self.pending.len(),
+            operands: Operands::default(),
+        });
+        depth
+    }
+
+    /// Ends the check that started when `depth` checks were in progress:
+    /// its frame. (The checks nest, so it is the last; frames above it
+    /// would be of checks that never ended, and go with it and what they
+    /// recorded: a defence.)
+    fn leave(&mut self, depth: usize) -> Option<Frame> {
+        self.frames.truncate(depth.saturating_add(1));
+        let frame = self.frames.pop()?;
+        self.pending.truncate(frame.outermost);
+        Some(frame)
+    }
+
+    /// The check of `frame`, which records and has ended, gave `ty`: the
+    /// check in progress that it was part of got that type from it (the
+    /// audit's).
+    #[inline]
+    fn saw(&mut self, frame: &Frame, ty: TypeId) {
+        if frame.under_parent
+            && let Some(parent) = self.frames.last_mut()
+        {
+            parent.operands.saw(frame.node, ty);
+        }
+    }
+
+    /// Ends the check of `frame`, which records, with `facts` for its
+    /// node, or with none where the check was a provisional pass: the
+    /// record waits with those under it, in place of an earlier one of
+    /// the node, for the outermost check of its expression to end, and
+    /// reaches the table then.
+    fn record(&mut self, frame: Frame, facts: Option<ExpressionFacts>) {
+        let standing = if frame.pinned {
+            Standing::Pinned
+        } else if frame.under_parent {
+            Standing::Held
+        } else {
+            Standing::Open
+        };
+        if let (Some(facts), Some(records)) = (facts, self.pending.last_mut()) {
+            records.insert(
+                frame.node,
+                Recorded {
+                    facts,
+                    standing,
+                    operands: frame.operands,
+                },
+            );
+        }
+        if !frame.under_parent
+            && let Some(records) = self.pending.pop()
+        {
+            self.expressions.extend(records);
+        }
+    }
+
+    /// Whether no check of an expression is in progress and no record
+    /// waits: so it is once the check of the program is over.
+    #[must_use]
+    pub fn is_settled(&self) -> bool {
+        self.frames.is_empty() && self.pending.is_empty()
+    }
+
+    /// The audit of the table's property, that a node and its operands
+    /// are of one check: a record whose check got from an operand a type
+    /// that is not the type of the operand's record, the first by node;
+    /// none where the table holds the property. A pinned operand is left
+    /// out: its record is of the check its function's type came from, and
+    /// what is over it (the parentheses of a returned expression) is read
+    /// by nothing. With `test-support` only: without it nothing was kept
+    /// and this is `None`.
+    #[must_use]
+    pub fn mixed_record(&self) -> Option<MixedRecord> {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            let mut first: Option<MixedRecord> = None;
+            for (&node, recorded) in &self.expressions {
+                for (&operand, &seen) in &recorded.operands.seen {
+                    let Some(of_operand) = self.expressions.get(&operand) else {
+                        continue;
+                    };
+                    if of_operand.standing == Standing::Pinned || seen == of_operand.facts.ty {
+                        continue;
+                    }
+                    if first.is_none_or(|first| (node, operand) < (first.node, first.operand)) {
+                        first = Some(MixedRecord {
+                            node,
+                            operand,
+                            seen,
+                            recorded: of_operand.facts.ty,
+                        });
+                    }
+                }
+            }
+            first
+        }
+        #[cfg(not(any(test, feature = "test-support")))]
+        {
+            None
+        }
+    }
+
+    /// The type that the check which made the record of `node` got from
+    /// `operand` (the audit's; with `test-support` only).
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn seen_from(&self, node: Node, operand: Node) -> Option<TypeId> {
+        self.expressions
+            .get(&node)
+            .and_then(|recorded| recorded.operands.seen.get(&operand).copied())
     }
 
     /// The number of recorded expressions.
@@ -95,7 +373,9 @@ impl TypedFacts {
 /// one of them records nothing; the check that settles the node does. (The
 /// settling check comes after such a pass wherever the pin's resolution
 /// runs one, so today the skip only keeps a provisional record from ever
-/// replacing a settled one.)
+/// replacing a settled one. A worker that checks an operand without
+/// passing its mode on, an `x` under `x!`, records it in such a pass too;
+/// the settling pass checks the operand again with its parent.)
 const PROVISIONAL_MODES: CheckMode = CheckMode::INFERENTIAL
     .union(CheckMode::SKIP_CONTEXT_SENSITIVE)
     .union(CheckMode::SKIP_GENERIC_FUNCTIONS);
@@ -107,21 +387,110 @@ impl Checker<'_> {
         &self.typed_facts
     }
 
-    /// The recording point (D-156): `checkExpression` of `node` in
-    /// `check_mode` gave `ty`. Records it with the contextual type the node
-    /// was checked against and the symbol, declared type and signature its
-    /// check left in the links. A later check of the node replaces the
-    /// record.
+    // SUBMILLI INTERVENTION (D-230): new; the start of a check of an
+    // expression, told to the table; Go: checker.go:checkExpressionEx
+    /// The check of the expression `node` starts: the token its end is
+    /// told by. In `pin` mode nothing follows the checks.
     #[inline]
-    pub(crate) fn record_expression(&mut self, node: Node, ty: TypeId, check_mode: CheckMode) {
-        if !self.typed_facts.recording || check_mode.intersects(PROVISIONAL_MODES) {
+    pub(crate) fn enter_expression(&mut self, node: Node) -> usize {
+        if !self.typed_facts.recording {
+            return 0;
+        }
+        let parents = self.parent_expressions(node);
+        self.typed_facts.enter(node, parents)
+    }
+
+    /// The expressions whose check checks `node` as a part of it: the
+    /// expression `node` is directly under, and, for the operand of a
+    /// spread (`...node`), the literal or call the spread is in too, as
+    /// the pin checks the operand from either.
+    fn parent_expressions(&self, node: Node) -> [Node; 2] {
+        let parent = self.expression_of(node.parent(self.ast));
+        let outer = if parent.kind(self.ast) == SyntaxKind::SpreadElement {
+            self.expression_of(parent.parent(self.ast))
+        } else {
+            parent
+        };
+        [parent, outer]
+    }
+
+    /// `node`, or, where it is no expression but a part of one's syntax
+    /// (a property of an object literal, written out, in shorthand or as
+    /// a spread; a span of a template), the expression that is of. (A
+    /// computed key is not seen through: the
+    /// pin checks it once and keeps its type, `checkComputedPropertyName`,
+    /// so its record is of that check wherever it stood.)
+    fn expression_of(&self, node: Node) -> Node {
+        if matches!(
+            node.kind(self.ast),
+            SyntaxKind::PropertyAssignment
+                | SyntaxKind::ShorthandPropertyAssignment
+                | SyntaxKind::SpreadAssignment
+                | SyntaxKind::TemplateSpan
+        ) {
+            node.parent(self.ast)
+        } else {
+            node
+        }
+    }
+
+    // SUBMILLI INTERVENTION (D-230): the recording point takes the token
+    // of the check's start and ends that check in the table, which
+    // decides whether and when the record is made (before: a later check
+    // of the node replaced the record); Go: checker.go:checkExpressionEx
+    /// The recording point (D-156): `checkExpression` of `node` in
+    /// `check_mode` gave `ty`, and `entered` is the token of its start
+    /// ([`Self::enter_expression`]). Records it with the contextual type
+    /// the node was checked against and the symbol, declared type and
+    /// signature its check left in the links, unless the check records
+    /// nothing (see the module documentation).
+    #[inline]
+    pub(crate) fn record_expression(
+        &mut self,
+        node: Node,
+        ty: TypeId,
+        check_mode: CheckMode,
+        entered: usize,
+    ) {
+        if !self.typed_facts.recording {
             return;
         }
-        self.record_expression_facts(node, ty);
+        let Some(frame) = self.typed_facts.leave(entered) else {
+            return;
+        };
+        if frame.discarded {
+            return;
+        }
+        self.typed_facts.saw(&frame, ty);
+        let facts =
+            (!check_mode.intersects(PROVISIONAL_MODES)).then(|| self.expression_facts(node, ty));
+        self.typed_facts.record(frame, facts);
+    }
+
+    // SUBMILLI INTERVENTION (D-230): new; called where a function's
+    // return type is inferred from a returned expression; Go:
+    // checker.go:checkAndAggregateReturnExpressionTypes
+
+    /// Runs `check`, which checks the expression `node` and keeps its type
+    /// for something outside the tree: a function's return type, inferred
+    /// from a returned expression. The record of that check, if `check`
+    /// makes one, is pinned: the expression has it whatever checked it
+    /// before or checks it later (the `return` checks a parenthesized
+    /// expression whole, and inference keeps the type of the expression
+    /// inside the parentheses, each at its own time). In `pin` mode it
+    /// only runs `check`.
+    pub(crate) fn pinning<T>(&mut self, node: Node, check: impl FnOnce(&mut Self) -> T) -> T {
+        if !self.typed_facts.recording {
+            return check(self);
+        }
+        let saved = self.typed_facts.to_pin.replace(node);
+        let result = check(self);
+        self.typed_facts.to_pin = saved;
+        result
     }
 
     #[inline(never)]
-    fn record_expression_facts(&mut self, node: Node, ty: TypeId) {
+    fn expression_facts(&mut self, node: Node, ty: TypeId) -> ExpressionFacts {
         // `checkExpressionWithContextualType` pushes the node's contextual
         // type and checks it: at the check's end that entry is the top. (An
         // object or array literal's own cached entry is popped before its
@@ -146,16 +515,13 @@ impl Checker<'_> {
         } else {
             None
         };
-        self.typed_facts.expressions.insert(
-            node,
-            ExpressionFacts {
-                ty,
-                contextual,
-                symbol,
-                declared,
-                signature,
-            },
-        );
+        ExpressionFacts {
+            ty,
+            contextual,
+            symbol,
+            declared,
+            signature,
+        }
     }
 
     /// The type arguments the call signature `signature` was resolved
@@ -246,5 +612,219 @@ impl Checker<'_> {
             None
         };
         (Some(symbol), declared)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn facts_of(ty: u32) -> ExpressionFacts {
+        ExpressionFacts {
+            ty: TypeId(ty),
+            contextual: None,
+            symbol: None,
+            declared: None,
+            signature: None,
+        }
+    }
+
+    /// A check of `node`, part of a check in progress of `parent`, that
+    /// gives the type `ty` after `under` ran: as the recording point ends
+    /// one.
+    fn check(
+        table: &mut TypedFacts,
+        node: Node,
+        parent: Node,
+        ty: u32,
+        under: impl FnOnce(&mut TypedFacts),
+    ) {
+        check_in(table, node, parent, ty, false, under);
+    }
+
+    /// [`check`], in a provisional pass if `provisional`: such a check
+    /// makes no record of its own node.
+    fn check_in(
+        table: &mut TypedFacts,
+        node: Node,
+        parent: Node,
+        ty: u32,
+        provisional: bool,
+        under: impl FnOnce(&mut TypedFacts),
+    ) {
+        let entered = table.enter(node, [parent, parent]);
+        under(table);
+        let frame = table.leave(entered);
+        assert!(frame.is_some());
+        if let Some(frame) = frame.filter(|frame| !frame.discarded) {
+            table.saw(&frame, TypeId(ty));
+            table.record(frame, (!provisional).then(|| facts_of(ty)));
+        }
+    }
+
+    fn mixed(table: &TypedFacts) -> Option<MixedRecord> {
+        table.mixed_record()
+    }
+
+    fn waiting(table: &TypedFacts) -> usize {
+        table.pending.iter().map(FxHashMap::len).sum()
+    }
+
+    fn recorded_type(table: &TypedFacts, node: Node) -> Option<TypeId> {
+        table.expression(node).map(|facts| facts.ty)
+    }
+
+    const STATEMENT: Node = Node::NIL;
+    const PARENT: Node = Node(1);
+    const OPERAND: Node = Node(2);
+    const UNDER_OPERAND: Node = Node(3);
+    const OTHER: Node = Node(4);
+
+    #[test]
+    fn what_waits_is_a_record_a_node_however_often_its_parent_checks_it() {
+        // A call checks an argument once for each overload it tries, and
+        // nested calls multiply: the records that wait for the outermost
+        // check to end are one a node, the last check's.
+        let mut table = TypedFacts::new(true);
+        check(&mut table, PARENT, STATEMENT, 100, |table| {
+            for pass in 0..10_000 {
+                check(table, OPERAND, PARENT, pass, |table| {
+                    check(table, UNDER_OPERAND, OPERAND, pass, |_| {});
+                });
+                assert_eq!(waiting(table), 2);
+            }
+        });
+        assert!(table.is_settled());
+        assert_eq!(table.len(), 3);
+        assert_eq!(recorded_type(&table, OPERAND), Some(TypeId(9_999)));
+        assert_eq!(recorded_type(&table, UNDER_OPERAND), Some(TypeId(9_999)));
+    }
+
+    #[test]
+    fn a_check_under_one_that_records_nothing_keeps_nothing() {
+        let mut table = TypedFacts::new(true);
+        check(&mut table, PARENT, STATEMENT, 100, |table| {
+            check(table, OPERAND, PARENT, 1, |table| {
+                check(table, UNDER_OPERAND, OPERAND, 1, |_| {});
+            });
+        });
+        // A check of the operand from outside its parent's, while
+        // another expression is checked (as the flow walk makes one),
+        // records nothing, and neither does what it checks as a part of
+        // it, however often: nothing waits, in the other expression's
+        // records either.
+        check(&mut table, OTHER, STATEMENT, 200, |table| {
+            check(table, OPERAND, PARENT, 2, |table| {
+                for pass in 0..1_000 {
+                    check(table, UNDER_OPERAND, OPERAND, pass, |_| {});
+                    assert_eq!(waiting(table), 0);
+                }
+            });
+        });
+        assert!(table.is_settled());
+        assert_eq!(table.len(), 4);
+        assert_eq!(recorded_type(&table, OPERAND), Some(TypeId(1)));
+        assert_eq!(recorded_type(&table, UNDER_OPERAND), Some(TypeId(1)));
+        assert_eq!(recorded_type(&table, OTHER), Some(TypeId(200)));
+    }
+
+    #[test]
+    fn a_pinned_record_is_replaced_by_no_check() {
+        // The `return` of a function declared before its caller checks
+        // the parenthesized expression, whole.
+        let mut table = TypedFacts::new(true);
+        check(&mut table, PARENT, STATEMENT, 300, |table| {
+            check(table, OPERAND, PARENT, 3, |table| {
+                check(table, UNDER_OPERAND, OPERAND, 3, |_| {});
+            });
+        });
+        // Then the function's return type is inferred from a check of
+        // the expression inside the parentheses, which is pinned: it
+        // replaces the record the parentheses' check made.
+        table.to_pin = Some(OPERAND);
+        check(&mut table, OPERAND, STATEMENT, 1, |table| {
+            check(table, UNDER_OPERAND, OPERAND, 1, |_| {});
+        });
+        table.to_pin = None;
+        assert_eq!(recorded_type(&table, OPERAND), Some(TypeId(1)));
+        assert_eq!(recorded_type(&table, UNDER_OPERAND), Some(TypeId(1)));
+        // The parentheses' record is of the earlier check, and nothing
+        // reads it: a pinned operand is no finding of the audit.
+        assert_eq!(mixed(&table), None);
+        // A later check from outside the parentheses', and one that is
+        // part of a check of them: neither records the expression or
+        // what is under it.
+        check(&mut table, OPERAND, STATEMENT, 2, |table| {
+            check(table, UNDER_OPERAND, OPERAND, 2, |_| {});
+        });
+        check(&mut table, PARENT, STATEMENT, 301, |table| {
+            check(table, OPERAND, PARENT, 4, |table| {
+                check(table, UNDER_OPERAND, OPERAND, 4, |_| {});
+            });
+        });
+        assert!(table.is_settled());
+        assert_eq!(recorded_type(&table, OPERAND), Some(TypeId(1)));
+        assert_eq!(recorded_type(&table, UNDER_OPERAND), Some(TypeId(1)));
+        assert_eq!(recorded_type(&table, PARENT), Some(TypeId(301)));
+        assert_eq!(mixed(&table), None);
+    }
+
+    #[test]
+    fn the_audit_finds_a_record_of_another_check_than_its_operands() {
+        let mut table = TypedFacts::new(true);
+        check(&mut table, PARENT, STATEMENT, 100, |table| {
+            // Checked twice by its parent: the last is what the parent
+            // got.
+            check(table, OPERAND, PARENT, 0, |_| {});
+            check(table, OPERAND, PARENT, 1, |table| {
+                check(table, UNDER_OPERAND, OPERAND, 10, |_| {});
+            });
+        });
+        // A check from outside, of the operand and then of what is under
+        // it, replaces no record: the table holds the property.
+        check(&mut table, OPERAND, STATEMENT, 2, |_| {});
+        check(&mut table, UNDER_OPERAND, STATEMENT, 20, |_| {});
+        assert_eq!(mixed(&table), None);
+        // The one way the table has to break it: a provisional pass that
+        // is no part of another check makes no record of its own node and
+        // records what is under it (the pin runs none over an expression
+        // the lowering reads: a settling check of the node follows).
+        check_in(&mut table, PARENT, STATEMENT, 100, true, |table| {
+            check(table, OPERAND, PARENT, 3, |_| {});
+        });
+        assert_eq!(recorded_type(&table, PARENT), Some(TypeId(100)));
+        assert_eq!(recorded_type(&table, OPERAND), Some(TypeId(3)));
+        assert_eq!(
+            mixed(&table),
+            Some(MixedRecord {
+                node: PARENT,
+                operand: OPERAND,
+                seen: TypeId(1),
+                recorded: TypeId(3),
+            })
+        );
+        // The settling check that follows puts it right.
+        check(&mut table, PARENT, STATEMENT, 101, |table| {
+            check(table, OPERAND, PARENT, 4, |_| {});
+        });
+        assert_eq!(mixed(&table), None);
+    }
+
+    #[test]
+    fn a_check_that_never_ended_goes_with_the_one_it_was_under() {
+        // The checks nest and each ends; if one did not, the end of the
+        // check under it takes its frame and its records.
+        let mut table = TypedFacts::new(true);
+        let entered = table.enter(PARENT, [STATEMENT, STATEMENT]);
+        // A check from outside the parent's, of another expression.
+        let _never_ended = table.enter(UNDER_OPERAND, [OPERAND, OPERAND]);
+        let frame = table.leave(entered);
+        assert!(frame.as_ref().is_some_and(|frame| frame.node == PARENT));
+        if let Some(frame) = frame {
+            table.record(frame, Some(facts_of(7)));
+        }
+        assert!(table.is_settled());
+        assert_eq!(table.len(), 1);
+        assert_eq!(recorded_type(&table, PARENT), Some(TypeId(7)));
     }
 }

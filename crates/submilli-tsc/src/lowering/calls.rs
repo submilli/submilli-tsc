@@ -95,6 +95,10 @@ impl<'l> Lowerer<'l, '_> {
             .expression(callee)
             .and_then(|facts| facts.symbol);
         let Some(member) = member else {
+            // A member of a value the checker reads as `never` is none.
+            if self.is_never(left) {
+                return Err(self.refuse_of_never(node, left, "a member"));
+            }
             return Err(self.refuse(node, "a call of a callee that is not a name"));
         };
         // A member of a namespace or of a package's namespace binding is
@@ -115,7 +119,7 @@ impl<'l> Lowerer<'l, '_> {
             };
         }
         // A method that is not one interface's own for every value of the
-        // receiver is decided by the value (INT-006), but one the
+        // receiver is decided by the value (INT-019), but one the
         // receiver's interface inherits from a base that is no interface.
         let found = match self.member_not_of_one_interface(left, member) {
             None => self
@@ -140,9 +144,33 @@ impl<'l> Lowerer<'l, '_> {
                 self.lower_method_call(node, left, &method)
             }
             // A property that holds a function, or a member of the
-            // script's own types (INT-006).
+            // script's own types (INT-019).
             _ => Err(self.refuse(node, "a call of a callee that is not a name")),
         }
+    }
+
+    /// Whether the checker recorded `never` for `node`.
+    pub(super) fn is_never(&self, node: Node) -> bool {
+        self.checker
+            .typed_facts()
+            .expression(node)
+            .is_some_and(|facts| self.checker.ty(facts.ty).flags.intersects(TypeFlags::NEVER))
+    }
+
+    /// The refusal of `node`, `what` ("a member", "a call") of `value`,
+    /// which the checker reads as `never`: no member and no signature
+    /// resolves there, so nothing says what to read or call. TypeScript
+    /// reports no error for it. Where no value reaches the place the code
+    /// never runs, and the repair is to remove it; where one does, the
+    /// `never` is the type of an unfinished flow analysis of the pin's
+    /// (row `loop-incomplete-narrowing`, whose decision is PRF-005's).
+    /// The note names both, with the repairs that row names.
+    pub(super) fn refuse_of_never(&mut self, node: Node, value: Node, what: &str) -> Stop {
+        let text = self.source_text(value);
+        let note = format!(
+            "the type checker reads `{text}` as `never` here, so to TypeScript no value reaches this place. If none does, this code never runs: remove it. If one does, TypeScript's flow analysis lost it (it can, for a variable that a loop assigns): copy the variable into a `const` inside the loop and use the `const`, and give the function a return type if it has none"
+        );
+        self.refuse_with_note(node, &format!("{what} of a value of type `never`"), note)
     }
 
     /// The `@call` member of the entry of the interface `ty` (an instance
@@ -202,7 +230,7 @@ impl<'l> Lowerer<'l, '_> {
         let ast = self.ast;
         // A value of a union of types is called by the signature of the
         // type it has at run time, where the checker's union signature
-        // carries the first member's declaration (INT-006).
+        // carries the first member's declaration (INT-021).
         let callee_ty = self
             .checker
             .typed_facts()
@@ -252,8 +280,12 @@ impl<'l> Lowerer<'l, '_> {
                 self.lower_method_call(node, callee, &method)
             }
             // A name that holds a value the lowering does not call: one
-            // of a type parameter, called through its bound (INT-006).
+            // of a type parameter, called through its bound (INT-021).
             _ if is_entity_name_expression(ast, callee) => {
+                // A value the checker reads as `never` has no signature.
+                if self.is_never(callee) {
+                    return Err(self.refuse_of_never(node, callee, "a call"));
+                }
                 let construct =
                     format!("a call of a value of type `{}`", self.recorded_text(callee));
                 Err(self.refuse(node, &construct))
@@ -739,7 +771,7 @@ impl<'l> Lowerer<'l, '_> {
     /// own type, or `undefined` for a parameter of no default that is
     /// optional or accepts `void` (`undefined_when_omitted`,
     /// `ParameterFacts`). A default that is an array, an object, an enum
-    /// member or a global is outside the subset (INT-006).
+    /// member or a global is outside the subset (INT-021).
     fn default_argument(
         &mut self,
         node: Node,

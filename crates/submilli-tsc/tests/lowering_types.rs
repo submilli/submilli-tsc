@@ -2238,7 +2238,7 @@ fn a_conditional_types_branch_that_names_its_check_type_is_that_type() {
 fn an_infer_name_with_a_constraint_has_no_form() {
     // The contract's `Conditional` keeps `infer` names only: dropping the
     // constraint would change the type (at `number[]` TypeScript gives
-    // `never`), so the type is refused (planned, INT-006).
+    // `never`), so the type is refused (planned, INT-025).
     let source = "function f<T>(x: T extends (infer U extends string)[] ? U : never): void {}\n";
     assert_eq!(
         refused(source),
@@ -2359,7 +2359,7 @@ fn a_distributed_type_parameter_is_the_one_it_copies() {
 #[test]
 fn a_member_of_a_branded_primitive_is_an_intersections() {
     // `b.length` of `string & { __brand: "id" }`: the member of an
-    // intersection (INT-006 decides it by the value), not of an object
+    // intersection (INT-019 decides it by the value), not of an object
     // type.
     let source = "type Brand = string & { __brand: \"id\" };\nfunction len(b: Brand): number {\n  return b.length;\n}\n";
     assert_eq!(

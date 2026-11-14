@@ -350,6 +350,10 @@ fn info_has_inference_candidates(info: &InferenceInfo) -> bool {
 /// `saveCurrentNode`.
 pub struct EnteredExpression {
     save_current_node: Node,
+    // SUBMILLI INTERVENTION (D-230): the token that pairs the end of this
+    // check with its start in the typed facts' table, so a record is made
+    // by the check that started it; Go: checker.go:checkExpressionEx
+    facts: usize,
 }
 
 impl<'a> Checker<'a> {
@@ -376,7 +380,16 @@ impl<'a> Checker<'a> {
         let save_current_node = self.current_node;
         self.current_node = node;
         self.instantiation_count = 0;
-        EnteredExpression { save_current_node }
+        // SUBMILLI INTERVENTION (D-230): the typed facts' table is told
+        // that the check of `node` starts, so that the records of one
+        // check reach the table together; it returns at once in `pin`
+        // mode and changes no type or diagnostic; Go:
+        // checker.go:checkExpressionEx
+        let facts = self.enter_expression(node);
+        EnteredExpression {
+            save_current_node,
+            facts,
+        }
     }
 
     /// The end of `check_expression_ex` (Go checker.go:7763-7768) for the
@@ -397,7 +410,10 @@ impl<'a> Checker<'a> {
         if self.is_const_enum_object_type(t) {
             self.check_const_enum_access(node, t);
         }
-        self.record_expression(node, t, check_mode);
+        // SUBMILLI INTERVENTION (D-230): the recording point (D-156) is
+        // given the token of the check's start, and ends that check in
+        // the typed facts' table; Go: checker.go:checkExpressionEx
+        self.record_expression(node, t, check_mode, saved.facts);
         self.current_node = saved.save_current_node;
         t
     }

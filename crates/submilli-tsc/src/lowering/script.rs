@@ -10,6 +10,7 @@ use std::rc::Rc;
 use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};
 use submilli_front_end::mangle;
+use submilli_front_end::narrowing::ScopeId;
 use submilli_front_end::typed_ast::{
     GlobalKind, TypedExpr, TypedExprKind, TypedFunction, TypedGlobal, TypedParam, TypedStmt,
     TypedStmtKind,
@@ -69,8 +70,8 @@ pub(super) type Step<T> = Result<T, Stop>;
 #[derive(Clone, Debug)]
 pub(super) enum Binding {
     /// A parameter or a function-local `let` or `const`, with its declared
-    /// type.
-    Local(Type),
+    /// type and the scope that declares it.
+    Local(Type, ScopeId),
     /// A top-level `let` or `const`, with its mangled name and declared
     /// type.
     Global(MangledName, Type),
@@ -175,6 +176,8 @@ pub(super) struct Lowerer<'l, 'a> {
     /// For each alias of the internal file met, whether its declaration
     /// names it inside its own body (`named`).
     pub(super) aliases_naming_themselves: FxHashMap<SymbolId, bool>,
+    /// The narrowed reads' state (`narrowing`).
+    pub(super) narrowing: super::narrowing::Narrowing,
     /// The top-level function whose body is being lowered.
     pub(super) current_function: Option<Node>,
     /// The declaration of the script whose entry is being built.
@@ -376,6 +379,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             next_name_suffix: FxHashMap::default(),
             inherited_names: FxHashSet::default(),
             aliases_naming_themselves: FxHashMap::default(),
+            narrowing: super::narrowing::Narrowing::default(),
             current_function: None,
             building: None,
             left_to_aliases: Vec::new(),
@@ -581,7 +585,6 @@ impl Lowerer<'_, '_> {
     fn lower_function(&mut self, declaration: Node) -> Step<TypedFunction> {
         let ast = self.ast;
         let name = declaration.name(ast);
-        let body = declaration.body(ast);
         if !self.header_is_lowerable(declaration) {
             return Err(self.refuse_kind(declaration));
         }
@@ -596,6 +599,33 @@ impl Lowerer<'_, '_> {
         };
         let signature = self.checker.get_signature_from_declaration(declaration);
         let generics = self.lower_generics(declaration)?;
+        // The parameters' scope, around the body's.
+        self.enter_scope();
+        let lowered = self.lower_signature_and_body(declaration, signature);
+        self.leave_scope();
+        let (params, return_type, body) = lowered?;
+        Ok(TypedFunction {
+            name: self.ident(name)?,
+            mangled_name: mangled,
+            generics,
+            params,
+            return_type,
+            type_predicate: None,
+            body,
+            doc: None,
+            span: self.span(declaration)?,
+        })
+    }
+
+    /// The parameters, the result's type and the body of the top-level
+    /// function `declaration`, of the signature `signature`.
+    fn lower_signature_and_body(
+        &mut self,
+        declaration: Node,
+        signature: crate::prelude::SignatureId,
+    ) -> Step<(Vec<TypedParam>, Type, StmtId)> {
+        let ast = self.ast;
+        let body = declaration.body(ast);
         let mut params = Vec::new();
         for parameter in declaration.parameters(ast).iter() {
             params.push(self.lower_parameter(parameter)?);
@@ -612,18 +642,7 @@ impl Lowerer<'_, '_> {
         self.leave();
         self.in_function = false;
         self.current_function = None;
-        let body = lowered_body?;
-        Ok(TypedFunction {
-            name: self.ident(name)?,
-            mangled_name: mangled,
-            generics,
-            params,
-            return_type,
-            type_predicate: None,
-            body,
-            doc: None,
-            span: self.span(declaration)?,
-        })
+        Ok((params, return_type, lowered_body?))
     }
 
     /// A parameter: a name and a type, nothing optional, defaulted, rest
@@ -644,7 +663,9 @@ impl Lowerer<'_, '_> {
             (name.span.file.0, name.span.start, name.span.end),
             ty.clone(),
         );
-        self.bindings.insert(symbol, Binding::Local(ty.clone()));
+        let scope = self.current_scope();
+        self.bindings
+            .insert(symbol, Binding::Local(ty.clone(), scope));
         Ok(TypedParam {
             name,
             optional: false,
@@ -822,9 +843,11 @@ impl Lowerer<'_, '_> {
         }
     }
 
-    /// Registers the local `symbol` with its declared type.
+    /// Registers the local `symbol`, declared in the current scope, with
+    /// its declared type.
     pub(super) fn bind_local(&mut self, symbol: SymbolId, ty: Type) {
-        self.bindings.insert(symbol, Binding::Local(ty));
+        let scope = self.current_scope();
+        self.bindings.insert(symbol, Binding::Local(ty, scope));
     }
 
     /// What the reference resolved to `symbol` names, if the subset can
@@ -1158,7 +1181,7 @@ impl Lowerer<'_, '_> {
     /// Stops at a declaration with a documentation comment (`/** … */`,
     /// not `/**/`) among the comments before it: the contract carries it as
     /// the declaration's `doc`, which the lowering does not fill yet
-    /// (INT-006). A `/**` inside another comment is none.
+    /// (INT-025). A `/**` inside another comment is none.
     pub(super) fn refuse_documented(&mut self, declaration: Node) -> Step<()> {
         let ast = self.ast;
         let text = FileLike::Source(self.root).text(ast);

@@ -70,15 +70,34 @@ recording point, `Checker::record_expression` at the end of
 `checkExpression`, fills the checker-owned `TypedFacts`
 (`checker/typed_facts.rs`, D-156) with each expression's type, the
 contextual type it was checked against, a reference's symbol and declared
-type, and a call's signature; `pin` mode records nothing. The facade's
+type, and a call's signature; `pin` mode records nothing. A node's record
+and its operands' are of one check, though the pin checks an expression
+more than once: the table follows the checks in progress, a check under
+its parent's is part of it and its records reach the table together, and
+a check from outside its parent's records nothing where a check of the
+parent recorded the node; a returned expression has the record of the
+check its function's return type was inferred from (D-230). Tests audit
+that property: with the checker's `test-support`, which only
+dev-dependencies turn on, each record keeps the type its check got from
+each operand, and the lowering fails where one is not the type of that
+operand's record (`TypedFacts::mixed_record`). The facade's
 `lowering` reads those facts and the syntax, never checking again, and
 builds the contract's `TypedAst` of a script: `script` (the walk, the top
 level, names, spans from the syntax tree and the typed-tree height the back
 end checks), `statements`, `expressions` (each with the type the checker
-recorded), the types (below), `runtime_tests` (the table of runtime type
-tests), and `validate`, which every produced tree passes. What it cannot express yet, a read the checker narrowed
-included, is an STC0025 error at the construct (D-154, D-157); a package's
-statements wait for INT-007. The tree is tested on its own (D-167): the
+recorded), `narrowing` (a read the checker narrowed: the contract's
+`Narrowed` around the plain read, cast to the type the checker recorded at
+that read, with a binding of its own; no region is built, since the flow
+walk says read by read where a narrowing holds; INT-006, D-228),
+`conditions` (`? :`, `??`, `typeof` beside a tag, `x!`, and a `&&`, `||`
+or `??` whose right operand TypeScript leaves out of its type, which is
+its left operand), the types (below), `runtime_tests` (the table of
+runtime type tests), and `validate`, which every produced tree passes.
+Every read has the type the checker gives it: where TypeScript's
+narrowing does not hold at run time, the case is a `Proposed` row for the
+operator (`narrowing-across-calls`, `coalesce-condition-narrowing`), no
+rule of the lowering. What it cannot express yet is an STC0025 error at
+the construct (D-154, D-157); a package's statements wait for INT-007. The tree is tested on its own (D-167): the
 parity crate hands it to upstream's back end (`capture`, `desugar`,
 `codegen`) and runs the module, which must give the result each script
 states; it is not compared with what upstream's front end would build.

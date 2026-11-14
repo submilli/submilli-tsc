@@ -442,7 +442,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   meaning needs a shape the contract lacks, the extension is proposed (a
   `Proposed` row of `docs/contract-divergences.md`) and the construct is
   `not-lowered` until it is approved and built.
-- Owner: INT-006 (values read as values, and `import.meta`): propose the
+- Owner: INT-021 (D-227; was INT-006) (values read as values, and `import.meta`): propose the
   extensions. Since INT-014 a namespace read as a value is STC0025, "the
   reference to `<x>`" (row `not-lowered`; its members lower: `Math.PI`,
   `Math.floor(…)`).
@@ -496,7 +496,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   an `Iterator`. Array destructuring of a non-array iterable stays
   TypeScript's: upstream's rejection is its front end's, no reason to
   reject (D-173, D-174); if the back end cannot run it, the lowering that
-  reaches it (INT-006) records the upstream defect (a `runtime` row with
+  reaches it (INT-022, D-227) records the upstream defect (a `runtime` row with
   its issue and ledger entry, D-190) and refuses nothing.
 
 ## I-043 — `Object.assign`, `values` and `entries` keep the prelude's loose types
@@ -571,7 +571,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   reference) is the next step. The operator ruled (2026-11-08, in
   conversation) that it is no divergence and that the current result stays,
   with no code change.
-- Owner: INT-006 (class and interface metadata) and INT-005 (the enum),
+- Owner: INT-024 (D-227; was INT-006) (class and interface metadata) and INT-005 (the enum),
   both rows' acceptance now say so.
 - INT-005 (2026-11-12, D-200): a value of an enum that no supplied
   package declares is one STC0025 error at its use, naming the checker's
@@ -582,7 +582,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   class whose parent no supplied package declares is upstream's internal
   failure where a value of it has its runtime test recorded
   (`a_class_whose_parent_no_package_declares_is_an_internal_failure`);
-  INT-006 owns the rest of the class and interface metadata.
+  INT-024 owns the rest of the class and interface metadata.
 
 ## I-056 — An encoded module path is printed in messages
 
@@ -652,8 +652,8 @@ fixes an entry removes it in the same change. IDs are never reused.
   a `ref.test` of its struct), so a function that is no class cannot be
   tested; the spec's `instanceof` names classes (§1.8, §2.2). A runtime
   gap, not a front-end difference.
-- Owner: INT-006 (the lowering of `instanceof`): TypeScript's meaning
-  needs a shape the contract lacks, so INT-006 proposes the `TypedAst`
+- Owner: INT-024 (D-227; was INT-006) (the lowering of `instanceof`): TypeScript's meaning
+  needs a shape the contract lacks, so INT-024 proposes the `TypedAst`
   extension (a `Proposed` row of `docs/contract-divergences.md`), and the
   construct is `not-lowered` until it is approved and built; no checker
   rule (D-173, D-190).
@@ -751,7 +751,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   the API's `typecheck_checked` (upstream's `submilli check`) also reports
   the lowering's errors.
 - Pin behavior: not applicable (the lowering is the product's).
-- Owner: INT-006 (full lowering): once the lowering expresses what the check
+- Owner: INT-025 (the close of the full lowering, D-227; was INT-006): once the lowering expresses what the check
   accepts, the command line runs it and prints its errors, so that `check`
   rejects what the runtime cannot compile.
 
@@ -1363,7 +1363,9 @@ fixes an entry removes it in the same change. IDs are never reused.
   identity in `Object.is`, as SUB-451 (done) specified (`ref.eq`). Row
   `structural-equality` (the runtime spec's §1.6) names `Object.is`
   beside `===`; no operator row approves it, so it is a defect here.
-  `===` on objects is not lowered yet (INT-006 judges it then).
+  `===` on two arrays and on two values of `object` is lowered since
+  INT-006 as the runtime's structural comparison, which O-125 approves
+  (row `structural-equality`, parity script 180).
 - Upstream issue: SUB-2259 (filed 2026-11-11; none existed).
 - Records: row `object-is-identity` (§12, D-196); parity script
   `tests/lowering/114_object_is_identity.ts`, in the ledger (checks 2 to
@@ -1459,7 +1461,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   number { return x.length; }` with `f("abc")` stopped with `cast
   failure` at the view's cast (JavaScript: `3`). Since round 10 that
   member read is refused before the view (the member of an object type
-  is the object's own, INT-006), so no test of this issue reaches the
+  is the object's own, INT-019), so no test of this issue reaches the
   site; SUB-2263's fix covers it.
 
 ## I-106 — Upstream note: a `main` that returns a union of number literals does not load
@@ -1561,14 +1563,14 @@ fixes an entry removes it in the same change. IDs are never reused.
   only (`direct_interface_carriers`, upstream's rule by name).
 - Effect today: none at run time: no construct lowered so far makes the
   back end test a value against an interface's carriers (D-200, row
-  `interface-carriers`). Where INT-006 lowers a cast from `unknown` or a
+  `interface-carriers`). Where INT-023 lowers a cast from `unknown` or a
   narrowing to such an interface, a host value would be rejected where
   TypeScript's type admits it.
 - The contract's `InterfaceCarrier` names each host representation
   (`RegExp`, `TemporalInstant`, `FsStat`, …), so the fix is to ask the
   relation about each host interface of the scope as it is asked about
   the families, within the same charges.
-- Owner: INT-006 (with the run test of the carriers its acceptance
+- Owner: INT-023 (D-227; was INT-006) (with the run test of the carriers its acceptance
   requires). Found by the INT-005 review, round 2.
 
 ## I-111 — A refinement in a generic declaration's type is read as its original
@@ -1689,14 +1691,14 @@ fixes an entry removes it in the same change. IDs are never reused.
   interface's name gives, none asked of the relation (D-200, round 4).
   Before, the first function lowered decided the test for both.
 - Effect today: none at run time (no construct lowered so far tests a
-  value against an interface's carriers). Where INT-006 lowers a cast or
+  value against an interface's carriers). Where INT-023 lowers a cast or
   a narrowing to such a type inside a generic function, a string would
   be refused where the bound admits it.
 - A fix needs the bound in the key (the contract's `Type::GenericParam`
   holds a constraint) or a test per function; both are choices about the
   contract's form of a type parameter in a type, with the run test that
   shows what the back end does with each.
-- Owner: INT-006 (with the run test of the carriers its acceptance
+- Owner: INT-023 (D-227; was INT-006) (with the run test of the carriers its acceptance
   requires). Found by the INT-005 review, round 4.
 
 ## I-118 — Upstream note: codegen fails on a member called through a bound that is an interface of another type parameter
@@ -1825,7 +1827,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   path takes any value of the global scope that is no function
   declaration). `const g = kit.fnc; g(1)` lowers and loads.
 - Pin behavior: accepted.
-- Owner: INT-006 (a call of a value read from a member: `CallClosure` of
+- Owner: INT-021 (D-227; was INT-006) (a call of a value read from a member: `CallClosure` of
   the `GlobalRef`); a planned refusal until then (row `not-lowered`).
 
 ## I-125 — A member named `@call` is refused: the contract names a call signature so
@@ -1881,11 +1883,11 @@ fixes an entry removes it in the same change. IDs are never reused.
   that fills it (`addVarForEnumOrModuleDeclaration`), so a `switch` that
   jumps to `case 2` reads `E` in its temporal dead zone: `ReferenceError`.
 - Here: no program reaches it today: a `switch`, a label and a closure
-  are refused (`not-lowered`, INT-006). An enum declared in a `case`
+  are refused (`not-lowered`, INT-021 and INT-022). An enum declared in a `case`
   clause is built with its values (`build_enum` accepts a `case` clause
-  as a block), so once INT-006 lowers `switch` the read would be the
+  as a block), so once INT-022 lowers `switch` the read would be the
   member's value.
-- Fix: when INT-006 lowers `switch` (and closures), refuse or check a
+- Fix: when INT-022 lowers `switch` (and INT-021 closures), refuse or check a
   read of a block's enum that may run before the enum's declaration (a
   read in another clause of the `switch`; a closure's read, as O-119
   does for a captured `let`), as the top level's early reads are
@@ -1897,9 +1899,9 @@ fixes an entry removes it in the same change. IDs are never reused.
   g()): number`, `const v = h();` before `enum E`, `g` reading `E.A`),
   `g`'s read would be the member's value where TypeScript reads
   `undefined`. Today a default that is not a literal is refused (a
-  `Parameter`, INT-006). Fix: walk a reached function's parameters'
+  `Parameter`, INT-021). Fix: walk a reached function's parameters'
   initializers with its body.
-- Owner: INT-006 (picked up when it lowers `switch`, closures or
+- Owner: INT-021 and INT-022 (D-227; was INT-006; picked up when they lower `switch`, closures or
   defaults).
 
 ## I-129 — Upstream note: an interface whose base is an alias of a function type fails in codegen
@@ -1964,7 +1966,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   `interface_carriers` (`crates/submilli-tsc/src/lowering/interfaces.rs`)
   writes neither, so a function held at an interface with members beside
   its call signature fails the interface's test.
-- Owner: INT-006 (the interfaces' runtime tests with every value that
+- Owner: INT-021 (D-227; was INT-006) (the interfaces' runtime tests with every value that
   satisfies them), with a parity script that holds a function at such an
   interface.
 
@@ -1998,3 +2000,179 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Owner: SAF-010 (instantiation and inference bounded, `perf`), with a
   work budget at the walk.
 
+## I-134 — A right-nested conditional expression takes the checker cubic time
+
+- Repro: `c ? x : (c ? x : (c ? x : …))` in a function: 250 levels check
+  in 0.39 s, 500 in 2.9 s, 1,000 in 26.9 s (5 and 10 KB of source); found
+  by the INT-006 review, round 1.
+- Observed: the time is in `get_type_at_flow_node` and
+  `get_type_at_flow_condition` under `check_source_file`; INT-006 changes
+  none of that code, and the base is the same.
+- Pin behavior: the pin's flow walk is the same code, so presumably as
+  slow (not measured).
+- Owner: SAF-011, with I-006 (the checker's work on source input); a
+  budget on the flow walk's work, as the pin's limits allow.
+
+## I-135 — Upstream note: a falsy enum member in a union tests truthy
+
+- Program: `enum E { Z, O } enum S { A = "", B = "b" } function i(v: E.Z |
+  "a"): string { return v ? "T" : "F"; } function k(v: S.A | 1): string {
+  return v ? "T" : "F"; } function main(): string { return
+  i("a").concat(i(E.Z), "|", k(1), k(S.A)); }` (found by the INT-006
+  review, round 2, 2026-11-14, through the engine at `aa40a204`).
+- JavaScript (node 24): `TF|TF`. `E.Z` is `0` and `S.A` is `""`.
+- The back end: `TT|TT`. A value of the enum's own type (`v: E`, `v: E |
+  null`) tests as JavaScript. The tree is the plain lowering: the
+  condition is a read typed `Union([StringLiteral("a"), NumberEnum {
+  member: Z }])`.
+- Proposed fix (a runtime change): `emit_ref_truthiness`
+  (`codegen/function_emitter/cast.rs`) tests an enum member of a union by
+  its value, as it tests a number or a string member.
+- Upstream issue: SUB-2293 (filed 2026-11-14; none existed).
+- Records: row `enum-member-union-truthiness` (§12, D-228); parity script
+  `tests/lowering/188_enum_member_in_a_union.ts`, in the ledger (checks 2,
+  4 and 7 fail).
+
+## I-136 — Upstream note: `0n` in a union tests truthy
+
+- Program: `function f(g: bigint, n: number): string { if (g && n) {
+  return "then"; } return "else"; } function h(g: bigint, n: number):
+  string { return String(!(g && n)); } function main(): string { return
+  f(BigInt(7), 1).concat("|", f(BigInt(7), 0), "|", f(BigInt(0), 1), "|",
+  h(BigInt(0), 1)); }` (found by the INT-006 review, round 2, 2026-11-14,
+  through the engine at `aa40a204`).
+- JavaScript (node 24): `then|else|else|true`. `g && n` is `0n` for `g =
+  0n`, which is falsy.
+- The back end: `then|else|then|false`. A value typed `bigint` alone
+  tests as JavaScript. The tree is the plain lowering: the condition is
+  a `Binary And` typed `Union([Number, BigIntLiteral("0")])`.
+- Proposed fix (a runtime change): `emit_ref_truthiness` tests a bigint
+  member of a union by its value (its `test_bigint` never does).
+- Upstream issue: SUB-2294 (filed 2026-11-14; none existed).
+- Records: row `bigint-zero-union-truthiness` (§12, D-228); parity script
+  `tests/lowering/189_bigint_zero_in_a_union.ts`, in the ledger (checks 3
+  and 4 fail).
+
+## I-137 — Upstream note: a number narrowed to a numeric enum does not load
+
+- Program: `enum E { A = 1, B } function f(n: number): string { if (n ===
+  E.B) { return String(n); } return "F"; } function main(): string {
+  return f(1).concat(f(2)); }` (found by the INT-006 review, round 2,
+  2026-11-14, through the engine at `aa40a204`).
+- JavaScript (node 24): `F2`. TypeScript reads `n` as `E.B` inside the
+  check.
+- The back end: codegen accepts the tree and the engine does not load
+  the module (`type mismatch: expected ref but found f64`). The tree is
+  the narrowed read TypeScript means: a `Narrowed` whose source is the
+  `number` read, of the type `NumberEnum`, with the contract's
+  `cast_info_for(Number, NumberEnum)` (`CastKind::NonNull`). `n === e`
+  with `e: E` gives the same; a `string` narrowed to a string enum, a
+  `number | undefined` or an `unknown` narrowed to `E`, and a `number`
+  narrowed to `1 | 2` load and run.
+- Proposed fix (a runtime change): `emit_narrowing_cast` converts between
+  two unboxed representations (f64 and i32 here) instead of taking the
+  source as a reference, with `cast_info_for` agreeing.
+- Upstream issue: SUB-2295 (filed 2026-11-14; none existed).
+- Records: row `number-to-enum-narrowing` (§12, D-228); parity script
+  `tests/lowering/190_number_narrowed_to_an_enum.ts`, in the ledger (the
+  module does not load).
+
+## I-138 — Upstream note: a falsy primitive held at an object type tests truthy
+
+- Program: `interface Sized { length: number } function object(x: Object):
+  string { return x ? "T" : "F"; } function wrapper(x: Number): string {
+  if (x) { return "T"; } return "F"; } function sized(x: Sized): string {
+  return x ? "T" : "F"; } function main(): string { return
+  object(0).concat(object(""), object(false), object(1), "|", wrapper(0),
+  wrapper(2), "|", sized(""), sized("ab")); }` (found by INT-006's audit
+  before review round 3, 2026-11-14, through the engine at `aa40a204`).
+- JavaScript (node 24): `FFFT|FT|FT`. TypeScript assigns a `number` to
+  `Number` and to `Object`, a `string` to `{ length: number }`, and `0`,
+  `""` and `false` are falsy whatever type they are read at.
+- The back end: `TTTT|TT|TT`; a `while (x)` runs its body, and `x: Number
+  | null` holding `0` tests truthy. A value of a type
+  parameter bounded by such a type (`T extends Number`) and of `{}` tests
+  as JavaScript. The tree is the plain lowering: the condition is a read
+  typed `InterfaceRef`.
+- Proposed fix (a runtime change): `truthiness_class`
+  (`typechecker/infer/narrowing.rs`, which `emit_ref_truthiness` reads)
+  gives an interface that a primitive can be held at the test by the
+  value, as it gives a type parameter.
+- Upstream issue: SUB-1848 (it existed: "An interface holding a falsy
+  primitive is treated as always truthy").
+- Records: row `object-type-value-truthiness` (§12, D-228); parity script
+  `tests/lowering/191_falsy_primitive_at_an_object_type.ts`, in the ledger
+  (checks 2, 3, 4, 6, 8, 10, 12 and 14 fail). What TypeScript's own types
+  say of such a value (`!x` is `false`, `x || y` is `x`) is row
+  `object-type-truthiness` (§7, `Proposed`).
+
+## I-139 — A left-deep chain of one binary operator takes the checker quadratic time
+
+- Repro: `function f(x: number): number { return x + x + … ; }` through
+  the API, release build (found by the INT-006 review, round 3,
+  2026-11-14; INT-006 changes none of the code involved, and the base
+  `95885b22c` measures the same).
+- Observed: 25,000 operands of `+` check in 1.8 s, 50,000 in 7.2 s (the
+  base: 9.6 s), 100,000 in 39 s; 50,000 of `===` in 6.8 s, 100,000 in
+  34 s; 100,000 of `|| 1` on `x: true` in 21 s. `sample` puts the time
+  under `check_source_file`: for `+`, `NameResolver::resolve_name`,
+  `get_control_flow_container` and `get_is_deferred_context` (each
+  operand's walk up its parents); for `||`, the parent loop of
+  `check_binary_like_expression_worker`.
+- Pin behavior: the same code (the parent walks and the loop are the
+  pin's), so presumably as slow; not measured.
+- Owner: SAF-011, with I-006 and I-134 (the checker's work on source
+  input), or HRD-002 as for I-024: a work budget, not a changed
+  algorithm.
+
+## I-140 — A condition that is a chain of `||` over a narrowable name checks in cubic time
+
+- Repro: `if (x || x || … ) { }` with `x: number | null`, through the API,
+  release build (found by the INT-006 review, round 6, 2026-11-14; the
+  base's checker files measure the same: 500 operands in 0.93 s, 1,000 in
+  9.6 s).
+- Observed: 250 operands check in 0.12 s, 500 in 0.92 s, 1,000 (5 KB of
+  source) in 8.1 s, 2,000 in 68 s of CPU, ending in TS2563. The same
+  chain in a `return` checks in 0.04 s, which points at the always-truthy
+  test of a condition (`checkTestingKnownTruthyCallableOrAwaitableOrEnumMemberType`,
+  which walks the chain and checks each right operand again); not
+  profiled. I-139 has the quadratic chain outside a condition.
+- Pin behavior: the same code, so presumably as slow; not measured.
+- Owner: SAF-011, with I-006, I-134 and I-139 (the checker's work on
+  source input): a work budget, not a changed algorithm.
+
+## I-141 — Nested calls of an overloaded function, assigned in a loop, check in exponential time
+
+- Repro: `function o(a: string): string; function o(a: boolean): boolean;
+  function o(a: number | string): number | string; function o(a: any): any
+  { return a; }` and `function f(c: boolean) { let x: number | string = 0;
+  while (c) { x = o(o(…o(x)…)); } return x; }` with the calls nested `n`
+  deep, `submilli-tsc check`, release build (found by the INT-006 review,
+  the interrupted round 9, 2026-11-14, as a growth of the typed facts'
+  waiting records, which is fixed: D-230).
+- Observed: the time triples with each level: 13 deep in 0.73 s, 14 in
+  2.1 s, 15 (294 bytes of source) in 6.9 s; memory stays at 19 MB. A call
+  checks its argument once for each overload it tries, and the flow walk
+  checks the assignment's right side with no signature kept.
+- Pin behavior: TypeScript's own work: tsc 6.0.3 takes 3.7 s at 13 deep
+  and 38 s at 15.
+- Owner: SAF-011, with I-006, I-134, I-139 and I-140 (the checker's work
+  on source input): a work budget, not a changed algorithm.
+
+## I-142 — A nested generic call assigned in a loop, in a branch no value reaches, reports TS2345 where tsc reports nothing
+
+- Repro: `function pick<T>(v: T): T { return v; }` and `function f(): void {
+  let z: string | number | null = 7; if (z === null) { let i = 0; while (i <
+  2) { i = i + 1; z = pick(pick(z)); } } }`, `submilli-tsc check` (found by
+  the INT-006 review, round 10, 2026-11-15: 3 of about 2,000 random
+  scripts).
+- Observed: `error TS2345: Argument of type 'T' is not assignable to
+  parameter of type 'string | number | null'` at the inner call, at the
+  review base `95885b22c` and at INT-006's candidate alike.
+- Pin behavior: tsc 6.0.3 (`--strict --noEmit --target esnext`) reports no
+  error. Whether the pin (7.1.0-beta) reports it is not known: the Go
+  checkout is not run, and the corpus has no such case.
+- Owner: SAF-012 (expressions and call resolution), to compare with the
+  Go source of `inferTypeArguments` and the flow walk's check of an
+  assignment's right side under an unfinished loop analysis; a defect of
+  the port if the pin reports nothing.

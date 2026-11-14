@@ -23,7 +23,9 @@ serde = "=1.0.228"
 serde_json = "=1.0.150"
 
 [dev-dependencies]
-submilli-tsc = { path = "../submilli-tsc" }
+# `test-support`: the audit of the typed facts in every script that lowers
+# (D-230).
+submilli-tsc = { path = "../submilli-tsc", features = ["test-support"] }
 # `tests/common/back_end.rs` runs the Wasm of our typed ASTs as upstream's fixture
 # runner does (`crates/interpreter/tests/fixtures.rs` at the pin), with
 # upstream's own versions of both.

@@ -575,7 +575,7 @@ impl Lowerer<'_, '_> {
         Ok(Some(TypePredicate {
             parameter_index,
             asserted_type,
-            // An assertion signature (CD-012) is refused above: INT-006's.
+            // An assertion signature (CD-012) is refused above: INT-021's.
             kind: PredicateKind::Guard,
         }))
     }

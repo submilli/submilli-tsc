@@ -17,6 +17,13 @@ memchr = "=2.8.2"
 smallvec = "=1.15.1"
 xxhash-rust = { version = "=0.8.15", features = ["xxh3"] }
 
+[features]
+# SUBMILLI INTERVENTION (D-230): a feature of this crate, off in the product.
+# The audit of the typed facts (`checker::typed_facts`): each record keeps
+# what its check got from the node's operands. Only
+# `[dev-dependencies]` and another crate's `test-support` turn it on.
+test-support = []
+
 [dev-dependencies]
 submilli-tsc-syntax = { path = "../submilli-tsc-syntax", features = ["test-support"] }
 submilli-tsc-program = { path = "../submilli-tsc-program", features = ["test-support"] }

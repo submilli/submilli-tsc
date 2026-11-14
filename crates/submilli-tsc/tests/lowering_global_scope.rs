@@ -17,10 +17,12 @@ use std::collections::BTreeMap;
 use common::runtime;
 use common::{typecheck_checked, typecheck_to_typed_ast};
 use submilli_front_end::compiler_error::CompilerFailure;
+use submilli_front_end::narrowing::{BindingId, ReferencePath};
 use submilli_front_end::typed_ast::{
     FieldNarrowingTest, GenericArgument, Intrinsic, TypedArrayElement, TypedChainPart, TypedExpr,
     TypedExprKind, TypedStmtKind,
 };
+use submilli_front_end::types::LiteralF64;
 use submilli_front_end::{
     DefaultValue, Diagnostic, Dispatch, ExprId, FileId, GenericParameters, MangledName, MethodSig,
     PackageDeclaration, Param, PropertySig, Severity, Shape, Span, Type, TypeKind, TypePredicate,
@@ -1277,7 +1279,7 @@ const GUARDS: [(&str, &str, &str); 43] = [
     ),
     // The intrinsics: `JSON.stringify` with its replacer and indent.
     ("const s = JSON.stringify(1, null, 2);\n", "", ""),
-    // A value of a type parameter is called through its bound (INT-006):
+    // A value of a type parameter is called through its bound (INT-021):
     // the callee is a name.
     (
         "function first<T extends (n: number) => number>(f: T): number {\n  return f(1);\n}\n",
@@ -1305,37 +1307,37 @@ const GUARDS: [(&str, &str, &str); 43] = [
         "x?.trim()",
         "an optional chain",
     ),
-    // The values of the global scope's types are not compared or tested
-    // for truth yet.
+    // The values of the global scope's types are compared and tested for
+    // truth as any value (INT-006).
     (
         "const u = JSON.parse(\"1\");\nfunction f(): boolean {\n  return u === 1;\n}\n",
-        "u === 1",
-        "the operator `===` on `unknown` and `1`",
+        "",
+        "",
     ),
     (
         "const u = JSON.parse(\"1\");\nfunction f(): boolean {\n  return 1 === u;\n}\n",
-        "1 === u",
-        "the operator `===` on `1` and `unknown`",
+        "",
+        "",
     ),
     (
         "function f<T>(a: T, b: T): boolean {\n  return a !== b;\n}\n",
-        "a !== b",
-        "the operator `!==` on `T` and `T`",
+        "",
+        "",
     ),
     (
         "const u = JSON.parse(\"1\");\nfunction f(): number {\n  if (u) {\n    return 1;\n  }\n  return 0;\n}\n",
-        "u|) {",
-        "a condition of type `unknown`",
+        "",
+        "",
     ),
     (
         "function f<T>(x: T): number {\n  while (x) {\n    return 1;\n  }\n  return 0;\n}\n",
-        "x|)",
-        "a condition of type `T`",
+        "",
+        "",
     ),
     (
         "function f(): number {\n  if (console) {\n    return 1;\n  }\n  return 0;\n}\n",
-        "console|) {",
-        "a condition of type `Console`",
+        "",
+        "",
     ),
     // Beside them: a condition and a comparison of the first lowering's
     // types.
@@ -1443,42 +1445,59 @@ fn each_construct_beside_the_global_scopes_lowering_is_refused_at_its_guard() {
 }
 
 #[test]
-fn a_read_of_the_global_scope_the_checker_narrowed_is_refused() {
+fn a_narrowed_property_is_refused_and_a_narrowed_value_is_a_narrowed_read() {
     // The declaration gives the read's type; the checker's narrowed type
-    // differs (D-157).
-    for (source, read, narrowed) in [
-        (
-            "function f(s: string): number {\n  if (s.length === 3) {\n    return s.length;\n  }\n  return 0;\n}\n",
-            "s.length",
-            "3",
-        ),
+    // differs. A narrowed property comes with the reads of fields and
+    // elements (INT-019).
+    let source = "function f(s: string): number {\n  if (s.length === 3) {\n    return s.length;\n  }\n  return 0;\n}\n";
+    let read = "s.length";
+    let at = source.rfind(read).unwrap();
+    let span = Span::new(
+        FILE,
+        u32::try_from(at).unwrap(),
+        u32::try_from(at + read.len()).unwrap(),
+    )
+    .unwrap();
+    let mut expected = not_lowered(source, read, "the narrowing of `s.length`");
+    expected.span = span;
+    expected.notes = vec![(
+        span,
+        "the type checker narrows `s.length` to `3` here; it is declared `number`".to_string(),
+    )];
+    assert_eq!(refused(source), [expected]);
+    // A constant of the global scope, by its name or as a member of its
+    // namespace, is a narrowed read (INT-006): the `GlobalRef` at the
+    // declaration's type, cast to the checker's.
+    for (source, value, narrowed) in [
         (
             "function f(): number {\n  if (Math.PI === 3) {\n    return Math.PI;\n  }\n  return 0;\n}\n",
-            "Math.PI",
-            "3",
+            "Math#PI",
+            3.0,
         ),
         (
             "function f(): number {\n  if (Infinity === 1) {\n    return Infinity;\n  }\n  return 0;\n}\n",
             "Infinity",
-            "1",
+            1.0,
         ),
     ] {
-        let at = source.rfind(read).unwrap();
-        let span = Span::new(
-            FILE,
-            u32::try_from(at).unwrap(),
-            u32::try_from(at + read.len()).unwrap(),
-        )
-        .unwrap();
-        let mut expected = not_lowered(source, read, &format!("the narrowing of `{read}`"));
-        expected.span = span;
-        expected.notes = vec![(
-            span,
-            format!(
-                "the type checker narrows `{read}` to `{narrowed}` here; it is declared `number`"
-            ),
-        )];
-        assert_eq!(refused(source), [expected], "{source}");
+        let typed_ast = lowered(source);
+        let (path, read, ty) = only(&typed_ast, |expr| match &expr.kind {
+            TypedExprKind::Narrowed { path, source, .. } => {
+                Some((path, typed_ast.try_expr(*source).unwrap(), &expr.ty))
+            }
+            _ => None,
+        });
+        assert_eq!(*ty, Type::NumberLiteral(LiteralF64(narrowed)), "{source}");
+        assert_eq!(read.ty, Type::Number, "{source}");
+        let TypedExprKind::GlobalRef { mangled, .. } = &read.kind else {
+            panic!("{read:?}");
+        };
+        assert_eq!(*mangled, prelude(value), "{source}");
+        assert_eq!(
+            *path,
+            ReferencePath::root(BindingId::Global(mangled.clone())),
+            "{source}"
+        );
     }
 }
 
@@ -1783,6 +1802,7 @@ fn kit() -> PackageDeclaration {
             Type::Number,
         ),
         constant("tool", interface_ref("Tool")),
+        constant("broad", interface_ref("Broad")),
         constant("plain", interface_ref("Plain")),
         constant("sized", interface_ref("Sized")),
         constant("indexed", interface_ref("Indexed")),
@@ -2097,6 +2117,12 @@ fn kit_types() -> Vec<(String, TypeSymbol)> {
         phantom(),
         big(),
         interface("Leveled", Vec::new(), vec![("level", Type::Number)]),
+        // A property of a long type.
+        interface(
+            "Broad",
+            Vec::new(),
+            vec![("either", Type::union(vec![Type::String, wide_object(None)]))],
+        ),
         // A method whose name the renderer writes as a string.
         interface(
             "Factory",
@@ -2304,7 +2330,7 @@ fn each_declaration_beside_the_lowering_is_refused_at_its_call() {
             "kit.tool.maybe?.()",
             "an optional call",
         ),
-        // `?.` of a method, also through a bound, is INT-006's.
+        // `?.` of a method, also through a bound, is INT-023's.
         (
             "function f<T extends kit.Tool>(x: T): number {\n  return x?.run(1);\n}",
             "x?.run(1)",
@@ -2442,14 +2468,16 @@ fn a_refusal_quotes_a_long_name_or_type_shortened() {
     assert_eq!(diagnostics[0], expected);
     // A read's declared type is the checker's text, which it shortens.
     let source = format!(
-        "{IMPORT}function f(): number {{\n  if (typeof kit.either === \"string\") {{\n    return kit.either.length;\n  }}\n  return 0;\n}}\n"
+        "{IMPORT}function f(): number {{\n  if (typeof kit.broad.either === \"string\") {{\n    return kit.broad.either.length;\n  }}\n  return 0;\n}}\n"
     );
     let (_, diagnostics) = with_kit(&source);
     let note = diagnostics
         .iter()
         .flat_map(|diagnostic| &diagnostic.notes)
         .map(|(_, note)| note.as_str())
-        .find(|note| note.starts_with("the type checker narrows `kit.either` to `string` here"))
+        .find(|note| {
+            note.starts_with("the type checker narrows `kit.broad.either` to `string` here")
+        })
         .unwrap_or_else(|| panic!("{diagnostics:#?}"));
     assert!(
         note.contains("it is declared `string | { field0: number;"),
@@ -2602,24 +2630,33 @@ fn a_declaration_named_by_a_type_alias_has_the_type_the_checker_gives_it() {
             _ => None,
         });
         assert_eq!(*ty, expected, "{statement}");
+        // A read the checker did not narrow is the plain one.
+        assert!(
+            !expressions(&typed_ast)
+                .iter()
+                .any(|expr| matches!(expr.kind, TypedExprKind::Narrowed { .. })),
+            "{statement}"
+        );
     }
-    // A read of it the checker narrowed is a narrowing, as any other.
+    // A read of it the checker narrowed is a narrowed read, as any other:
+    // of the value as its declaration keeps it, cast to the type the
+    // checker narrowed it to.
     let source = format!(
         "{IMPORT}function f(): number {{\n  if (kit.id === \"a\") {{\n    return kit.id.length;\n  }}\n  return 0;\n}}\n"
     );
-    let (_, diagnostics) = with_kit(&source);
-    let messages: Vec<&str> = diagnostics
-        .iter()
-        .map(|diagnostic| diagnostic.message.as_str())
-        .collect();
-    assert_eq!(
-        messages,
-        ["this compiler cannot lower the narrowing of `kit.id` to the runtime's typed AST yet"]
-    );
-    assert_eq!(
-        diagnostics[0].notes[0].1,
-        "the type checker narrows `kit.id` to `\"a\"` here; it is declared `string`"
-    );
+    let (typed_ast, diagnostics) = with_kit(&source);
+    assert_eq!(diagnostics, []);
+    let (source_ty, narrowed_ty) = only(&typed_ast, |expr| match &expr.kind {
+        TypedExprKind::Narrowed {
+            source, cast_info, ..
+        } => {
+            assert_eq!(cast_info.to_ty, expr.ty);
+            Some((&typed_ast.try_expr(*source).unwrap().ty, &expr.ty))
+        }
+        _ => None,
+    });
+    assert_eq!(*source_ty, Type::String);
+    assert_eq!(*narrowed_ty, Type::StringLiteral("a".to_string()));
 }
 
 #[test]
@@ -2627,13 +2664,13 @@ fn refused_calls_of_a_rest_parameter_are_an_error_each() {
     // Each call reads the rest parameter's element type before its
     // arguments are lowered, and an argument refused is an error of its
     // own at each call.
-    let script = |calls: usize| format!("{IMPORT}{}", "kit.spread(1 ? 2 : 3);\n".repeat(calls));
+    let script = |calls: usize| format!("{IMPORT}{}", "kit.spread(1 as number);\n".repeat(calls));
     let (_, diagnostics) = with_kit(&script(100));
     assert_eq!(diagnostics.len(), 100);
     assert!(
         diagnostics
             .iter()
-            .all(|diagnostic| diagnostic.message.contains("a `ConditionalExpression`"))
+            .all(|diagnostic| diagnostic.message.contains("an `AsExpression`"))
     );
 }
 
@@ -2994,7 +3031,7 @@ fn a_call_costs_its_arguments_not_its_callees_parameters() {
         .collect();
     assert_eq!(calls, vec![12; 20_000]);
     // Refused at their argument: nothing of the callee is walked first.
-    let ((_, diagnostics), refused) = infer("heavy.wide(1 ? 2 : 3);\n");
+    let ((_, diagnostics), refused) = infer("heavy.wide(1 satisfies number);\n");
     assert_eq!(diagnostics.len(), 20_000);
     let limit = std::time::Duration::from_secs(15);
     assert!(
@@ -3748,11 +3785,11 @@ fn an_operand_of_an_aliased_union_or_an_enum_is_read_as_typescript_does() {
 }
 
 #[test]
-fn a_member_of_a_union_of_interfaces_waits_for_int_006() {
+fn a_member_of_a_union_of_interfaces_waits_for_int_019() {
     // `length` of a `string | string[]` is `String`'s or `Array`'s by the
     // value the receiver holds at run time: no member of one interface
     // means it, and the lowering does not reach a dispatch by the value
-    // yet (row `not-lowered`, INT-006). Before, the member was the first
+    // yet (row `not-lowered`, INT-019). Before, the member was the first
     // interface's (`String#length` of an array value: a cast failure at
     // run time).
     for (source, construct) in [
@@ -3859,7 +3896,7 @@ fn a_member_of_a_union_of_interfaces_waits_for_int_006() {
 }
 
 #[test]
-fn a_member_two_interfaces_declare_of_their_intersection_waits_for_int_006() {
+fn a_member_two_interfaces_declare_of_their_intersection_waits_for_int_019() {
     // `n` of an `A & B` of a caller's two interfaces that both declare it
     // is neither's alone.
     let mut package = PackageDeclaration::with_package(KIT);
@@ -4079,7 +4116,7 @@ fn an_overloaded_methods_member_in_an_interfaces_test_is_every_signature() {
 fn an_inherited_assertion_signature_is_refused_by_its_methods_name() {
     // A script interface inherits a caller's `Check#check`, an assertion
     // signature: no method of the contract's interfaces holds one until
-    // INT-006 (CD-012), so the base is refused, naming the method.
+    // INT-021 (CD-012), so the base is refused, naming the method.
     let source = format!(
         "{IMPORT}interface D extends kit.Check {{}}\nfunction f(d: D): D {{\n  return d;\n}}\n"
     );

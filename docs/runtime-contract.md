@@ -572,7 +572,16 @@ narrowed)` must stay in sync with codegen's `emit_narrowing_cast` (`:326`).
 Narrowing is emitted as explicit nodes: `NarrowRegion` around then/else
 blocks and switch-case bodies, `Narrowed` around the dependent operand,
 `LocalNarrowRef` reads of a synthetic `#narrow_<N>` binding, and
-`AssignLocal.narrowed_shadow_ty`.
+`AssignLocal.narrowed_shadow_ty`. Codegen evaluates a `Narrowed`'s
+`source`, casts it by `cast_info` (`emit_narrowing_cast`: no instruction
+where the two types have one representation, otherwise a cast that traps
+on a value of another representation; no test of the value) into a local
+named by `binding`, and emits `inner`, whose `LocalNarrowRef` reads that
+local; the binding's scope is `inner` (`function_emitter/expr.rs`,
+`TypedExprKind::Narrowed`). This compiler writes every narrowed read of a
+name that way, one `Narrowed` a read, from the type the pin's checker
+recorded at the read, and no `NarrowRegion` (INT-006, D-228);
+`decl_scope` is read by no pass after inference.
 
 ### 2.6 What codegen relies on being pre-resolved
 
@@ -2585,7 +2594,7 @@ the nearest double in radix 10 only (SUB-2250), and a host function past
 **Effect on this repository** (D-221, D-222). INT-017 mirrors the changed
 files, moves the parity crate (and `submilli-wasm` 0.2.0), the declarations
 and the global scope's renderer, and builds CD-004, CD-005 and CD-013 in
-the lowering; CD-012 is INT-006's to lower. A caller's overloaded method
+the lowering; CD-012 is INT-021's to lower (INT-006's until D-227). A caller's overloaded method
 (`MethodSig::overloads`) renders as TypeScript's overloads, and a call of
 one is a planned refusal (row `overloads`), as the lowering's call names
 one signature.

@@ -23,7 +23,7 @@
 //! phase. Its files are modules that import each other, as a package's
 //! modules do, so a script's rule (STC0032) is not its (D-149).
 //! The
-//! lowering is not run: `check` is a type check, and until INT-006 the
+//! lowering is not run: `check` is a type check, and until INT-025 the
 //! lowering rejects most constructs (STC0025, `lowering`; I-052).
 
 #![deny(

@@ -729,7 +729,7 @@ fn a_base_may_be_an_alias_of_an_object_type_a_utility_type_or_a_call_signature()
 
 #[test]
 fn a_base_the_contract_does_not_hold_is_refused_at_it() {
-    // A class base is INT-006's (D-220); a construct signature is no
+    // A class base is INT-024's (D-220); a construct signature is no
     // member of the contract's interfaces, inherited (here from the
     // global scope's `RegExpConstructor`) or own (row
     // `construct-signatures`). An inherited overload set is
@@ -744,7 +744,7 @@ fn a_base_the_contract_does_not_hold_is_refused_at_it() {
             "the construct signature that the interface `Made` inherits",
         ),
         // The global scope's `Array#flat` has a `this` parameter (a
-        // function type with one is INT-006's): every interface that
+        // function type with one is INT-021's): every interface that
         // extends `Array<T>` or `ReadonlyArray<T>` is refused until then.
         (
             "interface A2 extends Array<number> {\n  readonly tag?: number;\n}\nfunction f(s: A2): void {}\n",
@@ -760,7 +760,7 @@ fn a_base_the_contract_does_not_hold_is_refused_at_it() {
 }
 
 #[test]
-fn merged_declarations_wait_for_int_006() {
+fn merged_declarations_wait_for_int_025() {
     let source = "interface I {\n  a: number;\n}\ninterface I {\n  b: string;\n}\nfunction f(x: I): void {}\n";
     assert_eq!(
         refused(source),
@@ -966,7 +966,7 @@ fn merged_enums_are_refused_and_a_refused_enums_reads_are_no_error() {
 #[test]
 fn an_enums_string_named_member_is_its_name() {
     let source = "enum E {\n  'a-b' = 3,\n}\nfunction f(): number {\n  const x = E['a-b'];\n  return 1;\n}\n";
-    // A member read by an element access is INT-006's.
+    // A member read by an element access is INT-019's.
     assert_eq!(
         refused(source),
         [not_lowered("an `ElementAccessExpression`")]
@@ -1312,7 +1312,7 @@ fn an_alias_that_names_a_refused_alias_is_no_error_of_its_own() {
 #[test]
 fn an_enum_member_read_from_a_value_of_the_enums_type_is_refused() {
     // `x` holds an object of the enum's members, which may be any such
-    // object: its read is a member of a script's object type (INT-006).
+    // object: its read is a member of a script's object type (INT-019).
     let source = "enum E {\n  A = 1,\n}\nfunction f(x: typeof E): number {\n  return x.A;\n}\n";
     assert_eq!(
         refused(source),

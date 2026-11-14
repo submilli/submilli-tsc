@@ -8,9 +8,12 @@
     clippy::indexing_slicing
 )]
 
+use submilli_front_end::narrowing::{
+    BindingId, CastInfo, CastKind, PathElem, ReferencePath, ScopeId, cast_info_for,
+};
 use submilli_front_end::typed_ast::{
     FieldNarrowingTest, GlobalKind, TypedExpr, TypedExprKind, TypedFunction, TypedGlobal,
-    TypedParam, TypedStmt, TypedStmtKind,
+    TypedParam, TypedStmt, TypedStmtKind, TypeofTagKind,
 };
 use submilli_front_end::{
     ExprId, FileId, GenericParameters, Ident, MangledName, Span, StmtId, Type, TypedAst,
@@ -21,7 +24,7 @@ use super::validate::Externals;
 use crate::ast::Ast;
 use crate::boundary;
 use crate::front_end::{Library, SourceModule, program_options_with, submilli_options};
-use crate::prelude::{CompilerOptions, ExpressionFacts, Node, SyntaxKind};
+use crate::prelude::{Checker, CompilerOptions, ExpressionFacts, Node, SyntaxKind};
 
 /// The nodes of `kind` under `node` of the file `root` whose text in the
 /// file's text `file_text` is `text`, in order.
@@ -51,6 +54,30 @@ fn facts(
     kind: SyntaxKind,
     text: &str,
 ) -> (Vec<Option<ExpressionFacts>>, usize, Vec<String>) {
+    recorded(source, options, kind, text, |_, facts| facts)
+}
+
+/// The types recorded for the nodes of `kind` spelled `text` of `source`,
+/// as the checker prints them.
+fn recorded_types(source: &str, kind: SyntaxKind, text: &str) -> Vec<Option<String>> {
+    let (types, _, diagnostics) =
+        recorded(source, submilli_options(), kind, text, |checker, facts| {
+            checker.type_to_string(facts.ty)
+        });
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    types
+}
+
+/// Checks `source` with `options` and gives what `read` makes of the
+/// facts recorded for the nodes of `kind` spelled `text`, how many
+/// expressions the check recorded, and its diagnostics.
+fn recorded<R>(
+    source: &str,
+    options: CompilerOptions,
+    kind: SyntaxKind,
+    text: &str,
+    read: impl Fn(&mut Checker<'_>, ExpressionFacts) -> R,
+) -> (Vec<Option<R>>, usize, Vec<String>) {
     let modules = [SourceModule {
         path: "/script.ts",
         file: FileId(0),
@@ -89,7 +116,10 @@ fn facts(
         let checker = pool.checker();
         let recorded = nodes
             .iter()
-            .map(|node| checker.typed_facts().expression(*node).copied())
+            .map(|node| {
+                let facts = checker.typed_facts().expression(*node).copied();
+                facts.map(|facts| read(checker, facts))
+            })
             .collect();
         (recorded, checker.typed_facts().len(), messages)
     })
@@ -275,6 +305,215 @@ fn a_narrowed_read_records_a_type_other_than_its_declared_one() {
             .declared
             .is_some_and(|declared| declared != reads[1].ty)
     );
+}
+
+/// A function whose local `x` is narrowed in a loop that assigns it, so
+/// that the pin's first read of `x!` in `branch` is of the unfinished
+/// analysis and a later one is not (row `loop-incomplete-narrowing`).
+fn loop_frame(declared: &str, first: &str, branch: &str, later: &str) -> String {
+    format!(
+        "function f(c: boolean, r: {{ [key: string]: () => number }}, w: {{ [key: string]: () => string }}, g: () => boolean): number {{\n  let x: {declared} = {first};\n  let n = 0;\n  let i = 0;\n  while (i < 3) {{\n    i = i + 1;\n    if (typeof x === \"number\") {{\n      n = n + 1;\n    }}\n    {branch}\n    if (c) {{\n      x = {later};\n    }}\n  }}\n  return n;\n}}\n"
+    )
+}
+
+#[test]
+fn an_operand_has_the_record_of_its_parents_check() {
+    // The always-truthy test of a condition looks the symbol of a tested
+    // property access up, which checks its receiver again, by a cached
+    // check: the receiver has the record that the check of the property
+    // access made of it.
+    let source = loop_frame(
+        "{ [key: string]: () => number } | { [key: string]: () => string } | null",
+        "r",
+        "if (x === r) {\n      n = n + 1;\n    }\n    if (x!.k) {\n      n = n + 2;\n    }",
+        "w",
+    );
+    assert_eq!(
+        recorded_types(&source, SyntaxKind::NonNullExpression, "x!"),
+        [Some("{ [key: string]: () => number; }".to_string())]
+    );
+    // The same test walks a chain of `&&` and looks up a property access
+    // whose receiver is of the unfinished `never`.
+    let source = loop_frame(
+        "string | number | null",
+        "5",
+        "if (typeof x === \"string\") {\n      if (g && x!.length === 1 && g()) {\n        n = n + 2;\n      }\n    }",
+        "\"a\"",
+    );
+    assert_eq!(
+        recorded_types(&source, SyntaxKind::NonNullExpression, "x!"),
+        [Some("never".to_string())]
+    );
+    // An operand under a part of an expression's syntax that is no
+    // expression (a property of an object literal, a spread in it, a
+    // span of a template) is an operand of that
+    // expression, and the operand of a spread is one of the literal the
+    // spread is in, which the pin checks it from: the
+    // contextual type the right operand of `||` reads from the left one
+    // checks `x!` again, and `x!` keeps the record of the check of the
+    // expression it is in.
+    for left in [
+        "({ a: x! }).a",
+        "`${x!}`",
+        "({ ...{ a: x! } }).a",
+        "[...x!].length",
+    ] {
+        let source = loop_frame(
+            "string | number | null",
+            "5",
+            &format!("if (typeof x === \"string\") {{\n      const v = {left} || pick(7);\n    }}"),
+            "\"a\"",
+        );
+        let source = format!("function pick<T>(v: T): T {{\n  return v;\n}}\n{source}");
+        assert_eq!(
+            recorded_types(&source, SyntaxKind::NonNullExpression, "x!"),
+            [Some("never".to_string())],
+            "{left}"
+        );
+    }
+    // The name of a shorthand property is an operand of the literal too:
+    // the plain `x` is the first read of its flow key in the loop (the
+    // tests read `x!`), the literal's check reads it as the unfinished
+    // `never`, and the later check for the contextual type of `pick(7)`
+    // replaces no record of it.
+    let source = "function pick<T>(v: T): T {\n  return v;\n}\nfunction f(c: boolean): number {\n  let x: string | number | null = 5;\n  let n = 0;\n  let i = 0;\n  while (i < 3) {\n    i = i + 1;\n    if (typeof x! === \"number\") {\n      n = n + 1;\n    }\n    if (typeof x! === \"string\") {\n      const v = ({ x }).x || pick(7);\n    }\n    if (c) {\n      x = \"a\";\n    }\n  }\n  return n;\n}\n";
+    assert_eq!(
+        recorded_types(source, SyntaxKind::ObjectLiteralExpression, "{ x }"),
+        [Some("{ x: never; }".to_string())]
+    );
+    assert_eq!(
+        recorded_types(source, SyntaxKind::ShorthandPropertyAssignment, "x"),
+        [None]
+    );
+    let names = recorded_types(source, SyntaxKind::Identifier, "x");
+    assert!(names.contains(&Some("never".to_string())), "{names:?}");
+    assert!(!names.contains(&Some("string".to_string())), "{names:?}");
+}
+
+#[test]
+fn the_audit_is_told_what_a_check_got_from_its_operands() {
+    // Every test that lowers is held to the audit of the typed facts
+    // (`lowering::lower`, D-230; the dev-dependencies turn the checker's
+    // `test-support` on): the record of a node keeps the type its check
+    // got from each operand, which is the type of that operand's record.
+    let source = "function f(a: number | null, b: number): number {\n  return (a ?? b) + 1;\n}\n";
+    let modules = [SourceModule {
+        path: "/script.ts",
+        file: FileId(0),
+        text: source,
+    }];
+    let runtime = crate::global_scope::RuntimeDeclarations::read().unwrap();
+    let packages = runtime.packages();
+    let scope = crate::global_scope::GlobalScope::new(&packages, &[]).unwrap();
+    let resolution = crate::modules::Resolution::new(crate::modules::Modules::Script, &scope);
+    let options = program_options_with(
+        &modules,
+        Library::Declarations(&scope),
+        submilli_options(),
+        &resolution,
+    )
+    .unwrap();
+    boundary::check_program_with_checker(options, |program, pool, diagnostics| {
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let ast = program.ast();
+        let root = crate::sources::Files::of(
+            program,
+            &modules,
+            submilli_front_end::compiler_error::CompilerStage::Infer,
+        )
+        .unwrap()
+        .roots()
+        .next()
+        .unwrap();
+        let file_text = crate::frontend::diagnosticwriter::FileLike::Source(root).text(ast);
+        let node = |kind, text| {
+            let mut nodes = Vec::new();
+            find(ast, root, root, (kind, text, &file_text), &mut nodes);
+            *nodes.last().unwrap()
+        };
+        let coalesce = node(SyntaxKind::BinaryExpression, "a ?? b");
+        let checker = pool.checker();
+        let facts = checker.typed_facts();
+        let mut operands = 0;
+        for (parent, operand) in [
+            (coalesce, node(SyntaxKind::Identifier, "a")),
+            (coalesce, node(SyntaxKind::Identifier, "b")),
+            (
+                node(SyntaxKind::ParenthesizedExpression, "(a ?? b)"),
+                coalesce,
+            ),
+            (
+                node(SyntaxKind::BinaryExpression, "(a ?? b) + 1"),
+                node(SyntaxKind::NumericLiteral, "1"),
+            ),
+        ] {
+            let recorded = facts.expression(operand).map(|facts| facts.ty);
+            assert!(recorded.is_some());
+            assert_eq!(facts.seen_from(parent, operand), recorded);
+            operands += 1;
+        }
+        assert_eq!(operands, 4);
+        assert_eq!(facts.mixed_record(), None);
+    })
+    .unwrap();
+}
+
+#[test]
+fn no_check_of_an_expression_is_left_in_progress() {
+    // The checks of expressions nest and each ends: after the check of a
+    // program none is in progress and no record waits (the lowering
+    // refuses to start otherwise).
+    let source = "function f(a: number | null, b: string): string {\n  let acc = \"\";\n  let i = 0;\n  while (i < 3) {\n    i = i + 1;\n    acc = acc.concat(b, String(a ?? i), a === null ? \"n\" : String(a + i));\n  }\n  return acc || b;\n}\n";
+    let modules = [SourceModule {
+        path: "/script.ts",
+        file: FileId(0),
+        text: source,
+    }];
+    let runtime = crate::global_scope::RuntimeDeclarations::read().unwrap();
+    let packages = runtime.packages();
+    let scope = crate::global_scope::GlobalScope::new(&packages, &[]).unwrap();
+    let resolution = crate::modules::Resolution::new(crate::modules::Modules::Script, &scope);
+    let options = program_options_with(
+        &modules,
+        Library::Declarations(&scope),
+        submilli_options(),
+        &resolution,
+    )
+    .unwrap();
+    boundary::check_program_with_checker(options, |_, pool, diagnostics| {
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let facts = pool.checker().typed_facts();
+        assert!(facts.is_settled());
+        assert!(!facts.is_empty());
+    })
+    .unwrap();
+    // The table is as large as the program, whatever the pin checks
+    // again: it checks each branch of a returned conditional a second
+    // time, the branches of 500 nested ones 125,000 times in all, and the
+    // table has one record a node.
+    let nested = format!(
+        "function f(): number {{\n  return {}1;\n}}\n",
+        "true ? 1 : ".repeat(500)
+    );
+    let (_, count, diagnostics) =
+        facts(&nested, submilli_options(), SyntaxKind::TrueKeyword, "true");
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert_eq!(count, 1501);
+    // A call checks its argument once for each overload it tries, and
+    // the flow walk checks the right side of an assignment in a loop
+    // with no signature kept: nine nested calls are checked 3^9 times
+    // over, and the table has a record for each of the program's 25
+    // expressions (`a`; `0`, `c`, the assignment and its target, nine
+    // calls with their callees, the argument, the returned `x`).
+    let overloads = format!(
+        "function o(a: string): string;\nfunction o(a: boolean): boolean;\nfunction o(a: number | string): number | string;\nfunction o(a: any): any {{\n  return a;\n}}\nfunction f(c: boolean): number | string {{\n  let x: number | string = 0;\n  while (c) {{\n    x = {}x{};\n  }}\n  return x;\n}}\n",
+        "o(".repeat(9),
+        ")".repeat(9)
+    );
+    let (_, count, diagnostics) =
+        facts(&overloads, submilli_options(), SyntaxKind::Identifier, "x");
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert_eq!(count, 25);
 }
 
 /// What `source`'s lowering gives the validator: the tree and what it
@@ -821,6 +1060,568 @@ fn each_defect_is_found() {
         })),
         "a statement of a kind the lowering does not produce"
     );
+}
+
+/// The parts of a narrowed read of the parameter `p`, a number or
+/// `null`, narrowed to a number: what [`narrowed_read`] builds, for a test
+/// to change one of.
+struct NarrowedParts {
+    path: ReferencePath,
+    source_kind: TypedExprKind,
+    source_ty: Type,
+    binding: Ident,
+    cast_info: CastInfo,
+    inner_binding: Ident,
+    inner_path: ReferencePath,
+    inner_ty: Type,
+    ty: Type,
+}
+
+fn narrowed_parts() -> NarrowedParts {
+    let declared = Type::union(vec![Type::Number, Type::Null]);
+    let path = ReferencePath::root(BindingId::Local {
+        name: "p".to_string(),
+        decl_scope: ScopeId(1),
+    });
+    NarrowedParts {
+        path: path.clone(),
+        source_kind: TypedExprKind::LocalRef {
+            ident: ident("p"),
+            boxed: false,
+        },
+        source_ty: declared.clone(),
+        binding: ident("#narrow_0"),
+        cast_info: cast_info_for(declared, Type::Number),
+        inner_binding: ident("#narrow_0"),
+        inner_path: path,
+        inner_ty: Type::Number,
+        ty: Type::Number,
+    }
+}
+
+/// The narrowed read of `parts`.
+fn narrowed_read(t: &mut TypedAst, parts: NarrowedParts) -> ExprId {
+    let source = expr(t, parts.source_kind, parts.source_ty);
+    let inner = expr(
+        t,
+        TypedExprKind::LocalNarrowRef {
+            binding: parts.inner_binding,
+            path: parts.inner_path,
+        },
+        parts.inner_ty,
+    );
+    expr(
+        t,
+        TypedExprKind::Narrowed {
+            path: parts.path,
+            source,
+            binding: parts.binding,
+            cast_info: parts.cast_info,
+            inner,
+        },
+        parts.ty,
+    )
+}
+
+/// The defect of a tree whose one statement evaluates `value`.
+fn defect_of_value(value: impl FnOnce(&mut TypedAst) -> ExprId) -> String {
+    defect(&tree(|t| {
+        let value = value(t);
+        vec![stmt(t, TypedStmtKind::Expr(value))]
+    }))
+}
+
+#[test]
+fn a_tree_of_narrowed_reads_and_conditions_is_valid() {
+    assert_eq!(
+        defect_of_value(|t| narrowed_read(t, narrowed_parts())),
+        "valid"
+    );
+    // A narrowed global, by its mangled name.
+    assert_eq!(
+        defect_of_value(|t| {
+            let path = ReferencePath::root(BindingId::Global(name("g")));
+            narrowed_read(
+                t,
+                NarrowedParts {
+                    path: path.clone(),
+                    source_kind: TypedExprKind::GlobalRef {
+                        mangled: name("g"),
+                        name: ident("g"),
+                    },
+                    inner_path: path,
+                    ..narrowed_parts()
+                },
+            )
+        }),
+        "valid"
+    );
+    // The nodes of a value's truth and kind.
+    assert_eq!(
+        defect_of_value(|t| {
+            let cond = number(t);
+            let then_ = number(t);
+            let else_ = number(t);
+            let ternary = expr(
+                t,
+                TypedExprKind::Ternary { cond, then_, else_ },
+                Type::Number,
+            );
+            let rhs = number(t);
+            let coalesce = expr(
+                t,
+                TypedExprKind::NullishCoalesce { lhs: ternary, rhs },
+                Type::Number,
+            );
+            let asserted = expr(
+                t,
+                TypedExprKind::NonNullAssert { value: coalesce },
+                Type::Number,
+            );
+            let test = expr(
+                t,
+                TypedExprKind::TypeofTag {
+                    value: asserted,
+                    tag: TypeofTagKind::Number,
+                },
+                Type::Boolean,
+            );
+            let result = expr(
+                t,
+                TypedExprKind::Boolean(false),
+                Type::BooleanLiteral(false),
+            );
+            expr(
+                t,
+                TypedExprKind::EffectThen {
+                    effect: test,
+                    result,
+                },
+                Type::Boolean,
+            )
+        }),
+        "valid"
+    );
+}
+
+#[test]
+fn each_defect_of_a_narrowed_read_or_a_condition_is_found() {
+    let other_path = || {
+        ReferencePath::root(BindingId::Local {
+            name: "q".to_string(),
+            decl_scope: ScopeId(1),
+        })
+    };
+    let not_its_name = "a narrowed read's path is not the name its source reads";
+    // The path names another local, a global, or a part of the local.
+    for path in [
+        other_path(),
+        ReferencePath::root(BindingId::Global(name("p"))),
+        ReferencePath::root(BindingId::This),
+        ReferencePath {
+            chain: vec![PathElem::Field("x".to_string())],
+            ..narrowed_parts().path
+        },
+    ] {
+        assert_eq!(
+            defect_of_value(|t| narrowed_read(
+                t,
+                NarrowedParts {
+                    path: path.clone(),
+                    inner_path: path.clone(),
+                    ..narrowed_parts()
+                }
+            )),
+            not_its_name,
+            "{path:?}"
+        );
+    }
+    // The source is a global of another name than the path's, or no read
+    // of a name.
+    for (source_kind, root) in [
+        (
+            TypedExprKind::GlobalRef {
+                mangled: name("g"),
+                name: ident("g"),
+            },
+            BindingId::Global(name("h")),
+        ),
+        (
+            TypedExprKind::GlobalRef {
+                mangled: name("g"),
+                name: ident("g"),
+            },
+            BindingId::Local {
+                name: "g".to_string(),
+                decl_scope: ScopeId(1),
+            },
+        ),
+        (
+            TypedExprKind::Number(1.0),
+            BindingId::Local {
+                name: "p".to_string(),
+                decl_scope: ScopeId(1),
+            },
+        ),
+    ] {
+        let path = ReferencePath::root(root);
+        assert_eq!(
+            defect_of_value(|t| narrowed_read(
+                t,
+                NarrowedParts {
+                    path: path.clone(),
+                    source_kind: source_kind.clone(),
+                    inner_path: path.clone(),
+                    ..narrowed_parts()
+                }
+            )),
+            not_its_name
+        );
+    }
+    // The source is read in its scope, as any read.
+    assert_eq!(
+        defect_of_value(|t| {
+            let path = other_path();
+            narrowed_read(
+                t,
+                NarrowedParts {
+                    path: path.clone(),
+                    source_kind: TypedExprKind::LocalRef {
+                        ident: ident("q"),
+                        boxed: false,
+                    },
+                    inner_path: path,
+                    ..narrowed_parts()
+                },
+            )
+        }),
+        "a local is used outside its scope"
+    );
+    // The cast is the contract's from the source's type to the read's:
+    // another kind, another source or target type, and a read of its
+    // source's own type are none.
+    let not_its_cast = "a narrowed read's cast is not from its source's type to its own";
+    let declared = Type::union(vec![Type::Number, Type::Null]);
+    for (cast_info, source_ty, ty) in [
+        (
+            CastInfo {
+                cast_kind: CastKind::NonNull,
+                ..narrowed_parts().cast_info
+            },
+            declared.clone(),
+            Type::Number,
+        ),
+        (
+            cast_info_for(Type::Unknown, Type::Number),
+            declared.clone(),
+            Type::Number,
+        ),
+        (
+            cast_info_for(declared.clone(), Type::String),
+            declared.clone(),
+            Type::Number,
+        ),
+        (
+            cast_info_for(Type::Number, Type::Number),
+            Type::Number,
+            Type::Number,
+        ),
+    ] {
+        assert_eq!(
+            defect_of_value(|t| narrowed_read(
+                t,
+                NarrowedParts {
+                    cast_info: cast_info.clone(),
+                    source_ty: source_ty.clone(),
+                    ty: ty.clone(),
+                    inner_ty: ty.clone(),
+                    ..narrowed_parts()
+                }
+            )),
+            not_its_cast,
+            "{cast_info:?}"
+        );
+    }
+    // The binding is a narrowing's, and of one read only.
+    let not_its_own = "a narrowed read's binding is not its own";
+    assert_eq!(
+        defect_of_value(|t| narrowed_read(
+            t,
+            NarrowedParts {
+                binding: ident("p"),
+                inner_binding: ident("p"),
+                ..narrowed_parts()
+            }
+        )),
+        not_its_own
+    );
+    assert_eq!(
+        defect_of_value(|t| {
+            let lhs = narrowed_read(t, narrowed_parts());
+            let rhs = narrowed_read(t, narrowed_parts());
+            expr(
+                t,
+                TypedExprKind::Binary {
+                    op: submilli_front_end::BinOp::Add,
+                    lhs,
+                    rhs,
+                },
+                Type::Number,
+            )
+        }),
+        not_its_own
+    );
+    // The read back is of that binding, by that path, at the read's type.
+    let not_read_back = "a narrowed read does not read its own binding at its own type";
+    for parts in [
+        NarrowedParts {
+            inner_binding: ident("#narrow_1"),
+            ..narrowed_parts()
+        },
+        NarrowedParts {
+            inner_path: other_path(),
+            ..narrowed_parts()
+        },
+        NarrowedParts {
+            inner_ty: Type::NumberLiteral(submilli_front_end::types::LiteralF64(1.0)),
+            ..narrowed_parts()
+        },
+    ] {
+        assert_eq!(defect_of_value(|t| narrowed_read(t, parts)), not_read_back);
+    }
+    assert_eq!(
+        defect_of_value(|t| {
+            let source = expr(
+                t,
+                TypedExprKind::LocalRef {
+                    ident: ident("p"),
+                    boxed: false,
+                },
+                declared.clone(),
+            );
+            let inner = number(t);
+            expr(
+                t,
+                TypedExprKind::Narrowed {
+                    path: narrowed_parts().path,
+                    source,
+                    binding: ident("#narrow_0"),
+                    cast_info: narrowed_parts().cast_info,
+                    inner,
+                },
+                Type::Number,
+            )
+        }),
+        not_read_back
+    );
+    // The read back is a node of the narrowed read alone, walked as its
+    // child: one that another node holds too has two parents.
+    assert_eq!(
+        defect_of_value(|t| {
+            let parts = narrowed_parts();
+            let source = expr(t, parts.source_kind, parts.source_ty);
+            let inner = expr(
+                t,
+                TypedExprKind::LocalNarrowRef {
+                    binding: parts.inner_binding,
+                    path: parts.inner_path,
+                },
+                parts.inner_ty,
+            );
+            let narrowed = expr(
+                t,
+                TypedExprKind::Narrowed {
+                    path: parts.path,
+                    source,
+                    binding: parts.binding,
+                    cast_info: parts.cast_info,
+                    inner,
+                },
+                parts.ty,
+            );
+            expr(
+                t,
+                TypedExprKind::Binary {
+                    op: submilli_front_end::BinOp::Add,
+                    lhs: narrowed,
+                    rhs: inner,
+                },
+                Type::Number,
+            )
+        }),
+        "a node has two parents"
+    );
+    // So is the `false` after an effect.
+    assert_eq!(
+        defect_of_value(|t| {
+            let effect = number(t);
+            let result = expr(
+                t,
+                TypedExprKind::Boolean(false),
+                Type::BooleanLiteral(false),
+            );
+            let test = expr(
+                t,
+                TypedExprKind::EffectThen { effect, result },
+                Type::Boolean,
+            );
+            expr(
+                t,
+                TypedExprKind::Binary {
+                    op: submilli_front_end::BinOp::And,
+                    lhs: test,
+                    rhs: result,
+                },
+                Type::Boolean,
+            )
+        }),
+        "a node has two parents"
+    );
+    // A binding is read inside its narrowing only.
+    assert_eq!(
+        defect_of_value(|t| expr(
+            t,
+            TypedExprKind::LocalNarrowRef {
+                binding: ident("#narrow_0"),
+                path: narrowed_parts().path,
+            },
+            Type::Number,
+        )),
+        "a narrowed binding's read outside its narrowing"
+    );
+    // A `typeof` test is a boolean, of no literal's type.
+    for ty in [Type::Number, Type::BooleanLiteral(true)] {
+        assert_eq!(
+            defect_of_value(|t| {
+                let value = number(t);
+                expr(
+                    t,
+                    TypedExprKind::TypeofTag {
+                        value,
+                        tag: TypeofTagKind::Number,
+                    },
+                    ty.clone(),
+                )
+            }),
+            "a `typeof` test is no boolean"
+        );
+    }
+    // A value after an effect is the `false` of a test no value passes.
+    let not_false = "a value after an effect is no `false` of a `typeof` test";
+    for (result_kind, result_ty, ty) in [
+        (
+            TypedExprKind::Boolean(true),
+            Type::BooleanLiteral(true),
+            Type::Boolean,
+        ),
+        (TypedExprKind::Number(1.0), Type::Number, Type::Boolean),
+        (
+            TypedExprKind::Boolean(false),
+            Type::BooleanLiteral(false),
+            Type::Number,
+        ),
+        (
+            TypedExprKind::Boolean(false),
+            Type::BooleanLiteral(false),
+            Type::BooleanLiteral(true),
+        ),
+        (
+            TypedExprKind::Boolean(false),
+            Type::BooleanLiteral(false),
+            Type::BooleanLiteral(false),
+        ),
+    ] {
+        assert_eq!(
+            defect_of_value(|t| {
+                let effect = number(t);
+                let result = expr(t, result_kind.clone(), result_ty.clone());
+                expr(t, TypedExprKind::EffectThen { effect, result }, ty.clone())
+            }),
+            not_false,
+            "{result_kind:?} {ty:?}"
+        );
+    }
+    // The children of each new node are walked: a local out of scope in
+    // any of them is found.
+    let stray = |t: &mut TypedAst| {
+        expr(
+            t,
+            TypedExprKind::LocalRef {
+                ident: ident("q"),
+                boxed: false,
+            },
+            Type::Number,
+        )
+    };
+    type Build = fn(&mut TypedAst, ExprId, ExprId) -> TypedExprKind;
+    let builds: [Build; 9] = [
+        |t, stray, other| {
+            let third = number(t);
+            TypedExprKind::Ternary {
+                cond: stray,
+                then_: other,
+                else_: third,
+            }
+        },
+        |t, stray, other| {
+            let third = number(t);
+            TypedExprKind::Ternary {
+                cond: other,
+                then_: stray,
+                else_: third,
+            }
+        },
+        |t, stray, other| {
+            let third = number(t);
+            TypedExprKind::Ternary {
+                cond: other,
+                then_: third,
+                else_: stray,
+            }
+        },
+        |_, stray, other| TypedExprKind::NullishCoalesce {
+            lhs: stray,
+            rhs: other,
+        },
+        |_, stray, other| TypedExprKind::NullishCoalesce {
+            lhs: other,
+            rhs: stray,
+        },
+        |_, stray, _| TypedExprKind::NonNullAssert { value: stray },
+        |_, stray, _| TypedExprKind::TypeofTag {
+            value: stray,
+            tag: TypeofTagKind::Number,
+        },
+        |t, stray, _| {
+            let result = expr(
+                t,
+                TypedExprKind::Boolean(false),
+                Type::BooleanLiteral(false),
+            );
+            TypedExprKind::EffectThen {
+                effect: stray,
+                result,
+            }
+        },
+        |_, stray, other| TypedExprKind::Binary {
+            op: submilli_front_end::BinOp::And,
+            lhs: other,
+            rhs: stray,
+        },
+    ];
+    for (index, build) in builds.iter().enumerate() {
+        let found = defect_of_value(|t| {
+            let other = number(t);
+            let stray = stray(t);
+            let kind = build(t, stray, other);
+            let ty = match kind {
+                TypedExprKind::TypeofTag { .. } | TypedExprKind::EffectThen { .. } => Type::Boolean,
+                _ => Type::Number,
+            };
+            expr(t, kind, ty)
+        });
+        assert_eq!(found, "a local is used outside its scope", "{index}");
+    }
 }
 
 #[test]
@@ -2169,6 +2970,16 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
     let mut typed_ast = generic_tree(number);
     typed_ast.record_authored_arguments(span(), vec![TypedArrayElement::Value(ExprId(0))]);
     assert_eq!(defect_with(&typed_ast, &externals()), "valid");
+    // They are kept under the span of an expression of the tree.
+    let mut elsewhere = generic_tree(number);
+    elsewhere.record_authored_arguments(
+        Span::new(FileId(0), 5, 9).unwrap(),
+        vec![TypedArrayElement::Value(ExprId(0))],
+    );
+    assert_eq!(
+        defect_with(&elsewhere, &externals()),
+        "authored arguments are kept under the span of no expression of the tree"
+    );
     let unreached = ExprId(typed_ast.exprs_len().try_into().unwrap());
     typed_ast.record_authored_arguments(span(), vec![TypedArrayElement::Value(unreached)]);
     assert_eq!(

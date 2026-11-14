@@ -756,7 +756,7 @@ impl ParameterFacts {
 /// slot at the boundary of a method of an interface of no type parameter
 /// (upstream's `needs_box`, `infer_method_call`): a type parameter,
 /// `unknown`, or a union. (A type parameter there is the method's own: a
-/// generic method of a package is INT-006's.)
+/// generic method of a package is INT-021's.)
 pub(super) fn needs_box(ty: &Type) -> bool {
     matches!(ty.peel(), Type::TypeVar(_) | Type::Unknown | Type::Union(_))
 }

@@ -622,8 +622,9 @@ fn the_types_of_a_callers_package_run_as_javascript() {
     // identity's result is cast by its representation): the values that
     // carry an interface are held by the tree-level tests of the facade
     // (`tests/lowering_runtime_tests.rs`, `tests/lowering_bounds.rs`)
-    // until INT-006 lowers a cast from `unknown` or a narrowing, whose
-    // run tests fail without them.
+    // until INT-023 lowers a cast from `unknown` or a narrowing by a test
+    // of the interface, whose run tests fail without them (D-227; the
+    // narrowed reads of INT-006 cast unchecked).
     let failures = on_big_stack(|| {
         let engine = Runtime::new();
         let declarations = stdlib();

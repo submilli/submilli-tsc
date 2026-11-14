@@ -13,7 +13,11 @@
 //!   packed rest arguments, the last argument of a call of a function or
 //!   method of the global scope that packs them, and such a call has one;
 //!   a generic method call boxes an argument or its result; a result
-//!   cast is to the call's type; and no call has a type predicate;
+//!   cast is to the call's type; no call has a type predicate; a
+//!   narrowed read is the read of a local or a global at its declared
+//!   type, cast to the read's type and read back through a binding of
+//!   its own; a `typeof` test is a boolean; and a value after an effect
+//!   is the `false` of a `typeof` test no value passes;
 //! - a local is read or assigned only in its scope: a parameter of its
 //!   function, or a `let` or `const` of an enclosing block declared before;
 //! - a global or function reference names a global or function of the
@@ -35,6 +39,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use submilli_front_end::FieldNarrowingTest;
 use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};
+use submilli_front_end::narrowing::{BindingId, cast_info_for};
 use submilli_front_end::typed_ast::{
     Intrinsic, TypedArrayElement, TypedChainPart, TypedExprKind, TypedInterfaceMember,
     TypedStmtKind, TypedTypeDecl,
@@ -84,6 +89,8 @@ enum Place {
     /// The receiver of a member read or of a method call: where a value
     /// is viewed through its type parameter's bound (`Cast`).
     Receiver,
+    /// The `inner` of a `Narrowed`: the read of its binding.
+    NarrowedRead,
     /// Any other place.
     Other,
 }
@@ -142,6 +149,7 @@ pub(super) fn validate(typed_ast: &TypedAst, externals: &Externals) -> Result<()
         shapes: typed_ast.shapes.iter().collect(),
         scopes: Vec::new(),
         in_scope: BTreeMap::new(),
+        narrow_bindings: BTreeSet::new(),
         seen_exprs: vec![false; typed_ast.exprs_len()],
         seen_stmts: vec![false; typed_ast.stmts_len()],
         loops: 0,
@@ -187,6 +195,27 @@ pub(super) fn validate(typed_ast: &TypedAst, externals: &Externals) -> Result<()
         validator.in_scope_types.clear();
     }
     declares_what_it_names(typed_ast)?;
+    // A call's authored arguments are kept under the call's span, by
+    // which the back end finds them.
+    let mut spans = BTreeSet::new();
+    for (index, seen) in validator.seen_exprs.iter().enumerate() {
+        if *seen
+            && let Ok(index) = u32::try_from(index)
+            && let Ok(expression) = typed_ast.try_expr(ExprId(index))
+        {
+            let span = expression.span;
+            spans.insert((span.file.0, span.start, span.end));
+        }
+    }
+    if typed_ast
+        .authored_arguments
+        .keys()
+        .any(|span| !spans.contains(span))
+    {
+        return Err(invalid(
+            "authored arguments are kept under the span of no expression of the tree",
+        ));
+    }
     let authored = typed_ast.authored_arguments.values().flatten();
     for argument in authored {
         let reached = usize::try_from(argument.expr_id().0)
@@ -588,6 +617,8 @@ struct Validator<'t> {
     scopes: Vec<Vec<String>>,
     /// How many of the enclosing blocks declare each name.
     in_scope: BTreeMap<String, u32>,
+    /// The bindings of the narrowed reads met.
+    narrow_bindings: BTreeSet<&'t str>,
     /// The nodes the walk reached.
     seen_exprs: Vec<bool>,
     seen_stmts: Vec<bool>,
@@ -1034,6 +1065,89 @@ impl<'t> Validator<'t> {
                     ));
                 }
                 self.expression(*base, Some(id))?;
+            }
+            TypedExprKind::Ternary { cond, then_, else_ } => {
+                self.expression(*cond, Some(id))?;
+                self.expression(*then_, Some(id))?;
+                self.expression(*else_, Some(id))?;
+            }
+            TypedExprKind::NullishCoalesce { lhs, rhs } => {
+                self.expression(*lhs, Some(id))?;
+                self.expression(*rhs, Some(id))?;
+            }
+            TypedExprKind::NonNullAssert { value } => self.expression(*value, Some(id))?,
+            TypedExprKind::TypeofTag { value, .. } => {
+                if expression.ty != Type::Boolean {
+                    return Err(invalid("a `typeof` test is no boolean"));
+                }
+                self.expression(*value, Some(id))?;
+            }
+            // The `false` of a `typeof` test that no value passes, after
+            // the operand.
+            TypedExprKind::EffectThen { effect, result } => {
+                let value = self.typed_ast.try_expr(*result).map_err(arena)?;
+                if !matches!(value.kind, TypedExprKind::Boolean(false))
+                    || expression.ty != Type::Boolean
+                {
+                    return Err(invalid(
+                        "a value after an effect is no `false` of a `typeof` test",
+                    ));
+                }
+                self.expression(*effect, Some(id))?;
+                self.expression(*result, Some(id))?;
+            }
+            TypedExprKind::Narrowed {
+                path,
+                source,
+                binding,
+                cast_info,
+                inner,
+            } => {
+                let read = self.typed_ast.try_expr(*source).map_err(arena)?;
+                let names_source = match (&read.kind, &path.root) {
+                    (TypedExprKind::LocalRef { ident, .. }, BindingId::Local { name, .. }) => {
+                        ident.name == *name
+                    }
+                    (TypedExprKind::GlobalRef { mangled, .. }, BindingId::Global(root)) => {
+                        mangled == root
+                    }
+                    _ => false,
+                };
+                if !names_source || !path.chain.is_empty() {
+                    return Err(invalid(
+                        "a narrowed read's path is not the name its source reads",
+                    ));
+                }
+                if read.ty == expression.ty
+                    || *cast_info != cast_info_for(read.ty.clone(), expression.ty.clone())
+                {
+                    return Err(invalid(
+                        "a narrowed read's cast is not from its source's type to its own",
+                    ));
+                }
+                if !binding.name.starts_with("#narrow_")
+                    || !self.narrow_bindings.insert(binding.name.as_str())
+                {
+                    return Err(invalid("a narrowed read's binding is not its own"));
+                }
+                let narrowed = self.typed_ast.try_expr(*inner).map_err(arena)?;
+                if !matches!(
+                    &narrowed.kind,
+                    TypedExprKind::LocalNarrowRef { binding: read, path: read_path }
+                        if read == binding && read_path == path
+                ) || narrowed.ty != expression.ty
+                {
+                    return Err(invalid(
+                        "a narrowed read does not read its own binding at its own type",
+                    ));
+                }
+                self.expression(*source, Some(id))?;
+                self.expression_at(*inner, Some(id), Place::NarrowedRead)?;
+            }
+            TypedExprKind::LocalNarrowRef { .. } => {
+                if place != Place::NarrowedRead {
+                    return Err(invalid("a narrowed binding's read outside its narrowing"));
+                }
             }
             _ => {
                 return Err(invalid(

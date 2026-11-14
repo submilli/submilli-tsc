@@ -23,7 +23,7 @@
 //! A declaration the lowering cannot express is one STC0025 error at the
 //! declaration, and a type that names it is refused without an error of
 //! its own: an interface that extends another (CD-005, approved: INT-017), merged
-//! declarations (INT-006), a member of no lowering, an enum of number and
+//! declarations (INT-025), a member of no lowering, an enum of number and
 //! string members (row `enum-forms`) or of a member computed at run time.
 
 use std::cell::{Cell, OnceCell};
@@ -1623,7 +1623,7 @@ impl Lowerer<'_, '_> {
     /// of the script or the global scope, with its type arguments in the
     /// interface's own type parameters), and the first clause, where its
     /// inherited members' failures are located. A class is no base the
-    /// contract holds yet (INT-006, D-220).
+    /// contract holds yet (INT-024, D-220).
     fn interface_bases(&mut self, script_type: &ScriptType) -> Step<(Vec<Type>, Option<Node>)> {
         let ast = self.ast;
         let mut extends = Vec::new();
@@ -2146,7 +2146,7 @@ impl Lowerer<'_, '_> {
         // `undefined` (or out of scope) elsewhere, which its members'
         // values do not say. (One of a `case` clause is a `let` that a
         // jump to a later clause reads before it is set: I-127, for
-        // INT-006, which lowers `switch`.)
+        // INT-022, which lowers `switch`.)
         if !matches!(
             declaration.parent(ast).kind(ast),
             SyntaxKind::SourceFile

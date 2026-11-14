@@ -1,0 +1,1865 @@
+//! Narrowed reads and conditions through the API (INT-006, D-227, D-228):
+//! a read the checker narrowed is the contract's `Narrowed` around the
+//! plain read, cast to the type the checker gave it, whoever assigns the
+//! variable; a condition, `!`, `&&`, `||`, `??`, `? :`, `===` and `!==`
+//! take a value of any type (an operator whose right operand TypeScript
+//! leaves out of its type is its left operand); `typeof x`
+//! beside a tag is a `TypeofTag`; `x!` is a `NonNullAssert`. The parity
+//! crate runs such trees through upstream's back end
+//! (`submilli-tsc-contract-parity/tests/lowering/169_*.ts` and on).
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+
+mod common;
+
+use common::{runtime, typecheck_checked, typecheck_to_typed_ast};
+use submilli_front_end::compiler_error::CompilerFailure;
+use submilli_front_end::narrowing::{
+    BindingId, CastInfo, CastKind, ReferencePath, ScopeId, cast_info_for,
+};
+use submilli_front_end::typed_ast::{TypedExpr, TypedExprKind, TypedStmtKind, TypeofTagKind};
+use submilli_front_end::types::LiteralF64;
+use submilli_front_end::{
+    BinOp, Diagnostic, ExprId, FileId, MangledName, PackageDeclaration, Span, Type, TypedAst, UnOp,
+    ValueKind, ValueSymbol,
+};
+use submilli_tsc::SyntaxTree;
+use submilli_tsc::typechecker::infer::infer_with_transitive_checked;
+
+const FILE: FileId = FileId(4);
+
+/// The typed AST of `source`, which must lower.
+fn lowered(source: &str) -> TypedAst {
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    assert!(diagnostics.is_empty(), "{source}\n{diagnostics:#?}");
+    typed_ast
+}
+
+/// The messages of the diagnostics of `source`.
+fn messages(source: &str) -> Vec<String> {
+    let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    diagnostics
+        .into_iter()
+        .map(|diagnostic| diagnostic.message)
+        .collect()
+}
+
+fn not_lowered_message(construct: &str) -> String {
+    format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
+}
+
+/// The span of the last `needle` of `source`.
+fn last_span(source: &str, needle: &str) -> Span {
+    let start = u32::try_from(source.rfind(needle).expect("the needle")).unwrap();
+    Span::new(FILE, start, start + u32::try_from(needle.len()).unwrap()).unwrap()
+}
+
+fn mangled(name: &str) -> MangledName {
+    submilli_front_end::mangle::package_symbol("main", name)
+}
+
+fn expressions(typed_ast: &TypedAst) -> Vec<&TypedExpr> {
+    (0..typed_ast.exprs_len())
+        .map(|index| {
+            typed_ast
+                .try_expr(ExprId(u32::try_from(index).unwrap()))
+                .unwrap()
+        })
+        .collect()
+}
+
+/// A narrowed read of a tree.
+#[derive(Debug)]
+struct NarrowedRead<'t> {
+    path: &'t ReferencePath,
+    source: &'t TypedExpr,
+    binding: &'t str,
+    cast_info: &'t CastInfo,
+    inner: &'t TypedExpr,
+    node: &'t TypedExpr,
+}
+
+/// The narrowed reads of `typed_ast`, in the tree's order.
+fn narrowed_reads(typed_ast: &TypedAst) -> Vec<NarrowedRead<'_>> {
+    expressions(typed_ast)
+        .into_iter()
+        .filter_map(|node| match &node.kind {
+            TypedExprKind::Narrowed {
+                path,
+                source,
+                binding,
+                cast_info,
+                inner,
+            } => {
+                assert_eq!(binding.span, node.span);
+                Some(NarrowedRead {
+                    path,
+                    source: typed_ast.try_expr(*source).unwrap(),
+                    binding: &binding.name,
+                    cast_info,
+                    inner: typed_ast.try_expr(*inner).unwrap(),
+                    node,
+                })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The one expression of `typed_ast` that `pick` takes.
+fn only<'t, T>(typed_ast: &'t TypedAst, pick: impl Fn(&'t TypedExpr) -> Option<T>) -> T {
+    let mut found: Vec<T> = expressions(typed_ast)
+        .into_iter()
+        .filter_map(pick)
+        .collect();
+    assert_eq!(found.len(), 1, "{:#?}", expressions(typed_ast));
+    found.remove(0)
+}
+
+fn nullable(ty: Type) -> Type {
+    Type::union(vec![ty, Type::Null])
+}
+
+#[test]
+fn a_narrowed_read_is_the_plain_read_cast_and_read_back_through_its_binding() {
+    let source = "function f(s: string | null): number {\n  if (s === null) {\n    return 0;\n  }\n  return s.length;\n}\n";
+    let typed_ast = lowered(source);
+    let reads = narrowed_reads(&typed_ast);
+    let [read] = reads.as_slice() else {
+        panic!("{reads:#?}");
+    };
+    // The path names the parameter, in its function's scope.
+    let path = ReferencePath::root(BindingId::Local {
+        name: "s".to_string(),
+        decl_scope: ScopeId(1),
+    });
+    assert_eq!(*read.path, path);
+    // The source is the plain read, at the declared type.
+    let span = last_span(source, "s.length");
+    let span = Span::new(FILE, span.start, span.start + 1).unwrap();
+    assert!(matches!(
+        &read.source.kind,
+        TypedExprKind::LocalRef { ident, boxed: false } if ident.name == "s" && ident.span == span
+    ));
+    assert_eq!(read.source.ty, nullable(Type::String));
+    assert_eq!(read.source.span, span);
+    // The binding is the read's own, read back at the narrowed type.
+    assert_eq!(read.binding, "#narrow_0");
+    assert!(matches!(
+        &read.inner.kind,
+        TypedExprKind::LocalNarrowRef { binding, path: read_path }
+            if binding.name == "#narrow_0" && binding.span == span && *read_path == path
+    ));
+    assert_eq!(read.inner.ty, Type::String);
+    assert_eq!(read.inner.span, span);
+    assert_eq!(read.node.ty, Type::String);
+    assert_eq!(read.node.span, span);
+    // The cast is the contract's between the two types.
+    assert_eq!(
+        *read.cast_info,
+        CastInfo {
+            from_ty: nullable(Type::String),
+            to_ty: Type::String,
+            cast_kind: CastKind::NonNull,
+        }
+    );
+    // The read that the condition compares is the declared one: no other
+    // node of the tree is a narrowed one, and every narrowed type has its
+    // runtime test.
+    assert!(typed_ast.runtime_type_tests.contains_key(&Type::String));
+    assert_eq!(
+        expressions(&typed_ast)
+            .iter()
+            .filter(|expr| matches!(expr.kind, TypedExprKind::LocalRef { .. }))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn the_cast_of_a_narrowed_read_is_the_contracts_between_its_two_types() {
+    let map = |args: Vec<Type>| Type::InterfaceRef {
+        mangled: submilli_front_end::mangle::package_symbol("submilli:prelude", "Map"),
+        package: submilli_front_end::Package::prelude(),
+        name: "Map".to_string(),
+        args,
+    };
+    for (declared, condition, from, to, kind) in [
+        (
+            "number | null",
+            "x !== null",
+            nullable(Type::Number),
+            Type::Number,
+            CastKind::Unbox,
+        ),
+        (
+            "string | undefined",
+            "x !== undefined",
+            Type::union(vec![Type::String, Type::Undefined]),
+            Type::String,
+            CastKind::NonNull,
+        ),
+        (
+            "unknown",
+            "typeof x === \"string\"",
+            Type::Unknown,
+            Type::String,
+            CastKind::RefSubtype,
+        ),
+        (
+            "unknown",
+            "typeof x === \"number\"",
+            Type::Unknown,
+            Type::Number,
+            CastKind::Unbox,
+        ),
+        (
+            "string[] | null",
+            "x !== null",
+            nullable(Type::Array(Box::new(Type::String))),
+            Type::Array(Box::new(Type::String)),
+            CastKind::NonNull,
+        ),
+        (
+            "Map<string, number> | null",
+            "x !== null",
+            nullable(map(vec![Type::String, Type::Number])),
+            map(vec![Type::String, Type::Number]),
+            CastKind::RefSubtype,
+        ),
+        (
+            "string | number",
+            "typeof x !== \"number\"",
+            Type::union(vec![Type::String, Type::Number]),
+            Type::String,
+            CastKind::NonNull,
+        ),
+        (
+            "boolean",
+            "x",
+            Type::Boolean,
+            Type::BooleanLiteral(true),
+            CastKind::Unbox,
+        ),
+        (
+            "number",
+            "x === 2",
+            Type::Number,
+            Type::NumberLiteral(LiteralF64(2.0)),
+            CastKind::Unbox,
+        ),
+    ] {
+        let source = format!(
+            "function f(x: {declared}): number {{\n  if ({condition}) {{\n    const y = x;\n  }}\n  return 0;\n}}\n"
+        );
+        let typed_ast = lowered(&source);
+        let reads = narrowed_reads(&typed_ast);
+        let [read] = reads.as_slice() else {
+            panic!("{declared}: {reads:#?}");
+        };
+        assert_eq!(read.source.ty, from, "{declared}");
+        assert_eq!(read.node.ty, to, "{declared}");
+        assert_eq!(read.inner.ty, to, "{declared}");
+        assert_eq!(
+            *read.cast_info,
+            CastInfo {
+                from_ty: from.clone(),
+                to_ty: to.clone(),
+                cast_kind: kind,
+            },
+            "{declared}"
+        );
+        assert_eq!(*read.cast_info, cast_info_for(from, to), "{declared}");
+    }
+}
+
+#[test]
+fn each_narrowed_read_has_a_binding_of_its_own_and_names_its_locals_scope() {
+    // The parameters' scope is the function's first, its body's block the
+    // second, and each block after it one more, in the order they open;
+    // a local declared after a block closed is its own block's. The next
+    // function's go on.
+    let source = "function f(a: number | null, flag: boolean): number {\n  if (flag) {\n    const early: number | null = flag ? 1 : null;\n    if (early !== null) {\n      return early;\n    }\n  }\n  let b: number | null = flag ? 1 : null;\n  if (a !== null && b !== null) {\n    const c: number | undefined = flag ? a : undefined;\n    if (c !== undefined) {\n      return a + b + c;\n    }\n  }\n  return 0;\n}\nfunction g(d: string | null): string {\n  return d === null ? \"\" : d;\n}\n";
+    let typed_ast = lowered(source);
+    let reads: Vec<(&str, String, u32)> = narrowed_reads(&typed_ast)
+        .iter()
+        .map(|read| match &read.path.root {
+            BindingId::Local { name, decl_scope } => {
+                assert!(read.path.chain.is_empty());
+                (read.binding, name.clone(), decl_scope.0)
+            }
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        reads,
+        [
+            // `flag` is `true` inside its own check.
+            ("#narrow_0", "flag".to_string(), 1),
+            ("#narrow_1", "early".to_string(), 3),
+            ("#narrow_2", "a".to_string(), 1),
+            ("#narrow_3", "a".to_string(), 1),
+            ("#narrow_4", "b".to_string(), 2),
+            ("#narrow_5", "c".to_string(), 5),
+            ("#narrow_6", "d".to_string(), 7),
+        ]
+    );
+}
+
+#[test]
+fn a_read_whose_two_types_are_one_in_the_contract_is_the_plain_read() {
+    // A place declared `NoInfer<T>` holds a `T`: the checker's type of
+    // the read is not the declared one, and the mark is no narrowing.
+    let typed_ast = lowered("function f<T>(x: NoInfer<T>, y: T): T {\n  return x;\n}\n");
+    assert!(narrowed_reads(&typed_ast).is_empty());
+    let value = returned(&typed_ast);
+    assert!(matches!(value.kind, TypedExprKind::LocalRef { .. }));
+    assert_eq!(value.ty, Type::TypeVar("T".to_string()));
+}
+
+#[test]
+fn a_global_of_the_script_is_narrowed_by_its_mangled_name() {
+    // A `const`, and a `let` that only the top level assigns: narrowed at
+    // the top level and in a function.
+    let source = "const name: string | null = \"abc\";\nconst size = name.length;\nlet count: number | null = null;\ncount = 2;\nconst twice = count * 2;\nfunction f(): number {\n  if (count !== null) {\n    return count;\n  }\n  return 0;\n}\n";
+    let typed_ast = lowered(source);
+    let reads: Vec<(BindingId, Type, Type)> = narrowed_reads(&typed_ast)
+        .iter()
+        .map(|read| {
+            let TypedExprKind::GlobalRef { mangled, .. } = &read.source.kind else {
+                panic!("{read:#?}");
+            };
+            assert_eq!(read.path.root, BindingId::Global(mangled.clone()));
+            (
+                read.path.root.clone(),
+                read.source.ty.clone(),
+                read.node.ty.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reads,
+        [
+            (
+                BindingId::Global(mangled("name")),
+                nullable(Type::String),
+                Type::String
+            ),
+            (
+                BindingId::Global(mangled("count")),
+                nullable(Type::Number),
+                Type::Number
+            ),
+            (
+                BindingId::Global(mangled("count")),
+                nullable(Type::Number),
+                Type::Number
+            ),
+        ]
+    );
+}
+
+/// The types the narrowed reads of `name` in `typed_ast` are narrowed to.
+fn narrowed_types(typed_ast: &TypedAst, name: &str) -> Vec<Type> {
+    narrowed_reads(typed_ast)
+        .iter()
+        .filter(|read| match &read.source.kind {
+            TypedExprKind::LocalRef { ident, .. }
+            | TypedExprKind::GlobalRef { name: ident, .. } => ident.name == name,
+            _ => false,
+        })
+        .map(|read| read.node.ty.clone())
+        .collect()
+}
+
+#[test]
+fn a_read_is_narrowed_as_typescript_narrows_it_whoever_assigns_the_variable() {
+    // A variable that another function assigns: the read after the check
+    // has the type the checker gives it, as any read (the lowering has no
+    // rule of its own about which narrowings hold; row
+    // `narrowing-across-calls`, `Proposed`, records where TypeScript's does
+    // not hold at run time).
+    let source = "let found: string | null = null;\nfunction find(): void {\n  found = \"x\";\n}\nfunction main(): number {\n  if (found !== null) {\n    find();\n    return found.length;\n  }\n  return 0;\n}\n";
+    assert_eq!(narrowed_types(&lowered(source), "found"), [Type::String]);
+    // The lazily filled global and the flag a function sets.
+    let source = "let cache: string | null = null;\nfunction get(): string {\n  if (cache === null) {\n    cache = \"v\";\n  }\n  return cache;\n}\n";
+    assert_eq!(narrowed_types(&lowered(source), "cache"), [Type::String]);
+    let source = "let done = false;\nfunction finish(): void {\n  done = true;\n}\nfinish();\nconst seen = done;\n";
+    assert_eq!(
+        narrowed_types(&lowered(source), "done"),
+        [Type::BooleanLiteral(false)]
+    );
+    // A variable that only its own function assigns, a parameter too.
+    let source = "function main(p: number | null): number {\n  let x: number | null = null;\n  x = 1;\n  if (p === null) {\n    p = 2;\n  }\n  return x + p;\n}\n";
+    assert_eq!(narrowed_reads(&lowered(source)).len(), 2);
+}
+
+#[test]
+fn an_and_has_the_type_typescript_gives_it() {
+    // The pin types `a && b` as the falsy part of `a`'s type or `b`'s, and
+    // a type parameter and `{}` have no falsy part to it, though their
+    // values may be falsy: the node has `b`'s type alone (row
+    // `and-falsy-operand`, `Proposed`).
+    let typed_ast =
+        lowered("function f<T>(x: T, y: number): number {\n  const v = x && y;\n  return v;\n}\n");
+    let and = only(&typed_ast, |expr| {
+        matches!(expr.kind, TypedExprKind::Binary { op: BinOp::And, .. }).then_some(expr)
+    });
+    assert_eq!(and.ty, Type::Number);
+    let typed_ast = lowered(
+        "function f(s: string | null, u: unknown): boolean | null {\n  return (u || s) && s !== null;\n}\n",
+    );
+    let and = only(&typed_ast, |expr| {
+        matches!(expr.kind, TypedExprKind::Binary { op: BinOp::And, .. }).then_some(expr)
+    });
+    assert_eq!(and.ty, Type::union(vec![Type::Boolean, Type::Null]));
+    // The falsy part of `number` is `0` to the pin, which leaves `NaN`
+    // out: `n && s` is `0` or `s`'s type.
+    let typed_ast =
+        lowered("function f(n: number, s: string): string | 0 {\n  return n && s;\n}\n");
+    let and = only(&typed_ast, |expr| {
+        matches!(expr.kind, TypedExprKind::Binary { op: BinOp::And, .. }).then_some(expr)
+    });
+    assert_eq!(
+        and.ty,
+        Type::union(vec![Type::NumberLiteral(LiteralF64(0.0)), Type::String])
+    );
+}
+
+#[test]
+fn a_value_of_an_object_type_is_always_truthy_to_typescript() {
+    // An object type has no falsy value to the pin, though TypeScript
+    // assigns a `number` to `Number` and a `string` to `String` (row
+    // `object-type-truthiness`, `Proposed`): `!n` is `false`, `s || d` is
+    // `s` alone, `n && y` is `y`'s type alone, and a read after `if (n)`
+    // returned is of `never`.
+    let typed_ast = lowered("function f(n: Number): boolean {\n  return !n;\n}\n");
+    assert_eq!(returned(&typed_ast).ty, Type::BooleanLiteral(false));
+    let source = "function f(s: String, d: string): String {\n  return s || d;\n}\n";
+    let typed_ast = lowered(source);
+    let value = returned(&typed_ast);
+    assert!(
+        matches!(&value.kind, TypedExprKind::LocalRef { ident, .. } if ident.name == "s"),
+        "{value:?}"
+    );
+    assert!(
+        expressions(&typed_ast)
+            .iter()
+            .all(|expr| !matches!(expr.kind, TypedExprKind::Binary { .. }))
+    );
+    let typed_ast = lowered("function f(n: Number, y: string): string {\n  return n && y;\n}\n");
+    assert_eq!(returned(&typed_ast).ty, Type::String);
+    let source = "function f(n: Number): number {\n  if (n) {\n    return 1;\n  }\n  const m = n;\n  return 0;\n}\n";
+    assert_eq!(narrowed_types(&lowered(source), "n"), [Type::Never]);
+    // `typeof` takes such a value as an object.
+    let source = "function f(h: Number | string): string {\n  if (typeof h === \"object\") {\n    return \"object\";\n  }\n  return h;\n}\n";
+    assert_eq!(narrowed_types(&lowered(source), "h"), [Type::String]);
+}
+
+#[test]
+fn a_read_in_a_loop_has_the_type_the_pin_took_from_an_unfinished_analysis() {
+    // Row `loop-incomplete-narrowing`, `Proposed`: the pin's flow walk
+    // gives a read in a loop a type of an analysis it had not finished,
+    // and the read has that type.
+    // A loop's result cached while an enclosing analysis is in progress:
+    // the pin reads `b` in the inner loop as a `string`, though the outer
+    // loop's second turn assigned it `true`.
+    let source = "function f(p: number): string {\n  let acc = \"\";\n  let b: boolean | string = \"q\";\n  let k1 = 0;\n  while (k1 < 2) {\n    k1 = k1 + 1;\n    b = b;\n    let k3 = 0;\n    while (k3 < 1) {\n      k3 = k3 + 1;\n      acc = acc.concat(String(b), \",\");\n    }\n    if (p > 0) {\n      b = true;\n    }\n  }\n  return acc;\n}\n";
+    let typed_ast = lowered(source);
+    let read_at = |typed_ast: &TypedAst, span: Span| {
+        narrowed_reads(typed_ast)
+            .into_iter()
+            .find(|read| read.node.span == span)
+            .map(|read| read.node.ty.clone())
+    };
+    assert_eq!(
+        read_at(&typed_ast, last_span(source, "b), \",\"").with_len(1)),
+        Some(Type::String)
+    );
+    // The same with no assignment of a variable to itself: `a` is read as
+    // `false` where it is compared with `b`, though `b = "t"` reaches it
+    // through `a = b`.
+    let source = "function f(): string {\n  let a: string | boolean = false;\n  let b: string | boolean = false;\n  let k1 = 0;\n  while (k1 < 2) {\n    k1 = k1 + 1;\n    a = b;\n    let k2 = 0;\n    while (k2 < 2) {\n      k2 = k2 + 1;\n      if (a === b) {\n        b = a;\n        b = \"t\";\n      }\n    }\n  }\n  return String(a).concat(String(b));\n}\n";
+    let typed_ast = lowered(source);
+    assert_eq!(
+        read_at(&typed_ast, last_span(source, "a === b").with_len(1)),
+        Some(Type::BooleanLiteral(false))
+    );
+    // A type the walk marked incomplete, handed back as the read's own:
+    // the `x` of `x!` is read as a `string`, though the loop's second turn
+    // holds `5`.
+    let source = "function f(c: boolean): string {\n  let x: string | number | null = \"a\";\n  let acc = \"\";\n  let i = 0;\n  while (i < 3) {\n    i = i + 1;\n    if (typeof x === \"string\") {\n      acc = acc.concat(\"s\");\n    }\n    acc = acc.concat(String(x!), \",\");\n    if (c) {\n      x = 5;\n    }\n  }\n  return acc;\n}\n";
+    let typed_ast = lowered(source);
+    assert_eq!(
+        read_at(&typed_ast, last_span(source, "x!)").with_len(1)),
+        Some(Type::String)
+    );
+    // A read after the loops: `x` is read as a `string`, though the
+    // innermost loop assigned it `y`, a number.
+    let source = "function f(): string {\n  let x: string | number | null = \"a\";\n  let y: string | number | null = 2;\n  let i = 0;\n  while (i < 3) {\n    i = i + 1;\n    let k1 = 0;\n    while (k1 < 2) {\n      k1 = k1 + 1;\n      let k2 = 0;\n      while (k2 < 3) {\n        k2 = k2 + 1;\n        x = y;\n      }\n    }\n    if (typeof x === \"string\") {\n      i = i + 0;\n    }\n  }\n  return String(x);\n}\n";
+    let typed_ast = lowered(source);
+    assert_eq!(
+        read_at(&typed_ast, last_span(source, "x);").with_len(1)),
+        Some(Type::String)
+    );
+}
+
+#[test]
+fn an_operator_and_its_operands_have_the_types_of_one_check() {
+    // The pin checks the right operand of a condition's `&&` a second time
+    // (`checkTestingKnownTruthyType`), and where its flow walk gave the
+    // first check an unfinished loop's `never` for `x`, the second types
+    // `!x` otherwise: the `&&` was typed with the first, and so is its
+    // operand in the tree.
+    let source = "function f(x: \"a\" | \"b\", u: unknown): string {\n  let acc = \"\";\n  if (x !== \"a\" && x !== \"b\") {\n    let p: boolean | string = true;\n    let i = 0;\n    while (i < 1) {\n      i = i + 1;\n      if (typeof u === \"number\") {\n        acc = acc.concat(\"n\");\n      }\n      p = \"\";\n      acc = acc.concat(String(p && !x ? u : \"s\"), \",\");\n    }\n  }\n  return acc.concat(\"R\");\n}\n";
+    let typed_ast = lowered(source);
+    let (and, rhs) = only(&typed_ast, |expr| match expr.kind {
+        TypedExprKind::Binary {
+            op: BinOp::And,
+            rhs,
+            ..
+        } if expr.span == last_span(source, "p && !x") => Some((expr, rhs)),
+        _ => None,
+    });
+    assert_eq!(and.ty, Type::StringLiteral(String::new()));
+    assert_eq!(typed_ast.try_expr(rhs).unwrap().ty, Type::Never);
+}
+
+#[test]
+fn the_flow_walks_reading_of_an_assignments_right_side_replaces_no_record() {
+    // What the pin checks again after a statement's check changes no
+    // record of the tree (D-230). The flow walk reads an assignment's right side again
+    // (`getTypeOfExpression`), here while the second loop's analysis is
+    // unfinished: `x` is `1` and `!x` is `false` to that reading, and
+    // `0 | 1` and `boolean` to the statement's own check, whose records
+    // the tree has. (With the reading's records the `&&` was lowered as
+    // `!x` alone.)
+    let source = "function f(p: \"a\" | \"b\", q: boolean): string {\n  let x: 0 | 1 = 1;\n  let k = 0;\n  while (k < 3) {\n    k = k + 1;\n    if (q) {\n      break;\n    }\n  }\n  let j = 0;\n  while (j < 2) {\n    j = j + 1;\n    x = !x && p !== \"b\" ? 1 : 0;\n  }\n  return String(x);\n}\n";
+    let typed_ast = lowered(source);
+    let lhs = only(&typed_ast, |expr| match expr.kind {
+        TypedExprKind::Binary {
+            op: BinOp::And,
+            lhs,
+            ..
+        } => Some(lhs),
+        _ => None,
+    });
+    assert_eq!(typed_ast.try_expr(lhs).unwrap().ty, Type::Boolean);
+    assert!(narrowed_types(&typed_ast, "x").is_empty());
+}
+
+#[test]
+fn the_contextual_type_read_from_a_left_operand_replaces_no_record() {
+    // The right operand of `||` reads its contextual type from the left
+    // one (`getContextualTypeForBinaryOperand`), after the `||` was typed
+    // from the left operand's first check, which gave the unfinished
+    // `never` of the loop: the `||` is its left operand to the pin, and
+    // so in the tree.
+    let source = "function id<T>(v: T): T {\n  return v;\n}\nfunction f(c: boolean): string {\n  let x: string | number | null = \"a\";\n  let acc = \"\";\n  let i = 0;\n  while (i < 3) {\n    i = i + 1;\n    if (typeof x === \"string\") {\n      acc = acc.concat(\"s\");\n    }\n    if (typeof x === \"number\") {\n      const v = x! || id(7);\n      acc = acc.concat(String(v));\n    }\n    if (c) {\n      x = 5;\n    }\n  }\n  return acc;\n}\n";
+    let typed_ast = lowered(source);
+    assert!(
+        expressions(&typed_ast)
+            .iter()
+            .all(|expr| !matches!(expr.kind, TypedExprKind::Binary { op: BinOp::Or, .. }))
+    );
+    let asserted = only(&typed_ast, |expr| {
+        matches!(expr.kind, TypedExprKind::NonNullAssert { .. }).then_some(expr)
+    });
+    assert_eq!(asserted.ty, Type::Never);
+}
+
+#[test]
+fn the_second_check_of_a_returned_conditionals_branches_replaces_no_record() {
+    // Each branch of a returned conditional is checked again
+    // (`checkReturnExpression`): the conditional was typed from the first
+    // check of `x!`, and so is `x!` in the tree.
+    let source = "function f(c: boolean): number | string {\n  let x: string | number | null = \"a\";\n  let acc = \"\";\n  let i = 0;\n  while (i < 3) {\n    i = i + 1;\n    if (typeof x === \"string\") {\n      acc = acc.concat(\"s\");\n    }\n    if (typeof x === \"number\") {\n      return c ? x! : \"z\";\n    }\n    if (c) {\n      x = 5;\n    }\n  }\n  return acc;\n}\n";
+    let typed_ast = lowered(source);
+    let (conditional, then_) = only(&typed_ast, |expr| match expr.kind {
+        TypedExprKind::Ternary { then_, .. } => Some((expr, then_)),
+        _ => None,
+    });
+    assert_eq!(conditional.ty, Type::StringLiteral("z".to_string()));
+    assert_eq!(typed_ast.try_expr(then_).unwrap().ty, Type::Never);
+    // The other branch.
+    let source = source.replace("c ? x! : \"z\"", "c ? \"z\" : x!");
+    let typed_ast = lowered(&source);
+    let (conditional, else_) = only(&typed_ast, |expr| match expr.kind {
+        TypedExprKind::Ternary { else_, .. } => Some((expr, else_)),
+        _ => None,
+    });
+    assert_eq!(conditional.ty, Type::StringLiteral("z".to_string()));
+    assert_eq!(typed_ast.try_expr(else_).unwrap().ty, Type::Never);
+    // A question inside a question: the branch holds an `||` whose right
+    // operand reads its contextual type, and the `&&` after it is still
+    // of the statement's check, the falsy part of a `number` alone.
+    let source = source.replace("c ? \"z\" : x!", "c ? ((s || id(7)) && x!) : \"z\"");
+    let source = format!(
+        "function id<T>(v: T): T {{\n  return v;\n}}\n{}",
+        source.replace(
+            "let acc = \"\";",
+            "let acc = \"\";\n  let s: string | number = 0;"
+        )
+    );
+    let typed_ast = lowered(&source);
+    let and = only(&typed_ast, |expr| {
+        matches!(expr.kind, TypedExprKind::Binary { op: BinOp::And, .. }).then_some(expr)
+    });
+    assert_eq!(and.ty, Type::NumberLiteral(LiteralF64(0.0)));
+}
+
+#[test]
+fn the_flow_walks_check_of_a_calls_callee_replaces_no_record() {
+    // A call that is a condition is asked for its effects by the flow walk
+    // of a later read of its receiver (`getEffectsSignature`), which checks
+    // the callee again. The receiver is of the unfinished `never` to the
+    // statement's check, which typed the call, and a member of a value of
+    // `never` is none; with the walk's records the receiver was a `string`
+    // under a call of `never`, a tree of two checks. The refusal is the
+    // same with and without the later read.
+    let frame = |branch: &str| {
+        format!(
+            "function f(c: boolean): string {{\n  let x: string | number | null = 5;\n  let acc = \"\";\n  let i = 0;\n  while (i < 3) {{\n    i = i + 1;\n    if (typeof x === \"number\") {{\n      acc = acc.concat(\"n\");\n    }}\n    if (typeof x === \"string\") {{\n      if (x!.trim()) {{\n        {branch}\n      }}\n    }}\n    if (c) {{\n      x = \"ab\";\n    }}\n  }}\n  return acc;\n}}\n"
+        )
+    };
+    let refusal = vec![not_lowered_message("a member of a value of type `never`")];
+    assert_eq!(messages(&frame("acc = acc.concat(\"t\");")), refusal);
+    assert_eq!(messages(&frame("acc = acc.concat(String(x));")), refusal);
+    // The refusal says what the checker read.
+    let source = frame("acc = acc.concat(\"t\");");
+    let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+    assert_eq!(
+        diagnostics[0].notes[0].1,
+        "the type checker reads `x!` as `never` here, so to TypeScript no value reaches this place. If none does, this code never runs: remove it. If one does, TypeScript's flow analysis lost it (it can, for a variable that a loop assigns): copy the variable into a `const` inside the loop and use the `const`, and give the function a return type if it has none"
+    );
+    // The repair the note names: the copy is read as a `string`.
+    lowered(
+        &frame("acc = acc.concat(\"t\");")
+            .replace("if (x!.trim()) {", "const y = x;\n      if (y.trim()) {"),
+    );
+    // A read of a member is the same refusal, and so is a call of a
+    // variable read as `never`.
+    let read = frame("acc = acc.concat(\"t\");").replace("x!.trim()", "x!.length");
+    assert_eq!(messages(&read), refusal);
+    let source = "function f(fn: () => number, x: string | number | null): string {\n  let acc = \"\";\n  if (fn) {\n    acc = acc.concat(String(fn()), \",\");\n    return acc;\n  }\n  let i = 0;\n  while (i < 3 && typeof x === \"string\") {\n    i = i + 1;\n  }\n  acc = acc.concat(String(fn()), \",\");\n  return acc;\n}\n";
+    let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    assert_eq!(
+        diagnostics[0].message,
+        not_lowered_message("a call of a value of type `never`")
+    );
+    assert_eq!(
+        diagnostics[0].notes[0].1,
+        "the type checker reads `fn` as `never` here, so to TypeScript no value reaches this place. If none does, this code never runs: remove it. If one does, TypeScript's flow analysis lost it (it can, for a variable that a loop assigns): copy the variable into a `const` inside the loop and use the `const`, and give the function a return type if it has none"
+    );
+    // No value reaches that call (`fn` is always truthy), and no copy
+    // made after the test that rules every value out is anything but
+    // `never`: the repair there is the note's first, to remove the code
+    // that never runs.
+    lowered(&source.replace(
+        "  acc = acc.concat(String(fn()), \",\");\n  return acc;\n}\n",
+        "  return acc;\n}\n",
+    ));
+    // What the lowering asks the checker after the check changes no
+    // record: for a statement of the top level it looks up the symbol at
+    // each name of the functions the statement runs, which checks a
+    // property access's receiver again. The call is the same refusal, and
+    // not one of a receiver read as a `string`.
+    let source = format!(
+        "{}const out = f(true).concat(\"|\", f(false));\n",
+        frame("acc = acc.concat(\"t\");").replace("x!.trim()", "x!.startsWith(\"a\")")
+    );
+    assert_eq!(messages(&source), refusal);
+}
+
+/// The types of the `||` nodes and the `x!` nodes of the tree of `source`.
+fn or_and_non_null(source: &str) -> Vec<(&'static str, Type)> {
+    let typed_ast = lowered(source);
+    expressions(&typed_ast)
+        .iter()
+        .filter_map(|expr| match expr.kind {
+            TypedExprKind::Binary { op: BinOp::Or, .. } => Some(("||", expr.ty.clone())),
+            TypedExprKind::NonNullAssert { .. } => Some(("x!", expr.ty.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+const ID: &str = "function id<T>(v: T): T {\n  return v;\n}\n";
+
+#[test]
+fn a_check_first_reached_by_a_question_is_its_statements_own() {
+    // The pin checks the initializer of a declaration with no type, and
+    // the expression of a `return`, once, and keeps the type: wherever
+    // that check is first reached it is the statement's own, and no
+    // question inside it or after it replaces its records. The pin types
+    // `x! || id(7)` as `never` here, from a left operand of the unfinished
+    // `never`: the expression is its left operand, and the question the
+    // right operand asks of the left one changes nothing.
+    let one = [("x!", Type::Never)];
+    // First reached by a caller's check, which infers the return type of
+    // a function declared after it and walks its flow.
+    let h = "function h(c: boolean) {\n  let x: string | number | null = \"a\";\n  let w: string | number = 0;\n  let acc = \"\";\n  let i = 0;\n  while (i < 3) {\n    i = i + 1;\n    if (typeof x === \"string\") {\n      acc = acc.concat(\"s\");\n    }\n    if (typeof x === \"number\") {\n      const v = x! || id(7);\n      w = v;\n      return acc.concat(String(w));\n    }\n    if (c) {\n      x = 5;\n    }\n  }\n  return acc;\n}\n";
+    let main = "function main(): string {\n  return h(true).concat(\"|\", h(false));\n}\n";
+    assert_eq!(or_and_non_null(&format!("{ID}{h}{main}")), one);
+    assert_eq!(or_and_non_null(&format!("{ID}{main}{h}")), one);
+    // First reached by a flow walk through the loop's back edge: `t` is
+    // read at the top of the loop, and `t = v` asks for `v`'s type before
+    // the declaration of `v` is checked.
+    let source = format!(
+        "{ID}function f(c: boolean): string {{\n  let x: string | number | null = \"a\";\n  let t: number | string = 0;\n  let acc = \"\";\n  let i = 0;\n  while (i < 3) {{\n    i = i + 1;\n    if (typeof t === \"string\") {{\n      acc = acc.concat(\"T\");\n    }}\n    if (typeof x === \"string\") {{\n      acc = acc.concat(\"s\");\n    }}\n    if (typeof x === \"number\") {{\n      const v = x! || id(7);\n      t = v;\n      acc = acc.concat(String(v));\n    }}\n    if (c) {{\n      x = 5;\n    }}\n  }}\n  return acc;\n}}\n"
+    );
+    assert_eq!(or_and_non_null(&source), one);
+    // The expression of a `return`, in a function with no return type
+    // that its caller's flow walk infers.
+    let source = format!(
+        "{ID}function main(): string {{\n  let t: number | string = 0;\n  let acc = \"\";\n  let i = 0;\n  while (i < 2) {{\n    i = i + 1;\n    if (typeof t === \"string\") {{\n      acc = acc.concat(\"T\");\n    }}\n    t = h(i === 1);\n    acc = acc.concat(String(t), \"|\");\n  }}\n  return acc;\n}}\nfunction h(c: boolean) {{\n  let x: string | number | null = \"a\";\n  let acc = \"\";\n  let i = 0;\n  while (i < 3) {{\n    i = i + 1;\n    if (typeof x === \"string\") {{\n      acc = acc.concat(\"s\");\n    }}\n    if (typeof x === \"number\") {{\n      return x! || id(7);\n    }}\n    if (c) {{\n      x = 5;\n    }}\n  }}\n  return acc;\n}}\n"
+    );
+    assert_eq!(or_and_non_null(&source), one);
+    // First reached by the always-truthy test of `if (trim)`, which looks
+    // at the uses of `trim` in the body and so at `v.trim()`.
+    let source = format!(
+        "{ID}function f(c: boolean, trim: () => number): string {{\n  let x: string | number | null = 5;\n  let acc = \"\";\n  let i = 0;\n  while (i < 3) {{\n    i = i + 1;\n    if (typeof x === \"number\") {{\n      acc = acc.concat(\"n\");\n    }}\n    if (typeof x === \"string\") {{\n      if (trim) {{\n        const v = (x! || id(\"q\")) === \"z\" ? \"a\" : \"b\";\n        acc = acc.concat(v.trim(), String(trim()));\n      }}\n    }}\n    if (c) {{\n      x = \" ab \";\n    }}\n  }}\n  return acc;\n}}\n"
+    );
+    assert_eq!(or_and_non_null(&source), one);
+    // A later question: the flow walk of a read after the declaration
+    // asks the call in the returned conditional for its effects and
+    // checks its callee again. The receiver stays the `never` the kept
+    // check read, and a member of it is none. (Declared before its
+    // caller, the function is checked from another state of the pin's
+    // flow analysis, which reads a `string` there: row
+    // `loop-incomplete-narrowing`.)
+    let f = "function f(c: boolean) {\n  let x: string | number | null = 5;\n  let acc = \"\";\n  let i = 0;\n  while (i < 3) {\n    i = i + 1;\n    if (typeof x === \"number\") {\n      acc = acc.concat(\"n\");\n    }\n    if (typeof x === \"string\") {\n      return x.trim() ? acc.concat(String(x)) : \"e\";\n    }\n    if (c) {\n      x = \"ab\";\n    }\n  }\n  return acc;\n}\n";
+    let main = "function main(): string {\n  let r: string | number = 0;\n  let acc = \"\";\n  let i = 0;\n  while (i < 2) {\n    i = i + 1;\n    if (typeof r === \"string\") {\n      acc = acc.concat(r);\n    }\n    r = f(i > 1);\n  }\n  return acc;\n}\n";
+    let refusal = vec![not_lowered_message("a member of a value of type `never`")];
+    assert_eq!(messages(&format!("{main}{f}")), refusal);
+    lowered(&format!("{f}{main}"));
+}
+
+#[test]
+fn a_returned_expression_is_of_the_check_its_functions_type_came_from() {
+    // A function with no return type, inferred by its caller: inference
+    // keeps the check of the returned expression inside its parentheses,
+    // and the function's type is that check's. The `return` then checks
+    // the parenthesized expression again, whole, with the loop's finished
+    // types: the expression in the tree stays the one the function's type
+    // came from, as it is with no parentheses.
+    let program = |returned: &str| {
+        format!(
+            "{ID}function main(): string {{\n  let t: number | string = 0;\n  let acc = \"\";\n  let i = 0;\n  while (i < 2) {{\n    i = i + 1;\n    if (typeof t === \"string\") {{\n      acc = acc.concat(\"T\");\n    }}\n    t = h(i === 1);\n    acc = acc.concat(String(t), \"|\");\n  }}\n  return acc;\n}}\nfunction h(c: boolean) {{\n  let x: string | number | null = \"a\";\n  let acc = \"\";\n  let i = 0;\n  while (i < 3) {{\n    i = i + 1;\n    if (typeof x === \"string\") {{\n      acc = acc.concat(\"s\");\n    }}\n    if (typeof x === \"number\") {{\n      return {returned};\n    }}\n    if (c) {{\n      x = 5;\n    }}\n  }}\n  return acc;\n}}\n"
+        )
+    };
+    let one = [("x!", Type::Never)];
+    assert_eq!(or_and_non_null(&program("x! || id(7)")), one);
+    assert_eq!(or_and_non_null(&program("(x! || id(7))")), one);
+    assert_eq!(or_and_non_null(&program("((x! || id(7)))")), one);
+    // With the function declared before its caller the `return` is
+    // checked first, and inference checks the expression inside the
+    // parentheses afterwards, with the loop's finished types: the
+    // function's type (`number | string`) is of that later check, and so
+    // is the expression in the tree.
+    let source = program("(x! || id(7))");
+    let (main, h) = source
+        .split_once("function h(")
+        .map(|(before, h)| (before.trim_start_matches(ID), format!("function h({h}")))
+        .unwrap();
+    assert_eq!(
+        or_and_non_null(&format!("{ID}{h}{main}")),
+        [("x!", Type::Number), ("||", Type::Number)]
+    );
+}
+
+/// The tree of each of `functions` when they are declared in `order`:
+/// the function's signature, then each of its expressions with its kind,
+/// its type and its place in the function, and each of its statements,
+/// in the tree's order. Nothing in it tells where the function is
+/// declared.
+fn trees_in_order(functions: &[&str], order: &[usize]) -> Vec<Vec<String>> {
+    let mut source = String::new();
+    let mut starts = vec![0; functions.len()];
+    for &index in order {
+        starts[index] = u32::try_from(source.len()).unwrap();
+        source.push_str(functions[index]);
+    }
+    let typed_ast = lowered(&source);
+    let owner = |span: Span| {
+        (0..functions.len())
+            .find(|&index| {
+                let end = starts[index] + u32::try_from(functions[index].len()).unwrap();
+                (starts[index]..end).contains(&span.start)
+            })
+            .expect("a node of one of the functions")
+    };
+    let kind = |debug: String| {
+        debug
+            .split(|c: char| !c.is_alphanumeric())
+            .next()
+            .unwrap()
+            .to_string()
+    };
+    let mut trees = vec![Vec::new(); functions.len()];
+    for function in &typed_ast.functions {
+        let parameters: Vec<&Type> = function.params.iter().map(|param| &param.ty).collect();
+        trees[owner(function.name.span)]
+            .push(format!("{parameters:?} -> {:?}", function.return_type));
+    }
+    for expr in expressions(&typed_ast) {
+        let index = owner(expr.span);
+        trees[index].push(format!(
+            "{} {:?} {}..{}",
+            kind(format!("{:?}", expr.kind)),
+            expr.ty,
+            expr.span.start - starts[index],
+            expr.span.end - starts[index]
+        ));
+    }
+    for id in typed_ast.stmt_ids().unwrap() {
+        let stmt = typed_ast.try_stmt(id).unwrap();
+        let index = owner(stmt.span);
+        trees[index].push(format!(
+            "{} {}..{}",
+            kind(format!("{:?}", stmt.kind)),
+            stmt.span.start - starts[index],
+            stmt.span.end - starts[index]
+        ));
+    }
+    trees
+}
+
+/// Every order of `count` things.
+fn orders(count: usize) -> Vec<Vec<usize>> {
+    let mut orders = vec![Vec::new()];
+    for _ in 0..count {
+        orders = orders
+            .into_iter()
+            .flat_map(|order| {
+                (0..count)
+                    .filter(|index| !order.contains(index))
+                    .map(|index| {
+                        let mut longer = order.clone();
+                        longer.push(index);
+                        longer
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+    }
+    orders
+}
+
+#[test]
+fn a_functions_tree_is_the_same_wherever_the_functions_are_declared() {
+    // The pin checks a function when it comes to its declaration, and
+    // earlier where a caller declared before it needs its type: with no
+    // return type, its returned expressions are then checked for the
+    // caller, and by their `return`s afterwards. The tree of each
+    // function is one, in every order of the declarations: a record that
+    // depended on which check came first would show as another type at a
+    // node (D-230). (Where TypeScript's own types depend on the order, a
+    // function inferred while a loop of its caller is analysed, row
+    // `loop-incomplete-narrowing`, the trees differ as the types do:
+    // `a_returned_expression_is_of_the_check_its_functions_type_came_from`.
+    // None of these programs is one, though the last two have such
+    // loops.) What this test holds is the order of declarations, not the
+    // table's rule: where two checks of a node give two types, an
+    // unfinished loop analysis is the cause, and no program is known
+    // whose types TypeScript then keeps the same in every order. The
+    // audit of the typed facts and the tests of one order hold the rule.
+    let programs: [&[&str]; 7] = [
+        // Callers before and after their callees; narrowed reads and
+        // conditions.
+        &[
+            "function main(): string {\n  let acc = \"\";\n  acc = acc.concat(pick(null, \"d\"), \"|\", label(3), \"|\", String(size(\"ab\")));\n  return acc;\n}\n",
+            "function pick(x: string | null, d: string): string {\n  if (x === null) {\n    return d;\n  }\n  return x;\n}\n",
+            "function label(n: number | string): string {\n  return typeof n === \"string\" ? n : String(n);\n}\n",
+            "function size(s: string | undefined): number {\n  return s ? 1 : 0;\n}\n",
+        ],
+        // Return types inferred from returned expressions, in
+        // parentheses and not.
+        &[
+            ID,
+            "function first(x: string | null) {\n  return (x ?? \"d\");\n}\n",
+            "function second(x: number | null, c: boolean) {\n  if (c) {\n    return x!;\n  }\n  return (x || id(7));\n}\n",
+            "function main(): string {\n  let acc = \"\";\n  acc = acc.concat(first(null), \"|\", String(second(null, false)));\n  return acc;\n}\n",
+        ],
+        // A return type inferred from an expression a loop narrows.
+        &[
+            ID,
+            "function scan(c: boolean) {\n  let x: string | number | null = \"a\";\n  let i = 0;\n  while (i < 3) {\n    i = i + 1;\n    if (typeof x === \"number\") {\n      return (x || id(7));\n    }\n    if (c) {\n      x = 5;\n    }\n  }\n  return \"none\";\n}\n",
+            "function show(r: string | number): string {\n  return typeof r === \"string\" ? r : String(r);\n}\n",
+            "function main(): string {\n  return show(scan(true));\n}\n",
+        ],
+        // A call inside an argument of a generic call, whose signature
+        // the pin keeps, and a read narrowed by an equality with it.
+        &[
+            ID,
+            "function wrap(s: string, x: string | null) {\n  if (x !== null && s === id(x.concat(\"a\"))) {\n    return s;\n  }\n  return id(s.concat(\"b\"));\n}\n",
+            "function twice(s: string) {\n  return wrap(wrap(s, null), s);\n}\n",
+            "function main(): string {\n  return twice(\"a\");\n}\n",
+        ],
+        // An inferred function called in a loop of its caller.
+        &[
+            "function step(n: number, s: string | null) {\n  return s === null ? n + 1 : n;\n}\n",
+            "function next(n: number) {\n  return step(n, null);\n}\n",
+            "function main(): string {\n  let r: string | number = 0;\n  let acc = \"\";\n  let i = 0;\n  while (i < 2) {\n    i = i + 1;\n    if (typeof r === \"number\") {\n      r = next(r);\n    }\n    acc = acc.concat(String(r), \"|\");\n  }\n  return acc;\n}\n",
+        ],
+        // The two programs whose trees the review found to depend on the
+        // order, under rules of the table that D-230 replaced (rounds 6
+        // and 7). An initializer that the pin checks once and keeps, in a
+        // function whose return type its caller infers when the caller is
+        // declared first: the right operand of `||` asks the left one
+        // again (`a_check_first_reached_by_a_question_is_its_statements_own`).
+        &[
+            ID,
+            "function h(c: boolean) {\n  let x: string | number | null = \"a\";\n  let w: string | number = 0;\n  let acc = \"\";\n  let i = 0;\n  while (i < 3) {\n    i = i + 1;\n    if (typeof x === \"string\") {\n      acc = acc.concat(\"s\");\n    }\n    if (typeof x === \"number\") {\n      const v = x! || id(7);\n      w = v;\n      return acc.concat(String(w));\n    }\n    if (c) {\n      x = 5;\n    }\n  }\n  return acc;\n}\n",
+            "function main(): string {\n  return h(true).concat(\"|\", h(false));\n}\n",
+        ],
+        // And the callee of a returned call, which inference checks alone
+        // before the call is checked
+        // (`an_operand_has_the_record_its_parents_check_made`).
+        &[
+            "function h(c: boolean, p: () => number) {\n  let g: (() => number) | string | null = \"a\";\n  let acc = \"\";\n  let i = 0;\n  while (i < 3) {\n    i = i + 1;\n    if (typeof g === \"string\") {\n      acc = acc.concat(\"s\");\n    }\n    if (typeof g === \"function\") {\n      return g();\n    }\n    if (c) {\n      g = p;\n    }\n  }\n  return acc;\n}\n",
+            "function seven(): number {\n  return 7;\n}\n",
+            "function main(): string {\n  let r: string | number = 0;\n  let acc = \"\";\n  let i = 0;\n  while (i < 2) {\n    i = i + 1;\n    if (typeof r === \"string\") {\n      acc = acc.concat(r);\n    }\n    r = h(i > 1, seven);\n    acc = acc.concat(String(r), \";\");\n  }\n  return acc;\n}\n",
+        ],
+    ];
+    for functions in programs {
+        let declared: Vec<usize> = (0..functions.len()).collect();
+        let expected = trees_in_order(functions, &declared);
+        assert!(expected.iter().all(|tree| tree.len() > 3), "{expected:#?}");
+        for order in orders(functions.len()) {
+            assert_eq!(
+                trees_in_order(functions, &order),
+                expected,
+                "{functions:?} in the order {order:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_operand_has_the_record_its_parents_check_made() {
+    // The callee of a returned call is checked alone, for return-type
+    // inference, before the call is: the call is typed from its own
+    // check of the callee, and the tree has that one, wherever the
+    // functions are declared.
+    let h = "function h(c: boolean, p: () => number) {\n  let g: (() => number) | string | null = \"a\";\n  let acc = \"\";\n  let i = 0;\n  while (i < 3) {\n    i = i + 1;\n    if (typeof g === \"string\") {\n      acc = acc.concat(\"s\");\n    }\n    if (typeof g === \"function\") {\n      return g();\n    }\n    if (c) {\n      g = p;\n    }\n  }\n  return acc;\n}\n";
+    let seven = "function seven(): number {\n  return 7;\n}\n";
+    let main = "function main(): string {\n  let r: string | number = 0;\n  let acc = \"\";\n  let i = 0;\n  while (i < 2) {\n    i = i + 1;\n    if (typeof r === \"string\") {\n      acc = acc.concat(r);\n    }\n    r = h(i > 1, seven);\n    acc = acc.concat(String(r), \";\");\n  }\n  return acc;\n}\n";
+    for source in [format!("{main}{seven}{h}"), format!("{seven}{h}{main}")] {
+        let typed_ast = lowered(&source);
+        let (call, callee) = only(&typed_ast, |expr| match expr.kind {
+            TypedExprKind::CallClosure { callee, .. } => Some((expr, callee)),
+            _ => None,
+        });
+        assert_eq!(call.ty, Type::Number);
+        assert!(matches!(
+            typed_ast.try_expr(callee).unwrap().ty,
+            Type::Function { .. }
+        ));
+    }
+}
+
+#[test]
+fn a_call_typed_from_a_kept_signature_has_the_callee_that_signature_was_resolved_with() {
+    // A call inside an argument of a generic call is resolved in the
+    // inferring pass of that call, and the pin keeps its signature: the
+    // settling pass types the call from it and checks the callee no
+    // more. The read of `s` in the branch narrows by `s === x.…()`, which
+    // checks the callee alone again, with the loop's finished types. The
+    // callee in the tree is the one the kept signature was resolved with:
+    // its receiver is the unfinished `never`, as the call's type is, and
+    // a member of it is none. (With the later record the receiver was a
+    // `string` under a call of `never`.) The function has no return type
+    // and is declared after its caller, whose check infers it.
+    let f = |returned: &str, result: &str| {
+        format!(
+            "function f(c: boolean){result} {{\n  let x: string | number | null = 5;\n  let s: string | number = \"t\";\n  let acc = \"\";\n  let i = 0;\n  while (i < 3) {{\n    i = i + 1;\n    if (typeof x === \"number\") {{\n      acc = acc.concat(\"o\");\n    }}\n    if (typeof x === \"string\") {{\n      return {returned};\n    }}\n    if (c) {{\n      x = \" q \";\n    }}\n  }}\n  return acc;\n}}\n"
+        )
+    };
+    let main =
+        "function main(): string {\n  return String(f(true)).concat(\"|\", String(f(false)));\n}\n";
+    let refusal = vec![not_lowered_message("a member of a value of type `never`")];
+    for returned in [
+        "id(s === x.toUpperCase() ? s : \"\")",
+        "id(s === x.concat(\"k\") ? s : \"\")",
+        "s === x.toUpperCase() ? s : \"\"",
+    ] {
+        assert_eq!(
+            messages(&format!("{ID}{main}{}", f(returned, ""))),
+            refusal,
+            "{returned}"
+        );
+    }
+    // The second repair of the note: with a return type the function is
+    // checked on its own, and the receiver is a `string`.
+    lowered(&format!(
+        "{ID}{main}{}",
+        f("id(s === x.toUpperCase() ? s : \"\")", ": string | number")
+    ));
+    // A function variable in the callee's place: a call of a value of
+    // `never`.
+    let source = format!(
+        "{ID}function seven(): number {{\n  return 7;\n}}\nfunction main(): string {{\n  return String(f(true, seven)).concat(\"|\", String(f(false, seven)));\n}}\nfunction f(c: boolean, p: () => number) {{\n  let g: (() => number) | string | null = \"a\";\n  let n: number | string = 0;\n  let acc = \"\";\n  let i = 0;\n  while (i < 3) {{\n    i = i + 1;\n    if (typeof g === \"string\") {{\n      acc = acc.concat(\"o\");\n    }}\n    if (typeof g === \"function\") {{\n      return id(n === g() ? n : 0);\n    }}\n    if (c) {{\n      g = p;\n    }}\n  }}\n  return acc;\n}}\n"
+    );
+    assert_eq!(
+        messages(&source),
+        [not_lowered_message("a call of a value of type `never`")]
+    );
+}
+
+#[test]
+fn an_argument_and_its_operands_are_of_one_pass_of_their_call() {
+    // An initializer the pin checks once and keeps, first reached by a
+    // question, holds a generic call, which checks its argument once to
+    // infer and once to see that it applies: `x!` and the `x` under it
+    // are of one pass, the one the call was typed with.
+    let source = format!(
+        "{ID}function main(): string {{\n  return h(true).concat(\"|\", h(false));\n}}\nfunction h(c: boolean) {{\n  let x: string | number | null = null;\n  let b: boolean | string = \"q\";\n  let w: string | number = 1;\n  let acc = \"\";\n  let i = 0;\n  while (i < 2) {{\n    i = i + 1;\n    if (typeof x === \"string\") {{\n      acc = acc.concat(\"s\");\n    }}\n    const v1 = id(id(b && x! ? 1 : \"s\"));\n    w = v1;\n    if (i === 1) {{\n      x = i;\n    }}\n  }}\n  return acc.concat(String(w));\n}}\n"
+    );
+    let typed_ast = lowered(&source);
+    let (asserted, value) = only(&typed_ast, |expr| match expr.kind {
+        TypedExprKind::NonNullAssert { value } => Some((expr, value)),
+        _ => None,
+    });
+    assert_eq!(asserted.ty, Type::Number);
+    assert_eq!(
+        typed_ast.try_expr(value).unwrap().ty,
+        nullable(Type::Number)
+    );
+}
+
+#[test]
+fn a_node_that_only_questions_check_has_the_record_of_the_last() {
+    // A function declared after its caller, with no return type: the
+    // caller's check infers it, which walks the flow to an assignment of
+    // a call, and the call is resolved under that question and its
+    // signature kept. The statement's check never checks the arguments
+    // again, so their records are the question's.
+    lowered(
+        "function pick<T>(a: T, b: T): T {\n  return a;\n}\nfunction main(): string {\n  return h(true);\n}\nfunction h(c: boolean) {\n  let w: string | number = 0;\n  w = pick(\"a\", \"b\");\n  return String(w);\n}\n",
+    );
+    // The call checks its arguments more than once, and the last check is
+    // the one its signature was chosen with, under a question as outside
+    // one: the tree is the same wherever `h` is declared.
+    let h = "function h(c: boolean) {\n  let x: string | number | null = \"a\";\n  let w: string | number = 0;\n  let i = 0;\n  while (i < 3) {\n    i = i + 1;\n    if (typeof x === \"string\") {\n      w = 1;\n    }\n    if (typeof x === \"number\") {\n      w = pick(x!, 7);\n      return String(w);\n    }\n    if (c) {\n      x = 5;\n    }\n  }\n  return \"end\";\n}\n";
+    let pick = "function pick<T>(a: T | number, b: T): T {\n  return b;\n}\n";
+    let main = "function main(): string {\n  return h(true).concat(\"|\", h(false));\n}\n";
+    for source in [format!("{pick}{main}{h}"), format!("{pick}{h}{main}")] {
+        let typed_ast = lowered(&source);
+        let (asserted, value) = only(&typed_ast, |expr| match expr.kind {
+            TypedExprKind::NonNullAssert { value } => Some((expr, value)),
+            _ => None,
+        });
+        assert_eq!(asserted.ty, Type::Number);
+        assert_eq!(typed_ast.try_expr(value).unwrap().ty, Type::Number);
+    }
+}
+
+#[test]
+fn an_operator_takes_a_read_narrowed_to_never() {
+    // After every member of its type is ruled out, a read is of `never`,
+    // and the pin types an operator on it as on its operands' primitive.
+    for (params, checks, value, ty) in [
+        ("x: 1 | 2", "x === 1 || x === 2", "x + 1", Type::Number),
+        ("x: 3", "x === 3", "-x", Type::Number),
+        ("x: 1 | 2", "x === 1 || x === 2", "x < 3", Type::Boolean),
+    ] {
+        let source = format!(
+            "function f({params}): number {{\n  if ({checks}) {{\n    return 0;\n  }}\n  const v = {value};\n  return 1;\n}}\n"
+        );
+        let typed_ast = lowered(&source);
+        let operator = only(&typed_ast, |expr| {
+            (expr.span == last_span(&source, value)).then_some(expr)
+        });
+        assert_eq!(operator.ty, ty, "{value}");
+        assert_eq!(narrowed_types(&typed_ast, "x").last(), Some(&Type::Never));
+    }
+    // `%=` takes one too.
+    let source = "function f(y: 1 | 2): number {\n  let n = 7;\n  if (y === 1 || y === 2) {\n    return 0;\n  }\n  n %= y;\n  return n;\n}\n";
+    assert_eq!(
+        narrowed_types(&lowered(source), "y").last(),
+        Some(&Type::Never)
+    );
+    // And as its target, where the pin reads the target as its silent
+    // `never` (in a loop; elsewhere TypeScript reports the assignment):
+    // the result is of `never` too.
+    let source = "function f(c: boolean): number {\n  let x: number | string | null = \"a\";\n  let n = 0;\n  let i = 0;\n  while (i < 3) {\n    i = i + 1;\n    if (typeof x! === \"string\") {\n      n = n + 1;\n    }\n    if (typeof x! === \"number\") {\n      x %= 3;\n    }\n    if (c) {\n      x = 5;\n    }\n  }\n  return n;\n}\n";
+    let typed_ast = lowered(source);
+    let remainder = only(&typed_ast, |expr| match expr.kind {
+        TypedExprKind::Binary { op: BinOp::Rem, .. } => Some(expr),
+        _ => None,
+    });
+    assert_eq!(remainder.ty, Type::Never);
+    // An operand of another type than the operator's is still no operand.
+    let source = "function f(x: string): number {\n  return -x;\n}\n";
+    assert!(!messages(source).is_empty());
+}
+
+#[test]
+fn a_read_after_a_coalescing_condition_is_narrowed_as_typescript_narrows_it() {
+    // The pin reads `p` as `null` where `p ?? false` is false (its flow
+    // walk takes `??` in a condition as `||` and narrows the left operand
+    // by whether it is nullish), though JavaScript takes that branch for
+    // `0` too. The read has the checker's type: row
+    // `coalesce-condition-narrowing`, `Proposed`, records the program and
+    // what it does at run time.
+    let source = "function f(p: number | null): number {\n  if (p ?? false) {\n    return 1;\n  } else {\n    if (p) {\n      return 4;\n    }\n    return 2;\n  }\n}\n";
+    assert_eq!(narrowed_types(&lowered(source), "p"), [Type::Null]);
+}
+
+const KIT: &str = "@acme/state";
+
+fn kit_name(name: &str) -> MangledName {
+    submilli_front_end::mangle::package_symbol(KIT, name)
+}
+
+/// `@acme/state`: a `const` and a `let`, each a number or `null`.
+fn state() -> PackageDeclaration {
+    let mut declaration = PackageDeclaration::with_package(KIT);
+    let value = |name: &str, kind: ValueKind| {
+        (
+            name.to_string(),
+            ValueSymbol {
+                name: name.to_string(),
+                mangled_name: kit_name(name),
+                declaration_span: Span::at(FileId(0)),
+                kind,
+            },
+        )
+    };
+    declaration.values.extend([
+        value(
+            "fixed",
+            ValueKind::Const {
+                ty: nullable(Type::Number),
+                doc: None,
+            },
+        ),
+        value(
+            "level",
+            ValueKind::Let {
+                ty: nullable(Type::Number),
+                doc: None,
+            },
+        ),
+    ]);
+    declaration
+}
+
+/// The typed AST and the diagnostics of `source` inferred with the
+/// runtime's declarations and `@acme/state`.
+fn with_state(source: &str) -> (TypedAst, Vec<Diagnostic>) {
+    let (tree, diagnostics) = SyntaxTree::parse(source, FILE).unwrap();
+    assert_eq!(diagnostics, []);
+    let all: Vec<PackageDeclaration> = runtime().into_iter().chain([state()]).collect();
+    let refs: Vec<&PackageDeclaration> = all.iter().collect();
+    infer_with_transitive_checked(source, "main", &tree, &refs, &[]).unwrap()
+}
+
+#[test]
+fn a_value_of_a_package_is_narrowed_by_its_mangled_name() {
+    // A `const` and a `let`, by a namespace's member and by a named
+    // import.
+    for (import, read, value) in [
+        (
+            "import * as state from \"@acme/state\";\n",
+            "state.fixed",
+            "fixed",
+        ),
+        ("import { fixed } from \"@acme/state\";\n", "fixed", "fixed"),
+        (
+            "import * as state from \"@acme/state\";\n",
+            "state.level",
+            "level",
+        ),
+        ("import { level } from \"@acme/state\";\n", "level", "level"),
+    ] {
+        let source = format!(
+            "{import}function f(): number {{\n  if ({read} !== null) {{\n    return {read};\n  }}\n  return 0;\n}}\n"
+        );
+        let (typed_ast, diagnostics) = with_state(&source);
+        assert_eq!(diagnostics, [], "{read}");
+        let reads = narrowed_reads(&typed_ast);
+        let [narrowed] = reads.as_slice() else {
+            panic!("{reads:#?}");
+        };
+        assert_eq!(
+            *narrowed.path,
+            ReferencePath::root(BindingId::Global(kit_name(value)))
+        );
+        assert!(matches!(
+            &narrowed.source.kind,
+            TypedExprKind::GlobalRef { mangled, .. } if *mangled == kit_name(value)
+        ));
+        assert_eq!(narrowed.source.ty, nullable(Type::Number));
+        assert_eq!(narrowed.node.ty, Type::Number);
+        assert_eq!(narrowed.node.span, last_span(&source, read));
+    }
+}
+
+#[test]
+fn a_narrowed_read_to_a_type_outside_the_subset_is_that_types_error() {
+    let source = "function f(x: unknown): number {\n  if (typeof x === \"symbol\") {\n    const y = x;\n  }\n  return 0;\n}\n";
+    assert_eq!(messages(source), [not_lowered_message("the type `symbol`")]);
+    // TypeScript's `Function`, which `typeof x === \"function\"` narrows
+    // an `unknown` to, is a type the lowering has not (row
+    // `no-function-type`).
+    let source = "function f(x: unknown): number {\n  if (typeof x === \"function\") {\n    const g = x;\n  }\n  return 0;\n}\n";
+    assert_eq!(
+        messages(source),
+        [not_lowered_message("the type `Function`")]
+    );
+    // A read narrowed to `never` is one of no value.
+    let source = "function f(x: string): number {\n  if (typeof x === \"string\") {\n    return 1;\n  }\n  const rest: never = x;\n  return rest;\n}\n";
+    let typed_ast = lowered(source);
+    let types: Vec<Type> = narrowed_reads(&typed_ast)
+        .iter()
+        .map(|read| read.node.ty.clone())
+        .collect();
+    assert_eq!(types, [Type::Never]);
+}
+
+/// The condition of the one `if` or `while` of `typed_ast`.
+fn condition(typed_ast: &TypedAst) -> &TypedExpr {
+    let mut conditions = Vec::new();
+    for index in 0..typed_ast.stmts_len() {
+        let id = submilli_front_end::StmtId(u32::try_from(index).unwrap());
+        match &typed_ast.try_stmt(id).unwrap().kind {
+            TypedStmtKind::If { condition, .. } | TypedStmtKind::While { condition, .. } => {
+                conditions.push(typed_ast.try_expr(*condition).unwrap());
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(conditions.len(), 1);
+    conditions.remove(0)
+}
+
+#[test]
+fn a_condition_is_a_value_of_any_type() {
+    let array = Type::Array(Box::new(Type::String));
+    for (declared, ty) in [
+        ("null", Type::Null),
+        ("undefined", Type::Undefined),
+        (
+            "string | number | null",
+            Type::union(vec![Type::String, Type::Number, Type::Null]),
+        ),
+        ("unknown", Type::Unknown),
+        ("string[]", array.clone()),
+        (
+            "string[] | undefined",
+            Type::union(vec![array, Type::Undefined]),
+        ),
+        ("bigint", Type::BigInt),
+        (
+            "0 | \"\"",
+            Type::union(vec![
+                Type::NumberLiteral(LiteralF64(0.0)),
+                Type::StringLiteral(String::new()),
+            ]),
+        ),
+    ] {
+        for statement in ["if", "while"] {
+            let source = format!(
+                "function f(x: {declared}): number {{\n  {statement} (x) {{\n    return 1;\n  }}\n  return 0;\n}}\n"
+            );
+            let typed_ast = lowered(&source);
+            let condition = condition(&typed_ast);
+            assert!(
+                matches!(condition.kind, TypedExprKind::LocalRef { .. }),
+                "{declared}"
+            );
+            assert_eq!(condition.ty, ty, "{declared}");
+        }
+    }
+    // A type parameter's value and an enum's.
+    let typed_ast =
+        lowered("function f<T>(x: T): number {\n  if (x) {\n    return 1;\n  }\n  return 0;\n}\n");
+    assert_eq!(condition(&typed_ast).ty, Type::TypeVar("T".to_string()));
+    lowered(
+        "enum E {\n  A,\n  B,\n}\nfunction f(x: E): number {\n  while (x) {\n    return 1;\n  }\n  return 0;\n}\n",
+    );
+}
+
+/// The value the one function of `typed_ast` returns.
+fn returned(typed_ast: &TypedAst) -> &TypedExpr {
+    let mut values = Vec::new();
+    for index in 0..typed_ast.stmts_len() {
+        let id = submilli_front_end::StmtId(u32::try_from(index).unwrap());
+        if let TypedStmtKind::Return(Some(value)) = &typed_ast.try_stmt(id).unwrap().kind {
+            values.push(typed_ast.try_expr(*value).unwrap());
+        }
+    }
+    assert_eq!(values.len(), 1);
+    values.remove(0)
+}
+
+#[test]
+fn the_operators_of_truth_and_equality_take_values_of_any_type() {
+    let operand = |typed_ast: &TypedAst, id: ExprId| typed_ast.try_expr(id).unwrap().ty.clone();
+    // `!`: a boolean of a value of any type.
+    for (declared, ty) in [
+        ("string", Type::Boolean),
+        ("number | null", Type::Boolean),
+        ("unknown", Type::Boolean),
+        // The checker knows an array's truth.
+        ("string[]", Type::BooleanLiteral(false)),
+    ] {
+        let typed_ast = lowered(&format!(
+            "function f(x: {declared}): boolean {{\n  return !x;\n}}\n"
+        ));
+        let value = returned(&typed_ast);
+        assert!(
+            matches!(value.kind, TypedExprKind::Unary { op: UnOp::Not, .. }),
+            "{declared}"
+        );
+        assert_eq!(value.ty, ty, "{declared}");
+    }
+    // `&&` and `||` give one of their operands: the type is the
+    // checker's.
+    let typed_ast =
+        lowered("function f(a: string, b: number): string | number {\n  return a && b;\n}\n");
+    let value = returned(&typed_ast);
+    let TypedExprKind::Binary {
+        op: BinOp::And,
+        lhs,
+        rhs,
+    } = &value.kind
+    else {
+        panic!("{value:?}");
+    };
+    assert_eq!(operand(&typed_ast, *lhs), Type::String);
+    assert_eq!(operand(&typed_ast, *rhs), Type::Number);
+    assert_eq!(
+        value.ty,
+        Type::union(vec![Type::StringLiteral(String::new()), Type::Number])
+    );
+    let typed_ast =
+        lowered("function f(a: string | null, b: string): string {\n  return a || b;\n}\n");
+    let value = returned(&typed_ast);
+    assert!(matches!(
+        value.kind,
+        TypedExprKind::Binary { op: BinOp::Or, .. }
+    ));
+    assert_eq!(value.ty, Type::String);
+    // `===` and `!==` compare two values of any types the checker
+    // compares.
+    for (params, comparison, op) in [
+        ("a: unknown, b: unknown", "a === b", BinOp::Eq),
+        ("a: string | null, b: null", "a !== b", BinOp::NotEq),
+        ("a: string[], b: string[]", "a === b", BinOp::Eq),
+        (
+            "a: string | number, b: number | boolean",
+            "a === b",
+            BinOp::Eq,
+        ),
+        ("a: () => number, b: () => number", "a !== b", BinOp::NotEq),
+        ("a: number | undefined", "a === undefined", BinOp::Eq),
+    ] {
+        let typed_ast = lowered(&format!(
+            "function f({params}): boolean {{\n  return {comparison};\n}}\n"
+        ));
+        let value = returned(&typed_ast);
+        assert!(
+            matches!(&value.kind, TypedExprKind::Binary { op: found, .. } if *found == op),
+            "{comparison}"
+        );
+        assert_eq!(value.ty, Type::Boolean, "{comparison}");
+    }
+    // `==` and `!=` wait for the operator's rows (PRF-003).
+    for (comparison, operator) in [("a == null", "=="), ("a != null", "!=")] {
+        let source =
+            format!("function f(a: string | null): boolean {{\n  return {comparison};\n}}\n");
+        assert_eq!(
+            messages(&source),
+            [not_lowered_message(&format!("the operator `{operator}`"))]
+        );
+    }
+}
+
+#[test]
+fn an_operator_whose_right_operand_typescript_leaves_out_is_its_left_operand() {
+    // TypeScript gives `a ?? b` its left operand's type where the left is
+    // never nullish, `a || b` where it is never falsy and `a && b` where
+    // it is never truthy: the right operand is no part of the type, and
+    // the expression is its left operand, the node there is with its own
+    // span (at `at` in the expression).
+    for (params, check, expression, at, ty) in [
+        ("s: string | null", "s === null", "s ?? 5", 0, Type::String),
+        ("b: boolean", "!b", "b || 5", 0, Type::BooleanLiteral(true)),
+        (
+            "s: string",
+            "s !== \"t\"",
+            "s || 7",
+            0,
+            Type::StringLiteral("t".to_string()),
+        ),
+        (
+            "n: number | null",
+            "n !== null",
+            "n && \"x\"",
+            0,
+            Type::Null,
+        ),
+        // A left operand in parentheses.
+        (
+            "s: string | null",
+            "s === null",
+            "(s) ?? 5",
+            1,
+            Type::String,
+        ),
+    ] {
+        let source = format!(
+            "function f({params}): number {{\n  if ({check}) {{\n    return 0;\n  }}\n  const t = {expression};\n  return 1;\n}}\n"
+        );
+        let typed_ast = lowered(&source);
+        let whole = last_span(&source, expression);
+        let left = Span::new(FILE, whole.start + at, whole.start + at + 1).unwrap();
+        let value = only(&typed_ast, |expr| {
+            (expr.span == left && matches!(expr.kind, TypedExprKind::Narrowed { .. }))
+                .then_some(expr)
+        });
+        assert_eq!(value.ty, ty, "{expression}");
+        // No node has the whole expression's span.
+        assert!(
+            expressions(&typed_ast)
+                .iter()
+                .all(|expr| expr.span != whole),
+            "{expression}"
+        );
+        // Neither the operator nor its right operand is in the tree.
+        assert!(
+            !expressions(&typed_ast).iter().any(|expr| match &expr.kind {
+                TypedExprKind::Binary {
+                    op: BinOp::And | BinOp::Or,
+                    ..
+                }
+                | TypedExprKind::NullishCoalesce { .. }
+                | TypedExprKind::Number(5.0 | 7.0) => true,
+                TypedExprKind::String(text) => text == "x",
+                _ => false,
+            }),
+            "{expression}"
+        );
+    }
+    // A left operand that is no read: a literal's `false`.
+    let source = "function f(): number {\n  const off = false;\n  const t = off && 7;\n  return t ? 1 : 2;\n}\n";
+    let typed_ast = lowered(source);
+    assert!(
+        !expressions(&typed_ast)
+            .iter()
+            .any(|expr| matches!(expr.kind, TypedExprKind::Binary { .. }))
+    );
+    // Where the left operand may give way to the right one, both are in
+    // the node: a string may be empty, a `number | null` may be `null`.
+    let source = "function f(s: string, n: number | null): number {\n  const a = s || 7;\n  const b = n ?? 7;\n  const c = s && 7;\n  return 1;\n}\n";
+    let typed_ast = lowered(source);
+    let nodes: Vec<&str> = expressions(&typed_ast)
+        .iter()
+        .filter_map(|expr| match expr.kind {
+            TypedExprKind::Binary { op: BinOp::Or, .. } => Some("||"),
+            TypedExprKind::Binary { op: BinOp::And, .. } => Some("&&"),
+            TypedExprKind::NullishCoalesce { .. } => Some("??"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(nodes, ["||", "??", "&&"]);
+    // A chain of them as long as its author made it is one read: the
+    // tree has no level for an operator that is its left operand, and the
+    // walk counts none.
+    let chain = |terms: usize| {
+        format!(
+            "function f(b: boolean): boolean {{\n  if (!b) {{\n    return false;\n  }}\n  return b{};\n}}\n",
+            " || b".repeat(terms)
+        )
+    };
+    let typed_ast = lowered(&chain(1200));
+    assert!(
+        expressions(&typed_ast)
+            .iter()
+            .all(|expr| !matches!(expr.kind, TypedExprKind::Binary { op: BinOp::Or, .. }))
+    );
+    // A call that is such a left operand is the call's own node: its
+    // authored arguments (it packs a rest parameter's) are under its span.
+    let source = "function f(p: \"a\" | \"b\"): string {\n  return p.concat(\"q\") ?? \"d\";\n}\n";
+    let typed_ast = lowered(source);
+    let call = last_span(source, "p.concat(\"q\")");
+    assert_eq!(returned(&typed_ast).span, call);
+    assert_eq!(
+        typed_ast.authored_arguments.keys().collect::<Vec<_>>(),
+        [&(call.file.0, call.start, call.end)]
+    );
+}
+
+#[test]
+fn a_conditional_a_coalescing_and_a_non_null_assertion_are_their_nodes() {
+    let typed_ast = lowered(
+        "function f(c: boolean, a: string, b: number): string | number {\n  return c ? a : b;\n}\n",
+    );
+    let value = returned(&typed_ast);
+    let TypedExprKind::Ternary { cond, then_, else_ } = &value.kind else {
+        panic!("{value:?}");
+    };
+    let ty = |id: &ExprId| typed_ast.try_expr(*id).unwrap().ty.clone();
+    assert_eq!(
+        (ty(cond), ty(then_), ty(else_)),
+        (Type::Boolean, Type::String, Type::Number)
+    );
+    assert_eq!(value.ty, Type::union(vec![Type::String, Type::Number]));
+    // Each of the three is lowered: a construct refused in one hides none
+    // in another.
+    let source = "function f(c: boolean): number {\n  return (c as boolean) ? (1 as number) : (2 as number);\n}\n";
+    assert_eq!(
+        messages(source),
+        vec![not_lowered_message("an `AsExpression`"); 3]
+    );
+    let typed_ast = lowered(
+        "function f(a: number | null | undefined, b: number): number {\n  return a ?? b;\n}\n",
+    );
+    let value = returned(&typed_ast);
+    let TypedExprKind::NullishCoalesce { lhs, rhs } = &value.kind else {
+        panic!("{value:?}");
+    };
+    let ty = |id: &ExprId| typed_ast.try_expr(*id).unwrap().ty.clone();
+    assert_eq!(
+        ty(lhs),
+        Type::union(vec![Type::Number, Type::Null, Type::Undefined])
+    );
+    assert_eq!(ty(rhs), Type::Number);
+    assert_eq!(value.ty, Type::Number);
+    // The node's type is its own, not its right operand's.
+    let typed_ast =
+        lowered("function f(s: string | null): string | number {\n  return s ?? 5;\n}\n");
+    assert_eq!(
+        returned(&typed_ast).ty,
+        Type::union(vec![Type::String, Type::NumberLiteral(LiteralF64(5.0))])
+    );
+    // A left operand that may be `undefined` and not `null`, or `null` and
+    // not `undefined`, takes its right operand too.
+    for absent in ["undefined", "null"] {
+        let typed_ast = lowered(&format!(
+            "function f(a: number | {absent}, b: number): number {{\n  return a ?? b;\n}}\n"
+        ));
+        assert!(
+            matches!(
+                returned(&typed_ast).kind,
+                TypedExprKind::NullishCoalesce { .. }
+            ),
+            "{absent}"
+        );
+    }
+    let source = "function f(a: number | null): number {\n  return (a as number | null) ?? (2 as number);\n}\n";
+    assert_eq!(
+        messages(source),
+        vec![not_lowered_message("an `AsExpression`"); 2]
+    );
+    // `x!`: the value, checked at run time (row `non-null`, O-42), of
+    // the type without `null` and `undefined`.
+    let typed_ast = lowered("function f(a: string | null): string {\n  return a!;\n}\n");
+    let value = returned(&typed_ast);
+    let TypedExprKind::NonNullAssert { value: asserted } = &value.kind else {
+        panic!("{value:?}");
+    };
+    assert_eq!(
+        typed_ast.try_expr(*asserted).unwrap().ty,
+        nullable(Type::String)
+    );
+    assert_eq!(value.ty, Type::String);
+}
+
+#[test]
+fn typeof_beside_a_tag_is_a_test_of_the_operand() {
+    for (tag, kind) in [
+        ("undefined", TypeofTagKind::Undefined),
+        ("bigint", TypeofTagKind::BigInt),
+        ("number", TypeofTagKind::Number),
+        ("string", TypeofTagKind::String),
+        ("boolean", TypeofTagKind::Boolean),
+        ("object", TypeofTagKind::Object),
+        ("function", TypeofTagKind::Function),
+    ] {
+        // Either side first, in parentheses or not, the tag a string of
+        // either quote.
+        for comparison in [
+            format!("typeof x === \"{tag}\""),
+            format!("\"{tag}\" === typeof x"),
+            format!("(typeof x) === (`{tag}`)"),
+        ] {
+            let source =
+                format!("function f(x: unknown): boolean {{\n  return {comparison};\n}}\n");
+            let typed_ast = lowered(&source);
+            let value = returned(&typed_ast);
+            let TypedExprKind::TypeofTag {
+                value: operand,
+                tag: found,
+            } = &value.kind
+            else {
+                panic!("{comparison}: {value:?}");
+            };
+            assert_eq!(*found, kind, "{comparison}");
+            assert_eq!(value.ty, Type::Boolean, "{comparison}");
+            assert_eq!(value.span, last_span(&source, &comparison), "{comparison}");
+            let operand = typed_ast.try_expr(*operand).unwrap();
+            assert!(matches!(operand.kind, TypedExprKind::LocalRef { .. }));
+            assert_eq!(operand.ty, Type::Unknown);
+        }
+        // `!==` is the test under a `!`.
+        let comparison = format!("typeof x !== \"{tag}\"");
+        let source = format!("function f(x: unknown): boolean {{\n  return {comparison};\n}}\n");
+        let typed_ast = lowered(&source);
+        let value = returned(&typed_ast);
+        let TypedExprKind::Unary {
+            op: UnOp::Not,
+            operand,
+        } = &value.kind
+        else {
+            panic!("{comparison}: {value:?}");
+        };
+        assert_eq!(value.ty, Type::Boolean);
+        let test = typed_ast.try_expr(*operand).unwrap();
+        assert!(
+            matches!(&test.kind, TypedExprKind::TypeofTag { tag: found, .. } if *found == kind),
+            "{comparison}"
+        );
+        assert_eq!(test.ty, Type::Boolean);
+        assert_eq!(test.span, value.span);
+    }
+}
+
+#[test]
+fn a_tag_no_value_has_is_false_after_the_operand() {
+    // TypeScript admits `"symbol"`; the runtime has no symbol.
+    let source = "function f(x: unknown): boolean {\n  return typeof x === \"symbol\";\n}\n";
+    let typed_ast = lowered(source);
+    let value = returned(&typed_ast);
+    let TypedExprKind::EffectThen { effect, result } = &value.kind else {
+        panic!("{value:?}");
+    };
+    assert_eq!(value.ty, Type::Boolean);
+    assert!(matches!(
+        typed_ast.try_expr(*effect).unwrap().kind,
+        TypedExprKind::LocalRef { .. }
+    ));
+    let result = typed_ast.try_expr(*result).unwrap();
+    assert!(matches!(result.kind, TypedExprKind::Boolean(false)));
+    assert_eq!(result.ty, Type::BooleanLiteral(false));
+    // `!==`: its negation.
+    let source = "function f(x: unknown): boolean {\n  return typeof x !== \"symbol\";\n}\n";
+    let typed_ast = lowered(source);
+    let value = returned(&typed_ast);
+    let TypedExprKind::Unary {
+        op: UnOp::Not,
+        operand,
+    } = &value.kind
+    else {
+        panic!("{value:?}");
+    };
+    assert!(matches!(
+        typed_ast.try_expr(*operand).unwrap().kind,
+        TypedExprKind::EffectThen { .. }
+    ));
+}
+
+#[test]
+fn typeof_as_a_value_and_loose_comparisons_of_it_are_not_lowered_yet() {
+    for (body, construct) in [
+        ("return typeof x;", "a `TypeOfExpression`"),
+        // A tag that is no literal.
+        (
+            "const t = \"string\" as string;\n  return typeof x === t ? \"a\" : \"b\";",
+            "an `AsExpression`",
+        ),
+        (
+            "return typeof x == \"string\" ? \"a\" : \"b\";",
+            "the operator `==`",
+        ),
+        (
+            "return typeof x != \"string\" ? \"a\" : \"b\";",
+            "the operator `!=`",
+        ),
+        (
+            "return typeof x < \"string\" ? \"a\" : \"b\";",
+            "a `TypeOfExpression`",
+        ),
+    ] {
+        let source = format!("function f(x: unknown): string {{\n  {body}\n}}\n");
+        assert_eq!(
+            messages(&source).first(),
+            Some(&not_lowered_message(construct)),
+            "{body}"
+        );
+    }
+    // A tag held by a name is no literal: the comparison is one of two
+    // values.
+    let source = "function f(x: unknown, t: \"string\" | \"number\"): boolean {\n  return typeof x === t;\n}\n";
+    assert_eq!(
+        messages(source),
+        [not_lowered_message("a `TypeOfExpression`")]
+    );
+}
+
+#[test]
+fn a_compound_assignment_and_a_call_read_their_narrowed_target_and_callee() {
+    // `x %= 3`: the target's read is narrowed, the write is to the
+    // declared type.
+    let source = "function f(x: number | null): number {\n  if (x !== null) {\n    x %= 3;\n  }\n  return 0;\n}\n";
+    let typed_ast = lowered(source);
+    let reads = narrowed_reads(&typed_ast);
+    let [read] = reads.as_slice() else {
+        panic!("{reads:#?}");
+    };
+    assert_eq!(read.node.ty, Type::Number);
+    let target = (0..typed_ast.stmts_len())
+        .find_map(|index| {
+            let id = submilli_front_end::StmtId(u32::try_from(index).unwrap());
+            match &typed_ast.try_stmt(id).unwrap().kind {
+                TypedStmtKind::AssignLocal {
+                    target_ty,
+                    narrowed_shadow_ty,
+                    value,
+                    ..
+                } => Some((target_ty.clone(), narrowed_shadow_ty.clone(), *value)),
+                _ => None,
+            }
+        })
+        .unwrap();
+    assert_eq!(target.0, nullable(Type::Number));
+    assert_eq!(target.1, None);
+    let TypedExprKind::Binary {
+        op: BinOp::Rem,
+        lhs,
+        ..
+    } = &typed_ast.try_expr(target.2).unwrap().kind
+    else {
+        panic!();
+    };
+    assert!(matches!(
+        typed_ast.try_expr(*lhs).unwrap().kind,
+        TypedExprKind::Narrowed { .. }
+    ));
+    // A function value that is narrowed is called through its narrowed
+    // read.
+    let source = "function f(g: (() => number) | null): number {\n  if (g !== null) {\n    return g();\n  }\n  return 0;\n}\n";
+    let typed_ast = lowered(source);
+    let callee = only(&typed_ast, |expr| match &expr.kind {
+        TypedExprKind::CallClosure { callee, args } => {
+            assert!(args.is_empty());
+            Some(typed_ast.try_expr(*callee).unwrap())
+        }
+        _ => None,
+    });
+    assert!(matches!(callee.kind, TypedExprKind::Narrowed { .. }));
+    assert!(matches!(callee.ty, Type::Function { .. }));
+    assert_eq!(callee.span, last_span(source, "g();").with_len(1));
+}
+
+trait WithLen {
+    fn with_len(self, len: u32) -> Self;
+}
+
+impl WithLen for Span {
+    fn with_len(self, len: u32) -> Self {
+        Span::new(self.file, self.start, self.start + len).unwrap()
+    }
+}
+
+const TOO_TALL: &str = "lowered expression nesting exceeds the compiler limit of 1024 levels";
+
+#[test]
+fn a_level_is_left_after_the_node_that_entered_it() {
+    // More narrowed reads, operands TypeScript leaves out and negated
+    // `typeof` tests in a row than the tree may be tall: each level a
+    // node enters is left after it, so a function of them lowers.
+    for (params, before, statement) in [
+        (
+            "x: number | null",
+            "  if (x === null) {\n    return 0;\n  }\n",
+            "n = n + x;",
+        ),
+        ("x: number", "", "n = n + (x ?? 1);"),
+        ("u: unknown", "", "n = typeof u !== \"string\" ? n : 0;"),
+    ] {
+        let source = format!(
+            "function f({params}): number {{\n  let n = 0;\n{before}{}  return n;\n}}\n",
+            format!("  {statement}\n").repeat(1100)
+        );
+        assert!(messages(&source).is_empty(), "{statement}");
+    }
+}
+
+#[test]
+fn a_chain_of_400_000_operators_ends_at_the_trees_height() {
+    // The checker checks a chain of operators by a loop, and the typed
+    // facts follow it with a frame an operator: the chain is as long as
+    // its author made it, and the lowering then meets the tree's height.
+    // (The base gives the same limit.)
+    let source = format!(
+        "function f(): number {{\n  return 1{};\n}}\n",
+        " + 1".repeat(400_000)
+    );
+    assert_eq!(limit_of(&source), TOO_TALL);
+}
+
+/// The limit `source` fails with.
+fn limit_of(source: &str) -> String {
+    let failure = typecheck_checked(source, FILE).unwrap_err();
+    match failure.fatal {
+        Some(CompilerFailure::Limit { message, .. }) => message,
+        other => panic!("{other:?} {:?}", failure.diagnostics),
+    }
+}
+
+/// `0 + (0 + (… inner))` with `levels` additions in a function's last
+/// `return`, after `before`: `inner` is at level `levels + 3` of the typed
+/// tree.
+fn nested(header: &str, before: &str, levels: usize, inner: &str) -> String {
+    format!(
+        "{header} {{\n  {before}\n  return {}{inner}{};\n}}\n",
+        "0 + (".repeat(levels),
+        ")".repeat(levels)
+    )
+}
+
+#[test]
+fn each_level_a_narrowing_or_a_condition_adds_counts_to_the_trees_height() {
+    // A plain read is at its node's level.
+    let plain = "function f(x: number): number";
+    lowered(&nested(plain, "", 1021, "x"));
+    assert_eq!(limit_of(&nested(plain, "", 1022, "x")), TOO_TALL);
+    // A narrowed read's source and binding are a level below it.
+    let narrowed = "function f(x: number | null): number";
+    let check = "if (x === null) {\n    return 0;\n  }";
+    lowered(&nested(narrowed, check, 1020, "x"));
+    assert_eq!(limit_of(&nested(narrowed, check, 1021, "x")), TOO_TALL);
+    // An operand of `? :`, of `??` and of `!` (the postfix one) is a
+    // level below its node.
+    let flags = "function f(c: boolean, n: number | null): number";
+    for inner in ["(c ? 1 : 2)", "(n ?? 1)", "n!"] {
+        lowered(&nested(flags, "", 1020, inner));
+        assert_eq!(
+            limit_of(&nested(flags, "", 1021, inner)),
+            TOO_TALL,
+            "{inner}"
+        );
+    }
+    // A `typeof` test's operand is a level below it, the test a level
+    // below its negation, and the `false` of a tag no value has a level
+    // below its node.
+    let unknown = "function f(x: unknown): number";
+    for (levels, test) in [
+        (1019, "typeof x === \"string\""),
+        (1018, "typeof x !== \"string\""),
+        (1019, "typeof x === \"symbol\""),
+        (1018, "typeof x !== \"symbol\""),
+    ] {
+        let inner = format!("({test} ? 1 : 2)");
+        lowered(&nested(unknown, "", levels, &inner));
+        assert_eq!(
+            limit_of(&nested(unknown, "", levels + 1, &inner)),
+            TOO_TALL,
+            "{test}"
+        );
+    }
+}

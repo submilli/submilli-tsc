@@ -22,10 +22,13 @@
 //! the structural types, the interfaces, classes, enums and aliases of the
 //! global scope with their type arguments, and a type parameter's
 //! operators, with the runtime test of each (`interfaces`,
-//! `runtime_tests`) and the shapes of a declaration's types. Everything
-//! else, and every read the checker narrowed, is a lowering error at the
-//! construct (STC0025, row `not-lowered`, D-157). A package's statements are each STC0025 until
-//! INT-007 lowers a package (D-154). Every produced tree passes the
+//! `runtime_tests`) and the shapes of a declaration's types. INT-006
+//! lowers the reads the checker narrowed (`narrowing`: each a `Narrowed`
+//! around the plain read, D-228) and the conditions and operators that
+//! take a value of any type (`conditions`; D-227 leaves the rest of the
+//! language to INT-019 to INT-025). Everything else is a lowering error
+//! at the construct (STC0025, row `not-lowered`, D-157). A package's
+//! statements are each STC0025 until INT-007 lowers a package (D-154). Every produced tree passes the
 //! validator (`validate`) before it is returned. The lowering keeps two
 //! limits of its own, which are the contract's measures of a typed AST:
 //! the tree's height and the size of its types bound the lowering's and
@@ -52,12 +55,14 @@
 )]
 
 mod calls;
+mod conditions;
 mod declarations;
 mod declared;
 mod expressions;
 mod interfaces;
 mod members;
 mod named;
+mod narrowing;
 mod operators;
 mod runtime_tests;
 mod script;
@@ -120,6 +125,29 @@ pub(crate) fn lower(
             let ast = pool.program().ast();
             let library = declared::Library::new(pool.program(), scope);
             let checker = pool.checker();
+            if !checker.typed_facts().is_settled() {
+                return Err(CompilerFailure::Internal {
+                    stage: CompilerStage::Infer,
+                    span: None,
+                    message: "lowering: a check of an expression never ended".to_string(),
+                });
+            }
+            // The audit of the typed facts (D-230), which keeps something
+            // to find with the checker's `test-support` only: every test
+            // that lowers holds its program to it.
+            if let Some(mixed) = checker.typed_facts().mixed_record() {
+                return Err(CompilerFailure::Internal {
+                    stage: CompilerStage::Infer,
+                    span: None,
+                    message: format!(
+                        "lowering: the record of the expression at {}..{} is of another check than its operand's at {}..{}",
+                        mixed.node.pos(ast),
+                        mixed.node.end(ast),
+                        mixed.operand.pos(ast),
+                        mixed.operand.end(ast),
+                    ),
+                });
+            }
             let lowered = script::lower_script(ast, checker, files, library, root, package_name)?;
             Ok(match lowered {
                 Ok((typed_ast, externals)) => {

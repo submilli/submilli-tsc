@@ -4,8 +4,8 @@
 // different values (CD-013, `more_indexes`), and an interface with both,
 // in the signatures of functions held as values and called through a
 // generic function. (No construct the lowering accepts yet makes a value
-// of such a type: an object literal, `!` and `o[k]` are INT-006's; the
-// typed AST is tested in `tests/lowering_types.rs`.)
+// of such a type: an object literal and `o[k]` are INT-019's; the typed
+// AST is tested in `tests/lowering_types.rs`.)
 interface Table {
   [name: string]: string | number | undefined;
   [index: number]: string | undefined;

@@ -20,15 +20,17 @@
 //! which it equals (a bound holds no `null` or `undefined`).
 //!
 //! A read has the type the checker gives the member it reads (the
-//! declaration's, at the receiver's type arguments); one the checker
-//! typed otherwise (a narrowing) is outside the subset, as a narrowed
-//! read of a script's binding is (D-157).
+//! declaration's, at the receiver's type arguments). A read of a value
+//! that the checker narrowed is the read behind a `Narrowed`, as a
+//! narrowed read of a script's binding is (`narrowing`, INT-006); a
+//! narrowed property is INT-019's.
 
 use submilli_front_end::typed_ast::{TypedChainPart, TypedExprKind};
 use submilli_front_end::{Dispatch, Type, TypeKind, TypeSymbol, ValueKind, ValueSymbol};
 
 use super::declared::{InterfaceMember, Kept, MemberKind, TypeDeclaration};
 use super::script::{Lowerer, Step};
+use submilli_front_end::narrowing::BindingId;
 use submilli_front_end::types::{EnumValue, LiteralF64};
 
 use crate::prelude::{
@@ -71,9 +73,37 @@ impl<'l> Lowerer<'l, '_> {
         else {
             return Err(self.refuse_reference(node));
         };
-        let ty = self.declared_read_type(node, symbol)?;
+        self.lower_value_read(node, node, symbol, value, declared)
+    }
+
+    /// The read `node` of the `let` or `const` `value` of the global
+    /// scope, declared of the type `declared`, which resolved to `symbol`
+    /// and is named by `name`: a `GlobalRef` at the value's type, or,
+    /// where the checker narrowed the read, the `Narrowed` around it
+    /// (`narrowing`).
+    fn lower_value_read(
+        &mut self,
+        node: Node,
+        name: Node,
+        symbol: SymbolId,
+        value: &'l ValueSymbol,
+        declared: &'l Type,
+    ) -> Step<(TypedExprKind, Type)> {
+        let recorded = self
+            .checker
+            .typed_facts()
+            .expression(node)
+            .map(|facts| facts.ty);
+        let checked = self.checker.get_type_of_symbol(symbol);
+        let narrowed = recorded.filter(|recorded| *recorded != checked);
+        let ty = match narrowed {
+            None => self.recorded_type(node)?,
+            Some(_) => self.lower_type_at(checked, node)?,
+        };
         let ty = self.value_type(node, declared, ty)?;
-        self.global_reference(value, node, ty)
+        let (read, ty) = self.global_reference(value, name, ty)?;
+        let root = BindingId::Global(value.mangled_name.clone());
+        self.narrowed_read(node, read, ty, narrowed, root)
     }
 
     /// The `GlobalRef` of the value `value` of the global scope, named by
@@ -115,6 +145,10 @@ impl<'l> Lowerer<'l, '_> {
         // is a defence: a private name is a class's, which the lowering
         // refuses at its declaration.)
         let Some(member) = member.filter(|_| name.kind(ast) == SyntaxKind::Identifier) else {
+            // A member of a value the checker reads as `never` is none.
+            if self.is_never(left) {
+                return Err(self.refuse_of_never(node, left, "a member"));
+            }
             return Err(self.refuse_kind(node));
         };
         if node.question_dot_token(ast).is_some() {
@@ -136,12 +170,10 @@ impl<'l> Lowerer<'l, '_> {
             else {
                 return Err(self.refuse_member(node, "the reference to"));
             };
-            let ty = self.declared_read_type(node, member)?;
-            let ty = self.value_type(node, declared, ty)?;
-            return self.global_reference(value, name, ty);
+            return self.lower_value_read(node, name, member, value, declared);
         }
         // A member that is not one interface's own for every value of the
-        // receiver is decided by the value (INT-006), but one the
+        // receiver is decided by the value (INT-019), but one the
         // receiver's interface inherits from a base that is no interface.
         let found = match self.member_not_of_one_interface(left, member) {
             None => self
@@ -157,7 +189,7 @@ impl<'l> Lowerer<'l, '_> {
                 owner,
                 kind: MemberKind::Property(_),
             }) => self.lower_interface_property(node, member, owner),
-            // A method is called, not read (INT-006 lowers a bound method).
+            // A method is called, not read (INT-021 lowers a bound method).
             Some(InterfaceMember {
                 kind: MemberKind::Method(..),
                 ..
@@ -166,7 +198,7 @@ impl<'l> Lowerer<'l, '_> {
             None if self.intrinsic(member).is_some() => {
                 Err(self.refuse_member(node, "the reference to"))
             }
-            // A member of the script's own types (INT-006).
+            // A member of the script's own types (INT-019).
             None => Err(self.refuse_kind(node)),
         }
     }
@@ -354,7 +386,7 @@ impl<'l> Lowerer<'l, '_> {
     /// an interface) or of a class is the object's own, and a member that
     /// more than one interface declares (an intersection's) is none's
     /// alone: what
-    /// TypeScript reads there is decided by the value, and INT-006 lowers
+    /// TypeScript reads there is decided by the value, and INT-019 lowers
     /// it. A member that no interface declares is the caller's to refuse.
     pub(super) fn member_not_of_one_interface(
         &mut self,
@@ -489,7 +521,7 @@ impl<'l> Lowerer<'l, '_> {
 
     /// The refusal of `node`, a member that is not one interface's own
     /// for every value of the receiver (or a call of one, see
-    /// [`Self::member_not_of_one_interface`]), which INT-006 lowers.
+    /// [`Self::member_not_of_one_interface`]), which INT-019 lowers.
     pub(super) fn refuse_member_not_of_one_interface(
         &mut self,
         node: Node,
@@ -520,7 +552,7 @@ impl<'l> Lowerer<'l, '_> {
     /// A property of an interface of static dispatch is a constant, which
     /// no part of a chain reads (the contract's `InterfaceProperty` part
     /// names a getter): it is the plain read `x.p`, which the chain
-    /// equals for the same reason. Any other `?.` is INT-006's.
+    /// equals for the same reason. Any other `?.` is INT-023's.
     fn lower_constraint_chain(
         &mut self,
         node: Node,
@@ -615,9 +647,10 @@ impl<'l> Lowerer<'l, '_> {
         Ok((TypedExprKind::OptionalChain { base, parts }, result_ty))
     }
 
-    /// The type of the read `node` of `symbol`, which the checker
-    /// recorded. A read the checker typed otherwise than the symbol is
-    /// narrowed, and outside the subset (D-157).
+    /// The type of the read `node` of the property `symbol`, which the
+    /// checker recorded. A read the checker typed otherwise than the
+    /// symbol is narrowed: a narrowed property comes with the reads of
+    /// fields and elements (INT-019).
     fn declared_read_type(&mut self, node: Node, symbol: SymbolId) -> Step<Type> {
         let recorded = self
             .checker
@@ -669,7 +702,7 @@ impl<'l> Lowerer<'l, '_> {
 
     /// The source text of `node`, from its first token, shortened
     /// ([`shortened`]) for a message.
-    fn source_text(&self, node: Node) -> String {
+    pub(super) fn source_text(&self, node: Node) -> String {
         let text = crate::frontend::diagnosticwriter::FileLike::Source(self.root).text(self.ast);
         usize::try_from(self.token_start(node))
             .ok()
