@@ -47,9 +47,31 @@ use submilli_front_end::typed_ast::{
     TypedStmtKind, TypedTypeDecl,
 };
 use submilli_front_end::types::{EnumValue, LiteralF64};
-use submilli_front_end::{ExprId, MangledName, Shape, StmtId, Type, TypedAst, mangle};
+use submilli_front_end::{
+    ExprId, MangledName, Member, MemberKey, Shape, StmtId, Type, TypedAst, mangle,
+};
 
 use super::script::MAX_TYPED_HEIGHT;
+
+/// The member an interface call goes through, owned: upstream's
+/// `MemberKey`, by which a method named `@call` and the call signature are
+/// two keys.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum MethodKey {
+    Named(String),
+    Call,
+    Construct,
+}
+
+impl From<MemberKey<'_>> for MethodKey {
+    fn from(key: MemberKey<'_>) -> Self {
+        match key {
+            MemberKey::Named(name) => MethodKey::Named(name.to_string()),
+            MemberKey::Call => MethodKey::Call,
+            MemberKey::Construct => MethodKey::Construct,
+        }
+    }
+}
 
 /// What a tree names outside itself: the values, functions, methods and
 /// properties of the global scope the lowering read from their
@@ -60,8 +82,8 @@ use super::script::MAX_TYPED_HEIGHT;
 pub(super) struct Externals {
     pub(super) values: BTreeSet<MangledName>,
     pub(super) functions: BTreeMap<MangledName, BTreeSet<Arity>>,
-    /// By declaring interface and method name.
-    pub(super) methods: BTreeMap<(MangledName, String), BTreeSet<Arity>>,
+    /// By declaring interface and member.
+    pub(super) methods: BTreeMap<(MangledName, MethodKey), BTreeSet<Arity>>,
     /// The properties read through a getter, by declaring interface and
     /// name.
     pub(super) properties: BTreeSet<(MangledName, String)>,
@@ -350,6 +372,7 @@ fn declares_what_it_names(typed_ast: &TypedAst) -> Result<(), CompilerFailure> {
             FieldNarrowingTest::Shape(shape) => pending.push(shape),
             FieldNarrowingTest::Interface(interface) => {
                 pending.extend(interface.members.values().map(|member| &member.ty));
+                pending.extend(&interface.call);
                 for index in submilli_front_end::stored_index_signatures(
                     &interface.index,
                     &interface.more_indexes,
@@ -387,6 +410,18 @@ fn declares_what_it_names(typed_ast: &TypedAst) -> Result<(), CompilerFailure> {
                             params,
                             return_type,
                             ..
+                        }
+                        | TypedInterfaceMember::CallSignature {
+                            generics,
+                            params,
+                            return_type,
+                            ..
+                        }
+                        | TypedInterfaceMember::ConstructSignature {
+                            generics,
+                            params,
+                            return_type,
+                            ..
                         } => {
                             pending.extend(generics.constraints.values());
                             pending.extend(params.iter().map(|param| &param.ty));
@@ -404,6 +439,12 @@ fn declares_what_it_names(typed_ast: &TypedAst) -> Result<(), CompilerFailure> {
     while let Some(ty) = pending.pop() {
         if !seen.insert(ty) {
             continue;
+        }
+        // The lowering writes no generic function type yet (INT-021).
+        if matches!(ty, Type::Function { generics, .. } if !generics.is_empty()) {
+            return Err(invalid(
+                "a generic function type, which the lowering does not write",
+            ));
         }
         if let Type::InterfaceRef {
             mangled,
@@ -486,6 +527,18 @@ fn declarations_name_their_own_parameters(typed_ast: &TypedAst) -> Result<(), Co
                     match member {
                         TypedInterfaceMember::Property { ty, .. } => types.push(ty),
                         TypedInterfaceMember::Method {
+                            generics,
+                            params,
+                            return_type,
+                            ..
+                        }
+                        | TypedInterfaceMember::CallSignature {
+                            generics,
+                            params,
+                            return_type,
+                            ..
+                        }
+                        | TypedInterfaceMember::ConstructSignature {
                             generics,
                             params,
                             return_type,
@@ -911,7 +964,16 @@ impl<'t> Validator<'t> {
                 }
                 self.arguments(id, callee.params, args.iter().map(|arg| arg.expr))?;
             }
-            TypedExprKind::CallClosure { callee, args } => {
+            TypedExprKind::CallClosure {
+                callee,
+                args,
+                type_args,
+            } => {
+                // The lowering calls no value of a generic function type
+                // (INT-021).
+                if !type_args.is_empty() {
+                    return Err(invalid("a closure call has type arguments"));
+                }
                 self.expression(*callee, Some(id))?;
                 let callee = self.typed_ast.try_expr(*callee).map_err(arena)?;
                 // A callee typed by an alias's label is the function type
@@ -925,19 +987,19 @@ impl<'t> Validator<'t> {
             TypedExprKind::MethodCall {
                 receiver,
                 iface,
-                name,
+                member,
                 args,
                 type_predicate,
             } => {
                 no_predicate(type_predicate.is_some())?;
                 self.expression_at(*receiver, Some(id), Place::Receiver)?;
-                let arities = self.method(iface, &name.name)?;
+                let arities = self.method(iface, member)?;
                 self.external_arguments(id, arities, args.iter().copied())?;
             }
             TypedExprKind::GenericMethodCall {
                 receiver,
                 iface,
-                name,
+                member,
                 type_args,
                 args,
                 return_cast,
@@ -955,7 +1017,7 @@ impl<'t> Validator<'t> {
                 }
                 result_cast(return_cast.as_ref(), &expression.ty)?;
                 self.expression_at(*receiver, Some(id), Place::Receiver)?;
-                let arities = self.method(iface, &name.name)?;
+                let arities = self.method(iface, member)?;
                 self.external_arguments(id, arities, args.iter().map(|arg| arg.expr))?;
             }
             TypedExprKind::IntrinsicCall { kind, args } => {
@@ -1322,15 +1384,16 @@ impl<'t> Validator<'t> {
         }
     }
 
-    /// What the method `name` of the interface `iface` takes.
+    /// What the method or signature `member` of the interface `iface`
+    /// takes.
     fn method(
         &self,
         iface: &MangledName,
-        name: &str,
+        member: &Member,
     ) -> Result<&'t BTreeSet<Arity>, CompilerFailure> {
         self.externals
             .methods
-            .get(&(iface.clone(), name.to_string()))
+            .get(&(iface.clone(), MethodKey::from(member.key())))
             .ok_or_else(|| invalid("a method call names no method of the global scope"))
     }
 }

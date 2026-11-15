@@ -36,11 +36,10 @@ use submilli_front_end::typed_ast::{
     TypedParam, TypedStringEnumDecl, TypedStringEnumMember, TypedTypeAliasDecl, TypedTypeDecl,
 };
 use submilli_front_end::{
-    Dispatch, GenericParameters, Ident, IndexSignature, MangledName, MethodSig, Param, PropertySig,
-    Span, Type, TypeKind, TypeSymbol, mangle,
+    Dispatch, GenericParameters, Ident, IndexSignature, MangledName, MemberKey, MethodSig, Param,
+    PropertySig, Span, Type, TypeKind, TypeSymbol, mangle,
 };
 
-use super::declared::CALL_MEMBER;
 use super::script::{Lowerer, Step, Stop, present};
 use super::structures::without_undefined;
 use super::types::{Lowered, NotLowered, Outside, Walk};
@@ -396,6 +395,8 @@ impl ScriptTypes {
                     extends: Vec::new(),
                     generics,
                     methods: BTreeMap::new(),
+                    call: None,
+                    construct: None,
                     properties: BTreeMap::new(),
                     index: None,
                     more_indexes: Vec::new(),
@@ -820,6 +821,8 @@ fn script_types_named(script: &ScriptTypes, entry: &TypeSymbol) -> Vec<usize> {
             extends,
             generics,
             methods,
+            call,
+            construct,
             properties,
             index,
             more_indexes,
@@ -831,7 +834,7 @@ fn script_types_named(script: &ScriptTypes, entry: &TypeSymbol) -> Vec<usize> {
             // declarations too: one that extends a refused interface is
             // refused after it (INT-026 validates a tree with refusals).
             roots.extend(extends);
-            for method in methods.values() {
+            for method in methods.values().chain(call).chain(construct) {
                 push_generics(&method.generics, &mut roots);
                 roots.extend(method.params.iter().map(|param| &param.ty));
                 roots.push(&method.ret);
@@ -1500,7 +1503,7 @@ impl Lowerer<'_, '_> {
 
     /// An interface: its members in the order of the source, each of the
     /// checker's type of the member in the declaration (of its own type
-    /// parameters), its call signature as upstream's member `@call`, and
+    /// parameters), its call signature (the entry's `call`, SUB-1524), and
     /// its index signature; dispatched through a vtable, as upstream's
     /// front end binds a user's interface.
     fn build_interface(&mut self, script_type: &ScriptType) -> Step<(TypeSymbol, TypedTypeDecl)> {
@@ -1509,6 +1512,7 @@ impl Lowerer<'_, '_> {
         let generics = self.declared_generics(script_type)?;
         let (extends, heritage) = self.interface_bases(script_type)?;
         let mut methods: BTreeMap<String, MethodSig> = BTreeMap::new();
+        let mut call: Option<MethodSig> = None;
         let mut properties: BTreeMap<String, PropertySig> = BTreeMap::new();
         let mut members = Vec::new();
         let mut first_index = None;
@@ -1518,9 +1522,6 @@ impl Lowerer<'_, '_> {
                     let Some(name) = self.declared_member_name(member) else {
                         return Err(self.refuse_syntax_kind(member));
                     };
-                    if name == CALL_MEMBER {
-                        return Err(self.refuse_call_member_name(member, script_type));
-                    }
                     let symbol = self.checker.get_symbol_of_declaration(member);
                     let declared = self.checker.get_type_of_symbol(symbol);
                     let ty =
@@ -1553,34 +1554,33 @@ impl Lowerer<'_, '_> {
                         },
                     );
                 }
-                SyntaxKind::MethodSignature | SyntaxKind::CallSignature => {
-                    let name = if member.kind(ast) == SyntaxKind::CallSignature {
-                        CALL_MEMBER.to_string()
-                    } else {
-                        let Some(name) = self.declared_member_name(member) else {
-                            return Err(self.refuse_syntax_kind(member));
-                        };
-                        if name == CALL_MEMBER {
-                            return Err(self.refuse_call_member_name(member, script_type));
-                        }
-                        name
+                SyntaxKind::MethodSignature => {
+                    let Some(name) = self.declared_member_name(member) else {
+                        return Err(self.refuse_syntax_kind(member));
                     };
                     if methods.contains_key(&name) {
                         // TypeScript's overloads have no form in the
                         // contract (one signature a method).
-                        let shown = if name == CALL_MEMBER {
-                            "the call signature".to_string()
-                        } else {
-                            format!("`{name}`")
-                        };
                         let construct = format!(
-                            "the overloads of {shown} of the interface `{}`",
+                            "the overloads of `{name}` of the interface `{}`",
                             script_type.name
                         );
                         return Err(self.refuse(member, &construct));
                     }
-                    let (sig, typed) = self.interface_method(member, &name)?;
+                    let (sig, typed) = self.interface_method(member, MemberKey::Named(&name))?;
                     methods.insert(name, sig);
+                    members.push(typed);
+                }
+                SyntaxKind::CallSignature => {
+                    if call.is_some() {
+                        let construct = format!(
+                            "the overloads of the call signature of the interface `{}`",
+                            script_type.name
+                        );
+                        return Err(self.refuse(member, &construct));
+                    }
+                    let (sig, typed) = self.interface_method(member, MemberKey::Call)?;
+                    call = Some(sig);
                     members.push(typed);
                 }
                 SyntaxKind::IndexSignature => {
@@ -1596,7 +1596,13 @@ impl Lowerer<'_, '_> {
         // and methods of a name not present yet, its call signatures after
         // the own ones, and its index signatures of a key not present yet.
         if let Some(heritage) = heritage {
-            self.inherit_members(script_type, heritage, &mut properties, &mut methods)?;
+            self.inherit_members(
+                script_type,
+                heritage,
+                &mut properties,
+                &mut methods,
+                &mut call,
+            )?;
         }
         // The own and inherited index signatures, as the checker resolves
         // them, each its own (CD-013).
@@ -1653,6 +1659,8 @@ impl Lowerer<'_, '_> {
                 extends: extends.clone(),
                 generics: generics.clone(),
                 methods,
+                call,
+                construct: None,
                 properties,
                 index: index.clone(),
                 more_indexes: more_indexes.clone(),
@@ -1716,7 +1724,7 @@ impl Lowerer<'_, '_> {
     /// `script_type` that it inherits: each property of the checker's
     /// declared type of the interface that is none of its own, of the
     /// checker's type of it there (the bases' type arguments applied), and
-    /// the call signature where the interface declares none. A base's
+    /// the call signature (`call`) where the interface declares none. A base's
     /// method of more than one signature, or a call signature beside the
     /// own one, is an overload set (row `overloads`), and a base's
     /// construct signature is refused as an own one is (row
@@ -1728,6 +1736,7 @@ impl Lowerer<'_, '_> {
         heritage: Node,
         properties: &mut BTreeMap<String, PropertySig>,
         methods: &mut BTreeMap<String, MethodSig>,
+        call: &mut Option<MethodSig>,
     ) -> Step<()> {
         let declared = self.checker.get_declared_type_of_symbol(script_type.symbol);
         let symbols = self.checker.get_properties_of_type(declared);
@@ -1750,9 +1759,6 @@ impl Lowerer<'_, '_> {
             let name = text_of(self.ast.names.text(&name));
             if properties.contains_key(&name) || methods.contains_key(&name) {
                 continue;
-            }
-            if name == CALL_MEMBER {
-                return Err(self.refuse_call_member_name(heritage, script_type));
             }
             let member = self.checker.get_type_of_symbol(symbol);
             let optional = flags.intersects(SymbolFlags::OPTIONAL);
@@ -1810,7 +1816,7 @@ impl Lowerer<'_, '_> {
         let calls = self
             .checker
             .get_signatures_of_type(declared, SignatureKind::CALL);
-        match (&*calls, methods.contains_key(CALL_MEMBER)) {
+        match (&*calls, call.is_some()) {
             // None, or the own one alone.
             ([], _) | ([_], true) => {}
             ([signature], false) => {
@@ -1821,7 +1827,7 @@ impl Lowerer<'_, '_> {
                     (*signature, "the call signature"),
                     false,
                 )?;
-                methods.insert(CALL_MEMBER.to_string(), sig);
+                *call = Some(sig);
             }
             _ => {
                 let construct = format!(
@@ -2014,24 +2020,12 @@ impl Lowerer<'_, '_> {
         Ok((generics, params, ret))
     }
 
-    /// The refusal of a member named `@call`, the name the contract gives
-    /// an interface's call signature (upstream's SUB-1524): the two would
-    /// be one member.
-    fn refuse_call_member_name(&mut self, member: Node, script_type: &ScriptType) -> Stop {
-        let construct = format!(
-            "the member `{CALL_MEMBER}` of the interface `{}` (the name the contract gives a call signature)",
-            script_type.name
-        );
-        self.refuse(member, &construct)
-    }
-
-    /// A method or the call signature `member` of an interface, named
-    /// `name`: its signature in the entry and its member in the
-    /// declaration.
+    /// The method or call signature `member` of an interface, `key`: its
+    /// signature in the entry and its member in the declaration.
     fn interface_method(
         &mut self,
         member: Node,
-        name: &str,
+        key: MemberKey<'_>,
     ) -> Step<(MethodSig, TypedInterfaceMember)> {
         let ast = self.ast;
         let signature = self.checker.get_signature_from_declaration(member);
@@ -2087,17 +2081,6 @@ impl Lowerer<'_, '_> {
                 return Err(Stop::Failed(limit.into_failure(Some(span))));
             }
         };
-        let ident = if member.kind(ast) == SyntaxKind::CallSignature {
-            Ident {
-                name: name.to_string(),
-                span: self.span(member)?,
-            }
-        } else {
-            Ident {
-                name: name.to_string(),
-                span: self.span(member.name(ast))?,
-            }
-        };
         let sig = MethodSig {
             overloads: Vec::new(),
             optional: member.question_token(ast).is_some(),
@@ -2107,12 +2090,28 @@ impl Lowerer<'_, '_> {
             predicate,
             doc: None,
         };
-        let typed = TypedInterfaceMember::Method {
-            name: ident,
-            generics,
-            params: typed_params,
-            return_type: ret,
-            doc: None,
+        let typed = match key {
+            MemberKey::Named(name) => TypedInterfaceMember::Method {
+                name: Ident {
+                    name: name.to_string(),
+                    span: self.span(member.name(ast))?,
+                },
+                generics,
+                params: typed_params,
+                return_type: ret,
+                doc: None,
+            },
+            // The span is the member's, from its opening parenthesis.
+            MemberKey::Call => TypedInterfaceMember::CallSignature {
+                span: self.span(member)?,
+                generics,
+                params: typed_params,
+                return_type: ret,
+                doc: None,
+            },
+            // A defence: a construct signature is refused before (row
+            // `construct-signatures`).
+            MemberKey::Construct => return Err(self.refuse_syntax_kind(member)),
         };
         Ok((sig, typed))
     }

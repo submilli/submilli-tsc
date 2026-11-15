@@ -1,7 +1,7 @@
 // result: 0
 // A NaN position of lastIndexOf is the end of the string (ECMA-262: NaN
-// becomes +Infinity). Upstream defect, row `last-index-of-nan`: the back
-// end reads it as 0.
+// becomes +Infinity). Row `last-index-of-nan`: until `3f7ba121`
+// (SUB-2244) the back end read it as 0.
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {

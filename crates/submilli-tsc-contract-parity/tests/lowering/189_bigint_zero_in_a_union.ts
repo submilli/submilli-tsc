@@ -1,9 +1,9 @@
 // result: 0
 // The truth of a value whose type is a union with `0n` (INT-006): `g && n`
-// is `0n | number`, and `0n` is falsy. The back end at the pin takes a
-// bigint member of a union as truthy (row
-// `bigint-zero-union-truthiness`, SUB-2294): this script is in the ledger
-// of upstream defects.
+// is `0n | number`, and `0n` is falsy. Until `3f7ba121` the back end took
+// a bigint member of a union as truthy (row
+// `bigint-zero-union-truthiness`, SUB-2294), and this script was in the
+// ledger of upstream defects.
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {

@@ -562,15 +562,17 @@ impl<'s, 'd, 'c, 'a> Lowerer<'s, 'd, 'c, 'a> {
         self.lower(t)
     }
 
-    /// The `Type::Function` of a signature declaration.
+    /// The `Type::Function` of a signature declaration, with its own type
+    /// parameters (a generic function type's, SUB-2137).
     fn function_type(&mut self, declaration: Node) -> Type {
-        let (_, params, ret, predicate) = self.signature(declaration);
+        let (generics, params, ret, predicate) = self.signature(declaration);
         let has_rest = params.last().is_some_and(|(_, _, _, rest)| *rest);
         let optional = params
             .iter()
             .filter(|(_, _, optional, _)| *optional)
             .count();
         Type::Function {
+            generics,
             params: params.into_iter().map(|(_, ty, _, _)| ty).collect(),
             optional,
             ret: Box::new(ret),
@@ -757,12 +759,23 @@ fn normalized(ty: &Type) -> Type {
             optional: tuple.optional,
         }),
         Type::Function {
+            generics,
             params,
             optional,
             ret,
             predicate,
             has_rest,
         } => Type::Function {
+            generics: GenericParameters {
+                names: generics.names.clone(),
+                constraints: Box::new(
+                    generics
+                        .constraints
+                        .iter()
+                        .map(|(name, bound)| (name.clone(), normalized(bound)))
+                        .collect(),
+                ),
+            },
             params: all(params),
             optional: *optional,
             ret: Box::new(normalized(ret)),
@@ -1031,6 +1044,8 @@ fn round_trip_entry(
             TypeKind::Interface {
                 generics,
                 methods,
+                call,
+                construct,
                 properties,
                 index,
                 ..
@@ -1046,7 +1061,8 @@ fn round_trip_entry(
                 let mut lowered_methods = BTreeMap::new();
                 let mut lowered_properties = BTreeMap::new();
                 let mut lowered_index = None;
-                let mut construct = None;
+                let mut lowered_calls = Vec::new();
+                let mut lowered_constructs = Vec::new();
                 for member in declaration.members(ast).iter() {
                     match member.kind(ast) {
                         SyntaxKind::PropertySignature => {
@@ -1072,12 +1088,9 @@ fn round_trip_entry(
                                 ),
                             );
                         }
-                        SyntaxKind::CallSignature => {
-                            lowered_methods
-                                .insert("@call".to_string(), (false, lowerer.signature(member)));
-                        }
+                        SyntaxKind::CallSignature => lowered_calls.push(lowerer.signature(member)),
                         SyntaxKind::ConstructSignature => {
-                            construct = Some(lowerer.signature(member));
+                            lowered_constructs.push(lowerer.signature(member));
                         }
                         SyntaxKind::IndexSignature => {
                             let key_parameter =
@@ -1093,18 +1106,28 @@ fn round_trip_entry(
                         other => problems.push(format!("{label}: unexpected member {other:?}")),
                     }
                 }
-                if let Some(construct) = construct {
-                    compare(
-                        problems,
-                        label,
-                        "construct signature",
-                        &construct,
-                        &lowered_methods
-                            .get("new")
-                            .map(|(_, sig)| sig.clone())
-                            .unwrap_or_else(|| construct.clone()),
-                    );
-                }
+                // The call and construct signatures, each with its overloads
+                // in their order (SUB-1524).
+                let signatures = |sig: &Option<MethodSig>| -> Vec<Lowered> {
+                    sig.iter()
+                        .flat_map(MethodSig::signatures)
+                        .map(|signature| expected_method(&signature))
+                        .collect()
+                };
+                compare(
+                    problems,
+                    label,
+                    "call signatures",
+                    &lowered_calls,
+                    &signatures(call),
+                );
+                compare(
+                    problems,
+                    label,
+                    "construct signatures",
+                    &lowered_constructs,
+                    &signatures(construct),
+                );
                 // A method upstream's checker types is the internal file's.
                 let expected_methods: BTreeMap<String, (bool, Lowered)> = methods
                     .iter()
@@ -1493,8 +1516,11 @@ fn round_trip_with(
 /// library's modules): a rendered declaration with no entry, or an entry
 /// with no declaration, changes the count. 263 at `ecfff0c7`; the prelude
 /// at `88625380` adds its 15 utility aliases and `MissingValueError`,
-/// `b13b1727` none, and `aa40a204` the module `submilli:cost` (SUB-2205).
-const RUNTIME_ENTRIES: usize = 280;
+/// `b13b1727` none, `aa40a204` the module `submilli:cost` (SUB-2205), and
+/// `3f7ba121` the utility alias `FlatArray` (SUB-2203) and the prelude's
+/// `Function` and `JSON` (SUB-2202), which the global scope holds hidden
+/// (the internal file declares the global ones).
+const RUNTIME_ENTRIES: usize = 283;
 
 /// The entries of the alias namespaces the kitchen package's aliases add
 /// (`Keys`, bounded, among them).
@@ -1564,6 +1590,8 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
         mangled_name: mangled(package, name),
         declaration_span: span,
         kind: TypeKind::Interface {
+            call: None,
+            construct: None,
             extends: Vec::new(),
             more_indexes: Vec::new(),
             generics: GenericParameters::default(),
@@ -1831,6 +1859,7 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
                     "check",
                     property(
                         Type::Function {
+                            generics: GenericParameters::default(),
                             params: vec![Type::Unknown, Type::Array(Box::new(Type::Unknown))],
                             optional: 0,
                             ret: Box::new(Type::Boolean),
@@ -1854,6 +1883,7 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
                                 "get".to_string(),
                                 ObjectField {
                                     ty: Type::Function {
+                                        generics: GenericParameters::default(),
                                         params: vec![Type::String],
                                         optional: 0,
                                         ret: Box::new(Type::Unknown),
@@ -1985,6 +2015,7 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
                         "callback".to_string(),
                         field(
                             Type::Function {
+                                generics: GenericParameters::default(),
                                 params: Vec::new(),
                                 optional: 0,
                                 ret: Box::new(Type::Void),
@@ -2342,6 +2373,133 @@ fn a_prelude_whose_collections_bound_their_parameters_renders_clean_typescript()
 }
 
 #[test]
+fn the_internal_file_adds_only_the_members_a_prelude_lacks() {
+    // SUB-2202 declares in the prelude what upstream's checker gave its
+    // interfaces before: a string's, a byte array's and a match array's
+    // number index and `BigInt.fromString`. The internal file writes each
+    // where a prelude lacks it, and a match array's base as TypeScript's
+    // `Array<string>` in place of the prelude's (`INTERNAL_BASES`).
+    let runtime = RuntimeDeclarations::read().unwrap();
+    let internal = |packages: &[&PackageDeclaration]| {
+        let scope = GlobalScope::new(packages, &[]).unwrap();
+        scope.files()[super::INTERNAL_INDEX].text.clone()
+    };
+    let added = [
+        "interface String { readonly [n: number]: string; }",
+        "interface Uint8Array { [n: number]: number; }",
+        "interface RegExpMatchArray { [n: number]: string; }",
+        "interface RegExpExecArray { [n: number]: string; }",
+        "interface BigIntConstructor { fromString(value: string): bigint; }",
+    ];
+    let text = internal(&runtime.packages());
+    for line in added {
+        assert!(!text.contains(line), "`{line}` in\n{text}");
+    }
+    assert!(text.contains("interface RegExpMatchArray extends Array<string> {}"));
+    let mut prelude = runtime
+        .packages()
+        .into_iter()
+        .find(|declaration| declaration.package_name == submilli_front_end::mangle::PRELUDE_PACKAGE)
+        .unwrap()
+        .clone();
+    for name in [
+        "String",
+        "Uint8Array",
+        "RegExpMatchArray",
+        "RegExpExecArray",
+        "BigIntConstructor",
+    ] {
+        if let Some(TypeKind::Interface { index, methods, .. }) =
+            prelude.types.get_mut(name).map(|symbol| &mut symbol.kind)
+        {
+            *index = None;
+            methods.remove("fromString");
+        }
+    }
+    let packages: Vec<&PackageDeclaration> = runtime
+        .packages()
+        .into_iter()
+        .map(|declaration| {
+            if declaration.package_name == submilli_front_end::mangle::PRELUDE_PACKAGE {
+                &prelude
+            } else {
+                declaration
+            }
+        })
+        .collect();
+    let text = internal(&packages);
+    for line in added {
+        assert!(text.contains(line), "no `{line}` in\n{text}");
+    }
+    // Either way the files are TypeScript, and the prelude's match array
+    // base is left out of the globals file.
+    assert_eq!(
+        library_diagnostics(&packages, &[]),
+        library_diagnostics(&runtime.packages(), &[])
+    );
+    let scope = GlobalScope::new(&runtime.packages(), &[]).unwrap();
+    let globals = &scope.files()[super::GLOBALS_INDEX].text;
+    assert!(
+        globals.contains("interface RegExpMatchArray {"),
+        "{globals}"
+    );
+    assert!(
+        !globals.contains("interface RegExpMatchArray extends"),
+        "{globals}"
+    );
+}
+
+#[test]
+fn a_callers_match_array_keeps_its_bases() {
+    // `INTERNAL_BASES` leaves out the prelude's own match-array bases in
+    // the globals file only: a caller's interface of that name keeps them.
+    let runtime = RuntimeDeclarations::read().unwrap();
+    let mut forms = signature_forms();
+    let fn_ref = Type::interface_ref(
+        Package("@acme/signatures".to_string()),
+        "Fn",
+        submilli_front_end::mangle::package_symbol("@acme/signatures", "Fn"),
+        Vec::new(),
+    );
+    forms.types.insert(
+        "RegExpMatchArray".to_string(),
+        submilli_front_end::TypeSymbol {
+            name: "RegExpMatchArray".to_string(),
+            mangled_name: submilli_front_end::mangle::package_symbol(
+                "@acme/signatures",
+                "RegExpMatchArray",
+            ),
+            declaration_span: submilli_front_end::Span::at(submilli_front_end::FileId(0)),
+            kind: TypeKind::Interface {
+                call: None,
+                construct: None,
+                extends: vec![fn_ref],
+                more_indexes: Vec::new(),
+                generics: GenericParameters::default(),
+                methods: BTreeMap::new(),
+                properties: BTreeMap::new(),
+                index: None,
+                dispatch: submilli_front_end::Dispatch::VTable,
+                doc: None,
+            },
+        },
+    );
+    let mut packages: Vec<&PackageDeclaration> = runtime.packages();
+    packages.push(&forms);
+    let scope = GlobalScope::new(&packages, &[]).unwrap();
+    let text: String = scope
+        .files()
+        .iter()
+        .map(|file| file.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        text.contains("export interface RegExpMatchArray extends "),
+        "{text}"
+    );
+}
+
+#[test]
 fn types_past_the_depth_limit_fail_internally() {
     // `check_declaration_types` admits 512 levels but does not measure an
     // index signature's key; the renderer's own bound (`MAX_DEPTH`) is a
@@ -2500,6 +2658,8 @@ fn twin_declarations_of_a_deep_key_are_told_apart_by_identity() {
         mangled_name: submilli_front_end::mangle::package_symbol("@acme/deep", "I"),
         declaration_span: submilli_front_end::Span::at(submilli_front_end::FileId(0)),
         kind: TypeKind::Interface {
+            call: None,
+            construct: None,
             extends: Vec::new(),
             more_indexes: Vec::new(),
             generics: GenericParameters::default(),
@@ -2524,6 +2684,104 @@ fn twin_declarations_of_a_deep_key_are_told_apart_by_identity() {
             // The renderer on 64 MiB; the declaration's drop, level by
             // level by its own recursion, on this thread's 256 MiB.
             let limited = renders_borrowed_to_a_limit(&deep, 64 << 20);
+            drop(deep);
+            limited
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(limited);
+}
+
+/// `levels` function types, each the bound of the next one's own type
+/// parameter: `<T extends <T extends … () => void>() => void>() => void`.
+fn bound_chain(levels: usize) -> Type {
+    let mut ty = Type::String;
+    for _ in 0..levels {
+        ty = Type::Function {
+            generics: GenericParameters {
+                names: vec!["T".to_string()],
+                constraints: Box::new(BTreeMap::from([("T".to_string(), ty)])),
+            },
+            params: Vec::new(),
+            optional: 0,
+            ret: Box::new(Type::Void),
+            predicate: None,
+            has_rest: false,
+        };
+    }
+    ty
+}
+
+#[test]
+fn a_generic_function_types_bounds_count_toward_the_renderers_depth() {
+    // A bound of a generic function type's own type parameter is written at
+    // the type's depth (INT-029, round 1), so a chain through bounds meets
+    // `MAX_DEPTH` as any nesting does.
+    let mut renderer = super::render::Renderer::new(None);
+    let ctx = super::render::Context::global(0);
+    let mut out = String::new();
+    assert!(matches!(
+        renderer.ty(
+            &mut out,
+            &bound_chain(super::render::MAX_DEPTH + 1),
+            &ctx,
+            super::render::Position::Top,
+            0
+        ),
+        Err(submilli_front_end::compiler_error::CompilerFailure::Limit { .. })
+    ));
+    let mut out = String::new();
+    assert!(
+        renderer
+            .ty(
+                &mut out,
+                &bound_chain(super::render::MAX_DEPTH - 1),
+                &ctx,
+                super::render::Position::Top,
+                0
+            )
+            .is_ok()
+    );
+}
+
+#[test]
+fn a_deep_index_key_of_generic_function_types_is_a_limit_on_the_documented_stack() {
+    // No limit of the declaration measures an index key: the renderer's
+    // depth stops a key that nests 300,000 generic function types through
+    // their bounds, on 16 MiB (the API's documented target stack, D-043).
+    let limited = std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || {
+            let mut deep = PackageDeclaration::with_package("@acme/deep");
+            deep.types.insert(
+                "I".to_string(),
+                submilli_front_end::TypeSymbol {
+                    name: "I".to_string(),
+                    mangled_name: submilli_front_end::mangle::package_symbol("@acme/deep", "I"),
+                    declaration_span: submilli_front_end::Span::at(submilli_front_end::FileId(0)),
+                    kind: TypeKind::Interface {
+                        call: None,
+                        construct: None,
+                        extends: Vec::new(),
+                        more_indexes: Vec::new(),
+                        generics: GenericParameters::default(),
+                        methods: BTreeMap::new(),
+                        properties: BTreeMap::new(),
+                        index: Some(IndexSignature {
+                            string_keyof_includes_number: true,
+                            key: Box::new(bound_chain(300_000)),
+                            value: Box::new(Type::Number),
+                            readonly: false,
+                        }),
+                        dispatch: submilli_front_end::Dispatch::VTable,
+                        doc: None,
+                    },
+                },
+            );
+            // The renderer on 16 MiB; the declaration's drop, level by
+            // level by its own recursion, on this thread's 256 MiB.
+            let limited = renders_borrowed_to_a_limit(&deep, 16 << 20);
             drop(deep);
             limited
         })
@@ -2583,6 +2841,8 @@ fn forms() -> (PackageDeclaration, PackageDeclaration) {
         mangled_name: mangled(package, name),
         declaration_span: Span::at(FileId(0)),
         kind: TypeKind::Interface {
+            call: None,
+            construct: None,
             extends,
             generics,
             methods: methods
@@ -2975,6 +3235,7 @@ fn an_alias_body_of_the_new_forms_is_the_same_only_where_it_is() {
         &none
     ));
     let guard = |kind: PredicateKind| Type::Function {
+        generics: GenericParameters::default(),
         params: vec![Type::Unknown],
         optional: 0,
         ret: Box::new(Type::Void),
@@ -3024,6 +3285,224 @@ fn an_alias_body_of_the_new_forms_is_the_same_only_where_it_is() {
         &both,
         &Type::intersection(vec![Type::TypeVar("T".to_string()), Type::Number]),
         &none
+    ));
+}
+
+/// `@acme/signatures`, of the forms of `3f7ba121` (INT-029): an interface
+/// `Fn` with a call signature and its overload, a construct signature, and
+/// methods named `"@call"` and `"new"` (SUB-1524); a function `twice` of a
+/// generic function type's parameter, its type parameters bounded and not
+/// (SUB-2137); and an alias of a generic function type.
+fn signature_forms() -> PackageDeclaration {
+    use submilli_front_end::{Dispatch, FileId, MethodOverload, Span, TypeSymbol, ValueSymbol};
+    const SIGNATURES: &str = "@acme/signatures";
+    let mangled = |name: &str| submilli_front_end::mangle::package_symbol(SIGNATURES, name);
+    let var = |name: &str| Type::TypeVar(name.to_string());
+    let method = |params: Vec<Param>, ret: Type| MethodSig {
+        overloads: Vec::new(),
+        optional: false,
+        generics: GenericParameters::default(),
+        params,
+        ret,
+        predicate: None,
+        doc: None,
+    };
+    let fn_ref = Type::interface_ref(
+        Package(SIGNATURES.to_string()),
+        "Fn",
+        mangled("Fn"),
+        Vec::new(),
+    );
+    let mut call = method(vec![Param::new("n", Type::Number)], Type::String);
+    call.overloads.push(MethodOverload {
+        generics: GenericParameters::default(),
+        params: vec![Param::new("n", Type::String)],
+        ret: Type::Number,
+        predicate: None,
+    });
+    let mut declaration = PackageDeclaration::with_package(SIGNATURES);
+    declaration.types.insert(
+        "Fn".to_string(),
+        TypeSymbol {
+            name: "Fn".to_string(),
+            mangled_name: mangled("Fn"),
+            declaration_span: Span::at(FileId(0)),
+            kind: TypeKind::Interface {
+                extends: Vec::new(),
+                generics: GenericParameters::default(),
+                methods: BTreeMap::from([
+                    ("@call".to_string(), method(Vec::new(), Type::Number)),
+                    ("new".to_string(), method(Vec::new(), Type::Boolean)),
+                ]),
+                call: Some(call),
+                construct: Some(method(vec![Param::new("s", Type::String)], fn_ref)),
+                properties: BTreeMap::new(),
+                index: None,
+                more_indexes: Vec::new(),
+                dispatch: Dispatch::VTable,
+                doc: None,
+            },
+        },
+    );
+    let generic = |generics: GenericParameters| Type::Function {
+        generics,
+        params: vec![var("T"), var("U")],
+        optional: 0,
+        ret: Box::new(var("T")),
+        predicate: None,
+        has_rest: false,
+    };
+    let bounded = GenericParameters {
+        names: vec!["T".to_string(), "U".to_string()],
+        constraints: Box::new(BTreeMap::from([("T".to_string(), Type::String)])),
+    };
+    declaration.values.insert(
+        "twice".to_string(),
+        ValueSymbol {
+            name: "twice".to_string(),
+            mangled_name: mangled("twice"),
+            declaration_span: Span::at(FileId(0)),
+            kind: ValueKind::Function {
+                generics: GenericParameters::default(),
+                params: vec![Param::new("f", generic(bounded))],
+                ret: Type::Number,
+                type_predicate: None,
+                doc: None,
+            },
+        },
+    );
+    declaration.types.insert(
+        "Pair".to_string(),
+        TypeSymbol {
+            name: "Pair".to_string(),
+            mangled_name: mangled("Pair"),
+            declaration_span: Span::at(FileId(0)),
+            kind: TypeKind::Alias {
+                generics: GenericParameters::default(),
+                ty: generic(GenericParameters::unconstrained(vec![
+                    "T".to_string(),
+                    "U".to_string(),
+                ])),
+                doc: None,
+            },
+        },
+    );
+    declaration
+}
+
+#[test]
+fn the_forms_of_the_repin_render_as_typescript_writes_them() {
+    // INT-029: the signatures apart from the methods, each method as any
+    // other of its name, and a generic function type with its own type
+    // parameters in scope.
+    let runtime = RuntimeDeclarations::read().unwrap();
+    let forms = signature_forms();
+    let mut packages: Vec<&PackageDeclaration> = runtime.packages();
+    packages.push(&forms);
+    let scope = GlobalScope::new(&packages, &[]).unwrap();
+    let text: String = scope
+        .files()
+        .iter()
+        .map(|file| file.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for expected in [
+        "export interface Fn {\n\"@call\"(): number;\n\"new\"(): boolean;\n(n: number): string;\n(n: string): number;\nnew (s: string): Fn;\n}",
+        "export type Pair = <T, U>(arg0: T, arg1: U) => T;",
+        "export function twice(f: <T extends string, U>(arg0: T, arg1: U) => T): number;",
+    ] {
+        assert!(text.contains(expected), "no `{expected}` in\n{text}");
+    }
+}
+
+#[test]
+fn the_forms_of_the_repin_render_clean_typescript() {
+    let runtime = RuntimeDeclarations::read().unwrap();
+    let forms = signature_forms();
+    let base = library_diagnostics(&runtime.packages(), &[]);
+    let mut packages: Vec<&PackageDeclaration> = runtime.packages();
+    packages.push(&forms);
+    assert_eq!(library_diagnostics(&packages, &[]), base);
+}
+
+#[test]
+fn the_forms_of_the_repin_round_trip_through_the_checker() {
+    // The checker's reading of each rendered form is the declaration's:
+    // the call and construct signatures with their overloads, the methods
+    // of their names, and the generic function types.
+    let runtime = RuntimeDeclarations::read().unwrap();
+    let forms = signature_forms();
+    let mut packages = runtime.packages();
+    packages.push(&forms);
+    let (count, problems) = round_trip(&packages);
+    // The module, `Fn`, `Pair` and `twice`.
+    assert_eq!(count, RUNTIME_ENTRIES + 4, "entries");
+    assert!(
+        problems.is_empty(),
+        "{} of {count} entries differ:\n{}",
+        problems.len(),
+        problems.join("\n")
+    );
+}
+
+#[test]
+fn a_generic_function_types_alias_body_is_the_same_only_where_it_is() {
+    // `aliases::same` of generic function types (SUB-2137): the same
+    // names and bounds; a binding of a bound name's name is no match.
+    let steps = std::cell::Cell::new(0);
+    let none = BTreeMap::new();
+    let same = |a: &Type, b: &Type, bindings: &BTreeMap<&str, &Type>| {
+        super::aliases::same(a, b, bindings, &steps, 0).unwrap()
+    };
+    let var = |name: &str| Type::TypeVar(name.to_string());
+    let function = |names: &[&str], bound: Option<Type>| Type::Function {
+        generics: GenericParameters {
+            names: names.iter().map(|name| (*name).to_string()).collect(),
+            constraints: Box::new(
+                bound
+                    .map(|bound| BTreeMap::from([("T".to_string(), bound)]))
+                    .unwrap_or_default(),
+            ),
+        },
+        params: vec![var("T")],
+        optional: 0,
+        ret: Box::new(var("T")),
+        predicate: None,
+        has_rest: false,
+    };
+    let plain = function(&["T"], None);
+    assert!(same(&plain, &plain, &none));
+    assert!(!same(&plain, &function(&[], None), &none));
+    assert!(!same(&plain, &function(&["T", "U"], None), &none));
+    let bounded = function(&["T"], Some(Type::String));
+    assert!(same(&bounded, &bounded, &none));
+    assert!(!same(&bounded, &plain, &none));
+    assert!(!same(
+        &bounded,
+        &function(&["T"], Some(Type::Number)),
+        &none
+    ));
+    let number = Type::Number;
+    let capturing = BTreeMap::from([("T", &number)]);
+    assert!(!same(&plain, &plain, &capturing));
+    // The type parameter is the function type's own, not the binding of
+    // that name: a carried body of the binding's type is no match.
+    let of_number = Type::Function {
+        generics: GenericParameters::unconstrained(vec!["T".to_string()]),
+        params: vec![Type::Number],
+        optional: 0,
+        ret: Box::new(Type::Number),
+        predicate: None,
+        has_rest: false,
+    };
+    assert!(!same(&plain, &of_number, &capturing));
+    // The bounds compare with the bindings of the declaration.
+    let outer = function(&["T"], Some(var("A")));
+    let bound_to = BTreeMap::from([("A", &number)]);
+    assert!(same(
+        &outer,
+        &function(&["T"], Some(Type::Number)),
+        &bound_to
     ));
 }
 

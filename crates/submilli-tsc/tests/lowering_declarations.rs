@@ -28,8 +28,8 @@ use submilli_front_end::typed_ast::{
 };
 use submilli_front_end::types::{EnumMember, LiteralF64, TupleType};
 use submilli_front_end::{
-    FieldNarrowingTest, FileId, IndexSignature, MangledName, ObjectField, Package, Type, TypedAst,
-    TypedExprKind, mangle,
+    FieldNarrowingTest, FileId, GenericParameters, IndexSignature, MangledName, Member, MemberKey,
+    ObjectField, Package, Type, TypedAst, TypedExprKind, mangle,
 };
 
 const FILE: FileId = FileId(4);
@@ -254,7 +254,7 @@ fn a_generic_interface_has_its_type_parameters_with_their_bounds() {
         .iter()
         .map(|member| match member {
             TypedInterfaceMember::Property { ty, .. } => ty,
-            TypedInterfaceMember::Method { .. } => panic!("{member:#?}"),
+            _ => panic!("{member:#?}"),
         })
         .collect();
     assert_eq!(tys, [&var("T"), &array_of(var("U"))]);
@@ -266,8 +266,8 @@ fn an_interfaces_call_and_index_signatures_are_its_members() {
     let typed_ast = lowered(source);
     let op = interface_declaration(&typed_ast, "Op");
     let [
-        TypedInterfaceMember::Method {
-            name,
+        TypedInterfaceMember::CallSignature {
+            span,
             params,
             return_type,
             ..
@@ -276,8 +276,12 @@ fn an_interfaces_call_and_index_signatures_are_its_members() {
     else {
         panic!("{:#?}", op.members);
     };
-    // Upstream's member of a call signature.
-    assert_eq!(name.name, "@call");
+    // Upstream's member of a call signature (SUB-1524), from its opening
+    // parenthesis.
+    assert_eq!(
+        &source[span.start as usize..span.end as usize],
+        "(x: number): number;"
+    );
     assert_eq!(params.len(), 1);
     assert_eq!(return_type, &Type::Number);
     let dict = interface_declaration(&typed_ast, "Dict");
@@ -332,8 +336,8 @@ fn an_interfaces_member_is_read_and_called_as_a_vtable_interfaces() {
     assert!(
         kinds.iter().any(|kind| matches!(
             kind,
-            TypedExprKind::MethodCall { iface, name, .. }
-                if *iface == main_name("Counter") && name.name == "next"
+            TypedExprKind::MethodCall { iface, member, .. }
+                if *iface == main_name("Counter") && member.is_named("next")
         )),
         "{kinds:#?}"
     );
@@ -620,6 +624,7 @@ fn an_interface_that_extends_another_keeps_its_bases_and_inherits_their_members(
             .map(|member| match member {
                 TypedInterfaceMember::Property { name, .. }
                 | TypedInterfaceMember::Method { name, .. } => name.name.as_str(),
+                _ => panic!("{member:#?}"),
             })
             .collect::<Vec<_>>(),
         ["b"]
@@ -634,6 +639,7 @@ fn an_interface_that_extends_another_keeps_its_bases_and_inherits_their_members(
     assert!(interface_declaration(&typed_ast, "A").extends.is_empty());
     let test = interface_test(&typed_ast, &interface("B", vec![Type::Number]));
     let m = Type::Function {
+        generics: GenericParameters::default(),
         params: vec![array_of(Type::Number)],
         optional: 0,
         ret: Box::new(array_of(Type::Number)),
@@ -691,7 +697,7 @@ fn an_own_member_overrides_an_inherited_one_and_two_bases_give_one() {
 fn a_base_may_be_an_alias_of_an_object_type_a_utility_type_or_a_call_signature() {
     // TypeScript's bases are any object type of statically known members
     // (D-220): an alias, written back as its label, `Partial<Q>`, and an
-    // interface whose call signature is inherited as `@call`.
+    // interface whose call signature is inherited as its `call`.
     let source = "type P = { p: number };\ninterface Q extends P {\n  q: string;\n}\ninterface R extends Partial<Q> {\n  r: boolean;\n}\ninterface Cb {\n  (x: number): string;\n}\ninterface D extends Cb {\n  d: number;\n}\nfunction f(q: Q, r: R, d: D): D {\n  return d;\n}\nfunction g(q: Q): Q {\n  return q;\n}\nfunction h(r: R): R {\n  return r;\n}\n";
     let typed_ast = lowered(source);
     let p_body = object(vec![("p", field(Type::Number))]);
@@ -721,9 +727,13 @@ fn a_base_may_be_an_alias_of_an_object_type_a_utility_type_or_a_call_signature()
         [("p", true), ("q", true), ("r", false)]
     );
     let d = interface_test(&typed_ast, &interface("D", Vec::new()));
+    assert!(d.methods.is_empty(), "{d:#?}");
+    let Some(Type::Function { params, ret, .. }) = &d.call else {
+        panic!("{d:#?}");
+    };
     assert_eq!(
-        d.methods.iter().map(String::as_str).collect::<Vec<_>>(),
-        ["@call"]
+        (params.as_slice(), &**ret),
+        (&[Type::Number][..], &Type::String)
     );
 }
 
@@ -1091,6 +1101,7 @@ fn a_lifted_parameter_that_the_declarations_own_shadows_has_a_name_of_its_own() 
     assert_eq!(
         alias.ty,
         Type::Function {
+            generics: GenericParameters::default(),
             params: vec![var("T")],
             optional: 0,
             ret: Box::new(var("T")),
@@ -1238,7 +1249,7 @@ fn a_renamed_lifted_parameter_is_written_by_its_name_where_the_declaration_names
         .iter()
         .map(|member| match member {
             TypedInterfaceMember::Property { ty, .. } => ty,
-            TypedInterfaceMember::Method { .. } => panic!("{member:#?}"),
+            _ => panic!("{member:#?}"),
         })
         .collect();
     assert_eq!(
@@ -1321,19 +1332,69 @@ fn an_enum_member_read_from_a_value_of_the_enums_type_is_refused() {
 }
 
 #[test]
-fn a_member_named_as_the_contract_names_a_call_signature_is_refused() {
-    for source in [
-        "interface I {\n  \"@call\"(): number;\n}\nfunction f(x: I): void {}\n",
-        "interface I {\n  (): string;\n  \"@call\"(): number;\n}\nfunction f(x: I): void {}\n",
-        "interface I {\n  \"@call\": number;\n}\nfunction f(x: I): void {}\n",
-    ] {
-        assert_eq!(
-            refused(source),
-            [not_lowered(
-                "the member `@call` of the interface `I` (the name the contract gives a call signature)"
-            )],
-            "{source}"
-        );
+fn a_member_named_at_call_is_a_member_apart_from_the_call_signature() {
+    // Since SUB-1524 the contract keeps an interface's call signature
+    // apart from its methods (`call`), so a member of any name is a member
+    // (I-125): `"@call"` beside a call signature, each called as itself.
+    let source = "interface I {\n  (): string;\n  \"@call\"(): number;\n  \"new\"(): boolean;\n}\nfunction f(x: I): boolean {\n  x();\n  return x.new();\n}\n";
+    let typed_ast = lowered(source);
+    let declaration = interface_declaration(&typed_ast, "I");
+    let members: Vec<&str> = declaration
+        .members
+        .iter()
+        .map(|member| match member {
+            TypedInterfaceMember::CallSignature { .. } => "call",
+            TypedInterfaceMember::Method { name, .. } => name.name.as_str(),
+            _ => panic!("{member:#?}"),
+        })
+        .collect();
+    assert_eq!(members, ["call", "@call", "new"]);
+    let test = interface_test(&typed_ast, &interface("I", Vec::new()));
+    assert_eq!(
+        test.methods.iter().map(String::as_str).collect::<Vec<_>>(),
+        ["@call", "new"]
+    );
+    assert!(
+        matches!(&test.call, Some(Type::Function { ret, .. }) if **ret == Type::String),
+        "{test:#?}"
+    );
+    let calls: Vec<(MemberKeyOwned, Type)> = expressions(&typed_ast)
+        .into_iter()
+        .filter_map(|(kind, ty)| match kind {
+            TypedExprKind::MethodCall { member, .. } => Some((owned_key(&member), ty)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            (MemberKeyOwned::Call, Type::String),
+            (MemberKeyOwned::Named("new".to_string()), Type::Boolean),
+        ]
+    );
+    // A property of the name too.
+    let source = "interface P {\n  \"@call\": number;\n}\nfunction f(x: P): P {\n  return x;\n}\n";
+    let typed_ast = lowered(source);
+    let declaration = interface_declaration(&typed_ast, "P");
+    assert!(
+        matches!(declaration.members.as_slice(), [TypedInterfaceMember::Property { name, .. }] if name.name == "@call"),
+        "{declaration:#?}"
+    );
+}
+
+/// A call's member without its span.
+#[derive(Debug, PartialEq)]
+enum MemberKeyOwned {
+    Named(String),
+    Call,
+    Construct,
+}
+
+fn owned_key(member: &Member) -> MemberKeyOwned {
+    match member.key() {
+        MemberKey::Named(name) => MemberKeyOwned::Named(name.to_string()),
+        MemberKey::Call => MemberKeyOwned::Call,
+        MemberKey::Construct => MemberKeyOwned::Construct,
     }
 }
 
@@ -2113,8 +2174,8 @@ fn an_instances_index_signatures_are_the_declarations_of_their_keys() {
 
 #[test]
 fn a_call_signature_inherited_from_an_alias_is_called_through_the_interfaces() {
-    // `G extends F`, an alias of a function type: the call is of `G`'s
-    // `@call`, which its entry holds.
+    // `G extends F`, an alias of a function type: the call is through
+    // `G`'s call signature, which its entry holds.
     let source = "type F = (x: number) => number;\ninterface G extends F {}\nfunction k(f: G): number {\n  return f(1);\n}\n";
     let typed_ast = lowered(source);
     let kinds: Vec<TypedExprKind> = expressions(&typed_ast)
@@ -2124,8 +2185,8 @@ fn a_call_signature_inherited_from_an_alias_is_called_through_the_interfaces() {
     assert!(
         kinds.iter().any(|kind| matches!(
             kind,
-            TypedExprKind::MethodCall { iface, name, .. }
-                if *iface == main_name("G") && name.name == "@call"
+            TypedExprKind::MethodCall { iface, member: Member::CallSignature(_), .. }
+                if *iface == main_name("G")
         )),
         "{kinds:#?}"
     );
@@ -2171,22 +2232,28 @@ fn a_member_inherited_from_a_base_that_is_no_interface_is_the_interfaces() {
     // A method, and a call signature from a type literal.
     let source = "type M = { m(): number };\ninterface J extends M {}\nfunction f(j: J): number {\n  return j.m();\n}\ntype T1 = { (x: number): number };\ninterface K extends T1 {}\nfunction g(k: K): number {\n  return k(1);\n}\n";
     let typed_ast = lowered(source);
-    let calls: Vec<(String, String)> = expressions(&typed_ast)
+    let calls: Vec<(String, Member)> = expressions(&typed_ast)
         .into_iter()
         .filter_map(|(kind, _)| match kind {
-            TypedExprKind::MethodCall { iface, name, .. } => {
-                Some((iface.as_str().to_string(), name.name))
+            TypedExprKind::MethodCall { iface, member, .. } => {
+                Some((iface.as_str().to_string(), member))
             }
             _ => None,
         })
         .collect();
+    let [(j, j_member), (k, Member::CallSignature(span))] = calls.as_slice() else {
+        panic!("{calls:#?}");
+    };
     assert_eq!(
-        calls,
-        [
-            ("main#J".to_string(), "m".to_string()),
-            ("main#K".to_string(), "@call".to_string())
-        ]
+        (
+            j.as_str(),
+            j_member.as_named().map(|name| name.name.as_str())
+        ),
+        ("main#J", Some("m"))
     );
+    assert_eq!(k, "main#K");
+    // A signature's span is the callee's.
+    assert_eq!(&source[span.start as usize..span.end as usize], "k");
 }
 
 #[test]
@@ -2209,4 +2276,30 @@ fn an_interfaces_string_signature_reads_numbers_too_wherever_it_comes_from() {
         matches!(declaration.extends.as_slice(), [Type::Object { .. }]),
         "{declaration:#?}"
     );
+}
+
+#[test]
+fn a_generic_call_signature_has_no_function_type_in_the_interfaces_test() {
+    // A plain call signature is the test's `call` (SUB-1524), from the
+    // checker's instance; a generic one has none, as a generic method has
+    // no member, until INT-021 writes generic function types (SUB-2137).
+    let source = "interface P {\n  (x: number): string;\n  n: number;\n}\ninterface G {\n  <T>(x: T): T;\n  n: number;\n}\nfunction f(p: P): P {\n  return p;\n}\nfunction h(g: G): G {\n  return g;\n}\n";
+    let typed_ast = lowered(source);
+    let p = interface_test(&typed_ast, &interface("P", Vec::new()));
+    assert!(
+        matches!(&p.call, Some(Type::Function { generics, params, .. }) if generics.is_empty() && params == &[Type::Number]),
+        "{p:#?}"
+    );
+    let g = interface_test(&typed_ast, &interface("G", Vec::new()));
+    assert_eq!(g.call, None, "{g:#?}");
+    assert_eq!(
+        g.members.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["n"]
+    );
+    let [TypedInterfaceMember::CallSignature { generics, .. }, _] =
+        interface_declaration(&typed_ast, "G").members.as_slice()
+    else {
+        panic!("{:#?}", interface_declaration(&typed_ast, "G"));
+    };
+    assert_eq!(generics.names, ["T"]);
 }

@@ -26,7 +26,7 @@
 //! narrowed property is INT-019's.
 
 use submilli_front_end::typed_ast::{TypedChainPart, TypedExprKind};
-use submilli_front_end::{Dispatch, Type, TypeKind, TypeSymbol, ValueKind, ValueSymbol};
+use submilli_front_end::{Dispatch, MemberKey, Type, TypeKind, TypeSymbol, ValueKind, ValueSymbol};
 
 use super::declared::{InterfaceMember, Kept, MemberKind, TypeDeclaration};
 use super::script::{Lowerer, Step};
@@ -368,7 +368,7 @@ impl<'l> Lowerer<'l, '_> {
         };
         let kind = match (properties.get(&name), methods.get_key_value(&name)) {
             (Some(property), _) => MemberKind::Property(property),
-            (None, Some((name, sig))) => MemberKind::Method(name, sig),
+            (None, Some((name, sig))) => MemberKind::Method(MemberKey::Named(name), sig),
             (None, None) => return None,
         };
         Some(InterfaceMember { owner, kind })

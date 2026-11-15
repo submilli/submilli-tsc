@@ -1,8 +1,9 @@
 // result: 0
 // The truth of a value whose type is a union with an enum member that is
-// falsy (INT-006): `E.Z` is `0` and `S.A` is `""`. The back end at the pin
-// takes such a member as truthy (row `enum-member-union-truthiness`,
-// SUB-2293): this script is in the ledger of upstream defects.
+// falsy (INT-006): `E.Z` is `0` and `S.A` is `""`. Until `3f7ba121` the
+// back end took such a member as truthy (row
+// `enum-member-union-truthiness`, SUB-2293), and this script was in the
+// ledger of upstream defects.
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {

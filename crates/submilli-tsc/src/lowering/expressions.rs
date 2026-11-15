@@ -602,7 +602,7 @@ impl Lowerer<'_, '_> {
         }
         // A binding that holds a value of an interface with a call
         // signature (`const S = String`) is called through the interface's
-        // method `@call`, as the value itself is (`calls`). A value of a
+        // call signature, as the value itself is (`calls`). A value of a
         // function type is one by the type TypeScript reads it as (an
         // alias's label is the function type it names).
         let held = self
@@ -679,7 +679,13 @@ impl Lowerer<'_, '_> {
                 args,
                 type_predicate: None,
             },
-            Callee::Value(callee) => TypedExprKind::CallClosure { callee, args },
+            // A value of a generic function type is not called yet
+            // (INT-021): no type arguments.
+            Callee::Value(callee) => TypedExprKind::CallClosure {
+                callee,
+                args,
+                type_args: Vec::new(),
+            },
         };
         Ok((kind, result_ty))
     }

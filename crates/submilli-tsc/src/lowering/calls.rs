@@ -10,8 +10,8 @@
 //!   `Math.floor`, an imported `v4`): `Call` of its mangled name;
 //! - a method of an interface of the global scope (`s.toUpperCase()`,
 //!   `console.log(…)`), or a value of an interface with a call signature
-//!   (`String(x)`, its method `@call`): `MethodCall` with the declaring
-//!   interface, or `GenericMethodCall` when a parameter or the result sits
+//!   (`String(x)`, `Member::CallSignature`): `MethodCall` with the
+//!   declaring interface, or `GenericMethodCall` when a parameter or the result sits
 //!   in the back end's erased slot, whose arguments are boxed at the
 //!   call: `unknown`, a union or a type parameter for a method of an
 //!   interface of no type parameter (upstream's `infer_method_call`), and
@@ -36,17 +36,18 @@ use std::rc::Rc;
 use submilli_front_end::type_size::check;
 use submilli_front_end::typed_ast::{GenericArgument, Intrinsic, TypedArrayElement, TypedExprKind};
 use submilli_front_end::{
-    DefaultValue, ExprId, Ident, MangledName, MethodSig, Param, Type, TypeKind, TypeSymbol,
-    ValueKind, ValueSymbol,
+    DefaultValue, ExprId, MangledName, Member, MemberKey, MethodSig, Param, Type, TypeKind,
+    TypeSymbol, ValueKind, ValueSymbol, mangle,
 };
 
 use super::declared::{
-    CALL_MEMBER, InterfaceMember, MemberKind, ParameterFacts, RestParameter, TypeDeclaration,
+    InterfaceMember, MemberKind, ParameterFacts, RestParameter, TypeDeclaration,
     generic_result_is_erased, needs_box, result_is_erased,
 };
 use super::members::shortened;
 use super::script::{GenericSignature, Lowerer, Step, Stop};
 use super::types::TypeLimit;
+use super::validate::MethodKey;
 use crate::prelude::{
     Node, ObjectFlags, SignatureId, SymbolFlags, SyntaxKind, TypeFlags, TypeId,
     is_entity_name_expression,
@@ -133,13 +134,22 @@ impl<'l> Lowerer<'l, '_> {
         match found {
             Some(InterfaceMember {
                 owner,
-                kind: MemberKind::Method(name, sig),
+                kind: MemberKind::Method(key, sig),
             }) => {
+                // `BigInt.fromString`, which the prelude declares as a
+                // method since SUB-2202 for front ends to read, is the back
+                // end's intrinsic (upstream's `Intrinsic::BigIntFromString`):
+                // no host function has its name (INT-020 lowers it).
+                if key == MemberKey::Named("fromString")
+                    && owner.mangled_name == mangle::prelude("BigIntConstructor")
+                {
+                    return Err(self.refuse(node, "a call of `BigInt.fromString`"));
+                }
                 let method = Method {
                     owner,
-                    name,
+                    key,
                     sig,
-                    name_node: Some(callee.name(ast)),
+                    at: callee.name(ast),
                 };
                 self.lower_method_call(node, left, &method)
             }
@@ -173,18 +183,17 @@ impl<'l> Lowerer<'l, '_> {
         self.refuse_with_note(node, &format!("{what} of a value of type `never`"), note)
     }
 
-    /// The `@call` member of the entry of the interface `ty` (an instance
+    /// The call signature of the entry of the interface `ty` (an instance
     /// of a script's or the global scope's interface), where its call
     /// signature is declared by no call signature of an interface.
     fn inherited_call_member(&mut self, ty: TypeId) -> Option<InterfaceMember<'l>> {
         let owner = self.interface_entry_of(ty)?;
-        let TypeKind::Interface { methods, .. } = &owner.kind else {
+        let TypeKind::Interface { call, .. } = &owner.kind else {
             return None;
         };
-        let (name, sig) = methods.get_key_value(CALL_MEMBER)?;
         Some(InterfaceMember {
             owner,
-            kind: MemberKind::Method(name, sig),
+            kind: MemberKind::Method(MemberKey::Call, call.as_ref()?),
         })
     }
 
@@ -219,8 +228,8 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// The call `node` of the value `callee`, whose type is an interface
-    /// of the global scope with a call signature (`String(x)`): a call of
-    /// its method `@call` on the value. Any other callee is outside the
+    /// of the global scope with a call signature (`String(x)`): a call
+    /// through its call signature on the value. Any other callee is outside the
     /// subset.
     pub(super) fn lower_value_call(
         &mut self,
@@ -256,26 +265,26 @@ impl<'l> Lowerer<'l, '_> {
         let member = match declaration {
             // A call signature of an interface, or one an interface
             // inherits from an alias of an object type (its type
-            // literal's): its entry's `@call`.
+            // literal's): its entry's call signature.
             Some(declaration) => self
                 .declared_member(declaration)
                 .or_else(|| callee_ty.and_then(|ty| self.inherited_call_member(ty))),
             // A call signature an interface inherits from a base that is no
             // interface (an alias of a function type, CD-005): its entry's
-            // `@call`, the interface's own in the contract.
+            // call signature, the interface's own in the contract.
             None => callee_ty.and_then(|ty| self.inherited_call_member(ty)),
         };
         match member {
-            // A call signature's member is the method `@call` (`declared`).
+            // A call signature's member is the entry's `call` (`declared`).
             Some(InterfaceMember {
                 owner,
-                kind: MemberKind::Method(name, sig),
+                kind: MemberKind::Method(key, sig),
             }) => {
                 let method = Method {
                     owner,
-                    name,
+                    key,
                     sig,
-                    name_node: None,
+                    at: callee,
                 };
                 self.lower_method_call(node, callee, &method)
             }
@@ -365,29 +374,38 @@ impl<'l> Lowerer<'l, '_> {
         method: &Method<'l>,
     ) -> Step<(TypedExprKind, Type)> {
         let (owner, sig) = (method.owner, method.sig);
+        // What a call of the method cannot be yet: the adjective of a
+        // method's refusal, as it names a method and a signature.
         let refusal = if !sig.overloads.is_empty() {
             // A caller's method of several signatures (the contract keeps
             // them since the re-pin of INT-017): the call names one
             // `MethodSig`, the first, whatever signature the checker
             // resolved (row `overloads`).
-            Some("a call of the overloaded method")
+            Some(("overloaded method", "overloaded call signature"))
         } else if !sig.generics.is_empty() {
-            Some("a call of the generic method")
+            Some(("generic method", "generic call signature"))
         } else if sig.predicate.is_some() {
-            Some("a call of the type guard")
+            Some(("type guard", "call signature that is a type guard"))
         } else if sig.optional {
             // A defence: the pin rejects a plain call of a method that may
             // be absent (TS2722), and `m?.()` is an optional call.
-            Some("a call of the optional method")
+            Some(("optional method", "optional call signature"))
         } else {
             None
         };
-        if let Some(refusal) = refusal {
-            let construct = format!(
-                "{refusal} `{}` of `{}`",
-                shortened(method.name),
-                shortened(&owner.name)
-            );
+        if let Some((of_method, of_signature)) = refusal {
+            let owner = shortened(&owner.name);
+            let construct = match method.key {
+                MemberKey::Named(name) => {
+                    format!(
+                        "a call of the {of_method} `{}` of `{owner}`",
+                        shortened(name)
+                    )
+                }
+                MemberKey::Call | MemberKey::Construct => {
+                    format!("a call of the {of_signature} of `{owner}`")
+                }
+            };
             return Err(self.refuse(node, &construct));
         }
         self.refuse_type_arguments(node)?;
@@ -395,18 +413,16 @@ impl<'l> Lowerer<'l, '_> {
         let facts = self.parameter_facts(&sig.params);
         let args = self.bind_arguments(node, &sig.params, &facts)?;
         let ty = self.recorded_type(node)?;
-        let name = match method.name_node {
-            Some(name) => self.ident(name)?,
-            // The call signature has no name in the source: the call's span.
-            None => Ident {
-                name: method.name.to_string(),
-                span: self.span(node)?,
-            },
+        let member = match method.key {
+            MemberKey::Named(_) => Member::Named(self.ident(method.at)?),
+            // A signature has no name in the source: the callee's span.
+            MemberKey::Call => Member::CallSignature(self.span(method.at)?),
+            MemberKey::Construct => Member::ConstructSignature(self.span(method.at)?),
         };
         let iface = owner.mangled_name.clone();
         self.externals
             .methods
-            .entry((iface.clone(), method.name.to_string()))
+            .entry((iface.clone(), MethodKey::from(method.key)))
             .or_default()
             .insert(facts.arity(&sig.params));
         // A method of a generic interface boxes what its declaration
@@ -425,7 +441,7 @@ impl<'l> Lowerer<'l, '_> {
                 TypedExprKind::MethodCall {
                     receiver,
                     iface,
-                    name,
+                    member,
                     args,
                     type_predicate: None,
                 },
@@ -444,7 +460,7 @@ impl<'l> Lowerer<'l, '_> {
             TypedExprKind::GenericMethodCall {
                 receiver,
                 iface,
-                name,
+                member,
                 type_args: Vec::new(),
                 args,
                 return_cast,
@@ -842,8 +858,9 @@ impl<'l> Lowerer<'l, '_> {
 /// A method of an interface of the global scope as a call names it.
 struct Method<'d> {
     owner: &'d TypeSymbol,
-    name: &'d str,
+    key: MemberKey<'d>,
     sig: &'d MethodSig,
-    /// The name's node, or `None` for the call signature.
-    name_node: Option<Node>,
+    /// The node of the member's span: the name's, or the callee's for the
+    /// call signature.
+    at: Node,
 }

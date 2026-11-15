@@ -8,15 +8,11 @@
 # A listed script that checks itself prints the number of each check that
 # fails, so its entry's console records every one.
 # test	issue	stage	failure	console (of a run)
-81_json_parse_range.ts	SUB-2247	throws	RangeError: JSON.parse: number out of range	1.7976931348623157e+308\n
 87_console_format.ts	SUB-2251	result	0	%s is %d x 5\n0\n[object Object]\n1,s,\n[object Function]\n
 89_function_to_string.ts	SUB-2241	result	1	1\n2\n3\n
 90_has_own_host_values.ts	SUB-2242	result	2	2\n3\n4\n
 91_number_format_ties.ts	SUB-1741	result	1	1\n2\n3\n4\n
 92_nan_digits.ts	SUB-2243	throws	RangeError: toFixed digits must be between 0 and 100	(nothing)
-93_last_index_of_nan.ts	SUB-2244	result	1	1\n2\n
-94_static_property_receiver.ts	SUB-2245	result	2	2\n4\n
-97_math_round_edges.ts	SUB-2249	result	1	1\n2\n3\n4\n
 99_parse_int_precision.ts	SUB-2250	result	2	2\n3\n
 limits/closure-arity/an interface's value	SUB-2254	codegen	closure signature has 256 parameter slots; the maximum is 255
 limits/closure-arity/an interface's property	SUB-2254	codegen	closure signature has 256 parameter slots; the maximum is 255
@@ -32,21 +28,17 @@ limits/closure-arity/a later parameter's type	SUB-2254	codegen	closure signature
 107_wide_function_type.ts	SUB-2254	codegen	closure signature has 256 parameter slots; the maximum is 255
 108_json_key_order.ts	SUB-2168	result	0	{"a":[1,2],"b":1}\n
 limits/module-limits/a host function's parameters	SUB-2253	codegen	takes 1001 WebAssembly parameters, more than the 1000 a function may have
-114_object_is_identity.ts	SUB-2259	result	2	2\n3\n4\n
 116_to_string_not_callable.ts	SUB-1741	result	[object Object]	(nothing)
 callers/console at a method interface	SUB-2114	throws	TypeError: Member is not callable	(nothing)
 callers/a constructor at a property interface	SUB-2114	throws	cast failure	(nothing)
 callers/a constructor at a method interface	SUB-2114	throws	cast failure	(nothing)
 callers/console through a bound and a parameter	SUB-2114	throws	TypeError: Member is not callable	(nothing)
 callers/a host writer at a method interface	SUB-664	throws	cast failure	(nothing)
-callers/a property of an interface a string carries	SUB-1832	throws	cast failure	(nothing)
 callers/a method of an interface a string carries	SUB-1832	throws	cast failure	(nothing)
 callers/a method of an interface a number carries	SUB-1832	throws	cast failure	(nothing)
-127_iterator_result_key_order.ts	SUB-2168	result	{"done":false,"value":[0,"a"]}	(nothing)
 129_built_in_in_an_object_type.ts	SUB-2263	throws	cast failure	(nothing)
 133_iterable_of_a_string.ts	SUB-1832	throws	cast failure	(nothing)
 135_built_in_in_a_refinement.ts	SUB-2263	throws	cast failure	(nothing)
-136_main_template_literal_result.ts	SUB-2269	result	"id-1"	(nothing)
 137_generic_number_literal_union.ts	SUB-2264	load	type mismatch: expected ref but found f64
 138_json_stringify_map.ts	SUB-2271	result	{"a":"1","b":"2"}	(nothing)
 139_json_stringify_bytes.ts	SUB-2271	result	"AQID"	(nothing)
@@ -54,16 +46,6 @@ limits/validator-steps/a fan of interfaces	SUB-2272	codegen	the runtime check of
 limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too deep: found depth 64, cannot exceed depth 63
 140_utility_of_a_primitive.ts	SUB-2263	throws	cast failure	(nothing)
 141_bound_of_another_type_parameter.ts	SUB-2270	codegen	type descriptor allocated
-142_union_of_interface_instances.ts	SUB-2168	result	{"done":false,"value":"a"}	(nothing)
-callers/a property of an interface an array carries	SUB-1832	throws	cast failure	(nothing)
-callers/a property of an interface a byte array carries	SUB-1832	throws	cast failure	(nothing)
-callers/a property of an interface an array carries into a parameter	SUB-1832	throws	cast failure	(nothing)
 callers/a method of an interface an array carries	SUB-1832	throws	cast failure	(nothing)
 150_interface_carriers.ts	SUB-1832	throws	cast failure	(nothing)
-152_main_string_enum.ts	SUB-2269	result	"D"	(nothing)
-156_main_enum_nan.ts	SUB-2269	result	null	(nothing)
 167_interface_base_function_alias.ts	SUB-2287	codegen	type nesting exceeds the compiler limit of 512 levels
-188_enum_member_in_a_union.ts	SUB-2293	result	2	2\n4\n7\n
-189_bigint_zero_in_a_union.ts	SUB-2294	result	3	3\n4\n
-190_number_narrowed_to_an_enum.ts	SUB-2295	load	type mismatch: expected ref but found f64
-191_falsy_primitive_at_an_object_type.ts	SUB-1848	result	2	2\n3\n4\n6\n8\n10\n12\n14\n

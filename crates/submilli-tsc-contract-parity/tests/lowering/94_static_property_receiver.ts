@@ -1,9 +1,9 @@
 // result: 0
 // A property of an interface of static dispatch read from a computed
-// value: the value is evaluated, once, and the property read. Upstream
-// defect, row `static-property-receiver`: the back end reads the
-// property as a constant and does not evaluate the value, so `calls`
-// stays 0.
+// value: the value is evaluated, once, and the property read. Row
+// `static-property-receiver`: until `3f7ba121` (SUB-2245) the back end
+// read the property as a constant and did not evaluate the value, so
+// `calls` stayed 0.
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {

@@ -536,6 +536,7 @@ fn wide(parameters: usize) -> contract::PackageDeclaration {
         args: Vec::new(),
     };
     let function_type = contract::Type::Function {
+        generics: contract::GenericParameters::default(),
         params: vec![contract::Type::Number; parameters],
         optional: 0,
         ret: Box::new(contract::Type::Number),
@@ -557,6 +558,8 @@ fn wide(parameters: usize) -> contract::PackageDeclaration {
             mangled_name: mangled(name),
             declaration_span: contract::Span::at(contract::FileId(0)),
             kind: contract::TypeKind::Interface {
+                call: None,
+                construct: None,
                 extends: Vec::new(),
                 more_indexes: Vec::new(),
                 generics: contract::GenericParameters::default(),
@@ -912,6 +915,8 @@ fn fan_of_interfaces(levels: usize) -> contract::PackageDeclaration {
                 mangled_name: contract::mangle::package_symbol(package, &name),
                 declaration_span: contract::Span::at(contract::FileId(0)),
                 kind: contract::TypeKind::Interface {
+                    call: None,
+                    construct: None,
                     extends: Vec::new(),
                     more_indexes: Vec::new(),
                     generics: contract::GenericParameters::default(),

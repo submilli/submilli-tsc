@@ -1744,8 +1744,12 @@ fn a_compound_assignment_and_a_call_read_their_narrowed_target_and_callee() {
     let source = "function f(g: (() => number) | null): number {\n  if (g !== null) {\n    return g();\n  }\n  return 0;\n}\n";
     let typed_ast = lowered(source);
     let callee = only(&typed_ast, |expr| match &expr.kind {
-        TypedExprKind::CallClosure { callee, args } => {
-            assert!(args.is_empty());
+        TypedExprKind::CallClosure {
+            callee,
+            args,
+            type_args,
+        } => {
+            assert!(args.is_empty() && type_args.is_empty());
             Some(typed_ast.try_expr(*callee).unwrap())
         }
         _ => None,

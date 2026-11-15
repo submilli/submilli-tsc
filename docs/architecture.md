@@ -258,7 +258,12 @@ test lowers every rendered entry's checker types back to the contract's
 clause, and upstream's `KeyOf` and `IndexedAccess` are `keyof T` and `T[K]`;
 the prelude's utility aliases, which upstream evaluates in Rust, are written
 as TypeScript's text in the internal file and recorded as the prelude's
-entries (INT-012, D-111, D-127). The command line checks with the same global scope (`command_line`,
+entries (INT-012, D-111, D-127; `FlatArray` too since INT-029, D-240). An
+interface's call and construct signatures (its `call` and `construct`
+since the re-pin of INT-029) are TypeScript's signatures, apart from its
+methods, and a generic function type is written with its type parameters;
+what the prelude declares since SUB-2202 and the internal file declared
+before, the internal file adds only where a prelude lacks it. The command line checks with the same global scope (`command_line`,
 INT-011, D-129): its library files in memory over the file system it reads.
 No product crate holds a `lib.*.d.ts` (D-128); `pin` mode's are test data the
 dev harness reads from the pinned checkout (`frontend::bundled`, built only

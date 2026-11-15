@@ -16,7 +16,9 @@
 //! `-0`), an operator's approved run-time check (`x!` only of a value that
 //! is never `null` or `undefined` at run time, O-42), `===` on arrays or
 //! objects (O-125), an enum member that is falsy (SUB-2293), a `bigint`
-//! (SUB-2294), a `number` compared with an enum member (SUB-2295), and a
+//! (SUB-2294), a `number` compared with an enum member (SUB-2295; these
+//! three back-end defects are fixed since `3f7ba121`, INT-029, so a later
+//! generator may take them up), and a
 //! primitive held at an object type of members (`{ length: number }`),
 //! which the back end fails at the call (SUB-1832; `Number`, `String`,
 //! `Boolean` and `Object` it takes).

@@ -8,8 +8,8 @@
 //!   type and is left out), each of the type it has in the instance: the
 //!   checker's type of the member, lowered, where the instance is a type
 //!   of the program, and the declaration's with the type arguments in the
-//!   place of the type parameters otherwise (a call signature, which the
-//!   declaration writes as the member `@call`);
+//!   place of the type parameters otherwise; the call signature, a plain
+//!   one, likewise as the test's `call` (upstream's `interface_signature`);
 //! - the values other than a structural object that satisfy the interface
 //!   (its "carriers": a number, a string, an array, a `Map`, …) are found
 //!   as upstream finds them, with TypeScript's assignability in the place
@@ -32,16 +32,21 @@ use submilli_front_end::compiler_limits::{MAX_TYPE_DEPTH, MAX_TYPE_NODES};
 use submilli_front_end::type_size::{TypeTooLarge, for_each_child, map_children, measure};
 use submilli_front_end::typed_ast::{InterfaceCarrier, InterfaceNarrowingTest};
 use submilli_front_end::{
-    Dispatch, IndexSignature, MethodSig, ObjectField, Param, Type, TypeKind, TypeSymbol, mangle,
-    split_index_signatures,
+    Dispatch, GenericParameters, IndexSignature, MethodSig, ObjectField, Param, Type, TypeKind,
+    TypeSymbol, mangle, split_index_signatures,
 };
 
-use super::declared::{CALL_MEMBER, TypeEntry};
+use super::declared::TypeEntry;
 use super::script::Lowerer;
 use super::structures::without_undefined;
 use super::types::TypeLimit;
 use crate::prelude::{SignatureKind, SymbolId, TypeData, TypeFlags, TypeId};
 use crate::sources::text_of;
+
+/// An interface's members in an instance, its call signature's function
+/// type, and the types its properties hold there
+/// ([`Lowerer::interface_members`]).
+type InstanceMembers = (BTreeMap<String, ObjectField>, Option<Type>, Vec<TypeId>);
 
 /// The prelude interfaces whose values are no structural objects: the
 /// primitives' and the collections' (upstream's
@@ -288,7 +293,7 @@ impl<'l> Lowerer<'l, '_> {
             .map(String::as_str)
             .zip(args.iter())
             .collect();
-        let (members, seeds) = self.interface_members(entry, &bindings, instance)?;
+        let (members, call, seeds) = self.interface_members(entry, &bindings, instance)?;
         let (index, more_indexes) =
             self.interface_indexes(index, more_indexes, &bindings, instance)?;
         let non_shape_carriers = self.interface_carriers(entry, package, args, instance, seeds)?;
@@ -297,6 +302,7 @@ impl<'l> Lowerer<'l, '_> {
             more_indexes,
             members,
             methods: methods.keys().cloned().collect(),
+            call,
             shape_allowed: *dispatch == Dispatch::VTable
                 || non_shape_carriers.contains(&InterfaceCarrier::ObjectShape),
             non_shape_carriers,
@@ -320,8 +326,15 @@ impl<'l> Lowerer<'l, '_> {
         bindings: &BTreeMap<&str, &Type>,
         instance: Option<TypeId>,
     ) -> Result<(Option<IndexSignature>, Vec<IndexSignature>), TypeLimit> {
+        // A signature whose key or values hold a generic function type has
+        // none in the test, as a generic method has none (INT-021).
         let declared: Vec<&IndexSignature> =
-            submilli_front_end::stored_index_signatures(index, more_indexes).collect();
+            submilli_front_end::stored_index_signatures(index, more_indexes)
+                .filter(|signature| {
+                    !holds_generic_function(&signature.key)
+                        && !holds_generic_function(&signature.value)
+                })
+                .collect();
         if declared.is_empty() {
             return Ok((None, Vec::new()));
         }
@@ -367,7 +380,9 @@ impl<'l> Lowerer<'l, '_> {
     /// and each property, of the checker's type of the member in
     /// `instance`, lowered, or, where there is none (no instance is known,
     /// or the type has no lowering), of the declaration's type with
-    /// `bindings` for the type parameters. A type that only a declaration
+    /// `bindings` for the type parameters; and its call signature, a
+    /// non-generic one, as a function type found the same way (upstream's
+    /// `interface_signature`). A type that only a declaration
     /// names so has no instance of its own: an interface it refers to has
     /// the carriers its name gives.
     fn interface_members(
@@ -375,19 +390,21 @@ impl<'l> Lowerer<'l, '_> {
         entry: &'l TypeSymbol,
         bindings: &BTreeMap<&str, &Type>,
         instance: Option<TypeId>,
-    ) -> Result<(BTreeMap<String, ObjectField>, Vec<TypeId>), TypeLimit> {
+    ) -> Result<InstanceMembers, TypeLimit> {
         let TypeKind::Interface {
             methods,
             properties,
+            call,
             ..
         } = &entry.kind
         else {
-            return Ok((BTreeMap::new(), Vec::new()));
+            return Ok((BTreeMap::new(), None, Vec::new()));
         };
         let mut seeds = Vec::new();
         // The members of the instance are a question of its own.
         self.checker.begin_query();
         let mut in_instance: BTreeMap<String, Type> = BTreeMap::new();
+        let mut instance_call = None;
         if let Some(instance) = instance {
             let symbols = self.checker.get_properties_of_type(instance);
             for symbol in symbols.iter().copied() {
@@ -404,20 +421,21 @@ impl<'l> Lowerer<'l, '_> {
                 }
             }
             // The call signature is no property of the instance.
-            if methods.get(CALL_MEMBER).is_some_and(is_plain_method)
+            if call.as_ref().is_some_and(is_plain_method)
                 && let [signature] = *self
                     .checker
                     .get_signatures_of_type(instance, SignatureKind::CALL)
-                && let Some(function) = self
-                    .lower_part(|lowerer, walk| lowerer.lower_function_type(signature, 1, walk))?
             {
-                in_instance.insert(CALL_MEMBER.to_string(), function);
+                instance_call = self
+                    .lower_part(|lowerer, walk| lowerer.lower_function_type(signature, 1, walk))?;
             }
         }
         let mut members = BTreeMap::new();
         for (name, sig) in methods {
             // A generic method has no function type in the test (any of
-            // its signatures generic, as upstream's `interface_full_form`).
+            // its signatures generic, as upstream's `interface_full_form`
+            // left it out before SUB-2137, which writes a generic function
+            // type: INT-021).
             if !is_plain_method(sig) {
                 continue;
             }
@@ -436,6 +454,11 @@ impl<'l> Lowerer<'l, '_> {
             );
         }
         for (name, property) in properties {
+            // A property of a generic function type has none in the test
+            // either, as a generic method has none (INT-021).
+            if holds_generic_function(&property.ty) {
+                continue;
+            }
             let ty = match in_instance.remove(name) {
                 Some(ty) if property.optional => without_undefined(ty),
                 Some(ty) => ty,
@@ -451,7 +474,16 @@ impl<'l> Lowerer<'l, '_> {
                 },
             );
         }
-        Ok((members, seeds))
+        // A generic call signature has no function type in the test, as a
+        // generic method has none (INT-021 writes both).
+        let call = match call.as_ref().filter(|sig| is_plain_method(sig)) {
+            Some(sig) => match instance_call.map(without_undefined) {
+                Some(function @ Type::Function { .. }) => Some(function),
+                _ => Some(self.method_type(sig, bindings)?),
+            },
+            None => None,
+        };
+        Ok((members, call, seeds))
     }
 
     /// The values other than a structural object that satisfy the
@@ -1121,6 +1153,7 @@ impl Lowerer<'_, '_> {
             params.push(ObjectField::widen_optional(param.is_omittable(), ty));
         }
         let function = Type::Function {
+            generics: GenericParameters::default(),
             params,
             optional: optional_parameter_count(&sig.params),
             ret: Box::new(self.substituted(&sig.ret, bindings)?),
@@ -1264,8 +1297,24 @@ fn direct_interface_carriers(
 }
 
 /// Whether the method `sig` has a function type in an interface's test:
-/// none of its signatures is generic.
+/// none of its signatures is generic, nor holds a generic function type.
 fn is_plain_method(sig: &MethodSig) -> bool {
-    sig.signatures()
-        .all(|signature| signature.generics.is_empty())
+    sig.signatures().all(|signature| {
+        signature.generics.is_empty()
+            && !holds_generic_function(&signature.ret)
+            && !signature
+                .params
+                .iter()
+                .any(|param| holds_generic_function(&param.ty))
+    })
+}
+
+/// Whether `ty` holds a function type of its own type parameters (SUB-2137),
+/// which the lowering does not write yet (rows `generic-function-expressions`
+/// and `generic-closures`, INT-021). Iterative.
+fn holds_generic_function(ty: &Type) -> bool {
+    submilli_front_end::type_size::any_node(
+        ty,
+        &|node| matches!(node, Type::Function { generics, .. } if !generics.is_empty()),
+    )
 }

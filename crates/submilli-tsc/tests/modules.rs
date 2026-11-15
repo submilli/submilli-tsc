@@ -141,6 +141,8 @@ fn interface(package: &str, name: &str, properties: &[(&str, Type)]) -> TypeSymb
         mangled_name: mangled(package, name),
         declaration_span: Span::at(FileId(0)),
         kind: TypeKind::Interface {
+            call: None,
+            construct: None,
             extends: Vec::new(),
             more_indexes: Vec::new(),
             generics: GenericParameters::default(),

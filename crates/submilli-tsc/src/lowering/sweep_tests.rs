@@ -343,35 +343,25 @@ fn a_question_asked_of_the_checker_starts_its_instantiation_count_afresh() {
 /// checker needs in the global scope and no program may name (STC0027),
 /// or a type that stays generic. None is a type of the prelude, of a
 /// host package or of the standard library.
-const INTERNAL_ONLY: [&str; 13] = [
+const INTERNAL_ONLY: [&str; 10] = [
     // Symbols (row `symbols`).
     "submilli.internal.d.ts:__submilli_function: unique symbol",
     "submilli.internal.d.ts:__submilli_index: unique symbol",
     "submilli.internal.d.ts:SymbolConstructor.iterator: unique symbol",
     "submilli.internal.d.ts:Symbol: SymbolConstructor",
-    // `flat`'s result as TypeScript's library declares it: a conditional
-    // type over the method's own type parameters, which applies the
-    // internal file's alias again inside itself at growing arguments
-    // (no reference in the contract ends it: `named`'s `unrendered`).
-    "submilli.internal.d.ts:FlatArray: FlatArray<Arr, Depth>",
     // The checker's intrinsic aliases have no body.
     "submilli.internal.d.ts:Uppercase: intrinsic",
     "submilli.internal.d.ts:Lowercase: intrinsic",
     "submilli.internal.d.ts:Capitalize: intrinsic",
     "submilli.internal.d.ts:Uncapitalize: intrinsic",
     "submilli.internal.d.ts:NoInfer: intrinsic",
-    "submilli.internal.d.ts:Array.flat(): FlatArray<A, D>[]",
-    "submilli.internal.d.ts:ReadonlyArray.flat(): FlatArray<A, D>[]",
     // A class's constructor, as a value (row `class-values`).
     "submilli.internal.d.ts:__submilli_parent_0: typeof Error",
 ];
 
 /// The types whose lowering is not the type their declaration holds
 /// (compared without the labels of aliases, [`plain`]).
-const NOT_AS_DECLARED: [&str; 5] = [
-    // The depth of `flat`, which the internal file declares as
-    // TypeScript's library does (`CHECKER_TYPED_METHODS`).
-    "submilli.internal.d.ts:ReadonlyArray.flat(0): D | undefined / number | undefined",
+const NOT_AS_DECLARED: [&str; 4] = [
     // `Completion<T>`, an alias of a union of interfaces, which the
     // declaration names by a reference to the alias (`AliasRef`) and the
     // lowering writes out under the alias's label: the union the alias
@@ -388,7 +378,7 @@ fn every_type_of_the_runtimes_declarations_lowers() {
     // packages and the standard library hold (a value's, each parameter
     // and result of a function, of a method and of a call signature, each
     // property, each alias's body) lowers, with the declaration's own
-    // type parameters by their names; and but for the five listed it
+    // type parameters by their names; and but for the four listed it
     // lowers to the type the declaration holds.
     let sweep = sweep(&[]);
     assert_eq!(sweep.unexpressed, INTERNAL_ONLY);

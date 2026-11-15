@@ -101,6 +101,8 @@ fn interface(
     type_symbol(
         name,
         TypeKind::Interface {
+            call: None,
+            construct: None,
             extends: Vec::new(),
             more_indexes: Vec::new(),
             generics: GenericParameters::unconstrained(
@@ -583,9 +585,10 @@ fn the_error_of_an_unsupplied_type_quotes_its_names_shortened() {
 #[test]
 fn an_interfaces_test_is_the_same_whatever_names_it_first() {
     // `Sized` is named by a constant of its type, by a class's field and
-    // by an interface's call signature: its test has the carriers
-    // TypeScript's assignability gives, whichever statement comes first
-    // and whether or not the script names the interface itself.
+    // by an interface's method (a call signature's types get no test since
+    // SUB-1524, as upstream records them for no member): its test has the
+    // carriers TypeScript's assignability gives, whichever statement comes
+    // first and whether or not the script names the interface itself.
     let sized = || kit_ref("Sized", Vec::new());
     let mut declaration = PackageDeclaration::with_package(KIT);
     declaration.types.extend([
@@ -606,7 +609,7 @@ fn an_interfaces_test_is_the_same_whatever_names_it_first() {
             "Outer",
             Vec::new(),
             vec![(
-                "@call".to_string(),
+                "measure".to_string(),
                 method(vec![Param::new("s", sized())], Type::Number),
             )],
             Vec::new(),

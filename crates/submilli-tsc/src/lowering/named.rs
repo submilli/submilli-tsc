@@ -31,7 +31,8 @@ enum Utility {
     /// union they give is labelled with the application.
     Labelled,
     /// `Exclude`, `Extract`, `NonNullable`, `Parameters`, `ReturnType`,
-    /// `NoInfer` and the string mappings: what they give is bare.
+    /// `NoInfer`, `FlatArray` and the string mappings: what they give is
+    /// bare.
     Bare,
 }
 
@@ -49,7 +50,9 @@ impl Utility {
         match name {
             "Partial" | "Required" | "Readonly" | "Pick" | "Omit" => Some(Self::Labelled),
             "Exclude" | "Extract" | "NonNullable" | "Parameters" | "ReturnType" | "NoInfer"
-            | "Uppercase" | "Lowercase" | "Capitalize" | "Uncapitalize" => Some(Self::Bare),
+            | "FlatArray" | "Uppercase" | "Lowercase" | "Capitalize" | "Uncapitalize" => {
+                Some(Self::Bare)
+            }
             _ => None,
         }
     }

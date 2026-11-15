@@ -1,8 +1,8 @@
 // result: 0
 // Object.is of two objects is their identity: two parsed objects or
 // arrays of the same content are two objects, and an object is itself.
-// Upstream defect, row `object-is-identity`: the back end compares
-// objects by their structure.
+// Row `object-is-identity`: until `3f7ba121` (SUB-2259) the back end
+// compared objects by their structure.
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {

@@ -122,6 +122,7 @@ fn object(fields: Vec<(&str, ObjectField)>) -> Type {
 
 fn function(params: Vec<Type>, ret: Type) -> Type {
     Type::Function {
+        generics: GenericParameters::default(),
         params,
         optional: 0,
         ret: Box::new(ret),
@@ -214,6 +215,8 @@ fn interface(
     type_symbol(
         name,
         TypeKind::Interface {
+            call: None,
+            construct: None,
             extends: Vec::new(),
             more_indexes: Vec::new(),
             generics: GenericParameters::unconstrained(
@@ -1303,8 +1306,10 @@ fn a_method_of_a_generic_interface_boxes_what_its_declaration_types_by_a_paramet
     let calls: BTreeMap<&str, &TypedExpr> = expressions(&typed_ast)
         .into_iter()
         .filter_map(|expr| match &expr.kind {
-            TypedExprKind::MethodCall { name, .. }
-            | TypedExprKind::GenericMethodCall { name, .. } => Some((name.name.as_str(), expr)),
+            TypedExprKind::MethodCall { member, .. }
+            | TypedExprKind::GenericMethodCall { member, .. } => {
+                Some((member.as_named()?.name.as_str(), expr))
+            }
             _ => None,
         })
         .collect();
@@ -1582,6 +1587,8 @@ fn chain(links: usize) -> PackageDeclaration {
                 mangled_name: mangle::package_symbol(package, &name(index)),
                 declaration_span: Span::at(FileId(0)),
                 kind: TypeKind::Interface {
+                    call: None,
+                    construct: None,
                     extends: Vec::new(),
                     more_indexes: Vec::new(),
                     generics: GenericParameters::default(),
@@ -1642,6 +1649,8 @@ fn big(members: usize) -> PackageDeclaration {
             mangled_name: mangle::package_symbol(package, "Big"),
             declaration_span: Span::at(FileId(0)),
             kind: TypeKind::Interface {
+                call: None,
+                construct: None,
                 extends: Vec::new(),
                 more_indexes: Vec::new(),
                 generics: GenericParameters::unconstrained(vec!["T".to_string()]),
@@ -1919,6 +1928,8 @@ fn what_an_index_signature_holds_is_followed_outside_its_interface() {
     declaration.types.extend([type_symbol(
         "Dict",
         TypeKind::Interface {
+            call: None,
+            construct: None,
             extends: Vec::new(),
             more_indexes: Vec::new(),
             generics: GenericParameters::unconstrained(vec!["T".to_string()]),

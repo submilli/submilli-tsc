@@ -8,26 +8,27 @@ docs/contract-divergences.md. Moving the pin to a newer upstream commit is
 its own change: re-survey, update this file and the `rev`s that
 `scripts/check-contract.py` holds to CONTRACT_PIN, and propose a row for
 anything that cannot follow upstream.
-PIN: aa40a204 (upstream main, 2026-11-13, "SUB-2285: Move the front-end
-contract into a crate with a FrontEnd trait (#397)"), the operator's choice
-(D-081, D-224). Section 13 lists every contract change from b13b1727 to the
-pin and is the description of the API (§13.1); sections 1 to 7 and 9 were
+PIN: 3f7ba121 (upstream main, 2026-11-15, "SUB-2332: Decode Temporal
+arguments through runtime descriptors (#421)"), upstream main at the start
+of INT-029 (D-237, D-240). Section 13 lists every contract change from
+b13b1727 to aa40a204 and is the description of the API (§13.1); section 14
+lists every change from aa40a204 to the pin. Sections 1 to 7 and 9 were
 surveyed at b13b1727 (first at e983a4f3, re-surveyed at ecfff0c7 for
 INT-001, moved to 88625380 for INT-012 and to b13b1727 for INT-017, §10 to
-§12) and hold at the pin except where §13 says otherwise; their citations
-of the contract's files are at b13b1727 (`git show b13b1727:<path>`), whose
-files the pin moved to `crates/submilli-front-end/src/` (§13). Section 8 is
-history.
+§12) and hold at the pin except where §13 and §14 say otherwise; their
+citations of the contract's files are at b13b1727 (`git show
+b13b1727:<path>`), whose files aa40a204 moved to
+`crates/submilli-front-end/src/` (§13). Section 8 is history.
 -->
-# Submilli compiler/runtime contract (submilli-public, pin aa40a204)
+# Submilli compiler/runtime contract (submilli-public, pin 3f7ba121)
 
-Read-only survey. Repository: `~/git/submilli-public` at the pin `aa40a204`
-(2026-11-13, "SUB-2285: Move the front-end contract into a crate with a
-FrontEnd trait (#397)"). The original survey (2026-10-28) was at
+Read-only survey. Repository: `~/git/submilli-public` at the pin `3f7ba121`
+(2026-11-15, "SUB-2332: Decode Temporal arguments through runtime
+descriptors (#421)"). The original survey (2026-10-28) was at
 `e983a4f3`; sections 1 to 9 were re-surveyed at `ecfff0c7` on 2026-11-07
 for INT-001, moved to `88625380` on 2026-11-09 for INT-012 (§11.10), to
-`b13b1727` on 2026-11-13 for INT-017 (§12.9), and their changes to the pin
-are §13 (INT-018). Paths below are under `crates/interpreter/src/` unless
+`b13b1727` on 2026-11-13 for INT-017 (§12.9), their changes to `aa40a204`
+are §13 (INT-018), and those to the pin §14 (INT-029). Paths below are under `crates/interpreter/src/` unless
 they name another crate; sections 1 to 7 cite lines at `b13b1727`.
 Signatures are abbreviated (`PD` = `PackageDeclaration`).
 
@@ -1113,7 +1114,7 @@ during inference with Submilli wording and no TS codes.
 | `fallthrough` (162) | every non-final case body must end with `break`/`return`/`throw`/`continue` | TypedAst, decls | Error | Partly (TS7029 under `noFallthroughCasesInSwitch`; Submilli always errors) |
 | `definite_assignment` (182) | non-optional field without an initializer not assigned on all constructor paths | TypedAst | Error | Yes: TS2564 (`strictPropertyInitialization`) |
 | `super_call` (258) | subclass constructor calls `super(...)` on every path, before any `return` | TypedAst | Error | Stricter than TS2377 / TS17009 |
-| `main_required` (97, scripts only) | missing `main`, `main` with parameters, duplicate `main` | TypedAst | Error | Submilli-only |
+| `main_required` (97, scripts only); `main_entry` since 8d397503 (§14.3) | missing `main`, `main` with parameters, duplicate `main`; since 8d397503 also a package that declares `main` (`run_package`) | TypedAst | Error | Submilli-only |
 | `doc_consistency` (630) | `@param` names, order and coverage, `@returns` on void or properties, unknown tags | TypedAst + `DocComment`s | Warning | Submilli-only |
 | `capability_consistency` (856) | `@capability` tags against `check()` calls of `submilli:security`: literal capability string, binding keys present, extra or missing tags | TypedAst, decls, `check_calls` | Error / Warning | Submilli-only |
 | `finalizers` (171, packages; runs first in `check_package`, `rules/mod.rs:163`) | a `finalizer` export has the signature `finalizer(key: string, value: T): void`; `submilli:session#registerFinalizer` is called directly, with a value assignable to `T` | TypedAst, `PD`, resolver | Error | Submilli-only |
@@ -2746,4 +2747,137 @@ declarations, and runs the parity harness's run tests through
 (upstream's `infer` and `parse_script` over its `Ast`) is no contract item
 any more, and CD-004, CD-005, CD-012 and CD-013 are in the crate as
 before.
+
+## 14. Drift, aa40a204 to 3f7ba121 (surveyed 2026-11-15)
+
+`aa40a204` is an ancestor of `3f7ba121` (2026-11-15, upstream main at the
+start of INT-029, D-237): 18 commits, no merges, 5c091c26 (SUB-2202) to
+3f7ba121 (SUB-2332), `04d42626` (SUB-2137) among them. Method as in §13:
+`git diff aa40a204 3f7ba121 -- crates/submilli-front-end`, nine files, 659
+lines added and 48 removed, each hunk read; the engine's side read where
+the contract's documentation names it. The workspace version stays 0.6.2,
+`submilli-wasm` 0.2.0, `ARTIFACT_SCHEMA_VERSION` 19, and the `FrontEnd`
+trait, its requests and results (`front_end.rs`) are unchanged.
+
+**14.1 Call and construct signatures are structural** (105bb1cb, SUB-1524).
+An interface's call signature was its method `@call` and its construct
+signature its method `new` (§2.4, §3), so a quoted member of either name
+was callable or constructible (I-125). Now:
+
+- `TypeKind::Interface` gains `call: Option<MethodSig>` and `construct:
+  Option<MethodSig>` (each with its overloads; serde: absent when `None`),
+  apart from `methods`; `TypeKind::{has_signature, interface_member,
+  interface_members}` read them by `MemberKey`. The package declaration's
+  type walks (`type_symbol_types`, `PackageShapeCollector`) visit them.
+- `TypedExprKind::MethodCall`, `GenericMethodCall` and
+  `TypedChainPart::MethodCall` take `member: Member` where they took
+  `name: Ident`: `Member::{Named(Ident), CallSignature(Span),
+  ConstructSignature(Span)}` (a signature's span is the callee's), with
+  `key() -> MemberKey<'_>` (`Named(&str)`, `Call`, `Construct`),
+  `as_named`, `is_named`, `is_call_signature`, `symbol` and `span`;
+  `MemberKey::{is_named, symbol, describe}`. A method of any name is a
+  method, `@call` and `new` included.
+- `mangle::{call_signature, construct_signature}`: a host function behind
+  a signature is `<iface>#<call>` or `<iface>#<new>` (so the prelude's
+  values `…Constructor#@call` and `…#new` are now `…#<call>` and
+  `…#<new>`, and the `X.new(...)` alias is gone).
+- `TypedInterfaceMember::{CallSignature, ConstructSignature} { span,
+  generics, params, return_type, doc }` (the span from the opening
+  parenthesis, or the `new` keyword, to the member's end).
+- `InterfaceNarrowingTest.call: Option<Type>` (serde: absent when `None`):
+  the interface's call signature as a function type, which a value
+  satisfies only by being callable, a closure or a hybrid shape
+  (`codegen/cast_check.rs` tests a shape for the callable shape); it is no
+  member of `members` or `methods`, and upstream records no runtime test of
+  its types (`record_runtime_type_test_inner` follows `members` and the
+  index values). The `Function(T)` carrier is the `call`'s type where it is
+  assignable to the interface (`non_shape_interface_carriers`).
+
+**14.2 Generic function types** (04d42626, SUB-2137).
+
+- `Type::Function` gains `generics: GenericParameters` (serde: absent when
+  empty), its own type parameters, which appear inside as `TypeVar`s and,
+  like a mapped type's key, differ from every type parameter in scope;
+  `type_size::{child_count, for_each_child, map_children}` count and visit
+  their bounds; `type_rendering` writes `<T extends C, U>(…) => R`. New
+  helpers: `Type::{with_positional_type_parameters, is_generic_function,
+  with_type_parameters}`, `type_size::{free_type_vars,
+  rename_capturing_binders, any_node, substitute_type_vars}`,
+  `GenericParameters::is_empty` (and `Eq`, `Ord`), `MethodSig::function_type`;
+  `MethodSig::from_function_type` keeps the type's generics, and
+  `utility_names::holds_type_parameter` no longer counts a `TypeVar` a
+  generic function type inside binds.
+- `TypedExprKind::CallClosure` gains `type_args: Vec<Type>` (the call's
+  type arguments for a callee of a generic function type, empty
+  otherwise), and `Closure` gains `generics` (a generic closure's own,
+  bound by position). `TypedExprKind::InstantiateFunction { value,
+  type_args }` (new) converts a value of a generic function type to a
+  non-generic function type, once; any other conversion is a front end's
+  error. `GenericMethodCall.type_args` now also carries a program's own
+  generic method's arguments.
+- Upstream's `interface_full_form` writes a generic method as a generic
+  function type (`method_value_type`), where it left it out before.
+
+**14.3 `switch` exhaustiveness for the engine's rule** (8d397503, SUB-2289).
+`TypedStmtKind::Switch` gains `unmatched: Option<UnmatchedCases>` (`values`,
+`discriminant_key`, `discriminant_ty`, `reads_typeof`): what the cases of a
+`switch` without `default` leave unmatched, `None` when they match every
+value or there is a `default`. The engine's rule pass
+(`rules/exhaustive_switch.rs`, run on every front end's tree) reports
+"non-exhaustive `switch`" from it (row `exhaustive-switch`, O-101). The same
+commit renames the rule `main_required` to `main_entry` (§5.1), which also
+reports a package that declares `main` in the rule pass (`run_package`,
+row `main-required`), and runs `exhaustive_switch`, `super_call`,
+`callable_arity`, `main_entry`, `doc_consistency` and
+`capability_consistency` in that order (`run_submilli_rules`).
+
+**14.4 Other items.** `Utility::FlatArray` joins `utility_names::Utility`
+(`ALL` has 16): the prelude's `FlatArray<Arr, Depth extends number>` is an
+alias whose body applies itself, which upstream's checker evaluates
+(8c600827, SUB-2203). `Type::indexes_by_name` holds for a class instance
+too (`ClassRef`).
+
+**14.5 The prelude** (the declarations at the pin, regenerated). `JSON`
+(an interface of static dispatch and a constant), `assert` (a function),
+`Function` (an interface with `length`), `FlatArray`, `BigInt.fromString`
+(a method for front ends only; the back end's `Intrinsic::BigIntFromString`,
+no host function of its name), a number index signature of `String`,
+`Uint8Array`, `RegExpMatchArray` and `RegExpExecArray`, and the match arrays'
+base `Array<string | undefined>` are declared since 5c091c26 (SUB-2202); a
+constructor's call or construct signature is its `call` or `construct`
+(14.1); `Array#flat` is `flat<A, D extends number>(depth?: D):
+FlatArray<A, D>[]`; the hidden values `__value_call` and `__value_construct`
+are new and `__value_member` takes three parameters; each `Temporal`
+constructor gains a static `fromJson(value: unknown)` (3f7ba121, SUB-2332),
+so `Temporal.Instant.fromJson(v)` checks and lowers as a method call where
+it was TS2339 (O-112: the prelude's members). The host packages' and the
+standard library's declarations are unchanged.
+
+**14.6 Back end.** The re-run of the parity crate's ledger (D-190): the
+defects SUB-2244, SUB-2245, SUB-2247, SUB-2249, SUB-2259, SUB-2269,
+SUB-2293, SUB-2294, SUB-2295 and SUB-1848 are fixed at the pin, SUB-2168
+for an iterator's result (scripts 127 and 142; a parsed object's key order,
+script 108, stays) and SUB-1832 for a property read through an interface a
+string, an array or a byte array carries (a method called through one,
+scripts 133 and 150, stays). No new failure.
+
+**Effect on this repository** (D-240). INT-029 moves the git dependency
+to the pin and the lowering to the new shapes: a call signature is the
+entry's `call` and the declaration's `TypedInterfaceMember::CallSignature`,
+a call through one a `Member::CallSignature` at the callee's span, a
+member named `@call` a member (I-125), and an interface's runtime test
+writes the call signature as its `call`. The global scope renders `call`
+and `construct` as TypeScript's signatures, every method by its name, and a
+generic function type with its type parameters; `FlatArray` is an upstream
+utility written as TypeScript's text; the internal file adds the members
+SUB-2202 declares only where a prelude lacks them and keeps a match array
+TypeScript's `Array<string>`. What stays `not-lowered`: a generic function
+type, a value of one and `InstantiateFunction`, a generic closure, a
+generic method's or a generic call signature's function type in a runtime
+test (INT-021); `switch` and its `unmatched` (INT-022); a construct
+signature and `new` (INT-019, row `construct-signatures`); `BigInt.fromString`
+(INT-020); and a call of `Array#flat`, which the prelude declares generic
+since SUB-2203 (`flat<A, D extends number>`), so that a call of it is a
+call of a generic method of the global scope (INT-021), where it lowered as
+a plain method before. No contract row is needed.
 

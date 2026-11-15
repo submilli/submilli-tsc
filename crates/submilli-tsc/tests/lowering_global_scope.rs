@@ -24,9 +24,9 @@ use submilli_front_end::typed_ast::{
 };
 use submilli_front_end::types::LiteralF64;
 use submilli_front_end::{
-    DefaultValue, Diagnostic, Dispatch, ExprId, FileId, GenericParameters, MangledName, MethodSig,
-    PackageDeclaration, Param, PropertySig, Severity, Shape, Span, Type, TypeKind, TypePredicate,
-    TypeSymbol, TypedAst, ValueKind, ValueSymbol,
+    DefaultValue, Diagnostic, Dispatch, ExprId, FileId, GenericParameters, MangledName, Member,
+    MethodSig, PackageDeclaration, Param, PropertySig, Severity, Shape, Span, Type, TypeKind,
+    TypePredicate, TypeSymbol, TypedAst, ValueKind, ValueSymbol,
 };
 use submilli_tsc::SyntaxTree;
 use submilli_tsc::typechecker::infer::infer_with_transitive_checked;
@@ -72,6 +72,18 @@ fn not_lowered(source: &str, needle: &str, construct: &str) -> Diagnostic {
 fn span_of(source: &str, needle: &str) -> Span {
     let start = u32::try_from(source.find(needle).expect(needle)).unwrap();
     Span::new(FILE, start, start + u32::try_from(needle.len()).unwrap()).unwrap()
+}
+
+/// How [`member_label`] names a call signature.
+const CALL: &str = "(call signature)";
+
+/// The name of a call's member, or [`CALL`].
+fn member_label(member: &Member) -> &str {
+    match member {
+        Member::Named(name) => &name.name,
+        Member::CallSignature(_) => CALL,
+        Member::ConstructSignature(_) => "(construct signature)",
+    }
 }
 
 fn prelude(name: &str) -> MangledName {
@@ -129,7 +141,7 @@ fn console_log_is_a_method_call_of_the_declaring_interface_with_its_arguments_pa
         TypedExprKind::MethodCall {
             receiver,
             iface,
-            name,
+            member: Member::Named(name),
             args,
             type_predicate: None,
         } => Some((*receiver, iface, name, args)),
@@ -204,6 +216,7 @@ fn console_log_is_a_method_call_of_the_declaring_interface_with_its_arguments_pa
 fn the_interface_of_a_value_has_its_runtime_test() {
     let typed_ast = lowered("function main(): number {\n  console.log();\n  return 0;\n}\n");
     let log = Type::Function {
+        generics: GenericParameters::default(),
         params: vec![array_of(Type::Unknown)],
         optional: 0,
         ret: Box::new(Type::Void),
@@ -245,7 +258,10 @@ fn a_members_union_is_in_the_contracts_canonical_form() {
     // The prelude declares `BigInt(value: string | number)` with its union
     // in that order; a type is a key of the runtime tests, so a member's
     // type is rebuilt in the canonical form, as upstream's substitution of
-    // an interface's type arguments rebuilds it.
+    // an interface's type arguments rebuilds it. The call signature is no
+    // member since SUB-1524: its types get no test of their own, as
+    // upstream records tests of an interface's members and index values
+    // only (`record_runtime_type_test_inner`).
     let declared = Type::Union(vec![Type::String, Type::Number]);
     let canonical = Type::union(vec![Type::String, Type::Number]);
     assert_ne!(declared, canonical);
@@ -254,11 +270,13 @@ fn a_members_union_is_in_the_contracts_canonical_form() {
         .iter()
         .find(|declaration| declaration.package_name == "submilli:prelude")
         .unwrap();
-    let TypeKind::Interface { methods, .. } = &prelude_declaration.types["BigIntConstructor"].kind
+    let TypeKind::Interface {
+        call: Some(call), ..
+    } = &prelude_declaration.types["BigIntConstructor"].kind
     else {
         panic!();
     };
-    assert_eq!(methods["@call"].params[0].ty, declared);
+    assert_eq!(call.params[0].ty, declared);
     let typed_ast = lowered("const big = BigInt;\n");
     let big = Type::InterfaceRef {
         mangled: prelude("BigIntConstructor"),
@@ -269,14 +287,16 @@ fn a_members_union_is_in_the_contracts_canonical_form() {
     let Some(FieldNarrowingTest::Interface(test)) = typed_ast.runtime_type_tests.get(&big) else {
         panic!("{:#?}", typed_ast.runtime_type_tests);
     };
-    let Type::Function { params, .. } = &test.members["@call"].ty else {
+    // The call signature is the test's `call` (SUB-1524), no member.
+    assert_eq!(
+        test.methods.iter().map(String::as_str).collect::<Vec<_>>(),
+        ["fromString"]
+    );
+    let Some(Type::Function { params, .. }) = &test.call else {
         panic!("{test:#?}");
     };
     assert_eq!(params.as_slice(), std::slice::from_ref(&canonical));
-    assert_eq!(
-        typed_ast.runtime_type_tests.get(&canonical),
-        Some(&FieldNarrowingTest::Shape(canonical))
-    );
+    assert!(!typed_ast.runtime_type_tests.contains_key(&canonical));
     assert!(!typed_ast.runtime_type_tests.contains_key(&declared));
 }
 
@@ -329,8 +349,8 @@ fn an_omitted_argument_is_its_parameters_default_and_the_written_ones_are_kept()
     let calls: Vec<(&str, Span, Vec<&TypedExpr>)> = expressions(&typed_ast)
         .into_iter()
         .filter_map(|expr| match &expr.kind {
-            TypedExprKind::MethodCall { name, args, .. } => Some((
-                name.name.as_str(),
+            TypedExprKind::MethodCall { member, args, .. } => Some((
+                member_label(member),
                 expr.span,
                 args.iter().map(|id| at(&typed_ast, *id)).collect(),
             )),
@@ -499,7 +519,7 @@ fn a_property_of_an_interface_is_read_through_the_declaring_interface() {
 #[test]
 fn a_method_whose_parameter_sits_in_the_erased_slot_boxes_its_argument() {
     // `Number.isInteger(value: unknown)`, and `String(value?: unknown)`, a
-    // value with a call signature: its method `@call`.
+    // value with a call signature, called through it.
     let source = "function main(): number {\n  const a = Number.isInteger(5);\n  const b = String(5);\n  const c = String();\n  return 0;\n}\n";
     let typed_ast = lowered(source);
     let calls: Vec<_> = expressions(&typed_ast)
@@ -508,7 +528,7 @@ fn a_method_whose_parameter_sits_in_the_erased_slot_boxes_its_argument() {
             TypedExprKind::GenericMethodCall {
                 receiver,
                 iface,
-                name,
+                member,
                 type_args,
                 args,
                 return_cast,
@@ -522,8 +542,8 @@ fn a_method_whose_parameter_sits_in_the_erased_slot_boxes_its_argument() {
                 Some((
                     mangled.as_str(),
                     iface.as_str(),
-                    name.name.as_str(),
-                    name.span,
+                    member_label(member),
+                    member.span(),
                     args.clone(),
                     &expr.ty,
                 ))
@@ -551,14 +571,14 @@ fn a_method_whose_parameter_sits_in_the_erased_slot_boxes_its_argument() {
             ..
         }]
     ));
-    // The call signature is the method `@call`, named at the call.
+    // The call goes through the call signature (SUB-1524), at the callee.
     assert_eq!(
         (call.0, call.1, call.2, call.3, call.5),
         (
             "submilli:prelude#String",
             "submilli:prelude#StringConstructor",
-            "@call",
-            span_of(source, "String(5)"),
+            CALL,
+            span_of(source, "String"),
             &Type::String
         )
     );
@@ -601,10 +621,10 @@ fn a_method_every_value_has_is_a_method_of_the_preludes_object() {
             TypedExprKind::MethodCall {
                 receiver,
                 iface,
-                name,
+                member,
                 ..
             } => {
-                assert_eq!(name.name, "toString");
+                assert!(member.is_named("toString"), "{member:?}");
                 assert_eq!(expr.ty, Type::String);
                 Some((iface.as_str(), &at(&typed_ast, *receiver).ty))
             }
@@ -612,6 +632,7 @@ fn a_method_every_value_has_is_a_method_of_the_preludes_object() {
         })
         .collect();
     let function = Type::Function {
+        generics: GenericParameters::default(),
         params: Vec::new(),
         optional: 0,
         ret: Box::new(Type::Number),
@@ -630,7 +651,8 @@ fn a_method_every_value_has_is_a_method_of_the_preludes_object() {
 #[test]
 fn a_binding_that_holds_a_callable_value_is_called_through_its_interface() {
     // `const S = String` and a parameter of the constructor's interface:
-    // a call of the binding is the interface's `@call` on its read.
+    // a call of the binding is through the interface's call signature on
+    // its read.
     let source = "const S = String;\nfunction f(N: NumberConstructor): number {\n  return N(\"4\");\n}\nconst t = S(1);\n";
     let typed_ast = lowered(source);
     let calls: Vec<(&str, &str, &TypedExprKind)> = expressions(&typed_ast)
@@ -639,19 +661,19 @@ fn a_binding_that_holds_a_callable_value_is_called_through_its_interface() {
             TypedExprKind::GenericMethodCall {
                 receiver,
                 iface,
-                name,
+                member,
                 ..
             } => Some((
                 iface.as_str(),
-                name.name.as_str(),
+                member_label(member),
                 &at(&typed_ast, *receiver).kind,
             )),
             _ => None,
         })
         .collect();
     let [
-        ("submilli:prelude#StringConstructor", "@call", TypedExprKind::GlobalRef { mangled, .. }),
-        ("submilli:prelude#NumberConstructor", "@call", TypedExprKind::LocalRef { ident, .. }),
+        ("submilli:prelude#StringConstructor", CALL, TypedExprKind::GlobalRef { mangled, .. }),
+        ("submilli:prelude#NumberConstructor", CALL, TypedExprKind::LocalRef { ident, .. }),
     ] = calls.as_slice()
     else {
         panic!("{calls:#?}");
@@ -748,6 +770,7 @@ fn json_stringify_takes_a_value_that_has_no_json_text() {
     // value's own type. (The back end at the pin stops such a program:
     // row `json-stringify-undefined`, parity script 96.)
     let function = Type::Function {
+        generics: GenericParameters::default(),
         params: Vec::new(),
         optional: 0,
         ret: Box::new(Type::Void),
@@ -1565,6 +1588,8 @@ fn interface(
             mangled_name: kit_name(name),
             declaration_span: Span::at(FileId(0)),
             kind: TypeKind::Interface {
+                call: None,
+                construct: None,
                 extends: Vec::new(),
                 more_indexes: Vec::new(),
                 generics: GenericParameters::default(),
@@ -1981,6 +2006,7 @@ fn kit_named_types() -> Vec<(String, ValueSymbol)> {
             vec![Param::rest(
                 "xs",
                 array_of(Type::Function {
+                    generics: GenericParameters::default(),
                     params: vec![array_of(Type::Null)],
                     optional: 0,
                     ret: Box::new(array_of(Type::Undefined)),
@@ -2851,6 +2877,7 @@ fn wide_name(name: &str) -> MangledName {
 /// parameter's element (`each`) and a function (`compiled`).
 fn wide(parameters: usize) -> PackageDeclaration {
     let function_type = Type::Function {
+        generics: GenericParameters::default(),
         params: vec![Type::Number; parameters],
         optional: 0,
         ret: Box::new(Type::Number),
@@ -2941,7 +2968,7 @@ fn a_declared_callable_of_any_arity_is_lowered() {
         let passed: Vec<usize> = expressions(&typed_ast)
             .into_iter()
             .filter_map(|expr| match &expr.kind {
-                TypedExprKind::MethodCall { args, name, .. } if name.name == "run" => {
+                TypedExprKind::MethodCall { args, member, .. } if member.is_named("run") => {
                     Some(args.len())
                 }
                 TypedExprKind::Call { mangled, args, .. } if *mangled == wide_name("compiled") => {
@@ -3130,7 +3157,7 @@ fn a_declaration_is_read_as_the_global_scope_declares_it() {
     let (typed_ast, diagnostics) = with_kit(&source);
     assert_eq!(diagnostics, []);
     let (iface, name) = only(&typed_ast, |expr| match &expr.kind {
-        TypedExprKind::MethodCall { iface, name, .. } => Some((iface, name.name.as_str())),
+        TypedExprKind::MethodCall { iface, member, .. } => Some((iface, member_label(member))),
         _ => None,
     });
     assert_eq!((iface, name), (&kit_name("Factory"), "new"));
@@ -3193,7 +3220,7 @@ fn a_value_moves_to_a_place_of_a_static_interfaces_type() {
         lowered(&format!("{function}{statements}\n"));
     }
     // The call of such a place reads the place: the receiver of the call
-    // signature's method is the binding, which holds the function.
+    // through the call signature is the binding, which holds the function.
     let typed_ast = lowered(&format!(
         "{function}const B: BooleanConstructor = no;\nconst r = B(1);\n"
     ));
@@ -3201,9 +3228,9 @@ fn a_value_moves_to_a_place_of_a_static_interfaces_type() {
         TypedExprKind::GenericMethodCall {
             receiver,
             iface,
-            name,
+            member: Member::CallSignature(_),
             ..
-        } if name.name == "@call" => Some((*receiver, iface)),
+        } => Some((*receiver, iface)),
         _ => None,
     });
     assert_eq!(iface.as_str(), "submilli:prelude#BooleanConstructor");
@@ -3249,6 +3276,7 @@ fn odd(member: Type) -> PackageDeclaration {
 /// A member's type by its kind, and whether it is structural.
 fn member_types() -> Vec<(&'static str, Type, bool)> {
     let guard = Type::Function {
+        generics: GenericParameters::default(),
         params: vec![Type::Unknown],
         optional: 0,
         ret: Box::new(Type::Boolean),
@@ -3446,6 +3474,7 @@ fn a_value_moves_to_a_place_of_an_interface_it_has_the_members_of() {
     assert_eq!(
         g.generics.constraints.get("T"),
         Some(&Type::Function {
+            generics: GenericParameters::default(),
             params: Vec::new(),
             optional: 0,
             ret: Box::new(Type::TypeVar("U".to_string())),
@@ -3464,6 +3493,7 @@ fn the_type_of_a_function_named_as_an_interface_is_the_functions() {
     let (name, foo) = interface("Foo", Vec::new(), vec![("level", Type::Number)]);
     package.types.insert(name, foo);
     let number_to_number = Type::Function {
+        generics: GenericParameters::default(),
         params: vec![Type::Number],
         optional: 0,
         ret: Box::new(Type::Number),
@@ -3540,6 +3570,7 @@ fn aliases_package() -> PackageDeclaration {
         alias(
             "Handler",
             Type::Function {
+                generics: GenericParameters::default(),
                 params: vec![Type::Number],
                 optional: 0,
                 ret: Box::new(Type::Number),
@@ -4099,6 +4130,7 @@ fn an_overloaded_methods_member_in_an_interfaces_test_is_every_signature() {
         panic!("{:#?}", typed_ast.runtime_type_tests);
     };
     let function = |param: Type, ret: Type| Type::Function {
+        generics: GenericParameters::default(),
         params: vec![param],
         optional: 0,
         ret: Box::new(ret),
@@ -4146,4 +4178,270 @@ fn a_method_with_a_generic_signature_is_left_out_of_an_interfaces_test() {
     };
     assert!(test.members.contains_key("p"), "{test:#?}");
     assert!(!test.members.contains_key("m"), "{test:#?}");
+}
+
+/// `@acme/sig`: an interface `Fn` with a call signature `(n: number):
+/// string`, a construct signature `new (s: string): Fn`, methods named
+/// `"@call"` and `"new"` (SUB-1524: names like any other), and a property
+/// `pick` of the generic function type `<T>(x: T) => T` (SUB-2137), a
+/// method `apply` that takes one, a method `make` that returns one and a
+/// `number` index signature of them;
+/// and a value `f` of it.
+fn signatures() -> PackageDeclaration {
+    let package = "@acme/sig";
+    let mangled = |name: &str| submilli_front_end::mangle::package_symbol(package, name);
+    let fn_ref = Type::InterfaceRef {
+        mangled: mangled("Fn"),
+        package: submilli_front_end::Package(package.to_string()),
+        name: "Fn".to_string(),
+        args: Vec::new(),
+    };
+    let var = Type::TypeVar("T".to_string());
+    let pick = Type::Function {
+        generics: GenericParameters::unconstrained(vec!["T".to_string()]),
+        params: vec![var.clone()],
+        optional: 0,
+        ret: Box::new(var),
+        predicate: None,
+        has_rest: false,
+    };
+    let (name, mut symbol) = interface(
+        "Fn",
+        vec![
+            ("@call", method(Vec::new(), Type::Number)),
+            ("new", method(Vec::new(), Type::Boolean)),
+            (
+                "apply",
+                method(vec![Param::new("g", pick.clone())], Type::Number),
+            ),
+            ("make", method(Vec::new(), pick.clone())),
+        ],
+        vec![("pick", pick.clone())],
+    );
+    symbol.mangled_name = mangled(&name);
+    if let TypeKind::Interface {
+        call,
+        construct,
+        index,
+        ..
+    } = &mut symbol.kind
+    {
+        *call = Some(method(vec![Param::new("n", Type::Number)], Type::String));
+        *construct = Some(method(vec![Param::new("s", Type::String)], fn_ref.clone()));
+        *index = Some(submilli_front_end::IndexSignature {
+            string_keyof_includes_number: false,
+            key: Box::new(Type::Number),
+            value: Box::new(pick),
+            readonly: true,
+        });
+    }
+    let mut declaration = PackageDeclaration::with_package(package);
+    declaration.types.insert(name, symbol);
+    declaration.values.insert(
+        "f".to_string(),
+        ValueSymbol {
+            name: "f".to_string(),
+            mangled_name: mangled("f"),
+            declaration_span: Span::at(FileId(0)),
+            kind: ValueKind::Const {
+                ty: fn_ref,
+                doc: None,
+            },
+        },
+    );
+    declaration
+}
+
+fn with_signatures(source: &str) -> (TypedAst, Vec<Diagnostic>) {
+    let (tree, diagnostics) = SyntaxTree::parse(source, FILE).unwrap();
+    assert_eq!(diagnostics, []);
+    let all: Vec<PackageDeclaration> = runtime().into_iter().chain([signatures()]).collect();
+    let refs: Vec<&PackageDeclaration> = all.iter().collect();
+    infer_with_transitive_checked(source, "main", &tree, &refs, &[]).unwrap()
+}
+
+#[test]
+fn a_callers_signatures_are_apart_from_its_methods_of_their_names() {
+    // TypeScript's reading of the rendered declaration (SUB-1524,
+    // SUB-2137): the call and construct signatures, the methods `"@call"`
+    // and `"new"`, and a property of a generic function type.
+    let source = "import * as sig from \"@acme/sig\";\nconst s: string = sig.f(1);\nconst g: sig.Fn = new sig.f(\"a\");\nconst n: number = sig.f[\"@call\"]();\nconst b: boolean = sig.f.new();\nconst p: number = sig.f.pick(1);\nconst q: number = sig.f.apply((x) => x);\nconst m: string = sig.f.make()(\"m\");\nconst r: string = sig.f[0](\"r\");\n";
+    let (_, diagnostics) = with_signatures(source);
+    let checked: Vec<&Diagnostic> = diagnostics
+        .iter()
+        .filter(|diagnostic| !diagnostic.message.starts_with("this compiler cannot lower"))
+        .collect();
+    assert_eq!(checked, Vec::<&Diagnostic>::new());
+    // A call through the call signature and one of the method `new`.
+    let source = "import * as sig from \"@acme/sig\";\nconst h = sig.f;\nconst s: string = sig.f(1);\nconst b: boolean = sig.f.new();\n";
+    let (typed_ast, diagnostics) = with_signatures(source);
+    assert_eq!(diagnostics, []);
+    let calls: Vec<(&str, &str)> = expressions(&typed_ast)
+        .into_iter()
+        .filter_map(|expr| match &expr.kind {
+            TypedExprKind::MethodCall { iface, member, .. }
+            | TypedExprKind::GenericMethodCall { iface, member, .. } => {
+                Some((iface.as_str(), member_label(member)))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(calls, [("@acme/sig#Fn", CALL), ("@acme/sig#Fn", "new")]);
+    // Its runtime test: the call signature as `call`, the methods, and no
+    // member for the property of a generic function type, the method that
+    // takes one or the index signature of them, which the lowering does not
+    // write yet (INT-021), as a generic method has none.
+    let fn_ref = Type::InterfaceRef {
+        mangled: submilli_front_end::mangle::package_symbol("@acme/sig", "Fn"),
+        package: submilli_front_end::Package("@acme/sig".to_string()),
+        name: "Fn".to_string(),
+        args: Vec::new(),
+    };
+    let Some(FieldNarrowingTest::Interface(test)) = typed_ast.runtime_type_tests.get(&fn_ref)
+    else {
+        panic!("{:#?}", typed_ast.runtime_type_tests);
+    };
+    assert_eq!(
+        test.methods.iter().map(String::as_str).collect::<Vec<_>>(),
+        ["@call", "apply", "make", "new"]
+    );
+    assert_eq!(
+        test.members.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["@call", "new"]
+    );
+    assert!(
+        test.index.is_none() && test.more_indexes.is_empty(),
+        "{test:#?}"
+    );
+    let Some(Type::Function { params, ret, .. }) = &test.call else {
+        panic!("{test:#?}");
+    };
+    assert_eq!(
+        (params.as_slice(), &**ret),
+        (&[Type::Number][..], &Type::String)
+    );
+}
+
+#[test]
+fn big_int_from_string_is_the_back_ends_intrinsic_not_a_method() {
+    // The prelude declares `BigInt.fromString` as a method since SUB-2202,
+    // but the back end has no host function of its name (upstream's
+    // `Intrinsic::BigIntFromString`): refused, as before the re-pin
+    // (INT-020).
+    let source = "const b = BigInt.fromString(\"1\");\n";
+    assert_eq!(
+        refused(source),
+        [not_lowered(
+            source,
+            "BigInt.fromString(\"1\")",
+            "a call of `BigInt.fromString`"
+        )]
+    );
+}
+
+#[test]
+fn a_call_of_flat_is_a_call_of_a_generic_method_since_the_repin() {
+    // The prelude declares `flat<A, D extends number>(depth?: D):
+    // FlatArray<A, D>[]` since SUB-2203 (INT-029's re-pin, D-240), where it
+    // declared `flat(depth?: number): T[]`: a call of it is a call of a
+    // generic method of the global scope, which the lowering does not
+    // write yet (INT-021). It lowered as a plain method before the re-pin.
+    for source in [
+        "function f(xs: readonly number[][]): number[] {\n  return xs.flat();\n}\n",
+        "function f(xs: number[][]): number[] {\n  return xs.flat(1);\n}\n",
+    ] {
+        let call = &source[source.find("xs.flat").unwrap()..source.find(";\n}").unwrap()];
+        assert_eq!(
+            refused(source),
+            [not_lowered(
+                source,
+                call,
+                "a call of the generic method `flat` of `Array`"
+            )],
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn an_index_signature_whose_key_holds_a_generic_function_type_is_left_out_of_the_test() {
+    // A caller's key of a generic function type (which no limit measures):
+    // left out of the interface's runtime test, as one of such values is,
+    // where it was copied into the tree before (round 2).
+    let mut declaration = signatures();
+    let pick = Type::Function {
+        generics: GenericParameters::unconstrained(vec!["T".to_string()]),
+        params: vec![Type::TypeVar("T".to_string())],
+        optional: 0,
+        ret: Box::new(Type::Void),
+        predicate: None,
+        has_rest: false,
+    };
+    for key in [pick.clone(), Type::union(vec![Type::String, pick])] {
+        if let Some(TypeSymbol {
+            kind: TypeKind::Interface { more_indexes, .. },
+            ..
+        }) = declaration.types.get_mut("Fn")
+        {
+            *more_indexes = vec![submilli_front_end::IndexSignature {
+                string_keyof_includes_number: false,
+                key: Box::new(key),
+                value: Box::new(Type::Number),
+                readonly: false,
+            }];
+        }
+        let source =
+            "import * as sig from \"@acme/sig\";\nconst h = sig.f;\nconst b: boolean = h.new();\n";
+        let (tree, diagnostics) = SyntaxTree::parse(source, FILE).unwrap();
+        assert_eq!(diagnostics, []);
+        let all: Vec<PackageDeclaration> =
+            runtime().into_iter().chain([declaration.clone()]).collect();
+        let refs: Vec<&PackageDeclaration> = all.iter().collect();
+        let (typed_ast, diagnostics) =
+            infer_with_transitive_checked(source, "main", &tree, &refs, &[]).unwrap();
+        assert_eq!(diagnostics, []);
+        let fn_ref = Type::InterfaceRef {
+            mangled: submilli_front_end::mangle::package_symbol("@acme/sig", "Fn"),
+            package: submilli_front_end::Package("@acme/sig".to_string()),
+            name: "Fn".to_string(),
+            args: Vec::new(),
+        };
+        let Some(FieldNarrowingTest::Interface(test)) = typed_ast.runtime_type_tests.get(&fn_ref)
+        else {
+            panic!("{:#?}", typed_ast.runtime_type_tests);
+        };
+        assert!(
+            test.index.is_none() && test.more_indexes.is_empty(),
+            "{test:#?}"
+        );
+    }
+}
+
+#[test]
+fn only_the_preludes_from_string_is_the_intrinsic() {
+    // A method named `fromString` of any other interface is a method; a
+    // script's interface that extends `BigIntConstructor` reaches the
+    // prelude's, refused as `BigInt.fromString` is (it lowered at the base
+    // as the script interface's method, round 2).
+    let source = "interface Parse {\n  fromString(s: string): number;\n}\nfunction f(p: Parse): number {\n  return p.fromString(\"1\");\n}\n";
+    let typed_ast = lowered(source);
+    let calls: Vec<(&str, &str)> = expressions(&typed_ast)
+        .into_iter()
+        .filter_map(|expr| match &expr.kind {
+            TypedExprKind::MethodCall { iface, member, .. } => {
+                Some((iface.as_str(), member_label(member)))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(calls, [("main#Parse", "fromString")]);
+    let source = "interface MyB extends BigIntConstructor {}\nfunction conv(b: MyB): bigint {\n  return b.fromString(\"12\");\n}\n";
+    assert_eq!(
+        refused(source),
+        [not_lowered(
+            source,
+            "b.fromString(\"12\")",
+            "a call of `BigInt.fromString`"
+        )]
+    );
 }

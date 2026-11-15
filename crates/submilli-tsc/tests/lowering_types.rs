@@ -108,6 +108,7 @@ fn object(fields: Vec<(&str, ObjectField)>) -> Type {
 
 fn function(params: Vec<Type>, ret: Type) -> Type {
     Type::Function {
+        generics: GenericParameters::default(),
         params,
         optional: 0,
         ret: Box::new(ret),
@@ -473,6 +474,7 @@ fn a_rest_parameter_of_a_tuples_type_is_the_parameters_it_stands_for() {
         (
             "(...rest: [number, string?]) => void",
             Type::Function {
+                generics: GenericParameters::default(),
                 params: vec![
                     Type::Number,
                     Type::Union(vec![Type::String, Type::Undefined]),
@@ -486,6 +488,7 @@ fn a_rest_parameter_of_a_tuples_type_is_the_parameters_it_stands_for() {
         (
             "(...rest: [number?, string?]) => void",
             Type::Function {
+                generics: GenericParameters::default(),
                 params: vec![
                     Type::Union(vec![Type::Number, Type::Undefined]),
                     Type::Union(vec![Type::String, Type::Undefined]),
@@ -499,6 +502,7 @@ fn a_rest_parameter_of_a_tuples_type_is_the_parameters_it_stands_for() {
         (
             "(...rest: [number, ...string[]]) => void",
             Type::Function {
+                generics: GenericParameters::default(),
                 params: vec![Type::Number, array_of(Type::String)],
                 optional: 0,
                 ret: Box::new(Type::Void),
@@ -513,6 +517,7 @@ fn a_rest_parameter_of_a_tuples_type_is_the_parameters_it_stands_for() {
         (
             "(...rest: Parameters<(a: number, b?: string) => void>) => void",
             Type::Function {
+                generics: GenericParameters::default(),
                 params: vec![
                     Type::Number,
                     Type::Union(vec![Type::String, Type::Undefined]),
@@ -539,6 +544,7 @@ fn a_function_type_has_its_optional_and_rest_parameters_and_its_guard() {
     assert_eq!(
         lowered_type("(a: number, b?: string, c?: boolean, ...rest: number[]) => void"),
         Type::Function {
+            generics: GenericParameters::default(),
             params: vec![
                 Type::Number,
                 Type::Union(vec![Type::String, Type::Undefined]),
@@ -561,6 +567,7 @@ fn a_function_type_has_its_optional_and_rest_parameters_and_its_guard() {
     assert_eq!(
         lowered_type("(a: number, b: unknown) => b is string"),
         Type::Function {
+            generics: GenericParameters::default(),
             params: vec![Type::Number, Type::Unknown],
             optional: 0,
             ret: Box::new(Type::Boolean),
@@ -922,6 +929,7 @@ fn an_intersection_of_object_types_is_the_object_type_of_their_members() {
             "(() => void) & { tag: string }",
             Type::Intersection(vec![
                 Type::Function {
+                    generics: GenericParameters::default(),
                     params: Vec::new(),
                     optional: 0,
                     ret: Box::new(Type::Void),

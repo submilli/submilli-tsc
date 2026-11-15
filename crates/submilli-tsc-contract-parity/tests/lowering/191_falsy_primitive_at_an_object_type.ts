@@ -2,9 +2,9 @@
 // The truth of a falsy primitive held at an object type (INT-006): a
 // `number` is a `Number` and an `Object` to TypeScript, a `string` a
 // `{ length: number }`, and `0`, `""` and `false` are falsy whatever type
-// they are read at. The back end at the pin takes a value of such a type
-// as truthy (row `object-type-value-truthiness`, SUB-1848): this script is
-// in the ledger of upstream defects.
+// they are read at. Until `3f7ba121` the back end took a value of such a
+// type as truthy (row `object-type-value-truthiness`, SUB-1848), and this
+// script was in the ledger of upstream defects.
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {

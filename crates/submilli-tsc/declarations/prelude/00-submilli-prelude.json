@@ -109,6 +109,42 @@
         }
       }
     },
+    "JSON": {
+      "name": "JSON",
+      "mangled_name": "submilli:prelude#JSON",
+      "declaration_span": {
+        "file": 4294967295,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Const": {
+          "ty": {
+            "InterfaceRef": {
+              "mangled": "submilli:prelude#JSON",
+              "package": "submilli:prelude",
+              "name": "JSON",
+              "args": []
+            }
+          },
+          "doc": {
+            "span": {
+              "file": 4294967295,
+              "start": 0,
+              "end": 61
+            },
+            "summary": "`JSON.parse` and `JSON.stringify`. Call them directly.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
     "Map": {
       "name": "Map",
       "mangled_name": "submilli:prelude#Map",
@@ -421,7 +457,59 @@
               "start": 0,
               "end": 112
             },
-            "summary": "The `Uint8Array` constructor — call `Uint8Array.new([...])` or `Uint8Array.alloc(n)` to make instances.",
+            "summary": "The `Uint8Array` constructor — call `new Uint8Array([...])` or `Uint8Array.alloc(n)` to make instances.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "assert": {
+      "name": "assert",
+      "mangled_name": "submilli:prelude#assert",
+      "declaration_span": {
+        "file": 4294967295,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "params": [
+            {
+              "name": "condition",
+              "ty": "Boolean",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "message",
+              "ty": "String",
+              "default": {
+                "String": "assertion failed"
+              },
+              "optional": true,
+              "rest": false
+            }
+          ],
+          "ret": "Void",
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967295,
+              "start": 0,
+              "end": 108
+            },
+            "summary": "Throw `Error(message)` if `condition` is false. Compiler intrinsic — always in scope, not imported.",
             "params": [],
             "returns": null,
             "capabilities": [],
@@ -2696,9 +2784,9 @@
         }
       }
     },
-    "submilli:prelude#BigIntConstructor#@call": {
-      "name": "@call",
-      "mangled_name": "submilli:prelude#BigIntConstructor#@call",
+    "submilli:prelude#BigIntConstructor#<call>": {
+      "name": "BigInt",
+      "mangled_name": "submilli:prelude#BigIntConstructor#<call>",
       "declaration_span": {
         "file": 4294967295,
         "start": 0,
@@ -2817,9 +2905,9 @@
         }
       }
     },
-    "submilli:prelude#BooleanConstructor#@call": {
-      "name": "@call",
-      "mangled_name": "submilli:prelude#BooleanConstructor#@call",
+    "submilli:prelude#BooleanConstructor#<call>": {
+      "name": "Boolean",
+      "mangled_name": "submilli:prelude#BooleanConstructor#<call>",
       "declaration_span": {
         "file": 4294967295,
         "start": 0,
@@ -3531,55 +3619,9 @@
         }
       }
     },
-    "submilli:prelude#MapConstructor#groupBy": {
-      "name": "groupBy",
-      "mangled_name": "submilli:prelude#MapConstructor#groupBy",
-      "declaration_span": {
-        "file": 4294967295,
-        "start": 0,
-        "end": 0
-      },
-      "kind": {
-        "Function": {
-          "generics": {
-            "names": [],
-            "constraints": {}
-          },
-          "params": [
-            {
-              "name": "items",
-              "ty": "Unknown",
-              "default": null,
-              "optional": false,
-              "rest": false
-            },
-            {
-              "name": "keySelector",
-              "ty": "Unknown",
-              "default": null,
-              "optional": false,
-              "rest": false
-            }
-          ],
-          "ret": {
-            "InterfaceRef": {
-              "mangled": "submilli:prelude#Map",
-              "package": "submilli:prelude",
-              "name": "Map",
-              "args": [
-                "Unknown",
-                "Unknown"
-              ]
-            }
-          },
-          "type_predicate": null,
-          "doc": null
-        }
-      }
-    },
-    "submilli:prelude#MapConstructor#new": {
-      "name": "new",
-      "mangled_name": "submilli:prelude#MapConstructor#new",
+    "submilli:prelude#MapConstructor#<new>": {
+      "name": "Map",
+      "mangled_name": "submilli:prelude#MapConstructor#<new>",
       "declaration_span": {
         "file": 4294967295,
         "start": 0,
@@ -3680,6 +3722,52 @@
                 {
                   "TypeVar": "V"
                 }
+              ]
+            }
+          },
+          "type_predicate": null,
+          "doc": null
+        }
+      }
+    },
+    "submilli:prelude#MapConstructor#groupBy": {
+      "name": "groupBy",
+      "mangled_name": "submilli:prelude#MapConstructor#groupBy",
+      "declaration_span": {
+        "file": 4294967295,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "params": [
+            {
+              "name": "items",
+              "ty": "Unknown",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "keySelector",
+              "ty": "Unknown",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "InterfaceRef": {
+              "mangled": "submilli:prelude#Map",
+              "package": "submilli:prelude",
+              "name": "Map",
+              "args": [
+                "Unknown",
+                "Unknown"
               ]
             }
           },
@@ -3905,9 +3993,9 @@
         }
       }
     },
-    "submilli:prelude#NumberConstructor#@call": {
-      "name": "@call",
-      "mangled_name": "submilli:prelude#NumberConstructor#@call",
+    "submilli:prelude#NumberConstructor#<call>": {
+      "name": "Number",
+      "mangled_name": "submilli:prelude#NumberConstructor#<call>",
       "declaration_span": {
         "file": 4294967295,
         "start": 0,
@@ -5520,9 +5608,69 @@
         }
       }
     },
-    "submilli:prelude#RegExpConstructor#@call": {
-      "name": "@call",
-      "mangled_name": "submilli:prelude#RegExpConstructor#@call",
+    "submilli:prelude#RegExpConstructor#<call>": {
+      "name": "RegExp",
+      "mangled_name": "submilli:prelude#RegExpConstructor#<call>",
+      "declaration_span": {
+        "file": 4294967295,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "params": [
+            {
+              "name": "source",
+              "ty": {
+                "Union": [
+                  "String",
+                  {
+                    "InterfaceRef": {
+                      "mangled": "submilli:prelude#RegExp",
+                      "package": "submilli:prelude",
+                      "name": "RegExp",
+                      "args": []
+                    }
+                  }
+                ]
+              },
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "flags",
+              "ty": {
+                "Union": [
+                  "String",
+                  "Undefined"
+                ]
+              },
+              "default": "Undefined",
+              "optional": true,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "InterfaceRef": {
+              "mangled": "submilli:prelude#RegExp",
+              "package": "submilli:prelude",
+              "name": "RegExp",
+              "args": []
+            }
+          },
+          "type_predicate": null,
+          "doc": null
+        }
+      }
+    },
+    "submilli:prelude#RegExpConstructor#<new>": {
+      "name": "RegExp",
+      "mangled_name": "submilli:prelude#RegExpConstructor#<new>",
       "declaration_span": {
         "file": 4294967295,
         "start": 0,
@@ -5604,66 +5752,6 @@
             }
           ],
           "ret": "String",
-          "type_predicate": null,
-          "doc": null
-        }
-      }
-    },
-    "submilli:prelude#RegExpConstructor#new": {
-      "name": "new",
-      "mangled_name": "submilli:prelude#RegExpConstructor#new",
-      "declaration_span": {
-        "file": 4294967295,
-        "start": 0,
-        "end": 0
-      },
-      "kind": {
-        "Function": {
-          "generics": {
-            "names": [],
-            "constraints": {}
-          },
-          "params": [
-            {
-              "name": "source",
-              "ty": {
-                "Union": [
-                  "String",
-                  {
-                    "InterfaceRef": {
-                      "mangled": "submilli:prelude#RegExp",
-                      "package": "submilli:prelude",
-                      "name": "RegExp",
-                      "args": []
-                    }
-                  }
-                ]
-              },
-              "default": null,
-              "optional": false,
-              "rest": false
-            },
-            {
-              "name": "flags",
-              "ty": {
-                "Union": [
-                  "String",
-                  "Undefined"
-                ]
-              },
-              "default": "Undefined",
-              "optional": true,
-              "rest": false
-            }
-          ],
-          "ret": {
-            "InterfaceRef": {
-              "mangled": "submilli:prelude#RegExp",
-              "package": "submilli:prelude",
-              "name": "RegExp",
-              "args": []
-            }
-          },
           "type_predicate": null,
           "doc": null
         }
@@ -6898,9 +6986,9 @@
         }
       }
     },
-    "submilli:prelude#SetConstructor#new": {
-      "name": "new",
-      "mangled_name": "submilli:prelude#SetConstructor#new",
+    "submilli:prelude#SetConstructor#<new>": {
+      "name": "Set",
+      "mangled_name": "submilli:prelude#SetConstructor#<new>",
       "declaration_span": {
         "file": 4294967295,
         "start": 0,
@@ -8509,9 +8597,9 @@
         }
       }
     },
-    "submilli:prelude#StringConstructor#@call": {
-      "name": "@call",
-      "mangled_name": "submilli:prelude#StringConstructor#@call",
+    "submilli:prelude#StringConstructor#<call>": {
+      "name": "String",
+      "mangled_name": "submilli:prelude#StringConstructor#<call>",
       "declaration_span": {
         "file": 4294967295,
         "start": 0,
@@ -9717,6 +9805,108 @@
         }
       }
     },
+    "submilli:prelude#Temporal#DurationConstructor#<new>": {
+      "name": "Duration",
+      "mangled_name": "submilli:prelude#Temporal#DurationConstructor#<new>",
+      "declaration_span": {
+        "file": 4294967286,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "params": [
+            {
+              "name": "fields",
+              "ty": {
+                "Object": {
+                  "fields": {
+                    "days": {
+                      "ty": "Number",
+                      "optional": true,
+                      "readonly": false,
+                      "method": false
+                    },
+                    "hours": {
+                      "ty": "Number",
+                      "optional": true,
+                      "readonly": false,
+                      "method": false
+                    },
+                    "microseconds": {
+                      "ty": "Number",
+                      "optional": true,
+                      "readonly": false,
+                      "method": false
+                    },
+                    "milliseconds": {
+                      "ty": "Number",
+                      "optional": true,
+                      "readonly": false,
+                      "method": false
+                    },
+                    "minutes": {
+                      "ty": "Number",
+                      "optional": true,
+                      "readonly": false,
+                      "method": false
+                    },
+                    "months": {
+                      "ty": "Number",
+                      "optional": true,
+                      "readonly": false,
+                      "method": false
+                    },
+                    "nanoseconds": {
+                      "ty": "Number",
+                      "optional": true,
+                      "readonly": false,
+                      "method": false
+                    },
+                    "seconds": {
+                      "ty": "Number",
+                      "optional": true,
+                      "readonly": false,
+                      "method": false
+                    },
+                    "weeks": {
+                      "ty": "Number",
+                      "optional": true,
+                      "readonly": false,
+                      "method": false
+                    },
+                    "years": {
+                      "ty": "Number",
+                      "optional": true,
+                      "readonly": false,
+                      "method": false
+                    }
+                  },
+                  "index": null
+                }
+              },
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "InterfaceRef": {
+              "mangled": "submilli:prelude#Temporal#Duration",
+              "package": "submilli:prelude",
+              "name": "Temporal.Duration",
+              "args": []
+            }
+          },
+          "type_predicate": null,
+          "doc": null
+        }
+      }
+    },
     "submilli:prelude#Temporal#DurationConstructor#compare": {
       "name": "compare",
       "mangled_name": "submilli:prelude#Temporal#DurationConstructor#compare",
@@ -10048,9 +10238,9 @@
         }
       }
     },
-    "submilli:prelude#Temporal#DurationConstructor#new": {
-      "name": "new",
-      "mangled_name": "submilli:prelude#Temporal#DurationConstructor#new",
+    "submilli:prelude#Temporal#DurationConstructor#fromJson": {
+      "name": "fromJson",
+      "mangled_name": "submilli:prelude#Temporal#DurationConstructor#fromJson",
       "declaration_span": {
         "file": 4294967286,
         "start": 0,
@@ -10064,74 +10254,8 @@
           },
           "params": [
             {
-              "name": "fields",
-              "ty": {
-                "Object": {
-                  "fields": {
-                    "days": {
-                      "ty": "Number",
-                      "optional": true,
-                      "readonly": false,
-                      "method": false
-                    },
-                    "hours": {
-                      "ty": "Number",
-                      "optional": true,
-                      "readonly": false,
-                      "method": false
-                    },
-                    "microseconds": {
-                      "ty": "Number",
-                      "optional": true,
-                      "readonly": false,
-                      "method": false
-                    },
-                    "milliseconds": {
-                      "ty": "Number",
-                      "optional": true,
-                      "readonly": false,
-                      "method": false
-                    },
-                    "minutes": {
-                      "ty": "Number",
-                      "optional": true,
-                      "readonly": false,
-                      "method": false
-                    },
-                    "months": {
-                      "ty": "Number",
-                      "optional": true,
-                      "readonly": false,
-                      "method": false
-                    },
-                    "nanoseconds": {
-                      "ty": "Number",
-                      "optional": true,
-                      "readonly": false,
-                      "method": false
-                    },
-                    "seconds": {
-                      "ty": "Number",
-                      "optional": true,
-                      "readonly": false,
-                      "method": false
-                    },
-                    "weeks": {
-                      "ty": "Number",
-                      "optional": true,
-                      "readonly": false,
-                      "method": false
-                    },
-                    "years": {
-                      "ty": "Number",
-                      "optional": true,
-                      "readonly": false,
-                      "method": false
-                    }
-                  },
-                  "index": null
-                }
-              },
+              "name": "value",
+              "ty": "Unknown",
               "default": null,
               "optional": false,
               "rest": false
@@ -11109,6 +11233,42 @@
             {
               "name": "ns",
               "ty": "BigInt",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "InterfaceRef": {
+              "mangled": "submilli:prelude#Temporal#Instant",
+              "package": "submilli:prelude",
+              "name": "Temporal.Instant",
+              "args": []
+            }
+          },
+          "type_predicate": null,
+          "doc": null
+        }
+      }
+    },
+    "submilli:prelude#Temporal#InstantConstructor#fromJson": {
+      "name": "fromJson",
+      "mangled_name": "submilli:prelude#Temporal#InstantConstructor#fromJson",
+      "declaration_span": {
+        "file": 4294967286,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "params": [
+            {
+              "name": "value",
+              "ty": "Unknown",
               "default": null,
               "optional": false,
               "rest": false
@@ -13009,6 +13169,42 @@
               },
               "default": "Undefined",
               "optional": true,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "InterfaceRef": {
+              "mangled": "submilli:prelude#Temporal#PlainDate",
+              "package": "submilli:prelude",
+              "name": "Temporal.PlainDate",
+              "args": []
+            }
+          },
+          "type_predicate": null,
+          "doc": null
+        }
+      }
+    },
+    "submilli:prelude#Temporal#PlainDateConstructor#fromJson": {
+      "name": "fromJson",
+      "mangled_name": "submilli:prelude#Temporal#PlainDateConstructor#fromJson",
+      "declaration_span": {
+        "file": 4294967286,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "params": [
+            {
+              "name": "value",
+              "ty": "Unknown",
+              "default": null,
+              "optional": false,
               "rest": false
             }
           ],
@@ -15303,6 +15499,42 @@
         }
       }
     },
+    "submilli:prelude#Temporal#PlainDateTimeConstructor#fromJson": {
+      "name": "fromJson",
+      "mangled_name": "submilli:prelude#Temporal#PlainDateTimeConstructor#fromJson",
+      "declaration_span": {
+        "file": 4294967286,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "params": [
+            {
+              "name": "value",
+              "ty": "Unknown",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "InterfaceRef": {
+              "mangled": "submilli:prelude#Temporal#PlainDateTime",
+              "package": "submilli:prelude",
+              "name": "Temporal.PlainDateTime",
+              "args": []
+            }
+          },
+          "type_predicate": null,
+          "doc": null
+        }
+      }
+    },
     "submilli:prelude#Temporal#PlainMonthDay#day": {
       "name": "day",
       "mangled_name": "submilli:prelude#Temporal#PlainMonthDay#day",
@@ -15869,6 +16101,42 @@
               },
               "default": "Undefined",
               "optional": true,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "InterfaceRef": {
+              "mangled": "submilli:prelude#Temporal#PlainMonthDay",
+              "package": "submilli:prelude",
+              "name": "Temporal.PlainMonthDay",
+              "args": []
+            }
+          },
+          "type_predicate": null,
+          "doc": null
+        }
+      }
+    },
+    "submilli:prelude#Temporal#PlainMonthDayConstructor#fromJson": {
+      "name": "fromJson",
+      "mangled_name": "submilli:prelude#Temporal#PlainMonthDayConstructor#fromJson",
+      "declaration_span": {
+        "file": 4294967286,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "params": [
+            {
+              "name": "value",
+              "ty": "Unknown",
+              "default": null,
+              "optional": false,
               "rest": false
             }
           ],
@@ -17193,6 +17461,42 @@
               },
               "default": "Undefined",
               "optional": true,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "InterfaceRef": {
+              "mangled": "submilli:prelude#Temporal#PlainTime",
+              "package": "submilli:prelude",
+              "name": "Temporal.PlainTime",
+              "args": []
+            }
+          },
+          "type_predicate": null,
+          "doc": null
+        }
+      }
+    },
+    "submilli:prelude#Temporal#PlainTimeConstructor#fromJson": {
+      "name": "fromJson",
+      "mangled_name": "submilli:prelude#Temporal#PlainTimeConstructor#fromJson",
+      "declaration_span": {
+        "file": 4294967286,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "params": [
+            {
+              "name": "value",
+              "ty": "Unknown",
+              "default": null,
+              "optional": false,
               "rest": false
             }
           ],
@@ -18661,6 +18965,42 @@
               },
               "default": "Undefined",
               "optional": true,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "InterfaceRef": {
+              "mangled": "submilli:prelude#Temporal#PlainYearMonth",
+              "package": "submilli:prelude",
+              "name": "Temporal.PlainYearMonth",
+              "args": []
+            }
+          },
+          "type_predicate": null,
+          "doc": null
+        }
+      }
+    },
+    "submilli:prelude#Temporal#PlainYearMonthConstructor#fromJson": {
+      "name": "fromJson",
+      "mangled_name": "submilli:prelude#Temporal#PlainYearMonthConstructor#fromJson",
+      "declaration_span": {
+        "file": 4294967286,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "params": [
+            {
+              "name": "value",
+              "ty": "Unknown",
+              "default": null,
+              "optional": false,
               "rest": false
             }
           ],
@@ -21321,6 +21661,42 @@
         }
       }
     },
+    "submilli:prelude#Temporal#ZonedDateTimeConstructor#fromJson": {
+      "name": "fromJson",
+      "mangled_name": "submilli:prelude#Temporal#ZonedDateTimeConstructor#fromJson",
+      "declaration_span": {
+        "file": 4294967286,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "params": [
+            {
+              "name": "value",
+              "ty": "Unknown",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "InterfaceRef": {
+              "mangled": "submilli:prelude#Temporal#ZonedDateTime",
+              "package": "submilli:prelude",
+              "name": "Temporal.ZonedDateTime",
+              "args": []
+            }
+          },
+          "type_predicate": null,
+          "doc": null
+        }
+      }
+    },
     "submilli:prelude#TextDecoder#decode": {
       "name": "decode",
       "mangled_name": "submilli:prelude#TextDecoder#decode",
@@ -21364,9 +21740,9 @@
         }
       }
     },
-    "submilli:prelude#TextDecoderConstructor#new": {
-      "name": "new",
-      "mangled_name": "submilli:prelude#TextDecoderConstructor#new",
+    "submilli:prelude#TextDecoderConstructor#<new>": {
+      "name": "TextDecoder",
+      "mangled_name": "submilli:prelude#TextDecoderConstructor#<new>",
       "declaration_span": {
         "file": 4294967295,
         "start": 0,
@@ -21435,9 +21811,9 @@
         }
       }
     },
-    "submilli:prelude#TextEncoderConstructor#new": {
-      "name": "new",
-      "mangled_name": "submilli:prelude#TextEncoderConstructor#new",
+    "submilli:prelude#TextEncoderConstructor#<new>": {
+      "name": "TextEncoder",
+      "mangled_name": "submilli:prelude#TextEncoderConstructor#<new>",
       "declaration_span": {
         "file": 4294967295,
         "start": 0,
@@ -22949,6 +23325,44 @@
         }
       }
     },
+    "submilli:prelude#Uint8ArrayConstructor#<new>": {
+      "name": "Uint8Array",
+      "mangled_name": "submilli:prelude#Uint8ArrayConstructor#<new>",
+      "declaration_span": {
+        "file": 4294967295,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "params": [
+            {
+              "name": "values",
+              "ty": {
+                "Union": [
+                  {
+                    "Array": "Number"
+                  },
+                  "Number"
+                ]
+              },
+              "default": {
+                "Number": 0.0
+              },
+              "optional": true,
+              "rest": false
+            }
+          ],
+          "ret": "Uint8Array",
+          "type_predicate": null,
+          "doc": null
+        }
+      }
+    },
     "submilli:prelude#Uint8ArrayConstructor#BYTES_PER_ELEMENT": {
       "name": "BYTES_PER_ELEMENT",
       "mangled_name": "submilli:prelude#Uint8ArrayConstructor#BYTES_PER_ELEMENT",
@@ -23121,44 +23535,6 @@
               "ty": "String",
               "default": null,
               "optional": false,
-              "rest": false
-            }
-          ],
-          "ret": "Uint8Array",
-          "type_predicate": null,
-          "doc": null
-        }
-      }
-    },
-    "submilli:prelude#Uint8ArrayConstructor#new": {
-      "name": "new",
-      "mangled_name": "submilli:prelude#Uint8ArrayConstructor#new",
-      "declaration_span": {
-        "file": 4294967295,
-        "start": 0,
-        "end": 0
-      },
-      "kind": {
-        "Function": {
-          "generics": {
-            "names": [],
-            "constraints": {}
-          },
-          "params": [
-            {
-              "name": "values",
-              "ty": {
-                "Union": [
-                  {
-                    "Array": "Number"
-                  },
-                  "Number"
-                ]
-              },
-              "default": {
-                "Number": 0.0
-              },
-              "optional": true,
               "rest": false
             }
           ],
@@ -23360,6 +23736,85 @@
             },
             {
               "name": "rhs",
+              "ty": "Unknown",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": "Unknown",
+          "type_predicate": null,
+          "doc": null
+        }
+      }
+    },
+    "submilli:prelude#__value_call": {
+      "name": "call",
+      "mangled_name": "submilli:prelude#__value_call",
+      "declaration_span": {
+        "file": 4294967295,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "params": [
+            {
+              "name": "arg0",
+              "ty": "Unknown",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "arg1",
+              "ty": "Unknown",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "arg2",
+              "ty": "Unknown",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": "Unknown",
+          "type_predicate": null,
+          "doc": null
+        }
+      }
+    },
+    "submilli:prelude#__value_construct": {
+      "name": "construct",
+      "mangled_name": "submilli:prelude#__value_construct",
+      "declaration_span": {
+        "file": 4294967295,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "params": [
+            {
+              "name": "arg0",
+              "ty": "Unknown",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "arg1",
               "ty": "Unknown",
               "default": null,
               "optional": false,
@@ -23770,13 +24225,6 @@
             },
             {
               "name": "arg2",
-              "ty": "Unknown",
-              "default": null,
-              "optional": false,
-              "rest": false
-            },
-            {
-              "name": "arg3",
               "ty": "Unknown",
               "default": null,
               "optional": false,
@@ -25633,13 +26081,20 @@
             "flat": {
               "optional": false,
               "generics": {
-                "names": [],
-                "constraints": {}
+                "names": [
+                  "A",
+                  "D"
+                ],
+                "constraints": {
+                  "D": "Number"
+                }
               },
               "params": [
                 {
                   "name": "depth",
-                  "ty": "Number",
+                  "ty": {
+                    "TypeVar": "D"
+                  },
                   "default": {
                     "Number": 1.0
                   },
@@ -25649,7 +26104,19 @@
               ],
               "ret": {
                 "Array": {
-                  "TypeVar": "T"
+                  "AliasRef": {
+                    "mangled": "submilli:prelude#FlatArray",
+                    "package": "submilli:prelude",
+                    "name": "FlatArray",
+                    "args": [
+                      {
+                        "TypeVar": "A"
+                      },
+                      {
+                        "TypeVar": "D"
+                      }
+                    ]
+                  }
                 }
               },
               "predicate": null,
@@ -25657,9 +26124,9 @@
                 "span": {
                   "file": 4294967295,
                   "start": 0,
-                  "end": 189
+                  "end": 86
                 },
-                "summary": "Flattens nested arrays up to `depth` levels into a new array. `depth` must be an integer literal (default `1`); for deeper flattening pass a larger literal or chain `.flat()`.",
+                "summary": "Flattens nested arrays up to `depth` levels into a new array (default `1`).",
                 "params": [],
                 "returns": null,
                 "capabilities": [],
@@ -27859,7 +28326,7 @@
             "constraints": {}
           },
           "methods": {
-            "@call": {
+            "fromString": {
               "optional": false,
               "generics": {
                 "names": [],
@@ -27868,12 +28335,7 @@
               "params": [
                 {
                   "name": "value",
-                  "ty": {
-                    "Union": [
-                      "String",
-                      "Number"
-                    ]
-                  },
+                  "ty": "String",
                   "default": null,
                   "optional": false,
                   "rest": false
@@ -27885,9 +28347,9 @@
                 "span": {
                   "file": 4294967295,
                   "start": 0,
-                  "end": 245
+                  "end": 80
                 },
-                "summary": "Convert a `string` or `number` to a `bigint`. - String input is parsed as a decimal of arbitrary length. Throws `Error` on a malformed string. - Number input must be a finite integer. Throws on NaN, ±Inf, or non-integer values.",
+                "summary": "Parse a decimal string as a bigint. Throws `Error` on a malformed string.",
                 "params": [],
                 "returns": null,
                 "capabilities": [],
@@ -27896,6 +28358,44 @@
                 "examples": [],
                 "unknown_tags": []
               }
+            }
+          },
+          "call": {
+            "optional": false,
+            "generics": {
+              "names": [],
+              "constraints": {}
+            },
+            "params": [
+              {
+                "name": "value",
+                "ty": {
+                  "Union": [
+                    "String",
+                    "Number"
+                  ]
+                },
+                "default": null,
+                "optional": false,
+                "rest": false
+              }
+            ],
+            "ret": "BigInt",
+            "predicate": null,
+            "doc": {
+              "span": {
+                "file": 4294967295,
+                "start": 0,
+                "end": 245
+              },
+              "summary": "Convert a `string` or `number` to a `bigint`. - String input is parsed as a decimal of arbitrary length. Throws `Error` on a malformed string. - Number input must be a finite integer. Throws on NaN, ±Inf, or non-integer values.",
+              "params": [],
+              "returns": null,
+              "capabilities": [],
+              "throws": [],
+              "deprecated": null,
+              "examples": [],
+              "unknown_tags": []
             }
           },
           "properties": {},
@@ -28045,39 +28545,38 @@
             "names": [],
             "constraints": {}
           },
-          "methods": {
-            "@call": {
-              "optional": false,
-              "generics": {
-                "names": [],
-                "constraints": {}
-              },
-              "params": [
-                {
-                  "name": "value",
-                  "ty": "Unknown",
-                  "default": "Undefined",
-                  "optional": true,
-                  "rest": false
-                }
-              ],
-              "ret": "Boolean",
-              "predicate": null,
-              "doc": {
-                "span": {
-                  "file": 4294967295,
-                  "start": 0,
-                  "end": 156
-                },
-                "summary": "Convert any value to a boolean by its truthiness: `false`, `0`, `NaN`, `\"\"`, `0n`, `null` and `undefined` are `false`; everything else is `true`.",
-                "params": [],
-                "returns": null,
-                "capabilities": [],
-                "throws": [],
-                "deprecated": null,
-                "examples": [],
-                "unknown_tags": []
+          "methods": {},
+          "call": {
+            "optional": false,
+            "generics": {
+              "names": [],
+              "constraints": {}
+            },
+            "params": [
+              {
+                "name": "value",
+                "ty": "Unknown",
+                "default": "Undefined",
+                "optional": true,
+                "rest": false
               }
+            ],
+            "ret": "Boolean",
+            "predicate": null,
+            "doc": {
+              "span": {
+                "file": 4294967295,
+                "start": 0,
+                "end": 156
+              },
+              "summary": "Convert any value to a boolean by its truthiness: `false`, `0`, `NaN`, `\"\"`, `0n`, `null` and `undefined` are `false`; everything else is `true`.",
+              "params": [],
+              "returns": null,
+              "capabilities": [],
+              "throws": [],
+              "deprecated": null,
+              "examples": [],
+              "unknown_tags": []
             }
           },
           "properties": {},
@@ -28588,6 +29087,116 @@
         }
       }
     },
+    "FlatArray": {
+      "name": "FlatArray",
+      "mangled_name": "submilli:prelude#FlatArray",
+      "declaration_span": {
+        "file": 4294967295,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Alias": {
+          "generics": {
+            "names": [
+              "Arr",
+              "Depth"
+            ],
+            "constraints": {
+              "Depth": "Number"
+            }
+          },
+          "ty": {
+            "AliasRef": {
+              "mangled": "submilli:prelude#FlatArray",
+              "package": "submilli:prelude",
+              "name": "FlatArray",
+              "args": [
+                {
+                  "TypeVar": "Arr"
+                },
+                {
+                  "TypeVar": "Depth"
+                }
+              ]
+            }
+          },
+          "doc": {
+            "span": {
+              "file": 4294967295,
+              "start": 0,
+              "end": 73
+            },
+            "summary": "The element type after flattening an array through `Depth` levels.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "Function": {
+      "name": "Function",
+      "mangled_name": "submilli:prelude#Function",
+      "declaration_span": {
+        "file": 4294967295,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Interface": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "methods": {},
+          "properties": {
+            "length": {
+              "ty": "Number",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967295,
+                  "start": 0,
+                  "end": 71
+                },
+                "summary": "The parameters before the first optional, defaulted or rest one.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            }
+          },
+          "index": null,
+          "dispatch": "Direct",
+          "doc": {
+            "span": {
+              "file": 4294967295,
+              "start": 0,
+              "end": 24
+            },
+            "summary": "A function value.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
     "Iterable": {
       "name": "Iterable",
       "mangled_name": "submilli:prelude#Iterable",
@@ -29037,6 +29646,135 @@
               "end": 132
             },
             "summary": "A single yielded element from an `Iterator<T>`: `{ done?: false; value: T }`. The non-terminating arm of `IteratorResult<T>`.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "JSON": {
+      "name": "JSON",
+      "mangled_name": "submilli:prelude#JSON",
+      "declaration_span": {
+        "file": 4294967295,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Interface": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "methods": {
+            "parse": {
+              "optional": false,
+              "generics": {
+                "names": [],
+                "constraints": {}
+              },
+              "params": [
+                {
+                  "name": "text",
+                  "ty": "String",
+                  "default": null,
+                  "optional": false,
+                  "rest": false
+                }
+              ],
+              "ret": "Unknown",
+              "predicate": null,
+              "doc": {
+                "span": {
+                  "file": 4294967295,
+                  "start": 0,
+                  "end": 90
+                },
+                "summary": "Parse a JSON string as unknown; use `JSON.parse(s) as T` to validate a target type.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "stringify": {
+              "optional": false,
+              "generics": {
+                "names": [],
+                "constraints": {}
+              },
+              "params": [
+                {
+                  "name": "value",
+                  "ty": "Unknown",
+                  "default": null,
+                  "optional": false,
+                  "rest": false
+                },
+                {
+                  "name": "replacer",
+                  "ty": {
+                    "Union": [
+                      "Null",
+                      "Undefined"
+                    ]
+                  },
+                  "default": null,
+                  "optional": true,
+                  "rest": false
+                },
+                {
+                  "name": "space",
+                  "ty": {
+                    "Union": [
+                      "Number",
+                      "String",
+                      "Null",
+                      "Undefined"
+                    ]
+                  },
+                  "default": null,
+                  "optional": true,
+                  "rest": false
+                }
+              ],
+              "ret": "String",
+              "predicate": null,
+              "doc": {
+                "span": {
+                  "file": 4294967295,
+                  "start": 0,
+                  "end": 124
+                },
+                "summary": "Serialize a value to a JSON string. The replacer is `null` or `undefined`; `space` indents with a number or a string.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            }
+          },
+          "properties": {},
+          "index": null,
+          "dispatch": "Static",
+          "doc": {
+            "span": {
+              "file": 4294967295,
+              "start": 0,
+              "end": 91
+            },
+            "summary": "The `JSON` value. Calls are compiler intrinsics; this declaration names their types.",
             "params": [],
             "returns": null,
             "capabilities": [],
@@ -29769,124 +30507,124 @@
                 "examples": [],
                 "unknown_tags": []
               }
+            }
+          },
+          "construct": {
+            "optional": false,
+            "generics": {
+              "names": [
+                "K",
+                "V"
+              ],
+              "constraints": {}
             },
-            "new": {
-              "optional": false,
-              "generics": {
-                "names": [
-                  "K",
-                  "V"
-                ],
-                "constraints": {}
-              },
-              "params": [
-                {
-                  "name": "entries",
-                  "ty": {
-                    "Union": [
-                      "Null",
-                      "Undefined",
-                      {
-                        "Readonly": {
-                          "Array": {
-                            "Readonly": {
-                              "Tuple": {
-                                "elements": [
-                                  {
-                                    "TypeVar": "K"
-                                  },
-                                  {
-                                    "TypeVar": "V"
-                                  }
-                                ],
-                                "optional": 0
-                              }
+            "params": [
+              {
+                "name": "entries",
+                "ty": {
+                  "Union": [
+                    "Null",
+                    "Undefined",
+                    {
+                      "Readonly": {
+                        "Array": {
+                          "Readonly": {
+                            "Tuple": {
+                              "elements": [
+                                {
+                                  "TypeVar": "K"
+                                },
+                                {
+                                  "TypeVar": "V"
+                                }
+                              ],
+                              "optional": 0
                             }
                           }
                         }
-                      },
-                      {
-                        "InterfaceRef": {
-                          "mangled": "submilli:prelude#Iterable",
-                          "package": "submilli:prelude",
-                          "name": "Iterable",
-                          "args": [
-                            {
-                              "Tuple": {
-                                "elements": [
-                                  {
-                                    "TypeVar": "K"
-                                  },
-                                  {
-                                    "TypeVar": "V"
-                                  }
-                                ],
-                                "optional": 0
-                              }
-                            }
-                          ]
-                        }
-                      },
-                      {
-                        "InterfaceRef": {
-                          "mangled": "submilli:prelude#Iterator",
-                          "package": "submilli:prelude",
-                          "name": "Iterator",
-                          "args": [
-                            {
-                              "Tuple": {
-                                "elements": [
-                                  {
-                                    "TypeVar": "K"
-                                  },
-                                  {
-                                    "TypeVar": "V"
-                                  }
-                                ],
-                                "optional": 0
-                              }
-                            }
-                          ]
-                        }
                       }
-                    ]
-                  },
-                  "default": "Undefined",
-                  "optional": true,
-                  "rest": false
-                }
-              ],
-              "ret": {
-                "InterfaceRef": {
-                  "mangled": "submilli:prelude#Map",
-                  "package": "submilli:prelude",
-                  "name": "Map",
-                  "args": [
-                    {
-                      "TypeVar": "K"
                     },
                     {
-                      "TypeVar": "V"
+                      "InterfaceRef": {
+                        "mangled": "submilli:prelude#Iterable",
+                        "package": "submilli:prelude",
+                        "name": "Iterable",
+                        "args": [
+                          {
+                            "Tuple": {
+                              "elements": [
+                                {
+                                  "TypeVar": "K"
+                                },
+                                {
+                                  "TypeVar": "V"
+                                }
+                              ],
+                              "optional": 0
+                            }
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "InterfaceRef": {
+                        "mangled": "submilli:prelude#Iterator",
+                        "package": "submilli:prelude",
+                        "name": "Iterator",
+                        "args": [
+                          {
+                            "Tuple": {
+                              "elements": [
+                                {
+                                  "TypeVar": "K"
+                                },
+                                {
+                                  "TypeVar": "V"
+                                }
+                              ],
+                              "optional": 0
+                            }
+                          }
+                        ]
+                      }
                     }
                   ]
-                }
-              },
-              "predicate": null,
-              "doc": {
-                "span": {
-                  "file": 4294967295,
-                  "start": 0,
-                  "end": 103
                 },
-                "summary": "Construct a `Map<K, V>`, optionally from an iterable of `[K, V]` entries: `new Map([[\"a\", 1]])`.",
-                "params": [],
-                "returns": null,
-                "capabilities": [],
-                "throws": [],
-                "deprecated": null,
-                "examples": [],
-                "unknown_tags": []
+                "default": "Undefined",
+                "optional": true,
+                "rest": false
               }
+            ],
+            "ret": {
+              "InterfaceRef": {
+                "mangled": "submilli:prelude#Map",
+                "package": "submilli:prelude",
+                "name": "Map",
+                "args": [
+                  {
+                    "TypeVar": "K"
+                  },
+                  {
+                    "TypeVar": "V"
+                  }
+                ]
+              }
+            },
+            "predicate": null,
+            "doc": {
+              "span": {
+                "file": 4294967295,
+                "start": 0,
+                "end": 103
+              },
+              "summary": "Construct a `Map<K, V>`, optionally from an iterable of `[K, V]` entries: `new Map([[\"a\", 1]])`.",
+              "params": [],
+              "returns": null,
+              "capabilities": [],
+              "throws": [],
+              "deprecated": null,
+              "examples": [],
+              "unknown_tags": []
             }
           },
           "properties": {},
@@ -30378,52 +31116,6 @@
             "constraints": {}
           },
           "methods": {
-            "@call": {
-              "optional": false,
-              "generics": {
-                "names": [],
-                "constraints": {}
-              },
-              "params": [
-                {
-                  "name": "value",
-                  "ty": {
-                    "Union": [
-                      "Number",
-                      "Boolean",
-                      "String",
-                      "BigInt",
-                      "Undefined"
-                    ]
-                  },
-                  "default": {
-                    "OmittedNumber": {
-                      "omitted": 0.0,
-                      "undefined": "NaN"
-                    }
-                  },
-                  "optional": true,
-                  "rest": false
-                }
-              ],
-              "ret": "Number",
-              "predicate": null,
-              "doc": {
-                "span": {
-                  "file": 4294967295,
-                  "start": 0,
-                  "end": 390
-                },
-                "summary": "Convert a `number`, `boolean`, `string`, `bigint`, or `undefined` to a `number`. - A number is returned as it is; called with no argument, the result is 0. - A boolean becomes 1 for true or 0 for false. - String input is parsed (empty / whitespace → 0, malformed → NaN); undefined becomes NaN. - BigInt input is converted lossily to the nearest representable f64.",
-                "params": [],
-                "returns": null,
-                "capabilities": [],
-                "throws": [],
-                "deprecated": null,
-                "examples": [],
-                "unknown_tags": []
-              }
-            },
             "isFinite": {
               "optional": false,
               "generics": {
@@ -30674,6 +31366,52 @@
                 "examples": [],
                 "unknown_tags": []
               }
+            }
+          },
+          "call": {
+            "optional": false,
+            "generics": {
+              "names": [],
+              "constraints": {}
+            },
+            "params": [
+              {
+                "name": "value",
+                "ty": {
+                  "Union": [
+                    "Number",
+                    "Boolean",
+                    "String",
+                    "BigInt",
+                    "Undefined"
+                  ]
+                },
+                "default": {
+                  "OmittedNumber": {
+                    "omitted": 0.0,
+                    "undefined": "NaN"
+                  }
+                },
+                "optional": true,
+                "rest": false
+              }
+            ],
+            "ret": "Number",
+            "predicate": null,
+            "doc": {
+              "span": {
+                "file": 4294967295,
+                "start": 0,
+                "end": 390
+              },
+              "summary": "Convert a `number`, `boolean`, `string`, `bigint`, or `undefined` to a `number`. - A number is returned as it is; called with no argument, the result is 0. - A boolean becomes 1 for true or 0 for false. - String input is parsed (empty / whitespace → 0, malformed → NaN); undefined becomes NaN. - BigInt input is converted lossily to the nearest representable f64.",
+              "params": [],
+              "returns": null,
+              "capabilities": [],
+              "throws": [],
+              "deprecated": null,
+              "examples": [],
+              "unknown_tags": []
             }
           },
           "properties": {
@@ -31403,9 +32141,9 @@
                 "span": {
                   "file": 4294967295,
                   "start": 0,
-                  "end": 203
+                  "end": 229
                 },
-                "summary": "SameValue comparison: like `===` but `Object.is(NaN, NaN)` is `true` and `Object.is(0, -0)` is `false`. Object comparison follows the language's structural `===`, not JS reference identity.",
+                "summary": "SameValue comparison: like `===` but `Object.is(NaN, NaN)` is `true` and `Object.is(0, -0)` is `false`. Two objects or arrays are the same value only when they are one object, while `===` compares them by structure.",
                 "params": [],
                 "returns": null,
                 "capabilities": [],
@@ -32612,70 +33350,6 @@
             "constraints": {}
           },
           "methods": {
-            "@call": {
-              "optional": false,
-              "generics": {
-                "names": [],
-                "constraints": {}
-              },
-              "params": [
-                {
-                  "name": "source",
-                  "ty": {
-                    "Union": [
-                      "String",
-                      {
-                        "InterfaceRef": {
-                          "mangled": "submilli:prelude#RegExp",
-                          "package": "submilli:prelude",
-                          "name": "RegExp",
-                          "args": []
-                        }
-                      }
-                    ]
-                  },
-                  "default": null,
-                  "optional": false,
-                  "rest": false
-                },
-                {
-                  "name": "flags",
-                  "ty": {
-                    "Union": [
-                      "String",
-                      "Undefined"
-                    ]
-                  },
-                  "default": "Undefined",
-                  "optional": true,
-                  "rest": false
-                }
-              ],
-              "ret": {
-                "InterfaceRef": {
-                  "mangled": "submilli:prelude#RegExp",
-                  "package": "submilli:prelude",
-                  "name": "RegExp",
-                  "args": []
-                }
-              },
-              "predicate": null,
-              "doc": {
-                "span": {
-                  "file": 4294967295,
-                  "start": 0,
-                  "end": 119
-                },
-                "summary": "Compile a pattern as `new RegExp` does. Returns an existing regex unchanged when flags are omitted or undefined.",
-                "params": [],
-                "returns": null,
-                "capabilities": [],
-                "throws": [],
-                "deprecated": null,
-                "examples": [],
-                "unknown_tags": []
-              }
-            },
             "escape": {
               "optional": false,
               "generics": {
@@ -32723,99 +33397,163 @@
                 "examples": [],
                 "unknown_tags": []
               }
+            }
+          },
+          "call": {
+            "optional": false,
+            "generics": {
+              "names": [],
+              "constraints": {}
             },
-            "new": {
-              "optional": false,
-              "generics": {
-                "names": [],
-                "constraints": {}
+            "params": [
+              {
+                "name": "source",
+                "ty": {
+                  "Union": [
+                    "String",
+                    {
+                      "InterfaceRef": {
+                        "mangled": "submilli:prelude#RegExp",
+                        "package": "submilli:prelude",
+                        "name": "RegExp",
+                        "args": []
+                      }
+                    }
+                  ]
+                },
+                "default": null,
+                "optional": false,
+                "rest": false
               },
+              {
+                "name": "flags",
+                "ty": {
+                  "Union": [
+                    "String",
+                    "Undefined"
+                  ]
+                },
+                "default": "Undefined",
+                "optional": true,
+                "rest": false
+              }
+            ],
+            "ret": {
+              "InterfaceRef": {
+                "mangled": "submilli:prelude#RegExp",
+                "package": "submilli:prelude",
+                "name": "RegExp",
+                "args": []
+              }
+            },
+            "predicate": null,
+            "doc": {
+              "span": {
+                "file": 4294967295,
+                "start": 0,
+                "end": 119
+              },
+              "summary": "Compile a pattern as `new RegExp` does. Returns an existing regex unchanged when flags are omitted or undefined.",
+              "params": [],
+              "returns": null,
+              "capabilities": [],
+              "throws": [],
+              "deprecated": null,
+              "examples": [],
+              "unknown_tags": []
+            }
+          },
+          "construct": {
+            "optional": false,
+            "generics": {
+              "names": [],
+              "constraints": {}
+            },
+            "params": [
+              {
+                "name": "source",
+                "ty": {
+                  "Union": [
+                    "String",
+                    {
+                      "InterfaceRef": {
+                        "mangled": "submilli:prelude#RegExp",
+                        "package": "submilli:prelude",
+                        "name": "RegExp",
+                        "args": []
+                      }
+                    }
+                  ]
+                },
+                "default": null,
+                "optional": false,
+                "rest": false
+              },
+              {
+                "name": "flags",
+                "ty": {
+                  "Union": [
+                    "String",
+                    "Undefined"
+                  ]
+                },
+                "default": "Undefined",
+                "optional": true,
+                "rest": false
+              }
+            ],
+            "ret": {
+              "InterfaceRef": {
+                "mangled": "submilli:prelude#RegExp",
+                "package": "submilli:prelude",
+                "name": "RegExp",
+                "args": []
+              }
+            },
+            "predicate": null,
+            "doc": {
+              "span": {
+                "file": 4294967295,
+                "start": 0,
+                "end": 346
+              },
+              "summary": "Construct a fresh `RegExp` from a pattern string or an existing regex. Throws SyntaxError on an invalid pattern or flags.",
               "params": [
                 {
-                  "name": "source",
-                  "ty": {
-                    "Union": [
-                      "String",
-                      {
-                        "InterfaceRef": {
-                          "mangled": "submilli:prelude#RegExp",
-                          "package": "submilli:prelude",
-                          "name": "RegExp",
-                          "args": []
-                        }
-                      }
-                    ]
+                  "tag_span": {
+                    "file": 4294967295,
+                    "start": 132,
+                    "end": 138
                   },
-                  "default": null,
-                  "optional": false,
-                  "rest": false
+                  "name": "source",
+                  "name_span": {
+                    "file": 4294967295,
+                    "start": 139,
+                    "end": 145
+                  },
+                  "description": "The JS regex pattern (without delimiters), or a regex to copy."
                 },
                 {
-                  "name": "flags",
-                  "ty": {
-                    "Union": [
-                      "String",
-                      "Undefined"
-                    ]
+                  "tag_span": {
+                    "file": 4294967295,
+                    "start": 212,
+                    "end": 218
                   },
-                  "default": "Undefined",
-                  "optional": true,
-                  "rest": false
+                  "name": "flags",
+                  "name_span": {
+                    "file": 4294967295,
+                    "start": 219,
+                    "end": 224
+                  },
+                  "description": "Any subset of `gimsuy`; omitted or undefined flags inherit from a regex source, otherwise default to an empty string."
                 }
               ],
-              "ret": {
-                "InterfaceRef": {
-                  "mangled": "submilli:prelude#RegExp",
-                  "package": "submilli:prelude",
-                  "name": "RegExp",
-                  "args": []
-                }
-              },
-              "predicate": null,
-              "doc": {
-                "span": {
-                  "file": 4294967295,
-                  "start": 0,
-                  "end": 346
-                },
-                "summary": "Construct a fresh `RegExp` from a pattern string or an existing regex. Throws SyntaxError on an invalid pattern or flags.",
-                "params": [
-                  {
-                    "tag_span": {
-                      "file": 4294967295,
-                      "start": 132,
-                      "end": 138
-                    },
-                    "name": "source",
-                    "name_span": {
-                      "file": 4294967295,
-                      "start": 139,
-                      "end": 145
-                    },
-                    "description": "The JS regex pattern (without delimiters), or a regex to copy."
-                  },
-                  {
-                    "tag_span": {
-                      "file": 4294967295,
-                      "start": 212,
-                      "end": 218
-                    },
-                    "name": "flags",
-                    "name_span": {
-                      "file": 4294967295,
-                      "start": 219,
-                      "end": 224
-                    },
-                    "description": "Any subset of `gimsuy`; omitted or undefined flags inherit from a regex source, otherwise default to an empty string."
-                  }
-                ],
-                "returns": null,
-                "capabilities": [],
-                "throws": [],
-                "deprecated": null,
-                "examples": [],
-                "unknown_tags": []
-              }
+              "returns": null,
+              "capabilities": [],
+              "throws": [],
+              "deprecated": null,
+              "examples": [],
+              "unknown_tags": []
             }
           },
           "properties": {},
@@ -32849,6 +33587,23 @@
       },
       "kind": {
         "Interface": {
+          "extends": [
+            {
+              "InterfaceRef": {
+                "mangled": "submilli:prelude#Array",
+                "package": "submilli:prelude",
+                "name": "Array",
+                "args": [
+                  {
+                    "Union": [
+                      "String",
+                      "Undefined"
+                    ]
+                  }
+                ]
+              }
+            }
+          ],
           "generics": {
             "names": [],
             "constraints": {}
@@ -32904,7 +33659,12 @@
               "doc": null
             }
           },
-          "index": null,
+          "index": {
+            "string_keyof_includes_number": false,
+            "key": "Number",
+            "value": "String",
+            "readonly": false
+          },
           "dispatch": "Direct",
           "doc": {
             "span": {
@@ -32934,6 +33694,23 @@
       },
       "kind": {
         "Interface": {
+          "extends": [
+            {
+              "InterfaceRef": {
+                "mangled": "submilli:prelude#Array",
+                "package": "submilli:prelude",
+                "name": "Array",
+                "args": [
+                  {
+                    "Union": [
+                      "String",
+                      "Undefined"
+                    ]
+                  }
+                ]
+              }
+            }
+          ],
           "generics": {
             "names": [],
             "constraints": {}
@@ -32999,7 +33776,12 @@
               "doc": null
             }
           },
-          "index": null,
+          "index": {
+            "string_keyof_includes_number": false,
+            "key": "Number",
+            "value": "String",
+            "readonly": false
+          },
           "dispatch": "Direct",
           "doc": {
             "span": {
@@ -34001,88 +34783,87 @@
             "names": [],
             "constraints": {}
           },
-          "methods": {
-            "new": {
-              "optional": false,
-              "generics": {
-                "names": [
-                  "T"
-                ],
-                "constraints": {}
-              },
-              "params": [
-                {
-                  "name": "values",
-                  "ty": {
-                    "Union": [
-                      "Null",
-                      "Undefined",
-                      {
-                        "Readonly": {
-                          "Array": {
-                            "TypeVar": "T"
-                          }
-                        }
-                      },
-                      {
-                        "InterfaceRef": {
-                          "mangled": "submilli:prelude#Iterable",
-                          "package": "submilli:prelude",
-                          "name": "Iterable",
-                          "args": [
-                            {
-                              "TypeVar": "T"
-                            }
-                          ]
-                        }
-                      },
-                      {
-                        "InterfaceRef": {
-                          "mangled": "submilli:prelude#Iterator",
-                          "package": "submilli:prelude",
-                          "name": "Iterator",
-                          "args": [
-                            {
-                              "TypeVar": "T"
-                            }
-                          ]
+          "methods": {},
+          "construct": {
+            "optional": false,
+            "generics": {
+              "names": [
+                "T"
+              ],
+              "constraints": {}
+            },
+            "params": [
+              {
+                "name": "values",
+                "ty": {
+                  "Union": [
+                    "Null",
+                    "Undefined",
+                    {
+                      "Readonly": {
+                        "Array": {
+                          "TypeVar": "T"
                         }
                       }
-                    ]
-                  },
-                  "default": "Undefined",
-                  "optional": true,
-                  "rest": false
-                }
-              ],
-              "ret": {
-                "InterfaceRef": {
-                  "mangled": "submilli:prelude#Set",
-                  "package": "submilli:prelude",
-                  "name": "Set",
-                  "args": [
+                    },
                     {
-                      "TypeVar": "T"
+                      "InterfaceRef": {
+                        "mangled": "submilli:prelude#Iterable",
+                        "package": "submilli:prelude",
+                        "name": "Iterable",
+                        "args": [
+                          {
+                            "TypeVar": "T"
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "InterfaceRef": {
+                        "mangled": "submilli:prelude#Iterator",
+                        "package": "submilli:prelude",
+                        "name": "Iterator",
+                        "args": [
+                          {
+                            "TypeVar": "T"
+                          }
+                        ]
+                      }
                     }
                   ]
-                }
-              },
-              "predicate": null,
-              "doc": {
-                "span": {
-                  "file": 4294967295,
-                  "start": 0,
-                  "end": 106
                 },
-                "summary": "Construct a `Set<T>`, optionally from an iterable of values: `new Set([1, 2, 2])` dedups to size 2.",
-                "params": [],
-                "returns": null,
-                "capabilities": [],
-                "throws": [],
-                "deprecated": null,
-                "examples": [],
-                "unknown_tags": []
+                "default": "Undefined",
+                "optional": true,
+                "rest": false
               }
+            ],
+            "ret": {
+              "InterfaceRef": {
+                "mangled": "submilli:prelude#Set",
+                "package": "submilli:prelude",
+                "name": "Set",
+                "args": [
+                  {
+                    "TypeVar": "T"
+                  }
+                ]
+              }
+            },
+            "predicate": null,
+            "doc": {
+              "span": {
+                "file": 4294967295,
+                "start": 0,
+                "end": 106
+              },
+              "summary": "Construct a `Set<T>`, optionally from an iterable of values: `new Set([1, 2, 2])` dedups to size 2.",
+              "params": [],
+              "returns": null,
+              "capabilities": [],
+              "throws": [],
+              "deprecated": null,
+              "examples": [],
+              "unknown_tags": []
             }
           },
           "properties": {},
@@ -36145,7 +36926,12 @@
               }
             }
           },
-          "index": null,
+          "index": {
+            "string_keyof_includes_number": false,
+            "key": "Number",
+            "value": "String",
+            "readonly": true
+          },
           "dispatch": "Direct",
           "doc": {
             "span": {
@@ -36180,41 +36966,6 @@
             "constraints": {}
           },
           "methods": {
-            "@call": {
-              "optional": false,
-              "generics": {
-                "names": [],
-                "constraints": {}
-              },
-              "params": [
-                {
-                  "name": "value",
-                  "ty": "Unknown",
-                  "default": {
-                    "OmittedString": ""
-                  },
-                  "optional": true,
-                  "rest": false
-                }
-              ],
-              "ret": "String",
-              "predicate": null,
-              "doc": {
-                "span": {
-                  "file": 4294967295,
-                  "start": 0,
-                  "end": 191
-                },
-                "summary": "Convert any value to its string representation: `\"null\"` and `\"undefined\"` for those values, otherwise the value's `toString()` method. Called with no argument, the result is `\"\"`.",
-                "params": [],
-                "returns": null,
-                "capabilities": [],
-                "throws": [],
-                "deprecated": null,
-                "examples": [],
-                "unknown_tags": []
-              }
-            },
             "fromCharCode": {
               "optional": false,
               "generics": {
@@ -36314,6 +37065,41 @@
                 "examples": [],
                 "unknown_tags": []
               }
+            }
+          },
+          "call": {
+            "optional": false,
+            "generics": {
+              "names": [],
+              "constraints": {}
+            },
+            "params": [
+              {
+                "name": "value",
+                "ty": "Unknown",
+                "default": {
+                  "OmittedString": ""
+                },
+                "optional": true,
+                "rest": false
+              }
+            ],
+            "ret": "String",
+            "predicate": null,
+            "doc": {
+              "span": {
+                "file": 4294967295,
+                "start": 0,
+                "end": 191
+              },
+              "summary": "Convert any value to its string representation: `\"null\"` and `\"undefined\"` for those values, otherwise the value's `toString()` method. Called with no argument, the result is `\"\"`.",
+              "params": [],
+              "returns": null,
+              "capabilities": [],
+              "throws": [],
+              "deprecated": null,
+              "examples": [],
+              "unknown_tags": []
             }
           },
           "properties": {},
@@ -37519,7 +38305,7 @@
                 "unknown_tags": []
               }
             },
-            "new": {
+            "fromJson": {
               "optional": false,
               "generics": {
                 "names": [],
@@ -37527,15 +38313,8 @@
               },
               "params": [
                 {
-                  "name": "fields",
-                  "ty": {
-                    "InterfaceRef": {
-                      "mangled": "submilli:prelude#Temporal#DurationFields",
-                      "package": "submilli:prelude",
-                      "name": "Temporal.DurationFields",
-                      "args": []
-                    }
-                  },
+                  "name": "value",
+                  "ty": "Unknown",
                   "default": null,
                   "optional": false,
                   "rest": false
@@ -37554,9 +38333,9 @@
                 "span": {
                   "file": 4294967295,
                   "start": 0,
-                  "end": 108
+                  "end": 88
                 },
-                "summary": "Construct a Duration from a fields bag (e.g. `{ hours: 1, minutes: 30 }`). Every field defaults to 0.",
+                "summary": "Construct from an already parsed JSON value, using the same conversion as `from`.",
                 "params": [],
                 "returns": null,
                 "capabilities": [],
@@ -37565,6 +38344,53 @@
                 "examples": [],
                 "unknown_tags": []
               }
+            }
+          },
+          "construct": {
+            "optional": false,
+            "generics": {
+              "names": [],
+              "constraints": {}
+            },
+            "params": [
+              {
+                "name": "fields",
+                "ty": {
+                  "InterfaceRef": {
+                    "mangled": "submilli:prelude#Temporal#DurationFields",
+                    "package": "submilli:prelude",
+                    "name": "Temporal.DurationFields",
+                    "args": []
+                  }
+                },
+                "default": null,
+                "optional": false,
+                "rest": false
+              }
+            ],
+            "ret": {
+              "InterfaceRef": {
+                "mangled": "submilli:prelude#Temporal#Duration",
+                "package": "submilli:prelude",
+                "name": "Temporal.Duration",
+                "args": []
+              }
+            },
+            "predicate": null,
+            "doc": {
+              "span": {
+                "file": 4294967295,
+                "start": 0,
+                "end": 108
+              },
+              "summary": "Construct a Duration from a fields bag (e.g. `{ hours: 1, minutes: 30 }`). Every field defaults to 0.",
+              "params": [],
+              "returns": null,
+              "capabilities": [],
+              "throws": [],
+              "deprecated": null,
+              "examples": [],
+              "unknown_tags": []
             }
           },
           "properties": {},
@@ -39317,6 +40143,46 @@
                 "examples": [],
                 "unknown_tags": []
               }
+            },
+            "fromJson": {
+              "optional": false,
+              "generics": {
+                "names": [],
+                "constraints": {}
+              },
+              "params": [
+                {
+                  "name": "value",
+                  "ty": "Unknown",
+                  "default": null,
+                  "optional": false,
+                  "rest": false
+                }
+              ],
+              "ret": {
+                "InterfaceRef": {
+                  "mangled": "submilli:prelude#Temporal#Instant",
+                  "package": "submilli:prelude",
+                  "name": "Temporal.Instant",
+                  "args": []
+                }
+              },
+              "predicate": null,
+              "doc": {
+                "span": {
+                  "file": 4294967295,
+                  "start": 0,
+                  "end": 88
+                },
+                "summary": "Construct from an already parsed JSON value, using the same conversion as `from`.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
             }
           },
           "properties": {},
@@ -40929,6 +41795,46 @@
                   "end": 121
                 },
                 "summary": "Convert a Temporal value, ISO string, or ISO fields bag. Overflow defaults to constrain; reject throws RangeError.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "fromJson": {
+              "optional": false,
+              "generics": {
+                "names": [],
+                "constraints": {}
+              },
+              "params": [
+                {
+                  "name": "value",
+                  "ty": "Unknown",
+                  "default": null,
+                  "optional": false,
+                  "rest": false
+                }
+              ],
+              "ret": {
+                "InterfaceRef": {
+                  "mangled": "submilli:prelude#Temporal#PlainDate",
+                  "package": "submilli:prelude",
+                  "name": "Temporal.PlainDate",
+                  "args": []
+                }
+              },
+              "predicate": null,
+              "doc": {
+                "span": {
+                  "file": 4294967295,
+                  "start": 0,
+                  "end": 88
+                },
+                "summary": "Construct from an already parsed JSON value, using the same conversion as `from`.",
                 "params": [],
                 "returns": null,
                 "capabilities": [],
@@ -42840,6 +43746,46 @@
                 "examples": [],
                 "unknown_tags": []
               }
+            },
+            "fromJson": {
+              "optional": false,
+              "generics": {
+                "names": [],
+                "constraints": {}
+              },
+              "params": [
+                {
+                  "name": "value",
+                  "ty": "Unknown",
+                  "default": null,
+                  "optional": false,
+                  "rest": false
+                }
+              ],
+              "ret": {
+                "InterfaceRef": {
+                  "mangled": "submilli:prelude#Temporal#PlainDateTime",
+                  "package": "submilli:prelude",
+                  "name": "Temporal.PlainDateTime",
+                  "args": []
+                }
+              },
+              "predicate": null,
+              "doc": {
+                "span": {
+                  "file": 4294967295,
+                  "start": 0,
+                  "end": 88
+                },
+                "summary": "Construct from an already parsed JSON value, using the same conversion as `from`.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
             }
           },
           "properties": {},
@@ -43778,6 +44724,46 @@
                   "end": 121
                 },
                 "summary": "Convert a Temporal value, ISO string, or ISO fields bag. Overflow defaults to constrain; reject throws RangeError.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "fromJson": {
+              "optional": false,
+              "generics": {
+                "names": [],
+                "constraints": {}
+              },
+              "params": [
+                {
+                  "name": "value",
+                  "ty": "Unknown",
+                  "default": null,
+                  "optional": false,
+                  "rest": false
+                }
+              ],
+              "ret": {
+                "InterfaceRef": {
+                  "mangled": "submilli:prelude#Temporal#PlainMonthDay",
+                  "package": "submilli:prelude",
+                  "name": "Temporal.PlainMonthDay",
+                  "args": []
+                }
+              },
+              "predicate": null,
+              "doc": {
+                "span": {
+                  "file": 4294967295,
+                  "start": 0,
+                  "end": 88
+                },
+                "summary": "Construct from an already parsed JSON value, using the same conversion as `from`.",
                 "params": [],
                 "returns": null,
                 "capabilities": [],
@@ -45013,6 +45999,46 @@
                   "end": 121
                 },
                 "summary": "Convert a Temporal value, ISO string, or ISO fields bag. Overflow defaults to constrain; reject throws RangeError.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "fromJson": {
+              "optional": false,
+              "generics": {
+                "names": [],
+                "constraints": {}
+              },
+              "params": [
+                {
+                  "name": "value",
+                  "ty": "Unknown",
+                  "default": null,
+                  "optional": false,
+                  "rest": false
+                }
+              ],
+              "ret": {
+                "InterfaceRef": {
+                  "mangled": "submilli:prelude#Temporal#PlainTime",
+                  "package": "submilli:prelude",
+                  "name": "Temporal.PlainTime",
+                  "args": []
+                }
+              },
+              "predicate": null,
+              "doc": {
+                "span": {
+                  "file": 4294967295,
+                  "start": 0,
+                  "end": 88
+                },
+                "summary": "Construct from an already parsed JSON value, using the same conversion as `from`.",
                 "params": [],
                 "returns": null,
                 "capabilities": [],
@@ -46390,6 +47416,46 @@
                   "end": 121
                 },
                 "summary": "Convert a Temporal value, ISO string, or ISO fields bag. Overflow defaults to constrain; reject throws RangeError.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "fromJson": {
+              "optional": false,
+              "generics": {
+                "names": [],
+                "constraints": {}
+              },
+              "params": [
+                {
+                  "name": "value",
+                  "ty": "Unknown",
+                  "default": null,
+                  "optional": false,
+                  "rest": false
+                }
+              ],
+              "ret": {
+                "InterfaceRef": {
+                  "mangled": "submilli:prelude#Temporal#PlainYearMonth",
+                  "package": "submilli:prelude",
+                  "name": "Temporal.PlainYearMonth",
+                  "args": []
+                }
+              },
+              "predicate": null,
+              "doc": {
+                "span": {
+                  "file": 4294967295,
+                  "start": 0,
+                  "end": 88
+                },
+                "summary": "Construct from an already parsed JSON value, using the same conversion as `from`.",
                 "params": [],
                 "returns": null,
                 "capabilities": [],
@@ -48717,6 +49783,46 @@
                 "examples": [],
                 "unknown_tags": []
               }
+            },
+            "fromJson": {
+              "optional": false,
+              "generics": {
+                "names": [],
+                "constraints": {}
+              },
+              "params": [
+                {
+                  "name": "value",
+                  "ty": "Unknown",
+                  "default": null,
+                  "optional": false,
+                  "rest": false
+                }
+              ],
+              "ret": {
+                "InterfaceRef": {
+                  "mangled": "submilli:prelude#Temporal#ZonedDateTime",
+                  "package": "submilli:prelude",
+                  "name": "Temporal.ZonedDateTime",
+                  "args": []
+                }
+              },
+              "predicate": null,
+              "doc": {
+                "span": {
+                  "file": 4294967295,
+                  "start": 0,
+                  "end": 88
+                },
+                "summary": "Construct from an already parsed JSON value, using the same conversion as `from`.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
             }
           },
           "properties": {},
@@ -49165,38 +50271,37 @@
             "names": [],
             "constraints": {}
           },
-          "methods": {
-            "new": {
-              "optional": false,
-              "generics": {
-                "names": [],
-                "constraints": {}
-              },
-              "params": [],
-              "ret": {
-                "InterfaceRef": {
-                  "mangled": "submilli:prelude#TextDecoder",
-                  "package": "submilli:prelude",
-                  "name": "TextDecoder",
-                  "args": []
-                }
-              },
-              "predicate": null,
-              "doc": {
-                "span": {
-                  "file": 4294967295,
-                  "start": 0,
-                  "end": 105
-                },
-                "summary": "Construct a new `TextDecoder` instance. v1 takes no options (UTF-8 only; throws on invalid bytes).",
-                "params": [],
-                "returns": null,
-                "capabilities": [],
-                "throws": [],
-                "deprecated": null,
-                "examples": [],
-                "unknown_tags": []
+          "methods": {},
+          "construct": {
+            "optional": false,
+            "generics": {
+              "names": [],
+              "constraints": {}
+            },
+            "params": [],
+            "ret": {
+              "InterfaceRef": {
+                "mangled": "submilli:prelude#TextDecoder",
+                "package": "submilli:prelude",
+                "name": "TextDecoder",
+                "args": []
               }
+            },
+            "predicate": null,
+            "doc": {
+              "span": {
+                "file": 4294967295,
+                "start": 0,
+                "end": 105
+              },
+              "summary": "Construct a new `TextDecoder` instance. v1 takes no options (UTF-8 only; throws on invalid bytes).",
+              "params": [],
+              "returns": null,
+              "capabilities": [],
+              "throws": [],
+              "deprecated": null,
+              "examples": [],
+              "unknown_tags": []
             }
           },
           "properties": {},
@@ -49319,38 +50424,37 @@
             "names": [],
             "constraints": {}
           },
-          "methods": {
-            "new": {
-              "optional": false,
-              "generics": {
-                "names": [],
-                "constraints": {}
-              },
-              "params": [],
-              "ret": {
-                "InterfaceRef": {
-                  "mangled": "submilli:prelude#TextEncoder",
-                  "package": "submilli:prelude",
-                  "name": "TextEncoder",
-                  "args": []
-                }
-              },
-              "predicate": null,
-              "doc": {
-                "span": {
-                  "file": 4294967295,
-                  "start": 0,
-                  "end": 80
-                },
-                "summary": "Construct a new `TextEncoder` instance. v1 takes no options (UTF-8 only).",
-                "params": [],
-                "returns": null,
-                "capabilities": [],
-                "throws": [],
-                "deprecated": null,
-                "examples": [],
-                "unknown_tags": []
+          "methods": {},
+          "construct": {
+            "optional": false,
+            "generics": {
+              "names": [],
+              "constraints": {}
+            },
+            "params": [],
+            "ret": {
+              "InterfaceRef": {
+                "mangled": "submilli:prelude#TextEncoder",
+                "package": "submilli:prelude",
+                "name": "TextEncoder",
+                "args": []
               }
+            },
+            "predicate": null,
+            "doc": {
+              "span": {
+                "file": 4294967295,
+                "start": 0,
+                "end": 80
+              },
+              "summary": "Construct a new `TextEncoder` instance. v1 takes no options (UTF-8 only).",
+              "params": [],
+              "returns": null,
+              "capabilities": [],
+              "throws": [],
+              "deprecated": null,
+              "examples": [],
+              "unknown_tags": []
             }
           },
           "properties": {},
@@ -51017,7 +52121,7 @@
                   "start": 0,
                   "end": 191
                 },
-                "summary": "Returns this array's bytes joined as a comma-separated decimal string — e.g. `Uint8Array.new([1, 2, 3]).toString() === \"1,2,3\"`. Matches the JS `Uint8Array.prototype.toString` shape.",
+                "summary": "Returns this array's bytes joined as a comma-separated decimal string — e.g. `new Uint8Array([1, 2, 3]).toString() === \"1,2,3\"`. Matches the JS `Uint8Array.prototype.toString` shape.",
                 "params": [],
                 "returns": null,
                 "capabilities": [],
@@ -51167,7 +52271,12 @@
               }
             }
           },
-          "index": null,
+          "index": {
+            "string_keyof_includes_number": false,
+            "key": "Number",
+            "value": "Number",
+            "readonly": false
+          },
           "dispatch": "Direct",
           "doc": {
             "span": {
@@ -51275,7 +52384,7 @@
                   "start": 0,
                   "end": 94
                 },
-                "summary": "Build a new `Uint8Array` from `values` — canonical name for `Uint8Array.new(values)`.",
+                "summary": "Build a new `Uint8Array` from `values` — canonical name for `new Uint8Array(values)`.",
                 "params": [],
                 "returns": null,
                 "capabilities": [],
@@ -51403,63 +52512,6 @@
                 "unknown_tags": []
               }
             },
-            "new": {
-              "optional": false,
-              "generics": {
-                "names": [],
-                "constraints": {}
-              },
-              "params": [
-                {
-                  "name": "values",
-                  "ty": {
-                    "Union": [
-                      {
-                        "Array": "Number"
-                      },
-                      "Number"
-                    ]
-                  },
-                  "default": {
-                    "Number": 0.0
-                  },
-                  "optional": true,
-                  "rest": false
-                }
-              ],
-              "ret": "Uint8Array",
-              "predicate": null,
-              "doc": {
-                "span": {
-                  "file": 4294967295,
-                  "start": 0,
-                  "end": 423
-                },
-                "summary": "Build a new `Uint8Array`. Given an array, truncates each element and reduces it modulo 256, as JavaScript does, so `-1` is 255. Given a number, allocates that many zero bytes (the same as `Uint8Array.alloc`, including its `RangeError` on a negative or too-large length). With no argument, the array is empty.",
-                "params": [
-                  {
-                    "tag_span": {
-                      "file": 4294967295,
-                      "start": 319,
-                      "end": 325
-                    },
-                    "name": "values",
-                    "name_span": {
-                      "file": 4294967295,
-                      "start": 326,
-                      "end": 332
-                    },
-                    "description": "Numeric values to copy into the new array, or the length to allocate. Defaults to `0`."
-                  }
-                ],
-                "returns": null,
-                "capabilities": [],
-                "throws": [],
-                "deprecated": null,
-                "examples": [],
-                "unknown_tags": []
-              }
-            },
             "of": {
               "optional": false,
               "generics": {
@@ -51494,6 +52546,63 @@
                 "examples": [],
                 "unknown_tags": []
               }
+            }
+          },
+          "construct": {
+            "optional": false,
+            "generics": {
+              "names": [],
+              "constraints": {}
+            },
+            "params": [
+              {
+                "name": "values",
+                "ty": {
+                  "Union": [
+                    {
+                      "Array": "Number"
+                    },
+                    "Number"
+                  ]
+                },
+                "default": {
+                  "Number": 0.0
+                },
+                "optional": true,
+                "rest": false
+              }
+            ],
+            "ret": "Uint8Array",
+            "predicate": null,
+            "doc": {
+              "span": {
+                "file": 4294967295,
+                "start": 0,
+                "end": 423
+              },
+              "summary": "Build a new `Uint8Array`. Given an array, truncates each element and reduces it modulo 256, as JavaScript does, so `-1` is 255. Given a number, allocates that many zero bytes (the same as `Uint8Array.alloc`, including its `RangeError` on a negative or too-large length). With no argument, the array is empty.",
+              "params": [
+                {
+                  "tag_span": {
+                    "file": 4294967295,
+                    "start": 319,
+                    "end": 325
+                  },
+                  "name": "values",
+                  "name_span": {
+                    "file": 4294967295,
+                    "start": 326,
+                    "end": 332
+                  },
+                  "description": "Numeric values to copy into the new array, or the length to allocate. Defaults to `0`."
+                }
+              ],
+              "returns": null,
+              "capabilities": [],
+              "throws": [],
+              "deprecated": null,
+              "examples": [],
+              "unknown_tags": []
             }
           },
           "properties": {
@@ -54227,7 +55336,7 @@
                     "unknown_tags": []
                   }
                 },
-                "new": {
+                "fromJson": {
                   "optional": false,
                   "generics": {
                     "names": [],
@@ -54235,15 +55344,8 @@
                   },
                   "params": [
                     {
-                      "name": "fields",
-                      "ty": {
-                        "InterfaceRef": {
-                          "mangled": "submilli:prelude#Temporal#DurationFields",
-                          "package": "submilli:prelude",
-                          "name": "Temporal.DurationFields",
-                          "args": []
-                        }
-                      },
+                      "name": "value",
+                      "ty": "Unknown",
                       "default": null,
                       "optional": false,
                       "rest": false
@@ -54262,9 +55364,9 @@
                     "span": {
                       "file": 4294967295,
                       "start": 0,
-                      "end": 108
+                      "end": 88
                     },
-                    "summary": "Construct a Duration from a fields bag (e.g. `{ hours: 1, minutes: 30 }`). Every field defaults to 0.",
+                    "summary": "Construct from an already parsed JSON value, using the same conversion as `from`.",
                     "params": [],
                     "returns": null,
                     "capabilities": [],
@@ -54273,6 +55375,53 @@
                     "examples": [],
                     "unknown_tags": []
                   }
+                }
+              },
+              "construct": {
+                "optional": false,
+                "generics": {
+                  "names": [],
+                  "constraints": {}
+                },
+                "params": [
+                  {
+                    "name": "fields",
+                    "ty": {
+                      "InterfaceRef": {
+                        "mangled": "submilli:prelude#Temporal#DurationFields",
+                        "package": "submilli:prelude",
+                        "name": "Temporal.DurationFields",
+                        "args": []
+                      }
+                    },
+                    "default": null,
+                    "optional": false,
+                    "rest": false
+                  }
+                ],
+                "ret": {
+                  "InterfaceRef": {
+                    "mangled": "submilli:prelude#Temporal#Duration",
+                    "package": "submilli:prelude",
+                    "name": "Temporal.Duration",
+                    "args": []
+                  }
+                },
+                "predicate": null,
+                "doc": {
+                  "span": {
+                    "file": 4294967295,
+                    "start": 0,
+                    "end": 108
+                  },
+                  "summary": "Construct a Duration from a fields bag (e.g. `{ hours: 1, minutes: 30 }`). Every field defaults to 0.",
+                  "params": [],
+                  "returns": null,
+                  "capabilities": [],
+                  "throws": [],
+                  "deprecated": null,
+                  "examples": [],
+                  "unknown_tags": []
                 }
               },
               "properties": {},
@@ -56025,6 +57174,46 @@
                     "examples": [],
                     "unknown_tags": []
                   }
+                },
+                "fromJson": {
+                  "optional": false,
+                  "generics": {
+                    "names": [],
+                    "constraints": {}
+                  },
+                  "params": [
+                    {
+                      "name": "value",
+                      "ty": "Unknown",
+                      "default": null,
+                      "optional": false,
+                      "rest": false
+                    }
+                  ],
+                  "ret": {
+                    "InterfaceRef": {
+                      "mangled": "submilli:prelude#Temporal#Instant",
+                      "package": "submilli:prelude",
+                      "name": "Temporal.Instant",
+                      "args": []
+                    }
+                  },
+                  "predicate": null,
+                  "doc": {
+                    "span": {
+                      "file": 4294967295,
+                      "start": 0,
+                      "end": 88
+                    },
+                    "summary": "Construct from an already parsed JSON value, using the same conversion as `from`.",
+                    "params": [],
+                    "returns": null,
+                    "capabilities": [],
+                    "throws": [],
+                    "deprecated": null,
+                    "examples": [],
+                    "unknown_tags": []
+                  }
                 }
               },
               "properties": {},
@@ -57637,6 +58826,46 @@
                       "end": 121
                     },
                     "summary": "Convert a Temporal value, ISO string, or ISO fields bag. Overflow defaults to constrain; reject throws RangeError.",
+                    "params": [],
+                    "returns": null,
+                    "capabilities": [],
+                    "throws": [],
+                    "deprecated": null,
+                    "examples": [],
+                    "unknown_tags": []
+                  }
+                },
+                "fromJson": {
+                  "optional": false,
+                  "generics": {
+                    "names": [],
+                    "constraints": {}
+                  },
+                  "params": [
+                    {
+                      "name": "value",
+                      "ty": "Unknown",
+                      "default": null,
+                      "optional": false,
+                      "rest": false
+                    }
+                  ],
+                  "ret": {
+                    "InterfaceRef": {
+                      "mangled": "submilli:prelude#Temporal#PlainDate",
+                      "package": "submilli:prelude",
+                      "name": "Temporal.PlainDate",
+                      "args": []
+                    }
+                  },
+                  "predicate": null,
+                  "doc": {
+                    "span": {
+                      "file": 4294967295,
+                      "start": 0,
+                      "end": 88
+                    },
+                    "summary": "Construct from an already parsed JSON value, using the same conversion as `from`.",
                     "params": [],
                     "returns": null,
                     "capabilities": [],
@@ -59548,6 +60777,46 @@
                     "examples": [],
                     "unknown_tags": []
                   }
+                },
+                "fromJson": {
+                  "optional": false,
+                  "generics": {
+                    "names": [],
+                    "constraints": {}
+                  },
+                  "params": [
+                    {
+                      "name": "value",
+                      "ty": "Unknown",
+                      "default": null,
+                      "optional": false,
+                      "rest": false
+                    }
+                  ],
+                  "ret": {
+                    "InterfaceRef": {
+                      "mangled": "submilli:prelude#Temporal#PlainDateTime",
+                      "package": "submilli:prelude",
+                      "name": "Temporal.PlainDateTime",
+                      "args": []
+                    }
+                  },
+                  "predicate": null,
+                  "doc": {
+                    "span": {
+                      "file": 4294967295,
+                      "start": 0,
+                      "end": 88
+                    },
+                    "summary": "Construct from an already parsed JSON value, using the same conversion as `from`.",
+                    "params": [],
+                    "returns": null,
+                    "capabilities": [],
+                    "throws": [],
+                    "deprecated": null,
+                    "examples": [],
+                    "unknown_tags": []
+                  }
                 }
               },
               "properties": {},
@@ -60486,6 +61755,46 @@
                       "end": 121
                     },
                     "summary": "Convert a Temporal value, ISO string, or ISO fields bag. Overflow defaults to constrain; reject throws RangeError.",
+                    "params": [],
+                    "returns": null,
+                    "capabilities": [],
+                    "throws": [],
+                    "deprecated": null,
+                    "examples": [],
+                    "unknown_tags": []
+                  }
+                },
+                "fromJson": {
+                  "optional": false,
+                  "generics": {
+                    "names": [],
+                    "constraints": {}
+                  },
+                  "params": [
+                    {
+                      "name": "value",
+                      "ty": "Unknown",
+                      "default": null,
+                      "optional": false,
+                      "rest": false
+                    }
+                  ],
+                  "ret": {
+                    "InterfaceRef": {
+                      "mangled": "submilli:prelude#Temporal#PlainMonthDay",
+                      "package": "submilli:prelude",
+                      "name": "Temporal.PlainMonthDay",
+                      "args": []
+                    }
+                  },
+                  "predicate": null,
+                  "doc": {
+                    "span": {
+                      "file": 4294967295,
+                      "start": 0,
+                      "end": 88
+                    },
+                    "summary": "Construct from an already parsed JSON value, using the same conversion as `from`.",
                     "params": [],
                     "returns": null,
                     "capabilities": [],
@@ -61721,6 +63030,46 @@
                       "end": 121
                     },
                     "summary": "Convert a Temporal value, ISO string, or ISO fields bag. Overflow defaults to constrain; reject throws RangeError.",
+                    "params": [],
+                    "returns": null,
+                    "capabilities": [],
+                    "throws": [],
+                    "deprecated": null,
+                    "examples": [],
+                    "unknown_tags": []
+                  }
+                },
+                "fromJson": {
+                  "optional": false,
+                  "generics": {
+                    "names": [],
+                    "constraints": {}
+                  },
+                  "params": [
+                    {
+                      "name": "value",
+                      "ty": "Unknown",
+                      "default": null,
+                      "optional": false,
+                      "rest": false
+                    }
+                  ],
+                  "ret": {
+                    "InterfaceRef": {
+                      "mangled": "submilli:prelude#Temporal#PlainTime",
+                      "package": "submilli:prelude",
+                      "name": "Temporal.PlainTime",
+                      "args": []
+                    }
+                  },
+                  "predicate": null,
+                  "doc": {
+                    "span": {
+                      "file": 4294967295,
+                      "start": 0,
+                      "end": 88
+                    },
+                    "summary": "Construct from an already parsed JSON value, using the same conversion as `from`.",
                     "params": [],
                     "returns": null,
                     "capabilities": [],
@@ -63098,6 +64447,46 @@
                       "end": 121
                     },
                     "summary": "Convert a Temporal value, ISO string, or ISO fields bag. Overflow defaults to constrain; reject throws RangeError.",
+                    "params": [],
+                    "returns": null,
+                    "capabilities": [],
+                    "throws": [],
+                    "deprecated": null,
+                    "examples": [],
+                    "unknown_tags": []
+                  }
+                },
+                "fromJson": {
+                  "optional": false,
+                  "generics": {
+                    "names": [],
+                    "constraints": {}
+                  },
+                  "params": [
+                    {
+                      "name": "value",
+                      "ty": "Unknown",
+                      "default": null,
+                      "optional": false,
+                      "rest": false
+                    }
+                  ],
+                  "ret": {
+                    "InterfaceRef": {
+                      "mangled": "submilli:prelude#Temporal#PlainYearMonth",
+                      "package": "submilli:prelude",
+                      "name": "Temporal.PlainYearMonth",
+                      "args": []
+                    }
+                  },
+                  "predicate": null,
+                  "doc": {
+                    "span": {
+                      "file": 4294967295,
+                      "start": 0,
+                      "end": 88
+                    },
+                    "summary": "Construct from an already parsed JSON value, using the same conversion as `from`.",
                     "params": [],
                     "returns": null,
                     "capabilities": [],
@@ -65417,6 +66806,46 @@
                       "end": 159
                     },
                     "summary": "Parse an ISO 8601 zoned datetime with bracketed tz (e.g. `\"2026-01-15T10:00:00-05:00[America/New_York]\"`). Throws on malformed input or unknown zone id.",
+                    "params": [],
+                    "returns": null,
+                    "capabilities": [],
+                    "throws": [],
+                    "deprecated": null,
+                    "examples": [],
+                    "unknown_tags": []
+                  }
+                },
+                "fromJson": {
+                  "optional": false,
+                  "generics": {
+                    "names": [],
+                    "constraints": {}
+                  },
+                  "params": [
+                    {
+                      "name": "value",
+                      "ty": "Unknown",
+                      "default": null,
+                      "optional": false,
+                      "rest": false
+                    }
+                  ],
+                  "ret": {
+                    "InterfaceRef": {
+                      "mangled": "submilli:prelude#Temporal#ZonedDateTime",
+                      "package": "submilli:prelude",
+                      "name": "Temporal.ZonedDateTime",
+                      "args": []
+                    }
+                  },
+                  "predicate": null,
+                  "doc": {
+                    "span": {
+                      "file": 4294967295,
+                      "start": 0,
+                      "end": 88
+                    },
+                    "summary": "Construct from an already parsed JSON value, using the same conversion as `from`.",
                     "params": [],
                     "returns": null,
                     "capabilities": [],

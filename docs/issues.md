@@ -885,65 +885,6 @@ fixes an entry removes it in the same change. IDs are never reused.
   and `92_nan_digits.ts` (the run throws `RangeError: toFixed digits must
   be between 0 and 100` before it prints), in the ledger.
 
-## I-076 — Upstream note: `lastIndexOf` reads a `NaN` position as 0
-
-- Program: a `main` that reads `"abc".lastIndexOf("c", NaN)` and
-  `"abc".lastIndexOf("", NaN)` (found by the INT-014 review, round 2,
-  2026-11-11, through upstream's back end at `88625380`).
-- JavaScript: `2` and `3`: a `NaN` position is the end of the string.
-- The back end: `-1` and `0`. Upstream: `runtime/prelude/string/mod.rs`
-  `last_index_of` truncates the position to an integer, `NaN` to 0.
-- Proposed fix (a runtime change): read a `NaN` position as the end.
-- Upstream issue: SUB-2244.
-- Records: row `last-index-of-nan` (§12, D-181); parity script
-  `tests/lowering/93_last_index_of_nan.ts`, in the ledger (`result 1`).
-
-## I-077 — Upstream note: a property of a static-dispatch interface is read without evaluating its receiver
-
-- Program: `let calls = 0; function nums(): NumberConstructor { calls =
-  calls + 1; return Number; }` and a `main` that runs `const m =
-  nums().MAX_SAFE_INTEGER;` and returns `calls` (found by the INT-014
-  review, round 3, 2026-11-11, through upstream's back end at `88625380`).
-  Our tree: `InterfacePropertyAccess` of `NumberConstructor`'s property,
-  with the call as its receiver.
-- JavaScript: `1`: the receiver is evaluated, once. A receiver that throws
-  throws.
-- The back end: `0`. A receiver that throws (`fail().NaN`) does not, and
-  a generic call's effects are lost the same way (`show(Number).EPSILON`).
-  Upstream: `emit_interface_property`
-  (`crates/interpreter/src/codegen/function_emitter/expr.rs:913`) emits a
-  `GlobalGet` of the constant for an interface of `Dispatch::Static` and
-  no receiver; the method path (`emit_method_call`) emits the receiver and
-  drops it. The same codegen rejects an `OptionalChain`'s
-  `InterfaceProperty` part for a static or a vtable interface ("interface
-  property getter recorded during the dependency-import pass"); the
-  lowering produces no such part (`x?.p` of a constant through a bound is
-  the read `x.p`, which it equals).
-- Proposed fix (a runtime change): emit the receiver and drop its value,
-  as the method path does.
-- Upstream issue: SUB-2245.
-- Records: row `static-property-receiver` (§12; the refusal D-183 added
-  is removed, D-191); parity script
-  `tests/lowering/94_static_property_receiver.ts`, in the ledger (`result
-  2`).
-
-## I-079 — Upstream note: `JSON.parse` throws for a number outside the double range
-
-- Program: a `main` that prints `String(JSON.parse("1e400"))` and
-  `String(JSON.parse("-1e400"))` (found by the INT-014 review, round 3,
-  2026-11-11, through upstream's back end at `88625380`).
-- JavaScript: `Infinity` and `-Infinity`: the number is read as a double,
-  which overflows; `"[1e999]"` is an array that holds `Infinity`.
-- The back end: the run fails with `RangeError: JSON.parse: number out of
-  range at line 1 column 5`. Upstream:
-  `crates/interpreter/src/runtime/json_text.rs` rejects a number that does
-  not fit a finite double.
-- Proposed fix (a runtime change): read such a number as an infinity.
-- Upstream issue: SUB-2247.
-- Records: row `json-parse-range` (§12, D-183); parity script
-  `tests/lowering/81_json_parse_range.ts`, in the ledger (the run throws
-  `RangeError: JSON.parse: number out of range`).
-
 ## I-080 — Quadratic time for calls of an imported package's function, outside the lowering
 
 - Repro: `import * as kit from "@acme/kit";` followed by `kit.one();` N
@@ -993,21 +934,6 @@ fixes an entry removes it in the same change. IDs are never reused.
   generic function" for a generic `f`), and with the same arity the tree
   is returned and calls the script's function. The same owner and fix: a
   caller's declaration may not take a name of the package being compiled.
-
-## I-083 — Upstream note: `Math.round` is not JavaScript's where `x + 0.5` rounds
-
-- Program: a `main` that reads `Math.round(0.49999999999999994)`,
-  `Math.round(4503599627370497)`, `Math.round(-4503599627370497)` and
-  `Math.round(9007199254740991)` (found by the INT-014 review, round 4,
-  2026-11-11, through upstream's back end at `88625380`).
-- JavaScript: `0`, and each integer unchanged.
-- The back end: `1`, `4503599627370498`, `-4503599627370496`,
-  `9007199254740992`: `floor(x + 0.5)` rounds the sum before the floor.
-- Proposed fix (a runtime change): round without the intermediate sum
-  (`r = floor(x)`; `r + 1` when `x - r >= 0.5`).
-- Upstream issue: SUB-2249.
-- Records: row `math` (§12, D-185); parity script
-  `tests/lowering/97_math_round_edges.ts`, in the ledger (`result 1`).
 
 ## I-084 — Upstream note: `Number(text)` reads two signs, and `parseInt` of a long integer is not the nearest double
 
@@ -1148,11 +1074,11 @@ fixes an entry removes it in the same change. IDs are never reused.
   order) and SUB-2125 (integer-like keys of a record).
 - Records: row `sorted-keys` (§12); parity script
   `tests/lowering/108_json_key_order.ts`, in the ledger (the run prints
-  the sorted text); `127_iterator_result_key_order.ts` (INT-005): an
-  iterator's result, which the runtime makes, prints `done` before
-  `value` where JavaScript has `value` first; and, since `b13b1727`
-  dispatches its call (SUB-2274), `142_union_of_interface_instances.ts`,
-  whose result is such an iterator result (`{"done":false,"value":"a"}`).
+  the sorted text). An iterator's result, which the runtime makes, kept
+  `done` before `value` until `3f7ba121` (scripts
+  `127_iterator_result_key_order.ts` and
+  `142_union_of_interface_instances.ts`), which keeps JavaScript's order
+  (INT-029's re-pin, D-240): both left the ledger.
 
 ## I-091 — Specifiers of a long module name cost its length each in the checker
 
@@ -1279,9 +1205,12 @@ fixes an entry removes it in the same change. IDs are never reused.
   s.length;` (JavaScript: `2`), `const s: types.Sized = Uint8Array.of(1,
   2, 3); return s.length;` (`3`), the array passed to a parameter of
   `types.Sized`, and `const n: types.Named = parts; String(n.at(1))`
-  (`b`) each trap with `cast failure`: SUB-1832's defect, the cases
+  (`b`) each trapped with `cast failure`: SUB-1832's defect, the cases
   `callers/a property of an interface an array carries` and the three
-  beside it in the ledger.
+  beside it in the ledger. Since `3f7ba121` (INT-029's re-pin, D-240)
+  the property reads run as JavaScript (three of the four left the
+  ledger); `n.at(1)`, a method called through the interface, still
+  traps.
 - Upstream issues (they existed; none filed): SUB-2114 (an interface
   that holds a constructor: `cast failure` on a member, `TypeError:
   Member is not callable` on a rest-parameter member), SUB-664 (a
@@ -1305,9 +1234,9 @@ fixes an entry removes it in the same change. IDs are never reused.
   SUB-1832 (existing: a property read through an interface view of a
   built-in; a method call is the same read). Records: the row's second
   part; parity `tests/callers.rs`
-  (`the_types_of_a_callers_package_run_as_javascript`), three cases in
-  the ledger (`callers/a property of an interface a string carries` and
-  the two methods).
+  (`the_types_of_a_callers_package_run_as_javascript`), the two methods
+  in the ledger (`callers/a property of an interface a string carries`
+  runs as JavaScript since `3f7ba121`).
 - An interface of the prelude that a built-in carries is the same case
   (the INT-005 review, round 1): a string is an `Iterable<string>` of the
   runtime's library (its strings have the method `iterator`, which no
@@ -1340,36 +1269,6 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Owner: HRD-002, beside I-092: bound the package name the API admits,
   with the lowering's copies of names (since D-204 no copy is charged,
   the declarations' names included).
-
-## I-101 — Upstream note: `Object.is` compares two objects by their structure
-
-- Program: `function main(): string { const a: unknown =
-  JSON.parse("{\"a\":1}"); const b: unknown = JSON.parse("{\"a\":1}");
-  console.log(Object.is(a, b), Object.is(JSON.parse("[1,2]"),
-  JSON.parse("[1,2]")), Object.is(a, a));
-  console.log(Object.is(JSON.parse("{}"), JSON.parse("{}")),
-  Object.is(JSON.parse("{\"a\":1}"), JSON.parse("{\"a\":2}"))); return
-  "done"; }` (found by the INT-014 review, round 11, 2026-11-11, through
-  upstream's back end at `88625380`, by probing beyond what the issue
-  tests: minor, D-195).
-- JavaScript (node 24): `false false true` and `false false`. `Object.is`
-  is SameValue: two objects are the same value only when they are one
-  object.
-- The back end: `true true true` and `true false`. `Object.is` of `NaN`,
-  `-0`, strings, functions, `console` and `Number` agrees with
-  JavaScript. The tree is the plain lowering, a `GenericMethodCall` of
-  `ObjectConstructor#is`.
-- Proposed fix (a runtime change): compare two reference values by
-  identity in `Object.is`, as SUB-451 (done) specified (`ref.eq`). Row
-  `structural-equality` (the runtime spec's §1.6) names `Object.is`
-  beside `===`; no operator row approves it, so it is a defect here.
-  `===` on two arrays and on two values of `object` is lowered since
-  INT-006 as the runtime's structural comparison, which O-125 approves
-  (row `structural-equality`, parity script 180).
-- Upstream issue: SUB-2259 (filed 2026-11-11; none existed).
-- Records: row `object-is-identity` (§12, D-196); parity script
-  `tests/lowering/114_object_is_identity.ts`, in the ledger (checks 2 to
-  4 fail).
 
 ## I-103 — A merged generic interface's method costs its declarations at each instantiation, in the check
 
@@ -1520,36 +1419,6 @@ fixes an entry removes it in the same change. IDs are never reused.
   when the checker's own depth is reached by a question (report the
   checker's diagnostic at the construct). Until then the refusal is the
   planned `not-lowered` of the type.
-
-## I-109 — Upstream note: `main`'s string result is written as JSON where its declared type is not `string`
-
-- Program: ``function main(): `id-${number}` { return "id-1"; }`` (found
-  by the INT-005 review, round 2, 2026-11-12, probing `main` beyond the
-  issue's scripts, through upstream's back end at `88625380`; minor under
-  D-195). Our tree is the plain lowering and equal to the one upstream's
-  own front end builds.
-- JavaScript: the string `id-1`.
-- The back end: the result is `"id-1"`, with its quotes: the entry shim
-  writes `main`'s result by its declared type, and one that is not
-  `string` itself (a template literal type, an interface a string
-  satisfies) as JSON. `string`, `string | undefined` and
-  `Uppercase<string>` are written as the string.
-- Proposed fix (a runtime change): write a result whose value is a string
-  as the string, whatever string type `main` declares.
-- Upstream issue: SUB-2269 (filed 2026-11-12).
-- Records: row `main-result-format` (§12, D-200); parity script
-  `tests/lowering/136_main_template_literal_result.ts`, in the ledger
-  (the result with its quotes).
-- A script's own string enum is the same case (INT-016, 2026-11-13):
-  `enum Dir { Up = "U", Down = "D" } function main(): Dir { return
-  Dir.Down; }` gives `"D"`, where JavaScript's result is `D`. Parity
-  script `tests/lowering/152_main_string_enum.ts`, in the ledger; a
-  number enum's `main` writes its number (script 151 runs), but a
-  member whose value is `NaN` or `Infinity` (`enum E { A = 0 / 0 }`) is
-  written `null`, where JavaScript's result is `NaN` (`Infinity`), and
-  `main(): number` of `0 / 0` gives `NaN` (the INT-016 review, round 1;
-  parity script `tests/lowering/156_main_enum_nan.ts`, in the ledger).
-  SUB-2269 commented with both enum cases (2026-11-13).
 
 ## I-110 — A host value is a carrier of its own interface only
 
@@ -1830,22 +1699,6 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Owner: INT-021 (D-227; was INT-006) (a call of a value read from a member: `CallClosure` of
   the `GlobalRef`); a planned refusal until then (row `not-lowered`).
 
-## I-125 — A member named `@call` is refused: the contract names a call signature so
-
-- Program: `interface I { "@call"(): number }`, `interface I { (): string;
-  "@call"(): number }` or `interface I { "@call": number }` in a script
-  (found by the INT-016 review, round 2, 2026-11-13).
-- TypeScript: a member of that name, beside a call signature or not.
-- Here: STC0025 "the member `@call` of the interface `I` (the name the
-  contract gives a call signature)". The contract writes an interface's
-  call signature as the method `@call` (`TypeKind::Interface.methods`,
-  upstream's sentinel), so the member and a call signature would be one
-  key, and a call through the interface would reach the member. Upstream's
-  own front end has the same collision and tracks it as SUB-1524.
-- Owner: INT-009, once a re-pin brings SUB-1524's change of the
-  sentinel (INT-017's pin `b13b1727` does not, D-221); a planned refusal
-  until then (row `not-lowered`).
-
 ## I-126 — Settling synthesized aliases is quadratic in their number
 
 - Program: a script of `n` aliases `type Ti = { a: Partial<Ti> | null;
@@ -1965,7 +1818,10 @@ fixes an entry removes it in the same change. IDs are never reused.
   decides whether an interface's value may be a closure; the lowering's
   `interface_carriers` (`crates/submilli-tsc/src/lowering/interfaces.rs`)
   writes neither, so a function held at an interface with members beside
-  its call signature fails the interface's test.
+  its call signature fails the interface's test. Since `3f7ba121`
+  (SUB-1524) the test carries the call signature as its `call`, which a
+  shape satisfies only as a hybrid, and a closure only through the
+  `Function(T)` carrier (upstream's `non_shape_interface_carriers`).
 - Owner: INT-021 (D-227; was INT-006) (the interfaces' runtime tests with every value that
   satisfies them), with a parity script that holds a function at such an
   interface.
@@ -2012,99 +1868,6 @@ fixes an entry removes it in the same change. IDs are never reused.
   slow (not measured).
 - Owner: SAF-011, with I-006 (the checker's work on source input); a
   budget on the flow walk's work, as the pin's limits allow.
-
-## I-135 — Upstream note: a falsy enum member in a union tests truthy
-
-- Program: `enum E { Z, O } enum S { A = "", B = "b" } function i(v: E.Z |
-  "a"): string { return v ? "T" : "F"; } function k(v: S.A | 1): string {
-  return v ? "T" : "F"; } function main(): string { return
-  i("a").concat(i(E.Z), "|", k(1), k(S.A)); }` (found by the INT-006
-  review, round 2, 2026-11-14, through the engine at `aa40a204`).
-- JavaScript (node 24): `TF|TF`. `E.Z` is `0` and `S.A` is `""`.
-- The back end: `TT|TT`. A value of the enum's own type (`v: E`, `v: E |
-  null`) tests as JavaScript. The tree is the plain lowering: the
-  condition is a read typed `Union([StringLiteral("a"), NumberEnum {
-  member: Z }])`.
-- Proposed fix (a runtime change): `emit_ref_truthiness`
-  (`codegen/function_emitter/cast.rs`) tests an enum member of a union by
-  its value, as it tests a number or a string member.
-- Upstream issue: SUB-2293 (filed 2026-11-14; none existed).
-- Records: row `enum-member-union-truthiness` (§12, D-228); parity script
-  `tests/lowering/188_enum_member_in_a_union.ts`, in the ledger (checks 2,
-  4 and 7 fail).
-
-## I-136 — Upstream note: `0n` in a union tests truthy
-
-- Program: `function f(g: bigint, n: number): string { if (g && n) {
-  return "then"; } return "else"; } function h(g: bigint, n: number):
-  string { return String(!(g && n)); } function main(): string { return
-  f(BigInt(7), 1).concat("|", f(BigInt(7), 0), "|", f(BigInt(0), 1), "|",
-  h(BigInt(0), 1)); }` (found by the INT-006 review, round 2, 2026-11-14,
-  through the engine at `aa40a204`).
-- JavaScript (node 24): `then|else|else|true`. `g && n` is `0n` for `g =
-  0n`, which is falsy.
-- The back end: `then|else|then|false`. A value typed `bigint` alone
-  tests as JavaScript. The tree is the plain lowering: the condition is
-  a `Binary And` typed `Union([Number, BigIntLiteral("0")])`.
-- Proposed fix (a runtime change): `emit_ref_truthiness` tests a bigint
-  member of a union by its value (its `test_bigint` never does).
-- Upstream issue: SUB-2294 (filed 2026-11-14; none existed).
-- Records: row `bigint-zero-union-truthiness` (§12, D-228); parity script
-  `tests/lowering/189_bigint_zero_in_a_union.ts`, in the ledger (checks 3
-  and 4 fail).
-
-## I-137 — Upstream note: a number narrowed to a numeric enum does not load
-
-- Program: `enum E { A = 1, B } function f(n: number): string { if (n ===
-  E.B) { return String(n); } return "F"; } function main(): string {
-  return f(1).concat(f(2)); }` (found by the INT-006 review, round 2,
-  2026-11-14, through the engine at `aa40a204`).
-- JavaScript (node 24): `F2`. TypeScript reads `n` as `E.B` inside the
-  check.
-- The back end: codegen accepts the tree and the engine does not load
-  the module (`type mismatch: expected ref but found f64`). The tree is
-  the narrowed read TypeScript means: a `Narrowed` whose source is the
-  `number` read, of the type `NumberEnum`, with the contract's
-  `cast_info_for(Number, NumberEnum)` (`CastKind::NonNull`). `n === e`
-  with `e: E` gives the same; a `string` narrowed to a string enum, a
-  `number | undefined` or an `unknown` narrowed to `E`, and a `number`
-  narrowed to `1 | 2` load and run.
-- Proposed fix (a runtime change): `emit_narrowing_cast` converts between
-  two unboxed representations (f64 and i32 here) instead of taking the
-  source as a reference, with `cast_info_for` agreeing.
-- Upstream issue: SUB-2295 (filed 2026-11-14; none existed).
-- Records: row `number-to-enum-narrowing` (§12, D-228); parity script
-  `tests/lowering/190_number_narrowed_to_an_enum.ts`, in the ledger (the
-  module does not load).
-
-## I-138 — Upstream note: a falsy primitive held at an object type tests truthy
-
-- Program: `interface Sized { length: number } function object(x: Object):
-  string { return x ? "T" : "F"; } function wrapper(x: Number): string {
-  if (x) { return "T"; } return "F"; } function sized(x: Sized): string {
-  return x ? "T" : "F"; } function main(): string { return
-  object(0).concat(object(""), object(false), object(1), "|", wrapper(0),
-  wrapper(2), "|", sized(""), sized("ab")); }` (found by INT-006's audit
-  before review round 3, 2026-11-14, through the engine at `aa40a204`).
-- JavaScript (node 24): `FFFT|FT|FT`. TypeScript assigns a `number` to
-  `Number` and to `Object`, a `string` to `{ length: number }`, and `0`,
-  `""` and `false` are falsy whatever type they are read at.
-- The back end: `TTTT|TT|TT`; a `while (x)` runs its body, and `x: Number
-  | null` holding `0` tests truthy. A value of a type
-  parameter bounded by such a type (`T extends Number`) and of `{}` tests
-  as JavaScript. The tree is the plain lowering: the condition is a read
-  typed `InterfaceRef`.
-- Proposed fix (a runtime change): `truthiness_class`
-  (`typechecker/infer/narrowing.rs`, which `emit_ref_truthiness` reads)
-  gives an interface that a primitive can be held at the test by the
-  value, as it gives a type parameter.
-- Upstream issue: SUB-1848 (it existed: "An interface holding a falsy
-  primitive is treated as always truthy").
-- Records: row `object-type-value-truthiness` (§12, D-228); parity script
-  `tests/lowering/191_falsy_primitive_at_an_object_type.ts`, in the ledger
-  (checks 2, 3, 4, 6, 8, 10, 12 and 14 fail). What TypeScript's own types
-  say of such a value (`!x` is `false`, `x || y` is `x`) is row
-  `object-type-truthiness` (§7, `Proposed`).
 
 ## I-139 — A left-deep chain of one binary operator takes the checker quadratic time
 
@@ -2246,3 +2009,26 @@ fixes an entry removes it in the same change. IDs are never reused.
   configuration lets a later one raise the mark. A fix: a warm-up that
   includes the largest configurations, or a bound read from the live heap
   (as `tests/program_drop.rs` reads it), not the resident size.
+
+## I-147 — `Function` and `FlatArray` stay STC0027 where the prelude declares them
+
+- Program: `function f(g: Function): number { return g.length; }` or
+  `type F = FlatArray<number[][], 1>;` in a script (found by INT-029,
+  2026-11-15).
+- TypeScript: both name global types of its library.
+- Here: STC0027 "`Function` is not available in Submilli" (and the same
+  for `FlatArray`), as before the re-pin: both are names the pin's
+  checker needs, which the internal file declares (row `absent-globals`,
+  `CHECKER_ONLY`). Since `3f7ba121` the runtime's prelude declares them
+  too (SUB-2202: `Function` with `length`; SUB-2203: `FlatArray`, an
+  upstream utility), so following the prelude (O-112) would let a program
+  name them. The global scope renders the prelude's `Function` hidden, and
+  its `FlatArray` as TypeScript's text recorded as the prelude's entry.
+- What naming them needs: a value of type `Function` read and called
+  (functions as values, the apparent type of every function), and a
+  `FlatArray` that stays generic in a script's own types (an `AliasRef` of
+  the prelude's utility, as the lowering already writes `flat`'s declared
+  result, `lowering::sweep_tests`).
+- Owner: INT-021 (functions as values), which decides both with the
+  `absent-globals` row.
+

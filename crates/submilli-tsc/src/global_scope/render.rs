@@ -1102,6 +1102,8 @@ impl<'d> Renderer<'d> {
                 extends,
                 generics,
                 methods,
+                call,
+                construct,
                 properties,
                 index,
                 more_indexes,
@@ -1115,13 +1117,15 @@ impl<'d> Renderer<'d> {
                     // `Iterable` of three type parameters
                     // (`getGlobalIterableType`); the two it adds are unused.
                     out.push('<');
-                    self.type_parameter_list(out, generics, ctx)?;
+                    self.type_parameter_list(out, generics, ctx, 0)?;
                     out.push_str(ITERABLE_PIN_PARAMETERS);
                     out.push('>');
                 } else {
-                    self.type_parameters(out, generics, ctx)?;
+                    self.type_parameters(out, generics, ctx, 0)?;
                 }
-                self.interface_bases(out, extends, ctx)?;
+                if !(matches!(scope, Scope::Global) && INTERNAL_BASES.contains(&name)) {
+                    self.interface_bases(out, extends, ctx)?;
+                }
                 out.push_str(" {\n");
                 for (property, sig) in properties {
                     let written = property_written(property);
@@ -1134,7 +1138,15 @@ impl<'d> Renderer<'d> {
                     if matches!(scope, Scope::Global) && is_checker_typed(name, method) {
                         continue;
                     }
-                    self.interface_method(out, method, sig, ctx)?;
+                    self.method(out, method, sig, ctx)?;
+                }
+                // The call and construct signatures (SUB-1524), each with its
+                // overloads, apart from every method, as TypeScript's are.
+                if let Some(call) = call {
+                    self.signatures(out, "", call, ctx)?;
+                }
+                if let Some(construct) = construct {
+                    self.signatures(out, "new ", construct, ctx)?;
                 }
                 out.push_str("}\n");
             }
@@ -1142,7 +1154,7 @@ impl<'d> Renderer<'d> {
                 out.push_str(scope.type_prefix());
                 out.push_str("type ");
                 out.push_str(name);
-                self.type_parameters(out, generics, ctx)?;
+                self.type_parameters(out, generics, ctx, 0)?;
                 out.push_str(" = ");
                 if self.reaches_circular(ty, ctx)? {
                     // TypeScript would resolve it to `any`; upstream relates
@@ -1202,7 +1214,7 @@ impl<'d> Renderer<'d> {
                 out.push_str(scope.value_prefix());
                 out.push_str("class ");
                 out.push_str(name);
-                self.type_parameters(out, generics, ctx)?;
+                self.type_parameters(out, generics, ctx, 0)?;
                 if let Some(extends) = extends {
                     self.extends_clause(out, &extends.parent, &extends.args, ctx)?;
                 }
@@ -1324,27 +1336,6 @@ impl<'d> Renderer<'d> {
                     self.shadowed_names.remove(&id);
                 }
             }
-        }
-    }
-
-    /// An interface's method: `@call` is the call signature and `new` the
-    /// construct signature, which upstream dispatches `f(...)` and
-    /// `new F(...)` to (`infer_call`, `infer_new`); `new` stays a method
-    /// too, as upstream also accepts `F.new(...)`.
-    fn interface_method(
-        &mut self,
-        out: &mut String,
-        name: &str,
-        sig: &MethodSig,
-        ctx: &Context,
-    ) -> Result<(), CompilerFailure> {
-        match name {
-            CALL_MEMBER => self.signatures(out, "", sig, ctx),
-            NEW_MEMBER => {
-                self.signatures(out, "new ", sig, ctx)?;
-                self.method(out, name, sig, ctx)
-            }
-            _ => self.method(out, name, sig, ctx),
         }
     }
 
@@ -1536,7 +1527,7 @@ impl<'d> Renderer<'d> {
         // Entered first: a bound may name any of them (`U extends T`).
         let depth = self.enter_generics(generics);
         let result = self
-            .type_parameters(out, generics, ctx)
+            .type_parameters(out, generics, ctx, 0)
             .and_then(|()| self.parameters(out, params, ctx))
             .and_then(|names| {
                 out.push_str(": ");
@@ -2484,7 +2475,7 @@ impl<'d> Renderer<'d> {
             out.push_str("type ");
             out.push_str(key);
             let depth = self.enter_generics(generics);
-            let bounds = self.type_parameters(out, generics, &Context::global(in_file));
+            let bounds = self.type_parameters(out, generics, &Context::global(in_file), 0);
             self.leave_generics(depth);
             bounds?;
             out.push_str(" = import(");
@@ -2541,7 +2532,9 @@ impl<'d> Renderer<'d> {
         }
     }
 
-    /// `(arg0: A, arg1?: B, ...arg2: C) <arrow> R` of a function type.
+    /// `<T extends C>(arg0: A, arg1?: B, ...arg2: C) <arrow> R` of a
+    /// function type, its own type parameters (a generic function type's,
+    /// SUB-2137) in scope in their bounds, its parameters and its result.
     fn function_type(
         &mut self,
         out: &mut String,
@@ -2550,7 +2543,29 @@ impl<'d> Renderer<'d> {
         arrow: &str,
         depth: usize,
     ) -> Result<(), CompilerFailure> {
+        let Type::Function { generics, .. } = ty else {
+            return self.ty(out, ty, ctx, Position::Top, depth);
+        };
+        let scope = self.enter_generics(&generics.names);
+        let written = self
+            .type_parameters(out, generics, ctx, depth)
+            .and_then(|()| self.function_type_in_scope(out, ty, ctx, arrow, depth));
+        self.leave_generics(scope);
+        written
+    }
+
+    /// `(arg0: A, arg1?: B, ...arg2: C) <arrow> R` of a function type,
+    /// whose type parameters [`Self::function_type`] wrote.
+    fn function_type_in_scope(
+        &mut self,
+        out: &mut String,
+        ty: &Type,
+        ctx: &Context,
+        arrow: &str,
+        depth: usize,
+    ) -> Result<(), CompilerFailure> {
         let Type::Function {
+            generics: _,
             params,
             optional,
             ret,
@@ -3014,6 +3029,7 @@ impl<'d> Renderer<'d> {
             &mut parameters,
             &generics,
             &Context::global(super::INTERNAL_INDEX),
+            0,
         );
         self.leave_generics(depth);
         self.in_scope = in_scope;
@@ -3066,18 +3082,20 @@ impl<'d> Renderer<'d> {
     /// `<T extends C, U>` of `generics`, which [`Self::enter_generics`] has
     /// put in scope (a bound may name any of them), each name declarable
     /// ([`names::binding`]) and each bound (`GenericParameters::constraints`)
-    /// as `ctx` writes types; nothing for none.
+    /// as `ctx` writes types at `depth` (a declaration's are at `0`, a
+    /// generic function type's at the type's own); nothing for none.
     pub(super) fn type_parameters(
         &mut self,
         out: &mut String,
         generics: &GenericParameters,
         ctx: &Context,
+        depth: usize,
     ) -> Result<(), CompilerFailure> {
         if generics.is_empty() {
             return Ok(());
         }
         out.push('<');
-        self.type_parameter_list(out, generics, ctx)?;
+        self.type_parameter_list(out, generics, ctx, depth)?;
         out.push('>');
         Ok(())
     }
@@ -3088,6 +3106,7 @@ impl<'d> Renderer<'d> {
         out: &mut String,
         generics: &GenericParameters,
         ctx: &Context,
+        depth: usize,
     ) -> Result<(), CompilerFailure> {
         for (index, name) in generics.iter().enumerate() {
             if index > 0 {
@@ -3096,7 +3115,7 @@ impl<'d> Renderer<'d> {
             out.push_str(&names::binding(name));
             if let Some(bound) = generics.constraints.get(name) {
                 out.push_str(" extends ");
-                self.ty(out, bound, ctx, Position::Top, 0)?;
+                self.ty(out, bound, ctx, Position::Top, depth)?;
             }
         }
         Ok(())
@@ -3299,6 +3318,13 @@ fn readonly_view_of(mangled: &MangledName) -> Option<&'static str> {
         .map(|(_, view, _)| *view)
 }
 
+/// The prelude's interfaces whose bases the internal file declares as
+/// TypeScript's library does: a match array is an `Array<string>`
+/// (D-173), where the prelude declares `Array<string | undefined>` since
+/// SUB-2202, the typing of row `match-array-elements` (O-122), which
+/// PRF-007 builds; until then TypeScript's.
+pub(super) const INTERNAL_BASES: [&str; 2] = ["RegExpMatchArray", "RegExpExecArray"];
+
 /// The prelude's methods whose type upstream's checker computes instead
 /// of reading it from the declaration, by interface: `Array#flat`
 /// (`array_flat_return_type`: the element type un-nested by a literal
@@ -3310,11 +3336,6 @@ pub(super) const CHECKER_TYPED_METHODS: [(&str, &str); 1] = [("Array", "flat")];
 pub(super) fn is_checker_typed(interface: &str, method: &str) -> bool {
     CHECKER_TYPED_METHODS.contains(&(interface, method))
 }
-
-/// Upstream's call-signature member (`infer_call`).
-pub(super) const CALL_MEMBER: &str = "@call";
-/// Upstream's construct-signature member (`infer_new`).
-pub(super) const NEW_MEMBER: &str = "new";
 
 /// The prelude's types that upstream puts in scope by their key: its
 /// interfaces, aliases and classes (`populate_prelude`); a namespaced key

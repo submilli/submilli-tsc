@@ -42,7 +42,9 @@ const INTRINSIC_VALUES: [&str; 2] = ["JSON", "assert"];
 /// the global scope: a name the pin's checker gives its own meaning
 /// ([`CHECKER_ONLY`]: a function's apparent type, the iteration protocol's
 /// `Symbol`) or an intrinsic the internal file declares (D-117). The
-/// runtime's declarations hold none of them.
+/// runtime's prelude declares `Function`, `FlatArray` (an upstream utility,
+/// [`UPSTREAM_UTILITIES`]), `JSON` and `assert` since SUB-2202 and
+/// SUB-2203; the internal file's declarations stand in their place.
 pub(super) fn is_checkers_name(name: &str) -> bool {
     CHECKER_ONLY.contains(&name) || INTRINSIC_VALUES.contains(&name)
 }
@@ -77,19 +79,15 @@ interface IArguments {}
 interface Symbol {}
 interface SymbolConstructor { readonly iterator: unique symbol; }
 declare var Symbol: SymbolConstructor;
-// Arrays iterate and index by number (stmt.rs `classify_for_of_source`,
-// the `Array` arm); a string's elements are strings, a byte array's numbers.
-interface String { readonly [n: number]: string; }
-interface Uint8Array { [n: number]: number; }
-// A regex match is an array (types.rs `is_regexp_match_array`), which the
-// prelude's declaration cannot say: of `string`, as TypeScript's library
-// types it, an index read `string` (D-098; a group that did not take part
-// is a missing value, row `missing-value`), an index write TypeScript's
-// (D-174). A group that did not take part is `undefined` at run time,
-// which iteration and the array methods see: row `match-array-elements`
-// (`Proposed`).
-interface RegExpMatchArray extends Array<string> { [n: number]: string; }
-interface RegExpExecArray extends Array<string> { [n: number]: string; }
+// A regex match is an array (types.rs `is_regexp_match_array`): of
+// `string`, as TypeScript's library types it, where the prelude says
+// `Array<string | undefined>` since SUB-2202 (the renderer leaves its
+// base out, `INTERNAL_BASES`). A group that did not take part is
+// `undefined` at run time, which iteration and the array methods see: row
+// `match-array-elements` (O-122, approved; PRF-007 builds it, until then
+// TypeScript's typing).
+interface RegExpMatchArray extends Array<string> {}
+interface RegExpExecArray extends Array<string> {}
 // The intrinsics (typed_ast.rs `Intrinsic::params` and `ret`; the replacer
 // and space of `infer_json_stringify_call`).
 declare const JSON: {
@@ -97,14 +95,6 @@ declare const JSON: {
     readonly stringify: (value: unknown, replacer?: null | undefined, space?: number | string | null | undefined) => string;
 };
 declare function assert(condition: boolean, message?: string): void;
-interface BigIntConstructor { fromString(value: string): bigint; }
-// `flat`'s result, as TypeScript's library declares it (lib.es2019.array).
-type FlatArray<Arr, Depth extends number> = {
-    done: Arr;
-    recur: Arr extends ReadonlyArray<infer InnerArr>
-        ? FlatArray<InnerArr, [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20][Depth]>
-        : Arr;
-}[Depth extends -1 ? "done" : "recur"];
 // Global types the pin's checker loads by name for constructs it checks:
 // `TemplateStringsArray` for a tagged template, `ImportMeta` for
 // `import.meta`; as TypeScript's library declares them. Upstream knows
@@ -112,6 +102,69 @@ type FlatArray<Arr, Depth extends number> = {
 interface TemplateStringsArray extends ReadonlyArray<string> { readonly raw: readonly string[]; }
 interface ImportMeta {}
 "#;
+
+/// What upstream's checker gives the prelude's interfaces that their
+/// declarations did not say before SUB-2202, which declares them: by
+/// interface and member, as TypeScript's library types them, written where
+/// a prelude lacks the member ([`declares`]). Arrays iterate and index by
+/// number (stmt.rs `classify_for_of_source`, the `Array` arm); a string's
+/// elements are strings, a byte array's numbers, a match array's strings
+/// (an index read `string`, D-098; a group that did not take part is a
+/// missing value, row `missing-value`; an index write TypeScript's, D-174);
+/// `BigInt.fromString` is an intrinsic of upstream's checker.
+const PRELUDE_MEMBERS: [(&str, Member, &str); 5] = [
+    (
+        "String",
+        Member::NumberIndex,
+        "interface String { readonly [n: number]: string; }\n",
+    ),
+    (
+        "Uint8Array",
+        Member::NumberIndex,
+        "interface Uint8Array { [n: number]: number; }\n",
+    ),
+    (
+        "RegExpMatchArray",
+        Member::NumberIndex,
+        "interface RegExpMatchArray { [n: number]: string; }\n",
+    ),
+    (
+        "RegExpExecArray",
+        Member::NumberIndex,
+        "interface RegExpExecArray { [n: number]: string; }\n",
+    ),
+    (
+        "BigIntConstructor",
+        Member::Method("fromString"),
+        "interface BigIntConstructor { fromString(value: string): bigint; }\n",
+    ),
+];
+
+/// A member of a prelude interface that [`PRELUDE_MEMBERS`] writes.
+#[derive(Clone, Copy)]
+enum Member {
+    /// An index signature of `number` keys.
+    NumberIndex,
+    Method(&'static str),
+}
+
+/// Whether the prelude's interface `interface` declares `member`.
+fn declares(prelude: &PackageDeclaration, interface: &str, member: Member) -> bool {
+    let Some(TypeKind::Interface {
+        methods,
+        index,
+        more_indexes,
+        ..
+    }) = prelude.types.get(interface).map(|symbol| &symbol.kind)
+    else {
+        return false;
+    };
+    match member {
+        Member::NumberIndex => submilli_front_end::stored_index_signatures(index, more_indexes)
+            .any(|signature| matches!(*signature.key, Type::Number)),
+        Member::Method(name) => methods.contains_key(name),
+    }
+}
 
 /// The utility types, as TypeScript's library declares them, by name:
 /// `Record`, which upstream resolves itself (resolve_type.rs
@@ -124,7 +177,7 @@ interface ImportMeta {}
 /// which its checker evaluates in Rust (`typechecker/infer/utility_types.rs`);
 /// such an alias is written as this text, in its place ([`is_utility_alias`],
 /// D-111, D-127). A name the prelude declares otherwise is the prelude's.
-const UTILITY_TYPES: [(&str, &str); 16] = [
+const UTILITY_TYPES: [(&str, &str); 17] = [
     (
         "Record",
         "type Record<K extends keyof any, T> = { [P in K]: T };\n",
@@ -174,12 +227,24 @@ const UTILITY_TYPES: [(&str, &str); 16] = [
         "type Uncapitalize<S extends string> = intrinsic;\n",
     ),
     ("NoInfer", "type NoInfer<T> = intrinsic;\n"),
+    // `flat`'s result, as TypeScript's library declares it
+    // (lib.es2019.array); the prelude declares it since SUB-2203.
+    (
+        "FlatArray",
+        "type FlatArray<Arr, Depth extends number> = {
+    done: Arr;
+    recur: Arr extends ReadonlyArray<infer InnerArr>
+        ? FlatArray<InnerArr, [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20][Depth]>
+        : Arr;
+}[Depth extends -1 ? \"done\" : \"recur\"];
+",
+    ),
 ];
 
 /// The utility types upstream's checker evaluates itself, by the identity of
 /// their prelude aliases (`utility_types::Utility::ALL`, `utility`), with the
 /// number of type parameters TypeScript's text of each declares.
-const UPSTREAM_UTILITIES: [(&str, usize); 15] = [
+const UPSTREAM_UTILITIES: [(&str, usize); 16] = [
     ("Partial", 1),
     ("Required", 1),
     ("Readonly", 1),
@@ -191,6 +256,7 @@ const UPSTREAM_UTILITIES: [(&str, usize); 15] = [
     ("Parameters", 1),
     ("ReturnType", 1),
     ("NoInfer", 1),
+    ("FlatArray", 2),
     ("Uppercase", 1),
     ("Lowercase", 1),
     ("Capitalize", 1),
@@ -263,6 +329,11 @@ pub(crate) fn render<'d>(
     let ctx = Context::global(file);
     let iterates = iterates(prelude);
     let mut out = String::from(FIXED);
+    for (interface, member, declaration) in PRELUDE_MEMBERS {
+        if !declares(prelude, interface, member) {
+            out.push_str(declaration);
+        }
+    }
     for (name, declaration) in UTILITY_TYPES {
         match prelude.types.get(name) {
             None => out.push_str(declaration),
@@ -467,22 +538,24 @@ fn readonly_view(
         .first()
         .map_or_else(|| "unknown".to_string(), |name| names::binding(name));
     let depth = renderer.enter_generics(generics);
-    let rendered = renderer.type_parameters(out, generics, ctx).and_then(|()| {
-        out.push_str(" {\n");
-        readonly_members(
-            renderer,
-            out,
-            &element,
-            collection,
-            ViewParts {
-                methods,
-                properties,
-                excluded,
-                iterates,
-            },
-            ctx,
-        )
-    });
+    let rendered = renderer
+        .type_parameters(out, generics, ctx, 0)
+        .and_then(|()| {
+            out.push_str(" {\n");
+            readonly_members(
+                renderer,
+                out,
+                &element,
+                collection,
+                ViewParts {
+                    methods,
+                    properties,
+                    excluded,
+                    iterates,
+                },
+                ctx,
+            )
+        });
     renderer.leave_generics(depth);
     rendered?;
     out.push_str("}\n");

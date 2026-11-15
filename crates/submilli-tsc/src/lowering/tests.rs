@@ -16,7 +16,7 @@ use submilli_front_end::typed_ast::{
     TypedParam, TypedStmt, TypedStmtKind, TypeofTagKind,
 };
 use submilli_front_end::{
-    ExprId, FileId, GenericParameters, Ident, MangledName, Span, StmtId, Type, TypedAst,
+    ExprId, FileId, GenericParameters, Ident, MangledName, Member, Span, StmtId, Type, TypedAst,
 };
 use submilli_tsc_core::options::Profile;
 
@@ -703,6 +703,7 @@ fn global(name_text: &str) -> TypedGlobal {
 
 fn function_type(params: usize) -> Type {
     Type::Function {
+        generics: GenericParameters::default(),
         params: vec![Type::Number; params],
         optional: 0,
         ret: Box::new(Type::Number),
@@ -810,6 +811,7 @@ fn a_tree_of_every_produced_kind_is_valid() {
         let closure = expr(
             t,
             TypedExprKind::CallClosure {
+                type_args: Vec::new(),
                 callee,
                 args: vec![argument],
             },
@@ -993,6 +995,7 @@ fn each_defect_is_found() {
                 let call = expr(
                     t,
                     TypedExprKind::CallClosure {
+                        type_args: Vec::new(),
                         callee,
                         args: vec![argument],
                     },
@@ -1836,19 +1839,21 @@ fn prelude(text: &str) -> MangledName {
 /// name: `console`, `parseInt(string, radix)`, `Console#log(...rest)`,
 /// `Console#count(label)`.
 fn externals() -> Externals {
-    use super::validate::Arity;
+    use super::validate::{Arity, MethodKey};
     let taking = |params, packs_rest| [Arity { params, packs_rest }].into();
     let mut externals = Externals::default();
     externals.values.insert(prelude("console"));
     externals
         .functions
         .insert(prelude("parseInt"), taking(2, false));
-    externals
-        .methods
-        .insert((prelude("Console"), "log".to_string()), taking(1, true));
-    externals
-        .methods
-        .insert((prelude("Console"), "count".to_string()), taking(1, false));
+    externals.methods.insert(
+        (prelude("Console"), MethodKey::Named("log".to_string())),
+        taking(1, true),
+    );
+    externals.methods.insert(
+        (prelude("Console"), MethodKey::Named("count".to_string())),
+        taking(1, false),
+    );
     externals
         .properties
         .insert((prelude("String"), "length".to_string()));
@@ -1894,7 +1899,7 @@ fn log(t: &mut TypedAst, receiver: ExprId, args: Vec<ExprId>) -> ExprId {
         TypedExprKind::MethodCall {
             receiver,
             iface: prelude("Console"),
-            name: ident("log"),
+            member: Member::Named(ident("log")),
             args,
             type_predicate: None,
         },
@@ -1973,7 +1978,7 @@ fn a_tree_of_every_kind_of_the_global_scope_is_valid() {
             TypedExprKind::GenericMethodCall {
                 receiver,
                 iface: prelude("Console"),
-                name: ident("count"),
+                member: Member::Named(ident("count")),
                 type_args: Vec::new(),
                 args: vec![GenericArgument {
                     expr: undefined,
@@ -2362,7 +2367,7 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
                 TypedExprKind::MethodCall {
                     receiver,
                     iface: prelude("Console"),
-                    name: ident("error"),
+                    member: Member::Named(ident("error")),
                     args: Vec::new(),
                     type_predicate: None,
                 },
@@ -2395,7 +2400,7 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
             TypedExprKind::GenericMethodCall {
                 receiver,
                 iface: prelude("Console"),
-                name: ident("count"),
+                member: Member::Named(ident("count")),
                 type_args,
                 args,
                 return_cast,
@@ -2475,7 +2480,7 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
                 TypedExprKind::MethodCall {
                     receiver,
                     iface: prelude("Console"),
-                    name: ident("count"),
+                    member: Member::Named(ident("count")),
                     args: vec![one],
                     type_predicate,
                 },
@@ -2489,7 +2494,7 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
                 TypedExprKind::GenericMethodCall {
                     receiver,
                     iface: prelude("Console"),
-                    name: ident("count"),
+                    member: Member::Named(ident("count")),
                     type_args: Vec::new(),
                     args: vec![GenericArgument {
                         expr: one,
@@ -3437,6 +3442,8 @@ fn kit_interface(
         mangled_name,
         declaration_span: Span::at(FileId(0)),
         kind: submilli_front_end::TypeKind::Interface {
+            call: None,
+            construct: None,
             extends: Vec::new(),
             more_indexes: Vec::new(),
             generics: GenericParameters::default(),
@@ -3632,6 +3639,8 @@ fn guarded_chain(links: usize, deep: usize) -> submilli_front_end::PackageDeclar
     declaration.types.extend([symbol(
         "Phantom",
         TypeKind::Interface {
+            call: None,
+            construct: None,
             extends: Vec::new(),
             more_indexes: Vec::new(),
             generics: GenericParameters::unconstrained(vec!["T".to_string()]),
@@ -4205,6 +4214,8 @@ fn a_binder_inside_a_global_bases_method_avoids_its_type_parameters() {
         mangled_name: mangle::package_symbol(KIT, "Base"),
         declaration_span: Span::at(FileId(0)),
         kind: TypeKind::Interface {
+            call: None,
+            construct: None,
             extends: Vec::new(),
             more_indexes: Vec::new(),
             generics: GenericParameters::default(),
@@ -4297,6 +4308,8 @@ fn an_infer_name_named_before_an_inherited_method_does_not_capture_its_parameter
         mangled_name: mangle::package_symbol(KIT, "Base"),
         declaration_span: Span::at(FileId(0)),
         kind: TypeKind::Interface {
+            call: None,
+            construct: None,
             extends: Vec::new(),
             more_indexes: Vec::new(),
             generics: GenericParameters::default(),
@@ -4344,6 +4357,216 @@ fn an_infer_name_named_before_an_inherited_method_does_not_capture_its_parameter
             tuple.elements.get(1),
             Some(&Type::TypeVar(parameter.clone())),
             "{source}\n{n:?}"
+        );
+    }
+}
+
+#[test]
+fn a_call_signature_and_a_method_of_its_name_are_two_members() {
+    // SUB-1524: what a tree names outside itself keys an interface's call
+    // signature apart from a method named `@call` (upstream's `MemberKey`).
+    use super::validate::{Arity, MethodKey};
+    let call = |member: Member| {
+        move |t: &mut TypedAst| {
+            let receiver = console(t);
+            expr(
+                t,
+                TypedExprKind::MethodCall {
+                    receiver,
+                    iface: prelude("Console"),
+                    member,
+                    args: Vec::new(),
+                    type_predicate: None,
+                },
+                Type::Void,
+            )
+        }
+    };
+    let span = ident("console").span;
+    let taking_none = || {
+        [Arity {
+            params: 0,
+            packs_rest: false,
+        }]
+        .into()
+    };
+    let mut through_signature = externals();
+    through_signature
+        .methods
+        .insert((prelude("Console"), MethodKey::Call), taking_none());
+    let mut through_method = externals();
+    through_method.methods.insert(
+        (prelude("Console"), MethodKey::Named("@call".to_string())),
+        taking_none(),
+    );
+    let defect =
+        |externals: &Externals, member: Member| defect_with(&generic_tree(call(member)), externals);
+    assert_eq!(
+        defect(&through_signature, Member::CallSignature(span)),
+        "valid"
+    );
+    assert_eq!(
+        defect(&through_method, Member::Named(ident("@call"))),
+        "valid"
+    );
+    for (externals, member) in [
+        (&through_signature, Member::Named(ident("@call"))),
+        (&through_method, Member::CallSignature(span)),
+        (&through_signature, Member::ConstructSignature(span)),
+    ] {
+        assert_eq!(
+            defect(externals, member),
+            "a method call names no method of the global scope"
+        );
+    }
+}
+
+#[test]
+fn a_closure_call_with_type_arguments_is_no_tree_of_the_lowering() {
+    // A value of a generic function type is not called yet (INT-021).
+    let call = |type_args: Vec<Type>| {
+        move |t: &mut TypedAst| {
+            let callee = expr(
+                t,
+                TypedExprKind::FunctionRef {
+                    mangled: name("f"),
+                    name: ident("f"),
+                },
+                function_type(1),
+            );
+            let argument = number(t);
+            expr(
+                t,
+                TypedExprKind::CallClosure {
+                    callee,
+                    args: vec![argument],
+                    type_args,
+                },
+                Type::Number,
+            )
+        }
+    };
+    assert_eq!(defect_of_value(call(Vec::new())), "valid");
+    assert_eq!(
+        defect_of_value(call(vec![Type::Number])),
+        "a closure call has type arguments"
+    );
+}
+
+#[test]
+fn a_generic_function_type_is_no_type_of_the_lowering() {
+    // The lowering writes no function type of its own type parameters yet
+    // (SUB-2137, INT-021): one in a runtime test, a global's type or a
+    // test's call signature is a defect.
+    let generic = Type::Function {
+        generics: GenericParameters::unconstrained(vec!["U".to_string()]),
+        params: vec![Type::TypeVar("U".to_string())],
+        optional: 0,
+        ret: Box::new(Type::TypeVar("U".to_string())),
+        predicate: None,
+        has_rest: false,
+    };
+    let message = "a generic function type, which the lowering does not write";
+    let mut typed_ast = tree(|_| Vec::new());
+    assert_eq!(defect(&typed_ast), "valid");
+    typed_ast.runtime_type_tests.insert(
+        Type::Array(Box::new(generic.clone())),
+        FieldNarrowingTest::Shape(Type::Array(Box::new(generic.clone()))),
+    );
+    assert_eq!(defect(&typed_ast), message);
+    let mut typed_ast = tree(|_| Vec::new());
+    let interface = Type::interface_ref(
+        submilli_front_end::Package::prelude(),
+        "Console",
+        prelude("Console"),
+        Vec::new(),
+    );
+    let test = |call: Option<Type>| {
+        FieldNarrowingTest::Interface(submilli_front_end::InterfaceNarrowingTest {
+            index: None,
+            more_indexes: Vec::new(),
+            members: std::collections::BTreeMap::new(),
+            methods: std::collections::BTreeSet::new(),
+            call,
+            non_shape_carriers: std::collections::BTreeSet::new(),
+            shape_allowed: true,
+            nullable: false,
+            undefined: false,
+        })
+    };
+    typed_ast
+        .runtime_type_tests
+        .insert(interface.clone(), test(Some(function_type(1))));
+    assert_eq!(defect(&typed_ast), "valid");
+    typed_ast
+        .runtime_type_tests
+        .insert(interface, test(Some(generic)));
+    assert_eq!(defect(&typed_ast), message);
+}
+
+#[test]
+fn an_interfaces_signatures_name_only_declared_types_and_their_parameters() {
+    // A call or construct signature of an interface of the tree (SUB-1524)
+    // names a type of the tree's package that the tree declares, and no type
+    // parameter but the interface's and its own.
+    use submilli_front_end::Package;
+    use submilli_front_end::typed_ast::{TypedInterfaceDecl, TypedInterfaceMember, TypedTypeDecl};
+    let signature = |construct: bool, generics: &[&str], ret: Type| {
+        let generics = GenericParameters::unconstrained(
+            generics.iter().map(|name| (*name).to_string()).collect(),
+        );
+        let span = ident("I").span;
+        if construct {
+            TypedInterfaceMember::ConstructSignature {
+                span,
+                generics,
+                params: Vec::new(),
+                return_type: ret,
+                doc: None,
+            }
+        } else {
+            TypedInterfaceMember::CallSignature {
+                span,
+                generics,
+                params: Vec::new(),
+                return_type: ret,
+                doc: None,
+            }
+        }
+    };
+    let with = |member: TypedInterfaceMember| {
+        move |t: &mut TypedAst| {
+            t.types.push(TypedTypeDecl::Interface(TypedInterfaceDecl {
+                property_names: Default::default(),
+                index: None,
+                more_indexes: Vec::new(),
+                name: ident("I"),
+                generics: GenericParameters::unconstrained(vec!["A".to_string()]),
+                extends: Vec::new(),
+                members: vec![member],
+                doc: None,
+            }));
+            expr(t, TypedExprKind::Number(1.0), Type::Number)
+        }
+    };
+    let undeclared = Type::alias_ref(Package::user(), "Tree", name("Tree"), Vec::new());
+    for construct in [false, true] {
+        let var = |name: &str| Type::TypeVar(name.to_string());
+        assert_eq!(
+            defect_of_value(with(signature(construct, &["B"], var("A")))),
+            "valid"
+        );
+        assert_eq!(
+            defect_of_value(with(signature(construct, &["B"], var("B")))),
+            "valid"
+        );
+        assert_eq!(
+            defect_of_value(with(signature(construct, &[], undeclared.clone()))),
+            "a type names a type of the tree's package it does not declare"
+        );
+        assert_eq!(
+            defect_of_value(with(signature(construct, &[], var("C")))),
+            "a declaration names a type parameter that is not its own"
         );
     }
 }

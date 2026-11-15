@@ -40,6 +40,8 @@ fn interface(name: &str, properties: &[(&str, contract::Type)]) -> contract::Typ
         mangled_name: mangled(name),
         declaration_span: contract::Span::at(contract::FileId(0)),
         kind: contract::TypeKind::Interface {
+            call: None,
+            construct: None,
             extends: Vec::new(),
             more_indexes: Vec::new(),
             generics: contract::GenericParameters::default(),
@@ -197,6 +199,8 @@ fn shapes() -> contract::PackageDeclaration {
         mangled_name: contract::mangle::package_symbol(SHAPES, name),
         declaration_span: contract::Span::at(contract::FileId(0)),
         kind: contract::TypeKind::Interface {
+            call: None,
+            construct: None,
             extends: Vec::new(),
             more_indexes: Vec::new(),
             generics: contract::GenericParameters::default(),
@@ -223,6 +227,16 @@ fn shapes() -> contract::PackageDeclaration {
             dispatch: contract::Dispatch::VTable,
             doc: None,
         },
+    };
+    // The interface `symbol` with the call signature `(n: number): number`.
+    let callable = |mut symbol: contract::TypeSymbol| {
+        if let contract::TypeKind::Interface { call, .. } = &mut symbol.kind {
+            *call = Some(method(
+                vec![contract::Param::new("n", contract::Type::Number)],
+                contract::Type::Number,
+            ));
+        }
+        symbol
     };
     let rest = contract::Param::rest(
         "rest",
@@ -256,17 +270,7 @@ fn shapes() -> contract::PackageDeclaration {
             vec![("close", method(Vec::new(), contract::Type::Void))],
             Vec::new(),
         ),
-        symbol(
-            "Callable",
-            vec![(
-                "@call",
-                method(
-                    vec![contract::Param::new("n", contract::Type::Number)],
-                    contract::Type::Number,
-                ),
-            )],
-            Vec::new(),
-        ),
+        callable(symbol("Callable", Vec::new(), Vec::new())),
         symbol(
             "Dated",
             Vec::new(),
@@ -393,6 +397,8 @@ fn types() -> contract::PackageDeclaration {
         symbol(
             name,
             contract::TypeKind::Interface {
+                call: None,
+                construct: None,
                 extends: Vec::new(),
                 more_indexes: Vec::new(),
                 generics: contract::GenericParameters::unconstrained(
@@ -783,6 +789,7 @@ fn a_declaration_by_an_alias_reference_compiles_and_loads() {
                 "Handler",
                 Vec::new(),
                 contract::Type::Function {
+                    generics: contract::GenericParameters::default(),
                     params: vec![contract::Type::Number],
                     optional: 0,
                     ret: Box::new(contract::Type::Number),

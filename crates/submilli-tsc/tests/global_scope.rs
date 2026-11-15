@@ -394,6 +394,8 @@ fn interface(package: &str, name: &str, properties: &[(&str, Type)]) -> TypeSymb
         mangled_name: mangled(package, name),
         declaration_span: Span::at(FileId(0)),
         kind: TypeKind::Interface {
+            call: None,
+            construct: None,
             extends: Vec::new(),
             more_indexes: Vec::new(),
             generics: GenericParameters::default(),
@@ -574,6 +576,8 @@ fn a_dependency_method_and_its_parameters_check_as_declared() {
             mangled_name: mangled("@acme/text", "Text"),
             declaration_span: Span::at(FileId(0)),
             kind: TypeKind::Interface {
+                call: None,
+                construct: None,
                 extends: Vec::new(),
                 more_indexes: Vec::new(),
                 generics: GenericParameters::default(),
@@ -3929,7 +3933,8 @@ fn object_statics_keep_the_preludes_signatures() {
 // `Set#intersection`, `Array.from` without a mapper, `Array.isArray`):
 // each is typed as the prelude declares it, TypeScript's reading of the
 // runtime's library (O-112). `flat` keeps TypeScript's `FlatArray`, and a
-// prelude `new` member is a method too, as the prelude declares it.
+// prelude's construct signature is one, apart from its methods, as the
+// prelude declares it since SUB-1524 (before, it was a method `new` too).
 #[test]
 fn the_preludes_members_are_typed_as_it_declares_them() {
     rejects(
@@ -3958,7 +3963,30 @@ fn the_preludes_members_are_typed_as_it_declares_them() {
         "l",
     );
     checks(
-        "const a = Uint8Array.new([1, 2, 3]);\nconst m: Map<string, number> = new Map();\nconsole.log(a.length, m.size);\n",
+        "const a = new Uint8Array([1, 2, 3]);\nconst m: Map<string, number> = new Map();\nconsole.log(a.length, m.size);\n",
+    );
+    for (source, constructor) in [
+        (
+            "const a = Uint8Array.new([1, 2, 3]);\n",
+            "Uint8ArrayConstructor",
+        ),
+        ("const m = Map.new();\n", "MapConstructor"),
+        ("const s = Set.new([1]);\n", "SetConstructor"),
+        ("const r = RegExp.new(\"a+\");\n", "RegExpConstructor"),
+        ("const e = TextEncoder.new();\n", "TextEncoderConstructor"),
+        (
+            "const d = Temporal.Duration.new(1);\n",
+            "DurationConstructor",
+        ),
+    ] {
+        rejects(
+            source,
+            &format!("Property 'new' does not exist on type '{constructor}'."),
+            "new",
+        );
+    }
+    checks(
+        "const m = new Map<string, number>();\nconst r = new RegExp(\"a+\");\nconst d = Temporal.Instant.fromJson(\"1970-01-01T00:00:00Z\");\nconsole.log(m.size, r.source, d.epochMilliseconds);\n",
     );
 }
 

@@ -13,7 +13,8 @@ use std::collections::BTreeMap;
 
 use submilli_front_end::types::TupleType;
 use submilli_front_end::{
-    IndexSignature, ObjectField, PredicateKind, Type, TypePredicate, split_index_signatures,
+    GenericParameters, IndexSignature, ObjectField, PredicateKind, Type, TypePredicate,
+    split_index_signatures,
 };
 
 use super::script::Lowerer;
@@ -418,10 +419,12 @@ impl Lowerer<'_, '_> {
     /// parameter's array last, and a type guard's predicate. A rest
     /// parameter of a tuple's type is the parameters TypeScript reads it
     /// as: one for each element, and the array of the tuple's own rest
-    /// element. A signature with type parameters is a generic closure's
-    /// (row `generic-closures`), and one with a `this` parameter, an
-    /// assertion signature (CD-012, approved, not built) or a rest parameter of a
-    /// type parameter's type has no form in the contract.
+    /// element. A signature with type parameters is a generic function
+    /// type (`Type::Function`'s `generics`, rows
+    /// `generic-function-expressions` and `generic-closures`: INT-021), and
+    /// one with a `this` parameter, an assertion signature (CD-012,
+    /// approved, not built) or a rest parameter of a type parameter's type
+    /// has no form in the contract.
     pub(super) fn lower_function_type(
         &mut self,
         signature: SignatureId,
@@ -500,6 +503,7 @@ impl Lowerer<'_, '_> {
         let ret = self.lower_type_within(ret, below, walk)?;
         let predicate = self.lower_type_predicate(signature, below, walk)?;
         Ok(Type::Function {
+            generics: GenericParameters::default(),
             params,
             optional,
             ret: Box::new(ret),

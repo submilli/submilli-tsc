@@ -79,8 +79,12 @@ pub(super) fn same(
                 substitutions: carried_substitutions,
             },
         ) => parts == carried_parts && all(substitutions, carried_substitutions)?,
+        // A generic function type's own type parameters are bound inside
+        // it, as a mapped type's key is (below): the same names, none a
+        // declaration's type parameter, with the same bounds.
         (
             Type::Function {
+                generics,
                 params,
                 optional,
                 ret,
@@ -88,6 +92,7 @@ pub(super) fn same(
                 has_rest,
             },
             Type::Function {
+                generics: carried_generics,
                 params: carried_params,
                 optional: carried_optional,
                 ret: carried_ret,
@@ -95,7 +100,13 @@ pub(super) fn same(
                 has_rest: carried_has_rest,
             },
         ) => {
-            optional == carried_optional
+            generics.names == carried_generics.names
+                && !generics
+                    .names
+                    .iter()
+                    .any(|name| bindings.contains_key(name.as_str()))
+                && same_bounds(&generics.constraints, &carried_generics.constraints, &one)?
+                && optional == carried_optional
                 && has_rest == carried_has_rest
                 && all(params, carried_params)?
                 && one(ret, carried_ret)?
@@ -354,4 +365,22 @@ fn is_leaf(ty: &Type) -> bool {
             | Type::StringEnum { .. }
             | Type::NonPrimitive
     )
+}
+
+/// Whether two generic function types' bounds, by type parameter, are the
+/// same by `one`.
+fn same_bounds(
+    declared: &BTreeMap<String, Type>,
+    carried: &BTreeMap<String, Type>,
+    one: &dyn Fn(&Type, &Type) -> Result<bool, CompilerFailure>,
+) -> Result<bool, CompilerFailure> {
+    if declared.len() != carried.len() {
+        return Ok(false);
+    }
+    for ((name, bound), (carried_name, carried_bound)) in declared.iter().zip(carried) {
+        if name != carried_name || !one(bound, carried_bound)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }

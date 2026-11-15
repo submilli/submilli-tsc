@@ -30,7 +30,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::typed_ast::Intrinsic;
 use submilli_front_end::types::{EnumValue, LiteralF64};
 use submilli_front_end::{
-    MangledName, MethodSig, Param, PropertySig, Type, TypeKind, TypeSymbol, ValueSymbol, mangle,
+    MangledName, MemberKey, MethodSig, Param, PropertySig, Type, TypeKind, TypeSymbol, ValueSymbol,
+    mangle,
 };
 
 use super::declarations::ScriptTypes;
@@ -43,10 +44,6 @@ use crate::global_scope::{
 use crate::prelude::{Declarations, Node, SymbolFlags, SymbolId, SyntaxKind};
 use crate::program::{self, Program};
 use crate::sources::{literal_text, text_of};
-
-/// The method of an interface that stands for its call signature
-/// (`global_scope::render`, upstream's `@call`).
-pub(super) const CALL_MEMBER: &str = "@call";
 
 /// The rendered files of the global scope in the program.
 pub(super) struct Library<'l> {
@@ -792,8 +789,9 @@ pub(super) struct InterfaceMember<'l> {
 
 #[derive(Clone, Copy)]
 pub(super) enum MemberKind<'l> {
-    /// A method by its name, or the call signature (`@call`).
-    Method(&'l str, &'l MethodSig),
+    /// A method by its name, or the call signature (upstream's
+    /// `MemberKey`: no name stands for a signature).
+    Method(MemberKey<'l>, &'l MethodSig),
     Property(&'l PropertySig),
 }
 
@@ -1049,19 +1047,17 @@ impl<'l> Lowerer<'l, '_> {
         let TypeKind::Interface {
             methods,
             properties,
+            call,
             ..
         } = &owner.kind
         else {
             return None;
         };
         let kind = match declaration.kind(ast) {
-            SyntaxKind::CallSignature => {
-                let (name, sig) = methods.get_key_value(CALL_MEMBER)?;
-                MemberKind::Method(name, sig)
-            }
+            SyntaxKind::CallSignature => MemberKind::Method(MemberKey::Call, call.as_ref()?),
             SyntaxKind::MethodSignature => {
                 let (name, sig) = methods.get_key_value(&member_name(ast, declaration)?)?;
-                MemberKind::Method(name, sig)
+                MemberKind::Method(MemberKey::Named(name), sig)
             }
             SyntaxKind::PropertySignature => {
                 MemberKind::Property(properties.get(&member_name(ast, declaration)?)?)
@@ -1097,20 +1093,18 @@ impl<'l> Lowerer<'l, '_> {
         let TypeKind::Interface {
             methods,
             properties,
+            call,
             ..
         } = &owner.kind
         else {
             return None;
         };
         let kind = match declaration.kind(ast) {
-            SyntaxKind::CallSignature => {
-                let (name, sig) = methods.get_key_value(CALL_MEMBER)?;
-                MemberKind::Method(name, sig)
-            }
+            SyntaxKind::CallSignature => MemberKind::Method(MemberKey::Call, call.as_ref()?),
             SyntaxKind::MethodSignature => {
                 let (name, sig) =
                     methods.get_key_value(&self.declared_member_name(declaration)?)?;
-                MemberKind::Method(name, sig)
+                MemberKind::Method(MemberKey::Named(name), sig)
             }
             SyntaxKind::PropertySignature => {
                 MemberKind::Property(properties.get(&self.declared_member_name(declaration)?)?)
