@@ -90,9 +90,17 @@ them from this repository's tooling, and never edit them.
   only to keep the oracle; nothing of it ships. A change
   that alters a `pin` result outside a listed exclusion is a regression.
 - **`submilli` mode** is the product: fixed options, the runtime's prelude, the
-  syntax gate, feature flags and profile hooks. A gate or hook only adds
-  diagnostics. The exceptions are the `model` and `relax` rows of
-  `docs/divergences.md`, each with a decision.
+  syntax gate, feature flags and profile rules. A Submilli rule (every
+  profile row, `strict` or otherwise) runs in a layer between the checker and
+  the lowering: it reads the syntax, the recorded facts and checker queries,
+  and only adds diagnostics; the checker stays the pin's (D-231). The
+  exceptions are the `model` and `relax` rows of `docs/divergences.md`, each
+  with a decision. Where one of them must change a type the pin computes, or
+  a rule truly cannot be expressed in the layer, the checker changes as a
+  surgical intervention: the smallest change at one site, in `submilli` mode
+  only, marked `SUBMILLI INTERVENTION (<id>)` and listed in
+  `docs/interventions.md`, so a re-port onto a newer ts-rust or typescript-go
+  can apply it again.
 
 ## Workflow
 
@@ -226,8 +234,11 @@ This is a working compiler. Its algorithms are the pin's and stay the pin's.
 5. **Product boundary:** new code for the API, the global scope from
    `PackageDeclaration`s, module resolution, typed-AST recording and lowering,
    and diagnostic hints (Submilli's rules are the engine's, D-225).
-6. **Profile:** gates, flags and hooks that only add diagnostics in `submilli`
-   mode, and the recorded `model` and `relax` rows.
+6. **Profile:** gates, flags and the layer of rules after the check, which
+   only add diagnostics in `submilli` mode, and the recorded `model` and
+   `relax` rows. A change to the ported checker, binder, syntax or program
+   code is an intervention (D-231): marked at its site, listed in
+   `docs/interventions.md`, checked by the `interventions` stage.
 
 Anything else that changes an algorithm of retained behavior (a "simpler"
 relation, a heuristic, a reordered check, a dropped cache) is a major finding,
@@ -285,7 +296,8 @@ decision or exclusion; a contract divergence from upstream without an
 boundary; a missing required test or gate; a lowering that does not mean
 what the program means in TypeScript; a test that states the back end's
 wrong result instead of JavaScript's; a refusal, rule or rewrite added
-because of the back end. A back-end defect (codegen rejects the tree, or
+because of the back end; a change to the ported checker, binder, syntax or
+program code that is not a marked and listed intervention (D-231). A back-end defect (codegen rejects the tree, or
 the run differs from JavaScript) that the issue's own tests or lowering
 hit, without its upstream note, Linear issue, `runtime` row and ledger
 entry, is minor (D-213): it is still recorded before the issue is done.
@@ -312,7 +324,7 @@ attestation files.
 ## Gates
 
 ```text
-scripts/check.sh                 # plan, selftest, refs, contract, fmt, codegen, clippy, tests, baselines, soak, ratchet, crashes, parity
+scripts/check.sh                 # plan, selftest, refs, interventions, contract, fmt, codegen, clippy, tests, baselines, soak, ratchet, crashes, parity
 scripts/check.sh --conformance   # plus the corpus floor (pin mode; submilli mode from PRF-000)
 ```
 

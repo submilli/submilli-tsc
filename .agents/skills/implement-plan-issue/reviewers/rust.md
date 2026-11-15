@@ -23,7 +23,13 @@ Check, in this order:
    reordered decision, a dropped cache or limit, a "simplified" function, a
    heuristic) is major even when the floor stays green; compare with the code
    at the base and, where in doubt, the Go function named by its `// Go:`
-   marker. A hunk without a change-map row is a finding.
+   marker. A hunk without a change-map row is a finding. A change to the
+   ported checker, binder, syntax or program crates that adds Submilli
+   behavior (a rule, a recording point, a `model` or `relax` row) is
+   major unless it is a surgical intervention (D-231): the smallest change
+   at one site, `submilli` mode only, marked `SUBMILLI INTERVENTION
+   (<id>)`, and listed in docs/interventions.md (the `interventions`
+   stage).
 1. If you are the sole reviewer, behavior preservation:
    - Floor: the pin-mode results equal the base's except exclusions listed
      in conformance/exclusions.tsv; each exclusion is for the feature this

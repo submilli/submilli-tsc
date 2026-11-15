@@ -96,7 +96,8 @@ New code for the API, the global scope from `PackageDeclaration`s, module
 resolution, typed-AST recording and lowering, and diagnostic hints
 (Submilli's rules are the engine's, which runs them on the tree, D-225). New code meets the production lint end state from its first
 line. It reads checker facts; it does not change how the checker computes
-them, except through a named recording point (INT-004).
+them, except through a named recording point (INT-004), which is an
+intervention in the pin's code (§6, `docs/interventions.md`).
 
 The contract (the `FrontEnd` trait, `PackageDeclaration`, `TypedAst` and the
 types they carry) is upstream's crate `submilli-front-end` at the pin, a git
@@ -121,12 +122,27 @@ dependency of the product crates (`docs/contract-divergences.md`, D-224):
 - A gate is an AST pass in `submilli` mode that reports a §2 row or a disabled
   §3 flag. It does not change parsing; constructs are parsed in order to be
   rejected.
-- A hook is one named site, `hook_<row-id>`, listed in the hook table of
-  `docs/divergences.md`. It can only add a diagnostic or turn a relation
-  result from true to false, and only in `submilli` mode. It never changes a
-  type the pin computes for an accepted program.
-- Narrowing rules run as a post-pass that compares the pin's narrowed type at
-  a read with the rule's; the flow walk stays exact.
+- **The layer (D-231).** A Submilli rule, every `strict` row and every
+  profile row by default, runs in a layer between the checker and the
+  lowering, in `submilli` mode only. It reads the syntax, the recorded facts
+  and checker queries, and only adds diagnostics. Narrowing rules are part
+  of it: they compare the pin's narrowed type at a read with the rule's,
+  and the flow walk stays exact. The checker stays the pin's.
+- **Interventions (D-231).** The checker, binder, syntax and program code may
+  change only where the layer cannot do the job: a `model` or `relax` row
+  that changes a type the pin computes, a rule the layer truly cannot
+  express (a hook that turns a relation from true to false is one), or a
+  recording point the lowering reads (§5). Each such change is surgical:
+  - the smallest change, at one site;
+  - active in `submilli` mode only, with `pin` mode byte-identical;
+  - marked at the site with `SUBMILLI INTERVENTION (<decision or O-row>):
+    <what changes and why>; Go: <file.go:function>`;
+  - listed as one row per marker in `docs/interventions.md`, which the
+    `interventions` stage of `scripts/check.sh` holds to the markers.
+
+  A hook named `hook_<row-id>` is such an intervention, and the hook table
+  of `docs/divergences.md` gives its row. A change to the ported code
+  without its marker and row is a major finding.
 - `model` and `relax` rows change typing on purpose. Each has a decision and
   tests in both modes showing the difference is confined to `submilli` mode.
 

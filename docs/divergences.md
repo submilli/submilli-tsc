@@ -692,8 +692,10 @@ and `script-export` (each a rule from the spec with no operator decision).
 
 The profile hooks (`docs/refactor-rules.md` §6): each a named site in the
 checker (`crates/submilli-tsc-checker/src/checker/profile.rs`), inert in
-`pin` mode (`CompilerOptions::profile`, D-143). PRF-000 places the other
-rows.
+`pin` mode (`CompilerOptions::profile`, D-143), and an intervention in the
+pin's code, marked at its call site and listed in `docs/interventions.md`
+(D-231). A `strict` row is no hook: it runs in the layer after the check.
+PRF-000 places the other rows.
 
 | Hook | Row | Site | In `submilli` mode |
 |---|---|---|---|

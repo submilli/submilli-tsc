@@ -462,6 +462,8 @@ impl<'a> Checker<'a> {
                     if is_namespace_import(self.ast, named_bindings) {
                         self.check_import_binding(named_bindings);
                     } else if self.hook_prelude_import_noop(node) {
+                        // SUBMILLI INTERVENTION (O-110): see below; nothing
+                        // in `pin` mode; Go: checker.go:checkImportDeclaration
                         // Row `prelude-import-noop`: a forgiven import names
                         // no module, so its specifier is not resolved; its
                         // names alias the globals of their names.

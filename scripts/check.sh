@@ -12,6 +12,9 @@ Stages, in order:
   plan         docs/plan.md table, owner references, decision ids (scripts/check-plan.py)
   selftest     self-tests of the floor comparison (scripts/conformance-compare-test.py)
   refs         the pinned TypeScript checkout exists at the pin
+  interventions  every change to a crate ported from the pin is marked
+               `SUBMILLI INTERVENTION (<id>)` and listed in docs/interventions.md
+               (scripts/check-interventions.py selftest and check; D-231)
   contract     every git dependency on submilli-runtime (the contract crate
                submilli-front-end, the engine) at CONTRACT_PIN of
                scripts/fetch-references.sh, in the manifests and the locks,
@@ -107,6 +110,8 @@ stage_refs() {
 }
 
 # The contract is upstream's crate at the pin (D-224, INT-018).
+stage_interventions() { python3 scripts/check-interventions.py selftest && python3 scripts/check-interventions.py check; }
+
 stage_contract() { python3 scripts/check-contract.py selftest && python3 scripts/check-contract.py check; }
 
 stage_fmt() { cargo fmt --all --check; }
@@ -167,6 +172,7 @@ stage_conformance() { scripts/conformance.sh check; }
 gate plan stage_plan
 gate selftest stage_selftest
 gate refs stage_refs
+gate interventions stage_interventions
 gate contract stage_contract
 gate fmt stage_fmt
 gate codegen stage_codegen

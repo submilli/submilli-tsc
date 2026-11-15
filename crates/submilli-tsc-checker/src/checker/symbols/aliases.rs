@@ -330,6 +330,9 @@ impl<'a> Checker<'a> {
         let pin_synthetic_default =
             self.can_have_synthetic_default(file, module_symbol, dont_resolve_alias, specifier);
         let module_file = (!file.is_nil()).then_some(file);
+        // SUBMILLI INTERVENTION (O-74): row `default-import-namespace`, a
+        // package's synthetic default is its namespace (`relax`); the pin's
+        // answer in `pin` mode; Go: checker.go:getTargetOfModuleDefault
         let has_synthetic_default =
             self.hook_default_import_namespace(node, specifier, module_file, pin_synthetic_default);
         if export_default_symbol.is_nil() && !has_synthetic_default {
@@ -1162,6 +1165,9 @@ impl<'a> Checker<'a> {
         if node.is_nil() {
             return SymbolId::NIL;
         }
+        // SUBMILLI INTERVENTION (O-110): row `prelude-import-noop`, a
+        // forgiven import's names alias the globals of their names (`relax`);
+        // nothing in `pin` mode; Go: checker.go:getTargetOfAliasDeclaration
         if let Some(global) = self.hook_prelude_import_noop_target(node) {
             return global;
         }

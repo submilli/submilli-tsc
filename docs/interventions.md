@@ -1,0 +1,53 @@
+# Interventions in the pin's code
+
+The crates ported from the pin (`submilli-tsc-checker`, `submilli-tsc-binder`,
+`submilli-tsc-syntax`, `submilli-tsc-program`) keep TypeScript's algorithms
+(AGENTS.md "Refactor boundary", `docs/refactor-rules.md`). A Submilli rule
+belongs in the layer after the check (`docs/refactor-rules.md` §6): that layer
+reads the syntax, the recorded facts and checker queries, and only adds
+diagnostics. A change to the ported code is an **intervention**, allowed only
+where the layer cannot do the job (D-231):
+
+- a `model` or `relax` row of `docs/divergences.md` with an operator decision,
+  which changes a type the pin computes;
+- a rule the layer truly cannot express;
+- a recording point the lowering reads (`docs/refactor-rules.md` §5).
+
+Each intervention is surgical:
+
+- the smallest change, at one site;
+- active in `submilli` mode only, so `pin` mode stays byte-identical and the
+  floor proves it;
+- marked at the site by a comment
+  `SUBMILLI INTERVENTION (<decision or O-row>): <what changes and why>; Go: <file.go:function>`;
+- listed below, one row per marker.
+
+A re-port onto a newer ts-rust or typescript-go finds each site from this
+table and applies it again. The `interventions` stage of `scripts/check.sh`
+(`scripts/check-interventions.py`) fails when a file's markers and its rows
+here differ, by count, for any decision. A change to the ported crates
+without a marker and a row is a major review finding.
+
+The policy dates from D-231 (2026-11-15). Earlier Submilli code in the ported
+crates beyond the sites below (the profile option, the prelude's global
+scope, the product resolver's entry points) is marked and listed by PRF-000,
+which audits the ported crates against the pin.
+
+## Interventions
+
+| Marker | File | Site | What it changes | Go |
+|---|---|---|---|---|
+| D-230 | `crates/submilli-tsc-checker/Cargo.toml` | `[features] test-support` | A feature, off in the product, for the audit of the typed facts (each record keeps what its check got from the node's operands) | — |
+| D-230 | `crates/submilli-tsc-checker/src/checker/typed_facts.rs` | module documentation | The module is Submilli's (INT-004, D-156); the table follows the checks in progress, so that a node and its operands are of one check. No type or diagnostic changes, nothing in `pin` mode | `checker.go:checkExpressionEx` |
+| D-230 | `crates/submilli-tsc-checker/src/checker/typed_facts.rs` | `TypedFacts` fields `frames`, pending records | The checks in progress, and their records not yet in the table | `checker.go:checkExpressionEx` |
+| D-230 | `crates/submilli-tsc-checker/src/checker/typed_facts.rs` | `Checker::enter_expression` | New: the table is told that a check starts | `checker.go:checkExpressionEx` |
+| D-230 | `crates/submilli-tsc-checker/src/checker/typed_facts.rs` | `Checker::record_expression` | The recording point takes the token from the check's start, and the table decides whether and when the record is made | `checker.go:checkExpressionEx` |
+| D-230 | `crates/submilli-tsc-checker/src/checker/typed_facts.rs` | `Checker::pinning` | New: a returned expression's record is pinned to the check that gave its function's return type | `checker.go:checkAndAggregateReturnExpressionTypes` |
+| D-230 | `crates/submilli-tsc-checker/src/checker/types/return_types.rs` | `check_and_aggregate_return_expression_types` | The check of a returned expression goes through `pinning` (the same call, the same type) | `checker.go:checkAndAggregateReturnExpressionTypes` |
+| D-230 | `crates/submilli-tsc-checker/src/checker/expressions/entry.rs` | `EnteredExpression.facts` | The token that pairs a check's end with its start | `checker.go:checkExpressionEx` |
+| D-230 | `crates/submilli-tsc-checker/src/checker/expressions/entry.rs` | `enter_check_expression` | Calls `enter_expression`, which returns at once in `pin` mode | `checker.go:checkExpressionEx` |
+| D-230 | `crates/submilli-tsc-checker/src/checker/expressions/entry.rs` | `exit_check_expression` | Gives the recording point the token from the check's start | `checker.go:checkExpressionEx` |
+| D-231 | `crates/submilli-tsc-checker/src/checker/profile.rs` | module documentation | The profile hooks' module is Submilli's (INT-013, D-143); its hooks are inert in `pin` mode | — |
+| O-74 | `crates/submilli-tsc-checker/src/checker/symbols/aliases.rs` | `get_target_of_module_default` | `hook_default_import_namespace`: a package's synthetic default is its namespace (row `default-import-namespace`, `relax`) | `checker.go:getTargetOfModuleDefault` |
+| O-110 | `crates/submilli-tsc-checker/src/checker/symbols/aliases.rs` | `get_target_of_alias_declaration` | `hook_prelude_import_noop_target`: a forgiven prelude import's names alias the globals (row `prelude-import-noop`, `relax`) | `checker.go:getTargetOfAliasDeclaration` |
+| O-110 | `crates/submilli-tsc-checker/src/checker/declarations/modules.rs` | `check_import_declaration` | `hook_prelude_import_noop`: a forgiven import's specifier is not resolved | `checker.go:checkImportDeclaration` |

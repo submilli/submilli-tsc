@@ -18,6 +18,10 @@
 //! What a hook decides it decides from the syntax and the profile's
 //! scope ([`SubmilliScope`]); the checker's algorithms around it are the
 //! pin's.
+//!
+//! SUBMILLI INTERVENTION (D-231): this module is Submilli's, with no
+//! counterpart in the pin; each hook's call site in the pin's code is
+//! marked and listed in `docs/interventions.md`; Go: none.
 
 #![deny(
     clippy::unwrap_used,

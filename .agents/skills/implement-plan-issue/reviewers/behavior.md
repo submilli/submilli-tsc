@@ -32,7 +32,12 @@ Check, in this order:
    submilli mode, every new diagnostic comes from a gate, hook or rule with a
    docs/divergences.md row; hooks only add diagnostics; each `model` or
    `relax` row has a decision and tests in both modes; the inclusion
-   invariant holds (from PRF-000).
+   invariant holds (from PRF-000). A Submilli rule runs in the layer after
+   the check, not in the checker (D-231). A change to the ported checker,
+   binder, syntax or program crates is major unless it is a surgical
+   intervention: one site, `submilli` mode only, marked `SUBMILLI
+   INTERVENTION (<id>)`, listed in docs/interventions.md, and needed
+   because the layer cannot do it.
 2. Language (D-173): TypeScript at the pin is the target. A rejection or
    relaxation TypeScript does not make, without an operator decision (an
    O-row of docs/divergences.md), is major, unless it is a planned
