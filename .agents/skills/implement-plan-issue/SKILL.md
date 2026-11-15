@@ -131,6 +131,12 @@ verified external blocker.
 
 ## 5. Gates and the change-map audit
 
+Gate cadence (the operator, D-241): the full gates and the workspace-wide
+`cargo test` run at two points only, here before `Review` and in §7 after
+the final review round. During the work and between review rounds, run
+only what the change affects: single stages (`scripts/check.sh --only
+<stages>`), `cargo test -p <crate>`, one test target or a name filter.
+
 ```text
 scripts/check.sh
 scripts/check.sh --conformance
@@ -138,6 +144,17 @@ scripts/check.sh --conformance
 
 Fix failures; never weaken lints, tests, exclusions or expectations. Record
 the results and counts in the work item.
+
+Before-review checklist (D-241), for the classes of major finding that
+recur:
+
+1. Mutation-test every new guard from a green baseline: each mutant fails
+   a test.
+2. Every new walk or lookup over source input has a time-bound test on a
+   large generated input.
+3. Run the crash-corpus sweep and a long fuzz seed.
+4. Lowering rows: INT-027's differential fuzz, the order-permutation test
+   and the typed-facts audit.
 
 Audit before `Review`: walk every change-map row against the diff and confirm
 its evidence exists; walk the diff and confirm every hunk has a row; check
@@ -167,9 +184,10 @@ Fill every `{{...}}` of the template (`reviewers/README.md`) and launch each
 reviewer as an independent read-only subagent with its own scratch directory.
 Do not pass one reviewer's findings to another. Wait for all of them.
 
-Consolidate, set the row back to `In progress`, fix every valid finding, rerun
-the gates. A finding you believe invalid goes back to its reviewer with
-evidence; it closes only when withdrawn or fixed.
+Consolidate, set the row back to `In progress`, fix every valid finding, and
+run the stages and tests the fixes affect (not the full gates, D-241). A
+finding you believe invalid goes back to its reviewer with evidence; it
+closes only when withdrawn or fixed.
 
 - After a round with a major finding: one more full round with fresh
   reviewers over the whole updated diff.
@@ -188,8 +206,12 @@ work remains and there is no verified external blocker, go back to it.
 
 Set the row `Done`; promote every `Planned` row whose dependencies are now all
 `Done` to `Ready`; mark the `docs/divergences.md` rows the issue completed;
-complete the work item; run `scripts/check.sh` once more; commit everything
-as `<ID>: <title>`. Do not push.
+complete the work item; run the full gates (`scripts/check.sh`, with
+`--conformance` when the change can move the floor) and the workspace-wide
+`cargo test` once more. If they fail, fix the failure and review the fix
+before committing: the same reviewers' fix check, or a full round with fresh
+reviewers if the failure is major (D-241). Then commit everything as
+`<ID>: <title>`. Do not push.
 
 Report: the issue, what changed (lines deleted, moved, added), the floor
 before and after with the exclusions added, the ratchet delta, the review

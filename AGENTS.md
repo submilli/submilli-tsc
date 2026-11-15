@@ -118,10 +118,14 @@ One plan issue at a time, with the `implement-plan-issue` skill
 3. Record the evidence before the change: the floor counts, and for new
    behavior the failing tests.
 4. Make the change within `docs/refactor-rules.md`.
-5. Run the gates. Walk the change map against the diff; an item without its
-   evidence is unfinished work. Then set `Review`.
+5. Run the gates and the skill's before-review checklist. Walk the change
+   map against the diff; an item without its evidence is unfinished work.
+   Then set `Review`.
 6. Run the independent review (one or two reviewers by issue kind, D-015). Fix
-   every valid finding.
+   every valid finding. The full gates and the workspace-wide `cargo test`
+   run only before review and after the final round (a failure then gets
+   its fix reviewed); in between, only the affected stages and crates
+   (D-241).
 7. Set `Done`, promote newly ready dependents, complete the work item, commit
    as `<ID>: <title>`. Do not push. Do not start the next issue in the same
    session.

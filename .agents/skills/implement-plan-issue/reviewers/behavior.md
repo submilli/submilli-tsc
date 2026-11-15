@@ -5,8 +5,11 @@ compiler) at the current working directory.
 
 Rules:
 - Modify no tracked file. Scratch work only under {{SCRATCH_DIR}} (create
-  it). You may run `scripts/check.sh` stages, the built CLI and test
-  binaries, and probe programs you write in the scratch directory.
+  it). You may run tests relevant to the review (`cargo test -p <crate>`,
+  one test target or a name filter, a single `scripts/check.sh --only`
+  stage), the built CLI, and probe programs you write in the scratch
+  directory. Never run the workspace-wide `cargo test` or the full
+  `scripts/check.sh`: the implementer runs those (D-241).
 - Report only what you verified. Do not read other reviewers' scratch
   directories.
 
