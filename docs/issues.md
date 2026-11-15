@@ -2206,3 +2206,43 @@ fixes an entry removes it in the same change. IDs are never reused.
 - The pin's result: no such search (it is the lowering's, INT-016).
 - Fix: ask only identifiers that can name a top-level function (not a
   member name), or memoize by node, keeping the pin's answers.
+
+## I-145 — A program of the loop cause reproduces with the runtime's declarations only
+
+- Owner: PRF-005, which builds O-130's fix (`loop-incomplete-narrowing`)
+  and confirms then that the fixed walk gives this program the finished
+  type; found by INT-027's differential fuzz (profile `recipe`).
+- The program: `crates/submilli-tsc-contract-parity/tests/causes/loop-incomplete-narrowing/assignment_between_a_read_and_the_loop.ts`.
+  Through `TscFrontEnd` (`submilli` mode, the runtime's declarations) the
+  `w` of `const v1 = w` is recorded as a `string` and `v1` is a `string`;
+  the same read walked again after the check is a `string | number`, and
+  the run stops with `cast failure` (JavaScript `"0,1,0,1,1|0,1,0,1,1"`).
+- The pin's result with `lib.es5.d.ts`: `v1` is a `string | number` (this
+  port in `pin` mode, its `.types` baseline through the compiler runner;
+  tsc 6.0.3 through its API; tsc 7.0.2 by a probe). tsc 6.0.3 over the two
+  rendered library files of the runtime's declarations also gives
+  `string | number`, with a setup unlike this compiler's (no packages, the
+  files as roots). A statement added inside the loop changes the order of
+  the walk's questions, so no probe in the program can show the record.
+- So the incomplete type depends on the order in which the declarations
+  make the checker ask its questions, as the row records for declaration
+  order; what is left open is that the pin over exactly these
+  declarations gives it too, which only a run of the pin with this
+  compiler's library setup would show.
+
+## I-146 — The soak stage's resident-memory bound fails now and then on a loaded machine
+
+- Owner: HRD-004 (determinism and isolation: its 10,000 sequential runs
+  measure memory with a bound that holds under load); seen during
+  INT-027's gate, which changes nothing the soak runs (`pin` mode).
+- Observed: one `scripts/check.sh --conformance` run, its soak stage in
+  33 s (other runs take 106 to 112 s, on a machine with a full disk and
+  other sessions' builds): "resident memory rose 17040 KiB after the
+  warm-up, past the bound of 16384 KiB". Two reruns of the stage at once
+  passed (a rise of 96 KiB and of 1,328 KiB); every other gate run of the
+  issue passed it.
+- macOS keeps freed pages and reports the heap's high-water mark
+  (`docs/architecture.md`), so a warm-up that ends before the largest
+  configuration lets a later one raise the mark. A fix: a warm-up that
+  includes the largest configurations, or a bound read from the live heap
+  (as `tests/program_drop.rs` reads it), not the resident size.

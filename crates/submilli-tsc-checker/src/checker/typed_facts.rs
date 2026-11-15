@@ -108,6 +108,25 @@ pub struct TypedFacts {
     /// The expression whose check, when it comes, is pinned
     /// ([`Checker::pinning`]).
     to_pin: Option<Node>,
+    // SUBMILLI INTERVENTION (D-238): the walk record, test-support only:
+    // how the flow walk of each reference started, for the detector of
+    // the loop cause (INT-027); nothing reads it in the checker; Go:
+    // checker/flow.go:getFlowTypeOfReferenceEx
+    /// The parameters of the last flow walk of each reference's own flow
+    /// node ([`TypedFacts::walk_of`]).
+    #[cfg(any(test, feature = "test-support"))]
+    walks: FxHashMap<Node, FlowWalk>,
+}
+
+/// How the flow walk of a reference started (`getFlowTypeOfReferenceEx`):
+/// a walk from another flow node with these types and this container
+/// asks the same question at that node (the detector of the loop cause,
+/// INT-027; `test-support` only).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FlowWalk {
+    pub declared: TypeId,
+    pub initial: TypeId,
+    pub container: Node,
 }
 
 /// A node's record, and how its check stood to the node's parent.
@@ -196,6 +215,8 @@ impl TypedFacts {
             frames: Vec::new(),
             pending: Vec::new(),
             to_pin: None,
+            #[cfg(any(test, feature = "test-support"))]
+            walks: FxHashMap::default(),
         }
     }
 
@@ -365,6 +386,39 @@ impl TypedFacts {
         self.expressions
             .get(&node)
             .and_then(|recorded| recorded.operands.seen.get(&operand).copied())
+    }
+
+    // SUBMILLI INTERVENTION (D-238): new, test-support only: the walk
+    // record's two functions, for the detector of the loop cause
+    // (INT-027); no type, diagnostic or record changes; Go:
+    // checker/flow.go:getFlowTypeOfReferenceEx
+    /// Notes the parameters of the flow walk of `reference` from its own
+    /// flow node, where the table records (`submilli` mode) and with
+    /// `test-support` only; the last walk of a reference is kept.
+    #[inline]
+    pub fn note_walk(&mut self, reference: Node, walk: FlowWalk) {
+        #[cfg(any(test, feature = "test-support"))]
+        if self.recording {
+            self.walks.insert(reference, walk);
+        }
+        #[cfg(not(any(test, feature = "test-support")))]
+        let _ = (reference, walk);
+    }
+
+    /// The parameters of the last flow walk of `reference` from its own
+    /// flow node ([`Self::note_walk`]; with `test-support` only, and
+    /// `None` without it).
+    #[must_use]
+    pub fn walk_of(&self, reference: Node) -> Option<FlowWalk> {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.walks.get(&reference).copied()
+        }
+        #[cfg(not(any(test, feature = "test-support")))]
+        {
+            let _ = reference;
+            None
+        }
     }
 
     /// The number of recorded expressions.
@@ -691,6 +745,30 @@ mod tests {
     const OPERAND: Node = Node(2);
     const UNDER_OPERAND: Node = Node(3);
     const OTHER: Node = Node(4);
+
+    fn walk(declared: u32) -> FlowWalk {
+        FlowWalk {
+            declared: TypeId(declared),
+            initial: TypeId(declared),
+            container: Node(9),
+        }
+    }
+
+    #[test]
+    fn the_walk_record_keeps_the_last_walk_of_a_reference_where_the_table_records() {
+        // `submilli` mode: the last walk of each reference is kept.
+        let mut table = TypedFacts::new(true);
+        table.note_walk(OPERAND, walk(5));
+        table.note_walk(OPERAND, walk(6));
+        table.note_walk(OTHER, walk(7));
+        assert_eq!(table.walk_of(OPERAND), Some(walk(6)));
+        assert_eq!(table.walk_of(OTHER), Some(walk(7)));
+        assert_eq!(table.walk_of(PARENT), None);
+        // `pin` mode (the table does not record): nothing is kept.
+        let mut pin = TypedFacts::new(false);
+        pin.note_walk(OPERAND, walk(5));
+        assert_eq!(pin.walk_of(OPERAND), None);
+    }
 
     #[test]
     fn what_waits_is_a_record_a_node_however_often_its_parent_checks_it() {

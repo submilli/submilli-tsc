@@ -202,6 +202,18 @@ impl<'a> Checker<'a> {
         }
         let mut flow_node = flow_node;
         if flow_node.is_nil() {
+            // SUBMILLI INTERVENTION (D-238): notes how the walk of a
+            // reference from its own flow node starts, in the walk record
+            // (test-support only, `submilli` mode only), for the detector
+            // of the loop cause (INT-027); Go: checker/flow.go:getFlowTypeOfReferenceEx
+            self.typed_facts.note_walk(
+                reference,
+                FlowWalk {
+                    declared: declared_type,
+                    initial: initial_type,
+                    container: flow_container,
+                },
+            );
             flow_node = get_flow_node_of_node(self.ast, reference);
             if flow_node.is_nil() {
                 return declared_type;

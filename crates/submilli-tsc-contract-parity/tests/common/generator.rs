@@ -1,0 +1,1117 @@
+//! The differential fuzz's scripts (INT-027): random scripts from a seed,
+//! inside the subset the lowering takes, whose runs under node and through
+//! the back end the fuzz compares. Each script declares a function `f` of
+//! three parameters, a few locals and globals of the script, setters of
+//! the globals, and a `main` that calls `f` with values of each
+//! parameter's type and joins what each call gives. `f`'s body is random
+//! statements: conditions, narrowed reads and typed uses of them, `&&`,
+//! `||`, `??`, `? :`, `!`, `typeof` and `===` tests, loops (each bounded
+//! by a counter) that assign the locals to one another, calls of a setter
+//! between a test of a global and a read of it, a `number` held at an
+//! enum's type and an array held at a wider element type: the places where
+//! INT-006's reviews found the causes of `docs/divergences.md` §7.
+//!
+//! What it stays away from, as no cause of §7 and no defect to find here:
+//! a value node and the back end print differently (no fractions, no
+//! `-0`), an operator's approved run-time check (`x!` only of a value that
+//! is never `null` or `undefined` at run time, O-42), `===` on arrays or
+//! objects (O-125), an enum member that is falsy (SUB-2293), a `bigint`
+//! (SUB-2294), a `number` compared with an enum member (SUB-2295), and a
+//! primitive held at an object type of members (`{ length: number }`),
+//! which the back end fails at the call (SUB-1832; `Number`, `String`,
+//! `Boolean` and `Object` it takes).
+//! A script may still not type check (a comparison TypeScript finds has no
+//! overlap after the narrowings around it); the fuzz leaves such a script
+//! out.
+
+use std::fmt::Write as _;
+
+/// A xorshift generator: the same scripts from the same seed.
+pub struct Rng(u64);
+
+impl Rng {
+    pub fn new(seed: u64) -> Self {
+        Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
+    }
+
+    fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        usize::try_from(self.next() % u64::try_from(n.max(1)).expect("a count")).expect("an index")
+    }
+
+    fn chance(&mut self, percent: usize) -> bool {
+        self.below(100) < percent
+    }
+
+    fn pick<T: Copy>(&mut self, items: &[T]) -> T {
+        items[self.below(items.len())]
+    }
+}
+
+/// What a value of a type may be tested and used by.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// Primitives and their unions: every operator.
+    Primitive,
+    /// `unknown` or the type parameter: truth, `typeof`, `&&`, `||`, `??`.
+    Opaque,
+    /// An object type a primitive is held at (`Number`, `String`, …).
+    Boxed,
+    /// The numeric enum `E`.
+    Enum,
+}
+
+/// A type of the scripts: its text, the values a call gives a parameter of
+/// it, the literals a value of it is compared with, whether its values may
+/// be strings or numbers (a typed use), and its kind.
+#[derive(Clone, Copy)]
+struct Ty {
+    text: &'static str,
+    values: &'static [&'static str],
+    literals: &'static [&'static str],
+    strings: bool,
+    numbers: bool,
+    kind: Kind,
+}
+
+const fn ty(
+    text: &'static str,
+    values: &'static [&'static str],
+    literals: &'static [&'static str],
+    strings: bool,
+    numbers: bool,
+    kind: Kind,
+) -> Ty {
+    Ty {
+        text,
+        values,
+        literals,
+        strings,
+        numbers,
+        kind,
+    }
+}
+
+/// The parameters' and globals' types.
+const ZOO: &[Ty] = &[
+    ty(
+        "number",
+        &["0", "5", "0 / 0", "-3"],
+        &["0", "5"],
+        false,
+        true,
+        Kind::Primitive,
+    ),
+    ty(
+        "string",
+        &["\"\"", "\"a\"", "\"0\""],
+        &["\"\"", "\"a\""],
+        true,
+        false,
+        Kind::Primitive,
+    ),
+    ty(
+        "boolean",
+        &["true", "false"],
+        &["true", "false"],
+        false,
+        false,
+        Kind::Primitive,
+    ),
+    ty(
+        "\"a\" | \"b\" | \"\"",
+        &["\"a\"", "\"b\"", "\"\""],
+        &["\"a\"", "\"b\"", "\"\""],
+        true,
+        false,
+        Kind::Primitive,
+    ),
+    ty(
+        "0 | 1",
+        &["0", "1"],
+        &["0", "1"],
+        false,
+        true,
+        Kind::Primitive,
+    ),
+    ty(
+        "number | null",
+        &["0", "7", "null", "0 / 0"],
+        &["null", "0", "7"],
+        false,
+        true,
+        Kind::Primitive,
+    ),
+    ty(
+        "string | undefined",
+        &["\"\"", "\"s\"", "undefined"],
+        &["undefined", "\"\""],
+        true,
+        false,
+        Kind::Primitive,
+    ),
+    ty(
+        "boolean | null",
+        &["true", "false", "null"],
+        &["null", "true", "false"],
+        false,
+        false,
+        Kind::Primitive,
+    ),
+    ty(
+        "string | number",
+        &["\"\"", "\"q\"", "0", "3"],
+        &["\"\"", "0", "3"],
+        true,
+        true,
+        Kind::Primitive,
+    ),
+    ty(
+        "string | number | null",
+        &["\"a\"", "\"\"", "0", "2", "null"],
+        &["null", "0", "\"\""],
+        true,
+        true,
+        Kind::Primitive,
+    ),
+    ty(
+        "E",
+        &["E.A", "E.B"],
+        &["E.A", "E.B"],
+        false,
+        false,
+        Kind::Enum,
+    ),
+    ty(
+        "E | null",
+        &["E.A", "null"],
+        &["null", "E.A"],
+        false,
+        false,
+        Kind::Enum,
+    ),
+    ty(
+        "unknown",
+        &[
+            "0",
+            "\"\"",
+            "null",
+            "undefined",
+            "\"u\"",
+            "4",
+            "false",
+            "true",
+        ],
+        &[],
+        true,
+        true,
+        Kind::Opaque,
+    ),
+    ty("Number", &["0", "5"], &[], false, false, Kind::Boxed),
+    ty("String", &["\"\"", "\"a\""], &[], false, false, Kind::Boxed),
+    ty(
+        "Object",
+        &["0", "\"\"", "false", "1"],
+        &[],
+        false,
+        false,
+        Kind::Boxed,
+    ),
+    ty(
+        "Boolean",
+        &["true", "false"],
+        &[],
+        false,
+        false,
+        Kind::Boxed,
+    ),
+];
+
+/// The type parameter `T`, a parameter's type in a generic `f`.
+const TYPE_PARAMETER: Ty = ty(
+    "T",
+    &["0", "\"\"", "null", "undefined", "\"u\"", "4", "false"],
+    &[],
+    true,
+    true,
+    Kind::Opaque,
+);
+
+/// The locals' types: their values are never `null` or `undefined` at run
+/// time, so `x!` of one is never the approved check's failure (O-42).
+const LOCALS: &[Ty] = &[
+    ty(
+        "string | number | null",
+        &["\"a\"", "\"\"", "0", "2"],
+        &["null", "0", "\"\""],
+        true,
+        true,
+        Kind::Primitive,
+    ),
+    ty(
+        "boolean | string",
+        &["true", "false", "\"t\"", "\"\""],
+        &["true", "\"t\""],
+        true,
+        false,
+        Kind::Primitive,
+    ),
+    ty(
+        "number | boolean",
+        &["0", "1", "true", "false"],
+        &["0", "true"],
+        false,
+        true,
+        Kind::Primitive,
+    ),
+    ty(
+        "string | number",
+        &["\"q\"", "0", "3"],
+        &["0", "\"q\""],
+        true,
+        true,
+        Kind::Primitive,
+    ),
+];
+
+const TAGS: &[&str] = &["string", "number", "boolean", "undefined", "object"];
+
+/// What a script may hold: each profile keeps to one family of causes,
+/// so that a run that differs is told by one detector, and one in five
+/// scripts mixes them all.
+#[derive(Clone, Copy)]
+struct Profile {
+    /// Parameters of `unknown` or the type parameter.
+    opaque: bool,
+    /// Parameters of an object type a primitive is held at.
+    boxed: bool,
+    /// Globals of the script, their setters, and calls between a test of
+    /// one and a read of it.
+    globals: bool,
+    /// Locals, assigned to one another, and loops.
+    locals: bool,
+    /// A `number` held at the enum's type, an array at a wider one.
+    holds: bool,
+    /// `??` and `NaN`, the places of `coalesce-condition-narrowing` and of
+    /// `and-falsy-operand`'s `number`: kept out of the profiles of the
+    /// other causes, so that their runs are told by their own detectors.
+    coalescing: bool,
+}
+
+/// The profiles by name, the share of scripts each takes (in percent).
+pub const PROFILES: [(&str, usize); 8] = [
+    ("plain", 15),
+    ("opaque", 10),
+    ("boxed", 10),
+    ("globals", 15),
+    ("locals", 15),
+    ("recipe", 10),
+    ("holds", 5),
+    ("mixed", 20),
+];
+
+impl Profile {
+    fn named(name: &str) -> Option<Self> {
+        let none = Profile {
+            opaque: false,
+            boxed: false,
+            globals: false,
+            locals: false,
+            holds: false,
+            coalescing: false,
+        };
+        Some(match name {
+            "plain" => Profile {
+                coalescing: true,
+                ..none
+            },
+            "opaque" => Profile {
+                opaque: true,
+                coalescing: true,
+                ..none
+            },
+            "boxed" => Profile {
+                boxed: true,
+                ..none
+            },
+            "globals" => Profile {
+                globals: true,
+                ..none
+            },
+            "locals" | "recipe" => Profile {
+                locals: true,
+                ..none
+            },
+            "holds" => Profile {
+                holds: true,
+                ..none
+            },
+            "mixed" => Profile {
+                opaque: true,
+                boxed: true,
+                globals: true,
+                locals: true,
+                holds: true,
+                coalescing: true,
+            },
+            _ => return None,
+        })
+    }
+
+    /// The profile `only`, or one by the profiles' shares.
+    fn pick(rng: &mut Rng, only: Option<&str>) -> Self {
+        let roll = rng.below(100);
+        let name = only.unwrap_or_else(|| {
+            let mut at = 0;
+            PROFILES
+                .iter()
+                .find(|(_, share)| {
+                    at += share;
+                    roll < at
+                })
+                .map_or("mixed", |(name, _)| name)
+        });
+        Profile::named(name).unwrap_or_else(|| panic!("no profile {name}"))
+    }
+
+    /// Whether a parameter or a global may be of type `ty`.
+    fn admits(self, ty: Ty) -> bool {
+        match ty.kind {
+            Kind::Primitive | Kind::Enum => true,
+            Kind::Opaque => self.opaque,
+            Kind::Boxed => self.boxed,
+        }
+    }
+}
+
+/// A name the body reads, and its type.
+#[derive(Clone, Copy)]
+struct Name {
+    text: &'static str,
+    ty: Ty,
+    /// A local of the script, which loops assign and `!` may assert.
+    local: bool,
+}
+
+/// The state of one script's generation.
+struct Script {
+    rng: Rng,
+    profile: Profile,
+    names: Vec<Name>,
+    globals: Vec<Name>,
+    counters: usize,
+    constants: usize,
+    /// The locals' type, when the script has locals.
+    local_ty: Option<Ty>,
+}
+
+const PARAMETERS: [&str; 3] = ["a", "b", "c"];
+const LOCAL_NAMES: [&str; 3] = ["x", "y", "z"];
+const GLOBAL_NAMES: [&str; 2] = ["g0", "g1"];
+
+/// The script of number `index` of the run from `seed`, of the profile
+/// `only` when it names one (`PROFILES`).
+pub fn script(seed: u64, index: u64, only: Option<&str>) -> String {
+    let mut rng = Rng::new(seed ^ index.wrapping_mul(0x2545_F491_4F6C_DD1D));
+    if only == Some("recipe") || only.is_none() && rng.chance(10) {
+        return Recipe::new(rng).program();
+    }
+    let profile = Profile::pick(&mut rng, only.filter(|name| *name != "recipe"));
+    let generic = profile.opaque && rng.chance(40);
+    let zoo: Vec<Ty> = ZOO
+        .iter()
+        .copied()
+        .filter(|&ty| profile.admits(ty))
+        .collect();
+    let mut names = Vec::new();
+    let mut parameters = Vec::new();
+    for (position, name) in PARAMETERS.into_iter().enumerate() {
+        let ty = if generic && position == 0 {
+            TYPE_PARAMETER
+        } else {
+            rng.pick(&zoo)
+        };
+        parameters.push(Name {
+            text: name,
+            ty,
+            local: false,
+        });
+    }
+    names.extend(parameters.iter().copied());
+    let local_ty = profile.locals.then(|| rng.pick(LOCALS));
+    let mut globals = Vec::new();
+    if profile.globals {
+        for name in GLOBAL_NAMES.iter().take(1 + rng.below(2)) {
+            let ty = loop {
+                let candidate = rng.pick(&zoo);
+                if candidate.kind != Kind::Opaque {
+                    break candidate;
+                }
+            };
+            globals.push(Name {
+                text: name,
+                ty,
+                local: false,
+            });
+        }
+    }
+    names.extend(globals.iter().copied());
+    let mut script = Script {
+        rng,
+        profile,
+        names,
+        globals,
+        counters: 0,
+        constants: 0,
+        local_ty,
+    };
+    script.render(&parameters, generic)
+}
+
+impl Script {
+    fn render(&mut self, parameters: &[Name], generic: bool) -> String {
+        let mut out = String::from(
+            "enum E {\n  A = 1,\n  B,\n}\nfunction keep<T>(v: T): T {\n  return v;\n}\n",
+        );
+        for (index, global) in self.globals.clone().iter().enumerate() {
+            let initial = self.value_of(global.ty);
+            let assigned = self.value_of(global.ty);
+            let _ = writeln!(out, "let {}: {} = {initial};", global.text, global.ty.text);
+            let _ = writeln!(
+                out,
+                "function set{index}(): void {{\n  {} = {assigned};\n}}",
+                global.text
+            );
+        }
+        let signature: Vec<String> = parameters
+            .iter()
+            .map(|name| format!("{}: {}", name.text, name.ty.text))
+            .collect();
+        let type_parameters = if generic { "<T>" } else { "" };
+        let _ = writeln!(
+            out,
+            "function f{type_parameters}({}): string {{\n  let acc = \"\";",
+            signature.join(", ")
+        );
+        if let Some(local_ty) = self.local_ty {
+            for name in LOCAL_NAMES.iter().take(2 + self.rng.below(2)) {
+                let initial = self.rng.pick(local_ty.values);
+                let _ = writeln!(out, "  let {name}: {} = {initial};", local_ty.text);
+                self.names.push(Name {
+                    text: name,
+                    ty: local_ty,
+                    local: true,
+                });
+            }
+        }
+        let body = self.statements(0, 0, "  ");
+        out.push_str(&body);
+        out.push_str("  return acc;\n}\n");
+        let calls: Vec<String> = (0..3 + self.rng.below(3))
+            .map(|_| {
+                let arguments: Vec<&str> = parameters
+                    .iter()
+                    .map(|name| self.value_of(name.ty))
+                    .collect();
+                format!("f({})", arguments.join(", "))
+            })
+            .collect();
+        let (first, rest) = calls.split_first().expect("a call");
+        let joined: Vec<String> = rest.iter().map(|call| format!("\"|\", {call}")).collect();
+        let _ = writeln!(
+            out,
+            "function main(): string {{\n  return {first}.concat({});\n}}",
+            joined.join(", ")
+        );
+        out
+    }
+
+    /// A value a call or a global gives a place of type `ty`: no `NaN`
+    /// outside the profiles that keep it.
+    fn value_of(&mut self, ty: Ty) -> &'static str {
+        let values: Vec<&'static str> = ty
+            .values
+            .iter()
+            .copied()
+            .filter(|value| self.profile.coalescing || *value != "0 / 0")
+            .collect();
+        self.rng.pick(&values)
+    }
+
+    /// Whether the script keeps to locals and loops: its statements are
+    /// mostly assignments of the locals to one another, reads of them and
+    /// loops, as INT-006's reviews found the loop cause in.
+    fn loop_focus(&self) -> bool {
+        self.profile.locals && !self.profile.globals
+    }
+
+    fn atom(&mut self) -> Name {
+        if self.loop_focus() && self.rng.chance(75) {
+            let locals: Vec<Name> = self
+                .names
+                .iter()
+                .copied()
+                .filter(|name| name.local)
+                .collect();
+            return self.rng.pick(&locals);
+        }
+        let names = self.names.clone();
+        self.rng.pick(&names)
+    }
+
+    fn atom_where(&mut self, keep: impl Fn(&Name) -> bool) -> Option<Name> {
+        let names: Vec<Name> = self
+            .names
+            .iter()
+            .copied()
+            .filter(|name| keep(name))
+            .collect();
+        (!names.is_empty()).then(|| self.rng.pick(&names))
+    }
+
+    /// A test of a value's truth or kind.
+    fn condition(&mut self, depth: usize) -> String {
+        let atom = self.atom();
+        match self.rng.below(100) {
+            0..=17 => atom.text.to_string(),
+            18..=27 => format!("!{}", atom.text),
+            28..=45 if !atom.ty.literals.is_empty() => {
+                let operator = self.rng.pick(&["===", "!=="]);
+                let literal = self.rng.pick(atom.ty.literals);
+                format!("{} {operator} {literal}", atom.text)
+            }
+            46..=59 => {
+                let operator = self.rng.pick(&["===", "!=="]);
+                let tag = self.rng.pick(TAGS);
+                format!("typeof {} {operator} \"{tag}\"", atom.text)
+            }
+            60..=67 if self.profile.coalescing => {
+                let other = self.atom();
+                let right = if self.rng.chance(50) {
+                    self.rng.pick(&["false", "true"]).to_string()
+                } else {
+                    other.text.to_string()
+                };
+                format!("({} ?? {right})", atom.text)
+            }
+            68..=79 if depth < 2 => {
+                format!(
+                    "({} && {})",
+                    self.condition(depth + 1),
+                    self.condition(depth + 1)
+                )
+            }
+            80..=91 if depth < 2 => {
+                format!(
+                    "({} || {})",
+                    self.condition(depth + 1),
+                    self.condition(depth + 1)
+                )
+            }
+            92..=99 if depth < 2 => format!("!({})", self.condition(depth + 1)),
+            _ => atom.text.to_string(),
+        }
+    }
+
+    /// A value, of any type.
+    fn value(&mut self, depth: usize) -> String {
+        if depth >= 2 || self.rng.chance(25) {
+            let atom = self.atom();
+            if atom.local && self.rng.chance(15) {
+                return format!("{}!", atom.text);
+            }
+            return atom.text.to_string();
+        }
+        match self.rng.below(100) {
+            0..=19 => format!("({} && {})", self.value(depth + 1), self.value(depth + 1)),
+            20..=39 => format!("({} || {})", self.value(depth + 1), self.value(depth + 1)),
+            40..=54 if self.profile.coalescing => {
+                let atom = self.atom();
+                format!("({} ?? {})", atom.text, self.value(2))
+            }
+            55..=74 => format!(
+                "({} ? {} : {})",
+                self.condition(depth + 1),
+                self.value(depth + 1),
+                self.value(depth + 1)
+            ),
+            75..=87 => format!("!{}", self.value(depth + 1)),
+            _ => {
+                let atom = self.atom();
+                match atom.ty.literals.first() {
+                    Some(_) => {
+                        let literal = self.rng.pick(atom.ty.literals);
+                        format!("({} === {literal})", atom.text)
+                    }
+                    None => atom.text.to_string(),
+                }
+            }
+        }
+    }
+
+    /// Statements of a body at `depth` of `if`s and `loops` of loops.
+    fn statements(&mut self, depth: usize, loops: usize, indent: &str) -> String {
+        let mut out = String::new();
+        for _ in 0..1 + self.rng.below(3) {
+            out.push_str(&self.statement(depth, loops, indent));
+        }
+        out
+    }
+
+    fn statement(&mut self, depth: usize, loops: usize, indent: &str) -> String {
+        let inner = format!("{indent}  ");
+        if self.loop_focus() {
+            return self.loop_statement(depth, loops, indent);
+        }
+        match self.rng.below(100) {
+            0..=19 if depth < 3 => {
+                let condition = self.condition(0);
+                let then = self.statements(depth + 1, loops, &inner);
+                let otherwise = if self.rng.chance(50) {
+                    let body = self.statements(depth + 1, loops, &inner);
+                    format!(" else {{\n{body}{indent}}}")
+                } else {
+                    String::new()
+                };
+                format!("{indent}if ({condition}) {{\n{then}{indent}}}{otherwise}\n")
+            }
+            20..=24 if loops == 0 => {
+                let condition = self.condition(0);
+                format!(
+                    "{indent}if ({condition}) {{\n{inner}return acc.concat(\"R\");\n{indent}}}\n"
+                )
+            }
+            25..=44 => {
+                let value = self.value(0);
+                format!("{indent}acc = acc.concat(String({value}), \",\");\n")
+            }
+            45..=52 => self.typed_use(indent),
+            53..=57 => {
+                let value = self.value(0);
+                let name = format!("k{}", self.constants);
+                self.constants += 1;
+                format!(
+                    "{indent}const {name} = {value};\n{indent}acc = acc.concat(String({name}), \",\");\n"
+                )
+            }
+            58..=69 if self.profile.locals && loops < 3 && depth < 4 => {
+                self.loop_(depth, loops, indent)
+            }
+            70..=81 if self.local_ty.is_some() => self.assignment(indent),
+            82..=89 if !self.globals.is_empty() => self.call_between(indent),
+            90..=92 if self.profile.holds => self.enum_hold(indent),
+            93..=94 if self.profile.holds => self.array_hold(indent),
+            95..=97 if loops > 0 => {
+                let condition = self.condition(0);
+                let jump = self.rng.pick(&["break", "continue"]);
+                format!("{indent}if ({condition}) {{\n{inner}{jump};\n{indent}}}\n")
+            }
+            _ => {
+                let value = self.value(0);
+                format!("{indent}acc = acc.concat(String({value}), \",\");\n")
+            }
+        }
+    }
+
+    /// A statement of a script that keeps to locals and loops.
+    fn loop_statement(&mut self, depth: usize, loops: usize, indent: &str) -> String {
+        let inner = format!("{indent}  ");
+        match self.rng.below(100) {
+            0..=29 => self.assignment(indent),
+            30..=49 => {
+                let atom = self.atom();
+                let read = if atom.local && self.rng.chance(30) {
+                    format!("{}!", atom.text)
+                } else {
+                    atom.text.to_string()
+                };
+                format!("{indent}acc = acc.concat(String({read}), \",\");\n")
+            }
+            50..=66 if depth < 4 => {
+                let condition = self.condition(0);
+                let then = self.statements(depth + 1, loops, &inner);
+                let otherwise = if self.rng.chance(40) {
+                    let body = self.statements(depth + 1, loops, &inner);
+                    format!(" else {{\n{body}{indent}}}")
+                } else {
+                    String::new()
+                };
+                format!("{indent}if ({condition}) {{\n{then}{indent}}}{otherwise}\n")
+            }
+            67..=78 if loops < 3 && depth < 5 => self.loop_(depth, loops, indent),
+            79..=88 => self.typed_use(indent),
+            89..=92 if loops > 0 => {
+                let condition = self.condition(0);
+                let jump = self.rng.pick(&["break", "continue"]);
+                format!("{indent}if ({condition}) {{\n{inner}{jump};\n{indent}}}\n")
+            }
+            _ => {
+                let value = self.value(0);
+                format!("{indent}acc = acc.concat(String({value}), \",\");\n")
+            }
+        }
+    }
+
+    /// A narrowed read used at the type it was narrowed to.
+    fn typed_use(&mut self, indent: &str) -> String {
+        let inner = format!("{indent}  ");
+        if self.rng.chance(50)
+            && let Some(atom) = self.atom_where(|name| name.ty.strings)
+        {
+            return format!(
+                "{indent}if (typeof {0} === \"string\") {{\n{inner}acc = acc.concat(String({0}.length), \",\");\n{indent}}}\n",
+                atom.text
+            );
+        }
+        match self.atom_where(|name| name.ty.numbers) {
+            Some(atom) => format!(
+                "{indent}if (typeof {0} === \"number\") {{\n{inner}acc = acc.concat(String({0} + 1), \",\");\n{indent}}}\n",
+                atom.text
+            ),
+            None => String::new(),
+        }
+    }
+
+    /// A loop bounded by a counter, its counter's step first.
+    fn loop_(&mut self, depth: usize, loops: usize, indent: &str) -> String {
+        let inner = format!("{indent}  ");
+        let counter = format!("i{}", self.counters);
+        self.counters += 1;
+        let bound = 1 + self.rng.below(3);
+        let body = self.statements(depth + 1, loops + 1, &inner);
+        format!(
+            "{indent}let {counter} = 0;\n{indent}while ({counter} < {bound}) {{\n{inner}{counter} = {counter} + 1;\n{body}{indent}}}\n"
+        )
+    }
+
+    /// An assignment of a local: another local, or a value of its type,
+    /// under a condition or not.
+    fn assignment(&mut self, indent: &str) -> String {
+        let Some(local_ty) = self.local_ty else {
+            return String::new();
+        };
+        let locals: Vec<Name> = self
+            .names
+            .iter()
+            .copied()
+            .filter(|name| name.local)
+            .collect();
+        let target = self.rng.pick(&locals);
+        let other = self.rng.pick(&locals).text;
+        let literal = self.rng.pick(local_ty.values);
+        // Each of these is of the locals' type. A generic call's inference
+        // asks the flow walk about its argument while the analysis that
+        // reached the assignment is unfinished (way (a) of the loop cause).
+        let source = match self.rng.below(8) {
+            0 | 1 => other.to_string(),
+            2 => literal.to_string(),
+            3 if self.profile.coalescing => format!("({other} ?? {literal})"),
+            3 => format!("({other} || {literal})"),
+            4 => format!("({other} || {literal})"),
+            5 => format!("keep({other})"),
+            6 => format!("keep(({other} || {literal}))"),
+            _ => format!("({} ? {other} : {literal})", self.condition(1)),
+        };
+        if self.rng.chance(40) {
+            let condition = self.condition(0);
+            format!(
+                "{indent}if ({condition}) {{\n{indent}  {} = {source};\n{indent}}}\n",
+                target.text
+            )
+        } else {
+            format!("{indent}{} = {source};\n", target.text)
+        }
+    }
+
+    /// A global tested, a setter called, and the global read.
+    fn call_between(&mut self, indent: &str) -> String {
+        let inner = format!("{indent}  ");
+        let index = self.rng.below(self.globals.len());
+        let global = self.globals[index];
+        let setter = self.rng.below(self.globals.len());
+        let test = match global.ty.literals.first() {
+            Some(_) if self.rng.chance(50) => {
+                let literal = self.rng.pick(global.ty.literals);
+                format!("{} !== {literal}", global.text)
+            }
+            _ if self.rng.chance(50) => {
+                let tag = self.rng.pick(TAGS);
+                format!("typeof {} === \"{tag}\"", global.text)
+            }
+            _ => global.text.to_string(),
+        };
+        let read = match self.rng.below(4) {
+            0 if self.profile.coalescing => format!("{} ?? \"d\"", global.text),
+            0 | 1 => format!("{} || \"d\"", global.text),
+            _ => global.text.to_string(),
+        };
+        format!(
+            "{indent}if ({test}) {{\n{inner}set{setter}();\n{inner}acc = acc.concat(String({read}), \",\");\n{indent}}}\n"
+        )
+    }
+
+    /// A `number` held at the enum's type, then tested.
+    fn enum_hold(&mut self, indent: &str) -> String {
+        let Some(number) = self.atom_where(|name| name.ty.text == "number") else {
+            return String::new();
+        };
+        let name = format!("k{}", self.constants);
+        self.constants += 1;
+        let use_ = match self.rng.below(3) {
+            0 => format!("String({name} || \"d\")"),
+            1 => format!("String(!{name})"),
+            _ => format!("String({name} ? \"t\" : \"f\")"),
+        };
+        format!(
+            "{indent}const {name}: E = {};\n{indent}acc = acc.concat({use_}, \",\");\n",
+            number.text
+        )
+    }
+
+    /// An array held at a wider element type and written through it.
+    fn array_hold(&mut self, indent: &str) -> String {
+        let n = self.constants;
+        self.constants += 1;
+        // A string pushed holds the element type; a number does not.
+        let pushed = self.rng.pick(&["5", "0", "\"c\""]);
+        let inner = format!("{indent}  ");
+        format!(
+            "{indent}const s{n}: string[] = \"a,b\".split(\",\");\n{indent}const w{n}: (string | number)[] = s{n};\n{indent}w{n}.push({pushed});\n{indent}const p{n} = s{n}.pop();\n{indent}if (p{n} !== undefined) {{\n{inner}acc = acc.concat(String(p{n}.length), \",\");\n{indent}}}\n"
+        )
+    }
+}
+
+/// The `recipe` profile: the shape of program in which INT-006's review
+/// (round 6) found most programs of the loop cause. One loop in a
+/// function `h` of no return type (three times in four), declared after
+/// `main` (seven times in ten, so that `main`'s check infers its return
+/// type from another state of the walk); two locals tested by `typeof`
+/// and `===`, a guarded body that assigns a third, `w`, from expressions
+/// of the two through generic calls, and an assignment of one of the two
+/// at the loop's end. No value is `null` at run time (the type has it):
+/// `x!` of a `null` stops at the approved check (O-42), which tells
+/// nothing of a cause.
+struct Recipe {
+    rng: Rng,
+    names: usize,
+    constants: Vec<String>,
+}
+
+const RECIPE_PRELUDE: &str = "function id<T>(v: T): T {\n  return v;\n}\nfunction pick<T>(a: T | number, b: T): T {\n  return b;\n}\nfunction first<T>(a: T, b: T): T {\n  return a;\n}\nfunction truthy(v: string | number | null): boolean {\n  return v !== null && v !== 0 && v !== \"\";\n}\n";
+
+impl Recipe {
+    fn new(rng: Rng) -> Self {
+        Recipe {
+            rng,
+            names: 0,
+            constants: Vec::new(),
+        }
+    }
+
+    fn literal(&mut self) -> &'static str {
+        self.rng
+            .pick(&["\"a\"", "\"b\"", "\"\"", "0", "1", "5", "7"])
+    }
+
+    fn reference(&mut self) -> &'static str {
+        self.rng.pick(&["x", "y"])
+    }
+
+    /// A value of type `string | number`.
+    fn value(&mut self, depth: usize) -> String {
+        let v = self.reference();
+        let roll = self.rng.below(if depth < 2 { 25 } else { 21 });
+        match roll {
+            0 => format!("{v}!"),
+            1 => format!("({v} ?? {})", self.literal()),
+            2 => format!("({v} || {})", self.literal()),
+            3 => format!("({v}! || id({}))", self.literal()),
+            4 => format!("({v}! && id({}))", self.literal()),
+            5 => format!("(c ? {v}! : {})", self.literal()),
+            6 => format!("(b && {v}! ? 1 : \"s\")"),
+            7 => format!("(b && !{v} ? 1 : \"s\")"),
+            8 => format!("pick({v}!, {})", self.literal()),
+            9 => format!("first({v}!, {})", self.literal()),
+            10 => format!("id({v}!)"),
+            11 => format!("(typeof {v} === \"number\" ? {v} : 0)"),
+            12 => format!("(typeof {v} === \"string\" ? {v} : \"t\")"),
+            13 => "(x === y ? 1 : 2)".to_string(),
+            14 => format!("(!{v} ? 1 : 0)"),
+            15 => format!("({v} === null ? \"n\" : {v})"),
+            16 => format!("(truthy({v}) ? {v}! : {})", self.literal()),
+            17 => "w".to_string(),
+            18 if !self.constants.is_empty() => {
+                let at = self.rng.below(self.constants.len());
+                self.constants[at].clone()
+            }
+            19 | 20 => self.literal().to_string(),
+            21 => format!(
+                "({} ? {} : {})",
+                self.condition(depth + 1),
+                self.value(depth + 1),
+                self.value(depth + 1)
+            ),
+            22 => format!("({} || {})", self.value(depth + 1), self.value(depth + 1)),
+            23 => format!("pick({}, {})", self.value(depth + 1), self.value(depth + 1)),
+            _ => format!("id({})", self.value(depth + 1)),
+        }
+    }
+
+    fn condition(&mut self, depth: usize) -> String {
+        let v = self.reference();
+        let roll = self.rng.below(if depth < 2 { 18 } else { 14 });
+        match roll {
+            0 => format!("typeof {v} === \"string\""),
+            1 => format!("typeof {v} === \"number\""),
+            2 => format!("typeof {v} !== \"number\""),
+            3 => format!("{v} === null"),
+            4 => format!("{v} !== null"),
+            5 => "x === y".to_string(),
+            6 => "c".to_string(),
+            7 => "b".to_string(),
+            8 => format!("!{v}"),
+            9 => v.to_string(),
+            10 => "w === 1".to_string(),
+            11 => "typeof w === \"string\"".to_string(),
+            12 => format!("truthy({v})"),
+            13 => format!("id({v}) === y"),
+            14 => format!(
+                "{} && {}",
+                self.condition(depth + 1),
+                self.condition(depth + 1)
+            ),
+            15 => format!(
+                "({} || {})",
+                self.condition(depth + 1),
+                self.condition(depth + 1)
+            ),
+            16 => format!("!({})", self.condition(depth + 1)),
+            _ => format!("{} === {}", self.value(depth + 1), self.value(depth + 1)),
+        }
+    }
+
+    fn body(&mut self, indent: &str) -> Vec<String> {
+        let mut lines = Vec::new();
+        for _ in 0..1 + self.rng.below(3) {
+            match self.rng.below(100) {
+                0..=34 => {
+                    self.names += 1;
+                    let name = format!("v{}", self.names);
+                    let value = self.value(0);
+                    lines.push(format!("{indent}const {name} = {value};"));
+                    lines.push(format!("{indent}w = {name};"));
+                    self.constants.push(name);
+                }
+                35..=49 => {
+                    let value = self.value(0);
+                    lines.push(format!("{indent}w = {value};"));
+                }
+                50..=69 => {
+                    let value = self.value(0);
+                    lines.push(format!("{indent}acc = acc.concat(String({value}), \",\");"));
+                }
+                70..=84 => {
+                    let condition = self.condition(0);
+                    let value = self.value(0);
+                    lines.push(format!("{indent}if ({condition}) {{"));
+                    lines.push(format!(
+                        "{indent}  acc = acc.concat(String({value}), \";\");"
+                    ));
+                    lines.push(format!("{indent}}}"));
+                }
+                _ => {
+                    let value = self.value(0);
+                    lines.push(format!("{indent}return acc.concat(String({value}));"));
+                }
+            }
+        }
+        lines
+    }
+
+    fn program(mut self) -> String {
+        let annotated = self.rng.chance(25);
+        let first = self.rng.chance(30);
+        let ret = if annotated { ": string" } else { "" };
+        let mut init = || self.rng.pick(&["\"a\"", "5"]);
+        let (x, y) = (init(), init());
+        let b = self.rng.pick(&["true", "false", "\"q\""]);
+        let w = self.rng.pick(&["0", "1", "\"s\""]);
+        let bound = 1 + self.rng.below(3);
+        let mut h = vec![
+            format!("function h(c: boolean){ret} {{"),
+            format!("  let x: string | number | null = {x};"),
+            format!("  let y: string | number | null = {y};"),
+            format!("  let b: boolean | string = {b};"),
+            format!("  let w: string | number = {w};"),
+            "  let acc = \"\";".to_string(),
+            "  let i = 0;".to_string(),
+            format!("  while (i < {bound}) {{"),
+            "    i = i + 1;".to_string(),
+        ];
+        if self.rng.chance(50) {
+            let tag = self.rng.pick(&["string", "number"]);
+            h.push(format!("    if (typeof w === \"{tag}\") {{"));
+            h.push("      acc = acc.concat(\"W\");".to_string());
+            h.push("    }".to_string());
+        }
+        let v = self.reference();
+        if self.rng.chance(80) {
+            let test = self.rng.pick(&[
+                "typeof {} === \"string\"",
+                "typeof {} === \"number\"",
+                "{} === null",
+            ]);
+            h.push(format!("    if ({}) {{", test.replace("{}", v)));
+            h.push("      acc = acc.concat(\"s\");".to_string());
+            h.push("    }".to_string());
+        }
+        let guard = self.rng.pick(&[
+            "typeof {} === \"number\"",
+            "typeof {} === \"string\"",
+            "{} !== null",
+            "typeof {} !== \"string\"",
+            "c",
+            "{}",
+        ]);
+        h.push(format!("    if ({}) {{", guard.replace("{}", v)));
+        h.extend(self.body("      "));
+        h.push("    }".to_string());
+        self.constants.clear();
+        if self.rng.chance(40) {
+            h.extend(self.body("    "));
+            self.constants.clear();
+        }
+        let when = self.rng.pick(&["c", "c", "b", "i === 1"]);
+        let assigned = self.rng.pick(&["5", "\"ab\"", "w", "i"]);
+        h.push(format!("    if ({when}) {{"));
+        h.push(format!("      {v} = {assigned};"));
+        h.push("    }".to_string());
+        if self.rng.chance(30) {
+            let other = if v == "x" { "y" } else { "x" };
+            let assigned = self.rng.pick(&[v, "w", "i", "\"k\""]);
+            h.push(format!("    {other} = {assigned};"));
+        }
+        h.push("  }".to_string());
+        h.push("  return acc.concat(String(w));".to_string());
+        h.push("}".to_string());
+        let main = [
+            "function main(): string {".to_string(),
+            "  return h(true).concat(\"|\", h(false));".to_string(),
+            "}".to_string(),
+        ];
+        let parts: Vec<String> = if first {
+            h.into_iter().chain(main).collect()
+        } else {
+            main.into_iter().chain(h).collect()
+        };
+        format!("{RECIPE_PRELUDE}{}\n", parts.join("\n"))
+    }
+}

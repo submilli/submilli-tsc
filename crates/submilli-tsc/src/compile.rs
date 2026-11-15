@@ -206,7 +206,7 @@ fn check_script(
 /// packages, and for a test the package under test when no dependency is
 /// it. The prelude and the host packages among them are global
 /// (`global_scope`).
-fn script_importable<'a>(request: &ScriptRequest<'a>) -> Vec<&'a PackageDeclaration> {
+pub(crate) fn script_importable<'a>(request: &ScriptRequest<'a>) -> Vec<&'a PackageDeclaration> {
     let mut importable: Vec<&PackageDeclaration> = request
         .prelude
         .iter()

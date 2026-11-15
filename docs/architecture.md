@@ -118,7 +118,15 @@ is listed in the parity crate's ledger of upstream defects
 (`tests/lowering/upstream-defects.tsv`, read by `tests/common/ledger.rs`)
 with its upstream issue and the failure the back end gives, and the gate
 holds it to that failure, so the re-pin that brings the fix removes the
-entry.
+entry. Where a type TypeScript gives does not hold at run time, the
+facade's `causes` (`test-support` only, INT-027, D-238) says whether a
+program reaches one of the causes `docs/divergences.md` §7 names, each
+detector from the recorded facts, the syntax and checker queries (the loop
+cause's from the checker's walk record, `TypedFacts::walk_of`, which asks
+the flow walk again as a read's own walk did); the parity crate holds each
+to its row's programs (`tests/causes.rs`) and runs a seeded differential
+fuzz against node (`tests/fuzz.rs`), where a run that differs with no
+detector firing is an unexplained cause.
 
 What a script reaches in the global scope (INT-014, D-177) is read from
 the declarations: the checker resolved the name (the recording point also

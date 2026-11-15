@@ -4,7 +4,10 @@
 #![allow(dead_code)]
 
 pub mod back_end;
+pub mod fuzz;
+pub mod generator;
 pub mod ledger;
+pub mod node;
 pub mod stated;
 
 /// Runs `work` on a thread with the stack upstream's entry points need

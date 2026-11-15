@@ -37,7 +37,8 @@ Stages, in order:
   parity       the parity harness, its own workspace that builds the engine
                at the pin: fmt, clippy, and its tests (the engine compiling
                through this compiler's FrontEnd, the run tests, the facade
-               beside the engine)
+               beside the engine, the detectors of the run-time causes and
+               the differential fuzz, which need node on the PATH; D-238)
   conformance  only with --conformance: the corpus floor in pin mode
                (scripts/conformance.sh; conformance/baseline.tsv.gz, exclusions.tsv)
 

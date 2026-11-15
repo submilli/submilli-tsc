@@ -52,7 +52,7 @@ use crate::hashing::KeyedState;
 use crate::memory_fs::MemoryFs;
 use crate::modules::{Modules, Resolution};
 use crate::prelude::{CompilerOptions, Node, SyntaxKind, Tristate};
-use crate::program::{self, Program};
+use crate::program::{self, CheckerPool, Program};
 pub use crate::sources::SourceModule;
 use crate::sources::{Files, literal_text};
 use crate::syntax_tree::SyntaxTree;
@@ -156,23 +156,13 @@ pub fn check(
                 .collect();
             let mut projected = files.project_all(&reported)?;
             if !syntax_errors {
-                projected.extend(crate::unavailable::check(program, pool, &files, scope)?);
-                projected.extend(crate::modules::type_only_imports(
+                projected.extend(submilli_checks(
+                    program,
+                    pool,
                     &files,
+                    scope,
                     package_name,
-                    &scope.type_only_packages(),
-                )?);
-                if let Some(table) = resolution.table() {
-                    projected.extend(crate::modules::cycle(&files, table)?);
-                }
-                let compile = match resolution.table() {
-                    Some(table) => Compile::Package(table),
-                    None => Compile::Script,
-                };
-                projected.extend(crate::bindings::check(
-                    &files,
-                    scope.submilli_scope(),
-                    compile,
+                    &resolution,
                 )?);
             }
             // A program TypeScript checked nothing of has no tree (D-235).
@@ -209,6 +199,40 @@ pub fn check(
     )
     .map_err(|failure| located(failure, modules))?;
     checked.map_err(CompileError::from)?
+}
+
+/// The checks of a checked program beside TypeScript's (without a
+/// syntactic diagnostic): the STC0027 errors, the import checks
+/// (`modules`) and the Submilli rules of imports and scripts (`bindings`),
+/// in that order. The detectors of the run-time causes ask them too
+/// (`causes`, test-support).
+pub(crate) fn submilli_checks(
+    program: &Program,
+    pool: &mut CheckerPool<'_>,
+    files: &Files<'_>,
+    scope: &GlobalScope<'_>,
+    package_name: &str,
+    resolution: &Resolution,
+) -> Result<Vec<Diagnostic>, CompilerFailure> {
+    let mut diagnostics = crate::unavailable::check(program, pool, files, scope)?;
+    diagnostics.extend(crate::modules::type_only_imports(
+        files,
+        package_name,
+        &scope.type_only_packages(),
+    )?);
+    if let Some(table) = resolution.table() {
+        diagnostics.extend(crate::modules::cycle(files, table)?);
+    }
+    let compile = match resolution.table() {
+        Some(table) => Compile::Package(table),
+        None => Compile::Script,
+    };
+    diagnostics.extend(crate::bindings::check(
+        files,
+        scope.submilli_scope(),
+        compile,
+    )?);
+    Ok(diagnostics)
 }
 
 /// Whether `diagnostics` has an error.
@@ -336,7 +360,7 @@ fn import_specifiers(ast: &Ast, root: Node) -> Vec<String> {
 /// A program failure as the caller's: its span, which names a file of the
 /// program's `Ast`, mapped to the caller's file id when the failure is
 /// located in one of `modules`, and dropped otherwise.
-fn located(failure: ProgramFailure, modules: &[SourceModule<'_>]) -> CompileError {
+pub(crate) fn located(failure: ProgramFailure, modules: &[SourceModule<'_>]) -> CompileError {
     let ProgramFailure { failure, location } = failure;
     let span = location.and_then(|location| {
         let module = modules
