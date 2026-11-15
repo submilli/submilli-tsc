@@ -108,6 +108,12 @@ dependency of the product crates (`docs/contract-divergences.md`, D-224):
   then a change to upstream's crate and a re-pin.
 - `TscFrontEnd` keeps the trait's promises (deterministic output, its own
   stack, complete diagnostics, `Err` where it builds no tree).
+- **No inference in the lowering.** Every type, symbol, signature and narrowing the lowering writes comes from
+  the recorded facts or a checker query. A fact TypeScript does not compute (a
+  runtime test, a node only the tree has) is derived through the checker's own
+  functions with TypeScript's criterion, in one named place. A type, relation
+  or inference that the lowering computes by its own algorithm is a major
+  finding.
 - What lowering produces has upstream's shape and meaning, upstream's back
   end accepts it, and the program runs correctly. It is tested on its own,
   not against what upstream's own front end would produce (D-167).

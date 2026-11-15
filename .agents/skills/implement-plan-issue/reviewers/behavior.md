@@ -75,7 +75,13 @@ Check, in this order:
    of docs/runtime-contract.md §2.6 and the lowering's validator; upstream's
    capture, desugar and codegen accept it; the program runs with the result
    it states and TypeScript's semantics give; PackageDeclaration limits
-   match; diagnostics project without loss. A difference from what
+   match; diagnostics project without loss. No inference in the lowering
+   (docs/refactor-rules.md §5): every type, symbol, signature and narrowing
+   the lowering writes comes from the recorded facts or a checker query; a
+   fact TypeScript does not compute is derived through the checker's own
+   functions with TypeScript's criterion, in one named place; a type,
+   relation or inference the lowering computes by its own algorithm is
+   major. A difference from what
    upstream's own front end would produce for the same program (its tree,
    spans, limits, narrowing, or whether it accepts the program) is not a
    finding; where it changes what the language accepts, judge it under
