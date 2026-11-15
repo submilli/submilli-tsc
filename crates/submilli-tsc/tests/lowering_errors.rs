@@ -1,0 +1,969 @@
+//! Programs with errors are lowered (INT-026, D-235): for each construct
+//! the lowering takes (INT-004 to INT-006: declarations, calls, members,
+//! literals, operators, conditions, narrowed reads), a script with an
+//! error in it and one with an error around it. Each comes back as its
+//! whole tree, which the validator accepted, with the checker's
+//! diagnostics unchanged and none of the lowering's: the same diagnostics
+//! as `submilli-tsc check`, which runs the checker alone (I-052), with the
+//! pin's codes. What the checker typed through its error recovery is a
+//! placeholder of the tree, `null` typed `Type::Error`.
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use common::{check_script, placeholders};
+use submilli_front_end::typed_ast::TypedStmtKind;
+use submilli_front_end::{Diagnostic, FileId, Severity, Span};
+
+const FILE: FileId = FileId(0);
+
+/// One diagnostic as the command line and the API both give it: the
+/// severity, the range in the script, the message, the flattened chain
+/// and help, and the related locations.
+type Compared = (
+    String,
+    (u64, u64),
+    String,
+    Vec<String>,
+    Vec<((u64, u64), String)>,
+);
+
+/// The scripts, each with an error: (name, source, the source texts the
+/// placeholders stand at).
+const CASES: &[(&str, &str, &[&str])] = &[
+    // Declarations.
+    (
+        "global_rejected",
+        "const g: number = \"a\";\nfunction main(): number {\n  return g;\n}\n",
+        &["\"a\""],
+    ),
+    (
+        "local_rejected",
+        "function main(): number {\n  let x: number = \"a\";\n  const y = x + 1;\n  return y;\n}\n",
+        &["\"a\""],
+    ),
+    (
+        "local_around",
+        "function main(): number {\n  const y: string = 1 + 2;\n  return 0;\n}\n",
+        &["1 + 2"],
+    ),
+    (
+        "unresolved_annotation",
+        "function f(a: Nope): Nope {\n  return a;\n}\nfunction main(): number {\n  const x: Nope = f(1);\n  return 0;\n}\n",
+        &[],
+    ),
+    (
+        "returned_rejected",
+        "function f(): number {\n  return \"a\";\n}\nfunction main(): number {\n  return f();\n}\n",
+        &["\"a\""],
+    ),
+    (
+        "missing_return",
+        "function f(x: number): number {\n  if (x > 0) {\n    return 1;\n  }\n}\nfunction main(): number {\n  return f(1);\n}\n",
+        &[],
+    ),
+    (
+        "assignment_rejected",
+        "let g = 1;\nfunction main(): number {\n  let x = 1;\n  x = \"a\";\n  g = \"b\";\n  return x + g;\n}\n",
+        &["\"a\"", "\"b\""],
+    ),
+    (
+        "assignment_to_unresolved",
+        "function main(): number {\n  missing = 1;\n  return 0;\n}\n",
+        &[],
+    ),
+    (
+        "interface_member_unresolved",
+        "interface P {\n  x: number;\n  y: Nope;\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &[],
+    ),
+    (
+        "enum_member_missing",
+        "enum E {\n  A,\n  B,\n}\nfunction main(): number {\n  const e: E = E.A;\n  return E.C;\n}\n",
+        &["E.C"],
+    ),
+    (
+        "redeclared",
+        "let g = 1;\nlet g = 2;\nfunction f(): number {\n  return g;\n}\nfunction f(): number {\n  return 2;\n}\nfunction main(): number {\n  return f();\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &[],
+    ),
+    (
+        "jump_outside_a_loop",
+        "function main(): number {\n  break;\n  if (true) {\n    continue;\n  }\n  while (true) {\n    break nope;\n  }\n  return 0;\n}\nreturn 1;\n",
+        &[],
+    ),
+    // Calls.
+    (
+        "call_argument_rejected",
+        "function f(a: number): number {\n  return a;\n}\nfunction main(): number {\n  return f(\"x\");\n}\n",
+        &["f(\"x\")"],
+    ),
+    (
+        "call_too_many",
+        "function f(a: number): number {\n  return a;\n}\nfunction main(): number {\n  const b: string = f(1, 2, 3);\n  return f(1, 2);\n}\n",
+        &["f(1, 2, 3)", "f(1, 2)"],
+    ),
+    (
+        "function_value_call_too_many",
+        "function apply(f: (x: number) => number): number {\n  return f(1, 2, 3);\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &["f(1, 2, 3)"],
+    ),
+    (
+        "call_too_few",
+        "function f(a: number, b: number): number {\n  return a + b;\n}\nfunction main(): number {\n  return f(1);\n}\n",
+        &["f(1)"],
+    ),
+    (
+        "call_around",
+        "function f(a: number): number {\n  return a;\n}\nfunction main(): number {\n  const s: string = f(f(1));\n  return f(missing);\n}\n",
+        &["f(f(1))", "missing"],
+    ),
+    (
+        "call_failed_with_a_closure",
+        "function g<T>(a: T, b: T, c: (t: T) => T): T {\n  return a;\n}\nfunction main(): number {\n  g(\"\", 3, (a) => a);\n  return 0;\n}\n",
+        &["g(\"\", 3, (a) => a)"],
+    ),
+    (
+        "call_unresolved",
+        "function main(): number {\n  return nope(1) + 2;\n}\n",
+        &["nope(1) + 2"],
+    ),
+    (
+        "call_not_callable",
+        "function main(): number {\n  const x = 1;\n  return x();\n}\n",
+        &["x()"],
+    ),
+    (
+        "call_of_global_scope",
+        "function main(): number {\n  console.log(1, missing);\n  return Math.max(\"a\", 1);\n}\n",
+        &["missing", "Math.max(\"a\", 1)"],
+    ),
+    (
+        "generic_call_rejected",
+        "function id<T extends number>(x: T): T {\n  return x;\n}\nfunction main(): number {\n  return id(\"a\");\n}\n",
+        &["id(\"a\")"],
+    ),
+    (
+        "function_value_call",
+        "function twice(f: (x: number) => number, x: number): number {\n  return f(f(x));\n}\nfunction inc(x: number): number {\n  return x + 1;\n}\nfunction main(): number {\n  return twice(inc, \"a\");\n}\n",
+        &["twice(inc, \"a\")"],
+    ),
+    // Members.
+    (
+        "member_missing",
+        "function main(): number {\n  const s = \"abc\";\n  return s.nope;\n}\n",
+        &["s.nope"],
+    ),
+    (
+        "method_missing",
+        "function main(): number {\n  const s = \"abc\";\n  return s.nope(1);\n}\n",
+        &["s.nope(1)"],
+    ),
+    (
+        "method_argument_rejected",
+        "function main(): string {\n  const s = \"abc\";\n  return s.charAt(\"x\");\n}\n",
+        &["s.charAt(\"x\")"],
+    ),
+    (
+        "member_around",
+        "function main(): number {\n  const s = \"abc\";\n  const n: string = s.length;\n  return missing.length;\n}\n",
+        &["s.length", "missing.length"],
+    ),
+    // Literals.
+    (
+        "literal_rejected",
+        "function main(): number {\n  const x: 1 = 2;\n  const t: true = false;\n  const s: \"a\" = \"b\";\n  return x;\n}\n",
+        &["2", "false", "\"b\""],
+    ),
+    // Operators.
+    (
+        "operand_rejected",
+        "function main(): number {\n  const s = \"abc\";\n  return s - 1;\n}\n",
+        &["s - 1"],
+    ),
+    (
+        "operand_after_a_call_kept_by_its_span",
+        "function main(): number {\n  return Math.max(1, 2, 3) - \"a\";\n}\n",
+        &["Math.max(1, 2, 3) - \"a\""],
+    ),
+    (
+        "operator_around",
+        "function main(): number {\n  const n = 1;\n  return n * missing + n;\n}\n",
+        &["n * missing"],
+    ),
+    (
+        "read_of_an_unresolved_type",
+        "let g: Nope = 1;\nfunction main(): number {\n  return g - 1;\n}\n",
+        &["return @g - 1"],
+    ),
+    (
+        "parenthesized_operand_rejected",
+        "function main(): number {\n  const n = 1;\n  return (\"s\" + n) - 2;\n}\n",
+        &["(\"s\" + n) - 2"],
+    ),
+    (
+        "comparison_no_overlap",
+        "function main(): number {\n  const x = 1;\n  if (x === \"a\") {\n    return 1;\n  }\n  return 0;\n}\n",
+        &["x === \"a\""],
+    ),
+    (
+        "compound_assignment_rejected",
+        "function main(): number {\n  let s = \"a\";\n  s %= 2;\n  return 1;\n}\n",
+        &[],
+    ),
+    (
+        "unary_around",
+        "function main(): boolean {\n  return !missing;\n}\n",
+        &["missing"],
+    ),
+    // Conditions.
+    (
+        "condition_unresolved",
+        "function main(): number {\n  let i = 0;\n  while (missing) {\n    i = i + 1;\n  }\n  if (i > nope) {\n    return 1;\n  }\n  return 0;\n}\n",
+        &["missing", "i > nope"],
+    ),
+    (
+        "conditional_and_logical",
+        "function main(): number {\n  const a = 1;\n  const b = a > 0 ? missing : 2;\n  const c = a > 0 && nope;\n  return b;\n}\n",
+        &["a > 0 ? missing : 2", "a > 0 && nope"],
+    ),
+    (
+        "typeof_around",
+        "function f(a: string): number {\n  return 0;\n}\nfunction main(): number {\n  const n = 1;\n  const s: string = typeof n === \"number\";\n  const t: string = typeof n !== `string`;\n  f(typeof n === \"number\");\n  return typeof n === \"number\";\n}\n",
+        &[
+            "s: string = @typeof n === \"number\"",
+            "typeof n !== `string`",
+        ],
+    ),
+    (
+        "operand_left_out_around",
+        "function main(): number {\n  const n: number = 1;\n  const m: string = n ?? [1][0];\n  const k: string = true || [1][0];\n  return 0;\n}\n",
+        &[],
+    ),
+    (
+        "operators_not_lowered_beside",
+        "let n = 0;\nfunction f(x: number): number {\n  return x;\n}\nfunction main(): number {\n  const a: string = (n = 1, 2);\n  const b: string = f(++n);\n  n += missing;\n  if (n == nope) {\n    return 1;\n  }\n  other.x = 1;\n  return 0;\n}\n",
+        &[],
+    ),
+    (
+        "typeof_unresolved",
+        "function main(): number {\n  if (typeof missing === \"string\") {\n    return 1;\n  }\n  return 0;\n}\n",
+        &["missing"],
+    ),
+    // Narrowed reads.
+    (
+        "narrowed_read_rejected",
+        "function f(x: number | string): number {\n  if (typeof x === \"string\") {\n    const n: number = x;\n    return n;\n  }\n  return x;\n}\nfunction main(): number {\n  return f(1);\n}\n",
+        &["number = @x"],
+    ),
+    (
+        "narrowed_member_missing",
+        "function f(x: number | string): number {\n  if (typeof x === \"string\") {\n    return x.nope;\n  }\n  return x;\n}\nfunction main(): number {\n  return f(1);\n}\n",
+        &["x.nope"],
+    ),
+    (
+        "non_null_around",
+        "function f(x: number | undefined): number {\n  const y: string = x!;\n  return missing!;\n}\nfunction main(): number {\n  return f(1);\n}\n",
+        &["x!", "missing!"],
+    ),
+];
+
+/// The cases with a construct the lowering does not take, whose error
+/// comes beside the checker's: (case, construct).
+const BESIDE: &[(&str, &str)] = &[
+    ("call_failed_with_a_closure", "an `ArrowFunction`"),
+    ("operators_not_lowered_beside", "the operator `,`"),
+    ("operators_not_lowered_beside", "a `PrefixUnaryExpression`"),
+    ("operators_not_lowered_beside", "the operator `+=`"),
+    ("operators_not_lowered_beside", "the operator `==`"),
+    (
+        "operators_not_lowered_beside",
+        "a `PropertyAccessExpression`",
+    ),
+];
+
+/// A new directory with `files` (name, text).
+fn project(files: &[(String, &str)]) -> PathBuf {
+    static MADE: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "submilli-tsc-errors-{}-{}",
+        std::process::id(),
+        MADE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, text) in files {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    dir
+}
+
+/// The checker's diagnostics of each case by its file name, as
+/// `submilli-tsc check --json` gives them (no lowering, I-052), with each
+/// one's code.
+fn checker_diagnostics(
+    cases: &[(&str, &str, &[&str])],
+) -> BTreeMap<String, Vec<(String, Compared)>> {
+    let files: Vec<(String, &str)> = cases
+        .iter()
+        .map(|(name, source, _)| (format!("{name}.ts"), *source))
+        .collect();
+    let dir = project(&files);
+    let mut args = vec!["check".to_string(), "--json".to_string()];
+    args.extend(files.iter().map(|(name, _)| name.clone()));
+    let output = Command::new(env!("CARGO_BIN_EXE_submilli-tsc"))
+        .args(&args)
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let strings = |value: &serde_json::Value| -> Vec<String> {
+        value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|text| text.as_str().unwrap().to_string())
+            .collect()
+    };
+    let range = |span: &serde_json::Value| {
+        (
+            span["start"].as_u64().unwrap(),
+            span["end"].as_u64().unwrap(),
+        )
+    };
+    let mut by_file: BTreeMap<String, Vec<(String, Compared)>> = BTreeMap::new();
+    for diagnostic in json["diagnostics"].as_array().unwrap() {
+        let file = diagnostic["span"]["file"].as_str().unwrap().to_string();
+        let mut help = strings(&diagnostic["chain"]);
+        help.extend(strings(&diagnostic["help"]));
+        let notes = diagnostic["related"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|related| {
+                (
+                    range(&related["span"]),
+                    related["message"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        by_file.entry(file).or_default().push((
+            diagnostic["code"].as_str().unwrap().to_string(),
+            (
+                diagnostic["severity"].as_str().unwrap().to_string(),
+                range(&diagnostic["span"]),
+                diagnostic["message"].as_str().unwrap().to_string(),
+                help,
+                notes,
+            ),
+        ));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    by_file
+}
+
+fn compared(diagnostic: &Diagnostic) -> Compared {
+    let range = |span: Span| {
+        assert_eq!(span.file, FILE);
+        (u64::from(span.start), u64::from(span.end))
+    };
+    (
+        match diagnostic.severity {
+            Severity::Error => "error".to_string(),
+            Severity::Warning => "warning".to_string(),
+        },
+        range(diagnostic.span),
+        diagnostic.message.clone(),
+        diagnostic.help.clone(),
+        diagnostic
+            .notes
+            .iter()
+            .map(|(span, message)| (range(*span), message.clone()))
+            .collect(),
+    )
+}
+
+/// A span's first character.
+trait StartOnly {
+    fn start_only(self) -> Span;
+}
+
+impl StartOnly for Span {
+    fn start_only(self) -> Span {
+        Span::new(self.file, self.start, self.start + 1).unwrap()
+    }
+}
+
+/// The span of the first `needle` of `source`; with an `@` in it, of
+/// the text after the `@` where the whole needle is.
+fn span_of(source: &str, needle: &str) -> Span {
+    let (before, text) = needle.split_once('@').unwrap_or(("", needle));
+    let at = source.find(&format!("{before}{text}")).expect("the needle") + before.len();
+    let start = u32::try_from(at).unwrap();
+    Span::new(FILE, start, start + u32::try_from(text.len()).unwrap()).unwrap()
+}
+
+#[test]
+fn each_construct_with_an_error_keeps_the_checkers_diagnostics_and_adds_none() {
+    let oracle = checker_diagnostics(CASES);
+    let mut failures = Vec::new();
+    for (name, source, at) in CASES {
+        let Some(expected) = oracle.get(&format!("{name}.ts")) else {
+            failures.push(format!("{name}: the checker reports no error"));
+            continue;
+        };
+        // Every diagnostic is the pin's, an error among them.
+        if !expected.iter().all(|(code, _)| code.starts_with("TS"))
+            || !expected
+                .iter()
+                .any(|(_, (severity, ..))| severity == "error")
+        {
+            failures.push(format!("{name}: {expected:?}"));
+        }
+        // The tree comes back, which the front end validated before it
+        // returned it, with the checker's diagnostics alone.
+        let checked = match check_script(source, FILE) {
+            Ok(checked) => checked,
+            Err(error) => {
+                failures.push(format!("{name}: {error:?}"));
+                continue;
+            }
+        };
+        let api: Vec<Compared> = checked.diagnostics.iter().map(compared).collect();
+        let wanted: Vec<Compared> = expected
+            .iter()
+            .map(|(_, diagnostic)| diagnostic.clone())
+            .collect();
+        // The checker's, then the lowering's of a construct it does not
+        // take, beside them.
+        let beside: Vec<String> = BESIDE
+            .iter()
+            .filter(|(case, _)| case == name)
+            .map(|(_, construct)| {
+                format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
+            })
+            .collect();
+        let (theirs, ours) = api.split_at(api.len().min(wanted.len()));
+        let ours: Vec<&str> = ours
+            .iter()
+            .map(|(_, _, message, ..)| message.as_str())
+            .collect();
+        if theirs != wanted.as_slice() || ours != beside {
+            failures.push(format!("{name}: {api:#?}\nthe checker's: {wanted:#?}"));
+        }
+        // What the checker typed through its error recovery is a
+        // placeholder.
+        let found = placeholders(&checked.typed_ast);
+        for text in *at {
+            if !found.contains(&span_of(source, text)) {
+                failures.push(format!("{name}: no placeholder at `{text}`: {found:?}"));
+            }
+        }
+        // The functions are all there: none is dropped for an error in it,
+        // but a second of one name.
+        let declared = if *name == "redeclared" {
+            2
+        } else {
+            source.matches("function ").count()
+        };
+        if checked.typed_ast.functions.len() != declared {
+            failures.push(format!(
+                "{name}: {} functions of {declared}",
+                checked.typed_ast.functions.len()
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn a_script_with_errors_in_several_functions_gives_every_error_of_each() {
+    let source = "function a(): number {\n  return \"x\";\n}\nfunction b(s: string): string {\n  return s - 1;\n}\nfunction c(): number {\n  return a(1) + missing;\n}\nfunction main(): number {\n  const t: string = c();\n  return b(2).length;\n}\n";
+    let checked = check_script(source, FILE).unwrap();
+    let messages: Vec<&str> = checked
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            "Type 'string' is not assignable to type 'number'.",
+            "Type 'number' is not assignable to type 'string'.",
+            "The left-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.",
+            "Expected 0 arguments, but got 1.",
+            "Cannot find name 'missing'.",
+            "Type 'number' is not assignable to type 'string'.",
+            "Argument of type 'number' is not assignable to parameter of type 'string'.",
+        ]
+    );
+    assert_eq!(checked.typed_ast.functions.len(), 4);
+}
+
+#[test]
+fn a_construct_not_lowered_is_reported_beside_the_errors_never_instead() {
+    // A `for` and an object literal wait for INT-022 and INT-019: their
+    // errors come beside the checker's, and an error inside the object
+    // literal hides neither. Their help says that fixing the errors is not
+    // enough.
+    let source = "interface P {\n  x: number;\n}\nfunction main(): number {\n  for (let i = 0; i < 2; i = i + 1) {}\n  const p: P = { x: \"a\" };\n  return missing;\n}\n";
+    let checked = check_script(source, FILE).unwrap();
+    let found: Vec<(&str, Span)> = checked
+        .diagnostics
+        .iter()
+        .map(|diagnostic| (diagnostic.message.as_str(), diagnostic.span))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (
+                "Type 'string' is not assignable to type 'number'.",
+                span_of(source, "x: \"a\"").start_only()
+            ),
+            ("Cannot find name 'missing'.", span_of(source, "missing")),
+            (
+                "this compiler cannot lower a `ForStatement` to the runtime's typed AST yet",
+                span_of(source, "for (let i = 0; i < 2; i = i + 1) {}")
+            ),
+            (
+                "this compiler cannot lower an `ObjectLiteralExpression` to the runtime's typed AST yet",
+                span_of(source, "{ x: \"a\" }")
+            ),
+        ]
+    );
+    for diagnostic in &checked.diagnostics[2..] {
+        assert_eq!(
+            diagnostic.help,
+            [
+                "even once the program's errors are fixed, it cannot be compiled to run until the lowering supports this construct"
+            ]
+        );
+    }
+    // The statements refused are placeholders; `main` is whole.
+    assert_eq!(checked.typed_ast.functions.len(), 1);
+}
+
+#[test]
+fn a_syntax_error_is_no_tree() {
+    // The pin checks nothing of a program with a syntax error: the check
+    // is `Err` with the syntax error alone (D-235).
+    let source = "function main(): number {\n  return 1 +;\n}\n";
+    let failed = check_script(source, FILE).unwrap_err();
+    assert_eq!(failed.fatal, None);
+    let messages: Vec<&str> = failed
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect();
+    assert_eq!(messages, ["Expression expected."]);
+}
+
+#[test]
+fn a_refused_statement_keeps_nothing_of_what_it_held() {
+    // The inner `Math.max` packs its rest arguments, which the tree keeps
+    // by the call's span (`authored_arguments`); the element read after it
+    // is refused (INT-019), so the statement is a placeholder, and what
+    // was kept of the call goes with it: the validator holds every kept
+    // span to an expression of the tree.
+    let source = "function main(): number {\n  const n = Math.max(Math.max(1, 2, 3), [1][0]);\n  return 0;\n}\n";
+    let checked = check_script(source, FILE).unwrap();
+    let messages: Vec<&str> = checked
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect();
+    assert_eq!(
+        messages,
+        ["this compiler cannot lower an `ElementAccessExpression` to the runtime's typed AST yet"]
+    );
+    assert!(checked.typed_ast.authored_arguments.is_empty());
+    let statement = span_of(source, "const n = Math.max(Math.max(1, 2, 3), [1][0]);");
+    assert_eq!(placeholders(&checked.typed_ast), [statement]);
+    // The placeholder stands in the function's body, in the statement's
+    // place.
+    let typed_ast = &checked.typed_ast;
+    let body = typed_ast.try_stmt(typed_ast.functions[0].body).unwrap();
+    let TypedStmtKind::Block(statements) = &body.kind else {
+        panic!("a block");
+    };
+    let first = typed_ast.try_stmt(statements[0]).unwrap();
+    assert_eq!(first.span, statement);
+    let TypedStmtKind::Expr(value) = first.kind else {
+        panic!("a placeholder statement");
+    };
+    assert_eq!(typed_ast.try_expr(value).unwrap().span, statement);
+    assert_eq!(statements.len(), 2);
+}
+
+#[test]
+fn a_function_the_lowering_refuses_is_refused_where_it_is_called() {
+    // A documented function, one whose bound is outside the subset and
+    // one whose result is are no functions of the tree: the calls of
+    // each, lowered before them, are refused with their errors as the
+    // roots, and the tree, which comes back whole (INT-026), names no
+    // function it lacks and keeps nothing of their parameters.
+    let source = "function main(): number {\n  const a = f();\n  const b = g(1);\n  return 0;\n}\n/** One. */\nfunction f(): number {\n  return 1;\n}\nfunction g<T extends Box<any>>(x: number): number {\n  return x;\n}\nfunction h(y: number): Box<any> {\n  return { t: y };\n}\ninterface Box<T> {\n  t: T;\n}\n";
+    let checked = check_script(source, FILE).unwrap();
+    let messages: Vec<&str> = checked
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            "this compiler cannot lower a documentation comment to the runtime's typed AST yet",
+            "this compiler cannot lower the type `Box<any>` to the runtime's typed AST yet",
+            "this compiler cannot lower the type `Box<any>` to the runtime's typed AST yet"
+        ]
+    );
+    assert!(checked.typed_ast.authored_parameter_types.is_empty());
+    let names: Vec<&str> = checked
+        .typed_ast
+        .functions
+        .iter()
+        .map(|function| function.name.name.as_str())
+        .collect();
+    assert_eq!(names, ["main"]);
+    assert_eq!(
+        placeholders(&checked.typed_ast),
+        [
+            span_of(source, "const a = f();"),
+            span_of(source, "const b = g(1);")
+        ]
+    );
+}
+
+/// The programs of review round 1, each with its diagnostics.
+const ROUND_1: &[(&str, &[&str])] = &[
+    // Review round 4: an expression no error is in, under a placeholder,
+    // is walked for its refusals; what a function or interface left out
+    // refuses for its syntax is reported.
+    (
+        "function take(a: number, b: number): number {\n  return a + b;\n}\nfunction g(u: string | string[]): number {\n  return take(\"a\", u.length);\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &[
+            "Argument of type 'string' is not assignable to parameter of type 'number'.",
+            "this compiler cannot lower the member `u.length` of a union of types to the runtime's typed AST yet",
+        ],
+    ),
+    (
+        "function g(u: string | string[]): number {\n  const s: string = u.length;\n  return 0;\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &[
+            "Type 'number' is not assignable to type 'string'.",
+            "this compiler cannot lower the member `u.length` of a union of types to the runtime's typed AST yet",
+        ],
+    ),
+    (
+        "function g(x): number {\n  var v = 1;\n  return v;\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &[
+            "Parameter 'x' implicitly has an 'any' type.",
+            "this compiler cannot lower a `VariableStatement` to the runtime's typed AST yet",
+        ],
+    ),
+    (
+        "function g(x, y: number = 1): number {\n  return 1;\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &[
+            "Parameter 'x' implicitly has an 'any' type.",
+            "this compiler cannot lower a `Parameter` to the runtime's typed AST yet",
+        ],
+    ),
+    (
+        "interface I {\n  x: keyof Nope;\n  get y(): number;\n}\nfunction f(i: I): number {\n  return 0;\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &[
+            "Cannot find name 'Nope'.",
+            "this compiler cannot lower a `GetAccessor` to the runtime's typed AST yet",
+        ],
+    ),
+    // A missing node (`throw` then a line break) starts at its position:
+    // no memo of a start gives it the next token's (the corpus sweep).
+    (
+        "throw\na;\nfunction main(): number {\n  return 0;\n}\n",
+        &[
+            "Line break not permitted here.",
+            "Cannot find name 'a'.",
+            "this compiler cannot lower a `ThrowStatement` to the runtime's typed AST yet",
+        ],
+    ),
+    // Review round 3: an operator decides by the checker's type of a
+    // placeholder operand, so a refusal the error did not make is
+    // reported; refusals of syntax in type declarations; a statement and
+    // a function left out are searched; a declaration typed from a failed
+    // call adds nothing; an overloaded type guard is refused as before.
+    (
+        "function f(a: number): bigint {\n  return BigInt(a);\n}\nfunction g(b: bigint): boolean {\n  return b < f(\"x\");\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &[
+            "Argument of type 'string' is not assignable to parameter of type 'number'.",
+            "this compiler cannot lower the operator `<` on `bigint` and `bigint` to the runtime's typed AST yet",
+        ],
+    ),
+    (
+        "export interface I {\n  x: Nope;\n}\ninterface J {\n  new (x: Nope): J;\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &[
+            "Cannot find name 'Nope'.",
+            "Cannot find name 'Nope'.",
+            "this compiler cannot lower an `InterfaceDeclaration` to the runtime's typed AST yet",
+            "this compiler cannot lower a `ConstructSignature` to the runtime's typed AST yet",
+        ],
+    ),
+    (
+        "function f(): number {\n  return 1;\n}\nfunction f(): number {\n  return [1][0];\n}\nfunction main(): number {\n  missing = [1][0];\n  return f();\n}\n",
+        &[
+            "Duplicate function implementation.",
+            "Duplicate function implementation.",
+            "Cannot find name 'missing'.",
+            "this compiler cannot lower an `ElementAccessExpression` to the runtime's typed AST yet",
+            "this compiler cannot lower an `ElementAccessExpression` to the runtime's typed AST yet",
+        ],
+    ),
+    (
+        "function foo<S extends [string, ...string[]]>(xs: [...S, number]): [...S, number] {\n  return xs;\n}\nfunction main(): number {\n  const t: [number] = [1];\n  const c1 = foo(t);\n  return 0;\n}\n",
+        &[
+            "Argument of type '[number]' is not assignable to parameter of type '[string, ...string[], number]'.",
+            "this compiler cannot lower the type `[string, ...string[]]` to the runtime's typed AST yet",
+            "this compiler cannot lower an `ArrayLiteralExpression` to the runtime's typed AST yet",
+        ],
+    ),
+    // Review round 2: both declarations' errors hidden, an unrelated one
+    // reported: the redeclaration is refused beside it.
+    (
+        "// @ts-ignore\nlet g = 1;\n// @ts-ignore\nlet g = 2;\nfunction main(): number {\n  return missing;\n}\n",
+        &[
+            "Cannot find name 'missing'.",
+            "this compiler cannot lower a second declaration of `g` to the runtime's typed AST yet",
+        ],
+    ),
+    // A generic function implemented twice: the first is the tree's, and
+    // its call lowers.
+    (
+        "function f<T>(a: T): T {\n  return a;\n}\nfunction f<T, U>(a: T): T {\n  return a;\n}\nfunction main(): number {\n  return f(1);\n}\n",
+        &[
+            "Duplicate function implementation.",
+            "Duplicate function implementation.",
+        ],
+    ),
+    (
+        "function f(a: number): number {\n  return a;\n}\n/** Two. */\nfunction f(a: number, b?: number): number {\n  return a;\n}\nfunction main(): number {\n  return f(1);\n}\n",
+        &[
+            "Duplicate function implementation.",
+            "Duplicate function implementation.",
+            "this compiler cannot lower a documentation comment to the runtime's typed AST yet",
+        ],
+    ),
+    (
+        "let g = 1;\n// @ts-ignore\nlet g = 2;\nfunction main(): number {\n  return g;\n}\n",
+        &["Cannot redeclare block-scoped variable 'g'."],
+    ),
+    (
+        "// @ts-ignore\nlet g = 1;\n// @ts-ignore\nlet g = 2;\nfunction main(): number {\n  return g;\n}\n",
+        &["this compiler cannot lower a second declaration of `g` to the runtime's typed AST yet"],
+    ),
+    (
+        "function f(): number {\n  return 1;\n}\n// @ts-expect-error\nfunction f(): number {\n  return 2;\n}\nfunction main(): number {\n  return f();\n}\n",
+        &["Duplicate function implementation."],
+    ),
+    (
+        "const z: string = 1;\nlet g = 1;\n// @ts-ignore\nlet g = 2;\nfunction main(): number {\n  return g;\n}\n",
+        &[
+            "Type 'number' is not assignable to type 'string'.",
+            "Cannot redeclare block-scoped variable 'g'.",
+        ],
+    ),
+    (
+        "const z: string = 1;\nfunction main(): number {\n  // @ts-ignore\n  break;\n  return 0;\n}\n",
+        &[
+            "Type 'number' is not assignable to type 'string'.",
+            "this compiler cannot lower a `BreakStatement` to the runtime's typed AST yet",
+        ],
+    ),
+    (
+        "function main(): number {\n  // @ts-ignore\n  break;\n  return 0;\n}\n",
+        &["this compiler cannot lower a `BreakStatement` to the runtime's typed AST yet"],
+    ),
+    (
+        "const c: number;\nfunction main(): number {\n  const d: number;\n  return 0;\n}\n",
+        &[
+            "'const' declarations must be initialized.",
+            "'const' declarations must be initialized.",
+        ],
+    ),
+    (
+        "function main(): number {\n  const s: number = `${1}`;\n  return 0;\n}\n",
+        &[
+            "Type 'string' is not assignable to type 'number'.",
+            "this compiler cannot lower a `TemplateExpression` to the runtime's typed AST yet",
+        ],
+    ),
+    (
+        "interface P {\n  x: number;\n}\nfunction main(): number {\n  const p: number = { x: 1 };\n  return 0;\n}\n",
+        &[
+            "Type '{ x: number; }' is not assignable to type 'number'.",
+            "this compiler cannot lower an `ObjectLiteralExpression` to the runtime's typed AST yet",
+        ],
+    ),
+    (
+        "function main(): number {\n  missing(() => 1);\n  return 0;\n}\n",
+        &[
+            "Cannot find name 'missing'.",
+            "this compiler cannot lower an `ArrowFunction` to the runtime's typed AST yet",
+        ],
+    ),
+    (
+        "function f(a: number = \"s\"): number {\n  return a;\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &[
+            "Type 'string' is not assignable to type 'number'.",
+            "this compiler cannot lower a `Parameter` to the runtime's typed AST yet",
+        ],
+    ),
+    (
+        "function g(f: ((x: number) => number) | ((x: number, y?: string) => number)): number {\n  return f(missing);\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &[
+            "Cannot find name 'missing'.",
+            "this compiler cannot lower a call of a value of the union type `((x: number) => number) | ((x: number, y?: string | undefined) => number)` to the runtime's typed AST yet",
+        ],
+    ),
+    (
+        "function id<T>(x: T): T {\n  return x;\n}\nfunction main(): number {\n  return id<number, string>(1);\n}\n",
+        &["Expected 1 type arguments, but got 2."],
+    ),
+    (
+        "let a = Math.max(1, 2), b = [1][0];\nfunction main(): number {\n  return 0;\n}\n",
+        &["this compiler cannot lower an `ElementAccessExpression` to the runtime's typed AST yet"],
+    ),
+    (
+        "let a = Math.max(1, 2), a = 3;\nfunction main(): number {\n  return 0;\n}\n",
+        &[
+            "Cannot redeclare block-scoped variable 'a'.",
+            "Cannot redeclare block-scoped variable 'a'.",
+        ],
+    ),
+    (
+        "let f = 1;\nfunction f(): number {\n  return 1;\n}\nfunction main(): number {\n  return f() + 1;\n}\n",
+        &["Duplicate identifier 'f'.", "Duplicate identifier 'f'."],
+    ),
+];
+
+#[test]
+fn each_program_of_review_round_1_gives_its_errors_and_a_whole_tree() {
+    // INT-026's first review: a redeclaration or a jump whose error a
+    // directive hides is refused, never an internal failure; a `const`
+    // without an initializer is the pin's error alone; a construct the
+    // lowering does not take is reported beside the errors, also under a
+    // placeholder; an argument's own error does not cover its call's
+    // refusal.
+    let cases = ROUND_1;
+    let mut failures = Vec::new();
+    for (source, expected) in cases {
+        let checked = match check_script(source, FILE) {
+            Ok(checked) => checked,
+            Err(error) => {
+                failures.push(format!("{source}\n{error:?}"));
+                continue;
+            }
+        };
+        let found: Vec<&str> = checked
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.message.as_str())
+            .collect();
+        if found != *expected {
+            failures.push(format!("{source}\n{found:#?}"));
+        }
+        // One declaration of each name.
+        let mut names: Vec<&str> = checked
+            .typed_ast
+            .globals
+            .iter()
+            .map(|global| global.name.name.as_str())
+            .chain(
+                checked
+                    .typed_ast
+                    .functions
+                    .iter()
+                    .map(|function| function.name.name.as_str()),
+            )
+            .collect();
+        let count = names.len();
+        names.sort_unstable();
+        names.dedup();
+        if names.len() != count {
+            failures.push(format!("{source}\ntwo declarations of a name: {names:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+#[test]
+fn a_statement_of_several_declarators_is_all_or_nothing() {
+    // The first declarator lowers, the second is refused: the statement
+    // is a placeholder alone, no global or assignment of the first beside
+    // it, and nothing kept of its call (INT-026).
+    let source = "let a = Math.max(1, 2), b = [1][0];\nfunction main(): number {\n  return 0;\n}\n";
+    let checked = check_script(source, FILE).unwrap();
+    let typed_ast = &checked.typed_ast;
+    assert!(typed_ast.globals.is_empty());
+    assert!(typed_ast.rebindable_globals.is_empty());
+    assert!(typed_ast.authored_arguments.is_empty());
+    assert_eq!(typed_ast.top_level_statements.len(), 1);
+    assert_eq!(
+        placeholders(typed_ast),
+        [span_of(source, "let a = Math.max(1, 2), b = [1][0];")]
+    );
+    // A declarator that reads the one before it still lowers.
+    let source = "let a = 1, b = a + 1;\nfunction main(): number {\n  return b;\n}\n";
+    let checked = check_script(source, FILE).unwrap();
+    assert_eq!(checked.diagnostics, []);
+    assert_eq!(checked.typed_ast.globals.len(), 2);
+}
+
+#[test]
+fn a_call_with_type_arguments_of_another_count_matched_no_signature() {
+    let source = "function id<T>(x: T): T {\n  return x;\n}\nfunction main(): number {\n  return id<number, string>(1);\n}\n";
+    let checked = check_script(source, FILE).unwrap();
+    assert_eq!(
+        placeholders(&checked.typed_ast),
+        [span_of(source, "id<number, string>(1)")]
+    );
+}
+
+#[test]
+fn a_long_comment_before_a_deep_chain_with_an_error_is_scanned_once() {
+    // Every level of `missing + 1 + 1 …` has the error type, and all share
+    // the start of `missing`: the comment before it is scanned once, not
+    // once per level (review round 3: 47 s for 2.2 MB before the memo).
+    let comment = format!("/*{}*/", "c".repeat(1 << 20));
+    let chain = " + 1".repeat(20_000);
+    let source = format!("function main(): number {{\n  return {comment}missing{chain};\n}}\n");
+    let started = std::time::Instant::now();
+    let checked = check_script(&source, FILE).unwrap();
+    let elapsed = started.elapsed();
+    assert_eq!(checked.diagnostics.len(), 1, "{:?}", checked.diagnostics);
+    assert!(elapsed < std::time::Duration::from_secs(5), "{elapsed:?}");
+}
+
+#[test]
+fn an_overloaded_function_registers_its_implementation_as_before() {
+    // The implementation after an overload's signatures is the symbol's
+    // registration (review round 3), so a type guard's is refused for its
+    // own type and is no function of the tree, as before INT-026; only a
+    // second implementation (TS2393) registers nothing.
+    let source = "function g(x: number): x is number;\nfunction g(x: number | string): x is number;\nfunction g(x: number | string): x is number {\n  return typeof x === \"number\";\n}\nfunction main(): number {\n  return 0;\n}\n";
+    let checked = check_script(source, FILE).unwrap();
+    let names: Vec<&str> = checked
+        .typed_ast
+        .functions
+        .iter()
+        .map(|function| function.name.name.as_str())
+        .collect();
+    assert_eq!(names, ["main"], "{:#?}", checked.diagnostics);
+    assert!(
+        checked.diagnostics.iter().any(|diagnostic| diagnostic
+            .message
+            .starts_with("this compiler cannot lower the type `")),
+        "{:#?}",
+        checked.diagnostics
+    );
+}

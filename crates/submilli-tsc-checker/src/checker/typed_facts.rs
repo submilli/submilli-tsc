@@ -316,9 +316,22 @@ impl TypedFacts {
     /// and this is `None`.
     #[must_use]
     pub fn mixed_record(&self) -> Option<MixedRecord> {
+        self.mixed_records().into_iter().next()
+    }
+
+    // SUBMILLI INTERVENTION (D-235): new; the audit's every mixed record,
+    // test-support only, so that the lowering of a program with errors
+    // holds to the property the records it reads; no type, diagnostic or
+    // record changes; Go: checker.go:checkExpressionEx
+    /// Every record [`mixed_record`](Self::mixed_record) would find, by
+    /// node and operand: in a program with errors, the lowering holds to
+    /// the property only the records it reads (INT-026). With
+    /// `test-support` only: without it nothing was kept and this is empty.
+    #[must_use]
+    pub fn mixed_records(&self) -> Vec<MixedRecord> {
         #[cfg(any(test, feature = "test-support"))]
         {
-            let mut first: Option<MixedRecord> = None;
+            let mut mixed: Vec<MixedRecord> = Vec::new();
             for (&node, recorded) in &self.expressions {
                 for (&operand, &seen) in &recorded.operands.seen {
                     let Some(of_operand) = self.expressions.get(&operand) else {
@@ -327,21 +340,20 @@ impl TypedFacts {
                     if of_operand.standing == Standing::Pinned || seen == of_operand.facts.ty {
                         continue;
                     }
-                    if first.is_none_or(|first| (node, operand) < (first.node, first.operand)) {
-                        first = Some(MixedRecord {
-                            node,
-                            operand,
-                            seen,
-                            recorded: of_operand.facts.ty,
-                        });
-                    }
+                    mixed.push(MixedRecord {
+                        node,
+                        operand,
+                        seen,
+                        recorded: of_operand.facts.ty,
+                    });
                 }
             }
-            first
+            mixed.sort_unstable_by_key(|record| (record.node, record.operand));
+            mixed
         }
         #[cfg(not(any(test, feature = "test-support")))]
         {
-            None
+            Vec::new()
         }
     }
 

@@ -534,6 +534,9 @@ fn lowered_with_externals(
 pub(super) struct Asking<'p> {
     /// The prelude, in the place of the runtime's.
     pub(super) prelude: Option<&'p submilli_front_end::PackageDeclaration>,
+    /// The errors reported before the lowering, in the place of none: a
+    /// program without errors lowered as if they were reported.
+    pub(super) reported: &'p [submilli_front_end::Diagnostic],
 }
 
 /// [`lowered_with_externals`], finding the maps as `asking` says.
@@ -577,6 +580,12 @@ pub(super) fn lowered_asking(
         let root = files.roots().next().unwrap();
         let ast = pool.program().ast();
         let library = super::declared::Library::new(pool.program(), &scope);
+        // A program without errors: its refusals, or its tree; with the
+        // errors `asking` says reported, its tree.
+        let mut covering = super::covering::Covering::new(asking.reported);
+        covering
+            .add_recovered(pool.checker(), &files, root)
+            .unwrap();
         match super::script::lower_script_counting(
             ast,
             pool.checker(),
@@ -584,9 +593,18 @@ pub(super) fn lowered_asking(
             library,
             root,
             "main",
+            &covering,
         ) {
-            Ok((lowered, work)) => (Ok(lowered), work),
-            Err(failure) => (Err(format!("{failure:?}")), super::script::Work::default()),
+            Ok(((typed_ast, externals, refusals, _), work))
+                if refusals.is_empty() || !asking.reported.is_empty() =>
+            {
+                (Ok(Ok((typed_ast, externals))), work)
+            }
+            Ok(((_, _, refusals, _), work)) => (Ok(Err(refusals)), work),
+            Err(failure) => (
+                Err(format!("{:?}", failure.failure)),
+                super::script::Work::default(),
+            ),
         }
     })
     .unwrap()
@@ -709,7 +727,13 @@ fn defect(typed_ast: &TypedAst) -> String {
 
 /// The defect of `typed_ast`, which names `externals` of the global scope.
 fn defect_with(typed_ast: &TypedAst, externals: &Externals) -> String {
-    match super::validate::validate(typed_ast, externals) {
+    defect_in(typed_ast, externals, false)
+}
+
+/// The defect of `typed_ast`, which names `externals` of the global scope,
+/// in a tree that comes with errors when `with_errors` is set.
+fn defect_in(typed_ast: &TypedAst, externals: &Externals, with_errors: bool) -> String {
+    match super::validate::validate(typed_ast, externals, with_errors) {
         Ok(()) => "valid".to_string(),
         Err(submilli_front_end::compiler_error::CompilerFailure::Internal { message, .. }) => {
             message
@@ -1121,6 +1145,112 @@ fn narrowed_read(t: &mut TypedAst, parts: NarrowedParts) -> ExprId {
         },
         parts.ty,
     )
+}
+
+#[test]
+fn a_call_with_its_error_at_the_callee_matched_no_signature() {
+    // The pin reports the failure of a call's resolution at its callee, or
+    // at a member callee's name (`getErrorNodeForCallNode`: TS2554 of a
+    // call that leaves out an argument, TS2769): the call is a
+    // placeholder, nothing under it lowered. A program without errors,
+    // lowered as if one were reported there, so that no arity check of
+    // the lowering's decides it (INT-026).
+    // The error is at `len` bytes of `source` from `offset` into the first
+    // `needle`.
+    let error = |source: &str, needle: &str, offset: usize, len: usize| {
+        let start = source.find(needle).unwrap() + offset;
+        let start = u32::try_from(start).unwrap();
+        let end = start + u32::try_from(len).unwrap();
+        submilli_front_end::Diagnostic {
+            severity: submilli_front_end::Severity::Error,
+            span: Span::new(FileId(0), start, end).unwrap(),
+            message: "reported".to_string(),
+            help: Vec::new(),
+            notes: Vec::new(),
+        }
+    };
+    for (source, at, call) in [
+        (
+            "function f(a: number): number {\n  return a;\n}\nfunction main(): number {\n  return f(1);\n}\n",
+            ("f(1)", 0, 1),
+            "f(1)",
+        ),
+        (
+            "function main(): string {\n  return \"abc\".charAt(1);\n}\n",
+            ("charAt", 0, 6),
+            "\"abc\".charAt(1)",
+        ),
+    ] {
+        let reported = [error(source, at.0, at.1, at.2)];
+        let asking = Asking {
+            prelude: None,
+            reported: &reported,
+        };
+        let (lowered, _) = lowered_asking(source, &[], &asking);
+        let (typed_ast, _) = lowered.unwrap().unwrap();
+        let start = u32::try_from(source.find(call).unwrap()).unwrap();
+        let span = Span::new(FileId(0), start, start + u32::try_from(call.len()).unwrap()).unwrap();
+        let at_call: Vec<&TypedExpr> = typed_ast
+            .expr_ids()
+            .unwrap()
+            .map(|id| typed_ast.try_expr(id).unwrap())
+            .filter(|expr| expr.span == span)
+            .collect();
+        assert_eq!(at_call.len(), 1, "{source}");
+        assert_eq!(
+            (&at_call[0].kind, &at_call[0].ty),
+            (&TypedExprKind::Null, &Type::Error),
+            "{source}"
+        );
+        // It is what `main` returns: nothing under it is in the tree.
+        let main = typed_ast.functions.last().unwrap();
+        let TypedStmtKind::Block(statements) = &typed_ast.try_stmt(main.body).unwrap().kind else {
+            panic!("a block");
+        };
+        let TypedStmtKind::Return(Some(value)) = typed_ast.try_stmt(statements[0]).unwrap().kind
+        else {
+            panic!("a return");
+        };
+        assert_eq!(typed_ast.try_expr(value).unwrap().span, span, "{source}");
+    }
+}
+
+#[test]
+fn a_placeholder_is_valid_in_a_tree_with_errors_only() {
+    // `null` typed `Error` is the placeholder of what an error covers
+    // (INT-026): a tree that comes with errors may hold one, a tree fit
+    // to compile may not, and `undefined` is never one.
+    let with = |kind: TypedExprKind, ty: Type| {
+        tree(|t| {
+            let value = expr(t, kind, ty);
+            vec![stmt(t, TypedStmtKind::Expr(value))]
+        })
+    };
+    let placeholder = with(TypedExprKind::Null, Type::Error);
+    assert_eq!(
+        defect_in(&placeholder, &Externals::default(), true),
+        "valid"
+    );
+    assert_eq!(
+        defect_in(&placeholder, &Externals::default(), false),
+        "a placeholder is in a tree without errors"
+    );
+    assert_eq!(
+        defect_in(
+            &with(TypedExprKind::Undefined, Type::Error),
+            &Externals::default(),
+            true
+        ),
+        "`null` or `undefined` is not of its own type"
+    );
+    assert_eq!(
+        defect_in(
+            &with(TypedExprKind::Null, Type::Null),
+            &Externals::default(),
+            false
+        ),
+        "valid"
+    );
 }
 
 /// The defect of a tree whose one statement evaluates `value`.

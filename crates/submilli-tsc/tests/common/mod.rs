@@ -58,8 +58,9 @@ pub fn check_script(source: &str, file: FileId) -> Result<CheckedScript, Compile
         })
 }
 
-/// [`check_script`]'s tree and every diagnostic: an empty tree for a script
-/// that does not compile, with the error's diagnostics.
+/// [`check_script`]'s tree and every diagnostic: the whole tree of a script
+/// with errors too (INT-026), and an empty tree where the check has none
+/// (a syntax error, a limit), with the error's diagnostics.
 pub fn typecheck_to_typed_ast(source: &str, file: FileId) -> (TypedAst, Vec<Diagnostic>) {
     match check_script(source, file) {
         Ok(checked) => (checked.typed_ast, checked.diagnostics),
@@ -67,7 +68,71 @@ pub fn typecheck_to_typed_ast(source: &str, file: FileId) -> (TypedAst, Vec<Diag
     }
 }
 
-/// [`check_script`]'s warnings, or its error.
+/// [`check_script`]'s diagnostics, errors included, or its error where the
+/// check has no tree.
 pub fn typecheck_checked(source: &str, file: FileId) -> Result<Vec<Diagnostic>, CompileError> {
     check_script(source, file).map(|checked| checked.diagnostics)
+}
+
+/// The ids a node's `Debug` names after `prefix` (`ExprId(` or
+/// `StmtId(`): its children of that arena.
+fn ids_named(debug: &str, prefix: &str) -> Vec<u32> {
+    debug
+        .match_indices(prefix)
+        .filter_map(|(at, _)| {
+            let digits: String = debug[at + prefix.len()..]
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            digits.parse().ok()
+        })
+        .collect()
+}
+
+/// The placeholders of `typed_ast` (INT-026) that are in the tree: its
+/// expressions of `null` typed `Type::Error` reached from the top-level
+/// statements and the functions' bodies, by their spans. A walk that a
+/// placeholder replaced leaves its nodes in the arena, which no root
+/// reaches; they are not counted.
+pub fn placeholders(typed_ast: &TypedAst) -> Vec<submilli_front_end::Span> {
+    use submilli_front_end::{ExprId, StmtId};
+    let mut statements: Vec<u32> = typed_ast
+        .top_level_statements
+        .iter()
+        .map(|id| id.0)
+        .collect();
+    statements.extend(typed_ast.functions.iter().map(|function| function.body.0));
+    let mut expressions: Vec<u32> = Vec::new();
+    let mut seen_statements = std::collections::BTreeSet::new();
+    let mut seen_expressions = std::collections::BTreeSet::new();
+    let mut found = Vec::new();
+    loop {
+        if let Some(id) = statements.pop() {
+            if seen_statements.insert(id) {
+                let debug = format!("{:?}", typed_ast.try_stmt(StmtId(id)).unwrap().kind);
+                statements.extend(ids_named(&debug, "StmtId("));
+                expressions.extend(ids_named(&debug, "ExprId("));
+            }
+            continue;
+        }
+        let Some(id) = expressions.pop() else {
+            break;
+        };
+        if !seen_expressions.insert(id) {
+            continue;
+        }
+        let expr = typed_ast.try_expr(ExprId(id)).unwrap();
+        if matches!(
+            expr.kind,
+            submilli_front_end::typed_ast::TypedExprKind::Null
+        ) && expr.ty == submilli_front_end::Type::Error
+        {
+            found.push((id, expr.span));
+        }
+        let debug = format!("{:?}", expr.kind);
+        statements.extend(ids_named(&debug, "StmtId("));
+        expressions.extend(ids_named(&debug, "ExprId("));
+    }
+    found.sort_by_key(|(id, _)| *id);
+    found.into_iter().map(|(_, span)| span).collect()
 }

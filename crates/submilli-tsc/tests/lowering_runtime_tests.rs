@@ -1717,13 +1717,8 @@ fn an_enum_of_a_package_that_is_not_supplied_is_an_error_at_its_use() {
     // program's.
     let help = "the host must supply the declaration of `@t/a` with the packages that use its types; no change of the script supplies it";
     let messages = |source: &str| -> Vec<String> {
-        let (typed_ast, diagnostics) = inferred_with(source, std::slice::from_ref(&b));
-        if !diagnostics.is_empty() {
-            assert!(
-                typed_ast.globals.is_empty() && typed_ast.exprs_len() == 0,
-                "{source}"
-            );
-        }
+        // The whole tree, with the refusal (INT-026).
+        let (_, diagnostics) = inferred_with(source, std::slice::from_ref(&b));
         diagnostics
             .into_iter()
             .map(|diagnostic| {
@@ -2069,16 +2064,29 @@ fn a_subclasss_field_stands_before_its_parents_of_the_same_name() {
 }
 
 #[test]
-fn a_script_with_an_error_builds_no_runtime_test() {
-    // The tests are built for a tree that is published: a script with a
-    // refused statement has its error, and not the limit that the tests
-    // of its types would meet.
+fn a_script_with_an_error_builds_its_runtime_tests_and_meets_their_limit() {
+    // A script with a refused statement has its whole tree (INT-026), so
+    // the tests of its types are built and meet the limit a script
+    // without one meets; the refusal comes with the failure.
     let source = "import { first } from \"@acme/chain\";\nconst f = first;\n";
     assert!(matches!(
         try_inferred_with(source, &[chain(1025)]),
         Err(CompilerFailure::Limit { .. })
     ));
     let refused = format!("{source}const g = 1n + 2n;\n");
-    let (_, diagnostics) = inferred_with(&refused, &[chain(1025)]);
-    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+    let (tree, _) = SyntaxTree::parse(&refused, FILE).unwrap();
+    let all: Vec<PackageDeclaration> = runtime().into_iter().chain([chain(1025)]).collect();
+    let refs: Vec<&PackageDeclaration> = all.iter().collect();
+    let failed = infer_with_transitive_checked(&refused, "main", &tree, &refs, &[]).unwrap_err();
+    assert!(
+        matches!(failed.fatal, Some(CompilerFailure::Limit { .. })),
+        "{failed:?}"
+    );
+    assert_eq!(failed.diagnostics.len(), 1, "{failed:#?}");
+    assert!(
+        failed.diagnostics[0]
+            .message
+            .starts_with("this compiler cannot lower"),
+        "{failed:#?}"
+    );
 }

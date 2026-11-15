@@ -269,7 +269,16 @@ fn with_lowerer<T: Send>(
             .iter()
             .map(|file| file.name.to_string())
             .collect();
-        let mut lowerer = Lowerer::new(ast, pool.checker(), &files, library, root, "main");
+        let covering = super::covering::Covering::default();
+        let mut lowerer = Lowerer::new(
+            ast,
+            pool.checker(),
+            &files,
+            library,
+            root,
+            "main",
+            &covering,
+        );
         work(&mut lowerer, rendered, names)
     })
     .unwrap()

@@ -2,8 +2,9 @@
 //! `TscFrontEnd` passed where a caller passes the engine's own front end,
 //! to the engine's script and package entry points at the pin. Our check
 //! gives the tree, and the engine runs Submilli's rules on it: a script
-//! without `main` is the engine's error; one TypeScript rejects is ours
-//! alone, as the engine's rules do not run without a tree.
+//! without `main` is the engine's error. One TypeScript rejects has its
+//! whole tree too (INT-026), so the engine's rules report beside our
+//! errors, and the engine compiles and runs nothing of it.
 
 mod common;
 
@@ -95,15 +96,70 @@ fn the_engine_runs_its_submilli_rules_on_our_tree() {
 }
 
 #[test]
-fn a_program_typescript_rejects_is_our_errors_and_no_rule_runs() {
-    // No `main` either: without a tree the engine's rules do not run, so
-    // the errors are TypeScript's alone.
+fn the_engines_rules_report_beside_typescripts_errors_and_nothing_runs() {
+    // No `main` and a TypeScript error: our check gives the tree with the
+    // error (INT-026), and the engine's rule of a missing `main` reports
+    // beside it; the program is never compiled to Wasm.
     let source = "const n: number = \"a\";\n";
+    with_request(|request| {
+        let checked = TscFrontEnd
+            .parse_script(source.to_string(), FileId(0))
+            .check(request)
+            .unwrap();
+        assert_eq!(
+            messages(&checked.diagnostics),
+            ["Type 'string' is not assignable to type 'number'."]
+        );
+        assert_eq!(checked.typed_ast.globals.len(), 1);
+    });
     let failed = compile(source).unwrap_err();
     assert_eq!(failed.fatal, None);
     assert_eq!(
         messages(&failed.diagnostics),
-        ["Type 'string' is not assignable to type 'number'."]
+        [
+            "Type 'string' is not assignable to type 'number'.",
+            "missing `main` function"
+        ]
+    );
+    let checked = on_big_stack(|| {
+        with_request(|request| {
+            up::compile::check_parsed_script(
+                TscFrontEnd.parse_script(source.to_string(), FileId(0)),
+                request,
+            )
+        })
+    });
+    assert_eq!(
+        checked.map_err(|error| error.diagnostics),
+        Err(failed.diagnostics)
+    );
+    // Errors in several functions, each reported, and the engine's rule of
+    // `main`'s parameters on the tree beside them.
+    let source = "function f(): number {\n  return missing;\n}\nfunction g(x: number): string {\n  return x;\n}\nfunction main(y: number): number {\n  return f() + g(y).nope;\n}\n";
+    let failed = compile(source).unwrap_err();
+    assert_eq!(failed.fatal, None);
+    assert_eq!(
+        messages(&failed.diagnostics),
+        [
+            "Cannot find name 'missing'.",
+            "Type 'number' is not assignable to type 'string'.",
+            "Property 'nope' does not exist on type 'string'.",
+            "`main` must have no parameters"
+        ]
+    );
+}
+
+#[test]
+fn a_main_the_lowering_leaves_out_is_no_missing_main() {
+    // A `main` the lowering refuses is reported once, by us: the tree's
+    // `unparsed_main` says its error is reported, so the engine's rule of
+    // a missing `main` adds none (one root).
+    let source = "/** The entry point. */\nfunction main(): number {\n  return 1;\n}\n";
+    let failed = compile(source).unwrap_err();
+    assert_eq!(failed.fatal, None);
+    assert_eq!(
+        messages(&failed.diagnostics),
+        ["this compiler cannot lower a documentation comment to the runtime's typed AST yet"]
     );
 }
 

@@ -427,6 +427,13 @@ impl Lowerer<'_, '_> {
     /// The type `t` by its kind: an alias of the global scope that names
     /// it first (`named`), then what the type is.
     fn lower_type_kind(&mut self, t: TypeId, depth: u32, walk: &mut Walk) -> Lowered {
+        // The checker's error type (an unresolved name, the type of what
+        // it typed through its error recovery), in a program with an
+        // error: the contract's `Error`, "diagnostic already reported"
+        // (INT-026). Asked before the alias: an unresolved alias is one.
+        if self.covering().has_errors() && self.checker.is_error_type(t) {
+            return Ok(Type::Error);
+        }
         let alias = self.checker.ty(t).alias.clone();
         match alias {
             Some(alias) => self.lower_aliased_type(t, &alias, depth, walk),

@@ -2176,3 +2176,33 @@ fixes an entry removes it in the same change. IDs are never reused.
   Go source of `inferTypeArguments` and the flow walk's check of an
   assignment's right side under an unfinished loop analysis; a defect of
   the port if the pin reports nothing.
+
+## I-143 — A program whose only errors suppression directives hide is a clean tree
+
+- Owner: PRF-002 (row `suppression-directives`, D11), which makes the
+  directives suppress nothing; found by INT-026's review (round 2).
+- Repro, through `TscFrontEnd` (base `041f8078e` and after INT-026 alike):
+  `function main(): number { // @ts-ignore\n const s: number = "a"; return 0; }`
+  and likewise two `let a` in one block, two parameters `a`, or two
+  `type T`, each declaration under `// @ts-ignore`: no diagnostic, and a
+  tree the engine would compile.
+- The pin's result: the same (the directives hide TS2322, TS2451, TS2300);
+  `submilli` mode's row turns them inert with STC0022, after which each
+  program has its error. INT-026 refuses only what it cannot build (a
+  second global or function of one name, a jump with no loop).
+
+## I-144 — The lowering's search for functions run early re-checks member chains
+
+- Owner: HRD-002 (the lowering's work bounds); found by INT-026's review
+  (round 4). Bounded by the binder's work budget, so no hang.
+- Where: `lowering/declarations.rs`, `functions_run_early` asks
+  `get_symbol_at_location` of every identifier, each link of a member
+  chain included; where the chain's left side has the error type or
+  `any`, nothing is cached, and each ask checks the whole chain again.
+- Repro, through `TscFrontEnd`: `let x = nope.a.a…` of 4,000 links takes
+  830 ms (the checker-only CLI 30 ms); eight such chains 6.9 s; on the
+  base, `(v as { a: any }).a.a…` of 2,000 links already takes 214 ms in a
+  program the checker accepts. Quadratic in the chain's length.
+- The pin's result: no such search (it is the lowering's, INT-016).
+- Fix: ask only identifiers that can name a top-level function (not a
+  member name), or memoize by node, keeping the pin's answers.

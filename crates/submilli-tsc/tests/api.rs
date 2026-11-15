@@ -17,7 +17,7 @@ mod common;
 
 use std::collections::BTreeMap;
 
-use common::{runtime, runtime_groups, typecheck_checked, typecheck_to_typed_ast};
+use common::{check_script, placeholders, runtime, runtime_groups, typecheck_checked};
 use submilli_front_end::compiler_error::{CompileError, CompilerFailure, CompilerStage};
 use submilli_front_end::typed_ast::InternalModuleExports;
 use submilli_front_end::{
@@ -72,6 +72,16 @@ fn span_of(file: FileId, source: &str, needle: &str) -> Span {
 fn span_at(file: FileId, source: &str, needle: &str, len: usize) -> Span {
     let start = u32::try_from(source.find(needle).expect("the needle is in the source")).unwrap();
     Span::new(file, start, start + u32::try_from(len).unwrap()).unwrap()
+}
+
+/// [`not_lowered`] beside the check's errors (INT-026), whose help says
+/// that fixing them is not enough.
+fn not_lowered_beside_errors(span: Span, kind: &str) -> Diagnostic {
+    let mut diagnostic = not_lowered(span, kind);
+    diagnostic.help = vec![
+        "even once the program's errors are fixed, it cannot be compiled to run until the lowering supports this construct".to_string(),
+    ];
+    diagnostic
 }
 
 fn not_lowered(span: Span, kind: &str) -> Diagnostic {
@@ -161,13 +171,16 @@ fn a_script_with_a_type_error_reports_the_pins_diagnostic_in_the_callers_file() 
         &[],
         Vec::new(),
     )];
-    let failed = typecheck_checked(source, FILE).unwrap_err();
-    no_panic_in(&failed);
-    assert_eq!(failed, CompileError::from(expected.clone()));
-    // A program with an error has no tree: the check is the error.
-    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
-    assert_eq!(diagnostics, expected);
-    assert_eq!(typed_ast.exprs_len(), 0);
+    let checked = check_script(source, FILE).unwrap();
+    no_panic(&checked.diagnostics);
+    assert_eq!(checked.diagnostics, expected);
+    // A program with an error is its whole tree with the error (INT-026):
+    // the value the checker rejected is a placeholder there.
+    assert_eq!(checked.typed_ast.globals.len(), 1);
+    assert_eq!(
+        placeholders(&checked.typed_ast),
+        [span_of(FILE, source, "\"a\"")]
+    );
 }
 
 #[test]
@@ -199,19 +212,27 @@ fn a_construct_the_lowering_cannot_express_is_an_error_naming_it() {
     // Outside the first lowering's subset (D-154): `tests/lowering.rs` has
     // the subset's own tests.
     let source = "class C {}\nfunction f(): void {}\ndo {} while (false);\n";
-    let failed = typecheck_checked(source, FILE).unwrap_err();
-    no_panic_in(&failed);
+    let checked = check_script(source, FILE).unwrap();
+    no_panic(&checked.diagnostics);
     assert_eq!(
-        failed,
-        CompileError::from(vec![
+        checked.diagnostics,
+        [
             not_lowered(span_of(FILE, source, "class C {}"), "ClassDeclaration"),
             not_lowered(span_of(FILE, source, "do {} while (false);"), "DoStatement"),
-        ])
+        ]
     );
-    let (typed_ast, _) = typecheck_to_typed_ast(source, FILE);
-    assert_eq!(typed_ast.exprs_len(), 0);
-    assert_eq!(typed_ast.stmts_len(), 0);
-    assert!(typed_ast.functions.is_empty());
+    // The tree is whole (INT-026): each refused statement is a placeholder,
+    // and the function that lowers is in it.
+    let typed_ast = checked.typed_ast;
+    assert_eq!(
+        placeholders(&typed_ast),
+        [
+            span_of(FILE, source, "class C {}"),
+            span_of(FILE, source, "do {} while (false);")
+        ]
+    );
+    assert_eq!(typed_ast.top_level_statements.len(), 2);
+    assert_eq!(typed_ast.functions.len(), 1);
 }
 
 #[test]
@@ -255,9 +276,14 @@ fn syntax_errors_are_the_parses_and_are_reported_once() {
 #[test]
 fn the_message_chain_becomes_help_and_related_information_becomes_notes() {
     let source = "const f: (x: number) => void = (x: string) => {};";
-    let failed = typecheck_checked(source, FILE).unwrap_err();
+    let checked = typecheck_checked(source, FILE).unwrap();
+    // The arrow function waits for INT-021: its error beside (INT-026).
     assert_eq!(
-        failed.diagnostics,
+        checked[1].message,
+        "this compiler cannot lower an `ArrowFunction` to the runtime's typed AST yet"
+    );
+    assert_eq!(
+        checked[..1],
         [error(
             span_at(FILE, source, "f:", 1),
             "Type '(x: string) => void' is not assignable to type '(x: number) => void'.",
@@ -269,9 +295,9 @@ fn the_message_chain_becomes_help_and_related_information_becomes_notes() {
         )]
     );
     let source = "x = 1;\nlet x = 2;";
-    let failed = typecheck_checked(source, FILE).unwrap_err();
+    let checked = typecheck_checked(source, FILE).unwrap();
     assert_eq!(
-        failed.diagnostics,
+        checked,
         [error(
             span_at(FILE, source, "x", 1),
             "Block-scoped variable 'x' used before its declaration.",
@@ -286,13 +312,10 @@ fn spans_are_byte_offsets_of_the_callers_text() {
     // U+FDD0 is the port form's escape (`byte_text`): two in the program's
     // text, one in the caller's.
     let source = "const s = \"\u{FDD0}é\";\nconst n: number = s;";
-    let failed = typecheck_checked(source, FILE).unwrap_err();
-    assert_eq!(failed.diagnostics.len(), 1);
-    assert_eq!(
-        failed.diagnostics[0].span,
-        span_at(FILE, source, "n: number", 1)
-    );
-    assert_eq!(failed.diagnostics[0].span.start, 25);
+    let checked = typecheck_checked(source, FILE).unwrap();
+    assert_eq!(checked.len(), 1);
+    assert_eq!(checked[0].span, span_at(FILE, source, "n: number", 1));
+    assert_eq!(checked[0].span.start, 25);
 }
 
 #[test]
@@ -349,9 +372,11 @@ fn the_entry_points_need_no_big_stack_from_their_caller() {
         .unwrap()
         .join()
         .unwrap();
-    let failed = result.unwrap_err();
-    no_panic_in(&failed);
-    assert_eq!(failed.diagnostics.len(), 1);
+    // The array is no construct of the lowering's yet: its error, with the
+    // whole tree (INT-026).
+    let checked = result.unwrap();
+    no_panic(&checked);
+    assert_eq!(checked.len(), 1);
 }
 
 #[test]
@@ -507,6 +532,20 @@ fn a_two_module_package_checks_through_the_facade_against_stub_declarations() {
                 "Type 'string' is not assignable to type 'number'.",
                 &[],
                 Vec::new()
+            ),
+            // Beside the errors, never instead of them, the lowering's
+            // error of each statement until INT-007 (INT-026).
+            not_lowered_beside_errors(
+                span_of(lib_file, lib, "import { helper, missing } from \"./util\";"),
+                "ImportDeclaration"
+            ),
+            not_lowered_beside_errors(
+                span_of(lib_file, lib, lib.split_once('\n').unwrap().1.trim_end()),
+                "FunctionDeclaration"
+            ),
+            not_lowered_beside_errors(
+                span_of(modules[1].1, util, util.trim_end()),
+                "FunctionDeclaration"
             ),
         ]
     );
@@ -665,10 +704,9 @@ fn a_script_is_a_module_not_the_global_scope() {
     // redeclaration of it, and a module's interface does not merge with a
     // global one.
     let source = "const name: string = \"x\";\ninterface String { foo(): number }\nconst n: number = \"a\".foo();\n";
-    let failed = typecheck_checked(source, FILE).unwrap_err();
+    let checked = typecheck_checked(source, FILE).unwrap();
     assert_eq!(
-        failed
-            .diagnostics
+        checked
             .iter()
             .map(|diagnostic| diagnostic.message.as_str())
             .collect::<Vec<_>>(),
@@ -811,9 +849,15 @@ fn a_module_named_with_a_noncharacter_is_imported_by_its_name() {
             .iter()
             .map(|diagnostic| diagnostic.message.as_str())
             .collect();
+        // The lowering's error of each statement, beside the check's.
         assert_eq!(
             messages,
-            ["Type 'number' is not assignable to type 'string'."],
+            [
+                "Type 'number' is not assignable to type 'string'.",
+                "this compiler cannot lower an `ImportDeclaration` to the runtime's typed AST yet",
+                "this compiler cannot lower a `VariableStatement` to the runtime's typed AST yet",
+                "this compiler cannot lower a `VariableStatement` to the runtime's typed AST yet"
+            ],
             "{name:?}"
         );
         assert_eq!(diagnostics[0].span.file, parsed[0].1);
@@ -894,6 +938,39 @@ fn check_package_with_front_end(
 }
 
 #[test]
+fn a_package_whose_kept_modules_have_no_statement_is_the_packages_error() {
+    let lib_path = ModulePath::from("lib");
+    // Of two modules at the root's path the check keeps the later. The replaced module's statements are none of the package's: the kept
+    // one has none, so the error is the package's (INT-026, review round 4).
+    let mut sources = Sources::new();
+    let first = sources.add("lib", "export const x: number = 1;\n").unwrap();
+    let second = sources.add("lib", "// b\n").unwrap();
+    let modules = [
+        PackageModule {
+            path: &lib_path,
+            file: first,
+        },
+        PackageModule {
+            path: &lib_path,
+            file: second,
+        },
+    ];
+    let failed = check_package_with_front_end(&sources, &modules, &[]).unwrap_err();
+    let found: Vec<(&str, FileId)> = failed
+        .diagnostics
+        .iter()
+        .map(|diagnostic| (diagnostic.message.as_str(), diagnostic.span.file))
+        .collect();
+    assert_eq!(
+        found,
+        [(
+            "this compiler cannot lower the package `@acme/app` to the runtime's typed AST yet",
+            second
+        )]
+    );
+}
+
+#[test]
 fn the_front_end_checks_a_package_and_lowers_none_before_int_007() {
     // A package that type checks has no tree yet: the lowering's error of
     // the package, at its root module (STC0025, INT-007).
@@ -960,9 +1037,15 @@ fn the_front_end_checks_a_package_and_lowers_none_before_int_007() {
         .iter()
         .map(|diagnostic| diagnostic.message.as_str())
         .collect();
+    // Beside it, never instead of it, the lowering's error of each
+    // statement (INT-026).
     assert_eq!(
         messages,
-        ["Type 'string' is not assignable to type 'number'."]
+        [
+            "Type 'string' is not assignable to type 'number'.",
+            "this compiler cannot lower an `ImportDeclaration` to the runtime's typed AST yet",
+            "this compiler cannot lower a `VariableStatement` to the runtime's typed AST yet"
+        ]
     );
     assert_eq!(failed.diagnostics[0].span, span_at(lib, text, "p:", 1));
     // A syntax error stops it before the check; a module the registry
@@ -1034,34 +1117,39 @@ fn a_package_test_through_the_front_end_imports_its_owners_modules() {
         ..submilli_front_end::ScriptRequest::new(&prelude, &host)
     };
     let source = "import type { Meters } from \"../src/geo\";\nconst m: Meters = \"far\";\nconsole.log(m);\n";
-    let failed = TscFrontEnd
+    let checked = TscFrontEnd
         .parse_script(source.to_string(), FILE)
         .check(&request)
-        .unwrap_err();
-    no_panic_in(&failed);
-    let messages: Vec<&str> = failed
+        .unwrap();
+    no_panic(&checked.diagnostics);
+    let messages: Vec<&str> = checked
         .diagnostics
         .iter()
         .map(|diagnostic| diagnostic.message.as_str())
         .collect();
+    // The import of the owner's module waits for INT-007: its error is
+    // beside the check's (INT-026).
     assert_eq!(
         messages,
-        ["Type 'string' is not assignable to type 'number'."]
+        [
+            "Type 'string' is not assignable to type 'number'.",
+            "this compiler cannot lower an import of a relative module to the runtime's typed AST yet"
+        ]
     );
     // Without the test's owner the module is no module of the script's.
     let plain = submilli_front_end::ScriptRequest {
         stdlib: &stdlib,
         ..submilli_front_end::ScriptRequest::new(&prelude, &host)
     };
-    let failed = TscFrontEnd
+    let checked = TscFrontEnd
         .parse_script(source.to_string(), FILE)
         .check(&plain)
-        .unwrap_err();
+        .unwrap();
     assert!(
-        failed.diagnostics[0]
+        checked.diagnostics[0]
             .message
             .starts_with("Cannot find module '../src/geo'"),
-        "{failed:?}"
+        "{checked:?}"
     );
 }
 

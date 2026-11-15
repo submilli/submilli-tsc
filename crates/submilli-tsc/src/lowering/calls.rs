@@ -86,7 +86,7 @@ impl<'l> Lowerer<'l, '_> {
     ) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
         if callee.question_dot_token(ast).is_some() {
-            return Err(self.refuse(node, "an optional chain"));
+            return Err(self.refuse_syntax(node, "an optional chain"));
         }
         let left = callee.expression(ast);
         let member = self
@@ -714,7 +714,7 @@ impl<'l> Lowerer<'l, '_> {
         let span = self.span(node)?;
         if rest_element.is_some() || args.len() < params.len() {
             let authored = args.iter().copied().map(TypedArrayElement::Value).collect();
-            self.typed_ast.record_authored_arguments(span, authored);
+            self.keep_authored_arguments(span, authored);
         }
         let omitted = params
             .iter()

@@ -3851,8 +3851,12 @@ fn only_the_preludes_utility_identity_of_typescripts_arity_is_typescripts_text()
             }
         },
     );
+    // Beside the error, never instead of it, the lowering's of the type
+    // the declaration names, which no error covers (INT-026).
     assert!(
-        has(&found, "is not assignable to type", "q") && found.len() == 1,
+        has(&found, "is not assignable to type", "q")
+            && has(&found, "cannot be compiled", "Halves<{ a: number }>")
+            && found.len() == 2,
         "the prelude's own alias under its key: {found:?}"
     );
 }

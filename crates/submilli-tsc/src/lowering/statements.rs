@@ -41,7 +41,10 @@ impl Lowerer<'_, '_> {
             SyntaxKind::WhileStatement => {
                 // Both lowered: a refusal in one hides none in the other.
                 let condition = sibling(self.lower_condition(statement.expression(ast)))?;
-                let body = sibling(self.lower_body(statement.statement(ast)))?;
+                self.loops = self.loops.saturating_add(1);
+                let body = self.lower_body(statement.statement(ast));
+                self.loops = self.loops.saturating_sub(1);
+                let body = sibling(body)?;
                 let (Some(condition), Some(body)) = (condition, body) else {
                     return Err(Stop::Refused);
                 };
@@ -53,11 +56,19 @@ impl Lowerer<'_, '_> {
                 let expression = statement.expression(ast);
                 let value = if expression.is_nil() {
                     None
+                } else if self.is_rejected_value(statement, expression)? {
+                    Some(self.rejected_placeholder(expression)?.0)
                 } else {
                     Some(self.lower_expression(expression)?.0)
                 };
                 let span = self.span(statement)?;
                 one(self.push_stmt(TypedStmtKind::Return(value), span)?)
+            }
+            // One with no loop of the lowering's to end: the pin's error
+            // at it (TS1104, TS1105) covers it, and where a suppression
+            // directive hides that error it is refused (INT-026).
+            SyntaxKind::BreakStatement | SyntaxKind::ContinueStatement if self.loops == 0 => {
+                Err(self.refuse_syntax_kind(statement))
             }
             SyntaxKind::BreakStatement | SyntaxKind::ContinueStatement
                 // A defence: a label's statement is refused first.
@@ -71,13 +82,14 @@ impl Lowerer<'_, '_> {
                 let span = self.span(statement)?;
                 one(self.push_stmt(kind, span)?)
             }
-            _ => Err(self.refuse_kind(statement)),
+            _ => Err(self.refuse_syntax_kind(statement)),
         }
     }
 
     /// A block: its statements in order. A statement the subset cannot
     /// express is reported, and the block's other statements are still
-    /// lowered, so each is reported.
+    /// lowered, so each is reported; its place is a placeholder, as is a
+    /// statement an error covers (INT-026).
     pub(super) fn lower_block(&mut self, block: Node) -> Step<StmtId> {
         self.enter_scope();
         let lowered = self.lower_block_statements(block);
@@ -88,19 +100,19 @@ impl Lowerer<'_, '_> {
     fn lower_block_statements(&mut self, block: Node) -> Step<StmtId> {
         let ast = self.ast;
         let mut statements = Vec::new();
-        let mut refused = false;
         for statement in block.statements(ast).iter() {
+            let mark = self.kept_mark();
             match self.lower_statement(statement) {
                 Ok(lowered) => statements.extend(lowered),
-                Err(Stop::Refused) => {
+                Err(stop @ (Stop::Refused | Stop::Covered)) => {
                     self.refuse_declarations(statement);
-                    refused = true;
+                    if matches!(stop, Stop::Covered) {
+                        self.report_unlowered_in(statement)?;
+                    }
+                    statements.extend(self.statement_placeholder(statement, mark)?);
                 }
                 Err(failure) => return Err(failure),
             }
-        }
-        if refused {
-            return Err(Stop::Refused);
         }
         let span = self.span(block)?;
         self.push_stmt(TypedStmtKind::Block(statements), span)
@@ -168,7 +180,7 @@ impl Lowerer<'_, '_> {
     fn lower_locals(&mut self, statement: Node) -> Step<Vec<StmtId>> {
         let ast = self.ast;
         let list = statement.declaration_list(ast);
-        let kind = binding_kind(ast, list).ok_or_else(|| self.refuse_kind(statement))?;
+        let kind = binding_kind(ast, list).ok_or_else(|| self.refuse_syntax_kind(statement))?;
         // The contract carries a local's documentation comment as its `doc`.
         self.refuse_documented(statement)?;
         let declarations = list.declarations(ast).nodes(ast);
@@ -210,7 +222,12 @@ impl Lowerer<'_, '_> {
         let (assigned, ident, value) = match operator {
             Some(SyntaxKind::EqualsToken) => {
                 let (assigned, ident) = self.assignment_target(expression.left(ast))?;
-                let (value, _) = self.lower_expression(expression.right(ast))?;
+                let right = expression.right(ast);
+                let (value, _) = if self.is_rejected_value(expression, right)? {
+                    self.rejected_placeholder(right)?
+                } else {
+                    self.lower_expression(right)?
+                };
                 (assigned, ident, value)
             }
             Some(SyntaxKind::PercentEqualsToken) => {
@@ -240,13 +257,114 @@ impl Lowerer<'_, '_> {
     }
 }
 
+impl Lowerer<'_, '_> {
+    /// Reports what in the statement `statement`, left out as covered with
+    /// nothing of it in the tree, the walk would refuse for its syntax: the
+    /// search of an expression placeholder (`report_unlowered_under`) over
+    /// its expressions, and a statement of a kind the lowering does not
+    /// take. A work list over the statements it holds.
+    pub(super) fn report_unlowered_in(&mut self, statement: Node) -> Step<()> {
+        let ast = self.ast;
+        let mut pending = vec![statement];
+        while let Some(next) = pending.pop() {
+            match next.kind(ast) {
+                SyntaxKind::Block => pending.extend(next.statements(ast).iter().rev()),
+                SyntaxKind::ExpressionStatement => {
+                    let expression = next.expression(ast);
+                    let assignment = expression.kind(ast) == SyntaxKind::BinaryExpression
+                        && matches!(
+                            expression.operator_token(ast).kind(ast),
+                            SyntaxKind::EqualsToken | SyntaxKind::PercentEqualsToken
+                        );
+                    if assignment {
+                        let target = expression.left(ast);
+                        if target.kind(ast) != SyntaxKind::Identifier {
+                            self.report_unlowered(target, &super::kind_phrase(target.kind(ast)))?;
+                        }
+                        self.report_unlowered_under(expression.right(ast))?;
+                    } else {
+                        self.report_unlowered_under(expression)?;
+                    }
+                }
+                SyntaxKind::ReturnStatement => {
+                    let expression = next.expression(ast);
+                    if !expression.is_nil() {
+                        self.report_unlowered_under(expression)?;
+                    }
+                }
+                SyntaxKind::VariableStatement => self.report_unlowered_in_variables(next)?,
+                SyntaxKind::IfStatement => {
+                    let otherwise = next.else_statement(ast);
+                    if !otherwise.is_nil() {
+                        pending.push(otherwise);
+                    }
+                    pending.push(next.then_statement(ast));
+                    self.report_unlowered_under(next.expression(ast))?;
+                }
+                SyntaxKind::WhileStatement => {
+                    pending.push(next.statement(ast));
+                    self.report_unlowered_under(next.expression(ast))?;
+                }
+                SyntaxKind::InterfaceDeclaration
+                | SyntaxKind::TypeAliasDeclaration
+                | SyntaxKind::EnumDeclaration
+                | SyntaxKind::BreakStatement
+                | SyntaxKind::ContinueStatement => {}
+                kind => self.report_unlowered(next, &super::kind_phrase(kind))?,
+            }
+        }
+        Ok(())
+    }
+
+    /// [`report_unlowered_in`](Self::report_unlowered_in) of a `let` or
+    /// `const` statement: what `lower_locals`, `lower_globals` and
+    /// `lower_declarator` refuse for its syntax (`var`, a modifier, a
+    /// documentation comment, a pattern, a `let` without an initializer),
+    /// and the initializers' searches.
+    fn report_unlowered_in_variables(&mut self, statement: Node) -> Step<()> {
+        let ast = self.ast;
+        let list = statement.declaration_list(ast);
+        let kind = binding_kind(ast, list);
+        if kind.is_none() || !statement.modifiers(ast).nodes(ast).is_empty() {
+            return self.report_unlowered(statement, &super::kind_phrase(statement.kind(ast)));
+        }
+        if self.is_documented(statement)? {
+            return self.report_unlowered(statement, "a documentation comment");
+        }
+        for declaration in list.declarations(ast).nodes(ast).iter() {
+            let initializer = declaration.initializer(ast);
+            let without = initializer.is_nil() && kind != Some(GlobalKind::Const);
+            if declaration.name(ast).kind(ast) != SyntaxKind::Identifier || without {
+                self.report_unlowered(declaration, &super::kind_phrase(declaration.kind(ast)))?;
+            } else if !initializer.is_nil() {
+                self.report_unlowered_under(initializer)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the checker rejected `value` as what `holder` assigns (a
+    /// declaration's initializer, an assignment's right side, a returned
+    /// value): an error is reported inside `holder` but outside `value`,
+    /// where the pin reports an assignment it rejects (at the declared
+    /// name, the target, the `return`). Such a value is a placeholder
+    /// (INT-026).
+    pub(super) fn is_rejected_value(&self, holder: Node, value: Node) -> Step<bool> {
+        if !self.covering().has_errors() {
+            return Ok(false);
+        }
+        let held = self.span(value)?;
+        Ok(self.covering().is_within_but_not(self.span(holder)?, held))
+    }
+}
+
 /// A step whose siblings are lowered whatever it gives: its value, `None`
-/// when it was refused (its error recorded), or the failure that stops the
-/// whole lowering.
+/// when it was refused (its error recorded) or covered, or the failure
+/// that stops the whole lowering.
 pub(super) fn sibling<T>(step: Step<T>) -> Result<Option<T>, Stop> {
     match step {
         Ok(value) => Ok(Some(value)),
-        Err(Stop::Refused) => Ok(None),
+        Err(Stop::Refused | Stop::Covered) => Ok(None),
         Err(failure) => Err(failure),
     }
 }

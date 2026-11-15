@@ -1733,6 +1733,12 @@ byte-identical.
   - `unparsed_main: bool` (971): mirrors `Ast::unparsed_main`, a `main` that
     did not parse. Commit: 48b04dc8 "Fix main, async and for await cascades;
     name re-exports in docs (#287)".
+    This compiler (INT-026, D-235) sets it for a `main` its lowering
+    leaves out with the error reported (a documentation comment, a
+    signature outside the subset): its front end builds the tree from the
+    parse in one step, and the field's one reader, `main_required`, reads
+    it as upstream's parser means it, "a `main` was declared, is not in
+    the tree, and its error is reported", so no missing-`main` cascade.
   - `internal_modules: BTreeMap<ModulePath, InternalModuleExports>` (995):
     filled by package inference, taken by `compile_package_sources` before
     capture (`compile.rs:960`). Commit: 41fc3666.

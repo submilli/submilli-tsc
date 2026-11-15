@@ -81,20 +81,28 @@ pub fn parse(source: &str, file: FileId) -> Result<(SyntaxTree, Vec<Diagnostic>)
         parsed_facts(program, &modules)
     })
     .map_err(|failure| located(failure, &modules))?;
-    let (imports, diagnostics) = read.map_err(CompileError::from)?;
-    Ok((SyntaxTree::new(file, source, imports), diagnostics))
+    let (imports, has_statements, diagnostics) = read.map_err(CompileError::from)?;
+    Ok((
+        SyntaxTree::new(file, source, imports, has_statements),
+        diagnostics,
+    ))
 }
 
-/// The import specifiers and the projected syntactic diagnostics of the one
-/// source of a parse.
+/// The import specifiers, whether it has a statement, and the projected
+/// syntactic diagnostics of the one source of a parse.
 fn parsed_facts(
     program: &Program,
     modules: &[SourceModule<'_>],
-) -> Result<(Vec<String>, Vec<Diagnostic>), CompilerFailure> {
+) -> Result<(Vec<String>, bool, Vec<Diagnostic>), CompilerFailure> {
     let files = Files::of(program, modules, CompilerStage::Parse)?;
     let root = files.only()?;
     let diagnostics = files.project_all(&program::get_syntactic_diagnostics(program, root))?;
-    Ok((import_specifiers(program.ast(), root), diagnostics))
+    let ast = program.ast();
+    Ok((
+        import_specifiers(ast, root),
+        !root.statements(ast).is_empty(),
+        diagnostics,
+    ))
 }
 
 /// Checks `modules` as one program and lowers it for `package_name`, whose
@@ -104,12 +112,15 @@ fn parsed_facts(
 /// owner's modules): the diagnostics of the check (not the syntactic ones,
 /// which are the parse's), then the STC0027 errors, the import checks
 /// (`modules`) and the Submilli rules of imports and scripts (`bindings`),
-/// and the typed AST, which is empty, never partial, when the check or the
-/// lowering reports an error.
+/// then the lowering's own errors, and the typed AST: the whole tree of a
+/// program with errors too, its placeholders where an error is
+/// (INT-026), and the empty tree of a program with a syntactic
+/// diagnostic, of which the pin checks nothing (D-235).
 ///
 /// # Errors
 ///
-/// The program's one failure.
+/// The program's one failure, after the diagnostics reported before a
+/// failure of the lowering.
 pub fn check(
     package_name: &str,
     modules: &[SourceModule<'_>],
@@ -130,7 +141,7 @@ pub fn check(
     let options = program_options(modules, Library::Declarations(scope), &resolution)?;
     let checked = boundary::check_program_with_checker(
         options,
-        |program, pool, diagnostics| -> Result<_, CompilerFailure> {
+        |program, pool, diagnostics| -> Result<Result<_, CompileError>, CompilerFailure> {
             let files = Files::of(program, modules, CompilerStage::Infer)?;
             // With a syntactic diagnostic anywhere, the pin's diagnostics are
             // the syntactic ones only: those of the caller's files are the
@@ -164,21 +175,40 @@ pub fn check(
                     compile,
                 )?);
             }
-            if syntax_errors || has_errors(&projected) {
-                return Ok((TypedAst::with_package(package_name), projected));
+            // A program TypeScript checked nothing of has no tree (D-235).
+            if syntax_errors {
+                return Ok(Ok((TypedAst::with_package(package_name), projected)));
             }
-            match crate::lowering::lower(pool, &files, scope, package_name, internal_modules, unit)?
-            {
-                Ok(typed_ast) => Ok((typed_ast, projected)),
-                Err(errors) => {
-                    projected.extend(errors);
-                    Ok((TypedAst::with_package(package_name), projected))
-                }
-            }
+            // Errors or not, the program is lowered (INT-026): what an
+            // error covers adds no error of the lowering's. A lowering
+            // that fails keeps the diagnostics before it.
+            Ok(
+                match crate::lowering::lower(
+                    pool,
+                    &files,
+                    scope,
+                    package_name,
+                    internal_modules,
+                    unit,
+                    &projected,
+                ) {
+                    Ok((typed_ast, lowered)) => {
+                        projected.extend(lowered);
+                        Ok((typed_ast, projected))
+                    }
+                    Err(crate::lowering::LoweringFailure {
+                        failure,
+                        diagnostics,
+                    }) => {
+                        projected.extend(diagnostics);
+                        Err(CompileError::from(failure).with_prior_diagnostics(&projected))
+                    }
+                },
+            )
         },
     )
     .map_err(|failure| located(failure, modules))?;
-    checked.map_err(CompileError::from)
+    checked.map_err(CompileError::from)?
 }
 
 /// Whether `diagnostics` has an error.

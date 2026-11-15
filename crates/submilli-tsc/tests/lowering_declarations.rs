@@ -1547,6 +1547,26 @@ fn declarations_that_name_each_other_and_are_refused_give_one_error() {
     assert_eq!(refused(source), [not_lowered("a `ConstructSignature`")]);
 }
 
+#[test]
+fn a_declaration_that_extends_a_refused_one_is_refused_with_it() {
+    // The four name each other: `AnySchema` is built, at its base's stub,
+    // before its base `AnySchemaType` is refused for its bound's `any`;
+    // so `AnySchema` is refused after it, for the base it names, with no
+    // error of its own, and the tree, which comes back with the refusal
+    // (INT-026), declares no interface that names a refused one.
+    let source = "interface AbstractSchema<S, V> {\n  m2<T>(v: T): SchemaType<S, T>;\n}\ntype SchemaType<S, V> = S extends object ? AnySchema<V> : never;\ninterface AnySchema<V> extends AnySchemaType<AnySchema<undefined>, V> {}\ninterface AnySchemaType<S extends AbstractSchema<any, any>, V> extends AbstractSchema<S, V> {}\nfunction main(): number {\n  return 0;\n}\n";
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    assert_eq!(
+        diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.message.as_str())
+            .collect::<Vec<_>>(),
+        [not_lowered("the type `AbstractSchema<any, any>`").as_str()]
+    );
+    assert_eq!(typed_ast.types, []);
+    assert_eq!(typed_ast.functions.len(), 1);
+}
+
 // ---------------------------------------------------------------------
 // Review round 4
 // ---------------------------------------------------------------------

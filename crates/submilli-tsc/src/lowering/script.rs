@@ -2,7 +2,8 @@
 //! script's top level (its imports, functions and globals), and what every
 //! node of the walk shares: spans, names, the bindings a reference can
 //! name, the bound on the typed tree's height, and how a construct outside
-//! the subset stops the walk (an STC0025 error, D-157).
+//! the subset stops the walk (an STC0025 error, D-157), and what an error
+//! reported before the lowering covers (`covering`, INT-026).
 
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -19,6 +20,7 @@ use submilli_front_end::{
     Diagnostic, ExprId, GenericParameters, Ident, MangledName, Shape, Span, StmtId, Type, TypedAst,
 };
 
+use super::covering::Covering;
 use super::declarations::ScriptTypes;
 use super::declared::Library;
 use super::validate::Externals;
@@ -52,8 +54,12 @@ pub(super) enum OwnType {
 pub(super) enum Stop {
     /// It is outside the subset; its STC0025 error is recorded. The walk
     /// goes on with the next statement, so every such construct is
-    /// reported.
+    /// reported, and the statement's place in the tree is a placeholder.
     Refused,
+    /// An error reported before the lowering covers it (INT-026): it is
+    /// refused with no error of its own, and the expression that holds it
+    /// is a placeholder (`covering`).
+    Covered,
     /// An internal failure or a limit: the whole lowering stops.
     Failed(CompilerFailure),
 }
@@ -88,6 +94,16 @@ pub(super) struct GenericSignature {
     pub(super) ret: Type,
 }
 
+/// An entry given to a side table of the tree keyed by span, with what the
+/// key held before.
+enum Kept {
+    AuthoredArguments(
+        (u32, u32, u32),
+        Option<Vec<submilli_front_end::typed_ast::TypedArrayElement>>,
+    ),
+    AuthoredParameterType((u32, u32, u32), Option<Type>),
+}
+
 /// The state of the walk of one script.
 pub(super) struct Lowerer<'l, 'a> {
     pub(super) ast: &'a Ast,
@@ -98,6 +114,8 @@ pub(super) struct Lowerer<'l, 'a> {
     /// The script's file.
     pub(super) root: Node,
     package: &'l str,
+    /// The errors reported before the lowering.
+    covering: &'l Covering,
     pub(super) typed_ast: TypedAst,
     refusals: Vec<Diagnostic>,
     /// The bindings by symbol: the script's functions and globals from the
@@ -114,6 +132,18 @@ pub(super) struct Lowerer<'l, 'a> {
     generic_functions: FxHashMap<SymbolId, Rc<GenericSignature>>,
     /// What the tree names outside itself, for the validator.
     pub(super) externals: Externals,
+    /// The mangled names of the tree's globals and functions so far, which
+    /// share one namespace: a declaration the pin reports as a
+    /// redeclaration (TS2451, TS2393, TS2300) is not a second of its name
+    /// (INT-026).
+    /// Each with the span of the name that declared it.
+    declared_values: FxHashMap<MangledName, Span>,
+    /// Whether a `main` was left out of the tree.
+    left_out_main: bool,
+    /// What the side tables keyed by span were given, in order, with what
+    /// each key held before: a placeholder takes back what the walk it
+    /// replaces gave them (`discard_since`).
+    kept: Vec<Kept>,
     /// The structural types whose shapes are in `typed_ast.shapes`.
     shaped: BTreeSet<Type>,
     /// The runtime tests of the interfaces of the global scope asked for
@@ -123,6 +153,18 @@ pub(super) struct Lowerer<'l, 'a> {
     depth: u32,
     /// Whether the walk is in a function's body (not at the top level).
     pub(super) in_function: bool,
+    /// How many `while`s the walk is in: where a `break` or `continue`
+    /// ends one.
+    pub(super) loops: u32,
+    /// The constructs under placeholders reported as not lowered
+    /// (`report_unlowered_under`), each once.
+    pub(super) unlowered_reported: FxHashSet<Node>,
+    /// Whether the search under a placeholder walks an expression no error
+    /// is in: not in a function left out, whose parameters bind nothing.
+    pub(super) search_walks: bool,
+    /// The spans of the placeholders and of the functions left out, whose
+    /// records the lowering does not read (the audit's, D-230).
+    unread: Vec<Span>,
     /// Each checker type lowered so far (`None`: outside the subset).
     pub(super) lowered_types: FxHashMap<TypeId, Result<Type, super::types::Outside>>,
     /// The aliases that each kept lowering writes out with their bodies
@@ -217,14 +259,16 @@ impl PositionMemo {
     }
 }
 
-/// The typed AST of the script `root`, or the STC0025 errors of what it
-/// cannot express.
+/// The typed AST of the script `root`, and the STC0025 errors of what it
+/// cannot express, whose places in the tree are placeholders. `covering`
+/// holds the errors reported before the lowering, which cover what they
+/// are in (INT-026).
 ///
 /// # Errors
 ///
 /// An internal failure, or a limit: a tree taller than
 /// [`MAX_TYPED_HEIGHT`] or a type past the contract's type limits, each a
-/// bound of this compiler's own work.
+/// bound of this compiler's own work; with the errors reported before it.
 pub(super) fn lower_script<'a>(
     ast: &'a Ast,
     checker: &mut Checker<'a>,
@@ -232,8 +276,10 @@ pub(super) fn lower_script<'a>(
     library: Library<'_>,
     root: Node,
     package: &str,
-) -> Result<Result<(TypedAst, Externals), Vec<Diagnostic>>, CompilerFailure> {
-    lower_script_counting(ast, checker, files, library, root, package).map(|(lowered, _)| lowered)
+    covering: &Covering,
+) -> Result<(TypedAst, Externals, Vec<Diagnostic>, Vec<Span>), LoweringFailure> {
+    lower_script_counting(ast, checker, files, library, root, package, covering)
+        .map(|(lowered, _)| lowered)
 }
 
 /// What a lowering did that its bounds are stated in.
@@ -264,46 +310,20 @@ pub(super) fn lower_script_counting<'a>(
     library: Library<'_>,
     root: Node,
     package: &str,
-) -> Result<(Result<(TypedAst, Externals), Vec<Diagnostic>>, Work), CompilerFailure> {
+    covering: &Covering,
+) -> Result<((TypedAst, Externals, Vec<Diagnostic>, Vec<Span>), Work), LoweringFailure> {
     // The types the script declares, found before anything is lowered so
     // that any type can name any of them (INT-016).
-    let script_types = ScriptTypes::find(ast, checker, files, root, package)?;
+    let script_types =
+        ScriptTypes::find(ast, checker, files, root, package).map_err(LoweringFailure::from)?;
     let library = library.with_script(&script_types);
-    let mut lowerer = Lowerer::new(ast, checker, files, library, root, package);
-    lowerer.declare_types()?;
-    lowerer.declare_functions()?;
-    // The top-level statements but the functions first, in order, so that
-    // a function's body, lowered after them, can read every global
-    // wherever it is declared (the script's scope is one).
-    let statements = root.statements(ast);
-    let (functions, others): (Vec<Node>, Vec<Node>) = statements
-        .iter()
-        .partition(|statement| statement.kind(ast) == SyntaxKind::FunctionDeclaration);
-    for statement in others {
-        lowerer.go_on(|lowerer| {
-            let lowered = lowerer.lower_top_level(statement);
-            if matches!(lowered, Err(Stop::Refused)) {
-                lowerer.refuse_declarations(statement);
-            }
-            lowered
-        })?;
-    }
-    for function in functions {
-        lowerer.go_on(|lowerer| {
-            let lowered = lowerer.lower_function(function)?;
-            lowerer.typed_ast.functions.push(lowered);
-            Ok(())
-        })?;
-    }
-    // The runtime tests of the tree's types, built now that every type of
-    // the script is lowered, then the aliases synthesized for the
-    // applications met inside themselves. A script with errors publishes
-    // no tree.
-    if lowerer.refusals.is_empty() {
-        lowerer.go_on(Lowerer::build_runtime_tests)?;
-        // After the tests, whose interfaces' members may meet an
-        // application inside itself too.
-        lowerer.go_on(Lowerer::declare_synthesized_aliases)?;
+    let mut lowerer = Lowerer::new(ast, checker, files, library, root, package, covering);
+    // A failure keeps the errors the lowering reported before it.
+    if let Err(failure) = lowerer.lower_root() {
+        return Err(LoweringFailure {
+            failure,
+            diagnostics: lowerer.sorted_refusals(),
+        });
     }
     let work = Work {
         printed_types: lowerer.printed_types,
@@ -314,22 +334,173 @@ pub(super) fn lower_script_counting<'a>(
         #[cfg(test)]
         entries: script_types.built_entries(),
     };
-    if lowerer.refusals.is_empty() {
-        // A defence: a construct refused for a declaration of the script
-        // has that declaration's error.
-        if lowerer.rooted_elsewhere > 0 {
-            return Err(CompilerFailure::Internal {
+    // A defence: a construct refused for a declaration of the script has
+    // that declaration's error, the lowering's or one reported before.
+    if lowerer.refusals.is_empty() && !covering.has_errors() && lowerer.rooted_elsewhere > 0 {
+        return Err(LoweringFailure::from(CompilerFailure::Internal {
+            stage: CompilerStage::Infer,
+            span: None,
+            message: "lowering: a construct was refused for a declaration that has no error"
+                .to_string(),
+        }));
+    }
+    let refusals = lowerer.sorted_refusals();
+    Ok((
+        (
+            lowerer.typed_ast,
+            lowerer.externals,
+            refusals,
+            lowerer.unread,
+        ),
+        work,
+    ))
+}
+
+/// A failure of the lowering (an internal failure or a limit), with the
+/// errors it reported before it.
+#[derive(Debug)]
+pub(crate) struct LoweringFailure {
+    pub(crate) failure: CompilerFailure,
+    pub(crate) diagnostics: Vec<Diagnostic>,
+}
+
+impl From<CompilerFailure> for LoweringFailure {
+    fn from(failure: CompilerFailure) -> Self {
+        LoweringFailure {
+            failure,
+            diagnostics: Vec::new(),
+        }
+    }
+}
+
+impl Lowerer<'_, '_> {
+    /// The walk of the script: its types, its functions' names, its
+    /// top-level statements, its functions, then the runtime tests of the
+    /// tree's types and the aliases synthesized for it.
+    fn lower_root(&mut self) -> Result<(), CompilerFailure> {
+        let ast = self.ast;
+        self.declare_types()?;
+        self.declare_functions()?;
+        // The top-level statements but the functions first, in order, so
+        // that a function's body, lowered after them, can read every
+        // global wherever it is declared (the script's scope is one).
+        let statements = self.root.statements(ast);
+        let (functions, others): (Vec<Node>, Vec<Node>) = statements
+            .iter()
+            .partition(|statement| statement.kind(ast) == SyntaxKind::FunctionDeclaration);
+        for statement in others {
+            let mark = self.kept_mark();
+            match self.lower_top_level(statement) {
+                Ok(()) => {}
+                Err(stop @ (Stop::Refused | Stop::Covered)) => {
+                    self.refuse_declarations(statement);
+                    if matches!(stop, Stop::Covered) {
+                        self.report_in_left_out(statement)?;
+                    }
+                    if let Some(placeholder) = self.statement_placeholder(statement, mark)? {
+                        self.typed_ast.top_level_statements.push(placeholder);
+                    }
+                }
+                Err(Stop::Failed(failure)) => return Err(failure),
+            }
+        }
+        for function in functions {
+            let mark = self.kept_mark();
+            match self.lower_function(function) {
+                Ok(lowered) => self.typed_ast.functions.push(lowered),
+                Err(Stop::Refused) => self.leave_out_function(function, mark)?,
+                Err(Stop::Covered) => {
+                    self.report_in_left_out_function(function)?;
+                    self.leave_out_function(function, mark)?;
+                }
+                Err(Stop::Failed(failure)) => return Err(failure),
+            }
+        }
+        if self.left_out_main
+            && !self
+                .typed_ast
+                .functions
+                .iter()
+                .any(|function| function.name.name == "main")
+        {
+            self.typed_ast.unparsed_main = true;
+        }
+        // The runtime tests of the tree's types, built now that every type
+        // of the script is lowered, then the aliases synthesized for the
+        // applications met inside themselves. A script with errors has its
+        // whole tree too (INT-026).
+        self.go_on(Lowerer::build_runtime_tests)?;
+        // After the tests, whose interfaces' members may meet an
+        // application inside itself too.
+        self.go_on(Lowerer::declare_synthesized_aliases)
+    }
+
+    /// What in the function `declaration`, left out as covered, the walk
+    /// would refuse for its syntax: its header, a documentation comment,
+    /// each parameter that is not a name and a type, and its body's
+    /// statements, searched with no walk (its parameters bind nothing).
+    fn report_in_left_out_function(&mut self, declaration: Node) -> Result<(), CompilerFailure> {
+        let ast = self.ast;
+        let searched = self.report_in_header(declaration);
+        match searched {
+            Ok(()) => {}
+            Err(Stop::Failed(failure)) => return Err(failure),
+            Err(Stop::Refused | Stop::Covered) => {
+                return Err(CompilerFailure::Internal {
+                    stage: CompilerStage::Infer,
+                    span: None,
+                    message: "lowering: the search of a function left out was refused".to_string(),
+                });
+            }
+        }
+        let body = declaration.body(ast);
+        if body.is_nil() {
+            return Ok(());
+        }
+        let walks = std::mem::replace(&mut self.search_walks, false);
+        let searched = self.report_in_left_out(body);
+        self.search_walks = walks;
+        searched
+    }
+
+    /// The header and parameters of `declaration` in
+    /// [`report_in_left_out_function`](Self::report_in_left_out_function).
+    fn report_in_header(&mut self, declaration: Node) -> Step<()> {
+        let ast = self.ast;
+        if !self.header_is_lowerable(declaration) {
+            return self.report_unlowered(declaration, &super::kind_phrase(declaration.kind(ast)));
+        }
+        if self.is_documented(declaration)? {
+            return self.report_unlowered(declaration, "a documentation comment");
+        }
+        for parameter in declaration.parameters(ast).iter() {
+            if !parameter_is_lowerable(ast, parameter) {
+                self.report_unlowered(parameter, &super::kind_phrase(parameter.kind(ast)))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// [`report_unlowered_in`](Self::report_unlowered_in) of a statement
+    /// left out at the top level, whose failure stops the lowering.
+    fn report_in_left_out(&mut self, statement: Node) -> Result<(), CompilerFailure> {
+        match self.report_unlowered_in(statement) {
+            Ok(()) => Ok(()),
+            Err(Stop::Failed(failure)) => Err(failure),
+            // A defence: the search refuses nothing.
+            Err(Stop::Refused | Stop::Covered) => Err(CompilerFailure::Internal {
                 stage: CompilerStage::Infer,
                 span: None,
-                message: "lowering: a construct was refused for a declaration that has no error"
-                    .to_string(),
-            });
+                message: "lowering: the search of a statement left out was refused".to_string(),
+            }),
         }
-        Ok((Ok((lowerer.typed_ast, lowerer.externals)), work))
-    } else {
-        let mut refusals = lowerer.refusals;
+    }
+
+    /// The lowering's errors so far, by their spans.
+    fn sorted_refusals(&mut self) -> Vec<Diagnostic> {
+        let mut refusals = std::mem::take(&mut self.refusals);
         refusals.sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
-        Ok((Err(refusals), work))
+        refusals
     }
 }
 
@@ -342,6 +513,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
         library: Library<'l>,
         root: Node,
         package: &'l str,
+        covering: &'l Covering,
     ) -> Self {
         Lowerer {
             ast,
@@ -350,6 +522,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             library,
             root,
             package,
+            covering,
             typed_ast: TypedAst::with_package(package),
             refusals: Vec::new(),
             bindings: FxHashMap::default(),
@@ -357,10 +530,17 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             refused_function_types: FxHashMap::default(),
             generic_functions: FxHashMap::default(),
             externals: Externals::default(),
+            declared_values: FxHashMap::default(),
+            left_out_main: false,
+            kept: Vec::new(),
             shaped: BTreeSet::new(),
             interfaces: super::interfaces::InterfaceTests::default(),
             depth: 0,
             in_function: false,
+            loops: 0,
+            unlowered_reported: FxHashSet::default(),
+            search_walks: true,
+            unread: Vec::new(),
             lowered_types: FxHashMap::default(),
             lowered_labels: FxHashMap::default(),
             tested_types: std::collections::BTreeMap::new(),
@@ -399,6 +579,28 @@ impl Lowerer<'_, '_> {
     /// it is lowered.
     fn declare_functions(&mut self) -> Result<(), CompilerFailure> {
         let ast = self.ast;
+        // The names the top-level `let`s and `const`s declare, which are
+        // lowered first and so keep the name a function shares with one
+        // (TS2300; INT-026).
+        let mut variables: FxHashSet<String> = FxHashSet::default();
+        for statement in self.root.statements(ast).iter() {
+            if statement.kind(ast) == SyntaxKind::VariableStatement {
+                for declaration in statement
+                    .declaration_list(ast)
+                    .declarations(ast)
+                    .nodes(ast)
+                    .iter()
+                {
+                    let name = declaration.name(ast);
+                    if name.kind(ast) == SyntaxKind::Identifier {
+                        variables.insert(text_of(name.text(ast)));
+                    }
+                }
+            }
+        }
+        // Each function name's symbol, and whether a declaration of it so
+        // far has a body (an implementation, not an overload's signature).
+        let mut functions: FxHashMap<String, (SymbolId, bool)> = FxHashMap::default();
         for statement in self.root.statements(ast).iter() {
             if statement.kind(ast) != SyntaxKind::FunctionDeclaration {
                 continue;
@@ -408,12 +610,41 @@ impl Lowerer<'_, '_> {
                 continue;
             }
             let symbol = self.checker.get_symbol_of_declaration(statement);
-            let mangled = mangle::package_symbol(self.package, &text_of(name.text(ast)));
+            let text = text_of(name.text(ast));
+            let mangled = mangle::package_symbol(self.package, &text);
             self.bindings.insert(symbol, Binding::Function(mangled));
+            // A function whose name a variable or a function of another
+            // symbol takes is left out (`lower_function`): its calls are
+            // refused, with the redeclaration as the root.
+            // A second implementation of one symbol (TS2393) registers
+            // nothing: the first is the tree's, and calls name it. One
+            // after an overload's signatures registers as the first.
+            let has_body = statement.body(ast).is_some();
+            if let Some((first, implemented)) = functions.get(&text).copied() {
+                if first != symbol {
+                    self.refused.insert(symbol);
+                    continue;
+                }
+                if implemented {
+                    continue;
+                }
+            }
+            functions.insert(text.clone(), (symbol, has_body));
+            if variables.contains(&text) {
+                self.refused.insert(symbol);
+                continue;
+            }
+            // A function `lower_function` refuses is no function of the
+            // tree, whose reads and calls are refused with its error as
+            // the root: each of its refusals is foreseen here.
             let Some((params, ret)) = self.lowerable_signature(statement)? else {
                 self.refused.insert(symbol);
                 continue;
             };
+            if self.is_documented(statement)? {
+                self.refused.insert(symbol);
+                continue;
+            }
             let type_parameters = statement.type_parameters(ast);
             if !type_parameters.is_empty() {
                 self.generic_functions.insert(
@@ -459,8 +690,13 @@ impl Lowerer<'_, '_> {
                 let bound = self.checker.get_type_from_type_node(constraint);
                 // Lowered here for its type limit, which fails at the
                 // bound. One outside the subset is refused where the
-                // function is lowered; no call reads it.
-                self.signature_type(bound, type_parameter, Some(constraint))?;
+                // function is lowered.
+                if self
+                    .signature_type(bound, type_parameter, Some(constraint))?
+                    .is_none()
+                {
+                    lowerable = false;
+                }
             }
         }
         let mut params = Vec::with_capacity(parameters.len());
@@ -555,10 +791,10 @@ impl Lowerer<'_, '_> {
         Ok(generics)
     }
 
-    /// Runs `step`; a refused construct lets the walk go on.
+    /// Runs `step`; a refused or covered construct lets the walk go on.
     fn go_on(&mut self, step: impl FnOnce(&mut Self) -> Step<()>) -> Result<(), CompilerFailure> {
         match step(self) {
-            Ok(()) | Err(Stop::Refused) => Ok(()),
+            Ok(()) | Err(Stop::Refused | Stop::Covered) => Ok(()),
             Err(Stop::Failed(failure)) => Err(failure),
         }
     }
@@ -585,11 +821,19 @@ impl Lowerer<'_, '_> {
     fn lower_function(&mut self, declaration: Node) -> Step<TypedFunction> {
         let ast = self.ast;
         let name = declaration.name(ast);
+        let symbol = self.checker.get_symbol_of_declaration(declaration);
+        // A second declaration of a name the tree has, first, so that it is
+        // left out whatever else it holds (no refusal of its own beside the
+        // redeclaration).
+        if let Some(Binding::Function(mangled)) = self.bindings.get(&symbol)
+            && let Some(first) = self.declared_values.get(mangled).copied()
+        {
+            return Err(self.redeclared(name, first));
+        }
         if !self.header_is_lowerable(declaration) {
-            return Err(self.refuse_kind(declaration));
+            return Err(self.refuse_syntax_kind(declaration));
         }
         self.refuse_documented(declaration)?;
-        let symbol = self.checker.get_symbol_of_declaration(declaration);
         match self.refused_function_types.get(&symbol).copied() {
             Some(OwnType::Outside(own)) => return Err(self.refuse_type(name, own)),
             None => {}
@@ -597,6 +841,12 @@ impl Lowerer<'_, '_> {
         let Some(Binding::Function(mangled)) = self.bindings.get(&symbol).cloned() else {
             return Err(self.refuse_kind(declaration));
         };
+        // A second declaration of a name is the pin's error at it (TS2393,
+        // TS2300): the first is the tree's, and calls of this one were
+        // refused (`declare_functions`) or name the first.
+        if let Some(first) = self.declare_value(&mangled, name)? {
+            return Err(self.redeclared(name, first));
+        }
         let signature = self.checker.get_signature_from_declaration(declaration);
         let generics = self.lower_generics(declaration)?;
         // The parameters' scope, around the body's.
@@ -651,7 +901,7 @@ impl Lowerer<'_, '_> {
         let ast = self.ast;
         let name = parameter.name(ast);
         if !parameter_is_lowerable(ast, parameter) {
-            return Err(self.refuse_kind(parameter));
+            return Err(self.refuse_syntax_kind(parameter));
         }
         let symbol = self.checker.get_symbol_of_declaration(parameter);
         let declared = self.checker.get_type_of_symbol(symbol);
@@ -659,10 +909,7 @@ impl Lowerer<'_, '_> {
             self.lower_annotated_type_at(declared, parameter, present(parameter.type_(ast)))?;
         let name = self.ident(name)?;
         self.collect_shapes(&ty);
-        self.typed_ast.authored_parameter_types.insert(
-            (name.span.file.0, name.span.start, name.span.end),
-            ty.clone(),
-        );
+        self.keep_authored_parameter_type(name.span, ty.clone());
         let scope = self.current_scope();
         self.bindings
             .insert(symbol, Binding::Local(ty.clone(), scope));
@@ -681,11 +928,48 @@ impl Lowerer<'_, '_> {
     fn lower_globals(&mut self, statement: Node) -> Step<()> {
         let ast = self.ast;
         let list = statement.declaration_list(ast);
-        let kind = binding_kind(ast, list).ok_or_else(|| self.refuse_kind(statement))?;
+        let kind = binding_kind(ast, list).ok_or_else(|| self.refuse_syntax_kind(statement))?;
         if !statement.modifiers(ast).nodes(ast).is_empty() {
-            return Err(self.refuse_kind(statement));
+            return Err(self.refuse_syntax_kind(statement));
         }
         self.refuse_documented(statement)?;
+        // All or nothing: the statement's globals reach the tree once every
+        // declarator is lowered, so a refused or covered one leaves its
+        // statement a placeholder alone (INT-026). A declarator reads the
+        // ones before it through their bindings, taken back on a stop.
+        let mut globals = Vec::new();
+        let mut bound: Vec<(SymbolId, MangledName)> = Vec::new();
+        let lowered = self.lower_global_declarators(list, kind, &mut globals, &mut bound);
+        if let Err(stop) = lowered {
+            for (symbol, mangled) in bound {
+                self.bindings.remove(&symbol);
+                self.declared_values.remove(&mangled);
+            }
+            return Err(stop);
+        }
+        for (global, assignment) in globals {
+            if kind == GlobalKind::Let {
+                self.typed_ast
+                    .rebindable_globals
+                    .insert(global.mangled_name.clone(), global.name.name.clone());
+            }
+            self.typed_ast.globals.push(global);
+            self.typed_ast.top_level_statements.push(assignment);
+        }
+        Ok(())
+    }
+
+    /// The declarators of the top-level list `list` of `kind`: each its
+    /// global and its `AssignGlobal`, in `globals`, bound as it is lowered
+    /// (each binding in `bound`).
+    fn lower_global_declarators(
+        &mut self,
+        list: Node,
+        kind: GlobalKind,
+        globals: &mut Vec<(TypedGlobal, StmtId)>,
+        bound: &mut Vec<(SymbolId, MangledName)>,
+    ) -> Step<()> {
+        let ast = self.ast;
         for declaration in list.declarations(ast).nodes(ast).iter() {
             // The `AssignGlobal` is a level of the typed tree.
             self.enter(declaration)?;
@@ -695,19 +979,21 @@ impl Lowerer<'_, '_> {
             let span = self.span(declaration)?;
             self.collect_shapes(&ty);
             let mangled = mangle::package_symbol(self.package, &name.name);
-            if kind == GlobalKind::Let {
-                self.typed_ast
-                    .rebindable_globals
-                    .insert(mangled.clone(), name.name.clone());
+            // A second declaration of a name is the pin's error at it
+            // (TS2451, TS2300): the first is the tree's.
+            let name_node = declaration.name(ast);
+            if let Some(first) = self.declare_value(&mangled, name_node)? {
+                return Err(self.redeclared(name_node, first));
             }
-            self.typed_ast.globals.push(TypedGlobal {
+            bound.push((symbol, mangled.clone()));
+            let global = TypedGlobal {
                 name: name.clone(),
                 mangled_name: mangled.clone(),
                 ty: ty.clone(),
                 kind,
                 doc: None,
                 span,
-            });
+            };
             let assignment = self.push_stmt(
                 TypedStmtKind::AssignGlobal {
                     ident: name,
@@ -717,7 +1003,7 @@ impl Lowerer<'_, '_> {
                 },
                 span,
             )?;
-            self.typed_ast.top_level_statements.push(assignment);
+            globals.push((global, assignment));
             self.bindings.insert(symbol, Binding::Global(mangled, ty));
         }
         Ok(())
@@ -733,11 +1019,20 @@ impl Lowerer<'_, '_> {
         let ast = self.ast;
         let name = declaration.name(ast);
         let initializer = declaration.initializer(ast);
-        if name.kind(ast) != SyntaxKind::Identifier
-            || initializer.is_nil()
-            // A defence: `!` with an initializer is the pin's error (TS1263).
-            || declaration.exclamation_token(ast).is_some()
-        {
+        if name.kind(ast) != SyntaxKind::Identifier {
+            return Err(self.refuse_syntax_kind(declaration));
+        }
+        if initializer.is_nil() {
+            // A `let` without one waits for INT-022; a `const` without one
+            // is the pin's error at its name (TS1155), which covers it.
+            let list = declaration.parent(ast);
+            if binding_kind(ast, list) == Some(GlobalKind::Const) {
+                return Err(self.refuse_kind(declaration));
+            }
+            return Err(self.refuse_syntax_kind(declaration));
+        }
+        // A defence: `!` with an initializer is the pin's error (TS1263).
+        if declaration.exclamation_token(ast).is_some() {
             return Err(self.refuse_kind(declaration));
         }
         let symbol = self.checker.get_symbol_of_declaration(declaration);
@@ -745,14 +1040,38 @@ impl Lowerer<'_, '_> {
         // In source order: an annotation, then the initializer. Without one
         // the declared type comes from the initializer and is located there,
         // after it, so a name a refused declaration declares is no new error.
+        // A value the checker rejected is a placeholder (INT-026).
+        let rejected = self.is_rejected_value(declaration, initializer)?;
+        let mut lower_value = |lowerer: &mut Self| {
+            if rejected {
+                lowerer.rejected_placeholder(initializer)
+            } else {
+                lowerer.lower_expression(initializer)
+            }
+        };
         let (ty, value) = match present(declaration.type_(ast)) {
             Some(annotation) => {
                 let ty = self.lower_annotated_type_at(declared, declaration, Some(annotation))?;
-                (ty, self.lower_expression(initializer)?.0)
+                (ty, lower_value(self)?.0)
             }
             None => {
-                let (value, _) = self.lower_expression(initializer)?;
-                let ty = self.lower_annotated_type_at(declared, declaration, Some(initializer))?;
+                let (value, value_ty) = lower_value(self)?;
+                // Typed from a placeholder, the declared type is what the
+                // checker's error recovery gave (a failed call's
+                // candidate): where it has no lowering it is `Error`, no
+                // refusal of its own (INT-026).
+                let ty = if value_ty == Type::Error {
+                    match self.lower_type(declared) {
+                        Ok(Some(ty)) => ty,
+                        Ok(None) => Type::Error,
+                        Err(exceeded) => {
+                            let span = self.span(initializer)?;
+                            return Err(Stop::Failed(exceeded.into_failure(Some(span))));
+                        }
+                    }
+                } else {
+                    self.lower_annotated_type_at(declared, declaration, Some(initializer))?
+                };
                 (ty, value)
             }
         };
@@ -778,7 +1097,7 @@ impl Lowerer<'_, '_> {
         }
         let package = crate::sources::literal_text(specifier.text(ast));
         if submilli_front_end::source::is_relative_specifier(&package) {
-            return Err(self.refuse(statement, "an import of a relative module"));
+            return Err(self.refuse_syntax(statement, "an import of a relative module"));
         }
         if self.library.is_package(&package) {
             self.typed_ast.imported_packages.insert(package);
@@ -933,6 +1252,141 @@ impl Lowerer<'_, '_> {
     }
 
     // ------------------------------------------------------------------
+    // Placeholders (INT-026)
+    // ------------------------------------------------------------------
+
+    /// The placeholder of the expression `node`, which an error covers or
+    /// which the checker typed through its error recovery: `null` typed
+    /// `Type::Error` at its span (upstream's own form, "diagnostic already
+    /// reported"). What a walk of `node` lowered before is no part of the
+    /// tree: its caller takes back what that walk kept (`discard_since`).
+    pub(super) fn expression_placeholder(&mut self, node: Node) -> Step<(ExprId, Type)> {
+        let span = self.span(node)?;
+        self.unread.push(span);
+        let id = self.push_expr(TypedExprKind::Null, span, Type::Error)?;
+        Ok((id, Type::Error))
+    }
+
+    /// The placeholder of the statement `statement`, refused or covered,
+    /// whose walk started at `mark` (`kept_mark`): the expression statement
+    /// of a placeholder at its span, where the statement would run; none
+    /// for a declaration of types or an import, which run nothing. What
+    /// the walk kept is taken back.
+    pub(super) fn statement_placeholder(
+        &mut self,
+        statement: Node,
+        mark: usize,
+    ) -> Result<Option<StmtId>, CompilerFailure> {
+        self.discard_since(mark);
+        if matches!(
+            statement.kind(self.ast),
+            SyntaxKind::InterfaceDeclaration
+                | SyntaxKind::TypeAliasDeclaration
+                | SyntaxKind::EnumDeclaration
+                | SyntaxKind::ImportDeclaration
+        ) {
+            return Ok(None);
+        }
+        let built = self
+            .expression_placeholder(statement)
+            .and_then(|(value, _)| {
+                let span = self.span(statement)?;
+                self.push_stmt(TypedStmtKind::Expr(value), span)
+            });
+        match built {
+            Ok(placeholder) => Ok(Some(placeholder)),
+            Err(Stop::Failed(failure)) => Err(failure),
+            // A defence: a placeholder refuses nothing.
+            Err(Stop::Refused | Stop::Covered) => Err(CompilerFailure::Internal {
+                stage: CompilerStage::Infer,
+                span: None,
+                message: "lowering: a placeholder was refused".to_string(),
+            }),
+        }
+    }
+
+    /// The top-level function `declaration`, refused or covered, left out
+    /// of the tree: its reads and calls were refused (`declare_functions`
+    /// foresees each refusal), or name the first of its name. A `main` left
+    /// out, where the tree has none, is the tree's `unparsed_main`, a
+    /// `main` whose error is reported, so the engine's rule of a missing
+    /// `main` reports none of its own.
+    fn leave_out_function(
+        &mut self,
+        declaration: Node,
+        mark: usize,
+    ) -> Result<(), CompilerFailure> {
+        let ast = self.ast;
+        self.discard_since(mark);
+        let span = self.files.span(
+            self.root,
+            self.token_start(declaration),
+            declaration.end(ast),
+        )?;
+        self.unread.push(span);
+        let name = declaration.name(ast);
+        if name.is_some() && text_of(name.text(ast)) == "main" {
+            self.left_out_main = true;
+        }
+        Ok(())
+    }
+
+    /// How much the side tables keyed by span were given so far: where a
+    /// walk that a placeholder may replace starts.
+    pub(super) fn kept_mark(&self) -> usize {
+        self.kept.len()
+    }
+
+    /// Takes back what the side tables keyed by span were given since
+    /// `mark`, the nodes of a walk a placeholder replaces, which are no part
+    /// of the tree; each key holds again what it held before. Each entry is
+    /// taken back once.
+    pub(super) fn discard_since(&mut self, mark: usize) {
+        // The latest first, so that a key given twice holds again what it
+        // held before the first.
+        while self.kept.len() > mark {
+            let Some(kept) = self.kept.pop() else {
+                break;
+            };
+            match kept {
+                Kept::AuthoredArguments(key, before) => {
+                    let table = &mut self.typed_ast.authored_arguments;
+                    match before {
+                        Some(before) => table.insert(key, before),
+                        None => table.remove(&key),
+                    };
+                }
+                Kept::AuthoredParameterType(key, before) => {
+                    let table = &mut self.typed_ast.authored_parameter_types;
+                    match before {
+                        Some(before) => table.insert(key, before),
+                        None => table.remove(&key),
+                    };
+                }
+            }
+        }
+    }
+
+    /// The written arguments of the call at `span`, kept by its span.
+    pub(super) fn keep_authored_arguments(
+        &mut self,
+        span: Span,
+        authored: Vec<submilli_front_end::typed_ast::TypedArrayElement>,
+    ) {
+        let key = (span.file.0, span.start, span.end);
+        let before = self.typed_ast.authored_arguments.insert(key, authored);
+        self.kept.push(Kept::AuthoredArguments(key, before));
+    }
+
+    /// The declared type of the parameter named at `name`, kept by its
+    /// span.
+    fn keep_authored_parameter_type(&mut self, name: Span, ty: Type) {
+        let key = (name.file.0, name.start, name.end);
+        let before = self.typed_ast.authored_parameter_types.insert(key, ty);
+        self.kept.push(Kept::AuthoredParameterType(key, before));
+    }
+
+    // ------------------------------------------------------------------
     // Nodes, spans and names
     // ------------------------------------------------------------------
 
@@ -941,6 +1395,12 @@ impl Lowerer<'_, '_> {
     /// trivia before it.
     pub(super) fn token_start(&self, node: Node) -> i32 {
         let pos = node.pos(self.ast);
+        // A missing node (of no width, the parser's recovery) starts at its
+        // position, not where a node of its position starts: not memoized
+        // (INT-026 lowers programs with such nodes).
+        if node.end(self.ast) <= pos {
+            return get_token_pos_of_node(self.ast, node, self.root, false);
+        }
         if let Some(start) = self.token_starts.get(pos) {
             return start;
         }
@@ -1019,9 +1479,27 @@ impl Lowerer<'_, '_> {
     // ------------------------------------------------------------------
 
     /// Records the STC0025 error of `construct` at `node` and stops its
-    /// walk.
+    /// walk; refused for the facts the checker recorded, it is covered by
+    /// an error reported inside it before the lowering, and records
+    /// nothing ([`Stop::Covered`], INT-026).
     pub(super) fn refuse(&mut self, node: Node, construct: &str) -> Stop {
-        match super::not_lowered(self.files, self.root, node, construct) {
+        if let Some(stop) = self.covered_stop(node) {
+            return stop;
+        }
+        self.refuse_syntax(node, construct)
+    }
+
+    /// [`refuse`](Self::refuse) of a construct for its syntax alone, which
+    /// no error of the checker's causes: its STC0025 error is reported
+    /// beside the program's errors, never covered by an error inside it,
+    /// only by one reported at the construct itself.
+    pub(super) fn refuse_syntax(&mut self, node: Node, construct: &str) -> Stop {
+        match self.is_reported_at_construct(node) {
+            Ok(true) => return Stop::Covered,
+            Ok(false) => {}
+            Err(failure) => return Stop::Failed(failure),
+        }
+        match super::not_lowered(self.files, self.root, node, construct, self.checked()) {
             Ok(diagnostic) => {
                 self.refusals.push(diagnostic);
                 Stop::Refused
@@ -1030,10 +1508,131 @@ impl Lowerer<'_, '_> {
         }
     }
 
+    /// [`refuse_syntax`](Self::refuse_syntax) naming `node`'s syntax kind:
+    /// a construct of a kind the lowering does not take.
+    pub(super) fn refuse_syntax_kind(&mut self, node: Node) -> Stop {
+        let construct = super::kind_phrase(node.kind(self.ast));
+        self.refuse_syntax(node, &construct)
+    }
+
+    /// Whether an error reported before the lowering is at the statement
+    /// `node`: one that starts where it starts and lies within it, at its
+    /// span or its first token (the pin's grammar errors of a statement,
+    /// `grammarErrorOnFirstToken`, and of a `break` or `continue` with no
+    /// loop to end). No other construct is covered so: an error at an
+    /// expression the lowering does not take is about its value, and the
+    /// construct stays unlowerable once it is fixed.
+    pub(super) fn is_reported_at_construct(&self, node: Node) -> Result<bool, CompilerFailure> {
+        if !self.covering.has_errors() || !crate::ast::is_statement(self.ast, node) {
+            return Ok(false);
+        }
+        let span = self.node_span(node)?;
+        Ok(self.covering.starts_at_within(span))
+    }
+
+    /// The contract's span of `node`, from its first token to its end.
+    fn node_span(&self, node: Node) -> Result<Span, CompilerFailure> {
+        self.files
+            .span(self.root, self.token_start(node), node.end(self.ast))
+    }
+
+    /// `Stop::Covered` where an error covers the refusal of `node` for its
+    /// facts ([`is_covered`](Self::is_covered)), the failure of its span,
+    /// or `None`.
+    fn covered_stop(&self, node: Node) -> Option<Stop> {
+        match self.is_covered(node) {
+            Ok(true) => Some(Stop::Covered),
+            Ok(false) => None,
+            Err(failure) => Some(Stop::Failed(failure)),
+        }
+    }
+
+    /// Declares the value `mangled`, named at `name`: `None`, or the span
+    /// of the name that declared it first.
+    fn declare_value(
+        &mut self,
+        mangled: &MangledName,
+        name: Node,
+    ) -> Result<Option<Span>, CompilerFailure> {
+        if let Some(first) = self.declared_values.get(mangled) {
+            return Ok(Some(*first));
+        }
+        let span = self
+            .files
+            .span(self.root, self.token_start(name), name.end(self.ast))?;
+        self.declared_values.insert(mangled.clone(), span);
+        Ok(None)
+    }
+
+    /// The stop of a declaration of a name the tree already declares,
+    /// whose name is `name` and was first declared at `first`: the pin
+    /// reports the conflict at each declaration (TS2393, TS2451, TS2300),
+    /// and an error at either covers it; where suppression directives hide
+    /// both (`// @ts-ignore`, row `suppression-directives`), it is an
+    /// STC0025 error of its own, never a tree of two declarations of one
+    /// name.
+    fn redeclared(&mut self, name: Node, first: Span) -> Stop {
+        if self.covering.is_within(first) {
+            return Stop::Covered;
+        }
+        if let Some(stop) = self.covered_stop(name) {
+            return stop;
+        }
+        let text = text_of(name.text(self.ast));
+        self.refuse_syntax(name, &format!("a second declaration of `{text}`"))
+    }
+
+    /// Whether an error reported before the lowering lies inside `node`,
+    /// or an expression the checker typed with its error type, so that a
+    /// refusal of `node` for its facts is no error of its own. A call is
+    /// refused for its callee or the signature it resolved to, an operator
+    /// for its operands' types: an error that lies inside an argument or
+    /// an operand but is not at it is that expression's own, no cause of
+    /// the refusal (one at an operand, or an operand of the error type, is
+    /// what the operator's refusal reads; one at an argument the call
+    /// rejects is a call that matched no signature, a placeholder before).
+    pub(super) fn is_covered(&self, node: Node) -> Result<bool, CompilerFailure> {
+        if !self.covering.has_errors() {
+            return Ok(false);
+        }
+        let span = self.node_span(node)?;
+        let ast = self.ast;
+        let operands: Vec<Node> = match node.kind(ast) {
+            SyntaxKind::CallExpression => node.arguments(ast).iter().collect(),
+            SyntaxKind::BinaryExpression => vec![node.left(ast), node.right(ast)],
+            SyntaxKind::PrefixUnaryExpression => vec![node.operand(ast)],
+            _ => return Ok(self.covering.is_within(span)),
+        };
+        let operator = node.kind(ast) != SyntaxKind::CallExpression;
+        let mut holes = Vec::with_capacity(operands.len());
+        for operand in operands {
+            holes.push(self.node_span(operand)?);
+        }
+        Ok(self.covering.is_within_outside(span, &holes, operator))
+    }
+
+    /// The errors reported before the lowering.
+    pub(super) fn covering(&self) -> &Covering {
+        self.covering
+    }
+
+    /// The caller's files of the program.
+    pub(super) fn files(&self) -> &Files<'_> {
+        self.files
+    }
+
+    /// Whether the check before the lowering reported an error.
+    fn checked(&self) -> super::Checked {
+        super::Checked::of(self.covering)
+    }
+
     /// [`refuse`](Self::refuse) with a `note`, at the construct, of the facts
     /// behind it.
     pub(super) fn refuse_with_note(&mut self, node: Node, construct: &str, note: String) -> Stop {
-        match super::not_lowered(self.files, self.root, node, construct) {
+        if let Some(stop) = self.covered_stop(node) {
+            return stop;
+        }
+        match super::not_lowered(self.files, self.root, node, construct, self.checked()) {
             Ok(mut diagnostic) => {
                 diagnostic.notes.push((diagnostic.span, note));
                 self.refusals.push(diagnostic);
@@ -1099,9 +1698,12 @@ impl Lowerer<'_, '_> {
     /// (I-048), whose own name and package's `names` are, as a message
     /// quotes them.
     pub(super) fn refuse_unsupplied_type(&mut self, node: Node, names: &(String, String)) -> Stop {
+        if let Some(stop) = self.covered_stop(node) {
+            return stop;
+        }
         let (own, package) = names;
         let construct = format!("the type `{own}` of the package `{package}`");
-        match super::not_lowered(self.files, self.root, node, &construct) {
+        match super::not_lowered(self.files, self.root, node, &construct, self.checked()) {
             Ok(mut diagnostic) => {
                 diagnostic.message = format!(
                     "{construct} cannot be compiled: the declaration of `{package}` was not supplied"
@@ -1123,6 +1725,9 @@ impl Lowerer<'_, '_> {
     /// the tree (row `any-ban`). `None` where the placeholder stands for
     /// no such alias.
     fn refuse_circular(&mut self, node: Node, placeholder: SymbolId) -> Option<Stop> {
+        if let Some(stop) = self.covered_stop(node) {
+            return Some(stop);
+        }
         let name = text_of(self.ast.names.text(&self.checker.sym(placeholder).name));
         let (own, package) = self
             .library
@@ -1130,7 +1735,7 @@ impl Lowerer<'_, '_> {
             .and_then(super::declared::quoted_names)?;
         let construct = format!("the type `{own}` of the package `{package}`");
         Some(
-            match super::not_lowered(self.files, self.root, node, &construct) {
+            match super::not_lowered(self.files, self.root, node, &construct, self.checked()) {
                 Ok(mut diagnostic) => {
                     diagnostic.message = format!(
                         "{construct} cannot be compiled: it is an alias that refers to itself, which TypeScript reads as `any`"
@@ -1183,6 +1788,15 @@ impl Lowerer<'_, '_> {
     /// the declaration's `doc`, which the lowering does not fill yet
     /// (INT-025). A `/**` inside another comment is none.
     pub(super) fn refuse_documented(&mut self, declaration: Node) -> Step<()> {
+        if self.is_documented(declaration)? {
+            return Err(self.refuse_syntax(declaration, "a documentation comment"));
+        }
+        Ok(())
+    }
+
+    /// Whether a documentation comment is among the comments before
+    /// `declaration` ([`refuse_documented`](Self::refuse_documented)).
+    pub(super) fn is_documented(&self, declaration: Node) -> Result<bool, CompilerFailure> {
         let ast = self.ast;
         let text = FileLike::Source(self.root).text(ast);
         let pos = declaration.pos(ast);
@@ -1199,16 +1813,13 @@ impl Lowerer<'_, '_> {
                 }
             });
         match leading {
-            Some(trivia) if has_doc_comment(trivia) => {
-                Err(self.refuse(declaration, "a documentation comment"))
-            }
-            Some(_) => Ok(()),
-            None => Err(Stop::Failed(CompilerFailure::Internal {
+            Some(trivia) => Ok(has_doc_comment(trivia)),
+            None => Err(CompilerFailure::Internal {
                 stage: CompilerStage::Infer,
                 span: None,
                 message: "lowering: a declaration's leading trivia is outside its file's text"
                     .to_string(),
-            })),
+            }),
         }
     }
 }

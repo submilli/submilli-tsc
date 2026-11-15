@@ -5,13 +5,15 @@
 //! A front end parses and type-checks; the engine runs Submilli's rules on
 //! the tree it returns and decides what each import is (D-225). So a parse
 //! reports its syntax diagnostics and the module specifiers the script
-//! references, and a check returns the `TypedAst` of a program TypeScript
-//! accepts, with its warnings, or `Err` with TypeScript's diagnostics: the
-//! lowering takes only programs without errors, so a program with an error
-//! has no tree (the trait's "a front end that can't build a tree returns
-//! `Err` with the errors"). A package is not lowered before INT-007, so
-//! [`FrontEnd::check_package`] reports the package's TypeScript diagnostics
-//! and, when it has no error, the lowering error of a package (STC0025).
+//! references, and a check returns the `TypedAst` with every diagnostic,
+//! errors included (INT-026): the tree of a program with errors is whole,
+//! its placeholders where an error is, and only fit to compile when no
+//! diagnostic is an error, as the trait says. `Err` is left for what has
+//! no tree: a parse with a syntax error, of which TypeScript checks
+//! nothing (D-235), a limit, an internal failure. A package is not lowered
+//! before INT-007, so [`FrontEnd::check_package`] is `Err` with the
+//! package's TypeScript diagnostics and, beside them, the lowering error
+//! of a package (STC0025).
 //!
 //! Each step runs whole on a compile thread behind the one panic backstop
 //! (`compile_thread`), as the trait promises: callers need not size stacks,
@@ -40,7 +42,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use submilli_front_end::compiler_error::{CompileError, CompilerFailure, CompilerStage};
 use submilli_front_end::source::{SourceError, is_relative_specifier};
 use submilli_front_end::{
-    CheckedPackage, CheckedScript, Diagnostic, FileId, FrontEnd, InternalModuleExports,
+    CheckedPackage, CheckedScript, Diagnostic, FileId, FrontEnd, InternalModuleExports, ModulePath,
     PackageDeclaration, PackageModule, PackageRequest, PackageTest, ParsedScript, ScriptRequest,
     Severity, Span,
 };
@@ -126,7 +128,9 @@ impl ParsedScript for TscParsedScript {
 
     /// The whole check runs on a compile thread: the test modules a
     /// request's surface becomes are built and dropped there, as the
-    /// engine's front end builds them on its compiler thread.
+    /// engine's front end builds them on its compiler thread. A program
+    /// with errors is its tree with every diagnostic (INT-026); one with a
+    /// syntax error has none (D-235).
     fn check(self: Box<Self>, request: &ScriptRequest<'_>) -> Result<CheckedScript, CompileError> {
         let Self {
             source,
@@ -182,9 +186,12 @@ fn check_script(
         test_modules,
     )
     .map_err(|error| error.with_prior_diagnostics(&syntax))?;
+    // TypeScript checks nothing of a program with a syntax error: it has
+    // no tree (D-235).
+    let syntax_error = has_errors(&syntax);
     let mut diagnostics = syntax;
     diagnostics.extend(inferred);
-    if has_errors(&diagnostics) {
+    if syntax_error {
         return Err(diagnostics.into());
     }
     Ok(CheckedScript {
@@ -246,8 +253,10 @@ fn test_module(
 /// runtime package of its name) and the transitive declarations it may not
 /// import, as the engine's front end reads a request. A package has no tree
 /// before INT-007 (D-154), so the result is `Err`: the package's TypeScript
-/// diagnostics, and when none is an error, the lowering error of a package
-/// at the start of its root module (STC0025).
+/// diagnostics, and beside them, never instead of them (INT-026), the
+/// lowering's errors: one of each top-level statement, or for a package of
+/// none, the error of the package at the start of its root module
+/// (STC0025).
 fn check_package(request: &PackageRequest<'_>) -> Result<CheckedPackage, CompileError> {
     crate::compile_thread::run("submilli-tsc-check", || check_package_here(request))
         .unwrap_or_else(|failure| Err(failure.into()))
@@ -317,7 +326,16 @@ fn check_package_here(request: &PackageRequest<'_>) -> Result<CheckedPackage, Co
     )
     .map_err(|error| error.with_prior_diagnostics(&diagnostics))?;
     diagnostics.append(&mut checked);
-    if !has_errors(&diagnostics) {
+    // A package of statements has the lowering's error of each (one root
+    // per construct); one of none, the error of the package, beside the
+    // check's errors (INT-026).
+    // Of the modules the check keeps: the last of each path
+    // (`infer_modules`).
+    let mut kept: BTreeMap<&ModulePath, &SyntaxTree> = BTreeMap::new();
+    for (module, tree) in &trees {
+        kept.insert(module.path, tree);
+    }
+    if kept.values().all(|tree| !tree.has_statements()) {
         // The last module of the root's path, the one the check kept
         // (`infer_modules`: a later module replaces an earlier one).
         let root = request
@@ -325,23 +343,30 @@ fn check_package_here(request: &PackageRequest<'_>) -> Result<CheckedPackage, Co
             .iter()
             .rfind(|module| module.path == request.root_module)
             .map_or(FileId(0), |module| module.file);
-        diagnostics.push(package_not_lowered(request.name, root));
+        let checked = if has_errors(&diagnostics) {
+            crate::lowering::Checked::WithErrors
+        } else {
+            crate::lowering::Checked::Clean
+        };
+        diagnostics.push(package_not_lowered(request.name, root, checked));
     }
     Err(diagnostics.into())
 }
 
 /// The STC0025 error of a package, which INT-007 lowers, at the start of its
 /// root module's file `root`.
-fn package_not_lowered(package_name: &str, root: FileId) -> Diagnostic {
+fn package_not_lowered(
+    package_name: &str,
+    root: FileId,
+    checked: crate::lowering::Checked,
+) -> Diagnostic {
     Diagnostic {
         severity: Severity::Error,
         span: Span::at(root),
         message: format!(
             "this compiler cannot lower the package `{package_name}` to the runtime's typed AST yet"
         ),
-        help: vec![
-            "the package type checks, but it cannot be compiled until the lowering supports packages".to_string(),
-        ],
+        help: vec![checked.package_help().to_string()],
         notes: Vec::new(),
     }
 }

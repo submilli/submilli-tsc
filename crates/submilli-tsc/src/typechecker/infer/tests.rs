@@ -257,7 +257,25 @@ fn a_tests_import_of_its_owners_module_waits_for_the_packages_lowering() {
         Some(test),
     )
     .unwrap();
-    assert!(typed_ast.top_level_statements.is_empty());
+    // The statement that reads a name of the refused import is a
+    // placeholder in the whole tree (INT-026); `S.pad()` reads the
+    // owner's function through its declaration, and the statements after
+    // it lower.
+    assert_eq!(typed_ast.top_level_statements.len(), 3);
+    let first = typed_ast.top_level_statements[0];
+    let submilli_front_end::typed_ast::TypedStmtKind::Expr(value) =
+        typed_ast.try_stmt(first).unwrap().kind
+    else {
+        panic!("a placeholder statement");
+    };
+    let value = typed_ast.try_expr(value).unwrap();
+    assert_eq!(
+        (&value.kind, &value.ty),
+        (
+            &submilli_front_end::typed_ast::TypedExprKind::Null,
+            &submilli_front_end::Type::Error
+        )
+    );
     let found: Vec<(&str, &str)> = diagnostics
         .iter()
         .map(|diagnostic| {

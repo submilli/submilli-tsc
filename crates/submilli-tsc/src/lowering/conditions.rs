@@ -22,7 +22,7 @@ use crate::sources::literal_text;
 #[derive(Clone, Copy)]
 pub(super) struct TypeofComparison {
     /// The operand of `typeof`.
-    operand: Node,
+    pub(super) operand: Node,
     /// The literal.
     tag: Node,
     /// Whether the comparison is `!==`.

@@ -16,7 +16,7 @@ use submilli_front_end::narrowing::BindingId;
 use submilli_front_end::typed_ast::TypedExprKind;
 use submilli_front_end::{BinOp, ExprId, Ident, MangledName, Type, UnOp};
 
-use super::script::{Binding, Lowerer, Step};
+use super::script::{Binding, Lowerer, Step, Stop};
 use crate::prelude::{LiteralValue, Node, SymbolId, SyntaxKind, TypeData};
 use crate::scanner_util::token_to_string;
 use crate::sources::literal_text;
@@ -27,6 +27,9 @@ impl Lowerer<'_, '_> {
         // The contract has no parenthesized expression: the expression
         // inside is the node, with its own span and type (the pin's type of
         // the parentheses).
+        // An error the pin reports at a parenthesized operand is at the
+        // expression inside (INT-026).
+        let mut reported_around = self.is_reported_at_parentheses(node)?;
         let mut node = skip_parentheses(self.ast, node);
         // An `&&`, `||` or `??` whose right operand TypeScript leaves out
         // of its type is its left operand (`conditions`): that operand is
@@ -36,12 +39,275 @@ impl Lowerer<'_, '_> {
         // counts none: a chain of them is as long as its author made it,
         // and each turn goes one operator down it.
         while let Some(left) = self.sole_left_operand(node) {
+            reported_around = reported_around
+                || self.is_reported_at(node)?
+                || self.is_reported_at_parentheses(left)?;
             node = skip_parentheses(self.ast, left);
         }
+        // What the checker typed through its error recovery is a
+        // placeholder, with nothing under it walked (INT-026).
+        if reported_around || self.is_erroneous(node)? {
+            return self.unwalked_placeholder(node);
+        }
+        let mark = self.kept_mark();
         self.enter(node)?;
         let lowered = self.lower_expression_kind(node);
         self.leave();
-        lowered
+        match lowered {
+            // A refusal for its facts inside an expression an error covers
+            // is no error: the expression is a placeholder, and what its
+            // walk kept is taken back.
+            Err(super::script::Stop::Covered) => {
+                self.discard_since(mark);
+                self.unwalked_placeholder(node)
+            }
+            lowered => lowered,
+        }
+    }
+
+    /// The placeholder of the expression `node`, with the STC0025 errors of
+    /// what under it the lowering does not take by its kind: nothing under
+    /// a placeholder is lowered, and such a construct stays unlowerable
+    /// once the program's errors are fixed, so its error comes beside
+    /// theirs (INT-026).
+    pub(super) fn unwalked_placeholder(&mut self, node: Node) -> Step<(ExprId, Type)> {
+        self.search_under(node, false)?;
+        self.expression_placeholder(node)
+    }
+
+    /// [`unwalked_placeholder`](Self::unwalked_placeholder) of a value the
+    /// checker rejected as what its holder assigns: the error is outside
+    /// the value, so the value is walked for its refusals like any
+    /// expression under a placeholder no error is in.
+    pub(super) fn rejected_placeholder(&mut self, node: Node) -> Step<(ExprId, Type)> {
+        self.search_under(node, true)?;
+        self.expression_placeholder(node)
+    }
+
+    /// [`report_unlowered_under`](Self::report_unlowered_under) of the
+    /// expression `node`, walked as a value where `walk_root` says.
+    pub(super) fn report_unlowered_under(&mut self, node: Node) -> Step<()> {
+        self.search_under(node, true)
+    }
+
+    /// Reports the refusals under `node`, which a placeholder replaces: an
+    /// expression no error is in is walked for its refusals alone (its
+    /// nodes are no part of the tree); in one an error is in, a construct
+    /// the walk would refuse for its syntax (a kind, an operator, an
+    /// optional call or chain it does not take) is reported, and the
+    /// operands the walk would lower are searched, each once. Every such
+    /// refusal under the placeholder is reported, where the walk would
+    /// stop at the first. A work list: an expression nests as deep as the
+    /// parser allows.
+    fn search_under(&mut self, node: Node, walk_root: bool) -> Step<()> {
+        let ast = self.ast;
+        // Each with whether it is walked as a value: a callee and a
+        // member's receiver are not (the walk reads a name of a function,
+        // a namespace or an enum through its declaration), only searched.
+        let mut pending = vec![(node, walk_root)];
+        while let Some((written, value)) = pending.pop() {
+            let next = skip_parentheses(ast, written);
+            // An expression no error is in (an error at its parentheses is
+            // in it) is walked for its refusals alone, nothing of it kept:
+            // what the walk refuses there, for its syntax or its facts, no
+            // error covers.
+            if value && self.search_walks && !self.covering().is_within(self.span(written)?) {
+                if self.unlowered_reported.insert(next) {
+                    let mark = self.kept_mark();
+                    match self.lower_expression(next) {
+                        Ok(_) | Err(Stop::Refused | Stop::Covered) => {}
+                        Err(Stop::Failed(failure)) => return Err(Stop::Failed(failure)),
+                    }
+                    self.discard_since(mark);
+                }
+                continue;
+            }
+            let refusal = match next.kind(ast) {
+                SyntaxKind::NumericLiteral
+                | SyntaxKind::StringLiteral
+                | SyntaxKind::TrueKeyword
+                | SyntaxKind::FalseKeyword
+                | SyntaxKind::NullKeyword
+                | SyntaxKind::Identifier => None,
+                SyntaxKind::PrefixUnaryExpression => match next.operator(ast) {
+                    SyntaxKind::MinusToken
+                    | SyntaxKind::PlusToken
+                    | SyntaxKind::TildeToken
+                    | SyntaxKind::ExclamationToken => {
+                        pending.push((next.operand(ast), true));
+                        None
+                    }
+                    _ => Some(super::kind_phrase(next.kind(ast))),
+                },
+                SyntaxKind::BinaryExpression => self.binary_operands(next, &mut pending),
+                SyntaxKind::ConditionalExpression => {
+                    pending.push((next.when_false(ast), true));
+                    pending.push((next.when_true(ast), true));
+                    pending.push((next.condition(ast), true));
+                    None
+                }
+                SyntaxKind::NonNullExpression => {
+                    pending.push((next.expression(ast), true));
+                    None
+                }
+                SyntaxKind::PropertyAccessExpression => {
+                    pending.push((next.expression(ast), false));
+                    None
+                }
+                SyntaxKind::CallExpression => {
+                    let callee = next.expression(ast);
+                    if next.question_dot_token(ast).is_some() {
+                        Some("an optional call".to_string())
+                    } else if callee.kind(ast) == SyntaxKind::PropertyAccessExpression
+                        && callee.question_dot_token(ast).is_some()
+                    {
+                        Some("an optional chain".to_string())
+                    } else {
+                        pending.extend(
+                            next.arguments(ast)
+                                .iter()
+                                .rev()
+                                .map(|argument| (argument, true)),
+                        );
+                        pending.push((callee, false));
+                        None
+                    }
+                }
+                kind => Some(super::kind_phrase(kind)),
+            };
+            if let Some(construct) = refusal {
+                self.report_unlowered(next, &construct)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Reports `construct` at `node`, which no walk reaches, as its
+    /// refusal for syntax, once.
+    pub(super) fn report_unlowered(&mut self, node: Node, construct: &str) -> Step<()> {
+        if self.unlowered_reported.insert(node) {
+            match self.refuse_syntax(node, construct) {
+                Stop::Failed(failure) => return Err(Stop::Failed(failure)),
+                Stop::Refused | Stop::Covered => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// The operands of the binary expression `node` that the walk would
+    /// lower ([`Self::lower_expression`], [`Self::lower_binary`]), pushed
+    /// on `pending`: the left one alone of an `&&`, `||` or `??` whose
+    /// right one TypeScript leaves out, the operand of a `typeof`
+    /// compared with a tag; or the phrase of an operator it does not take.
+    fn binary_operands(&mut self, node: Node, pending: &mut Vec<(Node, bool)>) -> Option<String> {
+        let ast = self.ast;
+        if let Some(left) = self.sole_left_operand(node) {
+            pending.push((left, true));
+            return None;
+        }
+        if let Some(comparison) = self.typeof_comparison(node) {
+            pending.push((comparison.operand, true));
+            return None;
+        }
+        let token = node.operator_token(ast).kind(ast);
+        if token != SyntaxKind::QuestionQuestionToken && binary_op(token).is_none() {
+            return Some(format!("the operator `{}`", token_to_string(token)));
+        }
+        pending.push((node.right(ast), true));
+        pending.push((node.left(ast), true));
+        None
+    }
+
+    /// Whether the expression `node` is what the checker typed through
+    /// its error recovery, in a program with an error (INT-026): an
+    /// expression it gave its error type (an unresolved name or member, a
+    /// call of an unresolved callee, what it typed from them), one an
+    /// error is reported at (an argument or a value the checker rejected,
+    /// an operand of the wrong type), or a call that matched no signature.
+    fn is_erroneous(&self, node: Node) -> Step<bool> {
+        if !self.covering().has_errors() {
+            return Ok(false);
+        }
+        if self.is_error_typed(node) || self.is_reported_at(node)? {
+            return Ok(true);
+        }
+        if node.kind(self.ast) == SyntaxKind::CallExpression {
+            return self.matched_no_signature(node);
+        }
+        Ok(false)
+    }
+
+    /// Whether the checker typed `node` with its error type.
+    fn is_error_typed(&self, node: Node) -> bool {
+        self.checker
+            .typed_facts()
+            .expression(node)
+            .is_some_and(|facts| self.checker.is_error_type(facts.ty))
+    }
+
+    /// Whether the call `node` matched no signature: the pin reports the
+    /// failure of its resolution at the call (`getErrorNodeForCallNode`:
+    /// the callee, or a member callee's name, where an argument is left
+    /// out or no overload matches; TS2554, TS2769, TS2349), or at an
+    /// argument it rejects (TS2345, or the one argument too many of
+    /// TS2554). An error at an argument or a callee the checker typed with
+    /// its error type is that expression's own, and the call matched (the
+    /// error type is assignable to anything). The pin types such a call by
+    /// a candidate it picks for the failure
+    /// (`getCandidateForOverloadFailure`); also at its type arguments. (Arguments too many, which the
+    /// pin reports across them, are a call of another arity: the
+    /// lowering's own arity checks refuse it, and the error covers that.)
+    fn matched_no_signature(&self, node: Node) -> Step<bool> {
+        let ast = self.ast;
+        let callee = skip_parentheses(ast, node.expression(ast));
+        let at_callee = if callee.kind(ast) == SyntaxKind::PropertyAccessExpression {
+            self.is_reported_at(callee.name(ast))?
+        } else {
+            false
+        };
+        // (A callee the checker typed with its error type makes the call
+        // one of that type too, `resolveErrorCall`: a placeholder before.)
+        if at_callee || self.is_reported_at(callee)? {
+            return Ok(true);
+        }
+        for argument in node.arguments(ast).iter() {
+            if self.is_reported_at(argument)? && !self.is_error_typed(argument) {
+                return Ok(true);
+            }
+        }
+        // Type arguments of another count, reported across them (TS2558),
+        // or one that does not satisfy its bound (TS2344).
+        let type_arguments = node.type_arguments(ast);
+        if let (Some(first), Some(last)) =
+            (type_arguments.iter().next(), type_arguments.iter().last())
+        {
+            let start = self.token_start(first);
+            let span = self.files().span(self.root, start, last.end(ast))?;
+            if self.covering().is_within(span) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether an error is reported at exactly `node`.
+    fn is_reported_at(&self, node: Node) -> Step<bool> {
+        Ok(self.covering().has_errors() && self.covering().is_at(self.span(node)?))
+    }
+
+    /// Whether an error is reported at `node` or a parenthesized
+    /// expression inside it, down to the first that is none.
+    fn is_reported_at_parentheses(&self, mut node: Node) -> Step<bool> {
+        if !self.covering().has_errors() {
+            return Ok(false);
+        }
+        while node.kind(self.ast) == SyntaxKind::ParenthesizedExpression {
+            if self.is_reported_at(node)? {
+                return Ok(true);
+            }
+            node = node.expression(self.ast);
+        }
+        Ok(false)
     }
 
     fn lower_expression_kind(&mut self, node: Node) -> Step<(ExprId, Type)> {
@@ -71,7 +337,7 @@ impl Lowerer<'_, '_> {
             SyntaxKind::NonNullExpression => self.lower_non_null(node)?,
             SyntaxKind::CallExpression => self.lower_call(node)?,
             SyntaxKind::PropertyAccessExpression => self.lower_property_access(node)?,
-            _ => return Err(self.refuse_kind(node)),
+            _ => return Err(self.refuse_syntax_kind(node)),
         };
         let id = self.push_expr(kind, span, ty.clone())?;
         Ok((id, ty))
@@ -188,7 +454,8 @@ impl Lowerer<'_, '_> {
             SyntaxKind::PlusToken => UnOp::Pos,
             SyntaxKind::TildeToken => UnOp::BitNot,
             SyntaxKind::ExclamationToken => UnOp::Not,
-            _ => return Err(self.refuse_kind(node)),
+            // `++` and `--` wait for INT-020, whatever the operand.
+            _ => return Err(self.refuse_syntax_kind(node)),
         };
         let operand_node = node.operand(ast);
         let (operand, operand_ty) = self.lower_expression(operand_node)?;
@@ -220,9 +487,34 @@ impl Lowerer<'_, '_> {
     pub(super) fn read_type(&mut self, node: Node, ty: Type) -> Step<Type> {
         let ty = match ty {
             Type::AliasRef { .. } => self.recorded_type(node)?,
+            // A placeholder (INT-026): the type the checker gave the
+            // expression, through its error recovery where it has one (a
+            // failed call's candidate), which is what the pin's operator
+            // read; where it has no lowering, `Error`. An operator's
+            // refusal is then the error's only where the error made it.
+            Type::Error => self.recovered_type(node)?,
             other => other,
         };
         Ok(operand_reading(&ty))
+    }
+
+    /// The checker's type of the expression `node` lowered without a
+    /// refusal of its own: `Error` where it has no lowering.
+    fn recovered_type(&mut self, node: Node) -> Step<Type> {
+        let node = skip_parentheses(self.ast, node);
+        let Some(facts) = self.checker.typed_facts().expression(node).copied() else {
+            return Ok(Type::Error);
+        };
+        match self.lower_type(facts.ty) {
+            Ok(Some(ty)) => Ok(ty),
+            Ok(None) => Ok(Type::Error),
+            Err(exceeded) => {
+                let span = self.span(node)?;
+                Err(super::script::Stop::Failed(
+                    exceeded.into_failure(Some(span)),
+                ))
+            }
+        }
     }
 
     /// The operators of the subset: arithmetic and bitwise ones on
@@ -246,8 +538,10 @@ impl Lowerer<'_, '_> {
             return self.lower_typeof_comparison(node, comparison);
         }
         let Some((op, operands)) = binary_op(token) else {
+            // An operator the lowering does not take, whatever its
+            // operands: refused for its syntax.
             let construct = format!("the operator `{}`", token_to_string(token));
-            return Err(self.refuse(node, &construct));
+            return Err(self.refuse_syntax(node, &construct));
         };
         let (left, right) = (node.left(ast), node.right(ast));
         let (lhs, left_ty) = self.lower_expression(left)?;
@@ -283,7 +577,7 @@ impl Lowerer<'_, '_> {
         let ast = self.ast;
         let callee = node.expression(ast);
         if node.question_dot_token(ast).is_some() {
-            return Err(self.refuse(node, "an optional call"));
+            return Err(self.refuse_syntax(node, "an optional call"));
         }
         match callee.kind(ast) {
             SyntaxKind::Identifier => {}
@@ -394,9 +688,10 @@ impl Lowerer<'_, '_> {
     /// binds, with its declared type, which is what a write is checked
     /// against (the checker narrows no target), and its name.
     pub(super) fn assignment_target(&mut self, node: Node) -> Step<(Assigned, Ident)> {
-        // A defence: `reference` refuses any other target with the same error.
+        // A write of a member or an element waits for INT-019, whatever
+        // the target: refused for its syntax.
         if node.kind(self.ast) != SyntaxKind::Identifier {
-            return Err(self.refuse_kind(node));
+            return Err(self.refuse_syntax_kind(node));
         }
         let assigned = match self.reference(node)? {
             Binding::Local(ty, _) => Assigned::Local(ty),

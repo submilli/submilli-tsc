@@ -7,7 +7,9 @@
 //!   in their arena, and no node has two parents, so a walk of the tree
 //!   ends and visits each node once;
 //! - each node is of a kind the lowering produces, in the form it
-//!   produces it: `null` and `undefined` are of their own types; a cast
+//!   produces it: `null` and `undefined` are of their own types, but for
+//!   the placeholder of what an error covers, `null` typed `Error`, in a
+//!   tree with errors only (INT-026); a cast
 //!   is a view through a bound; an optional chain is
 //!   a property read through one, of the chain's type; an array is the
 //!   packed rest arguments, the last argument of a call of a function or
@@ -118,7 +120,11 @@ struct Callee {
 /// # Errors
 ///
 /// An internal failure naming the first defect found.
-pub(super) fn validate(typed_ast: &TypedAst, externals: &Externals) -> Result<(), CompilerFailure> {
+pub(super) fn validate(
+    typed_ast: &TypedAst,
+    externals: &Externals,
+    with_errors: bool,
+) -> Result<(), CompilerFailure> {
     let globals: BTreeSet<&MangledName> = typed_ast
         .globals
         .iter()
@@ -155,6 +161,7 @@ pub(super) fn validate(typed_ast: &TypedAst, externals: &Externals) -> Result<()
         loops: 0,
         in_function: false,
         depth: 0,
+        with_errors,
     };
     for global in &typed_ast.globals {
         validator.shaped(&global.ty, "a declaration's type has no shape")?;
@@ -627,6 +634,9 @@ struct Validator<'t> {
     in_function: bool,
     /// The recursion of the walk; the lowering bounds the tree's height.
     depth: u32,
+    /// Whether the tree comes with errors, so that a placeholder may be in
+    /// it (INT-026).
+    with_errors: bool,
 }
 
 impl<'t> Validator<'t> {
@@ -824,7 +834,14 @@ impl<'t> Validator<'t> {
                     TypedExprKind::Null => Type::Null,
                     _ => Type::Undefined,
                 };
-                if expression.ty != own {
+                // The placeholder of what an error covers (INT-026),
+                // upstream's own form: in a tree with errors only.
+                let placeholder =
+                    matches!(expression.kind, TypedExprKind::Null) && expression.ty == Type::Error;
+                if placeholder && !self.with_errors {
+                    return Err(invalid("a placeholder is in a tree without errors"));
+                }
+                if expression.ty != own && !placeholder {
                     return Err(invalid("`null` or `undefined` is not of its own type"));
                 }
             }

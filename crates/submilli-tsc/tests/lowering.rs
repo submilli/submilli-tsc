@@ -32,11 +32,15 @@ fn lowered(source: &str) -> TypedAst {
     typed_ast
 }
 
-/// The diagnostics of `source`, which must not lower.
+/// The diagnostics of `source`, which must not compile: an error among
+/// them, with the whole tree (INT-026).
 fn refused(source: &str) -> Vec<Diagnostic> {
-    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
-    assert!(typed_ast.functions.is_empty() && typed_ast.globals.is_empty());
-    assert!(!diagnostics.is_empty());
+    let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.severity == Severity::Error)
+    );
     diagnostics
 }
 

@@ -817,13 +817,20 @@ fn script_types_named(script: &ScriptTypes, entry: &TypeSymbol) -> Vec<usize> {
     let mut roots: Vec<&Type> = Vec::new();
     match &entry.kind {
         TypeKind::Interface {
+            extends,
             generics,
             methods,
             properties,
             index,
-            ..
+            more_indexes,
+            dispatch: _,
+            doc: _,
         } => {
             push_generics(generics, &mut roots);
+            // Its bases (CD-005) and every index signature (CD-013) name
+            // declarations too: one that extends a refused interface is
+            // refused after it (INT-026 validates a tree with refusals).
+            roots.extend(extends);
             for method in methods.values() {
                 push_generics(&method.generics, &mut roots);
                 roots.extend(method.params.iter().map(|param| &param.ty));
@@ -833,7 +840,7 @@ fn script_types_named(script: &ScriptTypes, entry: &TypeSymbol) -> Vec<usize> {
                 }
             }
             roots.extend(properties.values().map(|property| &property.ty));
-            if let Some(index) = index {
+            for index in submilli_front_end::stored_index_signatures(index, more_indexes) {
                 roots.push(&index.key);
                 roots.push(&index.value);
             }
@@ -1186,10 +1193,17 @@ impl Lowerer<'_, '_> {
         }
         self.left_to_aliases.clear();
         self.unkept_outside.clear();
-        self.typed_ast
-            .types
-            .extend(declarations.into_iter().flatten());
         self.spread_refusals(script);
+        // A declaration refused after it was built, for one it names, is
+        // no declaration of the tree, which comes back with its refusals
+        // too (INT-026).
+        self.typed_ast.types.extend(
+            declarations
+                .into_iter()
+                .zip(script.types())
+                .filter(|(_, script_type)| !script_type.is_refused())
+                .filter_map(|(declaration, _)| declaration),
+        );
         self.forget_refused_types(script);
         Ok(())
     }
@@ -1231,8 +1245,51 @@ impl Lowerer<'_, '_> {
                     rooted_elsewhere: self.rooted_elsewhere().saturating_sub(rooted_before),
                 }))
             }
+            // An error reported before the lowering covers it: that error
+            // is its root (INT-026); what of it the build refuses for its
+            // syntax is reported beside.
+            Err(Stop::Covered) => {
+                self.report_in_left_out_type(script_type.declaration)?;
+                Ok(Some(Refusal {
+                    script_type,
+                    index,
+                    rooted: true,
+                    left_to: std::mem::take(&mut self.left_to_aliases),
+                    rooted_elsewhere: self.rooted_elsewhere().saturating_sub(rooted_before),
+                }))
+            }
             Err(Stop::Failed(failure)) => Err(failure),
         }
+    }
+
+    /// What of the type declaration `declaration`, left out as covered,
+    /// `build_interface` refuses for its syntax: a member of a kind it does
+    /// not take (a construct signature, an accessor) or of a computed name.
+    fn report_in_left_out_type(&mut self, declaration: Node) -> Result<(), CompilerFailure> {
+        let ast = self.ast;
+        if declaration.kind(ast) != SyntaxKind::InterfaceDeclaration {
+            return Ok(());
+        }
+        for member in declaration.members(ast).iter() {
+            let refused = match member.kind(ast) {
+                SyntaxKind::PropertySignature | SyntaxKind::MethodSignature => {
+                    self.declared_member_name(member).is_none()
+                }
+                SyntaxKind::CallSignature | SyntaxKind::IndexSignature => false,
+                _ => true,
+            };
+            if refused {
+                match self.report_unlowered(member, &super::kind_phrase(member.kind(ast))) {
+                    Ok(()) => {}
+                    Err(Stop::Failed(failure)) => return Err(failure),
+                    // A defence: a report refuses nothing.
+                    Err(Stop::Refused | Stop::Covered) => {
+                        return Err(internal("the search of a type left out was refused"));
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Marks each kept lowering of a type that names a refused declaration
@@ -1366,7 +1423,7 @@ impl Lowerer<'_, '_> {
             ModifierFlags::NONE
         };
         if !(flags & !allowed).is_empty() {
-            return Err(self.refuse_kind(declaration));
+            return Err(self.refuse_syntax_kind(declaration));
         }
         if script_type.merged {
             let construct = format!("the merged declarations of `{}`", script_type.name);
@@ -1459,7 +1516,7 @@ impl Lowerer<'_, '_> {
             match member.kind(ast) {
                 SyntaxKind::PropertySignature => {
                     let Some(name) = self.declared_member_name(member) else {
-                        return Err(self.refuse_kind(member));
+                        return Err(self.refuse_syntax_kind(member));
                     };
                     if name == CALL_MEMBER {
                         return Err(self.refuse_call_member_name(member, script_type));
@@ -1501,7 +1558,7 @@ impl Lowerer<'_, '_> {
                         CALL_MEMBER.to_string()
                     } else {
                         let Some(name) = self.declared_member_name(member) else {
-                            return Err(self.refuse_kind(member));
+                            return Err(self.refuse_syntax_kind(member));
                         };
                         if name == CALL_MEMBER {
                             return Err(self.refuse_call_member_name(member, script_type));
@@ -1530,8 +1587,8 @@ impl Lowerer<'_, '_> {
                     first_index.get_or_insert(member);
                 }
                 // A construct signature (CD-008's class values) and an
-                // accessor.
-                _ => return Err(self.refuse_kind(member)),
+                // accessor, whatever their types.
+                _ => return Err(self.refuse_syntax_kind(member)),
             }
         }
         // The members TypeScript's checker resolves beside the own ones
@@ -1987,7 +2044,7 @@ impl Lowerer<'_, '_> {
         for parameter in member.parameters(ast).iter() {
             let parameter_name = parameter.name(ast);
             if parameter_name.kind(ast) != SyntaxKind::Identifier {
-                return Err(self.refuse_kind(parameter));
+                return Err(self.refuse_syntax_kind(parameter));
             }
             let optional =
                 parameter.question_token(ast).is_some() || parameter.initializer(ast).is_some();

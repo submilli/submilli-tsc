@@ -34,11 +34,16 @@ parsed file belongs to its program's `Ast`, which is not `Send` (D-093);
 `imports` gives each non-relative specifier once in source order. Its check
 infers against the request's declarations through `typechecker::infer`
 (`infer` to `infer_package_checked`, the phase entry points below the
-trait, with the engine's names, D-226) and returns the `TypedAst` of a
-program without errors, or `Err` with its diagnostics: Submilli's rules and
-the classification of imports are the engine's (D-225). A package is not
-lowered before INT-007, so `check_package` returns its TypeScript
-diagnostics or the lowering error of a package. Each step runs on a compile
+trait, with the engine's names, D-226) and returns the `TypedAst` with
+every diagnostic, errors included (INT-026, D-235): the tree of a program
+with errors is whole, its placeholders (`null` typed `Error`) where the
+checker typed through its error recovery or a construct was refused, and
+unfit to compile; `Err` only for a syntax error, a limit or an internal
+failure. Submilli's rules and the classification of imports are the
+engine's (D-225). A package is not
+lowered before INT-007, so `check_package` returns `Err` with its
+TypeScript diagnostics and, beside them, the lowering errors of its
+statements, or of the package when it has none. Each step runs on a compile
 thread of `COMPILE_STACK_BYTES` behind the one `catch_unwind`
 (`compile_thread`, D-091), whose failures are `CompilerFailure::Unavailable`
 as upstream's. `front_end` makes one `Program` of the caller's
@@ -97,7 +102,12 @@ Every read has the type the checker gives it: where TypeScript's
 narrowing does not hold at run time, the case is a `Proposed` row for the
 operator (`narrowing-across-calls`, `coalesce-condition-narrowing`), no
 rule of the lowering. What it cannot express yet is an STC0025 error at
-the construct (D-154, D-157); a package's statements wait for INT-007. The tree is tested on its own (D-167): the
+the construct (D-154, D-157), whose place is a placeholder; a package's
+statements wait for INT-007. A program with errors is lowered too
+(`covering`, INT-026, D-235): what an error covers is a placeholder or
+refused with no error of its own, so the lowering adds no diagnostic to
+the check's, and a construct refused for its syntax alone is reported
+beside them. The tree is tested on its own (D-167): the
 parity crate hands it to upstream's back end (`capture`, `desugar`,
 `codegen`) and runs the module, which must give the result each script
 states; it is not compared with what upstream's front end would build.
