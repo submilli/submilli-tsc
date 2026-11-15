@@ -341,6 +341,10 @@ from current output.
   a PRF, INT or DIA issue beyond what it needs.
 - Defects outside the issue go to `docs/issues.md` with a repro and the pin's
   result.
+- Never open an issue, comment or pull request on microsoft/TypeScript or
+  microsoft/typescript-go (the operator, 2026-11-15). A defect of TypeScript
+  itself is recorded in this repository only: its `docs/divergences.md` row and
+  `docs/issues.md`.
 - Preserve unrelated user changes; never rewrite history; never push; no
   branches or worktrees, only `main`.
 
