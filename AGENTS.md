@@ -312,11 +312,30 @@ lowers and tests is minor: it is recorded the same way, and calls for no
 sweep of the library (D-195). In the lowering, work or memory that grows
 faster than the source but ends (a type, a name or a declaration written
 out at each use) is no finding until HRD-002 (D-204); a hang, a stack
-overflow or a panic stays major. Everything else is minor.
+overflow or a panic stays major. A `not-lowered` refusal (STC0025) whose
+owner is missing or wrong is minor: it gets its owner before the issue is
+done (D-259). Everything else is minor.
 
 Rounds: one full round; fix every valid finding; after a major finding, one
 more full round with fresh reviewers, otherwise the same reviewers run the
-light fix check (`fix-check.md`) on the fix diff. No round cap. If findings
+light fix check (`fix-check.md`) on the fix diff.
+
+The behavior perspective has at most two full rounds per issue until INT-028
+(TypeScript conformance on the `TypedAst`) lands (the operator, D-259). After
+its second full round, a behavior finding starts no new full round:
+- it is fixed, and the behavior fix check confirms the fix, if it is an
+  unrecorded divergence, decision or exclusion, an unsound `submilli`
+  acceptance, a lowering that does not mean what the program means in
+  TypeScript (a wrong result, order or type), or a test that states the back
+  end's wrong result;
+- any other behavior finding (a construct refused that TypeScript accepts, a
+  missing case) is fixed if small, otherwise recorded in `docs/issues.md`
+  with its program, TypeScript's result and an owner row (a later row whose
+  area it is, or a new one in `docs/plan.md`). This is the operator's
+  exception to "do not shrink acceptance" for such findings.
+
+The rust perspective has no cap: after a rust major, one more full round with
+a fresh `rust.md` reviewer. If findings
 recur, re-audit the cause before another round. After three full rounds on
 one issue, decide again (continue, split, redesign) and record it; that is a
 decision, not a stop. A disputed finding goes back to its reviewer with

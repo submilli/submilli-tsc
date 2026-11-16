@@ -44,7 +44,9 @@ Check, in this order:
 2. Language (D-173): TypeScript at the pin is the target. A rejection or
    relaxation TypeScript does not make, without an operator decision (an
    O-row of docs/divergences.md), is major, unless it is a planned
-   `not-lowered` refusal owned by a plan issue. A reason taken from the
+   `not-lowered` refusal owned by a plan issue. A planned refusal whose
+   owner is missing or wrong is minor: name the owner it should have
+   (D-259). A reason taken from the
    runtime's spec or upstream's code is no reason, and neither is the back
    end (D-190): a refusal, rule or rewrite added because upstream's back end
    rejects or misruns a TypeScript program is major. A submilli acceptance

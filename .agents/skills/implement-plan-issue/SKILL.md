@@ -194,7 +194,21 @@ closes only when withdrawn or fixed.
 - After a round with only minor findings or none: the same reviewers run
   `reviewers/fix-check.md` over the fix diff.
 
-No round cap. Recurring findings mean the cause was not found: re-audit
+Behavior cap (the operator, D-259; until INT-028 lands): `behavior.md` runs
+at most two full rounds per issue. From then on:
+- A behavior finding that must be fixed is fixed, and the behavior
+  reviewer's fix check confirms it. These are: an unrecorded divergence,
+  decision or exclusion; an unsound `submilli` acceptance; a lowering that
+  does not mean what the program means in TypeScript; a test that states the
+  back end's wrong result.
+- Any other behavior finding is fixed if small, or recorded in
+  `docs/issues.md` with its program, TypeScript's result and an owner row.
+- A later full round, after a rust major, runs `rust.md` alone with a fresh
+  reviewer.
+
+A `not-lowered` refusal whose owner is missing or wrong is minor (D-259).
+
+The rust perspective has no round cap. Recurring findings mean the cause was not found: re-audit
 before the next round. After three full rounds on one issue, decide again
 (continue, split, redesign) and record the decision; then continue. Keep the
 work item current: per round, counts and one line per finding with its fix.
