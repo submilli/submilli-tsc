@@ -131,9 +131,11 @@ verified external blocker.
 
 ## 5. Gates and the change-map audit
 
-Gate cadence (the operator, D-241): the full gates and the workspace-wide
-`cargo test` run at two points only, here before `Review` and in §7 after
-the final review round. During the work and between review rounds, run
+Gate cadence (the operator, D-241): the full gates run at two points only,
+here before `Review` and in §7 after the final review round. Their `test`
+stage is the workspace-wide `cargo test` (release); do not run it again
+separately, and not in a debug build, whose stack overflows and time bounds
+are I-166's. During the work and between review rounds, run
 only what the change affects: single stages (`scripts/check.sh --only
 <stages>`), `cargo test -p <crate>`, one test target or a name filter.
 
@@ -221,8 +223,8 @@ work remains and there is no verified external blocker, go back to it.
 Set the row `Done`; promote every `Planned` row whose dependencies are now all
 `Done` to `Ready`; mark the `docs/divergences.md` rows the issue completed;
 complete the work item; run the full gates (`scripts/check.sh`, with
-`--conformance` when the change can move the floor) and the workspace-wide
-`cargo test` once more. If they fail, fix the failure and review the fix
+`--conformance` when the change can move the floor) once more; their `test`
+stage is the workspace-wide `cargo test`. If they fail, fix the failure and review the fix
 before committing: the same reviewers' fix check, or a full round with fresh
 reviewers if the failure is major (D-241). Then commit everything as
 `<ID>: <title>`. Do not push.
