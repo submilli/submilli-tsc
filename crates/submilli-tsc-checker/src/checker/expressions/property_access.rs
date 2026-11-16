@@ -300,6 +300,14 @@ impl<'a> Checker<'a> {
         // assignment target, and the referenced property was declared as a variable, property,
         // accessor, or optional method.
         let assignment_kind = get_assignment_target_kind(self.ast, node);
+        // SUBMILLI INTERVENTION (D-243): the record of a read keeps
+        // `prop_type`, the type the walk below is asked with, so that the
+        // lowering tells a narrowed read (an assignment's target keeps
+        // none); nothing in `pin` mode; Go:
+        // checker/checker.go:getFlowTypeOfAccessExpression
+        if assignment_kind == AssignmentKind::NONE {
+            self.note_access_declared(node, prop_type);
+        }
         if assignment_kind == AssignmentKind::DEFINITE {
             let is_optional =
                 prop.is_some() && self.sym(prop).flags.intersects(SymbolFlags::OPTIONAL);

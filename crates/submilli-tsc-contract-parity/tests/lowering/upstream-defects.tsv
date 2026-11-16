@@ -27,6 +27,8 @@ limits/closure-arity/a later parameter's type	SUB-2254	codegen	closure signature
 106_wide_function_value.ts	SUB-2254	codegen	closure signature has 256 parameter slots; the maximum is 255
 107_wide_function_type.ts	SUB-2254	codegen	closure signature has 256 parameter slots; the maximum is 255
 108_json_key_order.ts	SUB-2168	result	0	{"a":[1,2],"b":1}\n
+215_object_literal_key_order.ts	SUB-2168	result	0	{"a":2,"b":1}\n
+219_array_append_by_index.ts	SUB-2339	throws	RangeError: index 1 is out of range for `xs` (length 1); use `xs.push(value)` to append instead	(nothing)
 limits/module-limits/a host function's parameters	SUB-2253	codegen	takes 1001 WebAssembly parameters, more than the 1000 a function may have
 116_to_string_not_callable.ts	SUB-1741	result	[object Object]	(nothing)
 callers/console at a method interface	SUB-2114	throws	TypeError: Member is not callable	(nothing)

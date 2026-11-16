@@ -372,11 +372,10 @@ fn the_entry_points_need_no_big_stack_from_their_caller() {
         .unwrap()
         .join()
         .unwrap();
-    // The array is no construct of the lowering's yet: its error, with the
-    // whole tree (INT-026).
+    // The array lowers (INT-019), on the compile thread's stack.
     let checked = result.unwrap();
     no_panic(&checked);
-    assert_eq!(checked.len(), 1);
+    assert_eq!(checked.len(), 0);
 }
 
 #[test]

@@ -79,7 +79,9 @@ impl Lowerer<'_, '_> {
     /// (`NullishCoalesce`: "`union(strip_null(lhs.ty), rhs.ty)`"), so the
     /// expression is lowered as its left operand, the node there is
     /// with its own span: what the expression evaluates to wherever its
-    /// types hold.
+    /// types hold. A `??` or `||` whose left operand is a read that may
+    /// find no value keeps its right operand whatever the read's type says
+    /// (row `missing-value`, D-228, D-243; [`Self::may_find_no_value`]).
     pub(super) fn sole_left_operand(&mut self, node: Node) -> Option<Node> {
         let ast = self.ast;
         if node.kind(ast) != SyntaxKind::BinaryExpression {
@@ -92,12 +94,37 @@ impl Lowerer<'_, '_> {
             _ => return None,
         };
         let left = node.left(ast);
+        // A missing value is nullish and falsy: a `??` or `||` takes its
+        // right operand then (row `missing-value`).
+        if (may_take_right == TypeFacts::EQ_UNDEFINED_OR_NULL || may_take_right == TypeFacts::FALSY)
+            && self.may_find_no_value(left)
+        {
+            return None;
+        }
         let left_ty = self
             .checker
             .typed_facts()
             .expression(left)
             .map(|facts| facts.ty)?;
         (!self.checker.has_type_facts(left_ty, may_take_right)).then_some(left)
+    }
+
+    /// Whether the read `node` (in parentheses or not) may find no value:
+    /// an element or a property read through an index signature, which
+    /// the checker resolved to no property (TypeScript's criterion, where
+    /// `noUncheckedIndexedAccess` adds `undefined` to a read,
+    /// `getPropertyTypeForIndexType`): an element of an array, a string,
+    /// a tuple at a key that names no element, or a key of a `Record`.
+    fn may_find_no_value(&self, node: Node) -> bool {
+        let node = super::expressions::skip_parentheses(self.ast, node);
+        matches!(
+            node.kind(self.ast),
+            SyntaxKind::ElementAccessExpression | SyntaxKind::PropertyAccessExpression
+        ) && self
+            .checker
+            .typed_facts()
+            .expression(node)
+            .is_some_and(|facts| facts.symbol.is_none())
     }
 
     /// `a ?? b`: a `NullishCoalesce`, of the type the checker gave it.

@@ -1078,7 +1078,9 @@ fixes an entry removes it in the same change. IDs are never reused.
   `done` before `value` until `3f7ba121` (scripts
   `127_iterator_result_key_order.ts` and
   `142_union_of_interface_instances.ts`), which keeps JavaScript's order
-  (INT-029's re-pin, D-240): both left the ledger.
+  (INT-029's re-pin, D-240): both left the ledger. An object literal
+  (INT-019): `215_object_literal_key_order.ts`, in the ledger (the run
+  prints `{"a":2,"b":1}` for `{ b: 1, a: 2 }`), SUB-2168's own case.
 
 ## I-091 — Specifiers of a long module name cost its length each in the checker
 
@@ -1360,7 +1362,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   number { return x.length; }` with `f("abc")` stopped with `cast
   failure` at the view's cast (JavaScript: `3`). Since round 10 that
   member read is refused before the view (the member of an object type
-  is the object's own, INT-019), so no test of this issue reaches the
+  is the object's own, INT-030 since D-242), so no test of this issue reaches the
   site; SUB-2263's fix covers it.
 
 ## I-106 — Upstream note: a `main` that returns a union of number literals does not load
@@ -2031,4 +2033,84 @@ fixes an entry removes it in the same change. IDs are never reused.
   result, `lowering::sweep_tests`).
 - Owner: INT-021 (functions as values), which decides both with the
   `absent-globals` row.
+
+
+## I-148 — A nested object literal's types are written out at each level
+
+- Program: `const v = { a: { a: { … 1 … } } };`, `n` levels (found by
+  INT-019, 2026-11-15, measured on this Mac in a release build of the
+  lowering alone): 100 levels 105 MB, 200 levels 357 MB, 400 levels
+  1,357 MB resident, under a second each; past 512 levels the type is
+  past the contract's depth and the compile fails at once with that
+  limit.
+- Cause: each level is an expression of its own type, which holds every
+  type below it; the tree keeps each expression's type, each field
+  origin's type, its runtime test and its shape as copies (`Type` has no
+  sharing). Upstream's own front end builds the same copies.
+- Owner: HRD-002, which bounds the lowering's copies (D-204: such growth
+  that ends is no finding until then). The same holds for a read of a
+  member of a wide object type at many uses (`o.p` of a 20,000-field
+  literal, 20,000 times).
+- Also a single spread (review round 2): each field origin of a spread
+  names its source's whole layout (`source_ty`, the contract's form), so
+  a spread of an `n`-field object writes `n` layouts of `n` fields: four
+  spreads of a 2,000-field type reached 1.5 GB resident, 5,000 fields
+  past 9 GB.
+
+## I-149 — An object literal's `__proto__` property sets the prototype
+
+- Program: `const p = { __proto__: { a: 1 }, b: 2 }; JSON.stringify(p)` (or
+  `"__proto__": …`), found by INT-019's review, round 1 (2026-11-16).
+- JavaScript: `{"b":2}`: a `__proto__` property written by name (not
+  computed) sets the object's prototype, and is no own property.
+  TypeScript types it as a property.
+- Here: STC0025 "a `__proto__` property" (`lowering/literals.rs`): the
+  contract has no prototype, and an own field `__proto__` would print as
+  one. A computed `["__proto__"]` is an own property, and lowers.
+- Owner: INT-030, which decides between a contract proposal (a literal
+  with a prototype) and a recorded refusal.
+
+## I-150 — Upstream note: an index write at an array's length throws
+
+- Program: `const xs: number[] = []; xs.push(1); xs[1] = 2; return
+  xs.length;` (found by INT-019's review, round 1, 2026-11-16, through
+  upstream's back end at `3f7ba121`).
+- JavaScript: `2`: a write at the length appends.
+- The back end: `RangeError: index 1 is out of range for \`xs\` (length
+  1); use \`xs.push(value)\` to append instead`.
+- Proposed fix (a runtime change): a write at exactly `length` appends, as
+  `push` does; one past it may keep its error (row `array-out-of-range`).
+- Upstream issue: SUB-2339. Records: row `array-index-append` (§12);
+  parity script `tests/lowering/219_array_append_by_index.ts`, in the
+  ledger.
+
+## I-151 — A spread of an unresolved name types the literal `any`, and reads of it cascade
+
+- Program: `const o = { ...alsoNope }; o.q; o.b = 1;` (found by INT-019's
+  review, round 1, 2026-11-16; the base has the read's cascade too).
+- TypeScript: TS2304 at `alsoNope`; the spread of its error type gives the
+  literal plain `any`, not the error type.
+- Here: beside TS2304, STC0025 "a `PropertyAccessExpression`" at `o.q` and
+  "the write of `o.b`": a read of an `any` that is not the checker's error
+  type is no placeholder (D-235's residual cascade of a type TypeScript's
+  recovery gives).
+- Owner: INT-028 (TypeScript conformance on the tree, which counts such
+  cascades) or a later INT-026 follow-up that follows TypeScript's `any`
+  from an error back to its root.
+- Also an array (review round 3): `const es = [...xs.entries()];
+  es[1][0]` gives TS2488 at `xs.entries()` (the prelude's `entries()` is
+  an `Iterator`), and beside it STC0025 "the type `any`" at `es[1]`: the
+  failed spread makes the literal `any[]`.
+
+## I-152 — An operator on the `any` of an error cascades
+
+- Program: `function f(a: number, b: string | number, c: string | number):
+  number { return a + b + c - 5; }` (found by INT-019's review, round 2,
+  2026-11-16; the base has it too).
+- TypeScript: TS2365 at the first `+`; the checker types `a + b` as `any`,
+  not its error type.
+- Here: beside TS2365, STC0025 "the operator `-` on `any` and `5`": an
+  operand of an `any` that is not the error type is no placeholder (D-235's
+  residual cascade, as I-151).
+- Owner: as I-151.
 

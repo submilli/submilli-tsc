@@ -975,12 +975,14 @@ fn merged_enums_are_refused_and_a_refused_enums_reads_are_no_error() {
 
 #[test]
 fn an_enums_string_named_member_is_its_name() {
-    let source = "enum E {\n  'a-b' = 3,\n}\nfunction f(): number {\n  const x = E['a-b'];\n  return 1;\n}\n";
-    // A member read by an element access is INT-019's.
-    assert_eq!(
-        refused(source),
-        [not_lowered("an `ElementAccessExpression`")]
+    // A member read by an element access of a literal key (INT-019).
+    let typed_ast = lowered(
+        "enum E {\n  'a-b' = 3,\n}\nfunction f(): number {\n  const x = E['a-b'];\n  return x;\n}\n",
     );
+    assert!((0..typed_ast.exprs_len()).any(|index| matches!(
+        &typed_ast.try_expr(submilli_front_end::ExprId(u32::try_from(index).unwrap())).unwrap().kind,
+        TypedExprKind::NumberEnumMember { variant, value, .. } if variant.name == "a-b" && *value == 3.0
+    )));
     let typed_ast = lowered("enum E {\n  'a-b' = 3,\n}\nfunction f(e: E): void {}\n");
     let TypedTypeDecl::NumberEnum(e) = declaration(&typed_ast, "E") else {
         panic!();

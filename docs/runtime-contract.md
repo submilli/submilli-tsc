@@ -2875,7 +2875,7 @@ TypeScript's `Array<string>`. What stays `not-lowered`: a generic function
 type, a value of one and `InstantiateFunction`, a generic closure, a
 generic method's or a generic call signature's function type in a runtime
 test (INT-021); `switch` and its `unmatched` (INT-022); a construct
-signature and `new` (INT-019, row `construct-signatures`); `BigInt.fromString`
+signature and `new` (INT-030, D-242, row `construct-signatures`); `BigInt.fromString`
 (INT-020); and a call of `Array#flat`, which the prelude declares generic
 since SUB-2203 (`flat<A, D extends number>`), so that a call of it is a
 call of a generic method of the global scope (INT-021), where it lowered as

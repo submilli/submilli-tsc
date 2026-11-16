@@ -338,6 +338,102 @@ fn nested_sole_left_operand(k: usize) -> String {
 /// what one size more gives.
 type Limit<'a> = (&'a str, fn(usize) -> String, usize, &'a str);
 
+/// A field of an object literal below `k` additions: the read, the
+/// literal, the field's origin (a level of the contract's measure that no
+/// node stands for) and its value, `k + 6` levels (INT-019).
+fn nested_object_literal(k: usize) -> String {
+    nested_after("function f(): number", "", k, "{ v: 7 }.v", "f()", "7")
+}
+
+/// A field of an object literal with a spread below `k` additions: the
+/// read, the literal, the property's own source, its field's origin and
+/// its value, `k + 7` levels.
+fn nested_spread_source(k: usize) -> String {
+    nested_after(
+        "function f(e: {}): number",
+        "",
+        k,
+        "{ ...e, v: 7 }.v",
+        "f({})",
+        "7",
+    )
+}
+
+/// A value two optional spreads keep as their field's fallback, below `k`
+/// additions: the read, the literal, and the value at the end of its
+/// field's chain of three origins, `k + 8` levels.
+fn nested_fallback_chain(k: usize) -> String {
+    nested_after(
+        "function f(m: { v?: number }): number",
+        "",
+        k,
+        "{ v: 7, ...m, ...m }.v",
+        "f({})",
+        "7",
+    )
+}
+
+/// A field that three optional spreads write and nothing ends, read by a
+/// `??`, below `k` additions: the coalescing, the read, the literal, and
+/// its field's chain of three origins, `k + 8` levels.
+fn nested_spread_chain(k: usize) -> String {
+    nested_after(
+        "function f(m: { v?: number }): number",
+        "",
+        k,
+        "({ ...m, ...m, ...m }.v ?? 7)",
+        "f({})",
+        "7",
+    )
+}
+
+/// An element at a key of a string literal type that names a number,
+/// below `k` additions: the read, the index (the key, then the number) and
+/// the key, `k + 5` levels.
+fn nested_named_index(k: usize) -> String {
+    nested_after(
+        "function f(xs: number[]): number",
+        "  const k = \"0\";\n",
+        k,
+        "xs[k]",
+        "f([7])",
+        "7",
+    )
+}
+
+/// An element of a `Record` of number keys below `k` additions: the read,
+/// the key's `ToString` and the key, `k + 5` levels.
+fn nested_property_key(k: usize) -> String {
+    nested_after(
+        "function f(r: Record<number, number>, n: number): number",
+        "",
+        k,
+        "r[n]",
+        "f({ 1: 7 }, 1)",
+        "7",
+    )
+}
+
+/// The length of an array of a string's characters below `k` additions:
+/// the read, the array, the collection by `Array.from` and the string,
+/// `k + 6` levels.
+fn nested_collected_spread(k: usize) -> String {
+    nested_after(
+        "function f(s: string): number",
+        "",
+        k,
+        "[...s].length",
+        "f(\"abcdefg\")",
+        "7",
+    )
+}
+
+/// An element of an array literal below `k` additions: the read, the
+/// array and the element, `k + 5` levels.
+fn nested_array_element(k: usize) -> String {
+    nested_after("function f(): number", "", k, "[7][0]", "f()", "7")
+}
+
 /// What `source` gives past a bound: ours, each error printed.
 fn refused(source: &str) -> Vec<String> {
     let parsed = TscFrontEnd.parse_script(source.to_string(), contract::FileId(0));
@@ -372,7 +468,7 @@ const TYPE_DEPTH: &str = "Limit: type nesting exceeds the compiler limit of 512 
 
 #[test]
 fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
-    let limits: [Limit<'_>; 23] = [
+    let limits: [Limit<'_>; 31] = [
         ("typed height, left-deep", left_chain, 1022, TYPED_HEIGHT),
         (
             "typed height, right-nested",
@@ -475,6 +571,54 @@ fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
             "typed height, an operand TypeScript leaves out",
             nested_sole_left_operand,
             1020,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, an object literal",
+            nested_object_literal,
+            1018,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a property's own source",
+            nested_spread_source,
+            1017,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a chain of spreads' fallbacks",
+            nested_fallback_chain,
+            1016,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a chain of spreads alone",
+            nested_spread_chain,
+            1016,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a key that names a number",
+            nested_named_index,
+            1019,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a key's property name",
+            nested_property_key,
+            1019,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a collected spread",
+            nested_collected_spread,
+            1018,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, an array literal",
+            nested_array_element,
+            1019,
             TYPED_HEIGHT,
         ),
         ("type nodes, shared", typeof_chain, 9, TYPE_NODES),

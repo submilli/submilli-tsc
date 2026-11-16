@@ -44,7 +44,8 @@ use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};
 use submilli_front_end::narrowing::{BindingId, cast_info_for};
 use submilli_front_end::typed_ast::{
     Intrinsic, TypedArrayElement, TypedChainPart, TypedExprKind, TypedInterfaceMember,
-    TypedStmtKind, TypedTypeDecl,
+    TypedObjectFieldOrigin, TypedObjectFieldSource, TypedObjectMember, TypedStmtKind,
+    TypedTypeDecl,
 };
 use submilli_front_end::types::{EnumValue, LiteralF64};
 use submilli_front_end::{
@@ -115,6 +116,9 @@ enum Place {
     Receiver,
     /// The `inner` of a `Narrowed`: the read of its binding.
     NarrowedRead,
+    /// The index of an element read or write: where a key that names a
+    /// number is that number after the key (`EffectThen`, INT-019).
+    ElementIndex,
     /// Any other place.
     Other,
 }
@@ -781,6 +785,26 @@ impl<'t> Validator<'t> {
                 self.global(mangled)?;
                 self.expression(*value, None)?;
             }
+            TypedStmtKind::AssignField {
+                receiver,
+                name,
+                value,
+            } => {
+                self.field_of(*receiver, &name.name)?;
+                self.expression_at(*receiver, None, Place::Receiver)?;
+                self.expression(*value, None)?;
+            }
+            TypedStmtKind::AssignIndex {
+                receiver,
+                index,
+                value,
+                ..
+            } => {
+                self.indexed(*receiver, *index)?;
+                self.expression_at(*receiver, None, Place::Receiver)?;
+                self.expression_at(*index, None, Place::ElementIndex)?;
+                self.expression(*value, None)?;
+            }
             _ => {
                 return Err(invalid(
                     "a statement of a kind the lowering does not produce",
@@ -1027,6 +1051,8 @@ impl<'t> Validator<'t> {
                     Intrinsic::Assert => 2..=2,
                     Intrinsic::JsonParse => 1..=1,
                     Intrinsic::JsonStringify => 1..=3,
+                    // A key's property name (INT-019).
+                    Intrinsic::ToString => 1..=1,
                     _ => return Err(invalid("an intrinsic the lowering does not produce")),
                 };
                 if !params.contains(&args.len()) {
@@ -1048,28 +1074,63 @@ impl<'t> Validator<'t> {
                 self.expression_at(*receiver, Some(id), Place::Receiver)?;
             }
             TypedExprKind::FieldAccess { receiver, name } => {
-                self.field(&name.name)?;
+                self.field_of(*receiver, &name.name)?;
                 self.expression_at(*receiver, Some(id), Place::Receiver)?;
             }
+            TypedExprKind::IndexAccess { receiver, index } => {
+                self.indexed(*receiver, *index)?;
+                self.expression_at(*receiver, Some(id), Place::Receiver)?;
+                self.expression_at(*index, Some(id), Place::ElementIndex)?;
+            }
+            // The packed rest arguments of a call into the global scope
+            // (`Place::RestArgument`), or an array literal of the script
+            // (INT-019): an array of its elements' type, or, with a
+            // spread, a tuple of elements of the type `unknown`.
             TypedExprKind::ArrayLiteral {
                 elements,
                 element_ty,
             } => {
-                if place != Place::RestArgument {
-                    return Err(invalid(
-                        "an array literal is no packed rest argument of a call",
-                    ));
-                }
-                if !matches!(&expression.ty, Type::Array(element) if **element == *element_ty) {
+                let spreads = elements
+                    .iter()
+                    .any(|element| matches!(element, TypedArrayElement::Spread(_)));
+                let typed = match &expression.ty {
+                    Type::Array(element) => **element == *element_ty,
+                    Type::Tuple(_) => spreads && *element_ty == Type::Unknown,
+                    _ => false,
+                };
+                if !typed {
                     return Err(invalid(
                         "an array literal is no array of its elements' type",
                     ));
                 }
+                if place == Place::RestArgument && spreads {
+                    return Err(invalid("a packed rest argument holds a spread"));
+                }
                 for element in elements {
-                    let TypedArrayElement::Value(element) = element else {
-                        return Err(invalid("an array element the lowering does not produce"));
-                    };
+                    self.expression(element.expr_id(), Some(id))?;
+                }
+            }
+            TypedExprKind::TupleLiteral {
+                elements,
+                element_types,
+            } => {
+                if !matches!(&expression.ty, Type::Tuple(tuple) if tuple.elements == *element_types)
+                    || elements.len() != element_types.len()
+                {
+                    return Err(invalid(
+                        "a tuple literal is no tuple of its elements' types",
+                    ));
+                }
+                for element in elements {
                     self.expression(*element, Some(id))?;
+                }
+            }
+            TypedExprKind::ObjectLiteral { members, fields } => {
+                self.object_literal(&expression.ty, members, fields)?;
+                for member in members {
+                    for child in member.expressions() {
+                        self.expression(child, Some(id))?;
+                    }
                 }
             }
             // The view of a value through its type parameter's bound: the
@@ -1165,9 +1226,14 @@ impl<'t> Validator<'t> {
             // the operand.
             TypedExprKind::EffectThen { effect, result } => {
                 let value = self.typed_ast.try_expr(*result).map_err(arena)?;
-                if !matches!(value.kind, TypedExprKind::Boolean(false))
-                    || expression.ty != Type::Boolean
-                {
+                let typeof_false = matches!(value.kind, TypedExprKind::Boolean(false))
+                    && expression.ty == Type::Boolean;
+                // An element's index by a key that names a number (INT-019).
+                let named_index = place == Place::ElementIndex
+                    && matches!(value.kind, TypedExprKind::Number(_))
+                    && matches!(expression.ty, Type::NumberLiteral(_))
+                    && value.ty == expression.ty;
+                if !typeof_false && !named_index {
                     return Err(invalid(
                         "a value after an effect is no `false` of a `typeof` test",
                     ));
@@ -1276,11 +1342,23 @@ impl<'t> Validator<'t> {
         args: impl ExactSizeIterator<Item = ExprId> + Clone,
     ) -> Result<(), CompilerFailure> {
         let count = args.len();
+        // The packed rest arguments are an array literal the lowering made:
+        // no argument the call's author wrote (an array literal of the
+        // script's is one since INT-019), which the tree keeps by the
+        // call's span whenever it packs or splices.
+        let span = self.typed_ast.try_expr(call).map_err(arena)?.span;
+        let authored = self
+            .typed_ast
+            .authored_arguments
+            .get(&(span.file.0, span.start, span.end));
         let packed = match args.clone().last() {
-            Some(last) => matches!(
-                self.typed_ast.try_expr(last).map_err(arena)?.kind,
-                TypedExprKind::ArrayLiteral { .. }
-            ),
+            Some(last) => {
+                matches!(
+                    self.typed_ast.try_expr(last).map_err(arena)?.kind,
+                    TypedExprKind::ArrayLiteral { .. }
+                ) && authored
+                    .is_some_and(|authored| !authored.iter().any(|arg| arg.expr_id() == last))
+            }
             None => false,
         };
         let mut taking = arities
@@ -1373,7 +1451,8 @@ impl<'t> Validator<'t> {
         }
     }
 
-    /// The field `name` is a property the lowering read as a field.
+    /// The field `name` is a property the lowering read as a field of an
+    /// interface of the global scope.
     fn field(&self, name: &str) -> Result<(), CompilerFailure> {
         if self.externals.fields.contains(name) {
             Ok(())
@@ -1382,6 +1461,173 @@ impl<'t> Validator<'t> {
                 "a field read names no property of the global scope",
             ))
         }
+    }
+
+    /// The field `name` of the value `receiver` is one its object type
+    /// declares or one an index signature of it reads by name (INT-019),
+    /// or a property the lowering read as a field of an interface.
+    fn field_of(&self, receiver: ExprId, name: &str) -> Result<(), CompilerFailure> {
+        let receiver = self.typed_ast.try_expr(receiver).map_err(arena)?;
+        match receiver.ty.peel() {
+            Type::Object {
+                fields,
+                index,
+                more_indexes,
+            } => {
+                if fields.contains_key(name) || index.is_some() || !more_indexes.is_empty() {
+                    Ok(())
+                } else {
+                    Err(invalid(
+                        "a field read names no property of its receiver's type",
+                    ))
+                }
+            }
+            _ => self.field(name),
+        }
+    }
+
+    /// The value `receiver` is read and written by an element
+    /// (`elements::indexing`), at `index`: by its index, a number (or the
+    /// placeholder of what an error covers); by name, a string.
+    fn indexed(&self, receiver: ExprId, index: ExprId) -> Result<(), CompilerFailure> {
+        let receiver = self.typed_ast.try_expr(receiver).map_err(arena)?;
+        let index = self.typed_ast.try_expr(index).map_err(arena)?;
+        let keyed = |accepts: fn(&Type) -> bool| match index.ty.peel() {
+            Type::Union(members) => members.iter().all(accepts),
+            other => accepts(other),
+        };
+        let fits = match super::elements::indexing(&receiver.ty) {
+            Some(super::elements::Indexing::ByElement) => keyed(|ty| {
+                matches!(
+                    ty.peel(),
+                    Type::Number
+                        | Type::NumberLiteral(_)
+                        | Type::NumberEnum { .. }
+                        | Type::Never
+                        | Type::Error
+                )
+            }),
+            Some(super::elements::Indexing::ByName) => keyed(|ty| {
+                matches!(
+                    ty.peel(),
+                    Type::String
+                        | Type::StringLiteral(_)
+                        | Type::TemplateLiteral { .. }
+                        | Type::StringEnum { .. }
+                        | Type::Error
+                )
+            }),
+            None => return Err(invalid("an element read of a value no element is read of")),
+        };
+        if fits {
+            Ok(())
+        } else {
+            Err(invalid(
+                "an element's index is not of the kind its receiver reads",
+            ))
+        }
+    }
+
+    /// The object literal of the type `ty`, of `members` and `fields`, is
+    /// in a form the lowering produces (`literals`): with a computed key,
+    /// of no fields; else of an object type, one field origin per field
+    /// of it in its order, each from a value the literal holds or from
+    /// one of its spreads.
+    fn object_literal(
+        &self,
+        ty: &Type,
+        members: &[TypedObjectMember],
+        fields: &[TypedObjectFieldOrigin],
+    ) -> Result<(), CompilerFailure> {
+        if members
+            .iter()
+            .any(|member| matches!(member, TypedObjectMember::Computed { .. }))
+        {
+            if !fields.is_empty() {
+                return Err(invalid("an object literal of a computed key has fields"));
+            }
+            if !matches!(ty.peel(), Type::Object { .. }) {
+                return Err(invalid("an object literal is of no object type"));
+            }
+            return Ok(());
+        }
+        let Type::Object {
+            fields: declared, ..
+        } = ty.peel()
+        else {
+            return Err(invalid("an object literal is of no object type"));
+        };
+        if declared.len() != fields.len()
+            || declared
+                .iter()
+                .zip(fields)
+                .any(|((name, declared), field)| {
+                    *name != field.name.name
+                        || declared.ty != field.ty
+                        || declared.optional != field.optional
+                })
+        {
+            return Err(invalid(
+                "an object literal's fields are not its type's fields",
+            ));
+        }
+        // The values the literal holds: a member's, or the one value of a
+        // property's own source in a literal with a spread (a one-field
+        // literal at its value's span, which no written literal is).
+        let mut values = BTreeSet::new();
+        let mut spreads = 0usize;
+        for member in members {
+            match member {
+                TypedObjectMember::Value(value) => {
+                    values.insert(*value);
+                }
+                TypedObjectMember::Spread { source, .. } => {
+                    let source = self.typed_ast.try_expr(*source).map_err(arena)?;
+                    match &source.kind {
+                        TypedExprKind::ObjectLiteral { members: inner, .. }
+                            if matches!(
+                                inner.as_slice(),
+                                [TypedObjectMember::Value(value)]
+                                    if self.typed_ast.try_expr(*value).map_err(arena)?.span == source.span
+                            ) =>
+                        {
+                            values.extend(inner.iter().map(|member| member.expr_id()));
+                        }
+                        _ => spreads = spreads.saturating_add(1),
+                    }
+                }
+                TypedObjectMember::Computed { .. } => {}
+            }
+        }
+        for field in fields {
+            let mut next = Some(&field.source);
+            while let Some(source) = next {
+                next = match source {
+                    TypedObjectFieldSource::Literal(value)
+                    | TypedObjectFieldSource::Absent(value) => {
+                        if !values.contains(value) {
+                            return Err(invalid(
+                                "an object literal's field is of no value it holds",
+                            ));
+                        }
+                        None
+                    }
+                    TypedObjectFieldSource::Spread {
+                        source_index,
+                        fallback,
+                        ..
+                    } => {
+                        if *source_index >= spreads {
+                            return Err(invalid(
+                                "an object literal's field is of no spread it holds",
+                            ));
+                        }
+                        fallback.as_deref()
+                    }
+                };
+            }
+        }
+        Ok(())
     }
 
     /// What the method or signature `member` of the interface `iface`

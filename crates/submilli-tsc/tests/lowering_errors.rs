@@ -173,6 +173,110 @@ const CASES: &[(&str, &str, &[&str])] = &[
         "function main(): number {\n  const s = \"abc\";\n  const n: string = s.length;\n  return missing.length;\n}\n",
         &["s.length", "missing.length"],
     ),
+    // Structural values (INT-019).
+    (
+        "object_literal_property_rejected",
+        "function main(): number {\n  const p: { x: number } = { x: \"a\" };\n  return 0;\n}\n",
+        &[],
+    ),
+    (
+        "object_literal_value_unresolved",
+        "function main(): number {\n  const o = { a: missing, b: 1 };\n  return o.b;\n}\n",
+        &["missing"],
+    ),
+    (
+        "object_spread_unresolved",
+        // TypeScript types a spread of its error type as `any`, so the
+        // literal is the placeholder.
+        "function main(): number {\n  const o = { ...nope, a: 1 };\n  return 0;\n}\n",
+        &["{ ...nope, a: 1 }"],
+    ),
+    (
+        "computed_key_unresolved",
+        "function main(): number {\n  const o = { [nope]: 1, b: 2 };\n  return 0;\n}\n",
+        &["nope"],
+    ),
+    (
+        "shorthand_with_a_default",
+        "function main(): number {\n  const a = 1;\n  const o = { a = 2 };\n  return 0;\n}\n",
+        &["{ a = 2 }"],
+    ),
+    (
+        "array_spread_of_no_iterable",
+        "function main(): number {\n  const xs = [0, ...5];\n  return xs.length;\n}\n",
+        &[],
+    ),
+    (
+        "write_target_left_out",
+        "function f(): number {\n  return 1;\n}\nfunction f(): number {\n  ({ r: /a/ }).r.lastIndex = 0;\n  return 0;\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &[],
+    ),
+    (
+        "element_key_searched",
+        "function main(): number {\n  const v = nope[/a/.lastIndex];\n  return 0;\n}\n",
+        &["nope[/a/.lastIndex]"],
+    ),
+    (
+        "computed_key_searched",
+        "function main(): number {\n  const n: number = { [/a/.source]: nope };\n  return 0;\n}\n",
+        &["{ [/a/.source]: nope }"],
+    ),
+    (
+        "array_spread_searched",
+        "function main(): number {\n  const n: number = [...[/a/.source], nope];\n  return 0;\n}\n",
+        &["[...[/a/.source], nope]"],
+    ),
+    (
+        "field_write_unresolved",
+        "function main(): number {\n  const o = { a: 1 };\n  o.b = 2;\n  const r: Record<\"a\", number> = { a: 1 };\n  r.b = 1;\n  return o.a;\n}\n",
+        &[],
+    ),
+    (
+        "element_write_of_a_string_index",
+        "function main(): number {\n  const xs = [1];\n  const k: string = \"0\";\n  xs[k] = 2;\n  return 0;\n}\n",
+        &[],
+    ),
+    (
+        "proto_searched",
+        "function main(): number {\n  const n: number = { __proto__: {}, b: nope };\n  return 0;\n}\n",
+        &["{ __proto__: {}, b: nope }"],
+    ),
+    (
+        "inherited_member_write_rejected",
+        "function main(): number {\n  const o = { a: 1 };\n  o.toString = 5;\n  return 0;\n}\n",
+        &[],
+    ),
+    (
+        "array_element_rejected",
+        "function main(): number {\n  const xs: number[] = [1, \"a\"];\n  return xs.length;\n}\n",
+        &[],
+    ),
+    (
+        "array_spread_unresolved",
+        // An array of `any` elements, which the declaration takes.
+        "function main(): number {\n  const xs = [0, ...nope];\n  return 0;\n}\n",
+        &["const xs = [0, ...nope];"],
+    ),
+    (
+        "field_missing",
+        "function main(): number {\n  const p = { x: 1 };\n  return p.y;\n}\n",
+        &["p.y"],
+    ),
+    (
+        "field_write_rejected",
+        "function main(): number {\n  const p = { x: 1 };\n  p.x = \"a\";\n  return p.x;\n}\n",
+        &["\"a\""],
+    ),
+    (
+        "element_write_unresolved",
+        "function main(): number {\n  const xs = [1];\n  xs[nope] = 2;\n  return xs[0];\n}\n",
+        &["nope"],
+    ),
+    (
+        "element_of_a_record_around",
+        "function main(): number {\n  const r: Record<string, number> = { a: 1 };\n  const s: string = r[\"a\"];\n  return r[missing];\n}\n",
+        &["r[\"a\"]", "missing"],
+    ),
     // Literals.
     (
         "literal_rejected",
@@ -241,7 +345,7 @@ const CASES: &[(&str, &str, &[&str])] = &[
     ),
     (
         "operand_left_out_around",
-        "function main(): number {\n  const n: number = 1;\n  const m: string = n ?? [1][0];\n  const k: string = true || [1][0];\n  return 0;\n}\n",
+        "function main(): number {\n  const n: number = 1;\n  const m: string = n ?? `${1}`.length;\n  const k: string = true || `${1}`.length;\n  return 0;\n}\n",
         &[],
     ),
     (
@@ -280,10 +384,13 @@ const BESIDE: &[(&str, &str)] = &[
     ("operators_not_lowered_beside", "a `PrefixUnaryExpression`"),
     ("operators_not_lowered_beside", "the operator `+=`"),
     ("operators_not_lowered_beside", "the operator `==`"),
-    (
-        "operators_not_lowered_beside",
-        "a `PropertyAccessExpression`",
-    ),
+    ("write_target_left_out", "a `RegularExpressionLiteral`"),
+    ("element_key_searched", "a `RegularExpressionLiteral`"),
+    ("computed_key_searched", "a `RegularExpressionLiteral`"),
+    ("array_spread_searched", "a `RegularExpressionLiteral`"),
+    ("proto_searched", "a `__proto__` property"),
+    // (`other.x = 1` lowers since INT-019: its unresolved receiver is the
+    // error's placeholder.)
 ];
 
 /// A new directory with `files` (name, text).
@@ -387,17 +494,6 @@ fn compared(diagnostic: &Diagnostic) -> Compared {
     )
 }
 
-/// A span's first character.
-trait StartOnly {
-    fn start_only(self) -> Span;
-}
-
-impl StartOnly for Span {
-    fn start_only(self) -> Span {
-        Span::new(self.file, self.start, self.start + 1).unwrap()
-    }
-}
-
 /// The span of the first `needle` of `source`; with an `@` in it, of
 /// the text after the `@` where the whole needle is.
 fn span_of(source: &str, needle: &str) -> Span {
@@ -465,7 +561,7 @@ fn each_construct_with_an_error_keeps_the_checkers_diagnostics_and_adds_none() {
         }
         // The functions are all there: none is dropped for an error in it,
         // but a second of one name.
-        let declared = if *name == "redeclared" {
+        let declared = if matches!(*name, "redeclared" | "write_target_left_out") {
             2
         } else {
             source.matches("function ").count()
@@ -506,11 +602,10 @@ fn a_script_with_errors_in_several_functions_gives_every_error_of_each() {
 
 #[test]
 fn a_construct_not_lowered_is_reported_beside_the_errors_never_instead() {
-    // A `for` and an object literal wait for INT-022 and INT-019: their
-    // errors come beside the checker's, and an error inside the object
-    // literal hides neither. Their help says that fixing the errors is not
-    // enough.
-    let source = "interface P {\n  x: number;\n}\nfunction main(): number {\n  for (let i = 0; i < 2; i = i + 1) {}\n  const p: P = { x: \"a\" };\n  return missing;\n}\n";
+    // A `for` and a template wait for INT-022 and INT-020: their errors
+    // come beside the checker's, and an error inside the template hides
+    // neither. Their help says that fixing the errors is not enough.
+    let source = "interface P {\n  x: number;\n}\nfunction main(): number {\n  for (let i = 0; i < 2; i = i + 1) {}\n  const p: string = `${1 - \"a\"}`;\n  return missing;\n}\n";
     let checked = check_script(source, FILE).unwrap();
     let found: Vec<(&str, Span)> = checked
         .diagnostics
@@ -521,8 +616,8 @@ fn a_construct_not_lowered_is_reported_beside_the_errors_never_instead() {
         found,
         [
             (
-                "Type 'string' is not assignable to type 'number'.",
-                span_of(source, "x: \"a\"").start_only()
+                "The right-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.",
+                span_of(source, "\"a\"")
             ),
             ("Cannot find name 'missing'.", span_of(source, "missing")),
             (
@@ -530,8 +625,8 @@ fn a_construct_not_lowered_is_reported_beside_the_errors_never_instead() {
                 span_of(source, "for (let i = 0; i < 2; i = i + 1) {}")
             ),
             (
-                "this compiler cannot lower an `ObjectLiteralExpression` to the runtime's typed AST yet",
-                span_of(source, "{ x: \"a\" }")
+                "this compiler cannot lower a `TemplateExpression` to the runtime's typed AST yet",
+                span_of(source, "`${1 - \"a\"}`")
             ),
         ]
     );
@@ -565,11 +660,11 @@ fn a_syntax_error_is_no_tree() {
 #[test]
 fn a_refused_statement_keeps_nothing_of_what_it_held() {
     // The inner `Math.max` packs its rest arguments, which the tree keeps
-    // by the call's span (`authored_arguments`); the element read after it
-    // is refused (INT-019), so the statement is a placeholder, and what
+    // by the call's span (`authored_arguments`); the template after it
+    // is refused (INT-020), so the statement is a placeholder, and what
     // was kept of the call goes with it: the validator holds every kept
     // span to an expression of the tree.
-    let source = "function main(): number {\n  const n = Math.max(Math.max(1, 2, 3), [1][0]);\n  return 0;\n}\n";
+    let source = "function main(): number {\n  const n = Math.max(Math.max(1, 2, 3), `${1}`.length);\n  return 0;\n}\n";
     let checked = check_script(source, FILE).unwrap();
     let messages: Vec<&str> = checked
         .diagnostics
@@ -578,10 +673,13 @@ fn a_refused_statement_keeps_nothing_of_what_it_held() {
         .collect();
     assert_eq!(
         messages,
-        ["this compiler cannot lower an `ElementAccessExpression` to the runtime's typed AST yet"]
+        ["this compiler cannot lower a `TemplateExpression` to the runtime's typed AST yet"]
     );
     assert!(checked.typed_ast.authored_arguments.is_empty());
-    let statement = span_of(source, "const n = Math.max(Math.max(1, 2, 3), [1][0]);");
+    let statement = span_of(
+        source,
+        "const n = Math.max(Math.max(1, 2, 3), `${1}`.length);",
+    );
     assert_eq!(placeholders(&checked.typed_ast), [statement]);
     // The placeholder stands in the function's body, in the statement's
     // place.
@@ -710,13 +808,13 @@ const ROUND_1: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "function f(): number {\n  return 1;\n}\nfunction f(): number {\n  return [1][0];\n}\nfunction main(): number {\n  missing = [1][0];\n  return f();\n}\n",
+        "function f(): number {\n  return 1;\n}\nfunction f(): number {\n  return `${1}`.length;\n}\nfunction main(): number {\n  missing = `${1}`.length;\n  return f();\n}\n",
         &[
             "Duplicate function implementation.",
             "Duplicate function implementation.",
             "Cannot find name 'missing'.",
-            "this compiler cannot lower an `ElementAccessExpression` to the runtime's typed AST yet",
-            "this compiler cannot lower an `ElementAccessExpression` to the runtime's typed AST yet",
+            "this compiler cannot lower a `TemplateExpression` to the runtime's typed AST yet",
+            "this compiler cannot lower a `TemplateExpression` to the runtime's typed AST yet",
         ],
     ),
     (
@@ -724,7 +822,6 @@ const ROUND_1: &[(&str, &[&str])] = &[
         &[
             "Argument of type '[number]' is not assignable to parameter of type '[string, ...string[], number]'.",
             "this compiler cannot lower the type `[string, ...string[]]` to the runtime's typed AST yet",
-            "this compiler cannot lower an `ArrayLiteralExpression` to the runtime's typed AST yet",
         ],
     ),
     // Review round 2: both declarations' errors hidden, an unrelated one
@@ -799,10 +896,7 @@ const ROUND_1: &[(&str, &[&str])] = &[
     ),
     (
         "interface P {\n  x: number;\n}\nfunction main(): number {\n  const p: number = { x: 1 };\n  return 0;\n}\n",
-        &[
-            "Type '{ x: number; }' is not assignable to type 'number'.",
-            "this compiler cannot lower an `ObjectLiteralExpression` to the runtime's typed AST yet",
-        ],
+        &["Type '{ x: number; }' is not assignable to type 'number'."],
     ),
     (
         "function main(): number {\n  missing(() => 1);\n  return 0;\n}\n",
@@ -830,8 +924,8 @@ const ROUND_1: &[(&str, &[&str])] = &[
         &["Expected 1 type arguments, but got 2."],
     ),
     (
-        "let a = Math.max(1, 2), b = [1][0];\nfunction main(): number {\n  return 0;\n}\n",
-        &["this compiler cannot lower an `ElementAccessExpression` to the runtime's typed AST yet"],
+        "let a = Math.max(1, 2), b = `${1}`.length;\nfunction main(): number {\n  return 0;\n}\n",
+        &["this compiler cannot lower a `TemplateExpression` to the runtime's typed AST yet"],
     ),
     (
         "let a = Math.max(1, 2), a = 3;\nfunction main(): number {\n  return 0;\n}\n",
@@ -901,7 +995,8 @@ fn a_statement_of_several_declarators_is_all_or_nothing() {
     // The first declarator lowers, the second is refused: the statement
     // is a placeholder alone, no global or assignment of the first beside
     // it, and nothing kept of its call (INT-026).
-    let source = "let a = Math.max(1, 2), b = [1][0];\nfunction main(): number {\n  return 0;\n}\n";
+    let source =
+        "let a = Math.max(1, 2), b = `${1}`.length;\nfunction main(): number {\n  return 0;\n}\n";
     let checked = check_script(source, FILE).unwrap();
     let typed_ast = &checked.typed_ast;
     assert!(typed_ast.globals.is_empty());
@@ -910,7 +1005,10 @@ fn a_statement_of_several_declarators_is_all_or_nothing() {
     assert_eq!(typed_ast.top_level_statements.len(), 1);
     assert_eq!(
         placeholders(typed_ast),
-        [span_of(source, "let a = Math.max(1, 2), b = [1][0];")]
+        [span_of(
+            source,
+            "let a = Math.max(1, 2), b = `${1}`.length;"
+        )]
     );
     // A declarator that reads the one before it still lowers.
     let source = "let a = 1, b = a + 1;\nfunction main(): number {\n  return b;\n}\n";

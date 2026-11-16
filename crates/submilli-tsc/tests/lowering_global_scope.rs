@@ -1413,10 +1413,11 @@ const GUARDS: [(&str, &str, &str); 43] = [
         "function inner<T>(x: T): T {\n    return x;\n  }",
         "a `FunctionDeclaration`",
     ),
-    // A member the checker reads through an index signature.
+    // A member of an interface read by an element access (INT-030; an
+    // element of a string lowers since INT-019).
     (
-        "function f(s: string): string {\n  return s[0];\n}\n",
-        "s[0]",
+        "function f(s: string): number {\n  return s[\"length\"];\n}\n",
+        "s[\"length\"]",
         "an `ElementAccessExpression`",
     ),
     // An argument refused is the call's one error.
@@ -1426,9 +1427,9 @@ const GUARDS: [(&str, &str, &str); 43] = [
         "a `NoSubstitutionTemplateLiteral`",
     ),
     (
-        "const n = Math.max(1, [2].length);\n",
-        "[2]",
-        "an `ArrayLiteralExpression`",
+        "const n = Math.max(1, /a/.lastIndex);\n",
+        "/a/",
+        "a `RegularExpressionLiteral`",
     ),
     (
         "const n = parseInt(`1`);\n",
@@ -2174,6 +2175,35 @@ fn with_kit(source: &str) -> (TypedAst, Vec<Diagnostic>) {
 }
 
 const IMPORT: &str = "import * as kit from \"@acme/kit\";\n";
+
+#[test]
+fn a_property_of_an_interface_of_the_global_scope_is_not_written() {
+    // A writable property of a package's interface: its values may be the
+    // host's, written by no field (INT-030).
+    let mut declaration = kit();
+    let indexed = declaration.types.get_mut("Indexed").unwrap();
+    let TypeKind::Interface { properties, .. } = &mut indexed.kind else {
+        panic!("an interface");
+    };
+    for property in properties.values_mut() {
+        property.readonly = false;
+    }
+    let source = format!("{IMPORT}kit.indexed.kind = \"k\";\n");
+    let (tree, diagnostics) = SyntaxTree::parse(&source, FILE).unwrap();
+    assert_eq!(diagnostics, []);
+    let all: Vec<PackageDeclaration> = runtime().into_iter().chain([declaration]).collect();
+    let refs: Vec<&PackageDeclaration> = all.iter().collect();
+    let (_, diagnostics) =
+        infer_with_transitive_checked(&source, "main", &tree, &refs, &[]).unwrap();
+    assert_eq!(
+        diagnostics,
+        [not_lowered(
+            &source,
+            "kit.indexed.kind",
+            "the write of `kit.indexed.kind`"
+        )]
+    );
+}
 
 #[test]
 fn each_kind_of_default_is_spliced() {
@@ -3171,6 +3201,18 @@ fn a_declaration_is_read_as_the_global_scope_declares_it() {
             &source,
             "kit.indexed.other",
             "a `PropertyAccessExpression`"
+        )]
+    );
+    // An element of it, as an element access reads it: an interface of
+    // the global scope is read by no element (INT-030).
+    let source = format!("{IMPORT}const o = kit.indexed[\"other\"];\n");
+    let (_, diagnostics) = with_kit(&source);
+    assert_eq!(
+        diagnostics,
+        [not_lowered(
+            &source,
+            "kit.indexed[\"other\"]",
+            "an `ElementAccessExpression`"
         )]
     );
     // A declared type in a form the rendered declaration does not keep

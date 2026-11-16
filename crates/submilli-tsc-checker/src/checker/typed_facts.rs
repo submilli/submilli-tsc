@@ -80,13 +80,22 @@ pub struct ExpressionFacts {
     /// (`checkExpressionWithContextualType`), when it was.
     pub contextual: Option<TypeId>,
     /// For an identifier, the symbol it resolved to; for a property access
-    /// (`a.b`), the member it resolved to (none for a read through an
-    /// index signature).
+    /// (`a.b`), the member it resolved to, and for an element access
+    /// (`a["b"]`) the property its key named (none for a read through an
+    /// index signature, INT-019).
     pub symbol: Option<SymbolId>,
     /// For an identifier that names a variable or parameter, that symbol's
     /// declared type, the one before narrowing: `ty` differs from it where
-    /// the read is narrowed.
+    /// the read is narrowed. For a property or element access whose check
+    /// asked the flow walk about it (`getFlowTypeOfAccessExpression`), the
+    /// member's or element's type it asked with (INT-019): of a read only,
+    /// not of an assignment's target.
     pub declared: Option<TypeId>,
+    /// For an element access whose key names a property, whether the flow
+    /// walk narrowed the property's read inside the indexed access
+    /// (TypeScript narrows there, `getPropertyTypeForIndexType`), where
+    /// `declared` is then the narrowed type already (INT-019).
+    pub narrowed_inside: bool,
     /// For a call, the signature it resolved to.
     pub signature: Option<SignatureId>,
 }
@@ -203,6 +212,12 @@ struct Frame {
     outermost: usize,
     /// What it got from the node's operands so far (the audit's).
     operands: Operands,
+    /// For a property or element access, the type of what it reads
+    /// before the flow walk ([`Checker::note_access_declared`]).
+    access_declared: Option<TypeId>,
+    /// For an element access, whether the flow walk narrowed the property
+    /// its key names ([`Checker::note_access_narrowed`]).
+    access_narrowed: bool,
 }
 
 impl TypedFacts {
@@ -263,6 +278,8 @@ impl TypedFacts {
             pinned,
             outermost: self.pending.len(),
             operands: Operands::default(),
+            access_declared: None,
+            access_narrowed: false,
         });
         depth
     }
@@ -528,9 +545,50 @@ impl Checker<'_> {
             return;
         }
         self.typed_facts.saw(&frame, ty);
-        let facts =
-            (!check_mode.intersects(PROVISIONAL_MODES)).then(|| self.expression_facts(node, ty));
+        let facts = (!check_mode.intersects(PROVISIONAL_MODES))
+            .then(|| self.expression_facts(node, ty, frame.access_declared, frame.access_narrowed));
         self.typed_facts.record(frame, facts);
+    }
+
+    // SUBMILLI INTERVENTION (D-243): new; called where the check of a
+    // property or element access asks the flow walk about it; Go:
+    // checker/checker.go:getFlowTypeOfAccessExpression
+    /// The check of the property or element access `node` asks the flow
+    /// walk about it with `declared`, the type of the member or element
+    /// it reads: its record keeps that type, so the lowering tells a read
+    /// the walk narrowed from one it did not (INT-019). Kept by the check
+    /// in progress, which is the node's own (the receiver's check has
+    /// ended); in `pin` mode nothing is kept.
+    #[inline]
+    pub(crate) fn note_access_declared(&mut self, node: Node, declared: TypeId) {
+        if !self.typed_facts.recording {
+            return;
+        }
+        if let Some(frame) = self.typed_facts.frames.last_mut()
+            && frame.node == node
+        {
+            frame.access_declared = Some(declared);
+        }
+    }
+
+    // SUBMILLI INTERVENTION (D-243): new; called where the check of an
+    // element access reads the property its key names through the flow
+    // walk; Go: checker/checker.go:getPropertyTypeForIndexType
+    /// The check of the element access `node` read the property its key
+    /// names through the flow walk, which narrowed it: its record says so,
+    /// as its `declared` is the narrowed type already (INT-019). Kept by
+    /// the check in progress, the node's own; in `pin` mode nothing is
+    /// kept.
+    #[inline]
+    pub(crate) fn note_access_narrowed(&mut self, node: Node) {
+        if !self.typed_facts.recording {
+            return;
+        }
+        if let Some(frame) = self.typed_facts.frames.last_mut()
+            && frame.node == node
+        {
+            frame.access_narrowed = true;
+        }
     }
 
     // SUBMILLI INTERVENTION (D-230): new; called where a function's
@@ -556,7 +614,13 @@ impl Checker<'_> {
     }
 
     #[inline(never)]
-    fn expression_facts(&mut self, node: Node, ty: TypeId) -> ExpressionFacts {
+    fn expression_facts(
+        &mut self,
+        node: Node,
+        ty: TypeId,
+        access_declared: Option<TypeId>,
+        narrowed_inside: bool,
+    ) -> ExpressionFacts {
         // `checkExpressionWithContextualType` pushes the node's contextual
         // type and checks it: at the check's end that entry is the top. (An
         // object or array literal's own cached entry is popped before its
@@ -568,7 +632,8 @@ impl Checker<'_> {
             .map(|info| info.t);
         let (symbol, declared) = match node.kind(self.ast) {
             SyntaxKind::Identifier => self.recorded_reference(node),
-            SyntaxKind::PropertyAccessExpression => (self.recorded_member(node), None),
+            SyntaxKind::PropertyAccessExpression => (self.recorded_member(node), access_declared),
+            SyntaxKind::ElementAccessExpression => (self.recorded_member(node), access_declared),
             _ => (None, None),
         };
         let signature = if is_call_like_expression(self.ast, node) {
@@ -587,6 +652,7 @@ impl Checker<'_> {
             symbol,
             declared,
             signature,
+            narrowed_inside,
         }
     }
 
@@ -692,6 +758,7 @@ mod tests {
             symbol: None,
             declared: None,
             signature: None,
+            narrowed_inside: false,
         }
     }
 

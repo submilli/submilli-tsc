@@ -474,6 +474,20 @@ impl<'l> Library<'l> {
         self.scope.circular(placeholder)
     }
 
+    /// The prelude's value `name`, when the prelude declares one.
+    pub(super) fn prelude_value(&self, name: &str) -> Option<&'l ValueSymbol> {
+        let path = [name.to_string()];
+        match self
+            .scope
+            .entries()
+            .at(GLOBALS_INDEX, &path, Meaning::Value)?
+            .symbol
+        {
+            Symbol::Value(symbol) => Some(symbol),
+            Symbol::Type(_) | Symbol::Namespace(_) => None,
+        }
+    }
+
     /// The prelude's type `name`, when the prelude declares one.
     pub(super) fn prelude_type(&self, name: &str) -> Option<&'l TypeSymbol> {
         let path = [name.to_string()];

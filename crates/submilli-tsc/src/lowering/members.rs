@@ -149,7 +149,11 @@ impl<'l> Lowerer<'l, '_> {
             if self.is_never(left) {
                 return Err(self.refuse_of_never(node, left, "a member"));
             }
-            return Err(self.refuse_kind(node));
+            if name.kind(ast) != SyntaxKind::Identifier {
+                return Err(self.refuse_kind(node));
+            }
+            // A key an index signature reads by name (INT-019).
+            return self.lower_field_read(node);
         };
         if node.question_dot_token(ast).is_some() {
             return self.lower_constraint_chain(node, member);
@@ -160,7 +164,8 @@ impl<'l> Lowerer<'l, '_> {
             .flags
             .intersects(SymbolFlags::ENUM_MEMBER)
         {
-            return self.lower_enum_member(node, member);
+            let variant = self.ident(name)?;
+            return self.lower_enum_member(node, member, variant);
         }
         if let Some(value) = self.declared_value(member) {
             // A member of a namespace or of a package's namespace binding
@@ -198,8 +203,10 @@ impl<'l> Lowerer<'l, '_> {
             None if self.intrinsic(member).is_some() => {
                 Err(self.refuse_member(node, "the reference to"))
             }
-            // A member of the script's own types (INT-019).
-            None => Err(self.refuse_kind(node)),
+            // A tuple's `length` is `Array`'s (INT-019).
+            None if self.is_tuple_length(left) => self.lower_tuple_length(node),
+            // A member of the script's own object types (INT-019).
+            None => self.lower_field_read(node),
         }
     }
 
@@ -207,7 +214,14 @@ impl<'l> Lowerer<'l, '_> {
     /// script or of the global scope: its value (`NumberEnumMember`,
     /// `StringEnumMember`), of the member's type. The enum is named: its
     /// left side has no value and no effect.
-    fn lower_enum_member(&mut self, node: Node, member: SymbolId) -> Step<(TypedExprKind, Type)> {
+    /// (Read by an element access, `E["a-b"]`, its `variant` is the key's
+    /// name, INT-019.)
+    pub(super) fn lower_enum_member(
+        &mut self,
+        node: Node,
+        member: SymbolId,
+        variant: submilli_front_end::Ident,
+    ) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
         let enum_symbol = self.checker.sym(member).parent;
         // The enum is named (`E.A`, `(E).A`); a member read from a value
@@ -225,7 +239,6 @@ impl<'l> Lowerer<'l, '_> {
                 return Err(self.refuse_kind(node));
             }
         };
-        let variant = self.ident(node.name(ast))?;
         // A function's read of a script's enum that a statement before the
         // enum's declaration runs (TypeScript's enum is a `var` until
         // then): its value alone does not say what the program does there.
@@ -309,12 +322,24 @@ impl<'l> Lowerer<'l, '_> {
         owner: &TypeSymbol,
     ) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
+        let ty = self.declared_read_type(node, member)?;
+        self.interface_property_read(node, owner, ty)
+    }
+
+    /// The read `node` (`a.p`) of a property of the interface `owner` of
+    /// the global scope, by the interface's dispatch, of the type `ty`.
+    pub(super) fn interface_property_read(
+        &mut self,
+        node: Node,
+        owner: &TypeSymbol,
+        ty: Type,
+    ) -> Step<(TypedExprKind, Type)> {
+        let ast = self.ast;
         // A defence: a member's owner is an interface (`declared`).
         let Some(read) = PropertyRead::of(owner) else {
             return Err(self.refuse_kind(node));
         };
         let (receiver, _) = self.lower_receiver(node.expression(ast))?;
-        let ty = self.declared_read_type(node, member)?;
         let name = self.ident(node.name(ast))?;
         let kind = match read {
             PropertyRead::Getter | PropertyRead::Constant => {

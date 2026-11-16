@@ -96,7 +96,15 @@ that read, with a binding of its own; no region is built, since the flow
 walk says read by read where a narrowing holds; INT-006, D-228),
 `conditions` (`? :`, `??`, `typeof` beside a tag, `x!`, and a `&&`, `||`
 or `??` whose right operand TypeScript leaves out of its type, which is
-its left operand), the types (below), `runtime_tests` (the table of
+its left operand, but a `??` on a read that may find no value),
+`literals` (object, array and tuple literals: an object's members in
+source order and its fields' origins in canonical order, a spread's
+properties as sources of their own, a computed key's literal built by
+name; INT-019, D-242), `elements` (fields and elements read and written:
+`FieldAccess`, `IndexAccess`, `AssignField`, `AssignIndex`, a key of an
+object type by its property name; a read the flow walk narrowed, which the
+checker's record tells by the type it asked the walk with, waits for
+INT-030, D-243), the types (below), `runtime_tests` (the table of
 runtime type tests), and `validate`, which every produced tree passes.
 Every read has the type the checker gives it: where TypeScript's
 narrowing does not hold at run time, the case is a `Proposed` row for the

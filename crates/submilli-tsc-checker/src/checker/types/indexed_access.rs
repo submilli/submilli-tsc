@@ -641,7 +641,15 @@ impl<'a> Checker<'a> {
                     && get_assignment_target_kind(self.ast, access_expression)
                         != AssignmentKind::DEFINITE
                 {
-                    return self.get_flow_type_of_reference(access_expression, prop_type);
+                    let flow_type = self.get_flow_type_of_reference(access_expression, prop_type);
+                    // SUBMILLI INTERVENTION (D-243): the record of the access
+                    // says the walk narrowed the property its key names; the
+                    // type is unchanged; nothing in `pin` mode; Go:
+                    // checker/checker.go:getPropertyTypeForIndexType
+                    if flow_type != prop_type {
+                        self.note_access_narrowed(access_expression);
+                    }
+                    return flow_type;
                 } else if access_node.is_some()
                     && is_indexed_access_type_node(self.ast, access_node)
                     && self.contains_missing_type(prop_type)

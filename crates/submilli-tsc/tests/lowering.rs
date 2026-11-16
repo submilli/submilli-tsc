@@ -188,7 +188,7 @@ fn a_construct_outside_the_subset_is_an_error_at_it_and_the_rest_is_still_report
     assert_eq!(
         diagnostics,
         [
-            not_lowered(source, "[1]", "an `ArrayLiteralExpression`"),
+            // (The array literal lowers since INT-019.)
             not_lowered(
                 source,
                 "for (let i = 0; i < 1; i = i + 1) {}",
@@ -1143,10 +1143,11 @@ fn a_call_or_copy_of_a_refused_declaration_is_no_new_error() {
         refused(source),
         [not_lowered(source, "n?: number", "a `Parameter`")]
     );
-    let source = "const a = [1, 2];\nconst b = a;\nfunction main(): number {\n  const c = a;\n  return 1;\n}\n";
+    let source =
+        "const a = /a/;\nconst b = a;\nfunction main(): number {\n  const c = a;\n  return 1;\n}\n";
     assert_eq!(
         refused(source),
-        [not_lowered(source, "[1, 2]", "an `ArrayLiteralExpression`")]
+        [not_lowered(source, "/a/", "a `RegularExpressionLiteral`")]
     );
 }
 
@@ -1183,17 +1184,14 @@ fn a_function_whose_own_type_is_outside_the_subset_is_one_error_at_its_name() {
         [not_lowered(source, "k(x", "the type `(x: void) => number`").with_span_of(source, "k(")]
     );
     let source = "function k(): number {\n  return 1;\n}\nk.x = 1;\nfunction main(): number {\n  const a = k();\n  return k();\n}\n";
+    // The expando's write `k.x = 1` reads `k`, whose refusal is the root
+    // (a member's write lowers since INT-019): one error.
     let diagnostics = refused(source);
-    assert_eq!(diagnostics.len(), 2, "{diagnostics:#?}");
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
     assert!(
         diagnostics[0]
             .message
             .contains("the type `{ (): number; x: number; }`")
-    );
-    assert!(
-        diagnostics[1]
-            .message
-            .contains("a `PropertyAccessExpression`")
     );
 }
 

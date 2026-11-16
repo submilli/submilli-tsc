@@ -1,0 +1,757 @@
+//! Object, array and tuple literals (INT-019, D-242).
+//!
+//! An object literal is the contract's `ObjectLiteral` of the type the
+//! checker gave it (a fresh object type: TypeScript's type of the literal,
+//! not of the place it flows into). Its `members` are the expressions it
+//! evaluates, in source order; its `fields` say, for each field of its
+//! type in canonical order, which member gives the field its value:
+//!
+//! - **Plain** (no spread, no computed key): each written property is a
+//!   `Value` member, and its field's origin is that value (`Literal`); a
+//!   later property of a name overwrites an earlier one, whose value still
+//!   runs.
+//! - **With a spread**: each written property is a source of its own, a
+//!   one-field object literal of the value's type, so that every source is
+//!   copied when it runs (upstream's codegen merges the sources in order);
+//!   a spread's field has its origin in the spread (`Spread`, counted
+//!   among the literal's spreads), and an optional field of a source keeps
+//!   an earlier value of its name as its fallback, as JavaScript's
+//!   `{ a: 1, ...{} }` keeps `a: 1`. A source of an object type, or of one
+//!   with `null` or `undefined` (which copies nothing), is spread; one of
+//!   another type (a union of object types, an interface, an array) is
+//!   INT-030's.
+//! - **With a computed key**: every property is a `Computed` member, its
+//!   key evaluated before its value (a written name is its string), and a
+//!   spread a `Spread` member; the object is built by name at run time,
+//!   so there are no `fields` (upstream's form of such a literal).
+//!
+//! An array literal is an `ArrayLiteral` of its elements, a spread a
+//! `Spread` element; of a tuple type it is a `TupleLiteral` of its
+//! elements' types, or with a spread of a tuple an `ArrayLiteral` whose
+//! element type is `unknown`, of the tuple type (upstream's form). A
+//! method or an accessor of an object literal is INT-021's and PRF-001's
+//! (row `object-literal-accessors`); a hole in an array literal is row
+//! `array-holes` (PRF-001).
+
+use std::collections::BTreeMap;
+
+use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};
+use submilli_front_end::compiler_limits::MAX_SPREAD_FALLBACK_CHAIN;
+use submilli_front_end::typed_ast::{
+    TypedArrayElement, TypedExprKind, TypedObjectFieldOrigin, TypedObjectFieldSource,
+    TypedObjectMember,
+};
+use submilli_front_end::{ExprId, Ident, ObjectField, Span, Type};
+
+use super::script::{Lowerer, Step, Stop};
+use super::statements::sibling;
+use crate::prelude::{Node, SyntaxKind};
+
+/// A member of an object literal as written: what it evaluates and the
+/// name it writes.
+enum Written {
+    /// A property written out or in shorthand: its name and value.
+    Property { name: Ident, value: Node },
+    /// A property of a computed key.
+    Computed { key: Node, value: Node },
+    /// A spread of a value.
+    Spread(Node),
+}
+
+/// A field of an object literal's type, as the members written so far
+/// give it.
+struct Origin {
+    source: TypedObjectFieldSource,
+    /// The span of the name that wrote it, or of the spread.
+    span: Span,
+}
+
+impl Lowerer<'_, '_> {
+    /// The object literal `node`.
+    pub(super) fn lower_object_literal(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
+        let ty = self.recorded_type(node)?;
+        let written = self.written_members(node)?;
+        if written
+            .iter()
+            .any(|member| matches!(member, Written::Computed { .. }))
+        {
+            return self.lower_computed_object(node, written, ty);
+        }
+        let Type::Object { fields, .. } = ty.peel() else {
+            // A spread of a union makes a union (INT-030).
+            let text = self.recorded_text(node);
+            return Err(self.refuse(node, &format!("an object literal of type `{text}`")));
+        };
+        let fields = fields.clone();
+        let has_spread = written
+            .iter()
+            .any(|member| matches!(member, Written::Spread(_)));
+        // Every member is lowered, so that every refusal is reported: the
+        // spreads' sources first, whose fields say how deep in the tree
+        // each written value is (`value_levels`), then the values.
+        let mut refused = false;
+        let mut sources = Vec::with_capacity(written.len());
+        for member in &written {
+            sources.push(match member {
+                Written::Spread(spread) => {
+                    let source = sibling(self.lower_spread_source(*spread))?;
+                    refused |= source.is_none();
+                    source
+                }
+                Written::Property { .. } | Written::Computed { .. } => None,
+            });
+        }
+        let levels = value_levels(&written, &sources, has_spread);
+        let mut members = Vec::with_capacity(written.len());
+        let mut origins: BTreeMap<String, Origin> = BTreeMap::new();
+        let mut spreads = 0usize;
+        for ((member, source), levels) in written.into_iter().zip(sources).zip(levels) {
+            match member {
+                Written::Property { name, value } => {
+                    let lowered = if has_spread {
+                        sibling(self.singleton_source(&name, value, levels))?.map(
+                            |(source, value)| {
+                                (
+                                    TypedObjectMember::Spread {
+                                        source,
+                                        by_name: false,
+                                    },
+                                    value,
+                                )
+                            },
+                        )
+                    } else {
+                        sibling(self.lower_below(value, levels))?
+                            .map(|(value, _)| (TypedObjectMember::Value(value), value))
+                    };
+                    let Some((member, value_id)) = lowered else {
+                        refused = true;
+                        continue;
+                    };
+                    members.push(member);
+                    origins.insert(
+                        name.name,
+                        Origin {
+                            source: TypedObjectFieldSource::Literal(value_id),
+                            span: name.span,
+                        },
+                    );
+                }
+                Written::Spread(spread) => {
+                    let Some(source) = source else {
+                        continue;
+                    };
+                    let span = self.span(spread)?;
+                    for (name, field) in source.fields.iter() {
+                        let earlier = origins.remove(name);
+                        let source_field = TypedObjectFieldSource::Spread {
+                            source_index: spreads,
+                            field_name: name.clone(),
+                            source_ty: source.layout.clone(),
+                            fallback: None,
+                        };
+                        let origin = self.spread_origin(spread, source_field, field, earlier)?;
+                        origins.insert(
+                            name.clone(),
+                            Origin {
+                                source: origin,
+                                span,
+                            },
+                        );
+                    }
+                    spreads = spreads.saturating_add(1);
+                    members.push(TypedObjectMember::Spread {
+                        source: source.value,
+                        by_name: false,
+                    });
+                }
+                // A defence: a computed member makes the computed form.
+                Written::Computed { key, .. } => return Err(self.refuse_kind(key)),
+            }
+        }
+        // A field's chain of spreads is as many levels below the literal
+        // (the contract's measure, `tree_height::check_typed`), whatever
+        // ends it.
+        for origin in origins.values() {
+            self.below(node, chain_links(&origin.source), |_| Ok(()))?;
+        }
+        if refused {
+            return Err(Stop::Refused);
+        }
+        let mut field_origins = Vec::with_capacity(fields.len());
+        for (name, field) in fields {
+            // A defence: every field of a literal's type is written by a
+            // property or a spread of it.
+            let Some(origin) = origins.remove(&name) else {
+                return Err(self.refuse_kind(node));
+            };
+            field_origins.push(TypedObjectFieldOrigin {
+                name: Ident {
+                    name,
+                    span: origin.span,
+                },
+                source: origin.source,
+                optional: field.optional,
+                ty: field.ty,
+            });
+        }
+        Ok((
+            TypedExprKind::ObjectLiteral {
+                members,
+                fields: field_origins,
+            },
+            ty,
+        ))
+    }
+
+    /// The members of the object literal `node`, as written; a member of
+    /// a kind no literal of the lowering holds is refused for its syntax.
+    fn written_members(&mut self, node: Node) -> Step<Vec<Written>> {
+        let ast = self.ast;
+        let properties = node.properties(ast);
+        let mut written = Vec::with_capacity(properties.len());
+        for member in properties.iter() {
+            written.push(match member.kind(ast) {
+                SyntaxKind::PropertyAssignment => {
+                    let name = member.name(ast);
+                    // `__proto__: v` sets the object's prototype in
+                    // JavaScript (written by name, not computed), which the
+                    // contract has no form for (I-149, INT-030).
+                    if name.kind(ast) != SyntaxKind::ComputedPropertyName
+                        && self.declared_member_name(member).as_deref() == Some("__proto__")
+                    {
+                        return Err(self.refuse_syntax(member, "a `__proto__` property"));
+                    }
+                    if name.kind(ast) == SyntaxKind::ComputedPropertyName {
+                        Written::Computed {
+                            key: name.expression(ast),
+                            value: member.initializer(ast),
+                        }
+                    } else {
+                        Written::Property {
+                            name: self.property_name(member, name)?,
+                            value: member.initializer(ast),
+                        }
+                    }
+                }
+                SyntaxKind::ShorthandPropertyAssignment
+                    if member.object_assignment_initializer(ast).is_nil() =>
+                {
+                    let name = member.name(ast);
+                    Written::Property {
+                        name: self.property_name(member, name)?,
+                        value: name,
+                    }
+                }
+                // A pattern's default outside a pattern (`{ a = 1 }`):
+                // the pin's TS1312 at it covers it.
+                SyntaxKind::ShorthandPropertyAssignment => {
+                    return Err(self.refuse(member, "a shorthand property with a default"));
+                }
+                SyntaxKind::SpreadAssignment => Written::Spread(member.expression(ast)),
+                SyntaxKind::MethodDeclaration => {
+                    return Err(self.refuse_syntax(member, "a method of an object literal"));
+                }
+                kind => return Err(self.refuse_syntax(member, &super::kind_phrase(kind))),
+            });
+        }
+        Ok(written)
+    }
+
+    /// The name the property `member` of an object literal writes, as the
+    /// checker names its symbol (an identifier, a string, a number in its
+    /// canonical text), at its written name `name`.
+    fn property_name(&mut self, member: Node, name: Node) -> Step<Ident> {
+        let span = self.span(name)?;
+        let Some(text) = self.declared_member_name(member) else {
+            return Err(self.refuse_kind(member));
+        };
+        Ok(Ident { name: text, span })
+    }
+
+    /// The source of its own that the property `name: value` is in an
+    /// object literal with a spread: a one-field object literal of the
+    /// value's type, at the value's span (no written literal has its one
+    /// value's span), a level of the tree above the value. Gives the
+    /// source and the value.
+    fn singleton_source(
+        &mut self,
+        name: &Ident,
+        value: Node,
+        levels: u32,
+    ) -> Step<(ExprId, ExprId)> {
+        self.enter(value)?;
+        let source =
+            self.lower_below(value, levels.saturating_sub(1))
+                .and_then(|(value_id, value_ty)| {
+                    self.push_singleton(name, value_id, value_ty)
+                        .map(|source| (source, value_id))
+                });
+        self.leave();
+        source
+    }
+
+    /// The expression `node`, `levels` levels of the tree below where the
+    /// walk is (the levels of an object literal's field origins, which no
+    /// node of the tree stands for).
+    fn lower_below(&mut self, node: Node, levels: u32) -> Step<(ExprId, Type)> {
+        self.below(node, levels, |lowerer| lowerer.lower_expression(node))
+    }
+
+    /// Runs `step` `levels` levels of the tree below where the walk is,
+    /// each entered at `node`.
+    fn below<T>(
+        &mut self,
+        node: Node,
+        levels: u32,
+        step: impl FnOnce(&mut Self) -> Step<T>,
+    ) -> Step<T> {
+        let mut entered = 0u32;
+        let mut result = None;
+        while entered < levels {
+            if let Err(stop) = self.enter(node) {
+                result = Some(Err(stop));
+                break;
+            }
+            entered = entered.saturating_add(1);
+        }
+        let result = match result {
+            Some(failed) => failed,
+            None => step(self),
+        };
+        for _ in 0..entered {
+            self.leave();
+        }
+        result
+    }
+
+    fn push_singleton(&mut self, name: &Ident, value_id: ExprId, value_ty: Type) -> Step<ExprId> {
+        // At the span of the value's node (in parentheses or not), which
+        // the validator tells such a source by.
+        let span = self
+            .typed_ast
+            .try_expr(value_id)
+            .map_err(|error| Stop::Failed(error.into_compiler_failure(CompilerStage::Infer)))?
+            .span;
+        let layout = Type::Object {
+            fields: BTreeMap::from([(name.name.clone(), ObjectField::required(value_ty.clone()))]),
+            index: None,
+            more_indexes: Vec::new(),
+        };
+        self.push_expr(
+            TypedExprKind::ObjectLiteral {
+                members: vec![TypedObjectMember::Value(value_id)],
+                fields: vec![TypedObjectFieldOrigin {
+                    name: name.clone(),
+                    source: TypedObjectFieldSource::Literal(value_id),
+                    optional: false,
+                    ty: value_ty,
+                }],
+            },
+            span,
+            layout,
+        )
+    }
+
+    /// The origin of a field that a spread of `spread` writes from its
+    /// source's `field`, over the `earlier` origin of its name: the
+    /// spread's, which keeps the earlier one as its fallback where the
+    /// source may lack the field. The chain of fallbacks has the
+    /// contract's bound (`MAX_SPREAD_FALLBACK_CHAIN`).
+    fn spread_origin(
+        &mut self,
+        spread: Node,
+        mut origin: TypedObjectFieldSource,
+        field: &ObjectField,
+        earlier: Option<Origin>,
+    ) -> Step<TypedObjectFieldSource> {
+        let Some(earlier) = earlier.filter(|_| field.optional) else {
+            return Ok(origin);
+        };
+        if overriding_spreads(&earlier.source) >= MAX_SPREAD_FALLBACK_CHAIN {
+            let span = self.span(spread)?;
+            return Err(Stop::Failed(CompilerFailure::Limit {
+                stage: CompilerStage::Infer,
+                span: Some(span),
+                message: format!(
+                    "an object literal overrides one field with more than {MAX_SPREAD_FALLBACK_CHAIN} optional spreads"
+                ),
+                help: vec!["merge the spread sources into intermediate objects".into()],
+            }));
+        }
+        if let TypedObjectFieldSource::Spread { fallback, .. } = &mut origin {
+            *fallback = Some(Box::new(earlier.source));
+        }
+        Ok(origin)
+    }
+
+    /// The source of the spread `...node` of an object literal: its value,
+    /// and the fields it copies with their layout. A value of an object
+    /// type, or of one with `null` and `undefined`, which copy nothing (so
+    /// each of its fields may be absent); any other is INT-030's.
+    fn lower_spread_source(&mut self, node: Node) -> Step<SpreadSource> {
+        let (value, ty) = self.lower_expression(node)?;
+        let (fields, nullable) = match ty.peel() {
+            Type::Object { fields, .. } => (fields.clone(), false),
+            Type::Union(members) => {
+                let mut objects = members
+                    .iter()
+                    .map(Type::peel)
+                    .filter(|member| !matches!(member, Type::Null | Type::Undefined));
+                match (objects.next(), objects.next()) {
+                    (Some(Type::Object { fields, .. }), None) => (fields.clone(), true),
+                    _ => return Err(self.refuse_spread(node)),
+                }
+            }
+            _ => return Err(self.refuse_spread(node)),
+        };
+        let fields: BTreeMap<String, ObjectField> = fields
+            .into_iter()
+            .map(|(name, field)| {
+                let field = ObjectField {
+                    optional: field.optional || nullable,
+                    ..field
+                };
+                (name, field)
+            })
+            .collect();
+        let layout = Type::Object {
+            fields: fields.clone(),
+            index: None,
+            more_indexes: Vec::new(),
+        };
+        Ok(SpreadSource {
+            value,
+            fields,
+            layout,
+        })
+    }
+
+    fn refuse_spread(&mut self, node: Node) -> Stop {
+        let text = self.recorded_text(node);
+        self.refuse(node, &format!("the spread of a value of type `{text}`"))
+    }
+
+    /// An object literal with a computed key (see the module
+    /// documentation), of the type `ty` the checker gave it.
+    fn lower_computed_object(
+        &mut self,
+        node: Node,
+        written: Vec<Written>,
+        ty: Type,
+    ) -> Step<(TypedExprKind, Type)> {
+        // A spread of a union makes a union (INT-030).
+        if !matches!(ty.peel(), Type::Object { .. }) {
+            let text = self.recorded_text(node);
+            return Err(self.refuse(node, &format!("an object literal of type `{text}`")));
+        }
+        let mut members = Vec::with_capacity(written.len());
+        let mut refused = false;
+        for member in written {
+            let lowered = match member {
+                Written::Property { name, value } => {
+                    let key = self.push_expr(
+                        TypedExprKind::String(name.name.clone()),
+                        name.span,
+                        Type::StringLiteral(name.name),
+                    );
+                    match (key, sibling(self.lower_expression(value))?) {
+                        (Ok(key), Some((value, _))) => {
+                            Some(TypedObjectMember::Computed { key, value })
+                        }
+                        (Err(stop), _) => return Err(stop),
+                        (Ok(_), None) => None,
+                    }
+                }
+                Written::Computed { key, value } => {
+                    let key = sibling(self.lower_computed_key(key))?;
+                    let value = sibling(self.lower_expression(value))?;
+                    match (key, value) {
+                        (Some(key), Some((value, _))) => {
+                            Some(TypedObjectMember::Computed { key, value })
+                        }
+                        _ => None,
+                    }
+                }
+                Written::Spread(spread) => {
+                    sibling(self.lower_spread_source(spread))?.map(|source| {
+                        TypedObjectMember::Spread {
+                            source: source.value,
+                            by_name: false,
+                        }
+                    })
+                }
+            };
+            match lowered {
+                Some(member) => members.push(member),
+                None => refused = true,
+            }
+        }
+        if refused {
+            return Err(Stop::Refused);
+        }
+        Ok((
+            TypedExprKind::ObjectLiteral {
+                members,
+                fields: Vec::new(),
+            },
+            ty,
+        ))
+    }
+
+    /// The computed key `key` of an object literal's property, which names
+    /// the property by its string ([`Self::lower_property_key`]): a value
+    /// of a string or a number type, as TypeScript allows (TS2464; a key
+    /// of `symbol` or `any` is refused with its type, rows `symbols` and
+    /// `any`), or of a type parameter of such a bound.
+    fn lower_computed_key(&mut self, key: Node) -> Step<ExprId> {
+        self.lower_property_key(key)
+    }
+
+    /// The array literal `node`: of an array type, an `ArrayLiteral`; of a
+    /// tuple type, a `TupleLiteral`, or with a spread an `ArrayLiteral` of
+    /// elements of the type `unknown` (see the module documentation).
+    pub(super) fn lower_array_literal(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
+        let ast = self.ast;
+        let ty = self.recorded_type(node)?;
+        let written = node.elements(ast);
+        let mut elements = Vec::with_capacity(written.len());
+        let mut refused = false;
+        for element in written.iter() {
+            let lowered = match element.kind(ast) {
+                SyntaxKind::SpreadElement => {
+                    sibling(self.lower_array_spread(element))?.map(TypedArrayElement::Spread)
+                }
+                SyntaxKind::OmittedExpression => {
+                    return Err(self.refuse_syntax(element, "a hole in an array literal"));
+                }
+                _ => sibling(self.lower_expression(element))?
+                    .map(|(id, _)| TypedArrayElement::Value(id)),
+            };
+            match lowered {
+                Some(element) => elements.push(element),
+                None => refused = true,
+            }
+        }
+        if refused {
+            return Err(Stop::Refused);
+        }
+        let has_spread = elements
+            .iter()
+            .any(|element| matches!(element, TypedArrayElement::Spread(_)));
+        let kind = match ty.peel() {
+            Type::Array(element_ty) => TypedExprKind::ArrayLiteral {
+                elements,
+                element_ty: (**element_ty).clone(),
+            },
+            Type::Tuple(_) if has_spread => TypedExprKind::ArrayLiteral {
+                elements,
+                element_ty: Type::Unknown,
+            },
+            Type::Tuple(tuple) => TypedExprKind::TupleLiteral {
+                elements: elements
+                    .into_iter()
+                    .map(|element| element.expr_id())
+                    .collect(),
+                element_types: tuple.elements.clone(),
+            },
+            _ => {
+                let text = self.recorded_text(node);
+                return Err(self.refuse(node, &format!("an array literal of type `{text}`")));
+            }
+        };
+        Ok((kind, ty))
+    }
+}
+
+impl Lowerer<'_, '_> {
+    /// The source of the spread `node` (`...x`) in an array literal: an
+    /// array or a tuple as it is, and any other iterable (a string, a
+    /// `Set`, an iterator) collected into an array first, by the prelude's
+    /// `Array.from(x, undefined)` (upstream's form: codegen copies the
+    /// elements of an array), whose elements are of the type TypeScript
+    /// iterates the source by (`getIteratedTypeOrElementType` of a
+    /// spread, asked of the checker).
+    fn lower_array_spread(&mut self, node: Node) -> Step<ExprId> {
+        let source = node.expression(self.ast);
+        let written = super::expressions::skip_parentheses(self.ast, source);
+        let ty = self.recorded_type(written)?;
+        if matches!(ty.peel(), Type::Array(_) | Type::Tuple(_)) {
+            return Ok(self.lower_expression(source)?.0);
+        }
+        // The collection is a level of the tree above the source.
+        self.enter(node)?;
+        let collected = self.collected_spread(node, source);
+        self.leave();
+        collected
+    }
+
+    fn collected_spread(&mut self, node: Node, source: Node) -> Step<ExprId> {
+        let written = super::expressions::skip_parentheses(self.ast, source);
+        let Some(recorded) = self
+            .checker
+            .typed_facts()
+            .expression(written)
+            .map(|facts| facts.ty)
+        else {
+            return Err(self.refuse_kind(source));
+        };
+        let (value, _) = self.lower_expression(source)?;
+        self.checker.begin_query();
+        let undefined = self.checker.undefined_type;
+        let iterated = self.checker.get_iterated_type_or_element_type(
+            crate::prelude::IterationUse::SPREAD,
+            recorded,
+            undefined,
+            Node::NIL,
+            false,
+        );
+        // A defence: the pin rejects a spread of a value it cannot iterate
+        // (TS2488, TS2802).
+        if iterated.is_nil() {
+            return Err(self.refuse_spread(source));
+        }
+        let element = self.lower_type_at(iterated, source)?;
+        let (Some(constructor), Some(array)) = (
+            self.library.prelude_type("ArrayConstructor"),
+            self.library.prelude_value("Array"),
+        ) else {
+            return Err(self.refuse_spread(source));
+        };
+        let submilli_front_end::ValueKind::Const { ty: array_ty, .. } = &array.kind else {
+            return Err(self.refuse_spread(source));
+        };
+        let span = self.span(node)?;
+        let iface = constructor.mangled_name.clone();
+        let receiver = self.push_expr(
+            TypedExprKind::GlobalRef {
+                mangled: array.mangled_name.clone(),
+                name: Ident {
+                    name: "Array".into(),
+                    span,
+                },
+            },
+            span,
+            array_ty.clone(),
+        )?;
+        let mapper = self.push_expr(TypedExprKind::Undefined, span, Type::Undefined)?;
+        self.externals.values.insert(array.mangled_name.clone());
+        self.externals
+            .methods
+            .entry((
+                iface.clone(),
+                super::validate::MethodKey::Named("from".into()),
+            ))
+            .or_default()
+            .insert(super::validate::Arity {
+                params: 2,
+                packs_rest: false,
+            });
+        self.push_expr(
+            TypedExprKind::MethodCall {
+                receiver,
+                iface,
+                member: submilli_front_end::Member::Named(Ident {
+                    name: "from".into(),
+                    span,
+                }),
+                args: vec![value, mapper],
+                type_predicate: None,
+            },
+            span,
+            Type::Array(Box::new(element)),
+        )
+    }
+}
+
+/// The source of a spread in an object literal: its value, the fields it
+/// copies, and their layout (the source's `Type::Object` without index
+/// signatures, which upstream's codegen reads the fields from by name).
+struct SpreadSource {
+    value: ExprId,
+    fields: BTreeMap<String, ObjectField>,
+    layout: Type,
+}
+
+/// How many optional spreads in `origin`'s chain of fallbacks override an
+/// earlier value.
+fn overriding_spreads(origin: &TypedObjectFieldSource) -> u32 {
+    let mut overrides = 0u32;
+    let mut next = origin;
+    while let TypedObjectFieldSource::Spread {
+        fallback: Some(fallback),
+        ..
+    } = next
+    {
+        overrides = overrides.saturating_add(1);
+        next = fallback;
+    }
+    overrides
+}
+
+/// How many links a field origin's chain has: its spreads, and the value
+/// that ends it if one does. The contract measures the value that many
+/// levels below the literal (`tree_height::check_typed`).
+fn chain_links(origin: &TypedObjectFieldSource) -> u32 {
+    let mut links = 0u32;
+    let mut next = Some(origin);
+    while let Some(source) = next {
+        links = links.saturating_add(1);
+        next = match source {
+            TypedObjectFieldSource::Spread { fallback, .. } => fallback.as_deref(),
+            TypedObjectFieldSource::Literal(_) | TypedObjectFieldSource::Absent(_) => None,
+        };
+    }
+    links
+}
+
+/// For each member of an object literal, how many levels of the tree its
+/// value is below the member's own place, by the contract's measure: a
+/// written value is a member (no level) and, where it gives the field its
+/// value, the end of the field's chain of origins, as many levels below as
+/// the chain has links (its own, and an optional field of each later
+/// spread that keeps it as a fallback). In a literal with a spread, the
+/// value is a level below its own source too, whose own field is a level
+/// more. Found from the spreads' fields, as the origins are.
+fn value_levels(
+    written: &[Written],
+    sources: &[Option<SpreadSource>],
+    has_spread: bool,
+) -> Vec<u32> {
+    // Each field's last writer (a written member's index, or none for a
+    // spread) and its chain's links so far.
+    let mut chains: BTreeMap<&str, (Option<usize>, u32)> = BTreeMap::new();
+    for (index, (member, source)) in written.iter().zip(sources).enumerate() {
+        match (member, source) {
+            (Written::Property { name, .. }, _) => {
+                chains.insert(name.name.as_str(), (Some(index), 1));
+            }
+            (Written::Spread(_), Some(source)) => {
+                for (name, field) in &source.fields {
+                    let chain = match chains.get(name.as_str()) {
+                        Some((writer, links)) if field.optional => {
+                            (*writer, links.saturating_add(1))
+                        }
+                        _ => (None, 1),
+                    };
+                    chains.insert(name.as_str(), chain);
+                }
+            }
+            (Written::Spread(_), None) | (Written::Computed { .. }, _) => {}
+        }
+    }
+    let mut levels = vec![0u32; written.len()];
+    for (writer, links) in chains.into_values() {
+        if let Some(level) = writer.and_then(|index| levels.get_mut(index)) {
+            *level = links;
+        }
+    }
+    if has_spread {
+        for (level, member) in levels.iter_mut().zip(written) {
+            if matches!(member, Written::Property { .. }) {
+                *level = (*level).max(2);
+            }
+        }
+    }
+    levels
+}

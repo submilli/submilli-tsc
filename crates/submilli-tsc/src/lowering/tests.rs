@@ -12,8 +12,8 @@ use submilli_front_end::narrowing::{
     BindingId, CastInfo, CastKind, PathElem, ReferencePath, ScopeId, cast_info_for,
 };
 use submilli_front_end::typed_ast::{
-    FieldNarrowingTest, GlobalKind, TypedExpr, TypedExprKind, TypedFunction, TypedGlobal,
-    TypedParam, TypedStmt, TypedStmtKind, TypeofTagKind,
+    FieldNarrowingTest, GlobalKind, TypedArrayElement, TypedExpr, TypedExprKind, TypedFunction,
+    TypedGlobal, TypedParam, TypedStmt, TypedStmtKind, TypeofTagKind,
 };
 use submilli_front_end::{
     ExprId, FileId, GenericParameters, Ident, MangledName, Member, Span, StmtId, Type, TypedAst,
@@ -247,8 +247,9 @@ fn a_property_access_records_the_member_it_resolved_to() {
     let pi = member(submilli_options(), "Math.PI").expect("the read's facts");
     assert!(length.symbol.is_some() && pi.symbol.is_some());
     assert_ne!(length.symbol, pi.symbol);
-    // A member has no declared type to narrow from, and is no call.
-    assert_eq!((length.declared, length.signature), (None, None));
+    // A member's declared type is the one the flow walk was asked with
+    // (D-243): the member's own, as nothing narrows it; and it is no call.
+    assert_eq!((length.declared, length.signature), (Some(length.ty), None));
     assert_eq!(member(pin_options(), "s.length"), None);
     let (indexed, _, _) = facts(
         source,
@@ -262,6 +263,20 @@ fn a_property_access_records_the_member_it_resolved_to() {
     assert_eq!(other.symbol, None);
     let kind = member(submilli_options(), "o.kind").expect("the read's facts");
     assert!(kind.symbol.is_some());
+    // An assignment's target records no declared type (D-244): what it is
+    // assigned is no read.
+    let source =
+        "interface Box {\n  v: number | null;\n}\nfunction g(o: Box): void {\n  o.v = 1;\n}\n";
+    let (targets, _, diagnostics) = facts(
+        source,
+        submilli_options(),
+        SyntaxKind::PropertyAccessExpression,
+        "o.v",
+    );
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let target = targets[0].expect("the target's facts");
+    assert!(target.symbol.is_some());
+    assert_eq!(target.declared, None);
 }
 
 #[test]
@@ -1893,7 +1908,20 @@ fn rest_array(t: &mut TypedAst, elements: Vec<ExprId>) -> ExprId {
     )
 }
 
+/// `console.log(...)` of `args`; a last argument that is an array literal
+/// is the packed rest arguments, whose elements the call's author wrote
+/// (`authored_arguments`, by which the validator tells a packed array from
+/// an array literal of the script's, INT-019).
 fn log(t: &mut TypedAst, receiver: ExprId, args: Vec<ExprId>) -> ExprId {
+    let authored = args
+        .last()
+        .and_then(|last| match &t.try_expr(*last).unwrap().kind {
+            TypedExprKind::ArrayLiteral { elements, .. } => Some(elements.clone()),
+            _ => None,
+        });
+    if let Some(authored) = authored {
+        t.record_authored_arguments(span(), authored);
+    }
     expr(
         t,
         TypedExprKind::MethodCall {
@@ -2535,10 +2563,236 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
             );
         }
     }
+    // The structural values of INT-019, each rule of the validator's.
+    let object = |fields: &[&str]| Type::Object {
+        fields: fields
+            .iter()
+            .map(|name| {
+                (
+                    (*name).to_string(),
+                    submilli_front_end::ObjectField::required(Type::Number),
+                )
+            })
+            .collect(),
+        index: None,
+        more_indexes: Vec::new(),
+    };
+    let field_origin = |name: &str, source| submilli_front_end::typed_ast::TypedObjectFieldOrigin {
+        name: ident(name),
+        source,
+        optional: false,
+        ty: Type::Number,
+    };
+    let literal =
+        |t: &mut TypedAst,
+         members: Vec<submilli_front_end::typed_ast::TypedObjectMember>,
+         fields: Vec<submilli_front_end::typed_ast::TypedObjectFieldOrigin>,
+         ty: Type| { expr(t, TypedExprKind::ObjectLiteral { members, fields }, ty) };
+    use submilli_front_end::typed_ast::{
+        TypedObjectFieldSource as Source, TypedObjectMember as Of,
+    };
     assert_eq!(
-        defect_of(|t| intrinsic(t, Intrinsic::ToString, 1)),
-        "an intrinsic the lowering does not produce"
+        defect_of(|t| {
+            let one = number(t);
+            literal(
+                t,
+                vec![Of::Value(one)],
+                vec![field_origin("a", Source::Literal(one))],
+                object(&["a"]),
+            )
+        }),
+        "valid"
     );
+    assert_eq!(
+        defect_of(|t| {
+            let one = number(t);
+            literal(
+                t,
+                vec![Of::Value(one)],
+                vec![field_origin("b", Source::Literal(one))],
+                object(&["a"]),
+            )
+        }),
+        "an object literal's fields are not its type's fields"
+    );
+    assert_eq!(
+        defect_of(|t| {
+            let (one, two) = (number(t), number(t));
+            literal(
+                t,
+                vec![Of::Value(one)],
+                vec![field_origin("a", Source::Literal(two))],
+                object(&["a"]),
+            )
+        }),
+        "an object literal's field is of no value it holds"
+    );
+    assert_eq!(
+        defect_of(|t| {
+            let one = number(t);
+            let spread = Source::Spread {
+                source_index: 0,
+                field_name: "a".to_string(),
+                source_ty: object(&["a"]),
+                fallback: None,
+            };
+            literal(
+                t,
+                vec![Of::Value(one)],
+                vec![field_origin("a", spread)],
+                object(&["a"]),
+            )
+        }),
+        "an object literal's field is of no spread it holds"
+    );
+    assert_eq!(
+        defect_of(|t| {
+            let (key, one) = (string(t), number(t));
+            literal(
+                t,
+                vec![Of::Computed { key, value: one }],
+                vec![field_origin("a", Source::Literal(one))],
+                object(&["a"]),
+            )
+        }),
+        "an object literal of a computed key has fields"
+    );
+    assert_eq!(
+        defect_of(|t| {
+            let one = number(t);
+            let receiver = literal(
+                t,
+                vec![Of::Value(one)],
+                vec![field_origin("a", Source::Literal(one))],
+                object(&["a"]),
+            );
+            expr(
+                t,
+                TypedExprKind::FieldAccess {
+                    receiver,
+                    name: ident("b"),
+                },
+                Type::Number,
+            )
+        }),
+        "a field read names no property of its receiver's type"
+    );
+    assert_eq!(
+        defect_of(|t| {
+            let (receiver, index) = (number(t), number(t));
+            expr(
+                t,
+                TypedExprKind::IndexAccess { receiver, index },
+                Type::Number,
+            )
+        }),
+        "an element read of a value no element is read of"
+    );
+    assert_eq!(
+        defect_of(|t| {
+            let one = number(t);
+            expr(
+                t,
+                TypedExprKind::TupleLiteral {
+                    elements: vec![one],
+                    element_types: vec![Type::String],
+                },
+                Type::Tuple(submilli_front_end::types::TupleType::from(vec![
+                    Type::Number,
+                ])),
+            )
+        }),
+        "a tuple literal is no tuple of its elements' types"
+    );
+    // An element's index of the kind its receiver reads (review round 1).
+    assert_eq!(
+        defect_of(|t| {
+            let one = number(t);
+            let receiver = expr(
+                t,
+                TypedExprKind::ArrayLiteral {
+                    elements: vec![TypedArrayElement::Value(one)],
+                    element_ty: Type::Number,
+                },
+                Type::Array(Box::new(Type::Number)),
+            );
+            let index = string(t);
+            expr(
+                t,
+                TypedExprKind::IndexAccess { receiver, index },
+                Type::Number,
+            )
+        }),
+        "an element's index is not of the kind its receiver reads"
+    );
+    assert_eq!(
+        defect_of(|t| {
+            let one = number(t);
+            let receiver = literal(
+                t,
+                vec![Of::Value(one)],
+                vec![field_origin("a", Source::Literal(one))],
+                object(&["a"]),
+            );
+            let index = number(t);
+            expr(
+                t,
+                TypedExprKind::IndexAccess { receiver, index },
+                Type::Number,
+            )
+        }),
+        "an element's index is not of the kind its receiver reads"
+    );
+    // A number after an effect is an element's index only.
+    assert_eq!(
+        defect_of(|t| {
+            let effect = number(t);
+            let ty = Type::NumberLiteral(submilli_front_end::types::LiteralF64(1.0));
+            let result = expr(t, TypedExprKind::Number(1.0), ty.clone());
+            expr(t, TypedExprKind::EffectThen { effect, result }, ty)
+        }),
+        "a value after an effect is no `false` of a `typeof` test"
+    );
+    // A field origin of the literal's field's type and optionality.
+    assert_eq!(
+        defect_of(|t| {
+            let one = number(t);
+            let mut origin = field_origin("a", Source::Literal(one));
+            origin.optional = true;
+            literal(t, vec![Of::Value(one)], vec![origin], object(&["a"]))
+        }),
+        "an object literal's fields are not its type's fields"
+    );
+    assert_eq!(
+        defect_of(|t| {
+            let one = number(t);
+            let mut origin = field_origin("a", Source::Literal(one));
+            origin.ty = Type::String;
+            literal(t, vec![Of::Value(one)], vec![origin], object(&["a"]))
+        }),
+        "an object literal's fields are not its type's fields"
+    );
+    // A literal of a computed key is of an object type.
+    assert_eq!(
+        defect_of(|t| {
+            let (key, one) = (string(t), number(t));
+            literal(
+                t,
+                vec![Of::Computed { key, value: one }],
+                Vec::new(),
+                Type::Number,
+            )
+        }),
+        "an object literal is of no object type"
+    );
+    // `ToString` of a key, its property name (INT-019).
+    assert_eq!(defect_of(|t| intrinsic(t, Intrinsic::ToString, 1)), "valid");
+    for params in [0, 2] {
+        assert_eq!(
+            defect_of(|t| intrinsic(t, Intrinsic::ToString, params)),
+            "a call's arguments do not match its parameters"
+        );
+    }
     // An array is the packed rest arguments: the last argument of a call
     // into the global scope.
     let logged = |t: &mut TypedAst, array: ExprId| {
@@ -2573,7 +2827,7 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
             );
             logged(t, array)
         }),
-        "an array element the lowering does not produce"
+        "a packed rest argument holds a spread"
     );
     let parse_int = |t: &mut TypedAst, args: Vec<ExprId>| {
         expr(
@@ -2592,9 +2846,20 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
         defect_of(|t| {
             let text = string(t);
             let array = rest_array(t, Vec::new());
+            t.record_authored_arguments(span(), vec![TypedArrayElement::Value(text)]);
             parse_int(t, vec![text, array])
         }),
         "an array literal is no packed rest argument of a call"
+    );
+    // An array literal the call's author wrote is an argument like any
+    // (INT-019).
+    assert_eq!(
+        defect_of(|t| {
+            let text = string(t);
+            let array = rest_array(t, Vec::new());
+            parse_int(t, vec![text, array])
+        }),
+        "valid"
     );
     assert_eq!(
         defect_of(|t| {
@@ -2621,6 +2886,7 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
             number(t)
         };
         let rest = rest_array(t, Vec::new());
+        t.record_authored_arguments(span(), vec![TypedArrayElement::Value(first)]);
         expr(
             t,
             TypedExprKind::Call {
@@ -2635,9 +2901,10 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
         defect_with(&generic_tree(|t| pack(t, false)), &packing),
         "valid"
     );
+    // A first argument that is an array literal of the script's.
     assert_eq!(
         defect_with(&generic_tree(|t| pack(t, true)), &packing),
-        "an array literal is no packed rest argument of a call"
+        "valid"
     );
     // Two declarations of one name are told apart by what they take.
     let mut twins = externals();
@@ -2662,6 +2929,7 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
     }
     let typed_ast = generic_tree(|t| {
         let array = rest_array(t, Vec::new());
+        t.record_authored_arguments(span(), Vec::new());
         parse_int(t, vec![array])
     });
     assert_eq!(defect_with(&typed_ast, &twins), "valid");
@@ -2725,12 +2993,11 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
             )
         },
     ] {
-        assert_eq!(
-            defect_of(build),
-            "an array literal is no packed rest argument of a call"
-        );
+        // An array literal of the script's (INT-019): a value like any.
+        assert_eq!(defect_of(build), "valid");
     }
-    // The last argument of a plain call of a function of the tree.
+    // The last argument of a plain call of a function of the tree: an
+    // array literal of the script's (INT-019).
     assert_eq!(
         defect_with(
             &tree(|t| {
@@ -2748,7 +3015,7 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
             }),
             &externals()
         ),
-        "an array literal is no packed rest argument of a call"
+        "valid"
     );
     // The nodes the lowering makes itself are in their places only: a
     // view is the receiver of a member, `null` and `undefined` a spliced
@@ -3243,9 +3510,12 @@ fn a_symbols_declarations_are_walked_once_for_all_its_instantiations() {
     assert_eq!(none, 0);
     let (one, _) = walked("g<0>().a;\n");
     assert_eq!(one, none + 6);
+    // (A read of a member of the refused merged interface is no new
+    // error: the receiver's type is the declaration's, whose error is the
+    // root.)
     assert_eq!(
         walked(&statements(40, |i| format!("g<{i}>().a;\n"))),
-        (one, declared + 40)
+        (one, declared)
     );
     // A call asks the same of the method.
     assert_eq!(

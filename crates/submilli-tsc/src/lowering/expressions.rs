@@ -154,6 +154,33 @@ impl Lowerer<'_, '_> {
                     pending.push((next.expression(ast), false));
                     None
                 }
+                SyntaxKind::ElementAccessExpression => {
+                    if next.question_dot_token(ast).is_some() {
+                        Some("an optional chain".to_string())
+                    } else {
+                        pending.push((next.argument_expression(ast), true));
+                        pending.push((next.expression(ast), true));
+                        None
+                    }
+                }
+                SyntaxKind::ObjectLiteralExpression => {
+                    self.object_literal_operands(next, &mut pending)?;
+                    None
+                }
+                SyntaxKind::ArrayLiteralExpression => {
+                    for element in next.elements(ast).iter().rev() {
+                        match element.kind(ast) {
+                            SyntaxKind::SpreadElement => {
+                                pending.push((element.expression(ast), true));
+                            }
+                            SyntaxKind::OmittedExpression => {
+                                self.report_unlowered(element, "a hole in an array literal")?;
+                            }
+                            _ => pending.push((element, true)),
+                        }
+                    }
+                    None
+                }
                 SyntaxKind::CallExpression => {
                     let callee = next.expression(ast);
                     if next.question_dot_token(ast).is_some() {
@@ -177,6 +204,45 @@ impl Lowerer<'_, '_> {
             };
             if let Some(construct) = refusal {
                 self.report_unlowered(next, &construct)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The operands of the object literal `node` that the walk would lower
+    /// (`literals`), pushed on `pending` in reverse: each property's value,
+    /// a computed key before its value, a spread's source; a member of a
+    /// kind no literal of the lowering holds is reported.
+    fn object_literal_operands(&mut self, node: Node, pending: &mut Vec<(Node, bool)>) -> Step<()> {
+        let ast = self.ast;
+        for member in node.properties(ast).iter().rev() {
+            match member.kind(ast) {
+                SyntaxKind::PropertyAssignment
+                    if member.name(ast).kind(ast) != SyntaxKind::ComputedPropertyName
+                        && self.declared_member_name(member).as_deref() == Some("__proto__") =>
+                {
+                    self.report_unlowered(member, "a `__proto__` property")?;
+                }
+                SyntaxKind::PropertyAssignment => {
+                    pending.push((member.initializer(ast), true));
+                    let name = member.name(ast);
+                    if name.kind(ast) == SyntaxKind::ComputedPropertyName {
+                        pending.push((name.expression(ast), true));
+                    }
+                }
+                SyntaxKind::ShorthandPropertyAssignment
+                    if member.object_assignment_initializer(ast).is_nil() =>
+                {
+                    pending.push((member.name(ast), true));
+                }
+                // With a default (`{ a = 1 }`) it is refused for its facts,
+                // which the pin's TS1312 at it covers.
+                SyntaxKind::ShorthandPropertyAssignment => {}
+                SyntaxKind::SpreadAssignment => pending.push((member.expression(ast), true)),
+                SyntaxKind::MethodDeclaration => {
+                    self.report_unlowered(member, "a method of an object literal")?;
+                }
+                kind => self.report_unlowered(member, &super::kind_phrase(kind))?,
             }
         }
         Ok(())
@@ -337,6 +403,9 @@ impl Lowerer<'_, '_> {
             SyntaxKind::NonNullExpression => self.lower_non_null(node)?,
             SyntaxKind::CallExpression => self.lower_call(node)?,
             SyntaxKind::PropertyAccessExpression => self.lower_property_access(node)?,
+            SyntaxKind::ElementAccessExpression => self.lower_element_access(node)?,
+            SyntaxKind::ObjectLiteralExpression => self.lower_object_literal(node)?,
+            SyntaxKind::ArrayLiteralExpression => self.lower_array_literal(node)?,
             _ => return Err(self.refuse_syntax_kind(node)),
         };
         let id = self.push_expr(kind, span, ty.clone())?;
@@ -694,8 +763,8 @@ impl Lowerer<'_, '_> {
     /// binds, with its declared type, which is what a write is checked
     /// against (the checker narrows no target), and its name.
     pub(super) fn assignment_target(&mut self, node: Node) -> Step<(Assigned, Ident)> {
-        // A write of a member or an element waits for INT-019, whatever
-        // the target: refused for its syntax.
+        // A write of a member or an element is `elements`' (INT-019); any
+        // other target is refused for its syntax.
         if node.kind(self.ast) != SyntaxKind::Identifier {
             return Err(self.refuse_syntax_kind(node));
         }
@@ -726,7 +795,8 @@ impl Lowerer<'_, '_> {
     }
 
     fn lower_compound_value(&mut self, node: Node, op: BinOp) -> Step<(Assigned, Ident, ExprId)> {
-        let target = node.left(self.ast);
+        // A target in parentheses is the target (`(x) %= 2`).
+        let target = skip_parentheses(self.ast, node.left(self.ast));
         let (assigned, ident) = self.assignment_target(target)?;
         // The target's read, which the checker narrows as any read.
         let (lhs, read_ty) = self.lower_expression(target)?;

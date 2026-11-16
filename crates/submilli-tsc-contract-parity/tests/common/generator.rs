@@ -9,7 +9,10 @@
 //! by a counter) that assign the locals to one another, calls of a setter
 //! between a test of a global and a read of it, a `number` held at an
 //! enum's type and an array held at a wider element type: the places where
-//! INT-006's reviews found the causes of `docs/divergences.md` §7.
+//! INT-006's reviews found the causes of `docs/divergences.md` §7. Since
+//! INT-019, a value may also pass through an object literal, a spread or
+//! an array literal and be read back by its field or element (profile
+//! `structures`).
 //!
 //! What it stays away from, as no cause of §7 and no defect to find here:
 //! a value node and the back end print differently (no fractions, no
@@ -306,18 +309,22 @@ struct Profile {
     /// `and-falsy-operand`'s `number`: kept out of the profiles of the
     /// other causes, so that their runs are told by their own detectors.
     coalescing: bool,
+    /// A value read back from an object literal's field, a spread's or
+    /// an array literal's element (INT-019).
+    structures: bool,
 }
 
 /// The profiles by name, the share of scripts each takes (in percent).
-pub const PROFILES: [(&str, usize); 8] = [
+pub const PROFILES: [(&str, usize); 9] = [
     ("plain", 15),
     ("opaque", 10),
     ("boxed", 10),
     ("globals", 15),
-    ("locals", 15),
+    ("locals", 10),
     ("recipe", 10),
     ("holds", 5),
-    ("mixed", 20),
+    ("structures", 10),
+    ("mixed", 15),
 ];
 
 impl Profile {
@@ -329,6 +336,7 @@ impl Profile {
             locals: false,
             holds: false,
             coalescing: false,
+            structures: false,
         };
         Some(match name {
             "plain" => Profile {
@@ -356,6 +364,11 @@ impl Profile {
                 holds: true,
                 ..none
             },
+            "structures" => Profile {
+                structures: true,
+                coalescing: true,
+                ..none
+            },
             "mixed" => Profile {
                 opaque: true,
                 boxed: true,
@@ -363,6 +376,7 @@ impl Profile {
                 locals: true,
                 holds: true,
                 coalescing: true,
+                structures: true,
             },
             _ => return None,
         })
@@ -630,6 +644,9 @@ impl Script {
             if atom.local && self.rng.chance(15) {
                 return format!("{}!", atom.text);
             }
+            if self.profile.structures && self.rng.chance(40) {
+                return self.through_structure(atom.text);
+            }
             return atom.text.to_string();
         }
         match self.rng.below(100) {
@@ -656,6 +673,22 @@ impl Script {
                     None => atom.text.to_string(),
                 }
             }
+        }
+    }
+
+    /// The value `atom` passed through a structural value and read back
+    /// (INT-019): an object literal's field, beside another, over a spread
+    /// or beside a spread of nothing, an array literal's element, after a
+    /// spread of one.
+    fn through_structure(&mut self, atom: &str) -> String {
+        let other = self.atom().text;
+        match self.rng.below(6) {
+            0 => format!("({{ v: {atom} }}).v"),
+            1 => format!("({{ w: {other}, v: {atom} }}).v"),
+            2 => format!("({{ ...{{ v: {other} }}, v: {atom} }}).v"),
+            3 => format!("({{ v: {atom}, ...{{}} }}).v"),
+            4 => format!("[{atom}][0]"),
+            _ => format!("[...[{atom}], {atom}][1]"),
         }
     }
 

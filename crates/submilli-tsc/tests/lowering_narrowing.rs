@@ -864,7 +864,7 @@ fn a_functions_tree_is_the_same_wherever_the_functions_are_declared() {
     // unfinished loop analysis is the cause, and no program is known
     // whose types TypeScript then keeps the same in every order. The
     // audit of the typed facts and the tests of one order hold the rule.
-    let programs: [&[&str]; 7] = [
+    let programs: [&[&str]; 8] = [
         // Callers before and after their callees; narrowed reads and
         // conditions.
         &[
@@ -920,6 +920,14 @@ fn a_functions_tree_is_the_same_wherever_the_functions_are_declared() {
             "function h(c: boolean, p: () => number) {\n  let g: (() => number) | string | null = \"a\";\n  let acc = \"\";\n  let i = 0;\n  while (i < 3) {\n    i = i + 1;\n    if (typeof g === \"string\") {\n      acc = acc.concat(\"s\");\n    }\n    if (typeof g === \"function\") {\n      return g();\n    }\n    if (c) {\n      g = p;\n    }\n  }\n  return acc;\n}\n",
             "function seven(): number {\n  return 7;\n}\n",
             "function main(): string {\n  let r: string | number = 0;\n  let acc = \"\";\n  let i = 0;\n  while (i < 2) {\n    i = i + 1;\n    if (typeof r === \"string\") {\n      acc = acc.concat(r);\n    }\n    r = h(i > 1, seven);\n    acc = acc.concat(String(r), \";\");\n  }\n  return acc;\n}\n",
+        ],
+        // Structural values (INT-019): a return type inferred from an
+        // object literal with an array and a spread, read by its callers'
+        // fields and elements, and a record written and read.
+        &[
+            "function make(n: number | null) {\n  return { n: n ?? 0, list: [1, n ?? 2], ...{ tag: \"t\" } };\n}\n",
+            "function total(n: number) {\n  const o = make(n);\n  return o.n + o.list[1] + o.tag.length;\n}\n",
+            "function main(): number {\n  const r: Record<string, number> = { a: total(1) };\n  r[\"b\"] = total(2);\n  return r[\"a\"] + r.b + make(null).list[0];\n}\n",
         ],
     ];
     for functions in programs {

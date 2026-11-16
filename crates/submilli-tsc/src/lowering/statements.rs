@@ -211,17 +211,43 @@ impl Lowerer<'_, '_> {
 
     /// An expression statement: an assignment to a local or global
     /// (`AssignLocal`, `AssignGlobal`), `=` or `%=` (D-172; the other
-    /// compound operators are INT-020's), or an expression evaluated for
-    /// its effect (`Expr`).
+    /// compound operators are INT-020's), an assignment `=` to a field or
+    /// an element (`AssignField`, `AssignIndex`, INT-019), or an
+    /// expression evaluated for its effect (`Expr`).
     fn lower_expression_statement(&mut self, statement: Node) -> Step<StmtId> {
         let ast = self.ast;
         let expression = statement.expression(ast);
         let span = self.span(statement)?;
         let operator = (expression.kind(ast) == SyntaxKind::BinaryExpression)
             .then(|| expression.operator_token(ast).kind(ast));
+        // A target in parentheses is the target (`(o.a) = 2`); an
+        // expression that is no binary one has none.
+        let target = match operator {
+            Some(_) => super::expressions::skip_parentheses(ast, expression.left(ast)),
+            None => expression,
+        };
         let (assigned, ident, value) = match operator {
+            Some(SyntaxKind::EqualsToken)
+                if matches!(
+                    target.kind(ast),
+                    SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+                ) =>
+            {
+                // The target's receiver (and key) run before the value.
+                let written = sibling(self.lower_written_member(target))?;
+                let right = expression.right(ast);
+                let value = if self.is_rejected_value(expression, right)? {
+                    sibling(self.rejected_placeholder(right))?
+                } else {
+                    sibling(self.lower_expression(right))?
+                };
+                let (Some(written), Some((value, _))) = (written, value) else {
+                    return Err(Stop::Refused);
+                };
+                return self.push_stmt(written.statement(value), span);
+            }
             Some(SyntaxKind::EqualsToken) => {
-                let (assigned, ident) = self.assignment_target(expression.left(ast))?;
+                let (assigned, ident) = self.assignment_target(target)?;
                 let right = expression.right(ast);
                 let (value, _) = if self.is_rejected_value(expression, right)? {
                     self.rejected_placeholder(right)?
@@ -277,9 +303,22 @@ impl Lowerer<'_, '_> {
                             SyntaxKind::EqualsToken | SyntaxKind::PercentEqualsToken
                         );
                     if assignment {
-                        let target = expression.left(ast);
-                        if target.kind(ast) != SyntaxKind::Identifier {
-                            self.report_unlowered(target, &super::kind_phrase(target.kind(ast)))?;
+                        let target =
+                            super::expressions::skip_parentheses(ast, expression.left(ast));
+                        let equals =
+                            expression.operator_token(ast).kind(ast) == SyntaxKind::EqualsToken;
+                        match target.kind(ast) {
+                            SyntaxKind::Identifier => {}
+                            // A field's or an element's write (INT-019):
+                            // its receiver and key.
+                            SyntaxKind::PropertyAccessExpression if equals => {
+                                self.report_unlowered_under(target.expression(ast))?;
+                            }
+                            SyntaxKind::ElementAccessExpression if equals => {
+                                self.report_unlowered_under(target.expression(ast))?;
+                                self.report_unlowered_under(target.argument_expression(ast))?;
+                            }
+                            kind => self.report_unlowered(target, &super::kind_phrase(kind))?,
                         }
                         self.report_unlowered_under(expression.right(ast))?;
                     } else {
