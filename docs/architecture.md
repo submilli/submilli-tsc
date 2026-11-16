@@ -103,8 +103,13 @@ properties as sources of their own, a computed key's literal built by
 name; INT-019, D-242), `elements` (fields and elements read and written:
 `FieldAccess`, `IndexAccess`, `AssignField`, `AssignIndex`, a key of an
 object type by its property name; a read the flow walk narrowed, which the
-checker's record tells by the type it asked the walk with, waits for
-INT-030, D-243), the types (below), `runtime_tests` (the table of
+checker's record tells by the type it asked the walk with, is a
+`Narrowed` around the plain read, of the reference's path, INT-030,
+D-243, D-248), `dispatch` (a member that is not one interface's own for
+every value of the receiver: its values grouped by `typeof` tag, a
+primitive at an object type among them, each group's read or call, and,
+for several, the receiver and arguments held in temporaries and a
+`Ternary` chain on the tag; INT-030, D-248), the types (below), `runtime_tests` (the table of
 runtime type tests), and `validate`, which every produced tree passes.
 Every read has the type the checker gives it: where TypeScript's
 narrowing does not hold at run time, the case is a `Proposed` row for the

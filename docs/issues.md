@@ -1245,15 +1245,22 @@ fixes an entry removes it in the same change. IDs are never reused.
   JavaScript engine has), and `id(it).iterator()` for `const it:
   Iterable<string> = "abc"` stops with `cast failure`, under upstream's
   own front end too. Records: parity script
-  `tests/lowering/133_iterable_of_a_string.ts`, in the ledger; SUB-1832.
+  `tests/lowering/133_iterable_of_a_string.ts`; SUB-1832. Since INT-030
+  (D-248) a member of an interface that a primitive is a value of is
+  decided by the value (D-234), the string's through `String`, so the
+  script runs as JavaScript and left the ledger; a method called on a
+  built-in object through a vtable interface still traps (`tests/callers.rs`).
 - A script's own interface is the same case (INT-016, 2026-11-13, D-214):
   `interface Lengthy { readonly length: number }` and `function len(x:
   Lengthy): number { return x.length; }`, called with `"abc"`, with
   `"a,b".split(",")`, and `x.toUpperCase()` through `interface Upper {
   toUpperCase(): string }` on `"ab"`. JavaScript: `3`, `2`, `AB`. The back
   end: `cast failure` at the first member read. Records: parity script
-  `tests/lowering/150_interface_carriers.ts`, in the ledger; SUB-1832;
-  row `interface-carriers`.
+  `tests/lowering/150_interface_carriers.ts`; SUB-1832; row
+  `interface-carriers`. Since INT-030 the string's member is read and
+  called through `String` (the dispatch by the value, D-248) and the
+  array's property is read by name through the interface, which runs
+  since `3f7ba121`: the script runs as JavaScript and left the ledger.
 
 ## I-100 — The package's own name is copied at every use of a script's function or global
 
@@ -1338,9 +1345,15 @@ fixes an entry removes it in the same change. IDs are never reused.
   interface view.
 - Upstream issue: SUB-2263 (filed 2026-11-12); SUB-1832 (existing) for
   the member reads.
-- Records: row `built-in-object-slot` (§12, D-200); parity script
-  `tests/lowering/129_built_in_in_an_object_type.ts`, in the ledger (the
-  run's failure); `130_mapped_built_in_types.ts` runs the same types
+- Records: row `built-in-object-slot` (§12, D-200); parity scripts
+  `tests/lowering/129_built_in_in_an_object_type.ts` and (INT-030, a
+  member of such a type read by the value) `229_primitive_at_object_type.ts`,
+  in the ledger (the run's failure); a number or a boolean at such a type
+  (`f(1.25)` for `function f(x: { toFixed: (d: number) => string })`)
+  gives a module that does not load (`type mismatch: expected (ref $type),
+  found (ref $type)`), with or without a member read (found by INT-030's
+  review, round 1; the base has it too): `237_number_at_object_type.ts`, in
+  the ledger; `130_mapped_built_in_types.ts` runs the same types
   without such a value.
 - The object type of a refinement is one more such place (the INT-005
   review, round 2): `function withLength<T>(x: T & { length: number }):
@@ -1364,6 +1377,12 @@ fixes an entry removes it in the same change. IDs are never reused.
   member read is refused before the view (the member of an object type
   is the object's own, INT-030 since D-242), so no test of this issue reaches the
   site; SUB-2263's fix covers it.
+- A write through a type parameter whose bound is such an object type
+  (`o.length = 5` of a `T extends { length: number }` holding `"abc"`)
+  stops with `cast failure` at the write, where JavaScript (strict) throws
+  a `TypeError` for the read-only `length` (INT-030's review, round 9;
+  script `tests/lowering/251_write_to_a_primitive_at_a_bound.ts`, in the
+  ledger under SUB-2263).
 
 ## I-106 — Upstream note: a `main` that returns a union of number literals does not load
 
@@ -2067,7 +2086,7 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Here: STC0025 "a `__proto__` property" (`lowering/literals.rs`): the
   contract has no prototype, and an own field `__proto__` would print as
   one. A computed `["__proto__"]` is an own property, and lowers.
-- Owner: INT-030, which decides between a contract proposal (a literal
+- Owner: INT-031 (D-247; INT-030 until then), which decides between a contract proposal (a literal
   with a prototype) and a recorded refusal.
 
 ## I-150 — Upstream note: an index write at an array's length throws
@@ -2114,3 +2133,299 @@ fixes an entry removes it in the same change. IDs are never reused.
   residual cascade, as I-151).
 - Owner: as I-151.
 
+## I-153 — Upstream note: `in` misses a member the value inherits
+
+- Program: `const o: { a: number } = { a: 1 }; return "toString" in o ? 0 :
+  1;` (found by INT-030, 2026-11-16, through upstream's back end at
+  `3f7ba121`; our tree is `Binary { op: In }` of the key and the object).
+- JavaScript: `0`: `in` reads the prototype chain, and every object has
+  `Object.prototype`'s members.
+- The back end: `1`. Own fields, optional fields present or absent, array
+  indices, an array's `length` and a `Record`'s number keys agree with
+  JavaScript.
+- Proposed fix (a runtime change): `ObjectConstructor##hasField`, which
+  `emit_in_operator` calls, answers `true` for the members a value
+  inherits (the prelude's `Object`'s for an object, the prototype's for
+  an array, a string or a function).
+- Upstream issue: SUB-2340. Records: row `in-inherited-member` (§12);
+  parity script `tests/lowering/223_in_inherited_member.ts`, in the
+  ledger.
+
+## I-154 — Upstream note: a field read by name on a union of built-in values traps
+
+- Program: `function size(x: string[] | Uint8Array): number { return
+  x.length; }` called with an array and a `Uint8Array` (found by INT-030,
+  2026-11-16, through upstream's back end at `3f7ba121`; our tree reads
+  `length` by name, `FieldAccess` on the union, as upstream's front end
+  reads a member of a union of field-bearing types).
+- JavaScript: the array's and the `Uint8Array`'s lengths.
+- The back end: `cast failure` at the read; passing the values runs.
+- Proposed fix (a runtime change): a `FieldAccess` whose receiver holds a
+  built-in or host value reads the property through the value's own
+  carrier, as SUB-1832 did for an interface view; or a contract test of a
+  value's run-time carrier, so a front end picks the getter.
+- The same trap, with no union: `function g<T extends { length: number
+  }>(t: T): number { return t.length; }` called with `[1, 2]` (JavaScript
+  `2`; INT-030's review, round 5): the type parameter's values are its
+  bound's objects, read by name.
+- The same trap for an element by a literal key: `x[0]` of a `string[] |
+  { 0: string }` or a `Uint8Array | { 0: number }`, read by name (the
+  objects' group, `x["0"]`), traps where the value is the array
+  (JavaScript: its element; INT-030's review, round 9; script 250).
+- Upstream issue: SUB-2341 (the second and third forms added as comments). Records:
+  row `union-built-in-field` (§12); parity scripts
+  `tests/lowering/230_union_of_built_in_values.ts` and
+  `244_built_in_value_at_a_bound.ts` and `250_built_in_element_by_name_in_a_union.ts`, in the ledger.
+
+## I-155 — Upstream note: writing a built-in array's method gives a module that does not load
+
+- Program: `const xs = [1, 2]; xs.push = fake; return xs.push(3);` with
+  `function fake(n: number): number { return 99; }` (found by INT-030's
+  review, round 1, 2026-11-16, through upstream's back end at `3f7ba121`;
+  our tree writes the property by name, `AssignField`, and calls
+  `Array#push` after it, `MethodCall`).
+- JavaScript: `99`: the write gives `xs` an own property, which the call
+  reads first.
+- The back end: the module does not load (`type mismatch: expected (ref
+  $type), found (ref $type)`); the write alone fails; `xs.toString = f`
+  too.
+- Proposed fix (a runtime change): an `AssignField` of a method's name on
+  a built-in value stores an own property, which a `MethodCall` on such a
+  value calls where it has one; or a diagnostic instead of a module that
+  does not load.
+- Upstream issue: SUB-2342. Records: row `array-method-write` (§12); parity
+  script `tests/lowering/236_array_method_write.ts`, in the ledger.
+- A `Uint8Array`'s method written (`u.toString = f`) gives the same
+  module that does not load (INT-030's review, round 6).
+
+## I-156 — The `loop-incomplete-narrowing` detector misses a silent `never` read
+
+- Program (the default fuzz, seed 36, 10,000 scripts, found by INT-030's
+  rerun; no member or path of INT-030's in it): in `function f(…, c:
+  string | number)`, `let x: string | number = 3; let y: string | number
+  = "q"; let z: string | number = "q";` then a `while` loop whose body
+  holds `if (y) { if (z) { z = 3; } if (typeof x === "string") { acc =
+  acc.concat(String(x.length), ","); } }`. The pin reads the `x` of
+  `x.length` as its silent `never` (row `loop-incomplete-narrowing`) and
+  reports nothing; the lowering refuses the read (STC0025 "a member of a
+  value of type `never`"), as the row records.
+- The fuzz explains a refusal of `never` only where a detector fires, and
+  no detector fires on this script, so the run counts as `refused`: the
+  loop detector's recall misses this shape (a read in a branch of a test
+  no value passes, inside a loop, with no assignment of the variable in
+  the loop).
+- Owner: PRF-005 (it builds the loop rule and the detector's criterion
+  follows the rule); until then the gate's fuzz seed does not reach it.
+
+## I-157 — Upstream note: a `Uint8Array` write past its length throws
+
+- Program: `const u = new Uint8Array(2); u[5] = 3; return u.length;` (found
+  by INT-030's review, round 2, 2026-11-16, through upstream's back end at
+  `3f7ba121`; our tree is `AssignIndex` on the `Uint8Array`).
+- JavaScript: `2`: a typed array never grows, and an out-of-range write
+  is ignored.
+- The back end: `RangeError: index 5 is out of range for u (length 2);
+  indexed writes require an existing element`.
+- Proposed fix (a runtime change): an `AssignIndex` on a `Uint8Array`
+  outside `0..length` (or at a non-integer index) does nothing.
+- Upstream issue: SUB-2343. Records: row `uint8array-write-out-of-range`
+  (§12); parity script `tests/lowering/241_uint8array_write_out_of_range.ts`,
+  in the ledger. (A missing `Uint8Array` element read is row
+  `missing-value`'s, INT-010, whose row names it since INT-030.)
+
+
+## I-158 — Codegen rejects `||` of `&&` on a type parameter narrowed to `boolean`
+
+- Program (found by INT-030's differential fuzz, the default mix, seed 44,
+  2026-11-16; the review base `fae68d618` gives the same):
+  ```ts
+  function f<T>(a: T, b: 0 | 1, c: number): string {
+    if (typeof a === "boolean") {
+      return String(((a && c) || (c || a)));
+    }
+    return "";
+  }
+  function main(): string { return f(true, 1, 0); }
+  ```
+- JavaScript: `true`. The pin: no error.
+- Observed: the lowering gives a tree its validator accepts; upstream's
+  back end at `3f7ba121` refuses it in codegen ("value representation
+  does not fit the recorded slot"). `String((a ?? c))` under the same
+  narrowing runs.
+- Not yet traced: whether the tree's recorded type of `a && c` (`T`
+  narrowed to `boolean`, `false`-ish with a `number`) is the lowering's
+  or the back end's fault. Owner: INT-021 (values of a type parameter),
+  which traces it and, if the tree is right, records it as an upstream
+  defect (D-190); the fuzz's gate seed does not meet it.
+
+## I-159 — Upstream note: `in` on a `Uint8Array` throws
+
+- Program: `const u = new Uint8Array(2); 1 in u` (also `"length" in u`,
+  and a `Uint8Array` held at `object`; found by INT-030's review, round 6,
+  2026-11-16, through upstream's back end at `3f7ba121`; our tree is
+  `Binary { op: In }` of the key's property name and `u`).
+- JavaScript: `true` for an index below the length and for `length`,
+  `false` past it.
+- The back end: `TypeError: property receiver must be an object` (the
+  prelude's dynamic `find` needs an object shape). Arrays, records, object
+  types and an `Error` answer as JavaScript does.
+- Proposed fix (a runtime change): `in` on a typed array answers for its
+  indices and its properties.
+- Upstream issue: SUB-1834 (already filed upstream, Backlog). Records: row
+  `in-typed-array` (§12); parity script `tests/lowering/246_in_uint8array.ts`,
+  in the ledger.
+
+## I-160 — An erroneous excess argument adds an STC0025
+
+- Program: `function g(): number { return 1; } function f(): number {
+  return g(nope); }` (found by INT-030's review, round 6, 2026-11-16; the
+  code path, `bind_arguments`'s arity defence with no held arguments, is
+  the review base's).
+- Observed: "Cannot find name 'nope'.", "Expected 0 arguments, but got
+  1." and "this compiler cannot lower a `CallExpression` …".
+- Expected: the checker's two errors alone (INT-026: a program with
+  errors gets no error of the lowering's own); `a(1) + missing` gives
+  none, so the extra error appears only where the excess argument is
+  itself erroneous.
+- Owner: INT-021 (argument binding), which covers the arity defence's
+  place for a call the pin rejects (TS2554): no refusal of its own there.
+
+## I-161 — Upstream note: a property written by name onto a built-in array throws
+
+- Program: `function f(x: number[] & { tag?: string }): number { x.tag =
+  "t"; return 0; }` called with `[1, 2, 3]`, and `x.tag` read before and
+  after (found by INT-030's review, round 10, 2026-11-16, through
+  upstream's back end at `3f7ba121`; our tree is `AssignField` and
+  `FieldAccess` by name on the intersection, its object part's property).
+- JavaScript: the read gives `undefined`, the write adds the array's own
+  property `tag`, the read after it `"t"`.
+- The back end: the read stops with `cast failure` (SUB-2341's form); the
+  write throws `TypeError: Cannot set property 'tag' of a built-in value`.
+- Proposed fix (a runtime change): a by-name read or write on a built-in
+  value reads or writes its own expando property, as JavaScript does.
+- Upstream issue: SUB-2357. Records: row `built-in-expando-property`
+  (§12); parity scripts `tests/lowering/253_intersection_member_of_a_built_in.ts`
+  and, for a field of the script's interface in such an intersection
+  (`x.tag` of a `number[] & I`, round 13's fix check),
+  `tests/lowering/267_script_interface_part_of_a_built_in.ts`, both in
+  the ledger.
+
+## I-162 — Upstream note: a write of a tuple's `length` gives a module that does not load
+
+- Program: `const t: [number, number?] = [5, 6]; t.length = 1; return
+  t.length;` (found by INT-030's review, round 11, 2026-11-16, through
+  upstream's back end at `3f7ba121`; our tree is `AssignField` of
+  `length` on the `Tuple` receiver, as an array's).
+- JavaScript: `1`.
+- The back end: the module does not load (`type mismatch: expected (ref
+  $type), found (ref $type)`); `emit_assign_field` takes `Array`'s host
+  setter only where `host_property_iface` names an interface, which maps
+  `Type::Array` but not `Type::Tuple`.
+- Proposed fix (a runtime change): `host_property_iface` maps a tuple
+  receiver to `Array`, as the read does (`Array#length`).
+- Upstream issue: SUB-2358. Records: row `tuple-length-write` (§12);
+  parity script `tests/lowering/256_tuple_length_write.ts`, in the ledger.
+
+## I-163 — `Object`'s members of a primitive are TS2339 in `submilli` mode
+
+- Program: `function f(x: string | number): string { return
+  x.toLocaleString(); }`, and `x.valueOf` of a `number | { n: number }`
+  (found by INT-030's review, round 11, 2026-11-16; a base defect, not of
+  the lowering).
+- Observed in `submilli` mode: TS2339; the pin with `lib` es2022 accepts
+  both (the members are `Object`'s, which a primitive's apparent type
+  reaches through its interface's base).
+- Owner: INT-025 (the prelude's global scope against the pin's `lib`),
+  which decides whether the prelude's primitive interfaces declare
+  `Object`'s members or the checker reads them through `Object`.
+
+## I-164 — Upstream note: a property write on a value typed `string` gives a module that does not load
+
+- Program: `function w(s: string): number { s.toString = custom; return 0;
+  }` called with `"abc"` (found by INT-030's review, round 12, 2026-11-16,
+  through upstream's back end at `3f7ba121`; our tree is `AssignField` on
+  the `String`-typed receiver; a branded string and a `T extends string`
+  alike).
+- JavaScript (strict): `TypeError: Cannot create property 'toString' on
+  string 'abc'`.
+- The back end: the module does not load (`type mismatch: expected (ref
+  $type), found (ref $type)`); on a string held at a union the write
+  throws JavaScript's `TypeError`.
+- Proposed fix (a runtime change): an `AssignField` on a primitive-typed
+  receiver compiles to the throw the union form gives.
+- The same for a value typed `number` (`found f64`), `boolean` and `T
+  extends boolean` (`found i32`) (round 13).
+- Upstream issue: SUB-2359 (the number and boolean forms added as a
+  comment). Records: row `primitive-write` (§12); parity scripts
+  `tests/lowering/258_primitive_write_by_name.ts`,
+  `262_number_write_by_name.ts` and `263_boolean_write_by_name.ts`, in the
+  ledger.
+
+
+## I-165 — Members of an intersection with a built-in part, and keys that are names, refused for INT-031
+
+Found by INT-030's fix check of review round 13 (2026-11-16). Under D-259
+these refusals are recorded with their owner rather than lowered in
+INT-030.
+
+- Programs (each accepted by `tsc --strict`):
+  - `interface I { m(): number } function f(x: string[] & I): number {
+    return x.m(); }`, and `interface I { g: () => number }` with `x.g()`:
+    a call of the script interface part's own member on a built-in value.
+  - `interface I { a: number } function f(x: string & I): number {
+    return x.a; }`: a field of a primitive's interface part. Its
+    object-type form (`string & { a: number }`) is refused as "… of a
+    branded primitive's brand".
+  - `const K = "size"; function f(m: Map<string, number>): number {
+    return m[K]; }`, and `m[E.S]`, `s[Z]` of a `Set`: a member of an
+    interface of the global scope by a key that is a name of one literal
+    type.
+- TypeScript: each type checks. JavaScript calls the array's own
+  property `m` or `g`, reads the string's property `a` (`undefined`), and
+  reads `K` (it throws `ReferenceError` before `K` is initialized), then
+  `m.size`.
+- Ours: STC0025. The first two are refused as "the member `x.m` of an
+  intersection of types" or "… `x.a` …", INT-031's phrase for an
+  intersection's built-in part. The third is refused as "the member `m[K]`
+  by a key that is a name": reading the member by name would skip the
+  key's read, which JavaScript runs after the receiver. An element of an
+  array, a string or a `Uint8Array` by such a key (`xs[K]`, `K =
+  "length"`) stays INT-031's "an element index of type `"length"`". A key
+  that is a name of an object type's or the script interface's element
+  (`o[K]`) lowers: the element by name, the key evaluated (parity 265,
+  266).
+- Owner: INT-031. Its view of an intersection's built-in part takes the
+  calls and the primitive's part. Its run-time keys hold the receiver in
+  a temporary while the key runs, then read the member by name. Pick up
+  with INT-031.
+
+## I-166 — The workspace's tests in a debug build: stack overflows and time bounds
+
+- Repro: `cargo test --workspace --no-fail-fast` in a debug build (found
+  at INT-030's final gates, 2026-11-16; at `064f9723f` in an export with
+  its own target directory, the same failures, only INT-030's own test
+  added).
+- Observed:
+  - The `submilli-tsc` lib binary aborts with a stack overflow. It does
+    so at I-071's test; with that test skipped,
+    `global_scope::round_trip_tests::a_generic_function_types_bounds_count_toward_the_renderers_depth`
+    overflows; with both skipped, a compile thread, unnamed, still
+    overflows. The rest of the binary does not run.
+  - The time-bound tests exceed their bounds:
+    `a_long_run_of_trivia_before_a_lowered_chain_is_read_once` and
+    `a_long_run_of_trivia_before_a_long_chain_is_read_once` (`lowering`),
+    `the_aliases_an_alias_leads_to_are_read_once_and_on_no_stack`
+    (`lowering_bounds`),
+    `a_long_comment_before_a_deep_chain_with_an_error_is_scanned_once`
+    (`lowering_errors`),
+    `a_generic_call_reads_its_type_arguments_where_the_check_kept_them`
+    and `a_call_costs_its_arguments_not_its_callees_parameters` (44 s,
+    `lowering_global_scope`). Since INT-030 also
+    `members_and_paths_of_large_inputs_lower_in_bounded_time`
+    (`lowering_structures`): 10.7 s against 10 s.
+- The gates run the tests in release (`scripts/check.sh`'s `test`
+  stage, `cargo test --release --workspace`), where every one passes:
+  the stack bounds and the time bounds are measured for release.
+- Owner: HRD-002, with I-071. Measure the bounds in a debug build too,
+  or state that the tests hold for release only and gate debug runs
+  accordingly.

@@ -12,7 +12,8 @@
 //! INT-006's reviews found the causes of `docs/divergences.md` §7. Since
 //! INT-019, a value may also pass through an object literal, a spread or
 //! an array literal and be read back by its field or element (profile
-//! `structures`).
+//! `structures`); since INT-030, the parameters may be held in an object
+//! and tested and read by their paths (`h.a`, profile `members`).
 //!
 //! What it stays away from, as no cause of §7 and no defect to find here:
 //! a value node and the back end print differently (no fractions, no
@@ -312,11 +313,14 @@ struct Profile {
     /// A value read back from an object literal's field, a spread's or
     /// an array literal's element (INT-019).
     structures: bool,
+    /// The parameters held in an object's fields, tested and read by
+    /// their paths (`h.a`: INT-030's narrowed paths).
+    members: bool,
 }
 
 /// The profiles by name, the share of scripts each takes (in percent).
-pub const PROFILES: [(&str, usize); 9] = [
-    ("plain", 15),
+pub const PROFILES: [(&str, usize); 10] = [
+    ("plain", 10),
     ("opaque", 10),
     ("boxed", 10),
     ("globals", 15),
@@ -324,7 +328,8 @@ pub const PROFILES: [(&str, usize); 9] = [
     ("recipe", 10),
     ("holds", 5),
     ("structures", 10),
-    ("mixed", 15),
+    ("members", 10),
+    ("mixed", 10),
 ];
 
 impl Profile {
@@ -337,6 +342,7 @@ impl Profile {
             holds: false,
             coalescing: false,
             structures: false,
+            members: false,
         };
         Some(match name {
             "plain" => Profile {
@@ -369,6 +375,11 @@ impl Profile {
                 coalescing: true,
                 ..none
             },
+            "members" => Profile {
+                members: true,
+                coalescing: true,
+                ..none
+            },
             "mixed" => Profile {
                 opaque: true,
                 boxed: true,
@@ -377,6 +388,7 @@ impl Profile {
                 holds: true,
                 coalescing: true,
                 structures: true,
+                members: true,
             },
             _ => return None,
         })
@@ -432,6 +444,9 @@ struct Script {
 const PARAMETERS: [&str; 3] = ["a", "b", "c"];
 const LOCAL_NAMES: [&str; 3] = ["x", "y", "z"];
 const GLOBAL_NAMES: [&str; 2] = ["g0", "g1"];
+/// The parameters' paths in the object that holds them (profile
+/// `members`).
+const MEMBER_PATHS: [&str; 3] = ["h.a", "h.b", "h.c"];
 
 /// The script of number `index` of the run from `seed`, of the profile
 /// `only` when it names one (`PROFILES`).
@@ -517,6 +532,16 @@ impl Script {
             "function f{type_parameters}({}): string {{\n  let acc = \"\";",
             signature.join(", ")
         );
+        if self.profile.members {
+            let _ = writeln!(out, "  const h = {{ a: a, b: b, c: c }};");
+            for (path, parameter) in MEMBER_PATHS.iter().zip(parameters) {
+                self.names.push(Name {
+                    text: path,
+                    ty: parameter.ty,
+                    local: false,
+                });
+            }
+        }
         if let Some(local_ty) = self.local_ty {
             for name in LOCAL_NAMES.iter().take(2 + self.rng.below(2)) {
                 let initial = self.rng.pick(local_ty.values);

@@ -22,8 +22,8 @@
 //! A read has the type the checker gives the member it reads (the
 //! declaration's, at the receiver's type arguments). A read of a value
 //! that the checker narrowed is the read behind a `Narrowed`, as a
-//! narrowed read of a script's binding is (`narrowing`, INT-006); a
-//! narrowed property is INT-019's.
+//! narrowed read of a script's binding is (`narrowing`, INT-006), and so
+//! is a narrowed property (INT-030).
 
 use submilli_front_end::typed_ast::{TypedChainPart, TypedExprKind};
 use submilli_front_end::{Dispatch, MemberKey, Type, TypeKind, TypeSymbol, ValueKind, ValueSymbol};
@@ -178,22 +178,28 @@ impl<'l> Lowerer<'l, '_> {
             return self.lower_value_read(node, name, member, value, declared);
         }
         // A member that is not one interface's own for every value of the
-        // receiver is decided by the value (INT-019), but one the
-        // receiver's interface inherits from a base that is no interface.
+        // receiver is decided by the value (`dispatch`, INT-030), but one
+        // the receiver's interface inherits from a base that is no
+        // interface.
         let found = match self.member_not_of_one_interface(left, member) {
             None => self
                 .interface_member(member)
                 .or_else(|| self.receiver_entry_member(left, member)),
             Some(why) => match self.receiver_entry_member(left, member) {
                 Some(found) => Some(found),
-                None => return Err(self.refuse_member_not_of_one_interface(node, why)),
+                // Decided by the value (`dispatch`).
+                None => {
+                    return self.lower_narrowable_access(node, |lowerer, ty| {
+                        lowerer.lower_read_by_value(node, why, ty)
+                    });
+                }
             },
         };
         match found {
             Some(InterfaceMember {
                 owner,
                 kind: MemberKind::Property(_),
-            }) => self.lower_interface_property(node, member, owner),
+            }) => self.lower_interface_property(node, owner),
             // A method is called, not read (INT-021 lowers a bound method).
             Some(InterfaceMember {
                 kind: MemberKind::Method(..),
@@ -312,18 +318,37 @@ impl<'l> Lowerer<'l, '_> {
         named == symbol
     }
 
-    /// The read `node` (`a.p`) of the property that the member `member`
-    /// is, of the interface `owner` of the global scope, by the
-    /// interface's dispatch (see the module documentation).
+    /// The read `node` (`a.p`) of a property of the interface `owner` of
+    /// the global scope, by the interface's dispatch (see the module
+    /// documentation); where the flow walk narrowed it, the `Narrowed`
+    /// around it (`narrowing`).
     fn lower_interface_property(
         &mut self,
         node: Node,
-        member: SymbolId,
-        owner: &TypeSymbol,
+        owner: &'l TypeSymbol,
     ) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
-        let ty = self.declared_read_type(node, member)?;
-        self.interface_property_read(node, owner, ty)
+        // A field of an interface dispatched through a vtable (the
+        // script's) that a primitive is a value of is decided by the value
+        // (`dispatch`, D-234).
+        if PropertyRead::of(owner) == Some(PropertyRead::Field) {
+            let name = self.ident(node.name(ast))?;
+            match self.field_read_groups(node.expression(ast), &name.name) {
+                super::dispatch::FieldRead::ByValue(groups) => {
+                    return self.lower_narrowable_access(node, move |lowerer, ty| {
+                        lowerer.read_by_groups(node, node.expression(ast), name, groups, ty)
+                    });
+                }
+                super::dispatch::FieldRead::Unread => {
+                    return Err(self.refuse_unread_field(node));
+                }
+                super::dispatch::FieldRead::Plain => {}
+            }
+        }
+        self.lower_narrowable_access(node, |lowerer, ty| {
+            let ty = lowerer.access_type(node, ty)?;
+            lowerer.interface_property_read(node, owner, ty)
+        })
     }
 
     /// The read `node` (`a.p`) of a property of the interface `owner` of
@@ -411,7 +436,7 @@ impl<'l> Lowerer<'l, '_> {
     /// an interface) or of a class is the object's own, and a member that
     /// more than one interface declares (an intersection's) is none's
     /// alone: what
-    /// TypeScript reads there is decided by the value, and INT-019 lowers
+    /// TypeScript reads there is decided by the value, and `dispatch` lowers
     /// it. A member that no interface declares is the caller's to refuse.
     pub(super) fn member_not_of_one_interface(
         &mut self,
@@ -436,23 +461,15 @@ impl<'l> Lowerer<'l, '_> {
             if self.is_instance_of(apparent, found.owner) {
                 return None;
             }
-            // A member of an intersection that holds a primitive (`b.length`
-            // of a branded string, `string & { brand: "id" }`) is the
-            // intersection's, not an object type's.
-            let branded = match &self.checker.ty(receiver_ty).data {
-                TypeData::Intersection(intersection) => intersection
-                    .union_or_intersection
-                    .types
-                    .iter()
-                    .any(|member| {
-                        self.checker
-                            .ty(*member)
-                            .flags
-                            .intersects(TypeFlags::PRIMITIVE)
-                    }),
-                _ => false,
-            };
-            return Some(if branded {
+            // A member of an intersection (`b.length` of a branded string,
+            // `string & { brand: "id" }`; `x.length` of a `string[] & {
+            // extra: number }`, its array part's) is the intersection's, not
+            // an object type's.
+            let intersection = matches!(
+                &self.checker.ty(receiver_ty).data,
+                TypeData::Intersection(_)
+            );
+            return Some(if intersection {
                 NotOneInterface::Intersection
             } else {
                 NotOneInterface::ObjectType
@@ -493,7 +510,7 @@ impl<'l> Lowerer<'l, '_> {
     /// types (TypeScript's: an interface's `extends`, a tuple's `Array`)
     /// lead to one of them; any value has the members of the prelude's
     /// `Object`. The base types are finite, and each is looked at once.
-    fn is_instance_of(&mut self, apparent: TypeId, owner: &TypeSymbol) -> bool {
+    pub(super) fn is_instance_of(&mut self, apparent: TypeId, owner: &TypeSymbol) -> bool {
         if owner.mangled_name == submilli_front_end::mangle::prelude("Object") {
             return true;
         }
@@ -546,7 +563,8 @@ impl<'l> Lowerer<'l, '_> {
 
     /// The refusal of `node`, a member that is not one interface's own
     /// for every value of the receiver (or a call of one, see
-    /// [`Self::member_not_of_one_interface`]), which INT-019 lowers.
+    /// [`Self::member_not_of_one_interface`]) that `dispatch` finds no
+    /// reading of.
     pub(super) fn refuse_member_not_of_one_interface(
         &mut self,
         node: Node,
@@ -601,9 +619,9 @@ impl<'l> Lowerer<'l, '_> {
             return Err(self.refuse(node, "an optional chain"));
         }
         // A member of a bound that is a union or an object type is decided
-        // by the value, as any receiver's.
-        if let Some(why) = self.member_not_of_one_interface(left, member) {
-            return Err(self.refuse_member_not_of_one_interface(node, why));
+        // by the value, as any receiver's: inside a chain, INT-023's.
+        if self.member_not_of_one_interface(left, member).is_some() {
+            return Err(self.refuse(node, "an optional chain"));
         }
         let property = match self.interface_member(member) {
             Some(InterfaceMember {
@@ -617,7 +635,7 @@ impl<'l> Lowerer<'l, '_> {
         };
         let read = PropertyRead::of(owner);
         if read == Some(PropertyRead::Constant) {
-            return self.lower_interface_property(node, member, owner);
+            return self.lower_interface_property(node, owner);
         }
         let (base, base_ty) = self.lower_expression(left)?;
         // The contract counts each part of a chain as a level of the
@@ -672,10 +690,10 @@ impl<'l> Lowerer<'l, '_> {
         Ok((TypedExprKind::OptionalChain { base, parts }, result_ty))
     }
 
-    /// The type of the read `node` of the property `symbol`, which the
-    /// checker recorded. A read the checker typed otherwise than the
-    /// symbol is narrowed: a narrowed property comes with the reads of
-    /// fields and elements (INT-019).
+    /// The type of the read `node` of the property `symbol` in an optional
+    /// chain, which the checker recorded. A read the checker typed
+    /// otherwise than the symbol is narrowed: the narrowing of an optional
+    /// chain comes with the chains (INT-023).
     fn declared_read_type(&mut self, node: Node, symbol: SymbolId) -> Step<Type> {
         let recorded = self
             .checker
@@ -759,7 +777,7 @@ pub(super) fn shortened(text: &str) -> String {
 /// How the back end reads a property of an interface of the global scope
 /// (upstream's `emit_interface_property` and `infer_field_access`).
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum PropertyRead {
+pub(super) enum PropertyRead {
     /// Through a getter it names by the interface (`Dispatch::Direct`).
     Getter,
     /// As a constant it names by the interface, without evaluating the
@@ -773,7 +791,7 @@ enum PropertyRead {
 impl PropertyRead {
     /// The read of a property of `interface`; `None` for a type that is
     /// no interface.
-    fn of(interface: &TypeSymbol) -> Option<Self> {
+    pub(super) fn of(interface: &TypeSymbol) -> Option<Self> {
         match &interface.kind {
             TypeKind::Interface { dispatch, .. } => Some(match dispatch {
                 Dispatch::Direct => Self::Getter,

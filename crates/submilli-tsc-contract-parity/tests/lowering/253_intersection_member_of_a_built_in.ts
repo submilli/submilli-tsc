@@ -1,0 +1,18 @@
+// result: 0
+// A property of an intersection's object part, written and read by name
+// on a built-in array value (INT-030, review round 10). The back end at
+// the pin throws at the write (SUB-2357; the read is SUB-2341's form).
+function f(x: number[] & { tag?: string }): number {
+  x.tag = "t";
+  return 0;
+}
+function g(x: number[] & { tag?: string }): string | undefined {
+  return x.tag;
+}
+function main(): number {
+  const a = [1, 2, 3];
+  if (g(a) !== undefined) return 1;
+  f(a);
+  if (g(a) !== "t") return 2;
+  return 0;
+}

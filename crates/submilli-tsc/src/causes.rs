@@ -67,6 +67,10 @@ pub enum Cause {
     /// `let` of the script's top level that the reading function assigns
     /// and may call itself between the test and the read.
     NarrowingAcrossOwnCalls,
+    /// `path-narrowing-across-calls` (`Proposed`): a narrowed read of a
+    /// property path with a call between the test that narrowed it and
+    /// the read (INT-030).
+    PathNarrowingAcrossCalls,
     /// `coalesce-condition-narrowing` (O-128): a read narrowed after a
     /// `??` that is a condition.
     CoalesceConditionNarrowing,
@@ -88,9 +92,10 @@ pub enum Cause {
 
 impl Cause {
     /// Every cause, in the order of `docs/divergences.md` §7.
-    pub const ALL: [Cause; 8] = [
+    pub const ALL: [Cause; 9] = [
         Cause::NarrowingAcrossCalls,
         Cause::NarrowingAcrossOwnCalls,
+        Cause::PathNarrowingAcrossCalls,
         Cause::CoalesceConditionNarrowing,
         Cause::AndFalsyOperand,
         Cause::LoopIncompleteNarrowing,
@@ -105,6 +110,7 @@ impl Cause {
         match self {
             Cause::NarrowingAcrossCalls => "narrowing-across-calls",
             Cause::NarrowingAcrossOwnCalls => "narrowing-across-own-calls",
+            Cause::PathNarrowingAcrossCalls => "path-narrowing-across-calls",
             Cause::CoalesceConditionNarrowing => "coalesce-condition-narrowing",
             Cause::AndFalsyOperand => "and-falsy-operand",
             Cause::LoopIncompleteNarrowing => "loop-incomplete-narrowing",
@@ -259,6 +265,7 @@ impl<'s, 'a> Scan<'s, 'a> {
     fn detect(mut self) -> Result<Vec<Detection>, CompilerFailure> {
         self.narrowing_across_calls()?;
         self.coalesce_condition_narrowing()?;
+        self.path_narrowing_across_calls()?;
         self.and_falsy_operand()?;
         self.loop_incomplete_narrowing()?;
         self.object_type_truthiness()?;

@@ -277,6 +277,57 @@ const CASES: &[(&str, &str, &[&str])] = &[
         "function main(): number {\n  const r: Record<string, number> = { a: 1 };\n  const s: string = r[\"a\"];\n  return r[missing];\n}\n",
         &["r[\"a\"]", "missing"],
     ),
+    // Members and paths (INT-030).
+    (
+        "in_key_unresolved",
+        "function main(): number {\n  const o = { a: 1 };\n  const b = nope in o;\n  return 0;\n}\n",
+        &["nope"],
+    ),
+    (
+        "in_object_rejected",
+        "function main(): number {\n  const b = \"a\" in 5;\n  return 0;\n}\n",
+        &["5"],
+    ),
+    (
+        "new_argument_rejected",
+        "function main(): number {\n  const e = new Error(5);\n  const u = new Uint8Array(\"a\");\n  return 0;\n}\n",
+        &["new Error(5)", "new Uint8Array(\"a\")"],
+    ),
+    (
+        "new_unresolved",
+        "function main(): number {\n  const x = new Nope(1);\n  return 0;\n}\n",
+        &["new Nope(1)"],
+    ),
+    (
+        "narrowed_member_beside",
+        "type O = { v: number | null };\nfunction f(o: O): number {\n  if (o.v !== null) {\n    const n: number = o.v;\n    return n + nope;\n  }\n  return 0;\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &["n + nope"],
+    ),
+    (
+        "dispatched_argument_unresolved",
+        "function f(x: string | string[]): number {\n  return x.indexOf(nope);\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &["nope"],
+    ),
+    (
+        "dispatched_argument_rejected",
+        "function f(x: string | string[]): number {\n  return x.indexOf(5);\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &["x.indexOf(5)"],
+    ),
+    (
+        "dispatched_receiver_around",
+        "function f(x: string | string[]): number {\n  const n: string = x.length;\n  return 0;\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &["x.length"],
+    ),
+    (
+        "field_call_argument_rejected",
+        "function id(n: number): number {\n  return n;\n}\nfunction main(): number {\n  const o: { f: (n: number) => number } = { f: id };\n  return o.f(\"a\");\n}\n",
+        &["o.f(\"a\")"],
+    ),
+    (
+        "global_property_write_rejected",
+        "function main(): number {\n  const xs = [1];\n  xs.length = \"a\";\n  const u = new Uint8Array(2);\n  u[0] = \"b\";\n  return 0;\n}\n",
+        &["\"a\"", "\"b\""],
+    ),
     // Literals.
     (
         "literal_rejected",
@@ -742,17 +793,17 @@ const ROUND_1: &[(&str, &[&str])] = &[
     // is walked for its refusals; what a function or interface left out
     // refuses for its syntax is reported.
     (
-        "function take(a: number, b: number): number {\n  return a + b;\n}\nfunction g(u: string | string[]): number {\n  return take(\"a\", u.length);\n}\nfunction main(): number {\n  return 0;\n}\n",
+        "function take(a: number, b: number): number {\n  return a + b;\n}\nfunction g(u: string | string[]): number {\n  return take(\"a\", `${u}`.length);\n}\nfunction main(): number {\n  return 0;\n}\n",
         &[
             "Argument of type 'string' is not assignable to parameter of type 'number'.",
-            "this compiler cannot lower the member `u.length` of a union of types to the runtime's typed AST yet",
+            "this compiler cannot lower a `TemplateExpression` to the runtime's typed AST yet",
         ],
     ),
     (
-        "function g(u: string | string[]): number {\n  const s: string = u.length;\n  return 0;\n}\nfunction main(): number {\n  return 0;\n}\n",
+        "function g(u: string | string[]): number {\n  const s: string = `${u}`.length;\n  return 0;\n}\nfunction main(): number {\n  return 0;\n}\n",
         &[
             "Type 'number' is not assignable to type 'string'.",
-            "this compiler cannot lower the member `u.length` of a union of types to the runtime's typed AST yet",
+            "this compiler cannot lower a `TemplateExpression` to the runtime's typed AST yet",
         ],
     ),
     (

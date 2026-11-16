@@ -63,6 +63,7 @@ mod conditions;
 mod covering;
 mod declarations;
 mod declared;
+mod dispatch;
 mod elements;
 mod expressions;
 mod interfaces;

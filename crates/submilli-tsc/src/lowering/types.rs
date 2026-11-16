@@ -208,6 +208,38 @@ impl Lowerer<'_, '_> {
         }
     }
 
+    /// `t`, a part of the body of the alias that labels `around`, lowered
+    /// as the lowering of `around` writes its parts: inside the alias's
+    /// body, where the alias met again is its back-edge (`AliasRef`),
+    /// whatever was lowered before. A dispatch's view of a value of
+    /// `type T = string | T[]` is the `T[]` of `T`'s own body (INT-030).
+    /// `t` is lowered on its own where `around` is no alias's.
+    pub(super) fn lower_type_inside_alias_at(
+        &mut self,
+        t: TypeId,
+        around: TypeId,
+        node: Node,
+    ) -> Step<Type> {
+        let Some(alias) = self.checker.ty(around).alias.clone() else {
+            return self.lower_type_at(t, node);
+        };
+        self.checker.begin_query();
+        // As `lower_type_within` enters `around` (with no alias around
+        // it) and `lower_aliased_type` its alias's body: `t` is a member
+        // of the body, two levels below the root.
+        let mut walk = Walk::new();
+        walk.active.push((around, 0));
+        walk.enter_alias(alias.symbol);
+        match self.lower_type_within(t, 3, &mut walk) {
+            Ok(lowered) => Ok(lowered),
+            Err(NotLowered::Outside(_)) => Err(self.refuse_type(node, t)),
+            Err(NotLowered::Limit(exceeded)) => {
+                let span = self.span(node)?;
+                Err(Stop::Failed(exceeded.into_failure(Some(span))))
+            }
+        }
+    }
+
     /// `t` lowered, once per type: a later use copies it. `None` for a
     /// type outside the subset
     /// ([`outside`](Self::outside) says which way).

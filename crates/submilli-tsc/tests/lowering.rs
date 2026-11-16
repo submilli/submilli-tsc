@@ -942,7 +942,8 @@ const GUARDS: [(&str, &str, &str); 52] = [
     (
         "function f(): number {\n  return 1;\n}\nfunction g(): number {\n  return f.length;\n}\n",
         "f.length",
-        "a `PropertyAccessExpression`",
+        // `Function`'s members (INT-021).
+        "the member `f.length` of a function",
     ),
     (
         "function f(a: number): number;\nfunction f(a: number): number {\n  return a;\n}\n",

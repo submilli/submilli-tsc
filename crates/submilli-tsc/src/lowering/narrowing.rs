@@ -23,16 +23,22 @@
 //! others), for the operator, who decides what such programs become. The
 //! lowering has no rule of its own about them.
 //!
-//! What this module does not own: a narrowed property or element (a
-//! `ReferencePath` with a chain), which comes with the reads of fields and
-//! elements (INT-019).
+//! A read of a property or an element that the flow walk narrowed
+//! (INT-030) is the same `Narrowed`, around the plain read at the type the
+//! check asked the walk with (D-243's record), with the path of the
+//! reference it reads ([`Lowerer::reference_path`]: a binding, then its
+//! fields and elements, as TypeScript matches a reference); the plain
+//! read, its receiver and its key are a level below the `Narrowed`.
 
-use submilli_front_end::narrowing::{BindingId, ReferencePath, ScopeId, cast_info_for};
+use submilli_front_end::narrowing::{
+    BindingId, KeyKind, LiteralValue, PathElem, ReferencePath, ScopeId, cast_info_for,
+};
 use submilli_front_end::typed_ast::TypedExprKind;
+use submilli_front_end::types::LiteralF64;
 use submilli_front_end::{Ident, Type};
 
-use super::script::{Lowerer, Step};
-use crate::prelude::{Node, TypeId};
+use super::script::{Binding, Lowerer, Step};
+use crate::prelude::{Node, SyntaxKind, TypeFlags, TypeId};
 
 /// The state of the narrowed reads of one script.
 #[derive(Default)]
@@ -106,34 +112,346 @@ impl Lowerer<'_, '_> {
         if narrowed_ty == declared {
             return Ok((read, declared));
         }
+        // The source and the binding's read are a level below the node.
+        self.enter(node)?;
+        let wrapped =
+            self.wrap_narrowed(node, read, declared, narrowed_ty, ReferencePath::root(root));
+        self.leave();
+        wrapped
+    }
+
+    /// How the flow walk narrowed the read `node` of a property or an
+    /// element, in the contract's types: the type of its plain read and
+    /// the type of the read, where they differ (D-243's record). The plain
+    /// read's type is the one the check asked the walk with (`declared`),
+    /// or, where the walk narrowed the property a literal key names inside
+    /// the indexed access (`narrowed_inside`), whose `declared` is then
+    /// narrowed already, the property's own type, which TypeScript asked
+    /// that walk with (`getPropertyTypeForIndexType`).
+    pub(super) fn access_narrowing(&mut self, node: Node) -> Step<Option<(Type, Type)>> {
+        let Some(facts) = self.checker.typed_facts().expression(node).copied() else {
+            return Err(self.refuse_kind(node));
+        };
+        let declared = if facts.narrowed_inside {
+            match facts.symbol {
+                Some(member) => self.checker.get_type_of_symbol(member),
+                // A key of a union of literals (`o[k]`, `k: "a" | "b"`):
+                // the walk narrowed each property it names, and the plain
+                // read is the indexed access of the receiver by the key,
+                // which TypeScript asked each walk with a part of
+                // (`getPropertyTypeForIndexType`).
+                None => match self.unnarrowed_indexed_access(node) {
+                    Some(declared) => declared,
+                    None => return Err(self.refuse_kind(node)),
+                },
+            }
+        } else {
+            match facts.declared {
+                Some(declared) if declared != facts.ty => declared,
+                _ => return Ok(None),
+            }
+        };
+        let declared_ty = self.lower_type_at(declared, node)?;
+        let narrowed_ty = self.lower_type_at(facts.ty, node)?;
+        Ok((declared_ty != narrowed_ty).then_some((declared_ty, narrowed_ty)))
+    }
+
+    /// The type of the element access `node` with no narrowing: its
+    /// receiver's type indexed by its key's (the checker's
+    /// `getIndexedAccessType`, with no access node to narrow by); `None`
+    /// where the check recorded either type of no expression.
+    fn unnarrowed_indexed_access(&mut self, node: Node) -> Option<TypeId> {
+        let ast = self.ast;
+        let facts = self.checker.typed_facts();
+        let object = facts
+            .expression(super::expressions::skip_parentheses(
+                ast,
+                node.expression(ast),
+            ))?
+            .ty;
+        let key = facts
+            .expression(super::expressions::skip_parentheses(
+                ast,
+                node.argument_expression(ast),
+            ))?
+            .ty;
+        self.checker.begin_query();
+        let declared = self.checker.get_indexed_access_type(object, key);
+        (!declared.is_nil()).then_some(declared)
+    }
+
+    /// The read `node` of a property or an element, which `read` builds at
+    /// the type it is given (`None`: the checker's type of the read), or,
+    /// where the flow walk narrowed it, the `Narrowed` around the plain
+    /// read at the type the walk was asked with, its path the reference
+    /// `node` reads; the plain read is a level below the `Narrowed`.
+    pub(super) fn lower_narrowable_access(
+        &mut self,
+        node: Node,
+        read: impl FnOnce(&mut Self, Option<Type>) -> Step<(TypedExprKind, Type)>,
+    ) -> Step<(TypedExprKind, Type)> {
+        let Some((declared, narrowed)) = self.access_narrowing(node)? else {
+            return read(self, None);
+        };
+        let Some(path) = self.reference_path(node) else {
+            // A defence: the flow walk narrows a reference only
+            // (`isMatchingReference`), which has a path. A reference whose
+            // root's declaration was refused has none here: the plain
+            // read stops at that root, whose error is the one.
+            self.enter(node)?;
+            let plain = read(self, Some(declared));
+            self.leave();
+            plain?;
+            let text = self.source_text(node);
+            return Err(self.refuse(node, &format!("the narrowing of `{text}`")));
+        };
+        self.enter(node)?;
+        let wrapped = read(self, Some(declared))
+            .and_then(|(plain, ty)| self.wrap_narrowed(node, plain, ty, narrowed, path));
+        self.leave();
+        wrapped
+    }
+
+    /// The `Narrowed` of the plain read `read` of `node`, of the type
+    /// `declared`, to `narrowed`, whose binding reads the reference
+    /// `path`: the source and the binding's read are pushed here, a level
+    /// below the node, which the caller has entered.
+    fn wrap_narrowed(
+        &mut self,
+        node: Node,
+        read: TypedExprKind,
+        declared: Type,
+        narrowed: Type,
+        path: ReferencePath,
+    ) -> Step<(TypedExprKind, Type)> {
         let span = self.span(node)?;
         let binding = Ident {
             name: format!("#narrow_{}", self.narrowing.bindings),
             span,
         };
         self.narrowing.bindings = self.narrowing.bindings.saturating_add(1);
-        let path = ReferencePath::root(root);
-        // The source and the binding's read are a level below the node.
-        self.enter(node)?;
-        let source = self.push_expr(read, span, declared.clone());
+        let source = self.push_expr(read, span, declared.clone())?;
         let inner = self.push_expr(
             TypedExprKind::LocalNarrowRef {
                 binding: binding.clone(),
                 path: path.clone(),
             },
             span,
-            narrowed_ty.clone(),
-        );
-        self.leave();
+            narrowed.clone(),
+        )?;
         Ok((
             TypedExprKind::Narrowed {
                 path,
-                source: source?,
+                source,
                 binding,
-                cast_info: cast_info_for(declared, narrowed_ty.clone()),
-                inner: inner?,
+                cast_info: cast_info_for(declared, narrowed.clone()),
+                inner,
             },
-            narrowed_ty,
+            narrowed,
         ))
+    }
+
+    /// The path of the reference the expression `node` reads, as
+    /// TypeScript matches references (`isMatchingReference`): a binding
+    /// (a variable of the script, a value of the global scope; `this` is a
+    /// class's, INT-024),
+    /// through parentheses and `!`, then each property (`.p`, or a key
+    /// that is a literal or an entity name of one literal type, by the
+    /// property's name: a number's name is its `Index`; one of no literal
+    /// type that TypeScript names, by that name), and each element by a
+    /// key that is another binding (`Key`, of an element where the key is
+    /// a number, else of a property); `None` for any other expression.
+    /// The walk is a loop down the receivers, as long as the expression.
+    pub(super) fn reference_path(&mut self, node: Node) -> Option<ReferencePath> {
+        let ast = self.ast;
+        let mut chain = Vec::new();
+        let mut node = node;
+        let root = loop {
+            match node.kind(ast) {
+                SyntaxKind::ParenthesizedExpression | SyntaxKind::NonNullExpression => {
+                    node = node.expression(ast);
+                }
+                SyntaxKind::Identifier => break self.binding_id(node)?,
+                // A value of a package's namespace (`kit.broad`) is a
+                // binding of its own, as its read is (`members`).
+                SyntaxKind::PropertyAccessExpression
+                    if let Some(root) = self.namespace_value(node) =>
+                {
+                    break root;
+                }
+                SyntaxKind::PropertyAccessExpression => {
+                    let name = node.name(ast);
+                    if name.kind(ast) != SyntaxKind::Identifier {
+                        return None;
+                    }
+                    chain.push(PathElem::Field(crate::sources::text_of(name.text(ast))));
+                    node = node.expression(ast);
+                }
+                SyntaxKind::ElementAccessExpression => {
+                    chain.push(self.key_element(node.argument_expression(ast))?);
+                    node = node.expression(ast);
+                }
+                _ => return None,
+            }
+        };
+        chain.reverse();
+        Some(ReferencePath { root, chain })
+    }
+
+    /// The step of a path that the key `key` of an element access reads:
+    /// a literal, or an entity name of one literal type, by the property's
+    /// name (a number's name as its number, which names the same
+    /// element); an entity name of no literal type by the name TypeScript
+    /// gives it; another binding as a `Key`.
+    fn key_element(&mut self, key: Node) -> Option<PathElem> {
+        let ast = self.ast;
+        let key = super::expressions::skip_parentheses(ast, key);
+        match key.kind(ast) {
+            SyntaxKind::StringLiteral | SyntaxKind::NoSubstitutionTemplateLiteral => {
+                let text = crate::sources::literal_text(key.text(ast));
+                Some(if crate::prelude::is_numeric_literal_name(&text) {
+                    let value = submilli_tsc_core::jsnum::from_string(&text).0;
+                    PathElem::Index(LiteralValue::Number(LiteralF64(value)))
+                } else {
+                    PathElem::Field(text)
+                })
+            }
+            // A number by its value.
+            SyntaxKind::NumericLiteral => self.literal_step(key),
+            // An entity name: the element or property it reads, by its
+            // literal type (an enum's member `Ix.Zero` reads the element
+            // `0`, whatever name TypeScript matches references by); one of
+            // no literal type by the name TypeScript gives it
+            // (`getAccessedPropertyName`, `tryGetNameFromEntityNameExpression`:
+            // `const k: string = "a"` names `a`); another binding (a
+            // parameter, a `let` never assigned) its `Key`. (A key that is
+            // no entity name makes no reference the flow walk narrows,
+            // `isMatchingReference`.)
+            SyntaxKind::Identifier | SyntaxKind::PropertyAccessExpression => {
+                if crate::prelude::is_entity_name_expression(ast, key)
+                    && let Some(step) = self.literal_step(key)
+                {
+                    return Some(step);
+                }
+                if let Some(step) = self.entity_name_step(key) {
+                    return Some(step);
+                }
+                if key.kind(ast) != SyntaxKind::Identifier {
+                    return None;
+                }
+                let facts = self.checker.typed_facts().expression(key).copied()?;
+                // Another binding that holds one value (a parameter or a
+                // `let` never assigned) is its `Key`.
+                let binding = self.binding_id(key)?;
+                // A key of a union of numbers (`0 | 1`, a number enum's
+                // members) reads an element too.
+                let number_like = |checker: &crate::prelude::Checker, ty: TypeId| {
+                    checker.ty(ty).flags.intersects(TypeFlags::NUMBER_LIKE)
+                };
+                let numbers = match &self.checker.ty(facts.ty).data {
+                    crate::prelude::TypeData::Union(union) => union
+                        .union_or_intersection
+                        .types
+                        .iter()
+                        .all(|member| number_like(self.checker, *member)),
+                    _ => number_like(self.checker, facts.ty),
+                };
+                let kind = if numbers {
+                    KeyKind::Element
+                } else {
+                    KeyKind::Property
+                };
+                Some(PathElem::Key(binding, kind))
+            }
+            _ => None,
+        }
+    }
+
+    /// The value of the global scope that the member `node` of a
+    /// namespace names (`kit.broad`, `Math.PI`): a `let` or `const` of a
+    /// package, read by its mangled name.
+    fn namespace_value(&mut self, node: Node) -> Option<BindingId> {
+        if !crate::prelude::is_entity_name_expression(self.ast, node.expression(self.ast)) {
+            return None;
+        }
+        let symbol = self
+            .checker
+            .typed_facts()
+            .expression(node)
+            .and_then(|facts| facts.symbol)?;
+        let value = self.declared_value(symbol)?;
+        matches!(
+            value.kind,
+            submilli_front_end::ValueKind::Let { .. } | submilli_front_end::ValueKind::Const { .. }
+        )
+        .then(|| BindingId::Global(value.mangled_name.clone()))
+    }
+
+    /// The step the entity name `key` names by TypeScript's rule (the
+    /// checker's `try_get_name_from_entity_name_expression`), a number's
+    /// name as its index; `None` where it names none (a binding, or a
+    /// constant declared after the key with no annotation).
+    fn entity_name_step(&mut self, key: Node) -> Option<PathElem> {
+        if !crate::prelude::is_entity_name_expression(self.ast, key) {
+            return None;
+        }
+        self.checker.begin_query();
+        let (name, named) = self.checker.try_get_name_from_entity_name_expression(key);
+        if !named {
+            return None;
+        }
+        let name = name.into_owned();
+        Some(if crate::prelude::is_numeric_literal_name(&name) {
+            let value = submilli_tsc_core::jsnum::from_string(&name).0;
+            PathElem::Index(LiteralValue::Number(LiteralF64(value)))
+        } else {
+            PathElem::Field(name)
+        })
+    }
+
+    /// The step a key of one literal type names: a number as its index, a
+    /// string as its property (a number's name as its index).
+    fn literal_step(&mut self, key: Node) -> Option<PathElem> {
+        let facts = self.checker.typed_facts().expression(key).copied()?;
+        match &self.checker.ty(facts.ty).data {
+            crate::prelude::TypeData::Literal(literal) => match &literal.value {
+                Some(crate::prelude::LiteralValue::Number(number)) => {
+                    Some(PathElem::Index(LiteralValue::Number(LiteralF64(number.0))))
+                }
+                Some(crate::prelude::LiteralValue::String(text)) => {
+                    let text = text.to_string();
+                    Some(if crate::prelude::is_numeric_literal_name(&text) {
+                        let value = submilli_tsc_core::jsnum::from_string(&text).0;
+                        PathElem::Index(LiteralValue::Number(LiteralF64(value)))
+                    } else {
+                        PathElem::Field(text)
+                    })
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The binding the identifier `node` names: a variable of the script
+    /// (a local with the scope that declares it, or a global), or a value
+    /// of the global scope; `None` for a function or anything else.
+    fn binding_id(&mut self, node: Node) -> Option<BindingId> {
+        let symbol = self
+            .checker
+            .typed_facts()
+            .expression(node)
+            .and_then(|facts| facts.symbol)?;
+        match self.binding(symbol) {
+            Some(Binding::Local(_, scope)) => Some(BindingId::Local {
+                name: crate::sources::text_of(node.text(self.ast)),
+                decl_scope: *scope,
+            }),
+            Some(Binding::Global(mangled, _)) => Some(BindingId::Global(mangled.clone())),
+            Some(Binding::Function(_)) => None,
+            None => self
+                .declared_value(symbol)
+                .map(|value| BindingId::Global(value.mangled_name.clone())),
+        }
     }
 }

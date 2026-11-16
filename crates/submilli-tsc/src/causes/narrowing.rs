@@ -1,6 +1,7 @@
-//! The detectors of three causes of narrowing (`docs/divergences.md` §7):
+//! The detectors of four causes of narrowing (`docs/divergences.md` §7):
 //! `narrowing-across-calls` (O-127), `narrowing-across-own-calls`
-//! (`Proposed`) and `coalesce-condition-narrowing` (O-128).
+//! (`Proposed`), `coalesce-condition-narrowing` (O-128) and
+//! `path-narrowing-across-calls` (`Proposed`, INT-030).
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::compiler_error::CompilerFailure;
@@ -18,8 +19,20 @@ struct Coalescing {
     end: i32,
     /// The flow before it: its first name's flow node.
     before: FlowNodeId,
-    /// The variables it names.
-    named: FxHashSet<SymbolId>,
+    /// The references it names.
+    named: FxHashSet<Reference>,
+}
+
+/// A reference the flow walk narrows (`isMatchingReference`): a variable,
+/// then the steps read from it (`h.a`: INT-030 lowers a narrowed path).
+type Reference = (SymbolId, Vec<Step>);
+
+/// A step of a reference: a property by its name, or an element by a key
+/// that is a binding (`o[k]`), which may name any property.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Step {
+    Name(String),
+    Binding(SymbolId),
 }
 
 /// A test that narrows what it names in the code it governs: the
@@ -32,8 +45,8 @@ struct Guard {
     /// The ranges of the code it governs: the branches, a loop's body, the
     /// right operand.
     governed: Vec<(i32, i32)>,
-    /// The variables it names.
-    named: FxHashSet<SymbolId>,
+    /// The references it names.
+    named: FxHashSet<Reference>,
     container: Node,
 }
 
@@ -219,6 +232,7 @@ impl Scan<'_, '_> {
     /// kept).
     pub(super) fn coalesce_condition_narrowing(&mut self) -> Result<(), CompilerFailure> {
         let identifiers = self.of_kind(SyntaxKind::Identifier);
+        let references = self.references();
         let mut coalescings = Vec::new();
         for node in self.of_kind(SyntaxKind::BinaryExpression) {
             if node.operator_token(self.ast).kind(self.ast) != SyntaxKind::QuestionQuestionToken
@@ -236,28 +250,30 @@ impl Scan<'_, '_> {
                 before: inside
                     .first()
                     .map_or(FlowNodeId::NIL, |name| name.flow_node(self.ast)),
-                named: inside
-                    .iter()
-                    .filter_map(|&name| self.recorded_symbol(name))
+                named: self
+                    .identifiers_within(&references, start, end)
+                    .into_iter()
+                    .filter_map(|reference| self.reference_of(reference))
                     .collect(),
             });
         }
         if coalescings.is_empty() {
             return Ok(());
         }
-        let guards = self.guards(&identifiers);
+        let guards = self.guards(&references);
         let mut before_types: FxHashMap<(SymbolId, TypeId, TypeId, Node, FlowNodeId), TypeId> =
             FxHashMap::default();
-        for &read in &identifiers {
-            let Some((symbol, facts)) = self.narrowed_read(read) else {
+        for &read in &references {
+            let Some((reference, facts)) = self.narrowed_reference(read) else {
                 continue;
             };
+            let symbol = reference.0;
             let container = self.checker.get_control_flow_container(read);
             let candidates: Vec<&Coalescing> = coalescings
                 .iter()
                 // (One of another function is never reached: the walk stops at
                 // its function's start.)
-                .filter(|coalescing| coalescing.named.contains(&symbol))
+                .filter(|coalescing| coalescing.named.contains(&reference))
                 .collect();
             if candidates.is_empty() {
                 continue;
@@ -286,7 +302,7 @@ impl Scan<'_, '_> {
                     guard.container == container
                         && guard.start >= coalescing.end
                         && guard.end <= at
-                        && guard.named.contains(&symbol)
+                        && guard.named.contains(&reference)
                         && guard
                             .governed
                             .iter()
@@ -295,9 +311,13 @@ impl Scan<'_, '_> {
                 if !reached || governed {
                     continue;
                 }
-                if let (Some(walk), false) = (
+                // (An element the walk narrowed inside its indexed access
+                // keeps the record of the outer walk, which was asked with
+                // the narrowed type already: no type before to compare.)
+                if let (Some(walk), false, false) = (
                     self.checker.typed_facts().walk_of(read),
                     coalescing.before.is_nil(),
+                    facts.narrowed_inside,
                 ) {
                     // The type before the `??` is the variable's, asked as
                     // the read's walk asks it: one walk for each `??` and
@@ -333,6 +353,147 @@ impl Scan<'_, '_> {
         Ok(())
     }
 
+    /// `path-narrowing-across-calls` (`Proposed`, INT-030): a read of a
+    /// property path the checker narrowed (D-243) with a call between the
+    /// test that narrowed it and the read. TypeScript's flow walk does not
+    /// follow a call, which may write the object through any alias; the
+    /// row's rule ends a path's narrowing at a call. The test is the
+    /// latest condition naming the path that the read's flow walk reaches
+    /// back (a loop's back edges too, no assignment of its variable
+    /// between: `Scan::flow_before`); a call is one of the read's own
+    /// function (its control flow container) that starts after the test
+    /// ends and ends before the read. (The binder makes no flow node for
+    /// a call, so the call is found by its place: one after the read on a
+    /// loop's back edge is not seen.) A write between them that may
+    /// change the path and that the flow walk does not match to it is
+    /// one too: of a property the path reads, through another reference,
+    /// or by a key that is no literal (INT-030's review, rounds 2 and 3).
+    /// The narrowing is a test's or an assignment's of the path (round 11).
+    pub(super) fn path_narrowing_across_calls(&mut self) -> Result<(), CompilerFailure> {
+        let references = self.references();
+        let calls: Vec<Node> = self
+            .nodes
+            .iter()
+            .copied()
+            .filter(|node| {
+                matches!(
+                    node.kind(self.ast),
+                    SyntaxKind::CallExpression | SyntaxKind::NewExpression
+                )
+            })
+            .collect();
+        // The writes of a property (`p.v = …`), by the written reference
+        // (`None` where a key is no literal).
+        let writes: Vec<(Node, Option<Reference>)> = self
+            .nodes
+            .iter()
+            .copied()
+            .filter(|node| {
+                node.kind(self.ast) == SyntaxKind::BinaryExpression
+                    && crate::prelude::is_assignment_operator(
+                        node.operator_token(self.ast).kind(self.ast),
+                    )
+                    && matches!(
+                        node.left(self.ast).kind(self.ast),
+                        SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+                    )
+            })
+            .map(|node| (node, self.reference_of(node.left(self.ast))))
+            .collect();
+        if calls.is_empty() && writes.is_empty() {
+            return Ok(());
+        }
+        for &read in &references {
+            let Some((reference, _)) = self.narrowed_reference(read) else {
+                continue;
+            };
+            if reference.1.is_empty() {
+                continue;
+            }
+            // The latest narrowing of the path, back from the read: a test
+            // that names it, or an assignment of it (`b.v = 5`, which
+            // narrows `b.v` to the assigned value's type).
+            let tested = self
+                .flow_before(read, reference.0)
+                .into_iter()
+                .filter_map(|flow| {
+                    let data = flow.get_flow(self.ast);
+                    if data.flags.intersects(FlowFlags::ASSIGNMENT) {
+                        let target = data.node;
+                        if self.reference_of(target).as_ref() != Some(&reference) {
+                            return None;
+                        }
+                        let assignment = target.parent(self.ast);
+                        let end = if assignment.kind(self.ast) == SyntaxKind::BinaryExpression {
+                            assignment.end(self.ast)
+                        } else {
+                            target.end(self.ast)
+                        };
+                        return Some(end);
+                    }
+                    if !data.flags.intersects(FlowFlags::CONDITION) {
+                        return None;
+                    }
+                    let (start, end) = (data.node.pos(self.ast), data.node.end(self.ast));
+                    let names = self
+                        .identifiers_within(&references, start, end)
+                        .into_iter()
+                        .any(|named| self.reference_of(named).as_ref() == Some(&reference));
+                    names.then_some(end)
+                })
+                .max();
+            let Some(tested) = tested else {
+                continue;
+            };
+            let at = read.pos(self.ast);
+            let container = self.checker.get_control_flow_container(read);
+            let mut between_test_and_read = |node: Node| {
+                node.pos(self.ast) >= tested
+                    && node.end(self.ast) <= at
+                    && self.checker.get_control_flow_container(node) == container
+            };
+            let call = calls
+                .iter()
+                .copied()
+                .find(|&call| between_test_and_read(call));
+            // A write that may change the path and that the flow walk
+            // does not match to it: of a property the path reads, through
+            // another reference (an alias, `p.v = …` with `p` holding the
+            // object `o.v` reads; `q.p = …` under `o.p.v`), or by a key
+            // that is no literal (`q[k] = …`, any property). A write of the
+            // path or of one of its prefixes (`o.p = …`) is the flow
+            // walk's own.
+            let write = writes.iter().find(|(write, written)| {
+                between_test_and_read(*write)
+                    && match written {
+                        None => true,
+                        Some(written) => {
+                            let prefix =
+                                written.0 == reference.0 && reference.1.starts_with(&written.1);
+                            !prefix
+                                && written.1.last().is_some_and(|step| {
+                                    matches!(step, Step::Binding(_)) || reference.1.contains(step)
+                                })
+                        }
+                    }
+            });
+            let undoing = match (call, write) {
+                (Some(call), _) => Some(format!("the call `{}`", self.text(call))),
+                (None, Some((write, _))) => Some(format!("the write `{}`", self.text(*write))),
+                (None, None) => None,
+            };
+            if let Some(undoing) = undoing {
+                let name = self.text(read);
+                self.found(
+                    Cause::PathNarrowingAcrossCalls,
+                    read,
+                    format!("`{name}` keeps its narrowing across {undoing}"),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     /// The identifiers of `identifiers` (in source order) within
     /// `start..end`.
     fn identifiers_within(&self, identifiers: &[Node], start: i32, end: i32) -> Vec<Node> {
@@ -346,9 +507,127 @@ impl Scan<'_, '_> {
             .collect()
     }
 
-    /// Every test of the script that governs code (`Guard`), the names in
-    /// it taken from `identifiers`, the script's in source order.
-    fn guards(&mut self, identifiers: &[Node]) -> Vec<Guard> {
+    /// The references of the script (`Reference`), in source order: its
+    /// identifiers and its property reads by a name.
+    fn references(&mut self) -> Vec<Node> {
+        let mut references: Vec<Node> = self
+            .nodes
+            .iter()
+            .copied()
+            .filter(|node| {
+                matches!(
+                    node.kind(self.ast),
+                    SyntaxKind::Identifier
+                        | SyntaxKind::PropertyAccessExpression
+                        | SyntaxKind::ElementAccessExpression
+                )
+            })
+            .collect();
+        references.sort_by_key(|node| node.pos(self.ast));
+        references
+    }
+
+    /// The reference `node` reads: a variable the check resolved, then the
+    /// properties read from it by a name or a key (a literal, an entity
+    /// name of one literal type, a binding), through parentheses and `!`.
+    /// A loop down the receivers.
+    fn reference_of(&self, node: Node) -> Option<Reference> {
+        let mut names = Vec::new();
+        let mut node = node;
+        loop {
+            match node.kind(self.ast) {
+                SyntaxKind::Identifier => break,
+                SyntaxKind::ParenthesizedExpression | SyntaxKind::NonNullExpression => {
+                    node = node.expression(self.ast);
+                }
+                SyntaxKind::PropertyAccessExpression => {
+                    let name = node.name(self.ast);
+                    if name.kind(self.ast) != SyntaxKind::Identifier {
+                        return None;
+                    }
+                    names.push(Step::Name(crate::sources::text_of(name.text(self.ast))));
+                    node = node.expression(self.ast);
+                }
+                // An element by a literal key, by the property's name (a
+                // number's by its canonical name, as `t["0"]` is `t[0]`).
+                SyntaxKind::ElementAccessExpression => {
+                    let key = node.argument_expression(self.ast);
+                    let name = match key.kind(self.ast) {
+                        SyntaxKind::StringLiteral | SyntaxKind::NoSubstitutionTemplateLiteral => {
+                            Step::Name(crate::sources::literal_text(key.text(self.ast)))
+                        }
+                        SyntaxKind::NumericLiteral => {
+                            let text = crate::sources::text_of(key.text(self.ast));
+                            Step::Name(submilli_tsc_core::jsnum::from_string(&text).to_string())
+                        }
+                        // An entity name of one literal type (a constant,
+                        // an enum's member: `o[K]`, `o[E.A]`) by the
+                        // literal's name, as TypeScript's
+                        // `getAccessedPropertyName`; another binding (a
+                        // parameter, `o[k]`) by itself, a step no
+                        // property name is.
+                        SyntaxKind::Identifier | SyntaxKind::PropertyAccessExpression => {
+                            match self.literal_key_name(key) {
+                                Some(name) => Step::Name(name),
+                                None if key.kind(self.ast) == SyntaxKind::Identifier => {
+                                    Step::Binding(self.recorded_symbol(key)?)
+                                }
+                                None => return None,
+                            }
+                        }
+                        _ => return None,
+                    };
+                    names.push(name);
+                    node = node.expression(self.ast);
+                }
+                _ => return None,
+            }
+        }
+        names.reverse();
+        Some((self.recorded_symbol(node)?, names))
+    }
+
+    /// The property name the key `key` names by its one literal type: a
+    /// string's text, a number's canonical name.
+    fn literal_key_name(&self, key: Node) -> Option<String> {
+        let ty = self.facts(key)?.ty;
+        match &self.checker.ty(ty).data {
+            crate::prelude::TypeData::Literal(literal) => match &literal.value {
+                Some(crate::prelude::LiteralValue::Number(number)) => {
+                    Some(submilli_tsc_core::jsnum::Number(number.0).to_string())
+                }
+                Some(crate::prelude::LiteralValue::String(text)) => Some(text.to_string()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The reference and the facts of `node` when it is a read the checker
+    /// narrowed: of a variable (`narrowed_read`), or of a property path
+    /// whose record's type is not the one the check asked the flow walk
+    /// with (D-243).
+    fn narrowed_reference(
+        &self,
+        node: Node,
+    ) -> Option<(Reference, crate::prelude::ExpressionFacts)> {
+        if node.kind(self.ast) == SyntaxKind::Identifier {
+            let (symbol, facts) = self.narrowed_read(node)?;
+            return Some(((symbol, Vec::new()), facts));
+        }
+        let facts = self.facts(node)?;
+        let narrowed =
+            facts.narrowed_inside || facts.declared.is_some_and(|declared| declared != facts.ty);
+        if !narrowed {
+            return None;
+        }
+        Some((self.reference_of(node)?, facts))
+    }
+
+    /// Every test of the script that governs code (`Guard`), the
+    /// references in it taken from `references`, the script's in source
+    /// order.
+    fn guards(&mut self, references: &[Node]) -> Vec<Guard> {
         let mut guards = Vec::new();
         for node in self.nodes.clone() {
             let (test, governed) = match node.kind(self.ast) {
@@ -383,9 +662,9 @@ impl Scan<'_, '_> {
             }
             let (start, end) = (test.pos(self.ast), test.end(self.ast));
             let named = self
-                .identifiers_within(identifiers, start, end)
+                .identifiers_within(references, start, end)
                 .into_iter()
-                .filter_map(|identifier| self.recorded_symbol(identifier))
+                .filter_map(|reference| self.reference_of(reference))
                 .collect();
             let governed = governed
                 .into_iter()

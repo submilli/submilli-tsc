@@ -1413,12 +1413,12 @@ const GUARDS: [(&str, &str, &str); 43] = [
         "function inner<T>(x: T): T {\n    return x;\n  }",
         "a `FunctionDeclaration`",
     ),
-    // A member of an interface read by an element access (INT-030; an
-    // element of a string lowers since INT-019).
+    // A member of an interface read by an element access, as its property
+    // access (INT-030; an element of a string lowers since INT-019).
     (
         "function f(s: string): number {\n  return s[\"length\"];\n}\n",
-        "s[\"length\"]",
-        "an `ElementAccessExpression`",
+        "",
+        "",
     ),
     // An argument refused is the call's one error.
     (
@@ -1471,26 +1471,35 @@ fn each_construct_beside_the_global_scopes_lowering_is_refused_at_its_guard() {
 }
 
 #[test]
-fn a_narrowed_property_is_refused_and_a_narrowed_value_is_a_narrowed_read() {
-    // The declaration gives the read's type; the checker's narrowed type
-    // differs. A narrowed property comes with the reads of fields and
-    // elements (INT-019).
+fn a_narrowed_property_and_a_narrowed_value_are_narrowed_reads() {
+    // The declaration gives the plain read's type; the checker's narrowed
+    // type differs: the `Narrowed` around the property's read, of the path
+    // `s.length` (INT-030).
     let source = "function f(s: string): number {\n  if (s.length === 3) {\n    return s.length;\n  }\n  return 0;\n}\n";
-    let read = "s.length";
-    let at = source.rfind(read).unwrap();
-    let span = Span::new(
-        FILE,
-        u32::try_from(at).unwrap(),
-        u32::try_from(at + read.len()).unwrap(),
-    )
-    .unwrap();
-    let mut expected = not_lowered(source, read, "the narrowing of `s.length`");
-    expected.span = span;
-    expected.notes = vec![(
-        span,
-        "the type checker narrows `s.length` to `3` here; it is declared `number`".to_string(),
-    )];
-    assert_eq!(refused(source), [expected]);
+    let typed_ast = lowered(source);
+    let (path, read, ty) = only(&typed_ast, |expr| match &expr.kind {
+        TypedExprKind::Narrowed { path, source, .. } => {
+            Some((path, typed_ast.try_expr(*source).unwrap(), &expr.ty))
+        }
+        _ => None,
+    });
+    assert_eq!(*ty, Type::NumberLiteral(LiteralF64(3.0)));
+    assert_eq!(read.ty, Type::Number);
+    assert!(
+        matches!(&read.kind, TypedExprKind::InterfacePropertyAccess { iface, name, .. }
+            if *iface == prelude("String") && name.name == "length"),
+        "{read:?}"
+    );
+    assert_eq!(
+        path.chain,
+        [submilli_front_end::narrowing::PathElem::Field(
+            "length".to_string()
+        )]
+    );
+    assert!(
+        matches!(&path.root, BindingId::Local { name, .. } if name == "s"),
+        "{path:?}"
+    );
     // A constant of the global scope, by its name or as a member of its
     // namespace, is a narrowed read (INT-006): the `GlobalRef` at the
     // declaration's type, cast to the checker's.
@@ -2177,9 +2186,10 @@ fn with_kit(source: &str) -> (TypedAst, Vec<Diagnostic>) {
 const IMPORT: &str = "import * as kit from \"@acme/kit\";\n";
 
 #[test]
-fn a_property_of_an_interface_of_the_global_scope_is_not_written() {
-    // A writable property of a package's interface: its values may be the
-    // host's, written by no field (INT-030).
+fn a_property_of_an_interface_of_the_global_scope_is_written_by_name() {
+    // A writable property of a package's interface is written as a field
+    // of the value, which the back end writes through the interface's
+    // setter where it declares one (INT-030, D-243).
     let mut declaration = kit();
     let indexed = declaration.types.get_mut("Indexed").unwrap();
     let TypeKind::Interface { properties, .. } = &mut indexed.kind else {
@@ -2193,15 +2203,25 @@ fn a_property_of_an_interface_of_the_global_scope_is_not_written() {
     assert_eq!(diagnostics, []);
     let all: Vec<PackageDeclaration> = runtime().into_iter().chain([declaration]).collect();
     let refs: Vec<&PackageDeclaration> = all.iter().collect();
-    let (_, diagnostics) =
+    let (typed_ast, diagnostics) =
         infer_with_transitive_checked(&source, "main", &tree, &refs, &[]).unwrap();
-    assert_eq!(
-        diagnostics,
-        [not_lowered(
-            &source,
-            "kit.indexed.kind",
-            "the write of `kit.indexed.kind`"
-        )]
+    assert_eq!(diagnostics, []);
+    let written = typed_ast
+        .stmt_ids()
+        .unwrap()
+        .filter_map(|id| match &typed_ast.try_stmt(id).unwrap().kind {
+            TypedStmtKind::AssignField { receiver, name, .. } => Some((
+                typed_ast.try_expr(*receiver).unwrap().ty.clone(),
+                name.name.clone(),
+            )),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(written.len(), 1, "{written:?}");
+    assert_eq!(written[0].1, "kind");
+    assert!(
+        matches!(&written[0].0, Type::InterfaceRef { name, .. } if name == "Indexed"),
+        "{written:?}"
     );
 }
 
@@ -2509,6 +2529,29 @@ fn a_spliced_default_is_a_level_below_its_call() {
 // ---------------------------------------------------------------------
 
 #[test]
+fn a_narrowed_path_of_a_packages_value_is_rooted_at_the_value() {
+    // `kit.broad.either` narrowed: the path's root is the package's value
+    // (`kit.broad`, read by its mangled name), the step its property
+    // (INT-030).
+    let source = format!(
+        "{IMPORT}function f(): number {{\n  if (typeof kit.broad.either === \"string\") {{\n    return kit.broad.either.length;\n  }}\n  return 0;\n}}\n"
+    );
+    let (typed_ast, diagnostics) = with_kit(&source);
+    assert_eq!(diagnostics, []);
+    let path = only(&typed_ast, |expr| match &expr.kind {
+        TypedExprKind::Narrowed { path, .. } => Some(path),
+        _ => None,
+    });
+    assert_eq!(path.root, BindingId::Global(kit_name("broad")));
+    assert_eq!(
+        path.chain,
+        [submilli_front_end::narrowing::PathElem::Field(
+            "either".to_string()
+        )]
+    );
+}
+
+#[test]
 fn a_refusal_quotes_a_long_name_or_type_shortened() {
     // A declaration's name is as long as its author made it, and an alias
     // lets a script name it shortly at every use.
@@ -2524,18 +2567,17 @@ fn a_refusal_quotes_a_long_name_or_type_shortened() {
     );
     assert_eq!(diagnostics.len(), 2);
     assert_eq!(diagnostics[0], expected);
-    // A read's declared type is the checker's text, which it shortens.
+    // A read's declared type is the checker's text, which it shortens (a
+    // narrowed read in an optional chain, INT-023's).
     let source = format!(
-        "{IMPORT}function f(): number {{\n  if (typeof kit.broad.either === \"string\") {{\n    return kit.broad.either.length;\n  }}\n  return 0;\n}}\n"
+        "{IMPORT}function f<T extends kit.Broad>(b: T): number {{\n  if (typeof b?.either === \"string\") {{\n    return b?.either.length;\n  }}\n  return 0;\n}}\n"
     );
     let (_, diagnostics) = with_kit(&source);
     let note = diagnostics
         .iter()
         .flat_map(|diagnostic| &diagnostic.notes)
         .map(|(_, note)| note.as_str())
-        .find(|note| {
-            note.starts_with("the type checker narrows `kit.broad.either` to `string` here")
-        })
+        .find(|note| note.starts_with("the type checker narrows `b?.either` to `string` here"))
         .unwrap_or_else(|| panic!("{diagnostics:#?}"));
     assert!(
         note.contains("it is declared `string | { field0: number;"),
@@ -3860,82 +3902,53 @@ fn an_operand_of_an_aliased_union_or_an_enum_is_read_as_typescript_does() {
 }
 
 #[test]
-fn a_member_of_a_union_of_interfaces_waits_for_int_019() {
+fn a_member_of_a_union_of_interfaces_is_decided_by_the_value() {
     // `length` of a `string | string[]` is `String`'s or `Array`'s by the
-    // value the receiver holds at run time: no member of one interface
-    // means it, and the lowering does not reach a dispatch by the value
-    // yet (row `not-lowered`, INT-019). Before, the member was the first
-    // interface's (`String#length` of an array value: a cast failure at
-    // run time).
+    // value the receiver holds at run time: a dispatch by the value's
+    // `typeof` (INT-030, `dispatch`). So too a member of an object type
+    // that names an interface's members (a utility type over it, an
+    // intersection with it), whose values may be primitives (D-234), and
+    // a union with an object type, a tuple or a method of one.
+    for source in [
+        "function size(x: string | string[]): number {\n  return x.length;\n}\n",
+        "function find(x: string | string[]): number {\n  return x.indexOf(\"b\");\n}\n",
+        "function size(x: Uint8Array | string): number {\n  return x.length;\n}\n",
+        "function size(x: string | { length: number }): number {\n  return x.length;\n}\n",
+        "function find(x: string | { indexOf(s: string): number }): number {\n  return x.indexOf(\"b\");\n}\n",
+        "function size(x: [string, unknown] | string): number {\n  return x.length;\n}\n",
+        "function f(p: Pick<String, \"toUpperCase\">): string {\n  return p.toUpperCase();\n}\n",
+        "function f(x: Iterator<string> & { extra?: number }): string {\n  return JSON.stringify(x.next());\n}\n",
+        "function f(p: Required<Pick<Uint8Array, \"length\">>): number {\n  return p.length;\n}\n",
+        "function f(x: Pick<String, \"length\"> | string): number {\n  return x.length;\n}\n",
+        "function f<T extends Pick<String, \"toUpperCase\">>(x: T): string {\n  return x.toUpperCase();\n}\n",
+    ] {
+        let (tree, diagnostics) = SyntaxTree::parse(source, FILE).unwrap();
+        assert_eq!(diagnostics, []);
+        let all = runtime();
+        let refs: Vec<&PackageDeclaration> = all.iter().collect();
+        let (_, diagnostics) = infer_with_transitive_checked(source, "main", &tree, &refs, &[])
+            .unwrap_or_else(|error| panic!("{source}: {error:?}"));
+        assert_eq!(diagnostics, [], "{source}");
+    }
     for (source, construct) in [
-        (
-            "function size(x: string | string[]): number {\n  return x.length;\n}\n",
-            "the member `x.length` of a union of types",
-        ),
-        (
-            "function find(x: string | string[]): number {\n  return x.indexOf(\"b\");\n}\n",
-            "the member `x.indexOf` of a union of types",
-        ),
-        (
-            "function size(x: Uint8Array | string): number {\n  return x.length;\n}\n",
-            "the member `x.length` of a union of types",
-        ),
         // An optional chain through a bound that is a union reads the
         // value as the union (TypeScript's narrowable type), and is no
-        // chain through a bound.
+        // chain through a bound; a member of an object type in a chain is
+        // decided by the value inside the chain (INT-023).
         (
             "function size<T extends string | string[]>(x: T): number {\n  return x?.length;\n}\n",
             "an optional chain",
         ),
-        // A union of an interface with an object type, a method of one,
-        // and a tuple: the members of the others are no interface's.
-        (
-            "function size(x: string | { length: number }): number {\n  return x.length;\n}\n",
-            "the member `x.length` of a union of types",
-        ),
-        (
-            "function find(x: string | { indexOf(s: string): number }): number {\n  return x.indexOf(\"b\");\n}\n",
-            "the member `x.indexOf` of a union of types",
-        ),
-        (
-            "function size(x: [string, unknown] | string): number {\n  return x.length;\n}\n",
-            "the member `x.length` of a union of types",
-        ),
-        // An object type that names an interface's members (a utility
-        // type over it, an intersection with it) has them as its own: an
-        // object literal with a `toUpperCase` is a `Pick<String,
-        // "toUpperCase">`.
-        (
-            "function f(p: Pick<String, \"toUpperCase\">): string {\n  return p.toUpperCase();\n}\n",
-            "the member `p.toUpperCase` of an object type",
-        ),
-        (
-            "function f(x: Iterator<string> & { extra?: number }): string {\n  return JSON.stringify(x.next());\n}\n",
-            "the member `x.next` of an object type",
-        ),
-        (
-            "function f(p: Required<Pick<Uint8Array, \"length\">>): number {\n  return p.length;\n}\n",
-            "the member `p.length` of an object type",
-        ),
-        (
-            "function f(x: Pick<String, \"length\"> | string): number {\n  return x.length;\n}\n",
-            "the member `x.length` of a union of types",
-        ),
-        (
-            "function f<T extends Pick<String, \"toUpperCase\">>(x: T): string {\n  return x.toUpperCase();\n}\n",
-            "the member `x.toUpperCase` of an object type",
-        ),
-        // So too an optional chain through such a bound.
         (
             "function f<T extends Pick<String, \"length\">>(x: T): number {\n  return x?.length;\n}\n",
-            "the member `x?.length` of an object type",
+            "an optional chain",
         ),
         (
             "function f<T extends string | undefined>(x: T): number | undefined {\n  return x?.length;\n}\n",
             "an optional chain",
         ),
         // A call of a value of a union of callable types is by the
-        // signature of the type the value has at run time.
+        // signature of the type the value has at run time (INT-021).
         (
             "function f(g: StringConstructor | ((s: string) => string)): string {\n  return g(\"x\");\n}\n",
             "a call of a value of the union type `StringConstructor | ((s: string) => string)`",
@@ -3971,9 +3984,10 @@ fn a_member_of_a_union_of_interfaces_waits_for_int_019() {
 }
 
 #[test]
-fn a_member_two_interfaces_declare_of_their_intersection_waits_for_int_019() {
+fn a_member_two_interfaces_declare_of_their_intersection_is_read_by_name() {
     // `n` of an `A & B` of a caller's two interfaces that both declare it
-    // is neither's alone.
+    // is neither's alone: a value of both is an object, read by name
+    // (INT-030).
     let mut package = PackageDeclaration::with_package(KIT);
     package.types.extend([
         interface("A", Vec::new(), vec![("n", Type::Number)]),
@@ -3986,16 +4000,7 @@ fn a_member_two_interfaces_declare_of_their_intersection_waits_for_int_019() {
     let refs: Vec<&PackageDeclaration> = all.iter().collect();
     let (_, diagnostics) =
         infer_with_transitive_checked(&source, "main", &tree, &refs, &[]).unwrap();
-    let messages: Vec<&str> = diagnostics
-        .iter()
-        .map(|diagnostic| diagnostic.message.as_str())
-        .collect();
-    assert_eq!(
-        messages,
-        [
-            "this compiler cannot lower the member `x.n` of an intersection of types to the runtime's typed AST yet"
-        ]
-    );
+    assert_eq!(diagnostics, []);
 }
 
 #[test]

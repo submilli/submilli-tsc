@@ -41,11 +41,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use submilli_front_end::FieldNarrowingTest;
 use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};
-use submilli_front_end::narrowing::{BindingId, cast_info_for};
+use submilli_front_end::narrowing::{
+    BindingId, LiteralValue, PathElem, ReferencePath, cast_info_for,
+};
 use submilli_front_end::typed_ast::{
     Intrinsic, TypedArrayElement, TypedChainPart, TypedExprKind, TypedInterfaceMember,
     TypedObjectFieldOrigin, TypedObjectFieldSource, TypedObjectMember, TypedStmtKind,
-    TypedTypeDecl,
+    TypedTypeDecl, TypeofTagKind,
 };
 use submilli_front_end::types::{EnumValue, LiteralF64};
 use submilli_front_end::{
@@ -95,6 +97,12 @@ pub(super) struct Externals {
     /// The properties read as fields (of an interface dispatched through
     /// a vtable), by name: a field read names no interface.
     pub(super) fields: BTreeSet<String>,
+    /// The properties written by name (INT-030), by the receiver's type
+    /// and the name: a member every value has (`o.toString`), which the
+    /// receiver's type does not declare, or a writable property of an
+    /// interface of the global scope, which the back end writes through
+    /// its setter.
+    pub(super) written: BTreeSet<(Type, String)>,
     /// The members of the global scope's enums read, by the enum's
     /// mangled name and the member's name, with their values.
     pub(super) enum_members: BTreeMap<(MangledName, String), EnumValue>,
@@ -181,6 +189,8 @@ pub(super) fn validate(
         shapes: typed_ast.shapes.iter().collect(),
         scopes: Vec::new(),
         in_scope: BTreeMap::new(),
+        temporaries: BTreeMap::new(),
+        proven_tags: Vec::new(),
         narrow_bindings: BTreeSet::new(),
         seen_exprs: vec![false; typed_ast.exprs_len()],
         seen_stmts: vec![false; typed_ast.stmts_len()],
@@ -256,6 +266,25 @@ pub(super) fn validate(
             .and_then(|index| validator.seen_exprs.get(index));
         if reached != Some(&true) {
             return Err(invalid("an authored argument is no expression of the tree"));
+        }
+    }
+    // A dispatched call's groups share the call's span, so the authored
+    // list one group keeps is the others' too (INT-030): it holds only
+    // reads of the call's held arguments (`#argument_<n>`), which every
+    // group reads alike and which have no effect.
+    for list in typed_ast.authored_arguments.values() {
+        let mut held = 0usize;
+        for argument in list {
+            let expression = typed_ast.try_expr(argument.expr_id()).map_err(arena)?;
+            if matches!(&expression.kind, TypedExprKind::LocalRef { ident, .. } if is_held_argument(&ident.name))
+            {
+                held = held.saturating_add(1);
+            }
+        }
+        if held != 0 && held != list.len() {
+            return Err(invalid(
+                "a held call's authored arguments are not all reads of its held arguments",
+            ));
         }
     }
     Ok(())
@@ -683,6 +712,14 @@ struct Validator<'t> {
     in_scope: BTreeMap<String, u32>,
     /// The bindings of the narrowed reads met.
     narrow_bindings: BTreeSet<&'t str>,
+    /// The type each dispatch's temporary is declared at (`held_values`;
+    /// a temporary's name is the script's alone): its reads are at it.
+    temporaries: BTreeMap<&'t str, &'t Type>,
+    /// What the enclosing branches of dispatches proved of their held
+    /// receivers' `typeof` tags, innermost last: that it is the tag (a
+    /// test's `then`), or that it is not (its `else`). A view in a branch
+    /// is of the values its tests admit.
+    proven_tags: Vec<(&'t str, TypeofTagKind, bool)>,
     /// The nodes the walk reached.
     seen_exprs: Vec<bool>,
     seen_stmts: Vec<bool>,
@@ -790,7 +827,19 @@ impl<'t> Validator<'t> {
                 name,
                 value,
             } => {
-                self.field_of(*receiver, &name.name)?;
+                let receiver_ty = self
+                    .typed_ast
+                    .try_expr(*receiver)
+                    .map_err(arena)?
+                    .ty
+                    .clone();
+                if !self
+                    .externals
+                    .written
+                    .contains(&(receiver_ty, name.name.clone()))
+                {
+                    self.field_of(*receiver, &name.name)?;
+                }
                 self.expression_at(*receiver, None, Place::Receiver)?;
                 self.expression(*value, None)?;
             }
@@ -942,13 +991,32 @@ impl<'t> Validator<'t> {
                 &variant.name,
                 &EnumValue::String(value.clone()),
             )?,
-            TypedExprKind::LocalRef { ident, .. } => self.local(&ident.name)?,
+            TypedExprKind::LocalRef { ident, .. } => {
+                self.local(&ident.name)?;
+                if let Some(declared) = self.temporaries.get(ident.name.as_str())
+                    && **declared != expression.ty
+                {
+                    return Err(invalid("a temporary is read at another type than its own"));
+                }
+            }
             TypedExprKind::GlobalRef { mangled, .. } => self.global(mangled)?,
             TypedExprKind::FunctionRef { mangled, .. } => {
                 self.function(mangled)?;
             }
             TypedExprKind::Unary { operand, .. } => self.expression(*operand, Some(id))?,
-            TypedExprKind::Binary { lhs, rhs, .. } => {
+            TypedExprKind::Binary { op, lhs, rhs } => {
+                // `in` names a property by a string (INT-030).
+                if *op == submilli_front_end::BinOp::In
+                    && (!self
+                        .typed_ast
+                        .try_expr(*lhs)
+                        .map_err(arena)?
+                        .ty
+                        .is_string_shaped()
+                        || expression.ty.peel() != &Type::Boolean)
+                {
+                    return Err(invalid("an `in` names no property by a string"));
+                }
                 self.expression(*lhs, Some(id))?;
                 self.expression(*rhs, Some(id))?;
             }
@@ -1143,15 +1211,39 @@ impl<'t> Validator<'t> {
                 if place != Place::Receiver {
                     return Err(invalid("a cast that is no receiver's view"));
                 }
-                // The refinement of the value's own type, a type
-                // parameter, by its bound.
-                let viewed = &self.typed_ast.try_expr(*value).map_err(arena)?.ty;
-                if check.is_some()
-                    || !matches!(viewed, Type::TypeVar(_))
-                    || !matches!(target_ty, Type::Refined { original, .. } if **original == *viewed)
-                    || *target_ty != expression.ty
+                let viewed = self.typed_ast.try_expr(*value).map_err(arena)?;
+                // The view of a dispatch's held receiver as the values of
+                // one of its groups (`dispatch`, INT-030): with no check,
+                // as a type the receiver's union holds.
+                // Its branch's test proved the view's tag (the final branch,
+                // the objects').
+                if let TypedExprKind::LocalRef { ident, .. } = &viewed.kind
+                    && is_held_receiver(&ident.name)
                 {
-                    return Err(invalid("a cast that is no view through a bound"));
+                    let viewed_tag = typeof_tag_of(target_ty);
+                    let admitted = self
+                        .proven_tags
+                        .iter()
+                        .filter(|(held, _, _)| *held == ident.name.as_str())
+                        .all(|(_, tag, is)| (*tag == viewed_tag) == *is);
+                    if check.is_some()
+                        || *target_ty != expression.ty
+                        || !holds(&viewed.ty, target_ty)
+                        || !admitted
+                    {
+                        return Err(invalid("a cast that is no view of a held receiver"));
+                    }
+                } else {
+                    // The refinement of the value's own type, a type
+                    // parameter, by its bound.
+                    let viewed = &viewed.ty;
+                    if check.is_some()
+                        || !matches!(viewed, Type::TypeVar(_))
+                        || !matches!(target_ty, Type::Refined { original, .. } if **original == *viewed)
+                        || *target_ty != expression.ty
+                    {
+                        return Err(invalid("a cast that is no view through a bound"));
+                    }
                 }
                 self.expression(*value, Some(id))?;
             }
@@ -1206,10 +1298,45 @@ impl<'t> Validator<'t> {
                 }
                 self.expression(*base, Some(id))?;
             }
+            // The temporaries of a dispatch by a value's run-time tag
+            // (`dispatch`, INT-030): each a `Const` of a name no source
+            // has, in a scope of the sequence's own, then the value.
+            TypedExprKind::Sequence { stmts, result } => {
+                self.scopes.push(Vec::new());
+                let walked = self
+                    .held_values(stmts)
+                    .and_then(|()| self.expression(*result, Some(id)));
+                for name in self.scopes.pop().unwrap_or_default() {
+                    if let Some(count) = self.in_scope.get_mut(&name) {
+                        *count = count.saturating_sub(1);
+                        if *count == 0 {
+                            self.in_scope.remove(&name);
+                        }
+                    }
+                }
+                walked?;
+            }
             TypedExprKind::Ternary { cond, then_, else_ } => {
                 self.expression(*cond, Some(id))?;
-                self.expression(*then_, Some(id))?;
-                self.expression(*else_, Some(id))?;
+                // A dispatch's branch on a held receiver's tag (`dispatch`):
+                // its `then` holds the tested values, its `else` the others
+                // (INT-030).
+                match self.held_tag_test(*cond)? {
+                    Some((held, tag)) => {
+                        self.proven_tags.push((held, tag, true));
+                        let then_valid = self.expression(*then_, Some(id));
+                        self.proven_tags.pop();
+                        then_valid?;
+                        self.proven_tags.push((held, tag, false));
+                        let else_valid = self.expression(*else_, Some(id));
+                        self.proven_tags.pop();
+                        else_valid?;
+                    }
+                    None => {
+                        self.expression(*then_, Some(id))?;
+                        self.expression(*else_, Some(id))?;
+                    }
+                }
             }
             TypedExprKind::NullishCoalesce { lhs, rhs } => {
                 self.expression(*lhs, Some(id))?;
@@ -1249,18 +1376,9 @@ impl<'t> Validator<'t> {
                 inner,
             } => {
                 let read = self.typed_ast.try_expr(*source).map_err(arena)?;
-                let names_source = match (&read.kind, &path.root) {
-                    (TypedExprKind::LocalRef { ident, .. }, BindingId::Local { name, .. }) => {
-                        ident.name == *name
-                    }
-                    (TypedExprKind::GlobalRef { mangled, .. }, BindingId::Global(root)) => {
-                        mangled == root
-                    }
-                    _ => false,
-                };
-                if !names_source || !path.chain.is_empty() {
+                if !self.reads_path(*source, path)? {
                     return Err(invalid(
-                        "a narrowed read's path is not the name its source reads",
+                        "a narrowed read's path is not the reference its source reads",
                     ));
                 }
                 if read.ty == expression.ty
@@ -1463,6 +1581,235 @@ impl<'t> Validator<'t> {
         }
     }
 
+    /// The held receiver and the tag the test `cond` tests it for, where it
+    /// is a dispatch's (`typeof #member_n === "<tag>"`, `TypeofTag`).
+    fn held_tag_test(
+        &self,
+        cond: ExprId,
+    ) -> Result<Option<(&'t str, TypeofTagKind)>, CompilerFailure> {
+        let test = self.typed_ast.try_expr(cond).map_err(arena)?;
+        let TypedExprKind::TypeofTag { value, tag } = &test.kind else {
+            return Ok(None);
+        };
+        let value = self.typed_ast.try_expr(*value).map_err(arena)?;
+        Ok(match &value.kind {
+            TypedExprKind::LocalRef { ident, .. } if is_held_receiver(&ident.name) => {
+                Some((ident.name.as_str(), *tag))
+            }
+            _ => None,
+        })
+    }
+
+    /// The declarations of a dispatch's temporaries (`dispatch`,
+    /// INT-030): each a `Const` of a name that begins with `#`, which no
+    /// source name does, declared in the innermost scope.
+    fn held_values(&mut self, stmts: &[StmtId]) -> Result<(), CompilerFailure> {
+        for stmt in stmts {
+            once(&mut self.seen_stmts, stmt.0)?;
+            let statement = self.typed_ast.try_stmt(*stmt).map_err(arena)?;
+            let TypedStmtKind::Const {
+                name, ty, value, ..
+            } = &statement.kind
+            else {
+                return Err(invalid("a sequence declares no temporary"));
+            };
+            // A dispatch's held receiver, callee or argument
+            // (`dispatch`'s roles), each declared once.
+            if !is_temporary(&name.name) {
+                return Err(invalid("a sequence declares no temporary"));
+            }
+            if self.temporaries.insert(&name.name, ty).is_some() {
+                return Err(invalid("a temporary is declared twice"));
+            }
+            self.shaped(ty, "a declaration's type has no shape")?;
+            self.type_parameters_in_scope(ty)?;
+            self.expression(*value, None)?;
+            self.declare(&name.name)?;
+        }
+        Ok(())
+    }
+
+    /// Whether the index `index` of an element read is the key the path's
+    /// `step` names: a number's step a number (or a key of its literal
+    /// type), a property's a string of its name (or a key of its literal
+    /// type, an enum's member), a binding's a read of the binding;
+    /// through the key's property name (`ToString`) and an effect before
+    /// a number (`EffectThen`). A loop down those wrappers.
+    fn index_reads_step(&self, index: ExprId, step: &PathElem) -> Result<bool, CompilerFailure> {
+        let mut id = index;
+        loop {
+            let key = self.typed_ast.try_expr(id).map_err(arena)?;
+            match (&key.kind, step) {
+                (
+                    TypedExprKind::IntrinsicCall {
+                        kind: Intrinsic::ToString,
+                        args,
+                    },
+                    _,
+                ) => match args.as_slice() {
+                    [arg] => id = *arg,
+                    _ => return Ok(false),
+                },
+                (TypedExprKind::EffectThen { effect, .. }, PathElem::Key(..)) => id = *effect,
+                (_, PathElem::Index(LiteralValue::Number(number))) => {
+                    // A string that is the number's name is the same key
+                    // (`r["1"]` of a value read by name, TypeScript's
+                    // `isNumericLiteralName`).
+                    let name = number_name(number.0);
+                    if is_named_constant(key) {
+                        return Ok(true);
+                    }
+                    return Ok(match &key.kind {
+                        TypedExprKind::Number(value) => *value == number.0,
+                        TypedExprKind::NumberEnumMember { value, .. } => *value == number.0,
+                        TypedExprKind::String(value)
+                        | TypedExprKind::StringEnumMember { value, .. } => *value == name,
+                        _ => match key.ty.peel() {
+                            Type::NumberLiteral(value) => *value == *number,
+                            Type::StringLiteral(value) => *value == name,
+                            _ => false,
+                        },
+                    });
+                }
+                (_, PathElem::Field(field)) => {
+                    if is_named_constant(key) {
+                        return Ok(true);
+                    }
+                    return Ok(match &key.kind {
+                        TypedExprKind::String(value) => value == field,
+                        TypedExprKind::StringEnumMember { value, .. } => value == field,
+                        _ => matches!(key.ty.peel(), Type::StringLiteral(value) if value == field),
+                    });
+                }
+                (_, PathElem::Key(binding, _)) => {
+                    return Ok(match (&key.kind, binding) {
+                        (TypedExprKind::LocalRef { ident, .. }, BindingId::Local { name, .. }) => {
+                            ident.name == *name
+                        }
+                        (TypedExprKind::GlobalRef { mangled, .. }, BindingId::Global(root)) => {
+                            mangled == root
+                        }
+                        (
+                            TypedExprKind::Narrowed { path, .. }
+                            | TypedExprKind::LocalNarrowRef { path, .. },
+                            _,
+                        ) => path.chain.is_empty() && path.root == *binding,
+                        _ => false,
+                    });
+                }
+                (_, PathElem::Index(_)) => return Ok(false),
+            }
+        }
+    }
+
+    /// The name of the member a dispatch's chain `id` reads: its last
+    /// branch's (each `Ternary`'s `else` down the chain), a loop.
+    fn dispatched_name(&self, id: ExprId) -> Result<Option<String>, CompilerFailure> {
+        let mut id = id;
+        loop {
+            match &self.typed_ast.try_expr(id).map_err(arena)?.kind {
+                TypedExprKind::Ternary { else_, .. } => id = *else_,
+                TypedExprKind::FieldAccess { name, .. }
+                | TypedExprKind::InterfacePropertyAccess { name, .. } => {
+                    return Ok(Some(name.name.clone()));
+                }
+                _ => return Ok(None),
+            }
+        }
+    }
+
+    /// Whether the read `id` reads the reference `path` (INT-006,
+    /// INT-030): the last step of its chain is the read's own (a field by
+    /// its name or a number's, an element by any key), the one before it
+    /// its receiver's, and so on down to a read of the root (through a
+    /// receiver's view by its bound and `!`), or to a narrowed read of the
+    /// path's start. The walk is a loop down the receivers.
+    fn reads_path(&self, id: ExprId, path: &ReferencePath) -> Result<bool, CompilerFailure> {
+        let mut rest = path.chain.len();
+        let mut id = id;
+        loop {
+            let read = self.typed_ast.try_expr(id).map_err(arena)?;
+            let step = rest.checked_sub(1).and_then(|last| path.chain.get(last));
+            match (&read.kind, step) {
+                (TypedExprKind::Cast { value, .. } | TypedExprKind::NonNullAssert { value }, _) => {
+                    id = *value
+                }
+                (
+                    TypedExprKind::FieldAccess { receiver, name }
+                    | TypedExprKind::InterfacePropertyAccess { receiver, name, .. },
+                    Some(step),
+                ) => {
+                    let named = match step {
+                        PathElem::Field(field) => *field == name.name,
+                        // A number's name (`t["0"]`, read as a field).
+                        PathElem::Index(LiteralValue::Number(number)) => {
+                            name.name == number_name(number.0)
+                        }
+                        PathElem::Index(_) | PathElem::Key(..) => false,
+                    };
+                    if !named {
+                        return Ok(false);
+                    }
+                    rest = rest.saturating_sub(1);
+                    id = *receiver;
+                }
+                (TypedExprKind::IndexAccess { receiver, index }, Some(step)) => {
+                    if !self.index_reads_step(*index, step)? {
+                        return Ok(false);
+                    }
+                    rest = rest.saturating_sub(1);
+                    id = *receiver;
+                }
+                // A read decided by the value (`dispatch`): the member of
+                // the receiver it holds first.
+                // (A number's step is the field of its name, `x[0]`'s.)
+                (
+                    TypedExprKind::Sequence { stmts, result },
+                    Some(step @ (PathElem::Field(_) | PathElem::Index(LiteralValue::Number(_)))),
+                ) => {
+                    let field = match step {
+                        PathElem::Field(field) => field.clone(),
+                        PathElem::Index(LiteralValue::Number(number)) => number_name(number.0),
+                        _ => return Ok(false),
+                    };
+                    if self.dispatched_name(*result)?.as_deref() != Some(field.as_str()) {
+                        return Ok(false);
+                    }
+                    let held = match stmts.first() {
+                        Some(first) => &self.typed_ast.try_stmt(*first).map_err(arena)?.kind,
+                        None => return Ok(false),
+                    };
+                    let TypedStmtKind::Const { name, value, .. } = held else {
+                        return Ok(false);
+                    };
+                    if !is_held_receiver(&name.name) {
+                        return Ok(false);
+                    }
+                    rest = rest.saturating_sub(1);
+                    id = *value;
+                }
+                (
+                    TypedExprKind::Narrowed { path: start, .. }
+                    | TypedExprKind::LocalNarrowRef { path: start, .. },
+                    _,
+                ) => {
+                    return Ok(start.root == path.root
+                        && path.chain.get(..rest) == Some(start.chain.as_slice()));
+                }
+                (TypedExprKind::LocalRef { ident, .. }, None) => {
+                    return Ok(
+                        matches!(&path.root, BindingId::Local { name, .. } if *name == ident.name),
+                    );
+                }
+                (TypedExprKind::GlobalRef { mangled, .. }, None) => {
+                    return Ok(matches!(&path.root, BindingId::Global(root) if root == mangled));
+                }
+                (TypedExprKind::This, None) => return Ok(path.root == BindingId::This),
+                _ => return Ok(false),
+            }
+        }
+    }
+
     /// The field `name` of the value `receiver` is one its object type
     /// declares or one an index signature of it reads by name (INT-019),
     /// or a property the lowering read as a field of an interface.
@@ -1482,6 +1829,24 @@ impl<'t> Validator<'t> {
                     ))
                 }
             }
+            // An intersection's property is a part's (`string[] & {
+            // extra: number }`, the object's `extra`).
+            Type::Intersection(parts)
+                if parts.iter().any(|part| {
+                    matches!(
+                        part.peel(),
+                        Type::Object { fields, index, more_indexes }
+                            if fields.contains_key(name) || index.is_some() || !more_indexes.is_empty()
+                    )
+                }) =>
+            {
+                Ok(())
+            }
+            // A function holds no property by name: its members are
+            // `Function`'s (INT-021).
+            Type::Function { .. } => Err(invalid(
+                "a field read names no property of its receiver's type",
+            )),
             _ => self.field(name),
         }
     }
@@ -1686,4 +2051,139 @@ fn invalid(defect: &str) -> CompilerFailure {
 
 fn arena(error: submilli_front_end::arena::ArenaError) -> CompilerFailure {
     error.into_compiler_failure(CompilerStage::Infer)
+}
+
+/// Whether `part`, the view of a dispatch's held receiver of the type
+/// `whole`, is a type the receiver holds: each member of `part` (a union's
+/// members, or the type itself, without aliases' labels) a member of
+/// `whole`, or a primitive where `whole` holds a value that is none (an
+/// object type, an interface or a type parameter a primitive satisfies,
+/// D-234); or the refinement of such a type (a type parameter's value
+/// viewed through its bound or as a group's types).
+fn holds(whole: &Type, part: &Type) -> bool {
+    let members = |ty: &Type| -> Vec<Type> {
+        match ty.peel() {
+            Type::Union(members) => members.iter().map(|member| member.peel().clone()).collect(),
+            other => vec![other.clone()],
+        }
+    };
+    let is_primitive = |ty: &Type| {
+        matches!(
+            ty.peel(),
+            Type::String
+                | Type::StringLiteral(_)
+                | Type::TemplateLiteral { .. }
+                | Type::Number
+                | Type::NumberLiteral(_)
+                | Type::Boolean
+                | Type::BooleanLiteral(_)
+                | Type::BigInt
+                | Type::BigIntLiteral(_)
+        )
+    };
+    // A set of the whole's members, each looked up once: the check is
+    // linear in the union's width.
+    let whole_members: BTreeSet<Type> = members(whole).into_iter().collect();
+    let contained = |part: &Type| {
+        members(part)
+            .iter()
+            .all(|member| whole_members.contains(member))
+    };
+    let holds_others = whole_members.iter().any(|member| !is_primitive(member));
+    if let Type::Refined { original, ty } = part {
+        if **original != *whole && !contained(original) {
+            return false;
+        }
+        // A refinement of a type parameter's values is to its bound's
+        // view, which the validator does not know; another's is to types
+        // the receiver holds, as a plain view's.
+        let refines_parameter = members(original)
+            .iter()
+            .any(|member| matches!(member, Type::TypeVar(_)));
+        return refines_parameter
+            || members(ty).iter().all(|member| {
+                whole_members.contains(member) || (holds_others && is_primitive(member))
+            });
+    }
+    members(part)
+        .iter()
+        .all(|member| whole_members.contains(member) || (holds_others && is_primitive(member)))
+}
+
+/// Whether the key `key` is a read of a binding of no literal type: a
+/// constant TypeScript names a property by from its declaration (`const
+/// k: string = "a"`, `tryGetNameFromEntityNameExpression`), which the
+/// tree does not say; a key of a literal type is compared by its literal.
+/// A weakening the tree leaves no way around: the declaration's literal
+/// is the checker's, not the tree's, so any such binding stands for a
+/// property step (a parameter's read with one is a lowering defect this
+/// rule does not catch; the lowering gives a parameter a `Key` step).
+fn is_named_constant(key: &submilli_front_end::typed_ast::TypedExpr) -> bool {
+    matches!(
+        key.kind,
+        TypedExprKind::LocalRef { .. } | TypedExprKind::GlobalRef { .. }
+    ) && !matches!(
+        key.ty.peel(),
+        Type::StringLiteral(_) | Type::NumberLiteral(_)
+    )
+}
+
+/// The `typeof` tag of the values of `ty`, a dispatch's view (its
+/// refinement's type, a branded primitive's primitive).
+fn typeof_tag_of(ty: &Type) -> TypeofTagKind {
+    let tag = |ty: &Type| match ty.peel() {
+        Type::String
+        | Type::StringLiteral(_)
+        | Type::TemplateLiteral { .. }
+        | Type::StringEnum { .. } => TypeofTagKind::String,
+        Type::Number | Type::NumberLiteral(_) | Type::NumberEnum { .. } => TypeofTagKind::Number,
+        Type::Boolean | Type::BooleanLiteral(_) => TypeofTagKind::Boolean,
+        Type::BigInt | Type::BigIntLiteral(_) => TypeofTagKind::BigInt,
+        _ => TypeofTagKind::Object,
+    };
+    match ty.peel() {
+        Type::Union(members) => match members.split_first() {
+            Some((first, rest)) if rest.iter().all(|member| tag(member) == tag(first)) => {
+                tag(first)
+            }
+            _ => TypeofTagKind::Object,
+        },
+        other => tag(other),
+    }
+}
+
+/// The property name of the number `value`, as JavaScript writes it
+/// (`1`, `1e+21`, `NaN`).
+fn number_name(value: f64) -> String {
+    submilli_tsc_core::jsnum::Number(value).to_string()
+}
+
+/// Whether `name` is a dispatch's temporary: its held receiver, callee
+/// or argument (`#<role>_<n>`).
+fn is_temporary(name: &str) -> bool {
+    [
+        super::dispatch::MEMBER_TEMPORARY,
+        super::dispatch::CALLEE_TEMPORARY,
+        super::dispatch::ARGUMENT_TEMPORARY,
+    ]
+    .iter()
+    .any(|role| {
+        name.strip_prefix('#')
+            .and_then(|rest| rest.strip_prefix(role))
+            .is_some_and(|rest| rest.starts_with('_'))
+    })
+}
+
+/// Whether `name` is a dispatched call's held argument (`#argument_<n>`).
+fn is_held_argument(name: &str) -> bool {
+    name.strip_prefix('#')
+        .and_then(|rest| rest.strip_prefix(super::dispatch::ARGUMENT_TEMPORARY))
+        .is_some_and(|rest| rest.starts_with('_'))
+}
+
+/// Whether `name` is a dispatch's held receiver (`#member_<n>`).
+fn is_held_receiver(name: &str) -> bool {
+    name.strip_prefix('#')
+        .and_then(|rest| rest.strip_prefix(super::dispatch::MEMBER_TEMPORARY))
+        .is_some_and(|rest| rest.starts_with('_'))
 }

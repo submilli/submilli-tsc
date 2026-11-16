@@ -19,7 +19,7 @@
 //!   `{ a: 1, ...{} }` keeps `a: 1`. A source of an object type, or of one
 //!   with `null` or `undefined` (which copies nothing), is spread; one of
 //!   another type (a union of object types, an interface, an array) is
-//!   INT-030's.
+//!   INT-031's (D-247).
 //! - **With a computed key**: every property is a `Computed` member, its
 //!   key evaluated before its value (a written name is its string), and a
 //!   spread a `Spread` member; the object is built by name at run time,
@@ -78,7 +78,7 @@ impl Lowerer<'_, '_> {
             return self.lower_computed_object(node, written, ty);
         }
         let Type::Object { fields, .. } = ty.peel() else {
-            // A spread of a union makes a union (INT-030).
+            // A spread of a union makes a union (INT-031).
             let text = self.recorded_text(node);
             return Err(self.refuse(node, &format!("an object literal of type `{text}`")));
         };
@@ -216,7 +216,7 @@ impl Lowerer<'_, '_> {
                     let name = member.name(ast);
                     // `__proto__: v` sets the object's prototype in
                     // JavaScript (written by name, not computed), which the
-                    // contract has no form for (I-149, INT-030).
+                    // contract has no form for (I-149, INT-031).
                     if name.kind(ast) != SyntaxKind::ComputedPropertyName
                         && self.declared_member_name(member).as_deref() == Some("__proto__")
                     {
@@ -388,7 +388,7 @@ impl Lowerer<'_, '_> {
     /// The source of the spread `...node` of an object literal: its value,
     /// and the fields it copies with their layout. A value of an object
     /// type, or of one with `null` and `undefined`, which copy nothing (so
-    /// each of its fields may be absent); any other is INT-030's.
+    /// each of its fields may be absent); any other is INT-031's.
     fn lower_spread_source(&mut self, node: Node) -> Step<SpreadSource> {
         let (value, ty) = self.lower_expression(node)?;
         let (fields, nullable) = match ty.peel() {
@@ -440,7 +440,7 @@ impl Lowerer<'_, '_> {
         written: Vec<Written>,
         ty: Type,
     ) -> Step<(TypedExprKind, Type)> {
-        // A spread of a union makes a union (INT-030).
+        // A spread of a union makes a union (INT-031).
         if !matches!(ty.peel(), Type::Object { .. }) {
             let text = self.recorded_text(node);
             return Err(self.refuse(node, &format!("an object literal of type `{text}`")));

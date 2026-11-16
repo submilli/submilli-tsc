@@ -13,16 +13,20 @@
 //!   literal that names a property of an object type (`o["k"]`) is that
 //!   property's `FieldAccess` or `AssignField`.
 //!
-//! A read has the type the checker recorded. A read the flow walk
+//! A read has the type the checker recorded; a read the flow walk
 //! narrowed (its record's type is not the member's or element's it asked
-//! the walk with, D-243) is INT-030's, as is a member of a union or of an
-//! intersection. A compound assignment of a field or an element is
+//! the walk with, D-243) is the `Narrowed` around the plain read
+//! (`narrowing`, INT-030). A field of a type a primitive is a value of,
+//! and a member of a union or of an intersection, is decided by the value
+//! (`dispatch`). A compound assignment of a field or an element is
 //! INT-020's; an optional chain INT-023's.
 
 use submilli_front_end::typed_ast::{Intrinsic, TypedExprKind, TypedStmtKind};
 use submilli_front_end::{ExprId, Ident, Type};
 
 use super::declared::{InterfaceMember, MemberKind};
+use super::dispatch::FieldRead;
+use super::members::NotOneInterface;
 use super::script::{Lowerer, Step};
 use crate::prelude::{Node, SymbolId, SyntaxKind};
 
@@ -73,23 +77,46 @@ impl Written {
 impl Lowerer<'_, '_> {
     /// The read `node` (`a.b`) of a property of a value of an object type,
     /// one the receiver declares or one its index signature reads by name,
-    /// or of a key that an interface's index signature reads by name.
+    /// or of a key that an interface's index signature reads by name; where
+    /// the flow walk narrowed it, the `Narrowed` around it (`narrowing`).
     pub(super) fn lower_field_read(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
+        self.lower_narrowable_access(node, |lowerer, ty| lowerer.field_read(node, ty))
+    }
+
+    /// The plain read `node` of a field, of the type `ty` (`None`: the
+    /// checker's type of the read).
+    fn field_read(&mut self, node: Node, ty: Option<Type>) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
-        self.refuse_narrowed_access(node)?;
-        let (receiver, receiver_ty) = self.lower_receiver(node.expression(ast))?;
-        let by_name = match receiver_ty.peel() {
-            Type::Object { .. } => true,
-            Type::InterfaceRef { .. } => self.is_script_interface(&receiver_ty),
-            _ => false,
-        };
-        if !by_name {
-            return Err(self.refuse_kind(node));
-        }
+        // A field of a type that a primitive is a value of is decided by
+        // the value (`dispatch`, D-234).
         let name = self.ident(node.name(ast))?;
+        match self.field_read_groups(node.expression(ast), &name.name) {
+            FieldRead::ByValue(groups) => {
+                return self.read_by_groups(node, node.expression(ast), name, groups, ty);
+            }
+            FieldRead::Unread => return Err(self.refuse_unread_field(node)),
+            FieldRead::Plain => {}
+        }
+        let (receiver, receiver_ty) = self.lower_receiver(node.expression(ast))?;
+        if !self.reads_by_name(&receiver_ty) {
+            return Err(self.refuse_unnamed_field(node, &receiver_ty));
+        }
         self.note_interface_field(&receiver_ty, &name);
-        let ty = self.recorded_type(node)?;
+        // An intersection's field that its script interface part declares
+        // is the validator's by name (`fields`), as the interface's own.
+        if matches!(unlabeled(&receiver_ty), Type::Intersection(_)) {
+            self.externals.fields.insert(name.name.clone());
+        }
+        let ty = self.access_type(node, ty)?;
         Ok((TypedExprKind::FieldAccess { receiver, name }, ty))
+    }
+
+    /// The type of the read `node`: `ty`, or the checker's.
+    pub(super) fn access_type(&mut self, node: Node, ty: Option<Type>) -> Step<Type> {
+        match ty {
+            Some(ty) => Ok(ty),
+            None => self.recorded_type(node),
+        }
     }
 
     /// Whether a member that no interface declares, read from `receiver`,
@@ -113,7 +140,6 @@ impl Lowerer<'_, '_> {
     /// property of the value (a tuple is an array at run time), of the
     /// checker's type of the read (the tuple's arity, a literal).
     pub(super) fn lower_tuple_length(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
-        self.refuse_narrowed_access(node)?;
         let array = self.checker.global_array_type;
         let length = self.checker.get_property_of_type_exported(array, "length");
         // A defence: the global scope's `Array` has its `length`.
@@ -127,17 +153,25 @@ impl Lowerer<'_, '_> {
         else {
             return Err(self.refuse_kind(node));
         };
-        let ty = self.recorded_type(node)?;
-        self.interface_property_read(node, owner, ty)
+        self.lower_narrowable_access(node, |lowerer, ty| {
+            let ty = lowerer.access_type(node, ty)?;
+            lowerer.interface_property_read(node, owner, ty)
+        })
     }
 
-    /// The element access `node` (`a[i]`).
+    /// The element access `node` (`a[i]`); where the flow walk narrowed
+    /// it, the `Narrowed` around it (`narrowing`).
     pub(super) fn lower_element_access(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
-        let ast = self.ast;
-        if node.question_dot_token(ast).is_some() {
+        if node.question_dot_token(self.ast).is_some() {
             return Err(self.refuse_syntax(node, "an optional chain"));
         }
-        self.refuse_narrowed_access(node)?;
+        self.lower_narrowable_access(node, |lowerer, ty| lowerer.element_read(node, ty))
+    }
+
+    /// The plain read `node` of an element, of the type `ty` (`None`: the
+    /// checker's type of the read).
+    fn element_read(&mut self, node: Node, ty: Option<Type>) -> Step<(TypedExprKind, Type)> {
+        let ast = self.ast;
         // A member of an enum named by a literal key (`E["a-b"]`), which
         // has no effect.
         let member = self
@@ -146,7 +180,7 @@ impl Lowerer<'_, '_> {
             .expression(node)
             .and_then(|facts| facts.symbol)
             .filter(|member| {
-                is_literal_key(ast, node.argument_expression(ast))
+                self.names_property(node.argument_expression(ast))
                     && self
                         .checker
                         .sym(*member)
@@ -162,15 +196,248 @@ impl Lowerer<'_, '_> {
             };
             return self.lower_enum_member(node, member, variant);
         }
+        // A property named by a literal key that is not the receiver's own
+        // for every value (`s["length"]`, a member of a union, a field of
+        // a type a primitive is a value of) is read as its property access
+        // is (`dispatch`); the key has no effect.
+        let property = self
+            .checker
+            .typed_facts()
+            .expression(node)
+            .and_then(|facts| facts.symbol);
+        if let Some(property) = property
+            && let Some(name) = self.literal_key_property(node)?
+        {
+            match self.field_read_groups(node.expression(ast), &name.name) {
+                FieldRead::ByValue(groups) => {
+                    return self.read_by_groups(node, node.expression(ast), name, groups, ty);
+                }
+                FieldRead::Unread if array_index(&name.name).is_some() => {
+                    return Err(self.refuse_element_of_receiver(node));
+                }
+                FieldRead::Unread => return Err(self.refuse_unread_field(node)),
+                FieldRead::Plain => {}
+            }
+            // A member that is not one interface's own for every value of
+            // a union is decided by the value, as its property access is
+            // (`lower_read_by_value`), or refused by the same name; an
+            // element (`t[0]` of a union of tuples) as an element.
+            if let Some(why) = self.member_not_of_one_interface(node.expression(ast), property) {
+                let left = node.expression(ast);
+                let Some(groups) = self.member_groups_read(left, &name.name) else {
+                    if array_index(&name.name).is_some() {
+                        return Err(self.refuse_element_of_receiver(node));
+                    }
+                    return Err(self.refuse_member_not_of_one_interface(node, why));
+                };
+                return self.read_by_groups(node, left, name, groups, ty);
+            }
+        }
+        // A literal key a union's values read through an index signature
+        // (no property declares it: `x["v"]` of a `Record<string, number>
+        // | { [k: string]: string }`) is read as its property access is.
+        if property.is_none()
+            && let Some(name) = self.literal_key_text(node)?
+            && let FieldRead::ByValue(groups) =
+                self.field_read_groups(node.expression(ast), &name.name)
+        {
+            return self.read_by_groups(node, node.expression(ast), name, groups, ty);
+        }
         let (receiver, receiver_ty) = self.lower_receiver(node.expression(ast))?;
-        let ty = self.recorded_type(node)?;
+        let ty = self.access_type(node, ty)?;
         match self.element_target(node, &receiver_ty)? {
             Some(Target::Field(name)) => Ok((TypedExprKind::FieldAccess { receiver, name }, ty)),
             Some(Target::Element(index)) => {
                 Ok((TypedExprKind::IndexAccess { receiver, index }, ty))
             }
-            None => Err(self.refuse_kind(node)),
+            // A property a literal key names of a value that holds it by
+            // name (an intersection's object part, `x["extra"]` of a
+            // `string[] & { extra: number }`), as its property access.
+            None if self.reads_by_name(&receiver_ty) => {
+                let Some(name) = self
+                    .literal_key_property(node)?
+                    .filter(|name| self.holds_field(&receiver_ty, &name.name))
+                else {
+                    return Err(self.refuse_element_of(node, &receiver_ty));
+                };
+                self.externals.fields.insert(name.name.clone());
+                Ok((TypedExprKind::FieldAccess { receiver, name }, ty))
+            }
+            None => Err(self.refuse_element_of(node, &receiver_ty)),
         }
+    }
+
+    /// The refusal of the read `node` of a field that a primitive the
+    /// receiver may hold reads in no way the lowering knows
+    /// (`FieldRead::Unread`): a branded primitive's brand (`b.__brand`,
+    /// which no value has at run time; row `intersections`), or, as the
+    /// union form, the member of an object type (INT-021, a method read as
+    /// a value).
+    pub(super) fn refuse_unread_field(&mut self, node: Node) -> super::script::Stop {
+        let receiver = super::expressions::skip_parentheses(self.ast, node.expression(self.ast));
+        let branded = self
+            .checker
+            .typed_facts()
+            .expression(receiver)
+            .is_some_and(|facts| match &self.checker.ty(facts.ty).data {
+                crate::prelude::TypeData::Intersection(intersection) => intersection
+                    .union_or_intersection
+                    .types
+                    .iter()
+                    .any(|member| {
+                        self.checker
+                            .ty(*member)
+                            .flags
+                            .intersects(crate::prelude::TypeFlags::PRIMITIVE)
+                    }),
+                _ => false,
+            });
+        if branded {
+            let construct = format!(
+                "the member `{}` of a branded primitive's brand",
+                self.source_text(node)
+            );
+            return self.refuse(node, &construct);
+        }
+        let intersection = self
+            .checker
+            .typed_facts()
+            .expression(receiver)
+            .is_some_and(|facts| {
+                matches!(
+                    self.checker.ty(facts.ty).data,
+                    crate::prelude::TypeData::Intersection(_)
+                )
+            });
+        let why = if intersection {
+            NotOneInterface::Intersection
+        } else {
+            NotOneInterface::ObjectType
+        };
+        self.refuse_member_not_of_one_interface(node, why)
+    }
+
+    /// [`Self::refuse_element_of`] by the checker's type of the receiver,
+    /// before it is lowered: an element of a union's or an intersection's
+    /// value by its number (`x[0]` of a `string | [string]`), INT-031's.
+    fn refuse_element_of_receiver(&mut self, node: Node) -> super::script::Stop {
+        let receiver = super::expressions::skip_parentheses(self.ast, node.expression(self.ast));
+        let of = self
+            .checker
+            .typed_facts()
+            .expression(receiver)
+            .and_then(|facts| match &self.checker.ty(facts.ty).data {
+                crate::prelude::TypeData::Union(_) => Some("a union of types"),
+                crate::prelude::TypeData::Intersection(_) => Some("an intersection of types"),
+                _ => None,
+            });
+        let Some(of) = of else {
+            return self.refuse_kind(node);
+        };
+        let construct = format!("the element `{}` of {of}", self.source_text(node));
+        self.refuse(node, &construct)
+    }
+
+    /// The refusal of the element access `node` of a value of
+    /// `receiver_ty` that `element_target` reads no element of: of a union
+    /// or an intersection by a key that is no literal (`x[k]`, `x[i]`),
+    /// INT-031's (D-247), named so.
+    fn refuse_element_of(&mut self, node: Node, receiver_ty: &Type) -> super::script::Stop {
+        let of = match unlabeled(receiver_ty) {
+            Type::Union(_) => "a union of types",
+            Type::Intersection(_) => "an intersection of types",
+            _ => {
+                return self
+                    .refuse_by_name_key(node)
+                    .unwrap_or_else(|| self.refuse_kind(node));
+            }
+        };
+        let construct = format!("the element `{}` of {of}", self.source_text(node));
+        self.refuse(node, &construct)
+    }
+
+    /// The property name a string literal key of the element access
+    /// `node` is, at the key's span (a number's is an element's, read as
+    /// one).
+    fn literal_key_text(&mut self, node: Node) -> Step<Option<Ident>> {
+        let key =
+            super::expressions::skip_parentheses(self.ast, node.argument_expression(self.ast));
+        if !matches!(
+            key.kind(self.ast),
+            SyntaxKind::StringLiteral | SyntaxKind::NoSubstitutionTemplateLiteral
+        ) {
+            return Ok(None);
+        }
+        let name = crate::sources::literal_text(key.text(self.ast));
+        if crate::prelude::is_numeric_literal_name(&name) {
+            return Ok(None);
+        }
+        Ok(Some(Ident {
+            name,
+            span: self.span(key)?,
+        }))
+    }
+
+    /// Whether the key `key` names one property and its read has no
+    /// effect: a literal, through parentheses. An entity name of one
+    /// literal type (a constant, an enum's member: `m[K]`, `m[E.S]`) names
+    /// one property too, but its read is an effect (a `const` read before
+    /// its initialization throws `ReferenceError`), run after the receiver
+    /// and before the member: it is read where the key is evaluated (an
+    /// element by name, an element at an index), and refused elsewhere
+    /// ([`Self::refuse_by_name_key`]).
+    fn names_property(&self, key: Node) -> bool {
+        is_literal_key(self.ast, key)
+    }
+
+    /// The refusal of the element access `node` whose key is an entity
+    /// name of one literal type (`m[K]` of a `Map`, `K = "size"`), where
+    /// the member is read or written by name and the key would not be
+    /// evaluated (INT-031, which holds the receiver while the key runs);
+    /// `None` for another key. (An array's, a string's or a `Uint8Array`'s
+    /// member by such a key is refused before, as its element index.)
+    fn refuse_by_name_key(&mut self, node: Node) -> Option<super::script::Stop> {
+        let ast = self.ast;
+        let key = super::expressions::skip_parentheses(ast, node.argument_expression(ast));
+        let named = crate::prelude::is_entity_name_expression(ast, key)
+            && self
+                .checker
+                .typed_facts()
+                .expression(key)
+                .is_some_and(|facts| {
+                    self.checker.ty(facts.ty).flags.intersects(
+                        crate::prelude::TypeFlags::STRING_LITERAL
+                            | crate::prelude::TypeFlags::NUMBER_LITERAL,
+                    )
+                });
+        if !named {
+            return None;
+        }
+        let construct = format!(
+            "the member `{}` by a key that is a name",
+            self.source_text(node)
+        );
+        Some(self.refuse(node, &construct))
+    }
+
+    /// The property that the literal key of the element access `node`
+    /// names, as the checker resolved it, at the key's span.
+    fn literal_key_property(&mut self, node: Node) -> Step<Option<Ident>> {
+        let ast = self.ast;
+        let key = node.argument_expression(ast);
+        let property = self
+            .checker
+            .typed_facts()
+            .expression(node)
+            .and_then(|facts| facts.symbol)
+            .filter(|_| self.names_property(key));
+        let Some(property) = property else {
+            return Ok(None);
+        };
+        Ok(Some(Ident {
+            name: crate::sources::text_of(self.ast.names.text(&self.checker.sym(property).name)),
+            span: self.span(key)?,
+        }))
     }
 
     /// What the element access `node` of a value of `receiver_ty` reads or
@@ -179,8 +446,8 @@ impl Lowerer<'_, '_> {
     /// - a property the receiver's own type declares (of an object type,
     ///   or of an interface the script declares), by a literal key: that
     ///   property's field (the key has no effect);
-    /// - such a property of an object type by a key that is no literal
-    ///   (`o[k]`, `k` of a literal type), or a key the checker read
+    /// - such a property by a key that is no literal (`o[k]`, `k` of a
+    ///   literal type), or a key the checker read
     ///   through an index signature (it resolved no property) of an object
     ///   type or the script's interface: the element by the key's property
     ///   name ([`Self::lower_property_key`]), the key evaluated;
@@ -192,7 +459,8 @@ impl Lowerer<'_, '_> {
     /// and `None` for anything else: a member that is no property of the
     /// receiver's own type (`s["length"]`, `t["length"]`, `o["toString"]`,
     /// an interface of the global scope, whose values may be the host's),
-    /// INT-030's with the members.
+    /// which a literal key reads as its property access (`element_read`)
+    /// and writes by name (`lower_written_member`).
     fn element_target(&mut self, node: Node, receiver_ty: &Type) -> Step<Option<Target>> {
         let ast = self.ast;
         let key = node.argument_expression(ast);
@@ -201,7 +469,7 @@ impl Lowerer<'_, '_> {
             .typed_facts()
             .expression(node)
             .and_then(|facts| facts.symbol);
-        let literal = is_literal_key(ast, key);
+        let literal = self.names_property(key);
         let Some(indexing) = indexing(receiver_ty) else {
             return Ok(None);
         };
@@ -226,11 +494,9 @@ impl Lowerer<'_, '_> {
                     self.note_interface_field(receiver_ty, &name);
                     return Ok(Some(Target::Field(name)));
                 }
-                // A property of the script's interface by a key that is no
-                // literal waits with the interfaces' members (INT-030).
-                if !matches!(receiver_ty.peel(), Type::Object { .. }) {
-                    return Ok(None);
-                }
+                // By a key that is no literal, the element by name, the key
+                // evaluated: of an object type, or of the script's
+                // interface, whose values are its objects (INT-030).
                 Ok(Some(Target::Element(self.lower_property_key(key)?)))
             }
             (Indexing::ByName, None) => Ok(Some(Target::Element(self.lower_property_key(key)?))),
@@ -286,9 +552,10 @@ impl Lowerer<'_, '_> {
             return Ok(Some(Target::Element(index?)));
         }
         // Any other key that is no number (a union of such strings, a
-        // template `${number}`, which names a property by its text) is
-        // read by name in JavaScript, which an array's element is not:
-        // INT-030's.
+        // template `${number}`, a name of one string literal type that
+        // names no number, `xs[K]` with `K = "length"`, which names a
+        // property by its text) is read by name in JavaScript, which an
+        // array's element is not: INT-031's (D-247).
         if !is_number_key(&key_ty) {
             let text = self.recorded_text(written);
             return Err(self.refuse(key, &format!("an element index of type `{text}`")));
@@ -309,9 +576,7 @@ impl Lowerer<'_, '_> {
                 Some(InterfaceMember {
                     owner,
                     kind: MemberKind::Property(_),
-                }) if owner.mangled_name.as_str().starts_with(
-                    submilli_front_end::mangle::package_symbol(self.package_name(), "").as_str()
-                )
+                }) if self.is_script_owner(owner)
             ),
             _ => false,
         }
@@ -346,32 +611,40 @@ impl Lowerer<'_, '_> {
     /// element: what the assignment writes.
     pub(super) fn lower_written_member(&mut self, node: Node) -> Step<Written> {
         let ast = self.ast;
+        let member = self
+            .checker
+            .typed_facts()
+            .expression(node)
+            .and_then(|facts| facts.symbol);
         match node.kind(ast) {
             SyntaxKind::PropertyAccessExpression => {
                 let (receiver, receiver_ty) = self.lower_receiver(node.expression(ast))?;
-                // A property the checker resolved, or a key an index
-                // signature reads by name; any other is the pin's error
-                // (TS2339 at the name), which covers it.
-                let member = self
-                    .checker
-                    .typed_facts()
-                    .expression(node)
-                    .and_then(|facts| facts.symbol);
                 let name = self.ident(node.name(ast))?;
-                // A property of the receiver's own type (not one every
-                // value has, `o.toString`: INT-030's), as an element access
-                // writes one.
-                let writable = match member {
-                    Some(member) => self.is_own_field(&receiver_ty, member, &name.name),
+                // A property the checker resolved (and lets the program
+                // write), or a key an index signature reads by name; any
+                // other is the pin's error (TS2339 at the name), which
+                // covers it.
+                let written = match member {
+                    Some(member) => self.is_written_by_name(member),
                     None => self.has_index_signature(node.expression(ast)),
                 };
-                if !self.is_field_receiver(&receiver_ty) || !writable {
+                if !written {
                     return Err(self.refuse_written(node));
+                }
+                // A property the receiver's type does not hold by name (a
+                // writable property of an interface of the global scope,
+                // a member every value has) is the validator's to admit
+                // by name; an own field is checked as a field.
+                if !self.declares_field(&receiver_ty, &name.name) {
+                    self.externals
+                        .written
+                        .insert((receiver_ty.clone(), name.name.clone()));
                 }
                 self.note_interface_field(&receiver_ty, &name);
                 Ok(Written::Field { receiver, name })
             }
             SyntaxKind::ElementAccessExpression => {
+                let key = node.argument_expression(ast);
                 let (receiver, receiver_ty) = self.lower_receiver(node.expression(ast))?;
                 match self.element_target(node, &receiver_ty)? {
                     Some(Target::Field(name)) => Ok(Written::Field { receiver, name }),
@@ -383,22 +656,141 @@ impl Lowerer<'_, '_> {
                             elem_ty,
                         })
                     }
-                    None => Err(self.refuse_written(node)),
+                    // A property named by a literal key that is not the
+                    // receiver's own (`xs["length"]`, `o["toString"]`) is
+                    // written as its property access is.
+                    None => match member {
+                        Some(member)
+                            if self.names_property(key) && self.is_written_by_name(member) =>
+                        {
+                            let Some(name) = self.literal_key_property(node)? else {
+                                return Err(self.refuse_written(node));
+                            };
+                            if !self.declares_field(&receiver_ty, &name.name) {
+                                self.externals
+                                    .written
+                                    .insert((receiver_ty.clone(), name.name.clone()));
+                            }
+                            Ok(Written::Field { receiver, name })
+                        }
+                        // A key an index signature reads by name (no
+                        // property declares it: `x["v"] = 1` of a
+                        // `Record<string, number> | { [k: string]: number
+                        // }`), written as its property access is.
+                        None if self.has_index_signature(node.expression(ast)) => {
+                            let Some(name) = self.literal_key_text(node)? else {
+                                return Err(self.refuse_written(node));
+                            };
+                            if !self.declares_field(&receiver_ty, &name.name) {
+                                self.externals
+                                    .written
+                                    .insert((receiver_ty.clone(), name.name.clone()));
+                            }
+                            Ok(Written::Field { receiver, name })
+                        }
+                        _ => Err(self
+                            .refuse_by_name_key(node)
+                            .unwrap_or_else(|| self.refuse_written(node))),
+                    },
                 }
             }
             _ => Err(self.refuse_syntax_kind(node)),
         }
     }
 
-    /// Whether a field is written by name on a value of `ty`: an object
-    /// type, or an interface the script declares (whose values are its
-    /// objects, read by a vtable's field).
-    fn is_field_receiver(&self, ty: &Type) -> bool {
-        match ty.peel() {
+    /// Whether the property `member` that a write resolved to is written
+    /// by name (`AssignField`), as JavaScript writes any value's property:
+    /// on an object, an interface's value (whose writable property the
+    /// back end writes through its setter, `xs.length`), an array, a
+    /// tuple, and on a primitive too (which throws a `TypeError` in strict
+    /// mode, as JavaScript's). The checker has decided that the property
+    /// is the receiver's and writable. A method of an interface the script
+    /// declares, in any declaration of the property (a union's too), is
+    /// INT-021's, which writes it with its closures (D-246).
+    fn is_written_by_name(&mut self, member: SymbolId) -> bool {
+        let declarations = self.checker.sym(member).declarations.clone();
+        !declarations.iter().any(|declaration| {
+            declaration.kind(self.ast) == SyntaxKind::MethodSignature
+                && declaration.parent(self.ast).kind(self.ast) == SyntaxKind::InterfaceDeclaration
+                && self.is_script_declaration(*declaration)
+        })
+    }
+
+    /// Whether the interface entry `owner` is one the script declares (its
+    /// mangled name is of the script's package).
+    fn is_script_owner(&self, owner: &submilli_front_end::TypeSymbol) -> bool {
+        owner.mangled_name.as_str().starts_with(
+            submilli_front_end::mangle::package_symbol(self.package_name(), "").as_str(),
+        )
+    }
+
+    /// Whether a value of `ty` holds its properties by name, each read as
+    /// a field (`FieldAccess`): a value of an object type or of the
+    /// script's interface, or of an intersection of no primitive with such
+    /// a part (`string[] & { extra: number }`, whose `extra` is the
+    /// object's). The one test of the plain read and of a dispatch's group
+    /// (`dispatch`).
+    pub(super) fn reads_by_name(&self, ty: &Type) -> bool {
+        let own = |part: &Type| match part.peel() {
             Type::Object { .. } => true,
-            Type::InterfaceRef { .. } => self.is_script_interface(ty),
+            Type::InterfaceRef { .. } => self.is_script_interface(part),
             _ => false,
+        };
+        match unlabeled(ty) {
+            // `peel` reads an intersection that holds a primitive as the
+            // primitive (a branded primitive).
+            Type::Intersection(parts) => {
+                matches!(ty.peel(), Type::Intersection(_)) && parts.iter().any(own)
+            }
+            _ => own(ty),
         }
+    }
+
+    /// Whether a value of `ty`, whose property `name` no interface
+    /// declares, holds it as its own field: an object type that declares
+    /// it or reads it through an index signature, or an intersection of no
+    /// primitive with such a part (`extra` of `string[] & { extra: number
+    /// }`). A member every value has (`toString`) is no field of the
+    /// script's interface's value or of an object type that does not
+    /// declare it.
+    pub(super) fn holds_field(&self, ty: &Type, name: &str) -> bool {
+        let declares = |part: &Type| object_declares(part, name);
+        match unlabeled(ty) {
+            Type::Intersection(parts) => {
+                matches!(ty.peel(), Type::Intersection(_)) && parts.iter().any(declares)
+            }
+            _ => declares(ty),
+        }
+    }
+
+    /// Whether a value of `ty` holds the property `name` as its own field:
+    /// an object type that declares it or reads it through an index
+    /// signature, or the script's interface.
+    fn declares_field(&self, ty: &Type, name: &str) -> bool {
+        match ty.peel() {
+            Type::InterfaceRef { .. } => self.is_script_interface(ty),
+            _ => object_declares(ty, name),
+        }
+    }
+
+    /// The refusal of the read `node` of a property of a value of
+    /// `receiver_ty` that holds no properties by name: named for its
+    /// owner where one has it.
+    fn refuse_unnamed_field(&mut self, node: Node, receiver_ty: &Type) -> super::script::Stop {
+        let of = match (unlabeled(receiver_ty), receiver_ty.peel()) {
+            // No value has the brand at run time (row `intersections`,
+            // O-50).
+            (Type::Intersection(_), peeled) if !matches!(peeled, Type::Intersection(_)) => {
+                "a branded primitive's brand"
+            }
+            // `Function`'s members (INT-021, row `absent-globals`).
+            (_, Type::Function { .. }) => "a function",
+            // A class's instance of the global scope (INT-024).
+            (_, Type::ClassRef { .. }) => "an instance of a class",
+            _ => return self.refuse_kind(node),
+        };
+        let construct = format!("the member `{}` of {of}", self.source_text(node));
+        self.refuse(node, &construct)
     }
 
     /// Whether `ty` is an interface the script declares, whose values are
@@ -439,42 +831,13 @@ impl Lowerer<'_, '_> {
             self.externals.fields.insert(name.name.clone());
         }
     }
-
-    /// Refuses the read `node` of a property or an element that the flow
-    /// walk narrowed: the checker's type of the read is not the type of
-    /// the member or element it asked the walk with, or, for an element
-    /// whose key names a property, the walk narrowed that property's read
-    /// inside the indexed access (INT-030 lowers the narrowing of such a
-    /// path; D-243).
-    fn refuse_narrowed_access(&mut self, node: Node) -> Step<()> {
-        let Some(facts) = self.checker.typed_facts().expression(node).copied() else {
-            return Err(self.refuse_kind(node));
-        };
-        let text = self.source_text(node);
-        if facts.narrowed_inside {
-            let note = format!(
-                "the type checker narrows `{text}` to `{}` here",
-                self.recorded_text(node)
-            );
-            return Err(self.refuse_with_note(node, &format!("the narrowing of `{text}`"), note));
-        }
-        let Some(declared) = facts.declared.filter(|declared| *declared != facts.ty) else {
-            return Ok(());
-        };
-        let note = format!(
-            "the type checker narrows `{text}` to `{}` here; it is declared `{}`",
-            self.recorded_text(node),
-            self.type_text(declared)
-        );
-        Err(self.refuse_with_note(node, &format!("the narrowing of `{text}`"), note))
-    }
 }
 
 /// Whether the key `key` of an element access is a literal, which has no
 /// effect: a string, a number or a template of no substitution.
 fn is_literal_key(ast: &crate::ast::Ast, key: Node) -> bool {
     matches!(
-        key.kind(ast),
+        super::expressions::skip_parentheses(ast, key).kind(ast),
         SyntaxKind::StringLiteral
             | SyntaxKind::NumericLiteral
             | SyntaxKind::NoSubstitutionTemplateLiteral
@@ -535,10 +898,42 @@ pub(super) fn indexing(ty: &Type) -> Option<Indexing> {
         return Some(Indexing::ByElement);
     }
     match ty.peel() {
-        Type::Array(_) | Type::Tuple(_) => Some(Indexing::ByElement),
+        Type::Array(_) | Type::Tuple(_) | Type::Uint8Array => Some(Indexing::ByElement),
         Type::Object { .. } => Some(Indexing::ByName),
         Type::InterfaceRef { .. } => Some(Indexing::ByName),
         _ if ty.is_string_shaped() => Some(Indexing::ByElement),
         _ => None,
     }
+}
+
+/// Whether `ty` is an object type that declares the property `name` or
+/// reads it through an index signature.
+fn object_declares(ty: &Type, name: &str) -> bool {
+    match ty.peel() {
+        Type::Object {
+            fields,
+            index,
+            more_indexes,
+        } => fields.contains_key(name) || index.is_some() || !more_indexes.is_empty(),
+        _ => false,
+    }
+}
+
+/// `ty` without the labels of its aliases and its read-only view: an
+/// intersection as it is (`Type::peel` reads a branded primitive as its
+/// primitive).
+fn unlabeled(ty: &Type) -> &Type {
+    let mut ty = ty;
+    while let Type::Alias { ty: inner, .. } | Type::Readonly(inner) = ty {
+        ty = inner;
+    }
+    ty
+}
+
+/// The array index the property name `name` is, as JavaScript reads an
+/// element by it: the canonical name of an integer from 0 below 2^32 - 1
+/// (`"0"`, `"12"`; not `"1.5"`, `"01"`, `"NaN"` or `"Infinity"`).
+pub(super) fn array_index(name: &str) -> Option<f64> {
+    let index: u32 = name.parse().ok()?;
+    (index < u32::MAX && index.to_string() == name).then_some(f64::from(index))
 }

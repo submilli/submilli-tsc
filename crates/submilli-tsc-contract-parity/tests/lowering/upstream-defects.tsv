@@ -36,10 +36,7 @@ callers/a constructor at a property interface	SUB-2114	throws	cast failure	(noth
 callers/a constructor at a method interface	SUB-2114	throws	cast failure	(nothing)
 callers/console through a bound and a parameter	SUB-2114	throws	TypeError: Member is not callable	(nothing)
 callers/a host writer at a method interface	SUB-664	throws	cast failure	(nothing)
-callers/a method of an interface a string carries	SUB-1832	throws	cast failure	(nothing)
-callers/a method of an interface a number carries	SUB-1832	throws	cast failure	(nothing)
 129_built_in_in_an_object_type.ts	SUB-2263	throws	cast failure	(nothing)
-133_iterable_of_a_string.ts	SUB-1832	throws	cast failure	(nothing)
 135_built_in_in_a_refinement.ts	SUB-2263	throws	cast failure	(nothing)
 137_generic_number_literal_union.ts	SUB-2264	load	type mismatch: expected ref but found f64
 138_json_stringify_map.ts	SUB-2271	result	{"a":"1","b":"2"}	(nothing)
@@ -49,5 +46,22 @@ limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too dee
 140_utility_of_a_primitive.ts	SUB-2263	throws	cast failure	(nothing)
 141_bound_of_another_type_parameter.ts	SUB-2270	codegen	type descriptor allocated
 callers/a method of an interface an array carries	SUB-1832	throws	cast failure	(nothing)
-150_interface_carriers.ts	SUB-1832	throws	cast failure	(nothing)
 167_interface_base_function_alias.ts	SUB-2287	codegen	type nesting exceeds the compiler limit of 512 levels
+223_in_inherited_member.ts	SUB-2340	result	1	(nothing)
+229_primitive_at_object_type.ts	SUB-2263	throws	cast failure	(nothing)
+230_union_of_built_in_values.ts	SUB-2341	throws	cast failure	(nothing)
+244_built_in_value_at_a_bound.ts	SUB-2341	throws	cast failure	(nothing)
+246_in_uint8array.ts	SUB-1834	throws	TypeError: property receiver must be an object	(nothing)
+247_absent_member_of_a_primitive.ts	SUB-2263	throws	cast failure	(nothing)
+249_string_element_and_absent_member.ts	SUB-2263	throws	cast failure	(nothing)
+250_built_in_element_by_name_in_a_union.ts	SUB-2341	throws	cast failure	(nothing)
+251_write_to_a_primitive_at_a_bound.ts	SUB-2263	throws	cast failure	(nothing)
+253_intersection_member_of_a_built_in.ts	SUB-2357	throws	cast failure	(nothing)
+256_tuple_length_write.ts	SUB-2358	load	type mismatch: expected (ref $type), found (ref $type)
+258_primitive_write_by_name.ts	SUB-2359	load	type mismatch: expected (ref $type), found (ref $type)
+262_number_write_by_name.ts	SUB-2359	load	type mismatch: expected (ref $type), found f64
+263_boolean_write_by_name.ts	SUB-2359	load	type mismatch: expected (ref $type), found i32
+236_array_method_write.ts	SUB-2342	load	type mismatch: expected (ref $type), found (ref $type)
+237_number_at_object_type.ts	SUB-2263	load	type mismatch: expected (ref $type), found (ref $type)
+241_uint8array_write_out_of_range.ts	SUB-2343	throws	RangeError: index 5 is out of range	(nothing)
+267_script_interface_part_of_a_built_in.ts	SUB-2357	throws	cast failure	(nothing)

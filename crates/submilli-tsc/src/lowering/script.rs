@@ -220,6 +220,8 @@ pub(super) struct Lowerer<'l, 'a> {
     pub(super) aliases_naming_themselves: FxHashMap<SymbolId, bool>,
     /// The narrowed reads' state (`narrowing`).
     pub(super) narrowing: super::narrowing::Narrowing,
+    /// The state of the dispatches by a value's run-time tag (INT-030).
+    pub(super) dispatch_state: super::dispatch::DispatchState,
     /// The top-level function whose body is being lowered.
     pub(super) current_function: Option<Node>,
     /// The declaration of the script whose entry is being built.
@@ -560,6 +562,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             inherited_names: FxHashSet::default(),
             aliases_naming_themselves: FxHashMap::default(),
             narrowing: super::narrowing::Narrowing::default(),
+            dispatch_state: super::dispatch::DispatchState::default(),
             current_function: None,
             building: None,
             left_to_aliases: Vec::new(),
@@ -1598,12 +1601,17 @@ impl Lowerer<'_, '_> {
         let span = self.node_span(node)?;
         let ast = self.ast;
         let operands: Vec<Node> = match node.kind(ast) {
-            SyntaxKind::CallExpression => node.arguments(ast).iter().collect(),
+            SyntaxKind::CallExpression | SyntaxKind::NewExpression => {
+                node.arguments(ast).iter().collect()
+            }
             SyntaxKind::BinaryExpression => vec![node.left(ast), node.right(ast)],
             SyntaxKind::PrefixUnaryExpression => vec![node.operand(ast)],
             _ => return Ok(self.covering.is_within(span)),
         };
-        let operator = node.kind(ast) != SyntaxKind::CallExpression;
+        let operator = !matches!(
+            node.kind(ast),
+            SyntaxKind::CallExpression | SyntaxKind::NewExpression
+        );
         let mut holes = Vec::with_capacity(operands.len());
         for operand in operands {
             holes.push(self.node_span(operand)?);

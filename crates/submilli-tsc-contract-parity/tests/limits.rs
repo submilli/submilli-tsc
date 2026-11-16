@@ -434,6 +434,106 @@ fn nested_array_element(k: usize) -> String {
     nested_after("function f(): number", "", k, "[7][0]", "f()", "7")
 }
 
+/// A narrowed field below `k` additions: the `Narrowed`, the field's
+/// read and the receiver, `k + 5` levels (INT-030).
+fn nested_narrowed_field(k: usize) -> String {
+    nested_after(
+        "function f(o: { v: number | null }): number",
+        "  if (o.v === null) {\n    return 0;\n  }\n",
+        k,
+        "o.v",
+        "f({ v: 7 })",
+        "7",
+    )
+}
+
+/// A tuple's element its key's property narrowed inside the indexed
+/// access, below `k` additions: `k + 5` levels.
+fn nested_narrowed_element(k: usize) -> String {
+    nested_after(
+        "function f(t: [number | string]): number",
+        "  if (typeof t[0] === \"string\") {\n    return 0;\n  }\n",
+        k,
+        "t[0]",
+        "f([7])",
+        "7",
+    )
+}
+
+/// `x.length` of a `string | string[]` below `k` additions: the
+/// `Sequence`, its `Ternary`, a branch's read, its view and the
+/// temporary's read, `k + 7` levels (the held receiver is `k + 5`).
+fn nested_dispatched_read(k: usize) -> String {
+    nested_after(
+        "function f(x: string | string[]): number",
+        "",
+        k,
+        "x.length",
+        "f(\"abcdefg\")",
+        "7",
+    )
+}
+
+/// `x.toString().length` of a `string | number | boolean` below `k`
+/// additions: three groups, a `Ternary` in the other's `else`, `k + 9`
+/// levels.
+fn nested_dispatched_call(k: usize) -> String {
+    nested_after(
+        "function f(x: string | number | boolean): number",
+        "",
+        k,
+        "x.toString().length",
+        "f(1234567)",
+        "7",
+    )
+}
+
+/// `o.f()` of a field that holds a function below `k` additions: the
+/// call, the field's read and the receiver, `k + 5` levels.
+fn nested_field_call(k: usize) -> String {
+    format!(
+        "// result: 7\nfunction seven(): number {{\n  return 7;\n}}\n{}",
+        nested_after(
+            "function f(o: { g: () => number }): number",
+            "",
+            k,
+            "o.g()",
+            "f({ g: seven })",
+            "7"
+        )
+        .split_once('\n')
+        .map_or("", |(_, rest)| rest)
+    )
+}
+
+/// `x.toUpperCase().length` of a `string | { toUpperCase: () => string }`
+/// below `k` additions: the read, the `Sequence`, its `Ternary`, the
+/// object's call, the field's read, its view and the temporary's read,
+/// `k + 9` levels.
+fn nested_dispatched_field_call(k: usize) -> String {
+    nested_after(
+        "function f(x: string | { toUpperCase: () => string }): number",
+        "",
+        k,
+        "x.toUpperCase().length",
+        "f(\"abcdefg\")",
+        "7",
+    )
+}
+
+/// `n in r ? 7 : 0` below `k` additions: the conditional, the `in`, the
+/// key's `ToString` and the key, `k + 6` levels.
+fn nested_in_key(k: usize) -> String {
+    nested_after(
+        "function f(r: Record<number, number>, n: number): number",
+        "",
+        k,
+        "(n in r ? 7 : 0)",
+        "f({ 1: 1 }, 1)",
+        "7",
+    )
+}
+
 /// What `source` gives past a bound: ours, each error printed.
 fn refused(source: &str) -> Vec<String> {
     let parsed = TscFrontEnd.parse_script(source.to_string(), contract::FileId(0));
@@ -468,7 +568,7 @@ const TYPE_DEPTH: &str = "Limit: type nesting exceeds the compiler limit of 512 
 
 #[test]
 fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
-    let limits: [Limit<'_>; 31] = [
+    let limits: [Limit<'_>; 38] = [
         ("typed height, left-deep", left_chain, 1022, TYPED_HEIGHT),
         (
             "typed height, right-nested",
@@ -621,6 +721,43 @@ fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
             1019,
             TYPED_HEIGHT,
         ),
+        (
+            "typed height, a narrowed field",
+            nested_narrowed_field,
+            1019,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, an element narrowed inside its access",
+            nested_narrowed_element,
+            1019,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a read decided by the value",
+            nested_dispatched_read,
+            1017,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a call decided by the value",
+            nested_dispatched_call,
+            1015,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a field's function called",
+            nested_field_call,
+            1019,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a field's call decided by the value",
+            nested_dispatched_field_call,
+            1015,
+            TYPED_HEIGHT,
+        ),
+        ("typed height, an `in`", nested_in_key, 1018, TYPED_HEIGHT),
         ("type nodes, shared", typeof_chain, 9, TYPE_NODES),
         ("type nodes, exactly", exact_type_nodes, 253, TYPE_NODES),
         ("type depth", returned_function_types, 511, TYPE_DEPTH),

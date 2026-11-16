@@ -200,6 +200,16 @@ impl Lowerer<'_, '_> {
                         None
                     }
                 }
+                SyntaxKind::NewExpression => {
+                    pending.extend(
+                        next.arguments(ast)
+                            .iter()
+                            .rev()
+                            .map(|argument| (argument, true)),
+                    );
+                    pending.push((next.expression(ast), false));
+                    None
+                }
                 kind => Some(super::kind_phrase(kind)),
             };
             if let Some(construct) = refusal {
@@ -276,7 +286,11 @@ impl Lowerer<'_, '_> {
             return None;
         }
         let token = node.operator_token(ast).kind(ast);
-        if token != SyntaxKind::QuestionQuestionToken && binary_op(token).is_none() {
+        if !matches!(
+            token,
+            SyntaxKind::QuestionQuestionToken | SyntaxKind::InKeyword
+        ) && binary_op(token).is_none()
+        {
             return Some(format!("the operator `{}`", token_to_string(token)));
         }
         pending.push((node.right(ast), true));
@@ -297,7 +311,10 @@ impl Lowerer<'_, '_> {
         if self.is_error_typed(node) || self.is_reported_at(node)? {
             return Ok(true);
         }
-        if node.kind(self.ast) == SyntaxKind::CallExpression {
+        if matches!(
+            node.kind(self.ast),
+            SyntaxKind::CallExpression | SyntaxKind::NewExpression
+        ) {
             return self.matched_no_signature(node);
         }
         Ok(false)
@@ -402,6 +419,7 @@ impl Lowerer<'_, '_> {
             SyntaxKind::ConditionalExpression => self.lower_conditional(node)?,
             SyntaxKind::NonNullExpression => self.lower_non_null(node)?,
             SyntaxKind::CallExpression => self.lower_call(node)?,
+            SyntaxKind::NewExpression => self.lower_new(node)?,
             SyntaxKind::PropertyAccessExpression => self.lower_property_access(node)?,
             SyntaxKind::ElementAccessExpression => self.lower_element_access(node)?,
             SyntaxKind::ObjectLiteralExpression => self.lower_object_literal(node)?,
@@ -606,6 +624,9 @@ impl Lowerer<'_, '_> {
         if let Some(comparison) = self.typeof_comparison(node) {
             return self.lower_typeof_comparison(node, comparison);
         }
+        if token == SyntaxKind::InKeyword {
+            return self.lower_in(node);
+        }
         let Some((op, operands)) = binary_op(token) else {
             // An operator the lowering does not take, whatever its
             // operands: refused for its syntax.
@@ -636,6 +657,37 @@ impl Lowerer<'_, '_> {
         }
         let ty = self.recorded_type(node)?;
         Ok((TypedExprKind::Binary { op, lhs, rhs }, ty))
+    }
+
+    /// `k in o` (INT-030): whether the value `o` has the property the key
+    /// `k` names: the key as that property's name (a number by
+    /// JavaScript's ToPropertyKey, [`Self::lower_property_key`]), the value
+    /// as it is, of the checker's type of the test (`boolean`). (A private
+    /// name, `#x in o`, is a class's, whose body is refused, INT-024.)
+    fn lower_in(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
+        let ast = self.ast;
+        let left = node.left(ast);
+        let lhs = self.lower_property_key(left)?;
+        // A key the checker typed through its error recovery (a
+        // placeholder, INT-026) names no property: its error covers the
+        // `in`.
+        if self
+            .typed_ast
+            .try_expr(lhs)
+            .is_ok_and(|key| key.ty == Type::Error)
+        {
+            return Err(super::script::Stop::Covered);
+        }
+        let (rhs, _) = self.lower_expression(node.right(ast))?;
+        let ty = self.recorded_type(node)?;
+        Ok((
+            TypedExprKind::Binary {
+                op: BinOp::In,
+                lhs,
+                rhs,
+            },
+            ty,
+        ))
     }
 
     /// A call: of a script's function (`Call`, or `GenericCall` for a

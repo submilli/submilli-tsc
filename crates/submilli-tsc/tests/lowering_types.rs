@@ -2365,15 +2365,20 @@ fn a_distributed_type_parameter_is_the_one_it_copies() {
 }
 
 #[test]
-fn a_member_of_a_branded_primitive_is_an_intersections() {
-    // `b.length` of `string & { __brand: "id" }`: the member of an
-    // intersection (INT-019 decides it by the value), not of an object
-    // type.
+fn a_member_of_a_branded_primitive_is_the_primitives() {
+    // `b.length` of `string & { __brand: "id" }`: a string at run time,
+    // whose member is `String`'s, decided by the value (INT-030).
     let source = "type Brand = string & { __brand: \"id\" };\nfunction len(b: Brand): number {\n  return b.length;\n}\n";
-    assert_eq!(
-        refused(source),
-        [
-            "this compiler cannot lower the member `b.length` of an intersection of types to the runtime's typed AST yet"
-        ]
-    );
+    let typed_ast = lowered(source);
+    let reads: Vec<String> = typed_ast
+        .expr_ids()
+        .unwrap()
+        .filter_map(|id| match &typed_ast.try_expr(id).unwrap().kind {
+            TypedExprKind::InterfacePropertyAccess { iface, name, .. } => {
+                Some(format!("{}#{}", iface.as_str(), name.name))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reads, ["submilli:prelude#String#length"]);
 }

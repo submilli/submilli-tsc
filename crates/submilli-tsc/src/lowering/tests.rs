@@ -1360,7 +1360,7 @@ fn each_defect_of_a_narrowed_read_or_a_condition_is_found() {
             decl_scope: ScopeId(1),
         })
     };
-    let not_its_name = "a narrowed read's path is not the name its source reads";
+    let not_its_name = "a narrowed read's path is not the reference its source reads";
     // The path names another local, a global, or a part of the local.
     for path in [
         other_path(),
@@ -3517,10 +3517,12 @@ fn a_symbols_declarations_are_walked_once_for_all_its_instantiations() {
         walked(&statements(40, |i| format!("g<{i}>().a;\n"))),
         (one, declared)
     );
-    // A call asks the same of the method.
+    // A call asks the same of the method, and is no new error either
+    // (INT-030: a member no interface of the global scope declares is
+    // called as the receiver's, whose type is the refused declaration's).
     assert_eq!(
         walked(&statements(40, |i| format!("g<{i}>().m();\n"))),
-        (one, declared + 40)
+        (one, declared)
     );
     // A symbol of one declaration has no list to walk.
     let single = "interface J<T> { a: T; }\nfunction h<T>(): J<T> { return h<T>(); }\n";
@@ -4839,4 +4841,1165 @@ fn an_interfaces_signatures_name_only_declared_types_and_their_parameters() {
             "a declaration names a type parameter that is not its own"
         );
     }
+}
+
+/// An object type of one field `x` of `ty`.
+fn object_of_x(ty: Type) -> Type {
+    Type::Object {
+        fields: [(
+            "x".to_string(),
+            submilli_front_end::ObjectField {
+                ty,
+                optional: false,
+                readonly: false,
+                method: false,
+            },
+        )]
+        .into_iter()
+        .collect(),
+        index: None,
+        more_indexes: Vec::new(),
+    }
+}
+
+#[test]
+fn each_defect_of_a_narrowed_path_is_found() {
+    // A narrowed read of a field (INT-030): its path is the reference its
+    // source reads, step by step.
+    let declared = Type::union(vec![Type::Number, Type::Null]);
+    let narrowed_field = |t: &mut TypedAst, chain: Vec<PathElem>| {
+        let receiver = expr(
+            t,
+            TypedExprKind::LocalRef {
+                ident: ident("p"),
+                boxed: false,
+            },
+            object_of_x(declared.clone()),
+        );
+        let path = ReferencePath {
+            root: BindingId::Local {
+                name: "p".to_string(),
+                decl_scope: ScopeId(1),
+            },
+            chain,
+        };
+        narrowed_read(
+            t,
+            NarrowedParts {
+                path: path.clone(),
+                source_kind: TypedExprKind::FieldAccess {
+                    receiver,
+                    name: ident("x"),
+                },
+                inner_path: path,
+                ..narrowed_parts()
+            },
+        )
+    };
+    assert_eq!(
+        defect_of_value(|t| narrowed_field(t, vec![PathElem::Field("x".to_string())])),
+        "valid"
+    );
+    let not_its_reference = "a narrowed read's path is not the reference its source reads";
+    for chain in [
+        vec![PathElem::Field("y".to_string())],
+        vec![
+            PathElem::Field("x".to_string()),
+            PathElem::Field("x".to_string()),
+        ],
+        vec![PathElem::Key(
+            BindingId::Local {
+                name: "k".to_string(),
+                decl_scope: ScopeId(1),
+            },
+            submilli_front_end::narrowing::KeyKind::Property,
+        )],
+        Vec::new(),
+    ] {
+        assert_eq!(
+            defect_of_value(|t| narrowed_field(t, chain.clone())),
+            not_its_reference,
+            "{chain:?}"
+        );
+    }
+}
+
+#[test]
+fn a_narrowed_path_over_a_narrowed_receiver_is_its_receivers_path_and_a_step() {
+    // `p.x` read from a narrowed `p`: the receiver's path is the start of
+    // the read's (INT-030).
+    let declared = Type::union(vec![Type::Number, Type::Null]);
+    let root = BindingId::Local {
+        name: "p".to_string(),
+        decl_scope: ScopeId(1),
+    };
+    let read = |receiver_root: BindingId| {
+        let declared = declared.clone();
+        let root = root.clone();
+        move |t: &mut TypedAst| {
+            let receiver = narrowed_read(
+                t,
+                NarrowedParts {
+                    path: ReferencePath::root(receiver_root.clone()),
+                    source_ty: Type::union(vec![object_of_x(declared.clone()), Type::Null]),
+                    cast_info: cast_info_for(
+                        Type::union(vec![object_of_x(declared.clone()), Type::Null]),
+                        object_of_x(declared.clone()),
+                    ),
+                    inner_path: ReferencePath::root(receiver_root),
+                    inner_ty: object_of_x(declared.clone()),
+                    ty: object_of_x(declared.clone()),
+                    source_kind: TypedExprKind::LocalRef {
+                        ident: ident("p"),
+                        boxed: false,
+                    },
+                    ..narrowed_parts()
+                },
+            );
+            let path = ReferencePath {
+                root,
+                chain: vec![PathElem::Field("x".to_string())],
+            };
+            narrowed_read(
+                t,
+                NarrowedParts {
+                    path: path.clone(),
+                    source_kind: TypedExprKind::FieldAccess {
+                        receiver,
+                        name: ident("x"),
+                    },
+                    source_ty: declared,
+                    binding: ident("#narrow_1"),
+                    inner_binding: ident("#narrow_1"),
+                    inner_path: path,
+                    ..narrowed_parts()
+                },
+            )
+        }
+    };
+    assert_eq!(defect_of_value(read(root.clone())), "valid");
+    assert_eq!(
+        defect_of_value(read(BindingId::Local {
+            name: "q".to_string(),
+            decl_scope: ScopeId(1),
+        })),
+        "a narrowed read's path is not the reference its source reads"
+    );
+}
+
+/// `Sequence { [const <name> = "a"], <result> }`, its result made by
+/// `result` of the temporary's name.
+fn held_sequence(
+    t: &mut TypedAst,
+    name_text: &str,
+    held_ty: Type,
+    result: impl FnOnce(&mut TypedAst, &str) -> ExprId,
+) -> ExprId {
+    let value = expr(t, TypedExprKind::String("a".to_string()), held_ty.clone());
+    let held = stmt(
+        t,
+        TypedStmtKind::Const {
+            name: ident(name_text),
+            ty: held_ty,
+            value,
+            doc: None,
+        },
+    );
+    let result = result(t, name_text);
+    let ty = t.try_expr(result).unwrap().ty.clone();
+    expr(
+        t,
+        TypedExprKind::Sequence {
+            stmts: vec![held],
+            result,
+        },
+        ty,
+    )
+}
+
+#[test]
+fn each_defect_of_a_dispatch_is_found() {
+    // A dispatch's temporaries (INT-030): `Const`s of `#` names, read in
+    // the sequence alone; a held receiver viewed with no check as a type
+    // its union holds, or a primitive.
+    let read = |t: &mut TypedAst, held: &str| {
+        expr(
+            t,
+            TypedExprKind::LocalRef {
+                ident: ident(held),
+                boxed: false,
+            },
+            Type::String,
+        )
+    };
+    assert_eq!(
+        defect_of_value(|t| held_sequence(t, "#member_0", Type::String, read)),
+        "valid"
+    );
+    assert_eq!(
+        defect_of_value(|t| held_sequence(t, "m", Type::String, read)),
+        "a sequence declares no temporary"
+    );
+    // The temporary is out of scope after its sequence.
+    assert_eq!(
+        defect(&tree(|t| {
+            let sequence = held_sequence(t, "#member_0", Type::String, read);
+            let after = read(t, "#member_0");
+            vec![
+                stmt(t, TypedStmtKind::Expr(sequence)),
+                stmt(t, TypedStmtKind::Expr(after)),
+            ]
+        })),
+        "a local is used outside its scope"
+    );
+    // A sequence of a statement that is no declaration.
+    assert_eq!(
+        defect_of_value(|t| {
+            let value = number(t);
+            let effect = stmt(t, TypedStmtKind::Expr(value));
+            let result = number(t);
+            expr(
+                t,
+                TypedExprKind::Sequence {
+                    stmts: vec![effect],
+                    result,
+                },
+                Type::Number,
+            )
+        }),
+        "a sequence declares no temporary"
+    );
+    // The view of a held receiver of `{ x: number } | boolean`.
+    let object = object_of_x(Type::Number);
+    let held_ty = Type::union(vec![object.clone(), Type::Boolean]);
+    let viewed = |target: Type, check: Option<Box<Type>>| {
+        let object = object.clone();
+        move |t: &mut TypedAst, held: &str| {
+            let value = expr(
+                t,
+                TypedExprKind::LocalRef {
+                    ident: ident(held),
+                    boxed: false,
+                },
+                Type::union(vec![object, Type::Boolean]),
+            );
+            let receiver = expr(
+                t,
+                TypedExprKind::Cast {
+                    value,
+                    target_ty: target.clone(),
+                    check,
+                },
+                target,
+            );
+            expr(
+                t,
+                TypedExprKind::FieldAccess {
+                    receiver,
+                    name: ident("x"),
+                },
+                Type::Number,
+            )
+        }
+    };
+    assert_eq!(
+        defect_of_value(|t| held_sequence(
+            t,
+            "#member_0",
+            held_ty.clone(),
+            viewed(object.clone(), None)
+        )),
+        "valid"
+    );
+    for (target, check) in [
+        (object.clone(), Some(Box::new(object.clone()))),
+        (object_of_x(Type::String), None),
+    ] {
+        assert_eq!(
+            defect_of_value(|t| held_sequence(
+                t,
+                "#member_0",
+                held_ty.clone(),
+                viewed(target.clone(), check.clone())
+            )),
+            "a cast that is no view of a held receiver",
+            "{target:?}"
+        );
+    }
+}
+
+#[test]
+fn each_defect_of_an_in_is_found() {
+    // `in` names a property by a string, and is a boolean (INT-030).
+    let test = |key: TypedExprKind, key_ty: Type, ty: Type| {
+        move |t: &mut TypedAst| {
+            let lhs = expr(t, key, key_ty);
+            let rhs = expr(
+                t,
+                TypedExprKind::LocalRef {
+                    ident: ident("p"),
+                    boxed: false,
+                },
+                object_of_x(Type::Number),
+            );
+            expr(
+                t,
+                TypedExprKind::Binary {
+                    op: submilli_front_end::BinOp::In,
+                    lhs,
+                    rhs,
+                },
+                ty,
+            )
+        }
+    };
+    assert_eq!(
+        defect_of_value(test(
+            TypedExprKind::String("x".to_string()),
+            Type::String,
+            Type::Boolean
+        )),
+        "valid"
+    );
+    for (key, key_ty, ty) in [
+        (TypedExprKind::Number(1.0), Type::Number, Type::Boolean),
+        (
+            TypedExprKind::String("x".to_string()),
+            Type::String,
+            Type::Number,
+        ),
+    ] {
+        assert_eq!(
+            defect_of_value(test(key, key_ty, ty)),
+            "an `in` names no property by a string"
+        );
+    }
+}
+
+#[test]
+fn each_defect_of_a_dispatchs_views_paths_and_writes_is_found() {
+    // A held receiver of `string | number` viewed as `boolean`: a
+    // primitive the receiver does not hold, which holds no object a
+    // primitive might be (INT-030).
+    let primitives = Type::union(vec![Type::String, Type::Number]);
+    let mut read_through = Externals::default();
+    read_through.properties.insert((
+        submilli_front_end::mangle::prelude("Boolean"),
+        "x".to_string(),
+    ));
+    let viewed = tree(|t| {
+        let value = held_sequence(t, "#member_0", primitives.clone(), |t, held| {
+            let value = expr(
+                t,
+                TypedExprKind::LocalRef {
+                    ident: ident(held),
+                    boxed: false,
+                },
+                Type::union(vec![Type::String, Type::Number]),
+            );
+            let receiver = expr(
+                t,
+                TypedExprKind::Cast {
+                    value,
+                    target_ty: Type::Boolean,
+                    check: None,
+                },
+                Type::Boolean,
+            );
+            expr(
+                t,
+                TypedExprKind::InterfacePropertyAccess {
+                    receiver,
+                    iface: submilli_front_end::mangle::prelude("Boolean"),
+                    name: ident("x"),
+                },
+                Type::Number,
+            )
+        });
+        vec![stmt(t, TypedStmtKind::Expr(value))]
+    });
+    assert_eq!(
+        defect_with(&viewed, &read_through),
+        "a cast that is no view of a held receiver"
+    );
+    // A field read as a number's step of a path, of another name.
+    let declared = Type::union(vec![Type::Number, Type::Null]);
+    let wrong_index = |t: &mut TypedAst| {
+        let receiver = expr(
+            t,
+            TypedExprKind::LocalRef {
+                ident: ident("p"),
+                boxed: false,
+            },
+            object_of_x(declared.clone()),
+        );
+        let path = ReferencePath {
+            root: BindingId::Local {
+                name: "p".to_string(),
+                decl_scope: ScopeId(1),
+            },
+            chain: vec![PathElem::Index(
+                submilli_front_end::narrowing::LiteralValue::Number(
+                    submilli_front_end::types::LiteralF64(1.0),
+                ),
+            )],
+        };
+        narrowed_read(
+            t,
+            NarrowedParts {
+                path: path.clone(),
+                source_kind: TypedExprKind::FieldAccess {
+                    receiver,
+                    name: ident("x"),
+                },
+                inner_path: path,
+                ..narrowed_parts()
+            },
+        )
+    };
+    assert_eq!(
+        defect_of_value(wrong_index),
+        "a narrowed read's path is not the reference its source reads"
+    );
+    // A write by name the lowering noted for another receiver's type: the
+    // field must be the receiver's own.
+    let mut externals = Externals::default();
+    externals
+        .written
+        .insert((object_of_x(Type::Number), "toString".to_string()));
+    let tree = tree(|t| {
+        let receiver = expr(
+            t,
+            TypedExprKind::LocalRef {
+                ident: ident("p"),
+                boxed: false,
+            },
+            object_of_x(Type::String),
+        );
+        let value = number(t);
+        vec![stmt(
+            t,
+            TypedStmtKind::AssignField {
+                receiver,
+                name: ident("toString"),
+                value,
+            },
+        )]
+    });
+    assert_eq!(
+        defect_with(&tree, &externals),
+        "a field read names no property of its receiver's type"
+    );
+}
+
+#[test]
+fn a_view_or_a_dispatched_path_the_receiver_does_not_hold_is_found() {
+    // A held receiver of `{ x: number } | boolean` viewed as the
+    // refinement of a type it does not hold (INT-030).
+    let object = object_of_x(Type::Number);
+    let held_ty = Type::union(vec![object.clone(), Type::Boolean]);
+    let refined = Type::Refined {
+        original: Box::new(object_of_x(Type::String)),
+        ty: Box::new(object.clone()),
+    };
+    let viewed = |target: Type| {
+        let held_ty = held_ty.clone();
+        move |t: &mut TypedAst, held: &str| {
+            let value = expr(
+                t,
+                TypedExprKind::LocalRef {
+                    ident: ident(held),
+                    boxed: false,
+                },
+                held_ty,
+            );
+            let receiver = expr(
+                t,
+                TypedExprKind::Cast {
+                    value,
+                    target_ty: target.clone(),
+                    check: None,
+                },
+                target,
+            );
+            expr(
+                t,
+                TypedExprKind::FieldAccess {
+                    receiver,
+                    name: ident("x"),
+                },
+                Type::Number,
+            )
+        }
+    };
+    assert_eq!(
+        defect_of_value(|t| held_sequence(t, "#member_0", held_ty.clone(), viewed(refined))),
+        "a cast that is no view of a held receiver"
+    );
+    // A narrowed path whose last step is not the member its dispatch reads.
+    let path = |field: &str| ReferencePath {
+        root: BindingId::Local {
+            name: "p".to_string(),
+            decl_scope: ScopeId(1),
+        },
+        chain: vec![PathElem::Field(field.to_string())],
+    };
+    let narrowed = |field: &'static str| {
+        let held_ty = held_ty.clone();
+        let object = object.clone();
+        move |t: &mut TypedAst| {
+            let declared = Type::union(vec![Type::Number, Type::Null]);
+            let root = expr(
+                t,
+                TypedExprKind::LocalRef {
+                    ident: ident("p"),
+                    boxed: false,
+                },
+                held_ty.clone(),
+            );
+            let held = stmt(
+                t,
+                TypedStmtKind::Const {
+                    name: ident("#member_0"),
+                    ty: held_ty.clone(),
+                    value: root,
+                    doc: None,
+                },
+            );
+            let value = expr(
+                t,
+                TypedExprKind::LocalRef {
+                    ident: ident("#member_0"),
+                    boxed: false,
+                },
+                held_ty,
+            );
+            let receiver = expr(
+                t,
+                TypedExprKind::Cast {
+                    value,
+                    target_ty: object.clone(),
+                    check: None,
+                },
+                object,
+            );
+            let read = expr(
+                t,
+                TypedExprKind::FieldAccess {
+                    receiver,
+                    name: ident("x"),
+                },
+                declared,
+            );
+            let path = path(field);
+            narrowed_read(
+                t,
+                NarrowedParts {
+                    path: path.clone(),
+                    source_kind: TypedExprKind::Sequence {
+                        stmts: vec![held],
+                        result: read,
+                    },
+                    inner_path: path,
+                    ..narrowed_parts()
+                },
+            )
+        }
+    };
+    assert_eq!(defect_of_value(narrowed("x")), "valid");
+    assert_eq!(
+        defect_of_value(narrowed("y")),
+        "a narrowed read's path is not the reference its source reads"
+    );
+}
+
+#[test]
+fn a_held_calls_authored_arguments_are_all_reads_of_its_held_arguments() {
+    // A dispatched call's groups share its span (INT-030): the authored
+    // list holds reads of the held arguments alone, or none of them.
+    let call = |t: &mut TypedAst, mixed: bool| {
+        held_sequence(t, "#argument_0", Type::String, |t, held| {
+            let text = expr(
+                t,
+                TypedExprKind::LocalRef {
+                    ident: ident(held),
+                    boxed: false,
+                },
+                Type::String,
+            );
+            let radix = number(t);
+            let authored = if mixed {
+                vec![
+                    TypedArrayElement::Value(text),
+                    TypedArrayElement::Value(radix),
+                ]
+            } else {
+                vec![TypedArrayElement::Value(text)]
+            };
+            t.record_authored_arguments(span(), authored);
+            expr(
+                t,
+                TypedExprKind::Call {
+                    mangled: prelude("parseInt"),
+                    args: vec![text, radix],
+                    type_predicate: None,
+                },
+                Type::Number,
+            )
+        })
+    };
+    assert_eq!(defect_of(|t| call(t, false)), "valid");
+    assert_eq!(
+        defect_of(|t| call(t, true)),
+        "a held call's authored arguments are not all reads of its held arguments"
+    );
+}
+
+#[test]
+fn an_element_steps_key_is_the_key_its_index_reads() {
+    // A narrowed element read (INT-030): a property's step is a string of
+    // its name or a key of its literal type, a number's a number, a
+    // binding's a read of the binding.
+    let declared = Type::union(vec![Type::Number, Type::Null]);
+    let read = |key: TypedExprKind, key_ty: Type, step: PathElem| {
+        // An object's field by a string, an array's element by a number.
+        let receiver_ty = if key_ty == Type::Number {
+            Type::Array(Box::new(declared.clone()))
+        } else {
+            object_of_x(declared.clone())
+        };
+        move |t: &mut TypedAst| {
+            let receiver = expr(
+                t,
+                TypedExprKind::LocalRef {
+                    ident: ident("p"),
+                    boxed: false,
+                },
+                receiver_ty,
+            );
+            let index = expr(t, key, key_ty);
+            let path = ReferencePath {
+                root: BindingId::Local {
+                    name: "p".to_string(),
+                    decl_scope: ScopeId(1),
+                },
+                chain: vec![step],
+            };
+            narrowed_read(
+                t,
+                NarrowedParts {
+                    path: path.clone(),
+                    source_kind: TypedExprKind::IndexAccess { receiver, index },
+                    inner_path: path,
+                    ..narrowed_parts()
+                },
+            )
+        }
+    };
+    let field = |name: &str| PathElem::Field(name.to_string());
+    let index = |value: f64| {
+        PathElem::Index(submilli_front_end::narrowing::LiteralValue::Number(
+            submilli_front_end::types::LiteralF64(value),
+        ))
+    };
+    let not_its_reference = "a narrowed read's path is not the reference its source reads";
+    let text = |value: &str| TypedExprKind::String(value.to_string());
+    for (key, key_ty, step, expected) in [
+        (text("x"), Type::String, field("x"), "valid"),
+        (text("y"), Type::String, field("x"), not_its_reference),
+        (
+            TypedExprKind::Number(1.0),
+            Type::Number,
+            index(1.0),
+            "valid",
+        ),
+        (
+            TypedExprKind::Number(2.0),
+            Type::Number,
+            index(1.0),
+            not_its_reference,
+        ),
+        (
+            TypedExprKind::Number(1.0),
+            Type::Number,
+            field("1"),
+            not_its_reference,
+        ),
+        // A string that is the number's name is the same key (`r["1"]` of
+        // a value read by name; INT-030, review round 5).
+        (text("1"), Type::String, index(1.0), "valid"),
+        (text("NaN"), Type::String, index(f64::NAN), "valid"),
+        (text("2"), Type::String, index(1.0), not_its_reference),
+    ] {
+        assert_eq!(
+            defect_of_value(read(key.clone(), key_ty, step.clone())),
+            expected,
+            "{key:?} {step:?}"
+        );
+    }
+    // A binding's step is a read of that binding, no other.
+    let key_of = |name: &str| {
+        PathElem::Key(
+            BindingId::Local {
+                name: name.to_string(),
+                decl_scope: ScopeId(1),
+            },
+            submilli_front_end::narrowing::KeyKind::Property,
+        )
+    };
+    let binding = || TypedExprKind::LocalRef {
+        ident: ident("p"),
+        boxed: false,
+    };
+    assert_eq!(
+        defect_of_value(read(binding(), Type::String, key_of("p"))),
+        "valid"
+    );
+    assert_eq!(
+        defect_of_value(read(binding(), Type::String, key_of("q"))),
+        not_its_reference
+    );
+    // A key of a literal type that is the number's name (a constant's read,
+    // `r[K]` with `const K = "1"`) is the number's step; another's is not.
+    // A binding of no literal type is a constant TypeScript names the
+    // property by from its declaration (`const k: string = "a"`), which the
+    // tree does not say (INT-030, review round 6).
+    assert_eq!(
+        defect_of_value(read(binding(), Type::String, field("x"))),
+        "valid"
+    );
+    let literal = |text: &str| Type::StringLiteral(text.to_string());
+    assert_eq!(
+        defect_of_value(read(binding(), literal("1"), index(1.0))),
+        "valid"
+    );
+    assert_eq!(
+        defect_of_value(read(binding(), literal("2"), index(1.0))),
+        not_its_reference
+    );
+    // A number key of an object, by its property name (`ToString`): the
+    // number inside is the step's.
+    let by_name = |value: f64| {
+        let declared = declared.clone();
+        let step = index(1.0);
+        move |t: &mut TypedAst| {
+            let receiver = expr(
+                t,
+                TypedExprKind::LocalRef {
+                    ident: ident("p"),
+                    boxed: false,
+                },
+                object_of_x(declared),
+            );
+            let number = expr(t, TypedExprKind::Number(value), Type::Number);
+            let index = expr(
+                t,
+                TypedExprKind::IntrinsicCall {
+                    kind: submilli_front_end::typed_ast::Intrinsic::ToString,
+                    args: vec![number],
+                },
+                Type::String,
+            );
+            let path = ReferencePath {
+                root: BindingId::Local {
+                    name: "p".to_string(),
+                    decl_scope: ScopeId(1),
+                },
+                chain: vec![step],
+            };
+            narrowed_read(
+                t,
+                NarrowedParts {
+                    path: path.clone(),
+                    source_kind: TypedExprKind::IndexAccess { receiver, index },
+                    inner_path: path,
+                    ..narrowed_parts()
+                },
+            )
+        }
+    };
+    assert_eq!(defect_of_value(by_name(1.0)), "valid");
+    assert_eq!(defect_of_value(by_name(2.0)), not_its_reference);
+}
+
+#[test]
+fn a_field_of_a_function_and_a_refinement_to_what_the_receiver_does_not_hold_are_found() {
+    // A function holds no property by name (`Function`'s, INT-021), even
+    // one some interface reads as a field (INT-030, review round 4).
+    let field_of_function = |t: &mut TypedAst| {
+        let receiver = expr(
+            t,
+            TypedExprKind::LocalRef {
+                ident: ident("p"),
+                boxed: false,
+            },
+            function_type(0),
+        );
+        expr(
+            t,
+            TypedExprKind::FieldAccess {
+                receiver,
+                name: ident("size"),
+            },
+            Type::Number,
+        )
+    };
+    assert_eq!(
+        defect_of(field_of_function),
+        "a field read names no property of its receiver's type"
+    );
+    // A held receiver of `{ x: number } | boolean` viewed as a refinement
+    // of a type it holds to one it does not: a refinement of no type
+    // parameter's values is to types the receiver holds.
+    let object = object_of_x(Type::Number);
+    let held_ty = Type::union(vec![object.clone(), Type::Boolean]);
+    let refined_to = |ty: Type| Type::Refined {
+        original: Box::new(object.clone()),
+        ty: Box::new(ty),
+    };
+    let viewed = |target: Type| {
+        let held_ty = held_ty.clone();
+        move |t: &mut TypedAst, held: &str| {
+            let value = expr(
+                t,
+                TypedExprKind::LocalRef {
+                    ident: ident(held),
+                    boxed: false,
+                },
+                held_ty,
+            );
+            let receiver = expr(
+                t,
+                TypedExprKind::Cast {
+                    value,
+                    target_ty: target.clone(),
+                    check: None,
+                },
+                target,
+            );
+            expr(
+                t,
+                TypedExprKind::FieldAccess {
+                    receiver,
+                    name: ident("x"),
+                },
+                Type::Number,
+            )
+        }
+    };
+    assert_eq!(
+        defect_of_value(|t| held_sequence(
+            t,
+            "#member_0",
+            held_ty.clone(),
+            viewed(refined_to(object.clone()))
+        )),
+        "valid"
+    );
+    assert_eq!(
+        defect_of_value(|t| held_sequence(
+            t,
+            "#member_0",
+            held_ty.clone(),
+            viewed(refined_to(object_of_x(Type::String)))
+        )),
+        "a cast that is no view of a held receiver"
+    );
+}
+
+#[test]
+fn an_own_field_written_by_name_is_checked_as_a_field() {
+    // A write by name of the receiver's own field is no `written` entry:
+    // the validator checks it as a field (INT-030, review round 4).
+    let tree = tree(|t| {
+        let receiver = expr(
+            t,
+            TypedExprKind::LocalRef {
+                ident: ident("p"),
+                boxed: false,
+            },
+            object_of_x(Type::Number),
+        );
+        let value = number(t);
+        vec![stmt(
+            t,
+            TypedStmtKind::AssignField {
+                receiver,
+                name: ident("y"),
+                value,
+            },
+        )]
+    });
+    assert_eq!(
+        defect_with(&tree, &Externals::default()),
+        "a field read names no property of its receiver's type"
+    );
+    // The lowering notes by name only what the receiver's type does not
+    // hold: `xs.length` (`Array`'s setter) and `o.toString` (a member
+    // every value has), not `o.x`, an own field.
+    let source = "function f(xs: number[], o: { x: number; toString: () => string }): number {\n  xs.length = 0;\n  o.x = 1;\n  return 0;\n}\nfunction s(): string {\n  return \"a\";\n}\nfunction g(o: { x: number }): void {\n  o.toString = s;\n}\nfunction main(): number { return 0; }\n";
+    let (lowered, _) = lowered_with_externals(source, &[]);
+    let (_, externals) = lowered.unwrap().unwrap();
+    let mut names: Vec<&str> = externals
+        .written
+        .iter()
+        .map(|(_, name)| name.as_str())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["length", "toString"]);
+}
+
+#[test]
+fn a_field_read_as_a_numbers_step_is_the_field_of_its_name() {
+    // `o["NaN"]` of `{ NaN: … }` is the field `NaN`, the step its number's
+    // (`isNumericLiteralName`); a name compares as JavaScript writes the
+    // number, so `NaN` is its own (INT-030, review round 5).
+    let declared = Type::union(vec![Type::Number, Type::Null]);
+    let object = Type::Object {
+        fields: [(
+            "NaN".to_string(),
+            submilli_front_end::ObjectField {
+                ty: declared,
+                optional: false,
+                readonly: false,
+                method: false,
+            },
+        )]
+        .into_iter()
+        .collect(),
+        index: None,
+        more_indexes: Vec::new(),
+    };
+    let read = |value: f64| {
+        let object = object.clone();
+        move |t: &mut TypedAst| {
+            let receiver = expr(
+                t,
+                TypedExprKind::LocalRef {
+                    ident: ident("p"),
+                    boxed: false,
+                },
+                object,
+            );
+            let path = ReferencePath {
+                root: BindingId::Local {
+                    name: "p".to_string(),
+                    decl_scope: ScopeId(1),
+                },
+                chain: vec![PathElem::Index(
+                    submilli_front_end::narrowing::LiteralValue::Number(
+                        submilli_front_end::types::LiteralF64(value),
+                    ),
+                )],
+            };
+            narrowed_read(
+                t,
+                NarrowedParts {
+                    path: path.clone(),
+                    source_kind: TypedExprKind::FieldAccess {
+                        receiver,
+                        name: ident("NaN"),
+                    },
+                    inner_path: path,
+                    ..narrowed_parts()
+                },
+            )
+        }
+    };
+    assert_eq!(defect_of_value(read(f64::NAN)), "valid");
+    assert_eq!(
+        defect_of_value(read(1.0)),
+        "a narrowed read's path is not the reference its source reads"
+    );
+}
+
+#[test]
+fn a_temporary_is_one_of_the_dispatchs_roles_read_at_its_own_type() {
+    // A held receiver read at a wider type than it is declared at would
+    // let a view pass that its declaration does not hold (INT-030, review
+    // round 8); a `#` name of no dispatch's role is no temporary.
+    let read_at = |ty: Type| {
+        move |t: &mut TypedAst| {
+            held_sequence(t, "#member_0", Type::String, |t, held| {
+                expr(
+                    t,
+                    TypedExprKind::LocalRef {
+                        ident: ident(held),
+                        boxed: false,
+                    },
+                    ty,
+                )
+            })
+        }
+    };
+    assert_eq!(defect_of_value(read_at(Type::String)), "valid");
+    assert_eq!(
+        defect_of_value(read_at(Type::union(vec![Type::String, Type::Number]))),
+        "a temporary is read at another type than its own"
+    );
+    assert_eq!(
+        defect_of_value(|t| held_sequence(t, "#narrow_0", Type::String, |t, _| number(t))),
+        "a sequence declares no temporary"
+    );
+}
+
+#[test]
+fn an_array_index_is_the_canonical_name_of_an_integer_below_the_largest() {
+    // As JavaScript reads an element by a property name (INT-030, review
+    // round 8): `"01"`, `"+1"`, `"1.5"` and `2^32 - 1` name no element.
+    use super::elements::array_index;
+    assert_eq!(array_index("0"), Some(0.0));
+    assert_eq!(array_index("12"), Some(12.0));
+    assert_eq!(array_index("4294967294"), Some(4_294_967_294.0));
+    for name in ["01", "+1", "1.5", "-1", "NaN", "Infinity", "4294967295", ""] {
+        assert_eq!(array_index(name), None, "{name}");
+    }
+}
+
+#[test]
+fn a_dispatchs_view_is_of_the_values_its_branchs_test_admits() {
+    // `typeof #member_0 === "string" ? <view> : <view>` of a `string |
+    // string[]`: the string's view under the string's test, the array's in
+    // the last branch; swapped, each is an unchecked view of a value of
+    // another run-time type (INT-030, review round 11).
+    let held_ty = Type::union(vec![Type::String, Type::Array(Box::new(Type::String))]);
+    let dispatch = |swapped: bool| {
+        let held_ty = held_ty.clone();
+        move |t: &mut TypedAst| {
+            held_sequence(t, "#member_0", held_ty.clone(), |t, held| {
+                let read = |t: &mut TypedAst| {
+                    expr(
+                        t,
+                        TypedExprKind::LocalRef {
+                            ident: ident(held),
+                            boxed: false,
+                        },
+                        held_ty.clone(),
+                    )
+                };
+                let view = |t: &mut TypedAst, target: Type| {
+                    let value = read(t);
+                    expr(
+                        t,
+                        TypedExprKind::Cast {
+                            value,
+                            target_ty: target.clone(),
+                            check: None,
+                        },
+                        target,
+                    )
+                };
+                let length = |t: &mut TypedAst, receiver: ExprId, iface: &str| {
+                    expr(
+                        t,
+                        TypedExprKind::InterfacePropertyAccess {
+                            receiver,
+                            iface: prelude(iface),
+                            name: ident("length"),
+                        },
+                        Type::Number,
+                    )
+                };
+                let tested = read(t);
+                let cond = expr(
+                    t,
+                    TypedExprKind::TypeofTag {
+                        value: tested,
+                        tag: submilli_front_end::typed_ast::TypeofTagKind::String,
+                    },
+                    Type::Boolean,
+                );
+                let (first, second) = if swapped {
+                    (Type::Array(Box::new(Type::String)), Type::String)
+                } else {
+                    (Type::String, Type::Array(Box::new(Type::String)))
+                };
+                let first_view = view(t, first);
+                let then_ = length(t, first_view, if swapped { "Array" } else { "String" });
+                let second_view = view(t, second);
+                let else_ = length(t, second_view, if swapped { "String" } else { "Array" });
+                expr(
+                    t,
+                    TypedExprKind::Ternary { cond, then_, else_ },
+                    Type::Number,
+                )
+            })
+        }
+    };
+    let mut externals = Externals::default();
+    externals
+        .properties
+        .insert((prelude("String"), "length".to_string()));
+    externals
+        .properties
+        .insert((prelude("Array"), "length".to_string()));
+    let check = |swapped: bool| {
+        let tree = tree(|t| {
+            let value = dispatch(swapped)(t);
+            vec![stmt(t, TypedStmtKind::Expr(value))]
+        });
+        defect_with(&tree, &externals)
+    };
+    assert_eq!(check(false), "valid");
+    assert_eq!(check(true), "a cast that is no view of a held receiver");
+    // A view in the `else` of the tag its test excludes.
+    let both_strings = {
+        let held_ty = held_ty.clone();
+        tree(|t| {
+            let value = held_sequence(t, "#member_0", held_ty.clone(), |t, held| {
+                let read = |t: &mut TypedAst| {
+                    expr(
+                        t,
+                        TypedExprKind::LocalRef {
+                            ident: ident(held),
+                            boxed: false,
+                        },
+                        held_ty.clone(),
+                    )
+                };
+                let string_length = |t: &mut TypedAst| {
+                    let value = read(t);
+                    let receiver = expr(
+                        t,
+                        TypedExprKind::Cast {
+                            value,
+                            target_ty: Type::String,
+                            check: None,
+                        },
+                        Type::String,
+                    );
+                    expr(
+                        t,
+                        TypedExprKind::InterfacePropertyAccess {
+                            receiver,
+                            iface: prelude("String"),
+                            name: ident("length"),
+                        },
+                        Type::Number,
+                    )
+                };
+                let tested = read(t);
+                let cond = expr(
+                    t,
+                    TypedExprKind::TypeofTag {
+                        value: tested,
+                        tag: submilli_front_end::typed_ast::TypeofTagKind::String,
+                    },
+                    Type::Boolean,
+                );
+                let then_ = string_length(t);
+                let else_ = string_length(t);
+                expr(
+                    t,
+                    TypedExprKind::Ternary { cond, then_, else_ },
+                    Type::Number,
+                )
+            });
+            vec![stmt(t, TypedStmtKind::Expr(value))]
+        })
+    };
+    assert_eq!(
+        defect_with(&both_strings, &externals),
+        "a cast that is no view of a held receiver"
+    );
 }

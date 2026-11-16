@@ -810,6 +810,11 @@ pub(super) enum MemberKind<'l> {
 }
 
 impl<'l> Lowerer<'l, '_> {
+    /// Whether `declaration` is the script's (no library file holds it).
+    pub(super) fn is_script_declaration(&self, declaration: Node) -> bool {
+        self.library_file(declaration).is_none()
+    }
+
     /// The index, among the global scope's rendered files, of the file of
     /// `declaration`; `None` for a declaration of the script.
     fn library_file(&self, declaration: Node) -> Option<usize> {
@@ -1062,6 +1067,7 @@ impl<'l> Lowerer<'l, '_> {
             methods,
             properties,
             call,
+            construct,
             ..
         } = &owner.kind
         else {
@@ -1069,6 +1075,9 @@ impl<'l> Lowerer<'l, '_> {
         };
         let kind = match declaration.kind(ast) {
             SyntaxKind::CallSignature => MemberKind::Method(MemberKey::Call, call.as_ref()?),
+            SyntaxKind::ConstructSignature => {
+                MemberKind::Method(MemberKey::Construct, construct.as_ref()?)
+            }
             SyntaxKind::MethodSignature => {
                 let (name, sig) = methods.get_key_value(&member_name(ast, declaration)?)?;
                 MemberKind::Method(MemberKey::Named(name), sig)
@@ -1108,6 +1117,7 @@ impl<'l> Lowerer<'l, '_> {
             methods,
             properties,
             call,
+            construct,
             ..
         } = &owner.kind
         else {
@@ -1115,6 +1125,9 @@ impl<'l> Lowerer<'l, '_> {
         };
         let kind = match declaration.kind(ast) {
             SyntaxKind::CallSignature => MemberKind::Method(MemberKey::Call, call.as_ref()?),
+            SyntaxKind::ConstructSignature => {
+                MemberKind::Method(MemberKey::Construct, construct.as_ref()?)
+            }
             SyntaxKind::MethodSignature => {
                 let (name, sig) =
                     methods.get_key_value(&self.declared_member_name(declaration)?)?;

@@ -4000,3 +4000,43 @@ fn a_match_array_is_typescripts_array_of_strings() {
         "const m = \"ab\".match(/a/);\nif (m) {\n  m[1] = \"x\";\n  for (const g of m) {\n    const s: string = g;\n    console.log(s);\n  }\n  const t: string = m[0] + m[1];\n  console.log(t, [...m].length);\n}\n",
     );
 }
+
+#[test]
+fn a_new_of_a_packages_class_calls_its_constructor_and_of_a_generic_one_waits() {
+    // `new Plain()` of a package's class is a call of its constructor
+    // (INT-030); a generic class's constructor takes its type arguments,
+    // which a generic call binds (INT-021).
+    let mut generic = plain_class(BTreeMap::new(), BTreeMap::new(), Vec::new(), None);
+    if let TypeKind::Class { generics, .. } = &mut generic {
+        generics.names.push("T".to_string());
+    }
+    let mut c = PackageDeclaration::with_package("@acme/c");
+    c.types.insert(
+        "Plain".to_string(),
+        class_symbol(
+            "@acme/c",
+            "Plain",
+            plain_class(BTreeMap::new(), BTreeMap::new(), Vec::new(), None),
+        ),
+    );
+    c.types
+        .insert("Box".to_string(), class_symbol("@acme/c", "Box", generic));
+    let source = "import { Plain, Box } from \"@acme/c\";\nconst p = new Plain();\nconst b = new Box<number>();\n";
+    let (tree, _) = SyntaxTree::parse(source, FILE).unwrap();
+    let all: Vec<PackageDeclaration> = runtime().into_iter().chain([c]).collect();
+    let refs: Vec<&PackageDeclaration> = all.iter().collect();
+    let (typed_ast, diagnostics) =
+        infer_with_transitive_checked(source, "main", &tree, &refs, &[]).unwrap();
+    let messages: Vec<&str> = diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            "this compiler cannot lower a `new` of the generic class `Box` to the runtime's typed AST yet"
+        ]
+    );
+    // The plain class's `new` is its constructor's call.
+    assert_eq!(typed_ast.globals.len(), 1);
+}

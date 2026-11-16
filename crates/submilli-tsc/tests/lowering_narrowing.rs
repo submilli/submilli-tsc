@@ -864,7 +864,7 @@ fn a_functions_tree_is_the_same_wherever_the_functions_are_declared() {
     // unfinished loop analysis is the cause, and no program is known
     // whose types TypeScript then keeps the same in every order. The
     // audit of the typed facts and the tests of one order hold the rule.
-    let programs: [&[&str]; 8] = [
+    let programs: [&[&str]; 9] = [
         // Callers before and after their callees; narrowed reads and
         // conditions.
         &[
@@ -928,6 +928,14 @@ fn a_functions_tree_is_the_same_wherever_the_functions_are_declared() {
             "function make(n: number | null) {\n  return { n: n ?? 0, list: [1, n ?? 2], ...{ tag: \"t\" } };\n}\n",
             "function total(n: number) {\n  const o = make(n);\n  return o.n + o.list[1] + o.tag.length;\n}\n",
             "function main(): number {\n  const r: Record<string, number> = { a: total(1) };\n  r[\"b\"] = total(2);\n  return r[\"a\"] + r.b + make(null).list[0];\n}\n",
+        ],
+        // Members and paths (INT-030): a return type inferred from a read
+        // decided by the value, a narrowed path and an `in`, read by
+        // callers before and after.
+        &[
+            "function size(x: string | string[]) {\n  return x.length;\n}\n",
+            "function first(h: { v: number | null }) {\n  if (h.v !== null && \"v\" in h) {\n    return h.v + size(\"ab\");\n  }\n  return size([\"a\"]);\n}\n",
+            "function main(): number {\n  return first({ v: 1 }) + size(\"abc\");\n}\n",
         ],
     ];
     for functions in programs {

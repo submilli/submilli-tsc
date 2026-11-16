@@ -118,6 +118,12 @@ owner issue when it knows the exact shape, not before.
 - Overloaded exports in `PackageDeclaration` (`ValueKind::Function` has one
   signature) before the `OVERLOADS` flag can lower.
 - Generator objects in the `TypedAst` before the `GENERATORS` flag can lower.
+- A run-time test of a value's interface (an interface of the global scope,
+  an object type of the script), which the contract's `InstanceOf` (a
+  script class's `ref.test`) and `TypeofTag` do not make: for `instanceof`
+  of a class of the global scope (I-067) and for a call of a member that
+  the objects of a union reach in two ways (`Map | Set`'s `has`, INT-030's
+  refusal); proposed by INT-024.
 - A constraint of an `infer` name in `Type::Conditional` (`infer U extends
   string`), whose `infers` are names only: refused until then (INT-017,
   D-222; owner INT-025, D-227). And, if a case needs it, a conditional type's
