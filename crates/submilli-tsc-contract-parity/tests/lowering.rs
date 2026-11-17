@@ -38,7 +38,7 @@ use submilli_tsc_contract_parity::up;
 const SCRIPTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/lowering");
 
 /// How many scripts there are at least: one that goes missing is noticed.
-const SCRIPTS_AT_LEAST: usize = 282;
+const SCRIPTS_AT_LEAST: usize = 291;
 
 /// The scripts, in name order.
 fn scripts() -> Vec<PathBuf> {

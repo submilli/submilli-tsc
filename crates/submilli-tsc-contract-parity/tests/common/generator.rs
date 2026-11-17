@@ -704,16 +704,20 @@ impl Script {
     /// The value `atom` passed through a structural value and read back
     /// (INT-019): an object literal's field, beside another, over a spread
     /// or beside a spread of nothing, an array literal's element, after a
-    /// spread of one.
+    /// spread of one; or the field of a literal of a union type, which a
+    /// spread of a union of object types makes (INT-032).
     fn through_structure(&mut self, atom: &str) -> String {
         let other = self.atom().text;
-        match self.rng.below(6) {
+        match self.rng.below(7) {
             0 => format!("({{ v: {atom} }}).v"),
             1 => format!("({{ w: {other}, v: {atom} }}).v"),
             2 => format!("({{ ...{{ v: {other} }}, v: {atom} }}).v"),
             3 => format!("({{ v: {atom}, ...{{}} }}).v"),
             4 => format!("[{atom}][0]"),
-            _ => format!("[...[{atom}], {atom}][1]"),
+            5 => format!("[...[{atom}], {atom}][1]"),
+            _ => format!(
+                "({{ z: 0, ...([0][0] === 0 ? {{ v: {atom} }} : {{ v: {atom}, w: {other} }}) }}).v"
+            ),
         }
     }
 

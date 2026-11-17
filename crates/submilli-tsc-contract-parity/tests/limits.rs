@@ -658,6 +658,34 @@ fn nested_part_view(k: usize) -> String {
     )
 }
 
+/// A written field of an object literal of a union type below `k`
+/// additions: the read, the view as the union, the literal built by name
+/// and the field's value, `k + 6` levels (INT-032).
+fn nested_literal_by_name(k: usize) -> String {
+    nested_after(
+        "function f(v: { a: number } | { b: number }): number",
+        "",
+        k,
+        "{ ...v, w: 7 }.w",
+        "f({ a: 1 })",
+        "7",
+    )
+}
+
+/// The interface field a spread of an interface's value copies, below `k`
+/// additions: the read, the literal and the field's origin, a level of the
+/// contract's measure beside the spread's value, `k + 5` levels (INT-032).
+fn nested_interface_spread(k: usize) -> String {
+    nested_after(
+        "interface P { w: number }\nfunction f(p: P): number",
+        "",
+        k,
+        "{ ...p }.w",
+        "f({ w: 7 })",
+        "7",
+    )
+}
+
 /// What `source` gives past a bound: ours, each error printed.
 fn refused(source: &str) -> Vec<String> {
     let parsed = TscFrontEnd.parse_script(source.to_string(), contract::FileId(0));
@@ -692,7 +720,7 @@ const TYPE_DEPTH: &str = "Limit: type nesting exceeds the compiler limit of 512 
 
 #[test]
 fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
-    let limits: [Limit<'_>; 46] = [
+    let limits: [Limit<'_>; 48] = [
         ("typed height, left-deep", left_chain, 1022, TYPED_HEIGHT),
         (
             "typed height, right-nested",
@@ -927,6 +955,18 @@ fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
         (
             "typed height, a part's view",
             nested_part_view,
+            1019,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a literal built by name",
+            nested_literal_by_name,
+            1018,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a spread of an interface's value",
+            nested_interface_spread,
             1019,
             TYPED_HEIGHT,
         ),

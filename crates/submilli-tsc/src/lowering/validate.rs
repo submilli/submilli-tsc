@@ -1201,25 +1201,41 @@ impl<'t> Validator<'t> {
                     }
                 }
             }
-            // The view of a value through its type parameter's bound: the
-            // receiver of a member.
+            // The view of a receiver (through its type parameter's bound,
+            // as an intersection's part, as a dispatch group's values), or
+            // of an object literal built by name as its own type.
             TypedExprKind::Cast {
                 value,
                 target_ty,
                 check,
             } => {
-                if place != Place::Receiver {
-                    return Err(invalid("a cast that is no receiver's view"));
-                }
                 let viewed = self.typed_ast.try_expr(*value).map_err(arena)?;
-                // The view of a dispatch's held receiver as the values of
-                // one of its groups (`dispatch`, INT-030): with no check,
-                // as a type the receiver's union holds.
-                // Its branch's test proved the view's tag (the final branch,
-                // the objects').
-                if let TypedExprKind::LocalRef { ident, .. } = &viewed.kind
+                // An object literal of no object type, built by name as
+                // `{}` (`literals`, INT-032): viewed as its own type, with
+                // no check, wherever it is.
+                if let TypedExprKind::ObjectLiteral { members, fields } = &viewed.kind {
+                    let spreads = members
+                        .iter()
+                        .any(|member| matches!(member, TypedObjectMember::Spread { .. }));
+                    if check.is_some()
+                        || *target_ty != expression.ty
+                        || matches!(target_ty, Type::Object { .. })
+                        || !is_empty_object(&viewed.ty)
+                        || !fields.is_empty()
+                        || !spreads
+                    {
+                        return Err(invalid("a cast that is no view of a literal built by name"));
+                    }
+                } else if place != Place::Receiver {
+                    return Err(invalid("a cast that is no receiver's view"));
+                } else if let TypedExprKind::LocalRef { ident, .. } = &viewed.kind
                     && is_held_receiver(&ident.name)
                 {
+                    // The view of a dispatch's held receiver as the values
+                    // of one of its groups (`dispatch`, INT-030): with no
+                    // check, as a type the receiver's union holds. Its
+                    // branch's test proved the view's tag (the final
+                    // branch, the objects').
                     let viewed_tag = typeof_tag_of(target_ty);
                     let admitted = self
                         .proven_tags
@@ -2202,6 +2218,12 @@ fn invalid(defect: &str) -> CompilerFailure {
 
 fn arena(error: submilli_front_end::arena::ArenaError) -> CompilerFailure {
     error.into_compiler_failure(CompilerStage::Infer)
+}
+
+/// Whether `ty` is the object type `{}`, of no field and no index
+/// signature.
+fn is_empty_object(ty: &Type) -> bool {
+    matches!(ty, Type::Object { fields, index: None, more_indexes } if fields.is_empty() && more_indexes.is_empty())
 }
 
 /// Whether `target` views a value of `whole`, an intersection of no

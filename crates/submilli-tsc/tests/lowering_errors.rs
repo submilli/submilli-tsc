@@ -191,6 +191,54 @@ const CASES: &[(&str, &str, &[&str])] = &[
         "function main(): number {\n  const o = { ...nope, a: 1 };\n  return 0;\n}\n",
         &["{ ...nope, a: 1 }"],
     ),
+    // Spreads of structural values (INT-032).
+    (
+        "union_spread_value_unresolved",
+        "type A = { a: number };\ntype B = { b: string };\nfunction f(v: A | B): number {\n  const o = { ...v, c: missing };\n  return 0;\n}\nfunction main(): number {\n  return f({ a: 1 });\n}\n",
+        &["missing"],
+    ),
+    (
+        "union_spread_around",
+        "type A = { a: number };\ntype B = { b: string };\nfunction f(v: A | B): number {\n  const o: number = { ...v };\n  return 0;\n}\nfunction main(): number {\n  return f({ a: 1 });\n}\n",
+        &[],
+    ),
+    (
+        "generic_spread_value_unresolved",
+        "function f<T extends object>(t: T) {\n  return { ...t, x: missing };\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &["missing"],
+    ),
+    (
+        "mapped_spread_value_unresolved",
+        "function f<T>(p: Partial<T>) {\n  return { ...p, x: missing };\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &["missing"],
+    ),
+    (
+        "generic_spread_around",
+        "function f<T extends object>(t: T): number {\n  const o: number = { ...t };\n  return 0;\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &[],
+    ),
+    (
+        "interface_spread_around",
+        "interface P {\n  a: number;\n}\nfunction f(p: P): string {\n  const o = { ...p };\n  return o.a;\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &[],
+    ),
+    // TypeScript types the literal `any` (a spread of its error type), so
+    // it is the placeholder; a read of `o.b` is I-177's (PRF-002).
+    (
+        "interface_spread_source_rejected",
+        "interface P {\n  a: number;\n}\nfunction f(p: P): number {\n  const o = { b: 1, ...p.nope };\n  return 0;\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &["{ b: 1, ...p.nope }"],
+    ),
+    (
+        "object_spread_member_missing",
+        "function f(o: object): number {\n  const c = { ...o };\n  return c.nope;\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &[],
+    ),
+    (
+        "host_backed_spread_rejected",
+        "import { stat } from \"submilli:fs\";\nfunction main(): number {\n  const c = { ...stat(1) };\n  return c.size;\n}\n",
+        &[],
+    ),
     (
         "computed_key_unresolved",
         "function main(): number {\n  const o = { [nope]: 1, b: 2 };\n  return 0;\n}\n",

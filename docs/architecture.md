@@ -100,7 +100,9 @@ its left operand, but a `??` on a read that may find no value),
 `literals` (object, array and tuple literals: an object's members in
 source order and its fields' origins in canonical order, a spread's
 properties as sources of their own, a computed key's literal built by
-name; INT-019, D-242), `elements` (fields and elements read and written:
+name; INT-019, D-242; a spread's fields TypeScript's spread type of its
+value, and a literal of no object type built by name as `{}` and viewed
+as the checker's type; INT-032, D-269), `elements` (fields and elements read and written:
 `FieldAccess`, `IndexAccess`, `AssignField`, `AssignIndex`, a key of an
 object type by its property name; a read the flow walk narrowed, which the
 checker's record tells by the type it asked the walk with, is a

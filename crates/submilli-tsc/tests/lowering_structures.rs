@@ -524,7 +524,8 @@ fn a_narrowed_field_or_element_is_a_narrowed_read() {
 
 #[test]
 fn what_another_issue_lowers_is_refused() {
-    let cases: [(&str, &str); 6] = [
+    // (A spread of a union lowers since INT-032.)
+    let cases: [(&str, &str); 5] = [
         (
             "function main(): number { const o = { m() { return 1; } }; return 0; }",
             "a method of an object literal",
@@ -532,12 +533,6 @@ fn what_another_issue_lowers_is_refused() {
         (
             "function main(): number { const xs = [1, , 2]; return 0; }",
             "a hole in an array literal",
-        ),
-        (
-            "type A = { a: number }; type B = { b: string };\n\
-             function f(u: A | B): number { const o = { ...u }; return 0; }\n\
-             function main(): number { return f({ a: 1 }); }",
-            "an object literal of type `{ a: number; } | { b: string; }`",
         ),
         (
             "function main(): number { const o = { a: 1 }; o.a += 1; return 0; }",
@@ -947,9 +942,10 @@ fn an_or_of_an_element_that_may_be_missing_keeps_its_right_operand() {
 }
 
 #[test]
-fn a_proto_property_and_a_spread_of_a_union_in_a_computed_literal_are_refused() {
+fn a_proto_property_is_refused_and_a_spread_of_a_union_in_a_computed_literal_lowers() {
     // `__proto__: v` sets the prototype in JavaScript (I-149); a computed
-    // `["__proto__"]` is an own property and lowers.
+    // `["__proto__"]` is an own property and lowers, and so does a spread
+    // of a union beside a computed key (INT-032).
     assert_eq!(
         messages(
             "function main(): number { const p = { __proto__: { a: 1 }, b: 2 }; return p.b; }"
@@ -963,14 +959,9 @@ fn a_proto_property_and_a_spread_of_a_union_in_a_computed_literal_are_refused() 
         [not_lowered("a `__proto__` property")]
     );
     lowered("function main(): number { const p = { [\"__proto__\"]: 1, b: 2 }; return p.b; }");
-    assert_eq!(
-        messages(
-            "function f(u: { a: number } | { b: string }, k: string): number { const o = { [k]: 1, ...u }; return 0; }\n\
-             function main(): number { return f({ a: 1 }, \"x\"); }"
-        ),
-        [not_lowered(
-            "an object literal of type `{ a: number; } | { b: string; }`"
-        )]
+    lowered(
+        "function f(u: { a: number } | { b: string }, k: string): number { const o = { [k]: 1, ...u }; return 0; }\n\
+         function main(): number { return f({ a: 1 }, \"x\"); }",
     );
 }
 

@@ -68,3 +68,7 @@ callers/a method of an interface an array carries	SUB-1832	throws	cast failure	(
 277_generic_read_of_match_array_fields.ts	SUB-2360	result	1	1\n2\n
 280_object_field_of_an_intersection_by_key.ts	SUB-2361	throws	TypeError: type mismatch: expected string[] & { e?: number }, got array	(nothing)
 282_union_with_an_intersection_part.ts	SUB-2341	throws	cast failure	(nothing)
+287_generic_spread_alone.ts	SUB-2362	load	type mismatch: expected (ref $type), found (ref null $type)
+289_and_of_a_narrowed_type_parameter.ts	SUB-2363	load	type mismatch: expected (ref $type), found (ref $type)
+290_function_spread.ts	SUB-2364	load	type mismatch: expected (ref $type), found (ref $type)
+291_error_spread.ts	SUB-2365	result	1	(nothing)

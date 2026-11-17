@@ -2566,6 +2566,10 @@ INT-030.
   finds no `a` in.
 - Owner: INT-033 (D-265), with I-173's view through the bound. Pick up
   there.
+- Since INT-032 an ordinary generic spread reaches it too: `function f<T
+  extends { a: number }>(t: T): number { const o = { ...t, b: 1 }; return
+  o.a + o.b; }` (`o: T & { b: number }`; JavaScript `3` for `f({ a: 2, c:
+  3 })`), the same STC0001 (INT-032's review, round 1).
 
 ## I-175 — Upstream note: a field typed as an array intersected with an object type
 
@@ -2582,3 +2586,96 @@ INT-030.
 - Upstream issue: SUB-2361. Records: row `intersection-array-field`
   (§12); parity script `tests/lowering/280_object_field_of_an_intersection_by_key.ts`,
   in the ledger.
+
+## I-176 — Upstream note: an object literal of only a spread of a type parameter's value
+
+- Program: `function clone<T extends object>(t: T): T { return { ...t }; }
+  function main(): number { return clone({ a: 2 }).a; }` (found by
+  INT-032, 2026-11-17, through upstream's back end at `3f7ba121`; the
+  base refused the spread). `T extends { a: number }` and an
+  unconstrained `T` give the same.
+- JavaScript: `2`.
+- The back end: the module does not load, `type mismatch: expected (ref
+  $type), found (ref null $type)`. The tree: an `ObjectLiteral` of type
+  `{}`, no fields, one `Spread { by_name: false }` of the parameter's
+  read (`TypeVar`), the value of a `Cast` with no check to `T`. A literal
+  with a written member too (`{ ...t, x: 1 }`, the computed form) runs.
+- A value of a generic mapped type (`{ ...p }`, `p: Partial<T>`, whose
+  literal is of `Partial<T>`) gives the same (INT-032's review, round 1).
+- Proposed fix (a runtime change): `emit_object_spread` takes a source of
+  an erased generic type through the non-shape test, as other opaque
+  sources, instead of stashing it as an `$ObjectShape`.
+- Upstream issue: SUB-2362. Records: row `generic-spread-alone` (§12);
+  parity script `tests/lowering/287_generic_spread_alone.ts`, in the
+  ledger.
+
+## I-177 — A read of a literal TypeScript types `any` for a spread of an erroneous value
+
+- Program: `function main(): number { const o = { ...nope, a: 1 };
+  return o.a; }` (found by INT-032, 2026-11-17; the base has it: INT-019's
+  spread of a value of the error type).
+- TypeScript: TS2304 at `nope`; the literal is `any` (`getSpreadType` of
+  an `any` source, TypeScript's error type among them, is `any`, not the
+  error type), so `o` is `any`.
+- Ours (base and candidate): the literal is the error's placeholder, and
+  the read `o.a` gives STC0025 "the member `o.a` of an object type"
+  beside the checker's error, where INT-026 (D-235) wants none of the
+  lowering's: an `any` that recovery made is not told from a written one.
+- Owner: PRF-002 (row `any-ban`, "`any` stays internal for recovery"):
+  when it tells a recovery `any` from a written one, the lowering covers
+  the reads of a recovery `any`. Pick up there.
+
+## I-178 — Upstream note: `&&` of a type parameter's value narrowed to `boolean`
+
+- Program: `function f<T>(a: T, b: string): string { if (typeof a ===
+  "boolean") { const v = a && b; return String(v); } return "none"; }`
+  with `f(false, "a")` (found by INT-032's differential fuzz, seed 4132,
+  2026-11-17, through upstream's back end at `3f7ba121`; the construct is
+  older than INT-032, which the fuzz's new structures form only moved the
+  seed onto).
+- JavaScript: `"false"` (and `"a"` for `f(true, "a")`).
+- The back end: the module does not load, `type mismatch: expected (ref
+  $type), found (ref $type)`. The tree: `Binary { op: And }` of TypeScript's
+  type `(T & false) | string`, its left operand the narrowed read of `a`
+  at `T & boolean`. A plain `boolean`, or a value narrowed to `number`
+  with a `number` right operand, runs.
+- Proposed fix (a runtime change): the `&&` of such operands boxes both
+  arms into the result's representation.
+- Upstream issue: SUB-2363. Records: row `and-narrowed-type-parameter`
+  (§12); parity script `tests/lowering/289_and_of_a_narrowed_type_parameter.ts`,
+  in the ledger.
+
+## I-179 — Upstream note: a spread of a function-typed value
+
+- Program: `function five(): number { return 5; } function main(): number {
+  const f: () => number = five; const o = { ...f, z: 1 }; return
+  Object.keys(o).length; }` (found by INT-032's review, round 1,
+  2026-11-17, through upstream's back end at `3f7ba121`; the base refused
+  the spread). `{ ...five }` gives the same.
+- JavaScript: `1` (a function has no own enumerable field).
+- The back end: the module does not load, `type mismatch: expected (ref
+  $type), found (ref $type)`. The tree: the plain `ObjectLiteral` of `{ z:
+  number }`, a `Spread { by_name: false }` of the value typed `Function`,
+  which gives no field (TypeScript's spread type of a function names
+  none). The value typed `object`, or in a union `P | (() => number)`,
+  runs.
+- Proposed fix (a runtime change): the spread of a function value copies
+  nothing, through the non-shape test of other opaque sources.
+- Upstream issue: SUB-2364. Records: row `function-spread` (§12); parity
+  script `tests/lowering/290_function_spread.ts`, in the ledger.
+
+## I-180 — Upstream note: a spread of an `Error`
+
+- Program: `function main(): number { const o = { ...new Error("m") };
+  return Object.keys(o).length; }` (found by INT-032's review, round 1,
+  2026-11-17, through upstream's back end at `3f7ba121`; the base refused
+  the spread). A union source `P | Error` gives the same.
+- JavaScript: `0`: an error's `message` is its own but not enumerable, its
+  `name` its prototype's, and a spread copies own enumerable fields only.
+- The back end: `2` (`message` and `name` copied; `o.message` is `"m"`).
+- Proposed fix (a runtime change): the spread copies an error's own
+  enumerable fields only, none for a fresh `Error`.
+- TypeScript types `{ ...e }.message` as `string`, which does not hold:
+  row `spread-built-in-instance` (`Proposed`).
+- Upstream issue: SUB-2365. Records: row `error-spread` (§12); parity
+  script `tests/lowering/291_error_spread.ts`, in the ledger.

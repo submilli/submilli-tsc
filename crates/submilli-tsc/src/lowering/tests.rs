@@ -3431,6 +3431,182 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
 }
 
 #[test]
+fn each_defect_of_a_literal_built_by_name_is_found() {
+    // An object literal of no object type (INT-032): the literal built by
+    // name, of the type `{}`, with a spread and no fields, viewed as its
+    // own type by a cast with no check, wherever it is.
+    use submilli_front_end::typed_ast::{
+        TypedObjectFieldOrigin, TypedObjectFieldSource as Source, TypedObjectMember as Of,
+    };
+    let empty = Type::Object {
+        fields: std::collections::BTreeMap::new(),
+        index: None,
+        more_indexes: Vec::new(),
+    };
+    let of_a = Type::Object {
+        fields: std::collections::BTreeMap::from([(
+            "a".to_string(),
+            submilli_front_end::ObjectField::required(Type::Number),
+        )]),
+        index: None,
+        more_indexes: Vec::new(),
+    };
+    let of_b = Type::Object {
+        fields: std::collections::BTreeMap::from([(
+            "b".to_string(),
+            submilli_front_end::ObjectField::required(Type::Number),
+        )]),
+        index: None,
+        more_indexes: Vec::new(),
+    };
+    let union = Type::union(vec![of_a.clone(), of_b]);
+    let signature = |key: Type| submilli_front_end::IndexSignature {
+        string_keyof_includes_number: false,
+        key: Box::new(key),
+        value: Box::new(Type::Number),
+        readonly: false,
+    };
+    let indexed = Type::Object {
+        fields: std::collections::BTreeMap::new(),
+        index: Some(signature(Type::String)),
+        more_indexes: Vec::new(),
+    };
+    let more_indexed = Type::Object {
+        fields: std::collections::BTreeMap::new(),
+        index: None,
+        more_indexes: vec![signature(Type::Number)],
+    };
+    // The parts of a view: the literal's members, fields and type, and
+    // the cast's target, check and type.
+    struct View {
+        spread: bool,
+        field: bool,
+        literal_ty: Type,
+        target: Type,
+        check: Option<Box<Type>>,
+        ty: Type,
+    }
+    let view = |parts: View| {
+        move |t: &mut TypedAst| {
+            let key = expr(t, TypedExprKind::String("z".to_string()), Type::String);
+            let one = number(t);
+            let mut members = vec![Of::Computed { key, value: one }];
+            if parts.spread {
+                let source = expr(t, TypedExprKind::Undefined, Type::Undefined);
+                members.push(Of::Spread {
+                    source,
+                    by_name: false,
+                });
+            }
+            let fields = if parts.field {
+                vec![TypedObjectFieldOrigin {
+                    name: ident("z"),
+                    source: Source::Literal(one),
+                    optional: false,
+                    ty: Type::Number,
+                }]
+            } else {
+                Vec::new()
+            };
+            let value = expr(
+                t,
+                TypedExprKind::ObjectLiteral { members, fields },
+                parts.literal_ty,
+            );
+            expr(
+                t,
+                TypedExprKind::Cast {
+                    value,
+                    target_ty: parts.target,
+                    check: parts.check,
+                },
+                parts.ty,
+            )
+        }
+    };
+    let valid = || View {
+        spread: true,
+        field: false,
+        literal_ty: empty.clone(),
+        target: union.clone(),
+        check: None,
+        ty: union.clone(),
+    };
+    assert_eq!(defect_of(view(valid())), "valid");
+    // Of a type parameter, `{ ...t, z: 1 }`'s `T & { z: number }` or `T`.
+    assert_eq!(
+        defect_of(view(View {
+            target: Type::TypeVar("T".to_string()),
+            ty: Type::TypeVar("T".to_string()),
+            ..valid()
+        })),
+        "valid"
+    );
+    const DEFECT: &str = "a cast that is no view of a literal built by name";
+    for (defect, parts) in [
+        (
+            "with a check",
+            View {
+                check: Some(Box::new(union.clone())),
+                ..valid()
+            },
+        ),
+        (
+            "to another type than its own",
+            View {
+                target: Type::TypeVar("T".to_string()),
+                ..valid()
+            },
+        ),
+        (
+            "to an object type, which a literal is of itself",
+            View {
+                target: of_a.clone(),
+                ty: of_a.clone(),
+                ..valid()
+            },
+        ),
+        (
+            "of a literal of a type that names fields",
+            View {
+                literal_ty: of_a,
+                ..valid()
+            },
+        ),
+        (
+            "of a literal of a type with an index signature",
+            View {
+                literal_ty: indexed,
+                ..valid()
+            },
+        ),
+        (
+            "of a literal of a type with more index signatures",
+            View {
+                literal_ty: more_indexed,
+                ..valid()
+            },
+        ),
+        (
+            "of a literal with fields",
+            View {
+                field: true,
+                ..valid()
+            },
+        ),
+        (
+            "of a literal with no spread",
+            View {
+                spread: false,
+                ..valid()
+            },
+        ),
+    ] {
+        assert_eq!(defect_of(view(parts)), DEFECT, "{defect}");
+    }
+}
+
+#[test]
 fn a_refusal_prints_a_type_once() {
     // A refusal names a type by the checker's text, which costs the
     // type's size to print though it is shortened (5.5 s for 20,000

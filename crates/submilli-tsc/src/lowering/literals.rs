@@ -16,14 +16,21 @@
 //!   a spread's field has its origin in the spread (`Spread`, counted
 //!   among the literal's spreads), and an optional field of a source keeps
 //!   an earlier value of its name as its fallback, as JavaScript's
-//!   `{ a: 1, ...{} }` keeps `a: 1`. A source of an object type, or of one
-//!   with `null` or `undefined` (which copies nothing), is spread; one of
-//!   another type (a union of object types, an interface, an array) is
-//!   INT-032's (D-247, D-261).
-//! - **With a computed key**: every property is a `Computed` member, its
-//!   key evaluated before its value (a written name is its string), and a
-//!   spread a `Spread` member; the object is built by name at run time,
-//!   so there are no `fields` (upstream's form of such a literal).
+//!   `{ a: 1, ...{} }` keeps `a: 1`. A source's fields are those of its
+//!   object type (with `null` or `undefined`, which copy nothing, each
+//!   optional), or else TypeScript's spread type of the value alone, an
+//!   object type (an interface's, a host-backed one's, `object`'s and
+//!   `{}`'s of no field, a union's of one object type and values that copy
+//!   nothing: INT-032, D-269). Every own field is copied at run time
+//!   (`by_name: false`, no mask).
+//! - **Built by name**: with a computed key, every property is a
+//!   `Computed` member, its key evaluated before its value (a written name
+//!   is its string), and a spread a `Spread` member; the object is built
+//!   by name at run time, so there are no `fields` (upstream's form of
+//!   such a literal). A literal of no object type, which only a spread
+//!   makes (of a union of object types, a union; of a type parameter's
+//!   value, a generic type), is built so as the type `{}` and viewed as
+//!   the checker's type by a `Cast` with no check (INT-032, D-269).
 //!
 //! An array literal is an `ArrayLiteral` of its elements, a spread a
 //! `Spread` element; of a tuple type it is a `TupleLiteral` of its
@@ -75,13 +82,20 @@ impl Lowerer<'_, '_> {
             .iter()
             .any(|member| matches!(member, Written::Computed { .. }))
         {
-            return self.lower_computed_object(node, written, ty);
+            return self.lower_object_by_name(node, written, ty);
         }
-        let Type::Object { fields, .. } = ty.peel() else {
-            // A spread of a union makes a union (INT-032).
-            let text = self.recorded_text(node);
-            return Err(self.refuse(node, &format!("an object literal of type `{text}`")));
+        // A spread of a union of object types makes a union, of a type
+        // parameter's value or of a generic mapped type's a generic type
+        // (TypeScript's `isGenericObjectType`; an intersection with one is
+        // the parameter's refinement, O-50, or the object part alone): its
+        // fields are found at run time.
+        let generic = self.is_generic_literal(node);
+        let Type::Object { fields, .. } = &ty else {
+            return self.lower_object_by_name(node, written, ty);
         };
+        if generic {
+            return self.lower_object_by_name(node, written, ty);
+        }
         let fields = fields.clone();
         let has_spread = written
             .iter()
@@ -386,10 +400,11 @@ impl Lowerer<'_, '_> {
         Ok(origin)
     }
 
-    /// The source of the spread `...node` of an object literal: its value,
-    /// and the fields it copies with their layout. A value of an object
-    /// type, or of one with `null` and `undefined`, which copy nothing (so
-    /// each of its fields may be absent); any other is INT-032's.
+    /// The source of the spread `...node` of an object literal of an object
+    /// type: its value, and the fields it copies with their layout. Of an
+    /// object type, or of one with `null` and `undefined`, which copy
+    /// nothing (so each of its fields may be absent), that type's fields;
+    /// of any other, its spread type's ([`Self::spread_contribution`]).
     fn lower_spread_source(&mut self, node: Node) -> Step<SpreadSource> {
         let (value, ty) = self.lower_expression(node)?;
         let (fields, nullable) = match ty.peel() {
@@ -401,10 +416,10 @@ impl Lowerer<'_, '_> {
                     .filter(|member| !matches!(member, Type::Null | Type::Undefined));
                 match (objects.next(), objects.next()) {
                     (Some(Type::Object { fields, .. }), None) => (fields.clone(), true),
-                    _ => return Err(self.refuse_spread(node)),
+                    _ => (self.spread_contribution(node)?, false),
                 }
             }
-            _ => return Err(self.refuse_spread(node)),
+            _ => (self.spread_contribution(node)?, false),
         };
         let fields: BTreeMap<String, ObjectField> = fields
             .into_iter()
@@ -428,24 +443,125 @@ impl Lowerer<'_, '_> {
         })
     }
 
+    /// Whether the checker's type of the object literal `node` is generic
+    /// (`isGenericObjectType`: a spread of a value of a type parameter or
+    /// of a generic mapped type, `Partial<T>`, made it so).
+    fn is_generic_literal(&mut self, node: Node) -> bool {
+        match self
+            .checker
+            .typed_facts()
+            .expression(node)
+            .map(|facts| facts.ty)
+        {
+            Some(ty) => self.checker.is_generic_object_type(ty),
+            // A defence: `recorded_type` has read the record.
+            None => false,
+        }
+    }
+
+    /// The fields a spread of the value `node` copies into a literal of an
+    /// object type, as TypeScript types them: the spread type of the value
+    /// alone, `getSpreadType({}, t)` of its type `t` (`checkObjectLiteral`
+    /// spreads `getReducedType(t)`; `getSpreadType` merges a union of one
+    /// object type and values that copy nothing into its partial type, and
+    /// keeps each property `isSpreadableProperty` admits). Its index
+    /// signatures are left out, as of an object type's source. A source
+    /// whose spread type is no object type (a union of object types, a
+    /// type parameter's value) makes a literal of no object type, which is
+    /// built by name ([`Self::lower_object_by_name`]); here it is refused
+    /// as a defence.
+    fn spread_contribution(&mut self, node: Node) -> Step<BTreeMap<String, ObjectField>> {
+        let written = super::expressions::skip_parentheses(self.ast, node);
+        let Some(recorded) = self
+            .checker
+            .typed_facts()
+            .expression(written)
+            .map(|facts| facts.ty)
+        else {
+            return Err(self.refuse_kind(node));
+        };
+        self.checker.begin_query();
+        let reduced = self.checker.get_reduced_type(recorded);
+        let empty = self.checker.empty_object_type;
+        let spread = self.checker.get_spread_type(
+            empty,
+            reduced,
+            crate::prelude::SymbolId::NIL,
+            crate::prelude::ObjectFlags::NONE,
+            false,
+        );
+        // `getSpreadType` builds an anonymous object type, lowered as
+        // itself (a generic one is a refinement, a union a union).
+        match self.lower_type_at(spread, node)? {
+            Type::Object { fields, .. } => Ok(fields),
+            _ => Err(self.refuse_spread(node)),
+        }
+    }
+
     fn refuse_spread(&mut self, node: Node) -> Stop {
         let text = self.recorded_text(node);
         self.refuse(node, &format!("the spread of a value of type `{text}`"))
     }
 
-    /// An object literal with a computed key (see the module
-    /// documentation), of the type `ty` the checker gave it.
-    fn lower_computed_object(
+    /// An object literal built by name (see the module documentation), of
+    /// the type `ty` the checker gave it: one with a computed key, or one
+    /// of no object type, which only a spread makes (of a union of object
+    /// types, a union; of a type parameter's value, a generic type). The
+    /// contract's literal is of an object type, so such a literal is the
+    /// literal built by name of the type `{}` (which names no field: they
+    /// are found at run time), viewed as `ty` by a cast with no check, a
+    /// level above it: the type TypeScript proved the object has.
+    fn lower_object_by_name(
         &mut self,
         node: Node,
         written: Vec<Written>,
         ty: Type,
     ) -> Step<(TypedExprKind, Type)> {
-        // A spread of a union makes a union (INT-032).
-        if !matches!(ty.peel(), Type::Object { .. }) {
+        if matches!(ty, Type::Object { .. }) {
+            let members = self.members_by_name(written)?;
+            return Ok((
+                TypedExprKind::ObjectLiteral {
+                    members,
+                    fields: Vec::new(),
+                },
+                ty,
+            ));
+        }
+        // A defence: TypeScript gives a literal no other type.
+        if !written
+            .iter()
+            .any(|member| matches!(member, Written::Spread(_)))
+        {
             let text = self.recorded_text(node);
             return Err(self.refuse(node, &format!("an object literal of type `{text}`")));
         }
+        let span = self.span(node)?;
+        self.enter(node)?;
+        let built = self.members_by_name(written).and_then(|members| {
+            self.push_expr(
+                TypedExprKind::ObjectLiteral {
+                    members,
+                    fields: Vec::new(),
+                },
+                span,
+                empty_object(),
+            )
+        });
+        self.leave();
+        Ok((
+            TypedExprKind::Cast {
+                value: built?,
+                target_ty: ty.clone(),
+                check: None,
+            },
+            ty,
+        ))
+    }
+
+    /// The members of an object literal built by name: a property is a
+    /// `Computed` member (a written name its string), a spread copies its
+    /// value by name at run time, whatever its type.
+    fn members_by_name(&mut self, written: Vec<Written>) -> Step<Vec<TypedObjectMember>> {
         let mut members = Vec::with_capacity(written.len());
         let mut refused = false;
         for member in written {
@@ -475,9 +591,9 @@ impl Lowerer<'_, '_> {
                     }
                 }
                 Written::Spread(spread) => {
-                    sibling(self.lower_spread_source(spread))?.map(|source| {
+                    sibling(self.lower_expression(spread))?.map(|(source, _)| {
                         TypedObjectMember::Spread {
-                            source: source.value,
+                            source,
                             by_name: false,
                         }
                     })
@@ -491,13 +607,7 @@ impl Lowerer<'_, '_> {
         if refused {
             return Err(Stop::Refused);
         }
-        Ok((
-            TypedExprKind::ObjectLiteral {
-                members,
-                fields: Vec::new(),
-            },
-            ty,
-        ))
+        Ok(members)
     }
 
     /// The computed key `key` of an object literal's property, which names
@@ -672,6 +782,15 @@ struct SpreadSource {
     value: ExprId,
     fields: BTreeMap<String, ObjectField>,
     layout: Type,
+}
+
+/// The object type `{}`, which names no field.
+fn empty_object() -> Type {
+    Type::Object {
+        fields: BTreeMap::new(),
+        index: None,
+        more_indexes: Vec::new(),
+    }
 }
 
 /// How many optional spreads in `origin`'s chain of fallbacks override an
