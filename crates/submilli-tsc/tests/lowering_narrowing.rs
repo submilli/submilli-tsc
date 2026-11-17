@@ -864,7 +864,7 @@ fn a_functions_tree_is_the_same_wherever_the_functions_are_declared() {
     // unfinished loop analysis is the cause, and no program is known
     // whose types TypeScript then keeps the same in every order. The
     // audit of the typed facts and the tests of one order hold the rule.
-    let programs: [&[&str]; 12] = [
+    let programs: [&[&str]; 13] = [
         // Callers before and after their callees; narrowed reads and
         // conditions.
         &[
@@ -960,6 +960,15 @@ fn a_functions_tree_is_the_same_wherever_the_functions_are_declared() {
             "function pick(x: number[] | string, k: \"length\" | 0) {\n  return x[k];\n}\n",
             "function part<T extends { a: number }>(x: T & { e?: number }, y: (number[] & { e?: number }) | string) {\n  return x.a + String(y[0]).length + String(pick(\"ab\", \"length\")).length;\n}\n",
             "function main(): number {\n  return String(pick([1], 0)).length + part({ a: 1 }, [2]);\n}\n",
+        ],
+        // Operators and literal forms (INT-020): return types inferred
+        // from a template, `+` with a string, an assignment used as a
+        // value, updates, `typeof` as a value and the comma, read by
+        // callers before and after.
+        &[
+            "function tag(x: number | string | null) {\n  let n = 0;\n  n += 2;\n  const t = typeof x;\n  return `${t}:${n++}:${x ?? \"z\"}` + 1n;\n}\n",
+            "function count(s: string) {\n  let k: number | null = null;\n  let i = 0;\n  while ((k = s.length) > i) {\n    ++i;\n  }\n  return (tag(k), i);\n}\n",
+            "function main(): number {\n  return tag(1).length + count(tag(null)) + count(\"ab\");\n}\n",
         ],
     ];
     for functions in programs {
@@ -1130,9 +1139,9 @@ fn an_operator_takes_a_read_narrowed_to_never() {
         _ => None,
     });
     assert_eq!(remainder.ty, Type::Never);
-    // An operand of another type than the operator's is still no operand.
-    let source = "function f(x: string): number {\n  return -x;\n}\n";
-    assert!(!messages(source).is_empty());
+    // `-` takes a value of any type TypeScript takes, converting it
+    // (JavaScript's ToNumeric; INT-020).
+    lowered("function f(x: string): number {\n  return -x;\n}\n");
 }
 
 #[test]
@@ -1703,9 +1712,8 @@ fn a_tag_no_value_has_is_false_after_the_operand() {
 }
 
 #[test]
-fn typeof_as_a_value_and_loose_comparisons_of_it_are_not_lowered_yet() {
+fn loose_comparisons_of_typeof_are_not_lowered_yet() {
     for (body, construct) in [
-        ("return typeof x;", "a `TypeOfExpression`"),
         // A tag that is no literal.
         (
             "const t = \"string\" as string;\n  return typeof x === t ? \"a\" : \"b\";",
@@ -1719,10 +1727,6 @@ fn typeof_as_a_value_and_loose_comparisons_of_it_are_not_lowered_yet() {
             "return typeof x != \"string\" ? \"a\" : \"b\";",
             "the operator `!=`",
         ),
-        (
-            "return typeof x < \"string\" ? \"a\" : \"b\";",
-            "a `TypeOfExpression`",
-        ),
     ] {
         let source = format!("function f(x: unknown): string {{\n  {body}\n}}\n");
         assert_eq!(
@@ -1731,12 +1735,19 @@ fn typeof_as_a_value_and_loose_comparisons_of_it_are_not_lowered_yet() {
             "{body}"
         );
     }
-    // A tag held by a name is no literal: the comparison is one of two
-    // values.
-    let source = "function f(x: unknown, t: \"string\" | \"number\"): boolean {\n  return typeof x === t;\n}\n";
-    assert_eq!(
-        messages(source),
-        [not_lowered_message("a `TypeOfExpression`")]
+    // `typeof x` as a value lowers since INT-020 (`lowering_operators.rs`),
+    // and so does its comparison with a tag held by a name, one of two
+    // values, or with another operator.
+    for body in [
+        "return typeof x;",
+        "return typeof x < \"string\" ? \"a\" : \"b\";",
+    ] {
+        lowered(&format!(
+            "function f(x: unknown): string {{\n  {body}\n}}\n"
+        ));
+    }
+    lowered(
+        "function f(x: unknown, t: \"string\" | \"number\"): boolean {\n  return typeof x === t;\n}\n",
     );
 }
 

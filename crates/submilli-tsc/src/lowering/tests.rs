@@ -12,8 +12,8 @@ use submilli_front_end::narrowing::{
     BindingId, CastInfo, CastKind, PathElem, ReferencePath, ScopeId, cast_info_for,
 };
 use submilli_front_end::typed_ast::{
-    FieldNarrowingTest, GlobalKind, TypedArrayElement, TypedExpr, TypedExprKind, TypedFunction,
-    TypedGlobal, TypedParam, TypedStmt, TypedStmtKind, TypeofTagKind,
+    FieldNarrowingTest, GlobalKind, PostfixTarget, TypedArrayElement, TypedExpr, TypedExprKind,
+    TypedFunction, TypedGlobal, TypedParam, TypedStmt, TypedStmtKind, TypeofTagKind,
 };
 use submilli_front_end::{
     ExprId, FileId, GenericParameters, Ident, MangledName, Member, Span, StmtId, Type, TypedAst,
@@ -1654,8 +1654,9 @@ fn each_defect_of_a_narrowed_read_or_a_condition_is_found() {
             "a `typeof` test is no boolean"
         );
     }
-    // A value after an effect is the `false` of a test no value passes.
-    let not_false = "a value after an effect is no `false` of a `typeof` test";
+    // A value after an effect is of its type, or the `false` of a test no
+    // value passes.
+    let not_false = "a value after an effect is not of its type, and no `false` of a `typeof` test";
     for (result_kind, result_ty, ty) in [
         (
             TypedExprKind::Boolean(true),
@@ -1672,11 +1673,6 @@ fn each_defect_of_a_narrowed_read_or_a_condition_is_found() {
             TypedExprKind::Boolean(false),
             Type::BooleanLiteral(false),
             Type::BooleanLiteral(true),
-        ),
-        (
-            TypedExprKind::Boolean(false),
-            Type::BooleanLiteral(false),
-            Type::BooleanLiteral(false),
         ),
     ] {
         assert_eq!(
@@ -2743,15 +2739,15 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
         }),
         "an element's index is not of the kind its receiver reads"
     );
-    // A number after an effect is an element's index only.
+    // A value after an effect is of its type (INT-020).
     assert_eq!(
         defect_of(|t| {
             let effect = number(t);
             let ty = Type::NumberLiteral(submilli_front_end::types::LiteralF64(1.0));
-            let result = expr(t, TypedExprKind::Number(1.0), ty.clone());
+            let result = expr(t, TypedExprKind::Number(1.0), Type::Number);
             expr(t, TypedExprKind::EffectThen { effect, result }, ty)
         }),
-        "a value after an effect is no `false` of a `typeof` test"
+        "a value after an effect is not of its type, and no `false` of a `typeof` test"
     );
     // A field origin of the literal's field's type and optionality.
     assert_eq!(
@@ -6635,4 +6631,422 @@ fn each_defect_of_a_view_of_parts_or_of_a_generic_value_is_found() {
         BOUND
     );
     assert_eq!(viewed(extra.clone(), extra, array, None), BOUND);
+}
+
+/// The prelude's `RegExp`.
+fn regexp() -> Type {
+    Type::InterfaceRef {
+        mangled: prelude("RegExp"),
+        package: submilli_front_end::Package(
+            submilli_front_end::mangle::PRELUDE_PACKAGE.to_string(),
+        ),
+        name: "RegExp".to_string(),
+        args: Vec::new(),
+    }
+}
+
+/// A postfix update of the parameter `p` of type `ty`, its target `target`.
+fn update(t: &mut TypedAst, target: PostfixTarget, ty: Type) -> ExprId {
+    expr(
+        t,
+        TypedExprKind::PostfixUnary {
+            op: submilli_front_end::PostfixOp::Inc,
+            target,
+        },
+        ty,
+    )
+}
+
+fn local_target() -> PostfixTarget {
+    PostfixTarget::Local {
+        ident: ident("p"),
+        boxed: false,
+        target_ty: Type::Number,
+    }
+}
+
+/// `Sequence { const <name> = 1; <written>; } <name>`, whose write is of
+/// `p` by the read `read` of the temporary `reads` (INT-020).
+fn assigned_sequence(t: &mut TypedAst, name_text: &str, reads: &str, write: bool) -> ExprId {
+    let one = number(t);
+    let held = stmt(
+        t,
+        TypedStmtKind::Const {
+            name: ident(name_text),
+            ty: Type::Number,
+            value: one,
+            doc: None,
+        },
+    );
+    let mut stmts = vec![held];
+    if write {
+        let read = expr(
+            t,
+            TypedExprKind::LocalRef {
+                ident: ident(reads),
+                boxed: false,
+            },
+            Type::Number,
+        );
+        stmts.push(stmt(
+            t,
+            TypedStmtKind::AssignLocal {
+                ident: ident("p"),
+                target_ty: Type::Number,
+                value: read,
+                boxed: false,
+                narrowed_shadow_ty: None,
+            },
+        ));
+    }
+    let result = expr(
+        t,
+        TypedExprKind::LocalRef {
+            ident: ident(name_text),
+            boxed: false,
+        },
+        Type::Number,
+    );
+    expr(t, TypedExprKind::Sequence { stmts, result }, Type::Number)
+}
+
+#[test]
+fn the_forms_of_operators_and_literals_are_valid_and_each_defect_found() {
+    use submilli_front_end::typed_ast::Intrinsic;
+    // Valid: an update of a local and of a global, its operand's type kept
+    // by the name's span; a held assignment; a bigint; a regular
+    // expression; `BigInt.fromString`; a value after an effect of its type.
+    let valid = tree(|t| {
+        let local = update(t, local_target(), Type::Number);
+        let global = update(
+            t,
+            PostfixTarget::Global {
+                name: ident("g"),
+                mangled: name("g"),
+                target_ty: Type::Number,
+            },
+            Type::Number,
+        );
+        let held = assigned_sequence(t, "#assigned_0", "#assigned_0", true);
+        let big = expr(
+            t,
+            TypedExprKind::BigInt("12".to_string()),
+            submilli_front_end::types::bigint_literal_type("12"),
+        );
+        let regex = expr(
+            t,
+            TypedExprKind::Regex {
+                source: "a".to_string(),
+                flags: "g".to_string(),
+            },
+            regexp(),
+        );
+        let text = string(t);
+        let parsed = expr(
+            t,
+            TypedExprKind::IntrinsicCall {
+                kind: Intrinsic::BigIntFromString,
+                args: vec![text],
+            },
+            Type::BigInt,
+        );
+        let effect = number(t);
+        let result = number(t);
+        let after = expr(
+            t,
+            TypedExprKind::EffectThen { effect, result },
+            Type::Number,
+        );
+        [local, global, held, big, regex, parsed, after]
+            .into_iter()
+            .map(|value| stmt(t, TypedStmtKind::Expr(value)))
+            .collect()
+    });
+    let mut valid = valid;
+    valid.postfix_operand_types.insert((0, 0, 1), Type::Number);
+    assert_eq!(defect(&valid), "valid");
+    // An update whose operand's type is not kept.
+    let unkept = tree(|t| {
+        let local = update(t, local_target(), Type::Number);
+        vec![stmt(t, TypedStmtKind::Expr(local))]
+    });
+    assert_eq!(defect(&unkept), "a postfix update has no operand type");
+    // An update of a local out of its scope.
+    let mut outside = tree(|t| {
+        let local = update(
+            t,
+            PostfixTarget::Local {
+                ident: ident("q"),
+                boxed: false,
+                target_ty: Type::Number,
+            },
+            Type::Number,
+        );
+        vec![stmt(t, TypedStmtKind::Expr(local))]
+    });
+    outside
+        .postfix_operand_types
+        .insert((0, 0, 1), Type::Number);
+    assert_eq!(defect(&outside), "a local is used outside its scope");
+    // A regular expression of another type than `RegExp`; a bigint of no
+    // sign-free decimal digits.
+    assert_eq!(
+        defect_of_value(|t| expr(
+            t,
+            TypedExprKind::Regex {
+                source: "a".to_string(),
+                flags: String::new(),
+            },
+            Type::String,
+        )),
+        "a regular expression is not of the type `RegExp`"
+    );
+    for digits in ["", "-1", "0x1"] {
+        assert_eq!(
+            defect_of_value(|t| expr(t, TypedExprKind::BigInt(digits.to_string()), Type::BigInt)),
+            "a bigint literal is no sign-free decimal digits",
+            "{digits:?}"
+        );
+    }
+    // A held assignment's write of a local out of its scope.
+    assert_eq!(
+        defect_of_value(|t| {
+            let one = number(t);
+            let held = stmt(
+                t,
+                TypedStmtKind::Const {
+                    name: ident("#assigned_0"),
+                    ty: Type::Number,
+                    value: one,
+                    doc: None,
+                },
+            );
+            let read = expr(
+                t,
+                TypedExprKind::LocalRef {
+                    ident: ident("#assigned_0"),
+                    boxed: false,
+                },
+                Type::Number,
+            );
+            let write = stmt(
+                t,
+                TypedStmtKind::AssignLocal {
+                    ident: ident("q"),
+                    target_ty: Type::Number,
+                    value: read,
+                    boxed: false,
+                    narrowed_shadow_ty: None,
+                },
+            );
+            let result = expr(
+                t,
+                TypedExprKind::LocalRef {
+                    ident: ident("#assigned_0"),
+                    boxed: false,
+                },
+                Type::Number,
+            );
+            expr(
+                t,
+                TypedExprKind::Sequence {
+                    stmts: vec![held, write],
+                    result,
+                },
+                Type::Number,
+            )
+        }),
+        "a local is used outside its scope"
+    );
+    // A held assignment's temporary followed by another statement before
+    // its write; a held write of a global the tree has not.
+    assert_eq!(
+        defect_of_value(|t| {
+            let one = number(t);
+            let held = stmt(
+                t,
+                TypedStmtKind::Const {
+                    name: ident("#assigned_0"),
+                    ty: Type::Number,
+                    value: one,
+                    doc: None,
+                },
+            );
+            // A second held value, whose write follows it: only the
+            // first's is missing.
+            let two = number(t);
+            let other = stmt(
+                t,
+                TypedStmtKind::Const {
+                    name: ident("#assigned_1"),
+                    ty: Type::Number,
+                    value: two,
+                    doc: None,
+                },
+            );
+            let read = expr(
+                t,
+                TypedExprKind::LocalRef {
+                    ident: ident("#assigned_1"),
+                    boxed: false,
+                },
+                Type::Number,
+            );
+            let write = stmt(
+                t,
+                TypedStmtKind::AssignLocal {
+                    ident: ident("p"),
+                    target_ty: Type::Number,
+                    value: read,
+                    boxed: false,
+                    narrowed_shadow_ty: None,
+                },
+            );
+            let result = expr(
+                t,
+                TypedExprKind::LocalRef {
+                    ident: ident("#assigned_1"),
+                    boxed: false,
+                },
+                Type::Number,
+            );
+            expr(
+                t,
+                TypedExprKind::Sequence {
+                    stmts: vec![held, other, write],
+                    result,
+                },
+                Type::Number,
+            )
+        }),
+        "an assignment used as a value writes nothing"
+    );
+    assert_eq!(
+        defect_of_value(|t| {
+            let one = number(t);
+            let held = stmt(
+                t,
+                TypedStmtKind::Const {
+                    name: ident("#assigned_0"),
+                    ty: Type::Number,
+                    value: one,
+                    doc: None,
+                },
+            );
+            let read = expr(
+                t,
+                TypedExprKind::LocalRef {
+                    ident: ident("#assigned_0"),
+                    boxed: false,
+                },
+                Type::Number,
+            );
+            let write = stmt(
+                t,
+                TypedStmtKind::AssignGlobal {
+                    ident: ident("h"),
+                    mangled: name("h"),
+                    target_ty: Type::Number,
+                    value: read,
+                },
+            );
+            let result = expr(
+                t,
+                TypedExprKind::LocalRef {
+                    ident: ident("#assigned_0"),
+                    boxed: false,
+                },
+                Type::Number,
+            );
+            expr(
+                t,
+                TypedExprKind::Sequence {
+                    stmts: vec![held, write],
+                    result,
+                },
+                Type::Number,
+            )
+        }),
+        "a global reference names no global of the tree or of the global scope"
+    );
+    // An operand type kept under the span of no update.
+    let mut kept = tree(|t| {
+        let one = number(t);
+        vec![stmt(t, TypedStmtKind::Expr(one))]
+    });
+    kept.postfix_operand_types.insert((0, 0, 1), Type::Number);
+    assert_eq!(
+        defect(&kept),
+        "a postfix update's operand type is kept under the span of no update of the tree"
+    );
+    // An update of a field, of another type than a number's or a bigint's,
+    // or a non-null assertion.
+    let not_produced = "a postfix update the lowering does not produce";
+    assert_eq!(
+        defect_of_value(|t| {
+            let receiver = number(t);
+            update(
+                t,
+                PostfixTarget::Field {
+                    receiver,
+                    name: ident("a"),
+                    target_ty: Type::Number,
+                },
+                Type::Number,
+            )
+        }),
+        not_produced
+    );
+    assert_eq!(
+        defect_of_value(|t| update(t, local_target(), Type::String)),
+        not_produced
+    );
+    assert_eq!(
+        defect_of_value(|t| expr(
+            t,
+            TypedExprKind::PostfixUnary {
+                op: submilli_front_end::PostfixOp::NonNullAssert,
+                target: local_target(),
+            },
+            Type::Number,
+        )),
+        not_produced
+    );
+    // A held assignment that writes nothing, writes another value, or a
+    // write in a sequence of no assignment's temporary.
+    assert_eq!(
+        defect_of_value(|t| assigned_sequence(t, "#assigned_0", "#assigned_0", false)),
+        "an assignment used as a value writes nothing"
+    );
+    assert_eq!(
+        defect_of_value(|t| {
+            let held = assigned_sequence(t, "#assigned_1", "#assigned_1", false);
+            let _ = held;
+            assigned_sequence(t, "#assigned_0", "#assigned_1", true)
+        }),
+        "an assignment used as a value writes no read of its temporary"
+    );
+    assert_eq!(
+        defect_of_value(|t| assigned_sequence(t, "#typeof_0", "#typeof_0", true)),
+        "a sequence declares no temporary"
+    );
+    // A bigint of a number's type; `BigInt.fromString` of two arguments.
+    assert_eq!(
+        defect_of_value(|t| expr(t, TypedExprKind::BigInt("1".to_string()), Type::Number)),
+        "a bigint literal is not of a bigint's type"
+    );
+    assert_eq!(
+        defect_of_value(|t| {
+            let (a, b) = (string(t), string(t));
+            expr(
+                t,
+                TypedExprKind::IntrinsicCall {
+                    kind: Intrinsic::BigIntFromString,
+                    args: vec![a, b],
+                },
+                Type::BigInt,
+            )
+        }),
+        "a call's arguments do not match its parameters"
+    );
 }

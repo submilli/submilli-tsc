@@ -1629,7 +1629,7 @@ impl<'l> Lowerer<'l, '_> {
 
     /// A temporary of a dispatch, `#<role>_<n>`, at `span`: `#` begins no
     /// name of the source, and `n` counts the script's temporaries.
-    fn temporary(&mut self, role: &str, span: Span) -> Ident {
+    pub(super) fn temporary(&mut self, role: &str, span: Span) -> Ident {
         let name = format!("#{role}_{}", self.dispatch_state.temporaries);
         self.dispatch_state.temporaries = self.dispatch_state.temporaries.saturating_add(1);
         Ident { name, span }

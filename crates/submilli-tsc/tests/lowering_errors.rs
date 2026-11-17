@@ -256,23 +256,23 @@ const CASES: &[(&str, &str, &[&str])] = &[
     ),
     (
         "write_target_left_out",
-        "function f(): number {\n  return 1;\n}\nfunction f(): number {\n  ({ r: /a/ }).r.lastIndex = 0;\n  return 0;\n}\nfunction main(): number {\n  return 0;\n}\n",
+        "function f(): number {\n  return 1;\n}\nfunction f(): number {\n  ({ r: [1] as number[] }).r.length = 0;\n  return 0;\n}\nfunction main(): number {\n  return 0;\n}\n",
         &[],
     ),
     (
         "element_key_searched",
-        "function main(): number {\n  const v = nope[/a/.lastIndex];\n  return 0;\n}\n",
-        &["nope[/a/.lastIndex]"],
+        "function main(): number {\n  const v = nope[(\"a\" as string).length];\n  return 0;\n}\n",
+        &["nope[(\"a\" as string).length]"],
     ),
     (
         "computed_key_searched",
-        "function main(): number {\n  const n: number = { [/a/.source]: nope };\n  return 0;\n}\n",
-        &["{ [/a/.source]: nope }"],
+        "function main(): number {\n  const n: number = { [\"a\" as string]: nope };\n  return 0;\n}\n",
+        &["{ [\"a\" as string]: nope }"],
     ),
     (
         "array_spread_searched",
-        "function main(): number {\n  const n: number = [...[/a/.source], nope];\n  return 0;\n}\n",
-        &["[...[/a/.source], nope]"],
+        "function main(): number {\n  const n: number = [...[\"a\" as string], nope];\n  return 0;\n}\n",
+        &["[...[\"a\" as string], nope]"],
     ),
     (
         "field_write_unresolved",
@@ -498,7 +498,9 @@ const CASES: &[(&str, &str, &[&str])] = &[
     (
         "condition_unresolved",
         "function main(): number {\n  let i = 0;\n  while (missing) {\n    i = i + 1;\n  }\n  if (i > nope) {\n    return 1;\n  }\n  return 0;\n}\n",
-        &["missing", "i > nope"],
+        // (`i > nope` compares a value with the placeholder since
+        // INT-020, which compares any two values TypeScript compares.)
+        &["missing", "nope"],
     ),
     (
         "conditional_and_logical",
@@ -515,7 +517,7 @@ const CASES: &[(&str, &str, &[&str])] = &[
     ),
     (
         "operand_left_out_around",
-        "function main(): number {\n  const n: number = 1;\n  const m: string = n ?? `${1}`.length;\n  const k: string = true || `${1}`.length;\n  return 0;\n}\n",
+        "function main(): number {\n  const n: number = 1;\n  const m: string = n ?? (\"a\" as string).length;\n  const k: string = true || (\"a\" as string).length;\n  return 0;\n}\n",
         &[],
     ),
     (
@@ -610,21 +612,67 @@ const CASES: &[(&str, &str, &[&str])] = &[
         "function f<T extends { a: number }>(g: (a: number) => T & { e?: number }): number {\n  return g(\"x\").a;\n}\nfunction main(): number {\n  return 0;\n}\n",
         &["g(\"x\").a"],
     ),
+    // INT-020's constructs (D-274), each with an error in or beside it.
+    (
+        "template_with_error",
+        "function main(): number {\n  const s = `a${missing}b${1}`;\n  return s.length;\n}\n",
+        &["missing"],
+    ),
+    (
+        "plus_with_error",
+        "function main(): number {\n  const s = \"a\" + missing + 1;\n  return s.length;\n}\n",
+        &["missing"],
+    ),
+    (
+        "compound_with_error",
+        "let g = 1;\nfunction main(): number {\n  let n = 1;\n  n += missing;\n  g -= \"a\";\n  n ??= 2;\n  return n;\n}\n",
+        // A write whose value the checker typed through its error
+        // recovery is of the error type: its statement is the placeholder.
+        &["n += missing;", "g -= \"a\";"],
+    ),
+    (
+        "update_with_error",
+        "function main(): number {\n  let c = \"s\";\n  c++;\n  ++nope;\n  const k = --c;\n  return 0;\n}\n",
+        &[],
+    ),
+    (
+        "assignment_value_with_error",
+        "function main(): number {\n  let n = 1;\n  const v: string = (n = 2);\n  const w = (n = missing);\n  return n;\n}\n",
+        &["(n = 2)", "n = missing"],
+    ),
+    (
+        "comma_void_typeof_with_error",
+        "function main(): number {\n  const w = (missing, 1);\n  void nope;\n  const t = typeof other;\n  return w;\n}\n",
+        &["missing", "nope", "other"],
+    ),
+    (
+        "bigint_regex_with_error",
+        "function main(): number {\n  const b = 1n + 1;\n  const r: number = /a/;\n  const p = BigInt.fromString(1);\n  return 0;\n}\n",
+        &["1n + 1", "/a/", "BigInt.fromString(1)"],
+    ),
+    (
+        "member_write_beside",
+        "function main(): number {\n  const o = { a: 1 };\n  o.a += 1;\n  return missing;\n}\n",
+        &["missing"],
+    ),
 ];
 
 /// The cases with a construct the lowering does not take, whose error
 /// comes beside the checker's: (case, construct).
 const BESIDE: &[(&str, &str)] = &[
     ("call_failed_with_a_closure", "an `ArrowFunction`"),
-    ("operators_not_lowered_beside", "the operator `,`"),
-    ("operators_not_lowered_beside", "a `PrefixUnaryExpression`"),
-    ("operators_not_lowered_beside", "the operator `+=`"),
+    // (The comma, `++n` and `+=` lower since INT-020, beside the
+    // checker's errors in their values.)
     ("operators_not_lowered_beside", "the operator `==`"),
-    ("write_target_left_out", "a `RegularExpressionLiteral`"),
-    ("element_key_searched", "a `RegularExpressionLiteral`"),
-    ("computed_key_searched", "a `RegularExpressionLiteral`"),
-    ("array_spread_searched", "a `RegularExpressionLiteral`"),
+    ("write_target_left_out", "an `AsExpression`"),
+    ("element_key_searched", "an `AsExpression`"),
+    ("computed_key_searched", "an `AsExpression`"),
+    ("array_spread_searched", "an `AsExpression`"),
     ("proto_searched", "a `__proto__` property"),
+    (
+        "member_write_beside",
+        "the operator `+=` on a property or an element",
+    ),
     // (`other.x = 1` lowers since INT-019: its unresolved receiver is the
     // error's placeholder.)
 ];
@@ -838,10 +886,10 @@ fn a_script_with_errors_in_several_functions_gives_every_error_of_each() {
 
 #[test]
 fn a_construct_not_lowered_is_reported_beside_the_errors_never_instead() {
-    // A `for` and a template wait for INT-022 and INT-020: their errors
-    // come beside the checker's, and an error inside the template hides
+    // A `for` and an `as` wait for INT-022 and INT-023: their errors
+    // come beside the checker's, and an error inside the `as` hides
     // neither. Their help says that fixing the errors is not enough.
-    let source = "interface P {\n  x: number;\n}\nfunction main(): number {\n  for (let i = 0; i < 2; i = i + 1) {}\n  const p: string = `${1 - \"a\"}`;\n  return missing;\n}\n";
+    let source = "interface P {\n  x: number;\n}\nfunction main(): number {\n  for (let i = 0; i < 2; i = i + 1) {}\n  const p: number = (1 - \"a\") as number;\n  return missing;\n}\n";
     let checked = check_script(source, FILE).unwrap();
     let found: Vec<(&str, Span)> = checked
         .diagnostics
@@ -861,8 +909,8 @@ fn a_construct_not_lowered_is_reported_beside_the_errors_never_instead() {
                 span_of(source, "for (let i = 0; i < 2; i = i + 1) {}")
             ),
             (
-                "this compiler cannot lower a `TemplateExpression` to the runtime's typed AST yet",
-                span_of(source, "`${1 - \"a\"}`")
+                "this compiler cannot lower an `AsExpression` to the runtime's typed AST yet",
+                span_of(source, "(1 - \"a\") as number")
             ),
         ]
     );
@@ -896,11 +944,11 @@ fn a_syntax_error_is_no_tree() {
 #[test]
 fn a_refused_statement_keeps_nothing_of_what_it_held() {
     // The inner `Math.max` packs its rest arguments, which the tree keeps
-    // by the call's span (`authored_arguments`); the template after it
-    // is refused (INT-020), so the statement is a placeholder, and what
+    // by the call's span (`authored_arguments`); the `as` after it is
+    // refused (INT-023), so the statement is a placeholder, and what
     // was kept of the call goes with it: the validator holds every kept
     // span to an expression of the tree.
-    let source = "function main(): number {\n  const n = Math.max(Math.max(1, 2, 3), `${1}`.length);\n  return 0;\n}\n";
+    let source = "function main(): number {\n  const n = Math.max(Math.max(1, 2, 3), (\"a\" as string).length);\n  return 0;\n}\n";
     let checked = check_script(source, FILE).unwrap();
     let messages: Vec<&str> = checked
         .diagnostics
@@ -909,12 +957,12 @@ fn a_refused_statement_keeps_nothing_of_what_it_held() {
         .collect();
     assert_eq!(
         messages,
-        ["this compiler cannot lower a `TemplateExpression` to the runtime's typed AST yet"]
+        ["this compiler cannot lower an `AsExpression` to the runtime's typed AST yet"]
     );
     assert!(checked.typed_ast.authored_arguments.is_empty());
     let statement = span_of(
         source,
-        "const n = Math.max(Math.max(1, 2, 3), `${1}`.length);",
+        "const n = Math.max(Math.max(1, 2, 3), (\"a\" as string).length);",
     );
     assert_eq!(placeholders(&checked.typed_ast), [statement]);
     // The placeholder stands in the function's body, in the statement's
@@ -974,21 +1022,97 @@ fn a_function_the_lowering_refuses_is_refused_where_it_is_called() {
 
 /// The programs of review round 1, each with its diagnostics.
 const ROUND_1: &[(&str, &[&str])] = &[
+    // Review round 1 (INT-020): a logical assignment whose right operand
+    // TypeScript leaves out is searched as the read it is, in a function
+    // left out; an update in a statement taken back keeps no operand type.
+    (
+        "function g(x): number {\n  let o = { a: 1 };\n  o ||= (function () { return { a: 2 }; })();\n  return o.a;\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &["Parameter 'x' implicitly has an 'any' type."],
+    ),
+    (
+        "let g = 0;\nfunction main(): number {\n  let n = 0;\n  const a = [n++, g++, (\"a\" as string).length];\n  const b: string = [n++, missing];\n  return n;\n}\n",
+        &[
+            "Type 'any[]' is not assignable to type 'string'.",
+            "Cannot find name 'missing'.",
+            "this compiler cannot lower an `AsExpression` to the runtime's typed AST yet",
+        ],
+    ),
+    // Review round 2 (INT-020): `typeof` and `void` of an expression with an
+    // error are searched; the value of a member's write used as a value is
+    // searched as an expression statement's is.
+    (
+        "function main(): number {\n  const t: number = typeof (missing + (\"a\" as string).length);\n  const u: number = void (missing + (\"b\" as string).length);\n  return 0;\n}\n",
+        &[
+            "Type 'string' is not assignable to type 'number'.",
+            "Cannot find name 'missing'.",
+            "Type 'undefined' is not assignable to type 'number'.",
+            "Cannot find name 'missing'.",
+            "this compiler cannot lower an `AsExpression` to the runtime's typed AST yet",
+            "this compiler cannot lower an `AsExpression` to the runtime's typed AST yet",
+        ],
+    ),
+    (
+        "function g(x): number {\n  let o = { a: 1 };\n  o.a += (\"a\" as string).length;\n  const v = (o.a += (\"b\" as string).length);\n  const w = (o.a = (\"c\" as string).length);\n  return 0;\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &[
+            "Parameter 'x' implicitly has an 'any' type.",
+            "this compiler cannot lower the operator `+=` on a property or an element to the runtime's typed AST yet",
+            "this compiler cannot lower an `AsExpression` to the runtime's typed AST yet",
+            "this compiler cannot lower the operator `+=` on a property or an element to the runtime's typed AST yet",
+            "this compiler cannot lower an `AsExpression` to the runtime's typed AST yet",
+            "this compiler cannot lower an assignment to a property or an element used as a value to the runtime's typed AST yet",
+            "this compiler cannot lower an `AsExpression` to the runtime's typed AST yet",
+        ],
+    ),
+    // INT-020's searches under a placeholder: a template's substitutions,
+    // an update of a member, an assignment's value, a member's compound
+    // assignment in a function left out.
+    (
+        "function main(): number {\n  const n: number = `${(\"a\" as string)}${missing}`;\n  return 0;\n}\n",
+        &[
+            "Type 'string' is not assignable to type 'number'.",
+            "Cannot find name 'missing'.",
+            "this compiler cannot lower an `AsExpression` to the runtime's typed AST yet",
+        ],
+    ),
+    (
+        "function main(): number {\n  const o = { a: 1 };\n  const s: string = o[missing]++;\n  return 0;\n}\n",
+        &[
+            "Type 'number' is not assignable to type 'string'.",
+            "Element implicitly has an 'any' type because expression of type 'any' can't be used to index type '{ a: number; }'.",
+            "Cannot find name 'missing'.",
+            "this compiler cannot lower an update of a property or an element to the runtime's typed AST yet",
+        ],
+    ),
+    (
+        "let x = 0;\nfunction main(): number {\n  const s: string = (x = [missing, (\"a\" as string)].length);\n  return 0;\n}\n",
+        &[
+            "Type 'number' is not assignable to type 'string'.",
+            "Cannot find name 'missing'.",
+            "this compiler cannot lower an `AsExpression` to the runtime's typed AST yet",
+        ],
+    ),
+    (
+        "function g(x): number {\n  const o = { a: 1 };\n  o.a += 1;\n  return 0;\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &[
+            "Parameter 'x' implicitly has an 'any' type.",
+            "this compiler cannot lower the operator `+=` on a property or an element to the runtime's typed AST yet",
+        ],
+    ),
     // Review round 4: an expression no error is in, under a placeholder,
     // is walked for its refusals; what a function or interface left out
     // refuses for its syntax is reported.
     (
-        "function take(a: number, b: number): number {\n  return a + b;\n}\nfunction g(u: string | string[]): number {\n  return take(\"a\", `${u}`.length);\n}\nfunction main(): number {\n  return 0;\n}\n",
+        "function take(a: number, b: number): number {\n  return a + b;\n}\nfunction g(u: string | string[]): number {\n  return take(\"a\", (u as string).length);\n}\nfunction main(): number {\n  return 0;\n}\n",
         &[
             "Argument of type 'string' is not assignable to parameter of type 'number'.",
-            "this compiler cannot lower a `TemplateExpression` to the runtime's typed AST yet",
+            "this compiler cannot lower an `AsExpression` to the runtime's typed AST yet",
         ],
     ),
     (
-        "function g(u: string | string[]): number {\n  const s: string = `${u}`.length;\n  return 0;\n}\nfunction main(): number {\n  return 0;\n}\n",
+        "function g(u: string | string[]): number {\n  const s: string = (u as string).length;\n  return 0;\n}\nfunction main(): number {\n  return 0;\n}\n",
         &[
             "Type 'number' is not assignable to type 'string'.",
-            "this compiler cannot lower a `TemplateExpression` to the runtime's typed AST yet",
+            "this compiler cannot lower an `AsExpression` to the runtime's typed AST yet",
         ],
     ),
     (
@@ -1030,8 +1154,8 @@ const ROUND_1: &[(&str, &[&str])] = &[
     (
         "function f(a: number): bigint {\n  return BigInt(a);\n}\nfunction g(b: bigint): boolean {\n  return b < f(\"x\");\n}\nfunction main(): number {\n  return 0;\n}\n",
         &[
+            // (A comparison of bigints lowers since INT-020.)
             "Argument of type 'string' is not assignable to parameter of type 'number'.",
-            "this compiler cannot lower the operator `<` on `bigint` and `bigint` to the runtime's typed AST yet",
         ],
     ),
     (
@@ -1044,13 +1168,13 @@ const ROUND_1: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "function f(): number {\n  return 1;\n}\nfunction f(): number {\n  return `${1}`.length;\n}\nfunction main(): number {\n  missing = `${1}`.length;\n  return f();\n}\n",
+        "function f(): number {\n  return 1;\n}\nfunction f(): number {\n  return (\"a\" as string).length;\n}\nfunction main(): number {\n  missing = (\"a\" as string).length;\n  return f();\n}\n",
         &[
             "Duplicate function implementation.",
             "Duplicate function implementation.",
             "Cannot find name 'missing'.",
-            "this compiler cannot lower a `TemplateExpression` to the runtime's typed AST yet",
-            "this compiler cannot lower a `TemplateExpression` to the runtime's typed AST yet",
+            "this compiler cannot lower an `AsExpression` to the runtime's typed AST yet",
+            "this compiler cannot lower an `AsExpression` to the runtime's typed AST yet",
         ],
     ),
     (
@@ -1124,10 +1248,10 @@ const ROUND_1: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "function main(): number {\n  const s: number = `${1}`;\n  return 0;\n}\n",
+        "function main(): number {\n  const s: number = \"a\" as string;\n  return 0;\n}\n",
         &[
             "Type 'string' is not assignable to type 'number'.",
-            "this compiler cannot lower a `TemplateExpression` to the runtime's typed AST yet",
+            "this compiler cannot lower an `AsExpression` to the runtime's typed AST yet",
         ],
     ),
     (
@@ -1160,8 +1284,8 @@ const ROUND_1: &[(&str, &[&str])] = &[
         &["Expected 1 type arguments, but got 2."],
     ),
     (
-        "let a = Math.max(1, 2), b = `${1}`.length;\nfunction main(): number {\n  return 0;\n}\n",
-        &["this compiler cannot lower a `TemplateExpression` to the runtime's typed AST yet"],
+        "let a = Math.max(1, 2), b = (\"a\" as string).length;\nfunction main(): number {\n  return 0;\n}\n",
+        &["this compiler cannot lower an `AsExpression` to the runtime's typed AST yet"],
     ),
     (
         "let a = Math.max(1, 2), a = 3;\nfunction main(): number {\n  return 0;\n}\n",
@@ -1231,8 +1355,7 @@ fn a_statement_of_several_declarators_is_all_or_nothing() {
     // The first declarator lowers, the second is refused: the statement
     // is a placeholder alone, no global or assignment of the first beside
     // it, and nothing kept of its call (INT-026).
-    let source =
-        "let a = Math.max(1, 2), b = `${1}`.length;\nfunction main(): number {\n  return 0;\n}\n";
+    let source = "let a = Math.max(1, 2), b = (\"a\" as string).length;\nfunction main(): number {\n  return 0;\n}\n";
     let checked = check_script(source, FILE).unwrap();
     let typed_ast = &checked.typed_ast;
     assert!(typed_ast.globals.is_empty());
@@ -1243,7 +1366,7 @@ fn a_statement_of_several_declarators_is_all_or_nothing() {
         placeholders(typed_ast),
         [span_of(
             source,
-            "let a = Math.max(1, 2), b = `${1}`.length;"
+            "let a = Math.max(1, 2), b = (\"a\" as string).length;"
         )]
     );
     // A declarator that reads the one before it still lowers.

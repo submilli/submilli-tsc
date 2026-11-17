@@ -18,8 +18,9 @@
 //! the walk with, D-243) is the `Narrowed` around the plain read
 //! (`narrowing`, INT-030). A field of a type a primitive is a value of,
 //! and a member of a union or of an intersection, is decided by the value
-//! (`dispatch`). A compound assignment of a field or an element is
-//! INT-020's; an optional chain INT-023's.
+//! (`dispatch`). A compound assignment, an update or an assignment used
+//! as a value of a field or an element is INT-034's (D-273); an optional
+//! chain INT-023's.
 
 use submilli_front_end::typed_ast::{Intrinsic, TypedExprKind, TypedStmtKind};
 use submilli_front_end::{ExprId, Ident, Type};

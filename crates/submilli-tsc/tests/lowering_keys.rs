@@ -503,7 +503,7 @@ fn a_type_parameters_element_of_an_erroneous_receiver_is_its_errors() {
 fn a_write_by_a_key_that_may_name_a_member_is_refused_on_every_route_by_index() {
     // `x[k] = 1`, `k: "0" | "length"`: JavaScript writes `length` by its
     // name, which no index is; a read tests the key's name (I-167,
-    // `lowering_member_keys.rs`), a write is INT-020's (I-181): refused on
+    // `lowering_member_keys.rs`), a write is INT-034's (I-181, D-273): refused on
     // the union and the intersection's part alike (review round 1).
     for receiver in [
         "number[] | [number, number]",

@@ -10,7 +10,10 @@
 //! type is not its declared one) is the read behind a `Narrowed`
 //! (`narrowing`, INT-006). `!`, `&&`, `||`, `===` and `!==` take values
 //! of any type; `? :`, `??`, `typeof` beside a tag and `x!` are
-//! `conditions`'.
+//! `conditions`'. Since INT-020 (D-274): every operator on the operands
+//! TypeScript takes, bigint and regular-expression literals, the comma
+//! and `void` (`EffectThen`); a template and `+` typed `string` are
+//! `strings`', the writes of a name `assignments`'.
 
 use submilli_front_end::narrowing::BindingId;
 use submilli_front_end::typed_ast::TypedExprKind;
@@ -128,6 +131,9 @@ impl Lowerer<'_, '_> {
                 | SyntaxKind::TrueKeyword
                 | SyntaxKind::FalseKeyword
                 | SyntaxKind::NullKeyword
+                | SyntaxKind::NoSubstitutionTemplateLiteral
+                | SyntaxKind::BigIntLiteral
+                | SyntaxKind::RegularExpressionLiteral
                 | SyntaxKind::Identifier => None,
                 SyntaxKind::PrefixUnaryExpression => match next.operator(ast) {
                     SyntaxKind::MinusToken
@@ -137,9 +143,20 @@ impl Lowerer<'_, '_> {
                         pending.push((next.operand(ast), true));
                         None
                     }
-                    _ => Some(super::kind_phrase(next.kind(ast))),
+                    _ => self.update_operand(next, &mut pending)?,
                 },
-                SyntaxKind::BinaryExpression => self.binary_operands(next, &mut pending),
+                SyntaxKind::PostfixUnaryExpression => self.update_operand(next, &mut pending)?,
+                SyntaxKind::TemplateExpression => {
+                    for span in next.template_spans(ast).nodes(ast).iter().rev() {
+                        pending.push((span.expression(ast), true));
+                    }
+                    None
+                }
+                SyntaxKind::TypeOfExpression | SyntaxKind::VoidExpression => {
+                    pending.push((next.expression(ast), true));
+                    None
+                }
+                SyntaxKind::BinaryExpression => self.binary_operands(next, &mut pending)?,
                 SyntaxKind::ConditionalExpression => {
                     pending.push((next.when_false(ast), true));
                     pending.push((next.when_true(ast), true));
@@ -272,30 +289,87 @@ impl Lowerer<'_, '_> {
 
     /// The operands of the binary expression `node` that the walk would
     /// lower ([`Self::lower_expression`], [`Self::lower_binary`]), pushed
-    /// on `pending`: the left one alone of an `&&`, `||` or `??` whose
-    /// right one TypeScript leaves out, the operand of a `typeof`
-    /// compared with a tag; or the phrase of an operator it does not take.
-    fn binary_operands(&mut self, node: Node, pending: &mut Vec<(Node, bool)>) -> Option<String> {
+    /// on `pending`: the left one alone of an `&&`, `||` or `??` (or a
+    /// logical assignment) whose right one TypeScript leaves out, the
+    /// operand of a `typeof` compared with a tag, an assignment's target
+    /// that is a name (read by a compound one) and its value; or the
+    /// phrase of an operator it does not take (the refusal of a pattern
+    /// target reported at the target).
+    fn binary_operands(
+        &mut self,
+        node: Node,
+        pending: &mut Vec<(Node, bool)>,
+    ) -> Step<Option<String>> {
         let ast = self.ast;
         if let Some(left) = self.sole_left_operand(node) {
             pending.push((left, true));
-            return None;
+            return Ok(None);
         }
         if let Some(comparison) = self.typeof_comparison(node) {
             pending.push((comparison.operand, true));
-            return None;
+            return Ok(None);
         }
         let token = node.operator_token(ast).kind(ast);
+        if super::assignments::is_assignment(token) {
+            let target = node.left(ast);
+            match super::assignments::target_form(ast, target) {
+                super::assignments::TargetForm::Name => {
+                    pending.push((node.right(ast), true));
+                    pending.push((target, token != SyntaxKind::EqualsToken));
+                    return Ok(None);
+                }
+                // Refused, its value searched as an expression statement's
+                // is: it stays out of the tree until INT-034 lowers it.
+                super::assignments::TargetForm::Member => {
+                    pending.push((node.right(ast), true));
+                    return Ok(Some(
+                        super::assignments::MemberWrite::in_value(token).phrase(),
+                    ));
+                }
+                super::assignments::TargetForm::Other => {
+                    let target = skip_parentheses(ast, target);
+                    self.report_unlowered(target, &super::kind_phrase(target.kind(ast)))?;
+                    return Ok(None);
+                }
+            }
+        }
         if !matches!(
             token,
-            SyntaxKind::QuestionQuestionToken | SyntaxKind::InKeyword
+            SyntaxKind::QuestionQuestionToken | SyntaxKind::InKeyword | SyntaxKind::CommaToken
         ) && binary_op(token).is_none()
         {
-            return Some(format!("the operator `{}`", token_to_string(token)));
+            return Ok(Some(format!("the operator `{}`", token_to_string(token))));
         }
         pending.push((node.right(ast), true));
         pending.push((node.left(ast), true));
-        None
+        Ok(None)
+    }
+
+    /// The operand of the update `node` (`++x`, `x--`) that the walk would
+    /// lower, pushed on `pending`: a name, which it reads and writes; or
+    /// the phrase of the update of a property or an element (INT-034), the
+    /// refusal of another target reported at it.
+    fn update_operand(
+        &mut self,
+        node: Node,
+        pending: &mut Vec<(Node, bool)>,
+    ) -> Step<Option<String>> {
+        let ast = self.ast;
+        let operand = node.operand(ast);
+        match super::assignments::target_form(ast, operand) {
+            super::assignments::TargetForm::Name => {
+                pending.push((operand, true));
+                Ok(None)
+            }
+            super::assignments::TargetForm::Member => {
+                Ok(Some(super::assignments::MemberWrite::Update.phrase()))
+            }
+            super::assignments::TargetForm::Other => {
+                let operand = skip_parentheses(ast, operand);
+                self.report_unlowered(operand, &super::kind_phrase(operand.kind(ast)))?;
+                Ok(None)
+            }
+        }
     }
 
     /// Whether the expression `node` is what the checker typed through
@@ -410,6 +484,26 @@ impl Lowerer<'_, '_> {
                 (TypedExprKind::Boolean(value), self.recorded_type(node)?)
             }
             SyntaxKind::NullKeyword => (TypedExprKind::Null, self.recorded_type(node)?),
+            // A template without substitutions is its text (INT-020).
+            SyntaxKind::NoSubstitutionTemplateLiteral => {
+                let value = literal_text(node.text(ast));
+                (TypedExprKind::String(value), self.recorded_type(node)?)
+            }
+            SyntaxKind::BigIntLiteral => {
+                let digits = self.bigint_digits(node)?;
+                (TypedExprKind::BigInt(digits), self.recorded_type(node)?)
+            }
+            SyntaxKind::RegularExpressionLiteral => {
+                let (source, flags) = regular_expression_parts(node.text(ast));
+                (
+                    TypedExprKind::Regex { source, flags },
+                    self.recorded_type(node)?,
+                )
+            }
+            SyntaxKind::TemplateExpression => self.lower_template(node)?,
+            SyntaxKind::TypeOfExpression => self.lower_typeof_value(node)?,
+            SyntaxKind::VoidExpression => self.lower_void(node)?,
+            SyntaxKind::PostfixUnaryExpression => self.lower_postfix_update(node)?,
             SyntaxKind::Identifier if self.is_undefined(node) => {
                 (TypedExprKind::Undefined, self.recorded_type(node)?)
             }
@@ -523,7 +617,7 @@ impl Lowerer<'_, '_> {
     /// The symbol the identifier `node` resolved to, when the script
     /// neither binds it nor refused its declaration: a name of the global
     /// scope, or of a declaration the subset has no binding for.
-    fn unbound_symbol(&self, node: Node) -> Option<SymbolId> {
+    pub(super) fn unbound_symbol(&self, node: Node) -> Option<SymbolId> {
         let symbol = self
             .checker
             .typed_facts()
@@ -532,8 +626,11 @@ impl Lowerer<'_, '_> {
         (!self.is_refused(symbol) && self.binding(symbol).is_none()).then_some(symbol)
     }
 
-    /// `-`, `+`, `~` on a number, and `!` on a value of any type, whose
-    /// truth is JavaScript's.
+    /// `-`, `~`, `+` and `!` on a value of any type TypeScript takes
+    /// (INT-020): `-` and `~` convert it to a number or a bigint
+    /// (JavaScript's ToNumeric), `+` to a number (ToNumber; TypeScript
+    /// rejects a bigint, TS2736), and its truth is JavaScript's. `++x` and
+    /// `--x` are a write of `x` (`assignments`).
     fn lower_prefix_unary(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
         let op = match node.operator(ast) {
@@ -541,26 +638,89 @@ impl Lowerer<'_, '_> {
             SyntaxKind::PlusToken => UnOp::Pos,
             SyntaxKind::TildeToken => UnOp::BitNot,
             SyntaxKind::ExclamationToken => UnOp::Not,
-            // `++` and `--` wait for INT-020, whatever the operand.
-            _ => return Err(self.refuse_syntax_kind(node)),
+            _ => return self.lower_prefix_update(node),
         };
         let operand_node = node.operand(ast);
-        let (operand, operand_ty) = self.lower_expression(operand_node)?;
-        let operand_ty = self.read_type(operand_node, operand_ty)?;
-        let admitted = match op {
-            UnOp::Not => true,
-            _ => is_operand_of(&operand_ty, &Type::Number),
-        };
-        if !admitted {
-            let construct = format!(
-                "the operator `{}` on `{}`",
-                token_to_string(node.operator(ast)),
-                self.recorded_text(operand_node)
-            );
-            return Err(self.refuse(node, &construct));
-        }
+        let (operand, _) = self.lower_expression(operand_node)?;
         let ty = self.recorded_type(node)?;
         Ok((TypedExprKind::Unary { op, operand }, ty))
+    }
+
+    /// `++x` or `--x` (row `prefix-update`): the write of a name
+    /// (`assignments`); of a property or an element, INT-034's.
+    fn lower_prefix_update(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
+        let ast = self.ast;
+        if !matches!(
+            node.operator(ast),
+            SyntaxKind::PlusPlusToken | SyntaxKind::MinusMinusToken
+        ) {
+            // A defence: the parser makes no other prefix operator.
+            return Err(self.refuse_syntax_kind(node));
+        }
+        if let Some(write) = self.name_write(node) {
+            return self.lower_write_value_sequence(write);
+        }
+        let operand = node.operand(ast);
+        match super::assignments::target_form(ast, operand) {
+            super::assignments::TargetForm::Member => {
+                Err(self.refuse_syntax(node, &super::assignments::MemberWrite::Update.phrase()))
+            }
+            _ => Err(self.refuse_syntax_kind(skip_parentheses(ast, operand))),
+        }
+    }
+
+    /// `void x`: `undefined` after the operand (`EffectThen`, upstream's
+    /// `infer_void`), of the checker's type of it.
+    fn lower_void(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
+        let (effect, _) = self.lower_expression(node.expression(self.ast))?;
+        let span = self.span(node)?;
+        let ty = self.recorded_type(node)?;
+        self.enter(node)?;
+        let result = self.push_expr(TypedExprKind::Undefined, span, Type::Undefined);
+        self.leave();
+        Ok((
+            TypedExprKind::EffectThen {
+                effect,
+                result: result?,
+            },
+            ty,
+        ))
+    }
+
+    /// `a, b`: `b` after `a` (`EffectThen`), of `b`'s type, which is
+    /// TypeScript's of the comma (row `comma`, the operator's O-53: no
+    /// contract row, CD-007).
+    fn lower_comma(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
+        let ast = self.ast;
+        let effect = super::statements::sibling(self.lower_expression(node.left(ast)))?;
+        let result = super::statements::sibling(self.lower_expression(node.right(ast)))?;
+        let (Some((effect, _)), Some((result, ty))) = (effect, result) else {
+            return Err(super::script::Stop::Refused);
+        };
+        Ok((TypedExprKind::EffectThen { effect, result }, ty))
+    }
+
+    /// The decimal digits of the bigint literal `node`, from the literal
+    /// type the checker gave it (a literal of another base is its value's
+    /// decimal digits; the contract's `BigInt` has no sign).
+    fn bigint_digits(&mut self, node: Node) -> Step<String> {
+        let Some(facts) = self.checker.typed_facts().expression(node).copied() else {
+            return Err(self.refuse_kind(node));
+        };
+        match &self.checker.ty(facts.ty).data {
+            TypeData::Literal(literal) => match &literal.value {
+                // The checker keeps zero's as no digits.
+                Some(LiteralValue::PseudoBigInt(value)) if !value.negative => {
+                    Ok(if value.base10_value.is_empty() {
+                        "0".to_string()
+                    } else {
+                        value.base10_value.clone()
+                    })
+                }
+                _ => Err(self.refuse_kind(node)),
+            },
+            _ => Err(self.refuse_kind(node)),
+        }
     }
 
     /// The type TypeScript reads the operand `node` as, whose expression
@@ -605,12 +765,14 @@ impl Lowerer<'_, '_> {
     }
 
     /// The operators of the subset: arithmetic and bitwise ones on
-    /// numbers, comparisons on numbers and on strings, and, on values of
+    /// numbers and on bigints, comparisons on numbers, bigints and
+    /// strings, the comma, an assignment of a name used as a value
+    /// (`assignments`), and, on values of
     /// any type, `===`, `!==`, `&&`, `||` and `??` (`conditions`; one of
     /// the last three whose right operand TypeScript leaves out of its
     /// type is its left operand, and never reaches here:
-    /// [`Self::lower_expression`]). `+` is
-    /// on numbers only (on strings it is INT-020's concatenation); `==`
+    /// [`Self::lower_expression`]). `+` that TypeScript types `string` is
+    /// a concatenation (`strings`); `==`
     /// and `!=` wait for the operator's rows `eq-null` and
     /// `loose-eq-as-strict` (PRF-003). `%` is the runtime's remainder,
     /// which differs from JavaScript's at edge values (row
@@ -627,6 +789,15 @@ impl Lowerer<'_, '_> {
         if token == SyntaxKind::InKeyword {
             return self.lower_in(node);
         }
+        if token == SyntaxKind::CommaToken {
+            return self.lower_comma(node);
+        }
+        if super::assignments::is_assignment(token) {
+            return self.lower_assignment_value(node, token);
+        }
+        if token == SyntaxKind::PlusToken && self.is_concatenation(node) {
+            return self.lower_concatenation(node);
+        }
         let Some((op, operands)) = binary_op(token) else {
             // An operator the lowering does not take, whatever its
             // operands: refused for its syntax.
@@ -640,10 +811,19 @@ impl Lowerer<'_, '_> {
         let right_ty = self.read_type(right, right_ty)?;
         let both = |base: &Type| is_operand_of(&left_ty, base) && is_operand_of(&right_ty, base);
         let admitted = match operands {
-            Operands::Numbers => both(&Type::Number),
-            Operands::Comparable => both(&Type::Number) || both(&Type::String),
-            // A value of any type has a truth, and the pin checks that
-            // the two sides of an equality are comparable.
+            // A `+` the checker did not type `string` with a string operand
+            // is one beside the pin's silent `never` (an unfinished loop
+            // analysis), which types the operator `never`: the operator on
+            // the operands TypeScript reads, as on numbers.
+            Operands::Numbers => {
+                both(&Type::Number)
+                    || both(&Type::BigInt)
+                    || (op == BinOp::Add && both(&Type::String))
+            }
+            // A value of any type has a truth; the pin checks that the two
+            // sides of an equality, and of a comparison, are comparable (a
+            // comparison of any two values TypeScript compares is
+            // JavaScript's, which converts them as it compares; INT-020).
             Operands::Any => true,
         };
         if !admitted {
@@ -830,48 +1010,26 @@ impl Lowerer<'_, '_> {
         Ok((assigned, self.ident(node)?))
     }
 
-    /// The compound assignment `node` (`x %= y`, the operator `op` on
-    /// numbers) in the contract's shape: an assignment of `x op y`, whose
-    /// left operand reads the target (upstream's `infer_compound_assign`
-    /// builds the same). Its target, the target's name and the value.
-    pub(super) fn lower_compound_assignment(
+    /// An assignment used as a value, `node`, of the operator `token`: of
+    /// a name, the `Sequence` that holds and writes its value
+    /// (`assignments`); of a property or an element, INT-034's (D-273); of
+    /// a pattern, INT-022's.
+    fn lower_assignment_value(
         &mut self,
         node: Node,
-        op: BinOp,
-    ) -> Step<(Assigned, Ident, ExprId)> {
-        // The value is a level of the tree, as the binary it is.
-        self.enter(node)?;
-        let lowered = self.lower_compound_value(node, op);
-        self.leave();
-        lowered
-    }
-
-    fn lower_compound_value(&mut self, node: Node, op: BinOp) -> Step<(Assigned, Ident, ExprId)> {
-        // A target in parentheses is the target (`(x) %= 2`).
-        let target = skip_parentheses(self.ast, node.left(self.ast));
-        let (assigned, ident) = self.assignment_target(target)?;
-        // The target's read, which the checker narrows as any read.
-        let (lhs, read_ty) = self.lower_expression(target)?;
-        let right = node.right(self.ast);
-        let (rhs, right_ty) = self.lower_expression(right)?;
-        let right_ty = self.read_type(right, right_ty)?;
-        let target_ty = self.read_type(target, read_ty)?;
-        // A defence: the pin rejects `%=` of operands other than numbers
-        // and bigints (TS2362, TS2363), and a bigint's type is refused at
-        // its declaration.
-        if !is_operand_of(&target_ty, &Type::Number) || !is_operand_of(&right_ty, &Type::Number) {
-            let construct = format!(
-                "the operator `{}` on `{}` and `{}`",
-                token_to_string(node.operator_token(self.ast).kind(self.ast)),
-                self.recorded_text(target),
-                self.recorded_text(right)
-            );
-            return Err(self.refuse(node, &construct));
+        token: SyntaxKind,
+    ) -> Step<(TypedExprKind, Type)> {
+        if let Some(write) = self.name_write(node) {
+            return self.lower_write_value_sequence(write);
         }
-        let ty = self.recorded_type(node)?;
-        let span = self.span(node)?;
-        let value = self.push_expr(TypedExprKind::Binary { op, lhs, rhs }, span, ty)?;
-        Ok((assigned, ident, value))
+        let target = node.left(self.ast);
+        match super::assignments::target_form(self.ast, target) {
+            super::assignments::TargetForm::Member => Err(self.refuse_syntax(
+                node,
+                &super::assignments::MemberWrite::in_value(token).phrase(),
+            )),
+            _ => Err(self.refuse_syntax_kind(skip_parentheses(self.ast, target))),
+        }
     }
 
     /// The checker's text of the type it recorded for `node` (in
@@ -919,16 +1077,16 @@ enum Callee {
 /// The operands an operator of the subset takes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Operands {
-    /// Arithmetic and bitwise operators: two numbers.
+    /// Arithmetic and bitwise operators: two numbers or two bigints (or a
+    /// string beside the pin's silent `never`, for `+`).
     Numbers,
-    /// `<`, `>`, `<=`, `>=`: two numbers or two strings.
-    Comparable,
-    /// `&&`, `||`, `===`, `!==`: two values of any type.
+    /// `<`, `>`, `<=`, `>=`, `&&`, `||`, `===`, `!==`: two values of any
+    /// type TypeScript takes.
     Any,
 }
 
 fn binary_op(token: SyntaxKind) -> Option<(BinOp, Operands)> {
-    use Operands::{Any, Comparable, Numbers};
+    use Operands::{Any, Numbers};
     Some(match token {
         SyntaxKind::PlusToken => (BinOp::Add, Numbers),
         SyntaxKind::MinusToken => (BinOp::Sub, Numbers),
@@ -942,10 +1100,10 @@ fn binary_op(token: SyntaxKind) -> Option<(BinOp, Operands)> {
         SyntaxKind::LessThanLessThanToken => (BinOp::Shl, Numbers),
         SyntaxKind::GreaterThanGreaterThanToken => (BinOp::Shr, Numbers),
         SyntaxKind::GreaterThanGreaterThanGreaterThanToken => (BinOp::UnsignedShr, Numbers),
-        SyntaxKind::LessThanToken => (BinOp::Lt, Comparable),
-        SyntaxKind::GreaterThanToken => (BinOp::Gt, Comparable),
-        SyntaxKind::LessThanEqualsToken => (BinOp::Le, Comparable),
-        SyntaxKind::GreaterThanEqualsToken => (BinOp::Ge, Comparable),
+        SyntaxKind::LessThanToken => (BinOp::Lt, Any),
+        SyntaxKind::GreaterThanToken => (BinOp::Gt, Any),
+        SyntaxKind::LessThanEqualsToken => (BinOp::Le, Any),
+        SyntaxKind::GreaterThanEqualsToken => (BinOp::Ge, Any),
         SyntaxKind::EqualsEqualsEqualsToken => (BinOp::Eq, Any),
         SyntaxKind::ExclamationEqualsEqualsToken => (BinOp::NotEq, Any),
         SyntaxKind::AmpersandAmpersandToken => (BinOp::And, Any),
@@ -986,8 +1144,20 @@ fn operand_reading(ty: &Type) -> Type {
 /// number or a string): a value of `base` or of one of its literals, or
 /// of `never`, which no value is (a read after every member of its type
 /// was ruled out), so that the pin types the operator as on `base`.
-fn is_operand_of(ty: &Type, base: &Type) -> bool {
+pub(super) fn is_operand_of(ty: &Type, base: &Type) -> bool {
     matches!(ty, Type::Never) || ty.widen_literal() == *base
+}
+
+/// The pattern and the flags of the regular expression literal whose text
+/// is `text` (`/pattern/flags`): the pattern between the slashes, which
+/// the contract carries as written (D-086).
+fn regular_expression_parts(text: &str) -> (String, String) {
+    let text = crate::sources::text_of(text);
+    let body = text.strip_prefix('/').unwrap_or(&text);
+    match body.rsplit_once('/') {
+        Some((source, flags)) => (source.to_string(), flags.to_string()),
+        None => (body.to_string(), String::new()),
+    }
 }
 
 /// `node` without the parentheses around it.

@@ -2461,7 +2461,7 @@ INT-030.
 - Done by INT-033 (D-270): the receiver held, the key by its name, the
   name tested and the member or the element read, on every route by index
   (parity 292); a key of a method is refused for INT-021; a write by such a
-  key is I-181's (INT-020), a key of no literals beside an index signature
+  key is I-181's (INT-034, D-273), a key of no literals beside an index signature
   I-185's (INT-024).
 
 ## I-168 — An element of a union whose objects read elements in two ways
@@ -2733,8 +2733,9 @@ INT-030.
   the key's name in an expression (INT-033, D-270); a write needs the two
   writes (`AssignField`, `AssignIndex`) chosen by the test, a statement the
   tree holds in no `Sequence` the lowering builds.
-- Owner: INT-020 (the assignments on every target, an assignment as a
-  value), which builds the statement forms of a write in an expression.
+- Owner: INT-034 (the writes of members and elements in an expression,
+  split from INT-020 by D-273), which builds the statement forms of a
+  write in an expression.
 
 ## I-182 — Upstream note: an array passed at a type parameter refined by an object type
 
@@ -2848,3 +2849,119 @@ INT-030.
 - Owner: INT-024 (the run-time test of a value's interface, by which a
   group's values are told apart and each viewed as its own), or a view of
   such a group the validator admits.
+
+## I-188 — Upstream note: `+` of a string and a value that may be an object
+
+- Program: `interface V { valueOf(): number; } function one(): number {
+  return 1; } const v: V = { valueOf: one }; "b" + v`, and `"c" + o` of
+  an object, `"d" + xs` of an array, `"e" + u` of an `unknown`, `s += v`
+  (found by INT-020's behavior review, round 1, 2026-11-17, through
+  upstream's back end at `3f7ba121`; the base refused `+` with a string).
+- JavaScript: `b1`, `c[object Object]`, `d1,2`, `e3`, `a1`: `+` converts
+  an operand by ToPrimitive (default hint), which runs an own `valueOf`
+  (and a Temporal object's, which throws), then ToString.
+- The tree (D-275): `Binary { Add }` of the string and the unconverted
+  operand, where its type may hold an object; a primitive operand is
+  converted by `IntrinsicCall(ToString)`, which ToPrimitive leaves equal.
+  (INT-020's first candidate converted every operand by ToString, which
+  gave `b[object Object]` for `v`: the review's major.)
+- The back end: the module does not load (`type mismatch: expected (ref
+  $type), found (ref $type)`, or `found (ref null $type)`).
+- Proposed fix (a runtime change): compile `+` of a string and any value
+  as JavaScript's addition (ToPrimitive of each operand, then
+  concatenation where either is a string).
+- Upstream issue: SUB-2376. Records: row `plus-object-operand` (§12);
+  parity script `tests/lowering/320_plus_of_a_string_and_an_object.ts`,
+  in the ledger.
+
+## I-189 — An update of a value that may be a number or a bigint
+
+- Program: `function f(x: number | bigint): number | bigint { x++; return
+  x; }` (found by INT-020, 2026-11-17).
+- TypeScript: accepted (`getUnaryResultType`: `number | bigint`);
+  JavaScript adds one of the value's kind.
+- Ours: STC0025 "the operator `++` on a value of type `number | bigint`":
+  the one an update adds is of one kind, chosen by TypeScript's type of
+  the result; a value of both needs the value's kind decided at run time
+  (`typeof`, as a dispatch decides a member).
+- Owner: INT-034 (the updates of every target).
+
+## I-190 — Upstream note: a comparison of two values of different kinds
+
+- Programs: `id(1) < id(2n)`, `id(3n) > id(2)` (a number and a bigint),
+  `u < s` of a `string | number` and a `string`, `id(false) < id(true)`
+  (booleans), `id([1]) < id([2])` (arrays), `a < b` of two objects with an
+  own `valueOf` (INT-020's review, round 2), with `function id<T>(x: T): T`
+  (found by INT-020, 2026-11-17, through upstream's back end at
+  `3f7ba121`; the base refused them).
+- JavaScript: `true` for each (the abstract relational comparison: two
+  strings compare as strings, any other pair as numbers or bigints after
+  ToPrimitive and ToNumeric).
+- The back end: the module does not load (`type mismatch: expected f64,
+  found (ref $type)`, or `found i32`). Two numbers, two strings and two
+  bigints compare.
+- Proposed fix (a runtime change): compile the comparison of operands that
+  are not both numbers, both strings or both bigints by JavaScript's
+  conversions.
+- Upstream issue: SUB-2374. Records: row `mixed-comparisons` (§12);
+  parity script `tests/lowering/315_comparisons_of_other_values.ts`, in the
+  ledger.
+
+## I-191 — Upstream note: unary `+` and `-` of a value that is no number
+
+- Programs: `+id(true)`, `-id("3")`, `-id(true)`, and (INT-020's
+  behavior review, round 1) `+id([5])`, `+id({})`, `-id([])`, `-u` of a
+  `string | number`, `-n` of a `number | bigint`, `-a` of an object with
+  an own `valueOf` (round 2) (found by INT-020,
+  2026-11-17, through upstream's back end at `3f7ba121`; the base refused
+  them).
+- JavaScript: `1`, `-3`, `-1`, `5`, `NaN`, `-0`, `-4`, `-3n`, `-1`
+  (ToNumber, ToNumeric of the operand).
+- The back end: the module does not load (`type mismatch: expected f64,
+  found i32`, or `found (ref $type)`). `+` and `~` of a string run.
+- Proposed fix (a runtime change): convert the operand of `+` and `-` as
+  JavaScript does, as `+` and `~` of a string already do.
+- Upstream issue: SUB-2375. Records: row `unary-conversions` (§12);
+  parity script `tests/lowering/316_unary_conversions_of_other_values.ts`,
+  in the ledger.
+
+## I-192 — Upstream note: a template typed as a template literal type
+
+- Programs: `function f(c: "a" | "", n: number): string { const k = c ||
+  `<${n}>`; return k; }`, and `const t: `k${number}` = `k${id(3)}``
+  (found by INT-020's differential fuzz, 2026-11-17, through upstream's
+  back end at `3f7ba121`; the base refused templates).
+- JavaScript: `<2>`, `k3`.
+- The tree: the template's concatenation (`Binary { Add }`) of TypeScript's
+  type of the template, the template literal type `` `<${number}>`
+  `` in a place of a literal union or of a template literal type.
+- The back end: codegen fails, "typechecker rejects `+` for TemplateLiteral
+  { … }": it takes `+` of a number's, a string's or a bigint's type only
+  (a string literal type, `` `k${3}` ``, widens to `string` and runs).
+- Proposed fix (a runtime change): codegen takes `+` of a string-shaped
+  type (a template literal type, a string mapping) as a string
+  concatenation.
+- Upstream issue: SUB-2378. Records: row `template-literal-concatenation`
+  (§12); parity script `tests/lowering/321_template_of_a_template_literal_type.ts`,
+  in the ledger. The fuzz generator's templates sit in `String(…)`, where
+  they have no literal context.
+
+## I-193 — Arithmetic on a type parameter's value
+
+- Programs: `function f<T extends number>(t: T): number { return t * 2; }`,
+  `function b<T extends bigint>(t: T): bigint { return t + 1n; }`,
+  `function c<T extends number>(t: T): number { let n = 1; n += t; return
+  n; }` (found by INT-020's behavior review, round 2, 2026-11-17; the base
+  refuses the first the same way).
+- TypeScript: accepted, of type `number` (`bigint`), the operands read
+  through their constraints (`checkBinaryLikeExpression`); JavaScript `6`,
+  `3n`, `2`.
+- Ours: STC0025 "the operator `*` on `T` and `2`" (and `+`, `+=`). A
+  lowering by the checker's result type (`Binary` of the value as it is)
+  was tried in review: the back end loads only a shift of such a value
+  (`t << 2`); the others need the value viewed through its bound, as a
+  member read through a bound is (`refined_by_bound`), which the
+  validator admits for a receiver only. `++`/`--` and unary `-` of such a
+  value lower and run.
+- Owner: INT-021 (generic functions' bodies and values: the view of a type
+  parameter's value as its bound where an operator takes it).

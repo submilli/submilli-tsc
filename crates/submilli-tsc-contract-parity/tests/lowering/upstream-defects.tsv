@@ -76,3 +76,7 @@ callers/a method of an interface an array carries	SUB-1832	throws	cast failure	(
 297_match_array_element_through_a_bound.ts	SUB-2296	throws	TypeError: type mismatch: expected string, got number	(nothing)
 299_and_of_a_number_narrowed_type_parameter.ts	SUB-2363	codegen	value representation does not fit the recorded slot
 300_union_of_tuple_part_lengths.ts	SUB-2341	throws	cast failure	(nothing)
+315_comparisons_of_other_values.ts	SUB-2374	load	type mismatch: expected f64, found (ref $type)
+316_unary_conversions_of_other_values.ts	SUB-2375	load	type mismatch: expected f64, found i32
+320_plus_of_a_string_and_an_object.ts	SUB-2376	load	type mismatch: expected (ref $type)
+321_template_of_a_template_literal_type.ts	SUB-2378	codegen	typechecker rejects `+` for TemplateLiteral

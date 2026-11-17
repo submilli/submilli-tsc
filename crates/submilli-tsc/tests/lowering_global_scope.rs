@@ -1422,30 +1422,30 @@ const GUARDS: [(&str, &str, &str); 43] = [
     ),
     // An argument refused is the call's one error.
     (
-        "console.log(`a`);\n",
-        "`a`",
-        "a `NoSubstitutionTemplateLiteral`",
+        "console.log(\"a\" as string);\n",
+        "\"a\" as string",
+        "an `AsExpression`",
     ),
     (
-        "const n = Math.max(1, /a/.lastIndex);\n",
-        "/a/",
-        "a `RegularExpressionLiteral`",
+        "const n = Math.max(1, [1].length as number);\n",
+        "[1].length as number",
+        "an `AsExpression`",
     ),
     (
-        "const n = parseInt(`1`);\n",
-        "`1`",
-        "a `NoSubstitutionTemplateLiteral`",
+        "const n = parseInt(\"1\" as string);\n",
+        "\"1\" as string",
+        "an `AsExpression`",
     ),
     (
-        "function id<T>(x: T): T {\n  return x;\n}\nconst n = id(`1`);\n",
-        "`1`",
-        "a `NoSubstitutionTemplateLiteral`",
+        "function id<T>(x: T): T {\n  return x;\n}\nconst n = id(\"1\" as string);\n",
+        "\"1\" as string",
+        "an `AsExpression`",
     ),
     // A receiver refused is the member's one error.
     (
-        "const n = `a`.length;\n",
-        "`a`",
-        "a `NoSubstitutionTemplateLiteral`",
+        "const n = (\"a\" as string).length;\n",
+        "\"a\" as string",
+        "an `AsExpression`",
     ),
 ];
 
@@ -4372,17 +4372,29 @@ fn a_callers_signatures_are_apart_from_its_methods_of_their_names() {
 #[test]
 fn big_int_from_string_is_the_back_ends_intrinsic_not_a_method() {
     // The prelude declares `BigInt.fromString` as a method since SUB-2202,
-    // but the back end has no host function of its name (upstream's
-    // `Intrinsic::BigIntFromString`): refused, as before the re-pin
-    // (INT-020).
+    // but the back end has no host function of its name: its call is
+    // upstream's `Intrinsic::BigIntFromString` (INT-020), after nothing
+    // of the global `BigInt`.
     let source = "const b = BigInt.fromString(\"1\");\n";
-    assert_eq!(
-        refused(source),
-        [not_lowered(
-            source,
-            "BigInt.fromString(\"1\")",
-            "a call of `BigInt.fromString`"
-        )]
+    let typed_ast = lowered(source);
+    let intrinsics: Vec<&TypedExprKind> = expressions(&typed_ast)
+        .into_iter()
+        .map(|expr| &expr.kind)
+        .filter(|kind| {
+            matches!(
+                kind,
+                TypedExprKind::IntrinsicCall {
+                    kind: Intrinsic::BigIntFromString,
+                    ..
+                }
+            )
+        })
+        .collect();
+    assert_eq!(intrinsics.len(), 1);
+    assert!(
+        !expressions(&typed_ast)
+            .iter()
+            .any(|expr| matches!(expr.kind, TypedExprKind::EffectThen { .. }))
     );
 }
 
@@ -4468,8 +4480,9 @@ fn an_index_signature_whose_key_holds_a_generic_function_type_is_left_out_of_the
 fn only_the_preludes_from_string_is_the_intrinsic() {
     // A method named `fromString` of any other interface is a method; a
     // script's interface that extends `BigIntConstructor` reaches the
-    // prelude's, refused as `BigInt.fromString` is (it lowered at the base
-    // as the script interface's method, round 2).
+    // prelude's, the intrinsic as `BigInt.fromString` is (INT-020), after
+    // its receiver, which JavaScript evaluates (it lowered at INT-029's
+    // base as the script interface's method, round 2).
     let source = "interface Parse {\n  fromString(s: string): number;\n}\nfunction f(p: Parse): number {\n  return p.fromString(\"1\");\n}\n";
     let typed_ast = lowered(source);
     let calls: Vec<(&str, &str)> = expressions(&typed_ast)
@@ -4483,12 +4496,23 @@ fn only_the_preludes_from_string_is_the_intrinsic() {
         .collect();
     assert_eq!(calls, [("main#Parse", "fromString")]);
     let source = "interface MyB extends BigIntConstructor {}\nfunction conv(b: MyB): bigint {\n  return b.fromString(\"12\");\n}\n";
-    assert_eq!(
-        refused(source),
-        [not_lowered(
-            source,
-            "b.fromString(\"12\")",
-            "a call of `BigInt.fromString`"
-        )]
-    );
+    let typed_ast = lowered(source);
+    let effect = expressions(&typed_ast)
+        .into_iter()
+        .find_map(|expr| match &expr.kind {
+            TypedExprKind::EffectThen { effect, result } => Some((*effect, *result)),
+            _ => None,
+        })
+        .expect("the receiver's effect");
+    assert!(matches!(
+        typed_ast.try_expr(effect.0).unwrap().kind,
+        TypedExprKind::LocalRef { .. }
+    ));
+    assert!(matches!(
+        typed_ast.try_expr(effect.1).unwrap().kind,
+        TypedExprKind::IntrinsicCall {
+            kind: Intrinsic::BigIntFromString,
+            ..
+        }
+    ));
 }

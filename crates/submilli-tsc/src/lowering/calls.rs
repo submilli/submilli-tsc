@@ -160,11 +160,11 @@ impl<'l> Lowerer<'l, '_> {
                 // `BigInt.fromString`, which the prelude declares as a
                 // method since SUB-2202 for front ends to read, is the back
                 // end's intrinsic (upstream's `Intrinsic::BigIntFromString`):
-                // no host function has its name (INT-020 lowers it).
+                // no host function has its name: its intrinsic (INT-020).
                 if key == MemberKey::Named("fromString")
                     && owner.mangled_name == mangle::prelude("BigIntConstructor")
                 {
-                    return Err(self.refuse(node, "a call of `BigInt.fromString`"));
+                    return self.lower_big_int_from_string(node, left);
                 }
                 let method = Method {
                     owner,
@@ -677,6 +677,32 @@ impl<'l> Lowerer<'l, '_> {
         })
     }
 
+    /// `BigInt.fromString(s)` (INT-020): the back end's intrinsic
+    /// (`Intrinsic::BigIntFromString`), after the receiver `left`, which
+    /// JavaScript evaluates first (`EffectThen`), unless it is the global
+    /// scope's `BigInt` itself, whose read has no effect.
+    fn lower_big_int_from_string(&mut self, node: Node, left: Node) -> Step<(TypedExprKind, Type)> {
+        let receiver = super::expressions::skip_parentheses(self.ast, left);
+        let effect = if receiver.kind(self.ast) == SyntaxKind::Identifier
+            && self.unbound_symbol(receiver).is_some()
+        {
+            None
+        } else {
+            Some(self.lower_expression(receiver)?.0)
+        };
+        let Some(effect) = effect else {
+            return self.lower_intrinsic_call(node, Intrinsic::BigIntFromString);
+        };
+        let span = self.span(node)?;
+        self.enter(node)?;
+        let call = self
+            .lower_intrinsic_call(node, Intrinsic::BigIntFromString)
+            .and_then(|(kind, ty)| Ok((self.push_expr(kind, span, ty.clone())?, ty)));
+        self.leave();
+        let (result, ty) = call?;
+        Ok((TypedExprKind::EffectThen { effect, result }, ty))
+    }
+
     /// `assert(…)`, `JSON.parse(…)` or `JSON.stringify(…)`.
     fn lower_intrinsic_call(
         &mut self,
@@ -688,7 +714,7 @@ impl<'l> Lowerer<'l, '_> {
         let args = match intrinsic {
             // The message a call leaves out is the parameter's default.
             // An intrinsic's parameters are the contract's, one or two.
-            Intrinsic::Assert | Intrinsic::JsonParse => {
+            Intrinsic::Assert | Intrinsic::JsonParse | Intrinsic::BigIntFromString => {
                 let params = intrinsic.params();
                 self.bind_arguments(node, &params, &ParameterFacts::of(&params), None)?
             }

@@ -102,6 +102,7 @@ enum Kept {
         Option<Vec<submilli_front_end::typed_ast::TypedArrayElement>>,
     ),
     AuthoredParameterType((u32, u32, u32), Option<Type>),
+    PostfixOperandType((u32, u32, u32), Option<Type>),
 }
 
 /// The state of the walk of one script.
@@ -1370,6 +1371,13 @@ impl Lowerer<'_, '_> {
                         None => table.remove(&key),
                     };
                 }
+                Kept::PostfixOperandType(key, before) => {
+                    let table = &mut self.typed_ast.postfix_operand_types;
+                    match before {
+                        Some(before) => table.insert(key, before),
+                        None => table.remove(&key),
+                    };
+                }
             }
         }
     }
@@ -1391,6 +1399,14 @@ impl Lowerer<'_, '_> {
         let key = (name.file.0, name.start, name.end);
         let before = self.typed_ast.authored_parameter_types.insert(key, ty);
         self.kept.push(Kept::AuthoredParameterType(key, before));
+    }
+
+    /// The type of the read of the binding a postfix `++` or `--` named
+    /// at `name` updates, kept by the name's span (INT-020).
+    pub(super) fn keep_postfix_operand_type(&mut self, name: Span, ty: Type) {
+        let key = span_key(name);
+        let before = self.typed_ast.postfix_operand_types.insert(key, ty);
+        self.kept.push(Kept::PostfixOperandType(key, before));
     }
 
     // ------------------------------------------------------------------
@@ -1925,6 +1941,12 @@ fn has_doc_comment(trivia: &str) -> bool {
             return false;
         }
     }
+}
+
+/// The key of a side table of the tree keyed by `span` (the contract's
+/// `(file, start, end)`).
+pub(super) fn span_key(span: Span) -> (u32, u32, u32) {
+    (span.file.0, span.start, span.end)
 }
 
 /// `node`, a child the pin's accessor gives nil when absent, as an option.

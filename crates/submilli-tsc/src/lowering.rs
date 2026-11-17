@@ -26,7 +26,10 @@
 //! lowers the reads the checker narrowed (`narrowing`: each a `Narrowed`
 //! around the plain read, D-228) and the conditions and operators that
 //! take a value of any type (`conditions`; D-227 leaves the rest of the
-//! language to INT-019 to INT-025). Everything else is a lowering error
+//! language to INT-019 to INT-025). INT-020 lowers templates and `+`
+//! with strings (`strings`), the writes of a name (`assignments`), the
+//! comma, `void`, `typeof` as a value, bigint and regular-expression
+//! literals and the operators left (D-274). Everything else is a lowering error
 //! at the construct (STC0025, row `not-lowered`, D-157), whose place in
 //! the tree is a placeholder. A program with errors is lowered too
 //! (INT-026, `covering`): what an error covers is a placeholder with no
@@ -58,6 +61,7 @@
     clippy::cast_precision_loss
 )]
 
+mod assignments;
 mod calls;
 mod conditions;
 mod covering;
@@ -76,6 +80,7 @@ mod operators;
 mod runtime_tests;
 mod script;
 mod statements;
+mod strings;
 mod structures;
 #[cfg(test)]
 mod sweep_tests;

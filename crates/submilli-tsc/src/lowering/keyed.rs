@@ -695,7 +695,7 @@ impl<'l> Lowerer<'l, '_> {
     /// written: by index, a number as it is and any other key by its name
     /// ([`Self::lower_key_index`]); by name, its property name.
     /// A key that may name a member is refused: a read's is taken before
-    /// (`lower_member_or_element`, I-167), a write's is INT-020's (I-181).
+    /// (`lower_member_or_element`, I-167), a write's is INT-034's (I-181, D-273).
     fn written_index(&mut self, key: Node, indexing: Indexing) -> Step<ExprId> {
         let written = super::expressions::skip_parentheses(self.ast, key);
         let key_ty = self.recorded_type(written)?;
@@ -751,7 +751,7 @@ impl<'l> Lowerer<'l, '_> {
     /// may name a member, not only an element (`"length" | 0`: JavaScript
     /// reads the member by its name): a read by such a key of literals is
     /// `lower_member_or_element`'s, taken before (I-167); a write is
-    /// INT-020's (I-181), and a key of no literals beside an index
+    /// INT-034's (I-181, D-273), and a key of no literals beside an index
     /// signature INT-024's (I-185).
     pub(super) fn refuse_member_key(&mut self, key: Node) -> Step<()> {
         let written = super::expressions::skip_parentheses(self.ast, key);

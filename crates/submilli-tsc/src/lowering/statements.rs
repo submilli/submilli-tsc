@@ -4,9 +4,9 @@
 //! its first token to its end.
 
 use submilli_front_end::typed_ast::{GlobalKind, TypedStmtKind};
-use submilli_front_end::{BinOp, ExprId, StmtId};
+use submilli_front_end::{ExprId, StmtId};
 
-use super::expressions::Assigned;
+use super::assignments::TargetForm;
 use super::script::{Lowerer, Step, Stop, binding_kind};
 use crate::prelude::{Node, SyntaxKind};
 
@@ -209,31 +209,33 @@ impl Lowerer<'_, '_> {
         Ok(lowered)
     }
 
-    /// An expression statement: an assignment to a local or global
-    /// (`AssignLocal`, `AssignGlobal`), `=` or `%=` (D-172; the other
-    /// compound operators are INT-020's), an assignment `=` to a field or
-    /// an element (`AssignField`, `AssignIndex`, INT-019), or an
-    /// expression evaluated for its effect (`Expr`).
+    /// An expression statement: a write of a local or a global
+    /// (`AssignLocal`, `AssignGlobal`) by `=`, a compound or a logical
+    /// assignment operator, or `++x` and `--x` (`assignments`, INT-020),
+    /// an assignment `=` to a field or an element (`AssignField`,
+    /// `AssignIndex`, INT-019), or an expression evaluated for its effect
+    /// (`Expr`; `x++` there is the update's `PostfixUnary`). Any other
+    /// write of a property or an element is INT-034's (D-273).
     fn lower_expression_statement(&mut self, statement: Node) -> Step<StmtId> {
         let ast = self.ast;
         let expression = statement.expression(ast);
         let span = self.span(statement)?;
+        if let Some(write) = self.name_write(expression) {
+            return self.lower_write_statement(write, span);
+        }
         let operator = (expression.kind(ast) == SyntaxKind::BinaryExpression)
-            .then(|| expression.operator_token(ast).kind(ast));
-        // A target in parentheses is the target (`(o.a) = 2`); an
-        // expression that is no binary one has none.
-        let target = match operator {
-            Some(_) => super::expressions::skip_parentheses(ast, expression.left(ast)),
-            None => expression,
+            .then(|| expression.operator_token(ast).kind(ast))
+            .filter(|token| super::assignments::is_assignment(*token));
+        let Some(token) = operator else {
+            let (value, _) = self.lower_expression(expression)?;
+            return self.push_stmt(TypedStmtKind::Expr(value), span);
         };
-        let (assigned, ident, value) = match operator {
-            Some(SyntaxKind::EqualsToken)
-                if matches!(
-                    target.kind(ast),
-                    SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
-                ) =>
-            {
-                // The target's receiver (and key) run before the value.
+        let target = expression.left(ast);
+        match super::assignments::target_form(ast, target) {
+            TargetForm::Member if token == SyntaxKind::EqualsToken => {
+                // A target in parentheses is the target (`(o.a) = 2`);
+                // its receiver (and key) run before the value.
+                let target = super::expressions::skip_parentheses(ast, target);
                 let written = sibling(self.lower_written_member(target))?;
                 let right = expression.right(ast);
                 let value = if self.is_rejected_value(expression, right)? {
@@ -244,42 +246,24 @@ impl Lowerer<'_, '_> {
                 let (Some(written), Some((value, _))) = (written, value) else {
                     return Err(Stop::Refused);
                 };
-                return self.push_stmt(written.statement(value), span);
+                self.push_stmt(written.statement(value), span)
             }
-            Some(SyntaxKind::EqualsToken) => {
-                let (assigned, ident) = self.assignment_target(target)?;
-                let right = expression.right(ast);
-                let (value, _) = if self.is_rejected_value(expression, right)? {
-                    self.rejected_placeholder(right)?
-                } else {
-                    self.lower_expression(right)?
-                };
-                (assigned, ident, value)
-            }
-            Some(SyntaxKind::PercentEqualsToken) => {
-                self.lower_compound_assignment(expression, BinOp::Rem)?
-            }
-            _ => {
+            // A logical assignment whose right operand TypeScript leaves
+            // out of its type is the target's read.
+            TargetForm::Member if self.sole_left_operand(expression).is_some() => {
                 let (value, _) = self.lower_expression(expression)?;
-                return self.push_stmt(TypedStmtKind::Expr(value), span);
+                self.push_stmt(TypedStmtKind::Expr(value), span)
             }
-        };
-        let kind = match assigned {
-            Assigned::Local(target_ty) => TypedStmtKind::AssignLocal {
-                ident,
-                target_ty,
-                value,
-                boxed: false,
-                narrowed_shadow_ty: None,
-            },
-            Assigned::Global(mangled, target_ty) => TypedStmtKind::AssignGlobal {
-                ident,
-                mangled,
-                target_ty,
-                value,
-            },
-        };
-        self.push_stmt(kind, span)
+            TargetForm::Member => Err(self.refuse_syntax(
+                expression,
+                &super::assignments::MemberWrite::Operator(token).phrase(),
+            )),
+            // A defence: a name's write is lowered above.
+            TargetForm::Name => Err(self.refuse_kind(expression)),
+            TargetForm::Other => {
+                Err(self.refuse_syntax_kind(super::expressions::skip_parentheses(ast, target)))
+            }
+        }
     }
 }
 
@@ -297,33 +281,7 @@ impl Lowerer<'_, '_> {
                 SyntaxKind::Block => pending.extend(next.statements(ast).iter().rev()),
                 SyntaxKind::ExpressionStatement => {
                     let expression = next.expression(ast);
-                    let assignment = expression.kind(ast) == SyntaxKind::BinaryExpression
-                        && matches!(
-                            expression.operator_token(ast).kind(ast),
-                            SyntaxKind::EqualsToken | SyntaxKind::PercentEqualsToken
-                        );
-                    if assignment {
-                        let target =
-                            super::expressions::skip_parentheses(ast, expression.left(ast));
-                        let equals =
-                            expression.operator_token(ast).kind(ast) == SyntaxKind::EqualsToken;
-                        match target.kind(ast) {
-                            SyntaxKind::Identifier => {}
-                            // A field's or an element's write (INT-019):
-                            // its receiver and key.
-                            SyntaxKind::PropertyAccessExpression if equals => {
-                                self.report_unlowered_under(target.expression(ast))?;
-                            }
-                            SyntaxKind::ElementAccessExpression if equals => {
-                                self.report_unlowered_under(target.expression(ast))?;
-                                self.report_unlowered_under(target.argument_expression(ast))?;
-                            }
-                            kind => self.report_unlowered(target, &super::kind_phrase(kind))?,
-                        }
-                        self.report_unlowered_under(expression.right(ast))?;
-                    } else {
-                        self.report_unlowered_under(expression)?;
-                    }
+                    self.report_unlowered_in_expression_statement(expression)?;
                 }
                 SyntaxKind::ReturnStatement => {
                     let expression = next.expression(ast);
@@ -353,6 +311,46 @@ impl Lowerer<'_, '_> {
             }
         }
         Ok(())
+    }
+
+    /// [`report_unlowered_in`](Self::report_unlowered_in) of the
+    /// expression of an expression statement: an assignment's target and
+    /// value as [`Self::lower_expression_statement`] lowers them, or the
+    /// expression's search.
+    fn report_unlowered_in_expression_statement(&mut self, expression: Node) -> Step<()> {
+        let ast = self.ast;
+        let token = (expression.kind(ast) == SyntaxKind::BinaryExpression)
+            .then(|| expression.operator_token(ast).kind(ast))
+            .filter(|token| super::assignments::is_assignment(*token));
+        let Some(token) = token else {
+            return self.report_unlowered_under(expression);
+        };
+        // A logical assignment whose right operand TypeScript leaves out is
+        // the target's read, of a name or a member, as the walk lowers it.
+        if self.sole_left_operand(expression).is_some() {
+            return self.report_unlowered_under(expression);
+        }
+        let target = super::expressions::skip_parentheses(ast, expression.left(ast));
+        match super::assignments::target_form(ast, target) {
+            // A name's write reads (a compound one) and writes it.
+            TargetForm::Name => {}
+            // A field's or an element's write (INT-019): its receiver and
+            // key.
+            TargetForm::Member if token == SyntaxKind::EqualsToken => {
+                self.report_unlowered_under(target.expression(ast))?;
+                if target.kind(ast) == SyntaxKind::ElementAccessExpression {
+                    self.report_unlowered_under(target.argument_expression(ast))?;
+                }
+            }
+            TargetForm::Member => self.report_unlowered(
+                expression,
+                &super::assignments::MemberWrite::Operator(token).phrase(),
+            )?,
+            TargetForm::Other => {
+                self.report_unlowered(target, &super::kind_phrase(target.kind(ast)))?;
+            }
+        }
+        self.report_unlowered_under(expression.right(ast))
     }
 
     /// [`report_unlowered_in`](Self::report_unlowered_in) of a `let` or

@@ -45,9 +45,9 @@ use submilli_front_end::narrowing::{
     BindingId, LiteralValue, PathElem, ReferencePath, cast_info_for,
 };
 use submilli_front_end::typed_ast::{
-    Intrinsic, TypedArrayElement, TypedChainPart, TypedExprKind, TypedInterfaceMember,
-    TypedObjectFieldOrigin, TypedObjectFieldSource, TypedObjectMember, TypedStmtKind,
-    TypedTypeDecl, TypeofTagKind,
+    Intrinsic, PostfixTarget, TypedArrayElement, TypedChainPart, TypedExprKind,
+    TypedInterfaceMember, TypedObjectFieldOrigin, TypedObjectFieldSource, TypedObjectMember,
+    TypedStmtKind, TypedTypeDecl, TypeofTagKind,
 };
 use submilli_front_end::types::{EnumValue, LiteralF64};
 use submilli_front_end::{
@@ -193,6 +193,7 @@ pub(super) fn validate(
         temporaries: BTreeMap::new(),
         proven_tags: Vec::new(),
         narrow_bindings: BTreeSet::new(),
+        updated: BTreeSet::new(),
         seen_exprs: vec![false; typed_ast.exprs_len()],
         seen_stmts: vec![false; typed_ast.stmts_len()],
         loops: 0,
@@ -258,6 +259,17 @@ pub(super) fn validate(
     {
         return Err(invalid(
             "authored arguments are kept under the span of no expression of the tree",
+        ));
+    }
+    // The type a postfix update reads its binding at is kept under the
+    // updated name's span (INT-020).
+    if typed_ast
+        .postfix_operand_types
+        .keys()
+        .any(|span| !validator.updated.contains(span))
+    {
+        return Err(invalid(
+            "a postfix update's operand type is kept under the span of no update of the tree",
         ));
     }
     let authored = typed_ast.authored_arguments.values().flatten();
@@ -721,6 +733,9 @@ struct Validator<'t> {
     /// test's `then`), or that it is not (its `else`). A view in a branch
     /// is of the values its tests admit.
     proven_tags: Vec<(&'t str, TypeofTagKind, bool)>,
+    /// The spans of the names the postfix updates the walk reached update
+    /// (INT-020), which key `postfix_operand_types`.
+    updated: BTreeSet<(u32, u32, u32)>,
     /// The nodes the walk reached.
     seen_exprs: Vec<bool>,
     seen_stmts: Vec<bool>,
@@ -954,6 +969,52 @@ impl<'t> Validator<'t> {
         self.shaped(&expression.ty, "an expression's type has no shape")?;
         match &expression.kind {
             TypedExprKind::Number(_) | TypedExprKind::String(_) | TypedExprKind::Boolean(_) => {}
+            // A bigint literal or one an update adds (INT-020): sign-free
+            // decimal digits, of a bigint's type.
+            TypedExprKind::BigInt(digits) => {
+                if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return Err(invalid("a bigint literal is no sign-free decimal digits"));
+                }
+                if expression.ty.widen_literal() != Type::BigInt {
+                    return Err(invalid("a bigint literal is not of a bigint's type"));
+                }
+            }
+            // A regular expression literal, of the prelude's `RegExp`.
+            TypedExprKind::Regex { .. } => {
+                let regexp = mangle::prelude("RegExp");
+                if !matches!(expression.ty.peel(), Type::InterfaceRef { mangled, .. } if *mangled == regexp)
+                {
+                    return Err(invalid("a regular expression is not of the type `RegExp`"));
+                }
+            }
+            // A postfix update of a local or a global (INT-020), of a
+            // number's or a bigint's type, with the type of its operand's
+            // read kept by the name's span; one of a property or an element
+            // is INT-034's.
+            TypedExprKind::PostfixUnary { op, target } => {
+                let numeric = matches!(expression.ty.widen_literal(), Type::Number | Type::BigInt);
+                if *op == submilli_front_end::PostfixOp::NonNullAssert || !numeric {
+                    return Err(invalid("a postfix update the lowering does not produce"));
+                }
+                let name = match target {
+                    PostfixTarget::Local { ident, .. } => {
+                        self.local(&ident.name)?;
+                        ident
+                    }
+                    PostfixTarget::Global { name, mangled, .. } => {
+                        self.global(mangled)?;
+                        name
+                    }
+                    PostfixTarget::Field { .. } | PostfixTarget::Index { .. } => {
+                        return Err(invalid("a postfix update the lowering does not produce"));
+                    }
+                };
+                let key = super::script::span_key(name.span);
+                if !self.typed_ast.postfix_operand_types.contains_key(&key) {
+                    return Err(invalid("a postfix update has no operand type"));
+                }
+                self.updated.insert(key);
+            }
             // The value a script writes, or a spliced default: of its own
             // type.
             TypedExprKind::Null | TypedExprKind::Undefined => {
@@ -1120,8 +1181,9 @@ impl<'t> Validator<'t> {
                     Intrinsic::Assert => 2..=2,
                     Intrinsic::JsonParse => 1..=1,
                     Intrinsic::JsonStringify => 1..=3,
-                    // A key's property name (INT-019).
-                    Intrinsic::ToString => 1..=1,
+                    // A key's property name (INT-019), a concatenation's
+                    // operand (INT-020).
+                    Intrinsic::ToString | Intrinsic::BigIntFromString => 1..=1,
                     _ => return Err(invalid("an intrinsic the lowering does not produce")),
                 };
                 if !params.contains(&args.len()) {
@@ -1371,20 +1433,18 @@ impl<'t> Validator<'t> {
                 }
                 self.expression(*value, Some(id))?;
             }
-            // The `false` of a `typeof` test that no value passes, after
-            // the operand.
+            // A value after an effect: of its own type (the comma's right
+            // operand, `void`'s `undefined`, a call after its receiver,
+            // INT-020; an element's index by a key that names a number,
+            // INT-019), or the `false` of a `typeof` test that no value
+            // passes, after the operand.
             TypedExprKind::EffectThen { effect, result } => {
                 let value = self.typed_ast.try_expr(*result).map_err(arena)?;
                 let typeof_false = matches!(value.kind, TypedExprKind::Boolean(false))
                     && expression.ty == Type::Boolean;
-                // An element's index by a key that names a number (INT-019).
-                let named_index = place == Place::ElementIndex
-                    && matches!(value.kind, TypedExprKind::Number(_))
-                    && matches!(expression.ty, Type::NumberLiteral(_))
-                    && value.ty == expression.ty;
-                if !typeof_false && !named_index {
+                if expression.ty != value.ty && !typeof_false {
                     return Err(invalid(
-                        "a value after an effect is no `false` of a `typeof` test",
+                        "a value after an effect is not of its type, and no `false` of a `typeof` test",
                     ));
                 }
                 self.expression(*effect, Some(id))?;
@@ -1627,9 +1687,36 @@ impl<'t> Validator<'t> {
     /// source name does, declared in the innermost scope.
     fn held_values(&mut self, stmts: &[StmtId]) -> Result<(), CompilerFailure> {
         let mut after_receiver = false;
+        // The temporary of an assignment used as a value (INT-020), which
+        // the next statement writes to its binding.
+        let mut assigned: Option<&str> = None;
         for stmt in stmts {
             once(&mut self.seen_stmts, stmt.0)?;
             let statement = self.typed_ast.try_stmt(*stmt).map_err(arena)?;
+            if let TypedStmtKind::AssignLocal { value, .. }
+            | TypedStmtKind::AssignGlobal { value, .. } = &statement.kind
+            {
+                let Some(held) = assigned.take() else {
+                    return Err(invalid("a sequence declares no temporary"));
+                };
+                let read = self.typed_ast.try_expr(*value).map_err(arena)?;
+                if !matches!(&read.kind, TypedExprKind::LocalRef { ident, .. } if ident.name == held)
+                {
+                    return Err(invalid(
+                        "an assignment used as a value writes no read of its temporary",
+                    ));
+                }
+                match &statement.kind {
+                    TypedStmtKind::AssignLocal { ident, .. } => self.local(&ident.name)?,
+                    TypedStmtKind::AssignGlobal { mangled, .. } => self.global(mangled)?,
+                    _ => {}
+                }
+                self.expression(*value, None)?;
+                continue;
+            }
+            if assigned.is_some() {
+                return Err(invalid("an assignment used as a value writes nothing"));
+            }
             // A key that is a name, run right after the held receiver it
             // names (`dispatch`'s `held_key`, INT-031).
             if let TypedStmtKind::Expr(read) = &statement.kind {
@@ -1654,10 +1741,16 @@ impl<'t> Validator<'t> {
                 return Err(invalid("a temporary is declared twice"));
             }
             after_receiver = is_held_receiver(&name.name);
+            if is_role(&name.name, super::assignments::ASSIGNED_TEMPORARY) {
+                assigned = Some(name.name.as_str());
+            }
             self.shaped(ty, "a declaration's type has no shape")?;
             self.type_parameters_in_scope(ty)?;
             self.expression(*value, None)?;
             self.declare(&name.name)?;
+        }
+        if assigned.is_some() {
+            return Err(invalid("an assignment used as a value writes nothing"));
         }
         Ok(())
     }
@@ -2454,6 +2547,8 @@ fn is_temporary(name: &str) -> bool {
         super::dispatch::CALLEE_TEMPORARY,
         super::dispatch::ARGUMENT_TEMPORARY,
         super::dispatch::KEY_TEMPORARY,
+        super::assignments::ASSIGNED_TEMPORARY,
+        super::conditions::TYPEOF_TEMPORARY,
     ]
     .iter()
     .any(|role| is_role(name, role))

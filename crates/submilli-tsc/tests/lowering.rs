@@ -183,7 +183,7 @@ fn calls_are_direct_for_functions_and_through_values_otherwise() {
 
 #[test]
 fn a_construct_outside_the_subset_is_an_error_at_it_and_the_rest_is_still_reported() {
-    let source = "function main(): number {\n  let xs: number[] = [1];\n  for (let i = 0; i < 1; i = i + 1) {}\n  return `${1}`.length;\n}\nclass C {}\n";
+    let source = "function main(): number {\n  let xs: number[] = [1];\n  for (let i = 0; i < 1; i = i + 1) {}\n  return (\"a\" as string).length;\n}\nclass C {}\n";
     let diagnostics = refused(source);
     assert_eq!(
         diagnostics,
@@ -194,7 +194,7 @@ fn a_construct_outside_the_subset_is_an_error_at_it_and_the_rest_is_still_report
                 "for (let i = 0; i < 1; i = i + 1) {}",
                 "a `ForStatement`"
             ),
-            not_lowered(source, "`${1}`", "a `TemplateExpression`"),
+            not_lowered(source, "\"a\" as string", "an `AsExpression`"),
             not_lowered(source, "class C {}", "a `ClassDeclaration`"),
         ]
     );
@@ -798,8 +798,8 @@ const GUARDS: [(&str, &str, &str); 52] = [
         "the type `<T>(x: T) => T`",
     ),
     // `%` and `%=` lower: the runtime's remainder (row
-    // `remainder-operator`, D-172); the other compound operators, and `%=`
-    // as an expression, are outside the subset.
+    // `remainder-operator`, D-172); the other compound operators, and an
+    // assignment as an expression, since INT-020.
     (
         "function f(n: number): number {\n  n %= 3;\n  return n % 2;\n}\n",
         "",
@@ -807,13 +807,13 @@ const GUARDS: [(&str, &str, &str); 52] = [
     ),
     (
         "function f(n: number): number {\n  n += 1;\n  return n;\n}\n",
-        "n += 1",
-        "the operator `+=`",
+        "",
+        "",
     ),
     (
         "function f(n: number): number {\n  return n %= 2;\n}\n",
-        "n %= 2",
-        "the operator `%=`",
+        "",
+        "",
     ),
     (
         "/** The count. */\nconst x = 1;\n",
@@ -845,23 +845,23 @@ const GUARDS: [(&str, &str, &str); 52] = [
     ),
     (
         "function f(): string {\n  return \"a\" + \"b\";\n}\n",
-        "\"a\" + \"b\"",
-        "the operator `+` on `\"a\"` and `\"b\"`",
+        "",
+        "",
     ),
     (
         "function f(n: number, s: string): string {\n  return n + s;\n}\n",
-        "n + s",
-        "the operator `+` on `number` and `string`",
+        "",
+        "",
     ),
     (
         "function f(n: number, s: string): string {\n  return s + n;\n}\n",
-        "s + n",
-        "the operator `+` on `string` and `number`",
+        "",
+        "",
     ),
     (
         "function f(u: number | string, s: string): boolean {\n  return u < s;\n}\n",
-        "u < s",
-        "the operator `<` on `string | number` and `string`",
+        "",
+        "",
     ),
     (
         "function f(): boolean {\n  return 1 < 2 === 3 < 4;\n}\n",
@@ -869,16 +869,8 @@ const GUARDS: [(&str, &str, &str); 52] = [
         "",
     ),
     ("function f(): boolean {\n  return !1;\n}\n", "", ""),
-    (
-        "function f(): number {\n  return -\"1\";\n}\n",
-        "-\"1\"",
-        "the operator `-` on `\"1\"`",
-    ),
-    (
-        "function f(): number {\n  return ~\"3\";\n}\n",
-        "~\"3\"",
-        "the operator `~` on `\"3\"`",
-    ),
+    ("function f(): number {\n  return -\"1\";\n}\n", "", ""),
+    ("function f(): number {\n  return ~\"3\";\n}\n", "", ""),
     (
         "function f(a: number = 1): number {\n  return a;\n}\n",
         "a: number = 1",
@@ -978,18 +970,18 @@ const GUARDS: [(&str, &str, &str); 52] = [
     ),
     (
         "function f(n: number): number {\n  ++n;\n  return n;\n}\n",
-        "++n",
-        "a `PrefixUnaryExpression`",
+        "",
+        "",
     ),
     (
         "function f(n: number): number {\n  --n;\n  return n;\n}\n",
-        "--n",
-        "a `PrefixUnaryExpression`",
+        "",
+        "",
     ),
     (
         "function f(): boolean {\n  return true < false;\n}\n",
-        "true < false",
-        "the operator `<` on `true` and `false`",
+        "",
+        "",
     ),
     (
         "function f(g: (this: void) => void): number {\n  return 1;\n}\n",
@@ -1033,7 +1025,10 @@ fn each_construct_outside_the_subset_is_refused_at_its_guard() {
     for (source, needle, construct) in GUARDS {
         if needle.is_empty() {
             // Beside a guard: the numbers' operators, `boolean === boolean`,
-            // `||` of booleans, a call signature in a type literal, `+1`.
+            // `||` of booleans, a call signature in a type literal, `+1`;
+            // since INT-020 the compound assignments, updates, `+` with a
+            // string, `-` and `~` of any value and comparisons of any two
+            // values TypeScript compares.
             lowered(source);
             continue;
         }
@@ -1060,14 +1055,11 @@ fn each_construct_outside_the_subset_is_refused_at_its_guard() {
 
 #[test]
 fn a_refused_declaration_is_the_one_error_of_its_reads() {
-    let source = "const s = `a`;\nfunction main(): string {\n  const t = s;\n  return s;\n}\n";
+    let source =
+        "const s = \"a\" as string;\nfunction main(): string {\n  const t = s;\n  return s;\n}\n";
     assert_eq!(
         refused(source),
-        [not_lowered(
-            source,
-            "`a`",
-            "a `NoSubstitutionTemplateLiteral`"
-        )]
+        [not_lowered(source, "\"a\" as string", "an `AsExpression`")]
     );
     let source = "function main(): number {\n  let x: number;\n  x = 1;\n  return x;\n}\n";
     assert_eq!(
@@ -1144,11 +1136,10 @@ fn a_call_or_copy_of_a_refused_declaration_is_no_new_error() {
         refused(source),
         [not_lowered(source, "n?: number", "a `Parameter`")]
     );
-    let source =
-        "const a = /a/;\nconst b = a;\nfunction main(): number {\n  const c = a;\n  return 1;\n}\n";
+    let source = "const a = [1] as number[];\nconst b = a;\nfunction main(): number {\n  const c = a;\n  return 1;\n}\n";
     assert_eq!(
         refused(source),
-        [not_lowered(source, "/a/", "a `RegularExpressionLiteral`")]
+        [not_lowered(source, "[1] as number[]", "an `AsExpression`")]
     );
 }
 
@@ -1201,7 +1192,7 @@ fn a_refusal_in_one_branch_hides_none_in_another() {
     for source in [
         "function main(n: number): number {\n  if (n > 1) {\n    var x = 1;\n  } else {\n    var y = 2;\n  }\n  return 0;\n}\n",
         "function main(n: number): number {\n  if (n > 1) {\n    var x = 1;\n  } else if (n > 0) {\n    var y = 2;\n  }\n  return 0;\n}\n",
-        "function main(n: number): number {\n  while (n === `a`.length) {\n    var y = 2;\n  }\n  return 0;\n}\n",
+        "function main(n: number): number {\n  while (n === (\"a\" as string).length) {\n    var y = 2;\n  }\n  return 0;\n}\n",
     ] {
         assert_eq!(refused(source).len(), 2, "{source}");
     }

@@ -759,6 +759,169 @@ fn nested_interface_spread(k: usize) -> String {
     )
 }
 
+/// A template's conversion of a number below `k` additions: the read of
+/// its `length`, the template's concatenation, the conversion and the
+/// value (INT-020).
+fn nested_template(k: usize) -> String {
+    nested_after(
+        "function f(x: number): number",
+        "",
+        k,
+        "`a${x}`.length",
+        "f(7)",
+        "2",
+    )
+}
+
+/// A template of eight parts below `k` additions: their balanced
+/// concatenation, three levels of `+` under the template's own (INT-020).
+fn nested_long_template(k: usize) -> String {
+    nested_after(
+        "function f(s: string): number",
+        "",
+        k,
+        "`${s}${s}${s}${s}${s}${s}${s}${s}`.length",
+        "f(\"x\")",
+        "8",
+    )
+}
+
+/// `+` of a string and a converted number below `k` additions (INT-020).
+fn nested_concatenation(k: usize) -> String {
+    nested_after(
+        "function f(x: number): number",
+        "",
+        k,
+        "(\"a\" + x).length",
+        "f(7)",
+        "2",
+    )
+}
+
+/// `typeof x` as a value below `k` additions: the sequence, its held
+/// operand and the chain of six tests (INT-020).
+fn nested_typeof_value(k: usize) -> String {
+    nested_after(
+        "function f(x: unknown): number",
+        "",
+        k,
+        "(typeof x).length",
+        "f(null)",
+        "6",
+    )
+}
+
+/// An assignment used as a value below `k` additions: the sequence, the
+/// held value and its write (INT-020).
+fn nested_assignment_value(k: usize) -> String {
+    nested_after(
+        "function f(): number",
+        "  let y = 0;\n",
+        k,
+        "(y = 7)",
+        "f()",
+        "7",
+    )
+}
+
+/// A compound assignment used as a value below `k` additions: the
+/// sequence, the held operator and its operands (INT-020).
+fn nested_compound_value(k: usize) -> String {
+    nested_after(
+        "function f(): number",
+        "  let y = 6;\n",
+        k,
+        "(y += 1)",
+        "f()",
+        "7",
+    )
+}
+
+/// A prefix update used as a value below `k` additions: the sequence,
+/// the held addition, its read and its one (INT-020).
+fn nested_prefix_update(k: usize) -> String {
+    nested_after(
+        "function f(): number",
+        "  let y = 6;\n",
+        k,
+        "(++y)",
+        "f()",
+        "7",
+    )
+}
+
+/// A postfix update below `k` additions: the update alone (INT-020).
+fn nested_postfix_update(k: usize) -> String {
+    nested_after(
+        "function f(): number",
+        "  let y = 7;\n",
+        k,
+        "(y++)",
+        "f()",
+        "7",
+    )
+}
+
+/// A logical assignment used as a value below `k` additions (INT-020).
+fn nested_logical_value(k: usize) -> String {
+    nested_after(
+        "function f(): number",
+        "  let y: number | undefined = undefined;\n",
+        k,
+        "(y ??= 7)",
+        "f()",
+        "7",
+    )
+}
+
+/// The comma below `k` additions: the value after the call (INT-020).
+fn nested_comma(k: usize) -> String {
+    nested_after(
+        "function h(): number {\n  return 1;\n}\nfunction f(): number",
+        "",
+        k,
+        "(h(), 7)",
+        "f()",
+        "7",
+    )
+}
+
+/// `void` below `k` additions: `undefined` after the call, compared
+/// (INT-020).
+fn nested_void(k: usize) -> String {
+    nested_after(
+        "function h(): number {\n  return 1;\n}\nfunction f(): number",
+        "",
+        k,
+        "(void h() === undefined ? 7 : 0)",
+        "f()",
+        "7",
+    )
+}
+
+/// `fromString` through an interface that extends `BigIntConstructor`
+/// below `k` additions: the intrinsic after its receiver (INT-020).
+fn nested_from_string(k: usize) -> String {
+    nested_after(
+        "interface P extends BigIntConstructor {}\nfunction f(p: P): number",
+        "",
+        k,
+        "(p.fromString(\"7\") === 7n ? 7 : 0)",
+        "f(BigInt)",
+        "7",
+    )
+}
+
+/// `typeof` of `typeof` … of `x`, `k` deep: each a sequence whose held
+/// operand is two levels below it, deeper than its chain of tests (INT-020,
+/// review round 2).
+fn nested_typeof_operand(k: usize) -> String {
+    format!(
+        "// result: 6\nfunction f(x: unknown): number {{\n  return ({}x).length;\n}}\nfunction main(): number {{\n  return f(null);\n}}\n",
+        "typeof ".repeat(k)
+    )
+}
+
 /// What `source` gives past a bound: ours, each error printed.
 fn refused(source: &str) -> Vec<String> {
     let parsed = TscFrontEnd.parse_script(source.to_string(), contract::FileId(0));
@@ -793,7 +956,7 @@ const TYPE_DEPTH: &str = "Limit: type nesting exceeds the compiler limit of 512 
 
 #[test]
 fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
-    let limits: [Limit<'_>; 53] = [
+    let limits: [Limit<'_>; 66] = [
         ("typed height, left-deep", left_chain, 1022, TYPED_HEIGHT),
         (
             "typed height, right-nested",
@@ -1071,6 +1234,74 @@ fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
             "typed height, a spread of an interface's value",
             nested_interface_spread,
             1019,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a template's conversion",
+            nested_template,
+            1018,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a template's balanced parts",
+            nested_long_template,
+            1016,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a concatenation's conversion",
+            nested_concatenation,
+            1018,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, `typeof` as a value",
+            nested_typeof_value,
+            1012,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, an assignment used as a value",
+            nested_assignment_value,
+            1019,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a compound assignment used as a value",
+            nested_compound_value,
+            1018,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a prefix update",
+            nested_prefix_update,
+            1018,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a postfix update",
+            nested_postfix_update,
+            1021,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a logical assignment used as a value",
+            nested_logical_value,
+            1018,
+            TYPED_HEIGHT,
+        ),
+        ("typed height, the comma", nested_comma, 1020, TYPED_HEIGHT),
+        ("typed height, `void`", nested_void, 1018, TYPED_HEIGHT),
+        (
+            "typed height, an intrinsic after its receiver",
+            nested_from_string,
+            1017,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, `typeof` of a deeper operand",
+            nested_typeof_operand,
+            507,
             TYPED_HEIGHT,
         ),
         ("type nodes, shared", typeof_chain, 9, TYPE_NODES),

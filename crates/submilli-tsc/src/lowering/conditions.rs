@@ -9,9 +9,10 @@
 //! these nodes: each narrowed read carries its own narrowing
 //! (`narrowing`).
 
-use submilli_front_end::typed_ast::{TypedExprKind, TypeofTagKind};
-use submilli_front_end::{Type, UnOp};
+use submilli_front_end::typed_ast::{TypedExprKind, TypedStmtKind, TypeofTagKind};
+use submilli_front_end::{ExprId, Span, Type, UnOp};
 
+use super::dispatch::Temporary;
 use super::expressions::skip_parentheses;
 use super::script::{Lowerer, Step};
 use crate::prelude::{Node, SyntaxKind, TypeFacts};
@@ -37,6 +38,22 @@ enum Tag {
     /// has.
     Symbol,
 }
+
+/// The role of the temporary that holds the operand of `typeof` as a
+/// value, `#typeof_<n>` (the validator tells it by it).
+pub(super) const TYPEOF_TEMPORARY: &str = "typeof";
+
+/// The tags a value's `typeof` chain tests, in order, each with its text;
+/// a value none passes is `"object"`. (`"symbol"` no value of the runtime
+/// has.)
+const TYPEOF_TAGS: [(TypeofTagKind, &str); 6] = [
+    (TypeofTagKind::Undefined, "undefined"),
+    (TypeofTagKind::BigInt, "bigint"),
+    (TypeofTagKind::Number, "number"),
+    (TypeofTagKind::String, "string"),
+    (TypeofTagKind::Boolean, "boolean"),
+    (TypeofTagKind::Function, "function"),
+];
 
 fn tag_of(text: &str) -> Option<Tag> {
     Some(Tag::Kind(match text {
@@ -87,10 +104,16 @@ impl Lowerer<'_, '_> {
         if node.kind(ast) != SyntaxKind::BinaryExpression {
             return None;
         }
+        // A logical assignment is typed as its operator (INT-020), and
+        // writes nothing where its right operand is not taken.
         let may_take_right = match node.operator_token(ast).kind(ast) {
-            SyntaxKind::AmpersandAmpersandToken => TypeFacts::TRUTHY,
-            SyntaxKind::BarBarToken => TypeFacts::FALSY,
-            SyntaxKind::QuestionQuestionToken => TypeFacts::EQ_UNDEFINED_OR_NULL,
+            SyntaxKind::AmpersandAmpersandToken | SyntaxKind::AmpersandAmpersandEqualsToken => {
+                TypeFacts::TRUTHY
+            }
+            SyntaxKind::BarBarToken | SyntaxKind::BarBarEqualsToken => TypeFacts::FALSY,
+            SyntaxKind::QuestionQuestionToken | SyntaxKind::QuestionQuestionEqualsToken => {
+                TypeFacts::EQ_UNDEFINED_OR_NULL
+            }
             _ => return None,
         };
         let left = node.left(ast);
@@ -211,6 +234,121 @@ impl Lowerer<'_, '_> {
             },
             ty,
         ))
+    }
+
+    /// `typeof x` as a value (INT-020): the operand held in a temporary
+    /// (`#typeof_<n>`), then a chain of its `typeof` tests, each giving its
+    /// tag, and `"object"` for a value none passes (`null` among them):
+    /// `Sequence { const #typeof_n = x; } typeof #typeof_n === "undefined"
+    /// ? "undefined" : … : "object"`, as upstream's `infer_typeof_value`
+    /// builds it, of the checker's type of it (the union of the tags). Its
+    /// statement and the chain's first test are a level below it, the
+    /// operand two; each test is a level below the one before.
+    pub(super) fn lower_typeof_value(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
+        let span = self.span(node)?;
+        let ty = self.recorded_type(node)?;
+        self.enter(node)?;
+        let held =
+            self.lower_expression(node.expression(self.ast))
+                .and_then(|(value, value_ty)| {
+                    let name = self.temporary(TYPEOF_TEMPORARY, span);
+                    let stmt = self.push_stmt(
+                        TypedStmtKind::Const {
+                            name: name.clone(),
+                            ty: value_ty.clone(),
+                            value,
+                            doc: None,
+                        },
+                        span,
+                    )?;
+                    Ok((stmt, Temporary { name, ty: value_ty }))
+                });
+        self.leave();
+        let (stmt, temporary) = held?;
+        let result = self.typeof_chain(node, span, &temporary, &ty, &TYPEOF_TAGS)?;
+        Ok((
+            TypedExprKind::Sequence {
+                stmts: vec![stmt],
+                result,
+            },
+            ty,
+        ))
+    }
+
+    /// The chain of [`Self::lower_typeof_value`] over `tags`, a level
+    /// below the current one, of the type `ty`. The recursion is one call
+    /// a tag, of which there are six.
+    fn typeof_chain(
+        &mut self,
+        node: Node,
+        span: Span,
+        held: &Temporary,
+        ty: &Type,
+        tags: &[(TypeofTagKind, &str)],
+    ) -> Step<ExprId> {
+        self.enter(node)?;
+        let built = match tags.split_first() {
+            None => self.typeof_label(node, span, "object"),
+            Some((first, rest)) => self.typeof_branch(node, span, held, ty, *first, rest),
+        };
+        self.leave();
+        built
+    }
+
+    /// The `Ternary` of [`Self::typeof_chain`] at the current level: the
+    /// test of `tag`, its `label`, and the chain over `rest`.
+    fn typeof_branch(
+        &mut self,
+        node: Node,
+        span: Span,
+        held: &Temporary,
+        ty: &Type,
+        (tag, label): (TypeofTagKind, &str),
+        rest: &[(TypeofTagKind, &str)],
+    ) -> Step<ExprId> {
+        let cond = self.held_typeof_test(node, span, held, tag)?;
+        let then_ = self.typeof_label(node, span, label)?;
+        let else_ = self.typeof_chain(node, span, held, ty, rest)?;
+        self.push_expr(
+            TypedExprKind::Ternary { cond, then_, else_ },
+            span,
+            ty.clone(),
+        )
+    }
+
+    /// `typeof <held> === "<tag>"`, a level below the current one, the
+    /// read of the temporary one below it.
+    fn held_typeof_test(
+        &mut self,
+        node: Node,
+        span: Span,
+        held: &Temporary,
+        tag: TypeofTagKind,
+    ) -> Step<ExprId> {
+        self.enter(node)?;
+        let value = self.enter(node).and_then(|()| {
+            let read = self.read_temporary(span, held);
+            self.leave();
+            read
+        });
+        let test = value.and_then(|value| {
+            self.push_expr(TypedExprKind::TypeofTag { value, tag }, span, Type::Boolean)
+        });
+        self.leave();
+        test
+    }
+
+    /// The tag `label` of a `typeof` value's chain, a level below the
+    /// current one, of its literal type.
+    fn typeof_label(&mut self, node: Node, span: Span, label: &str) -> Step<ExprId> {
+        self.enter(node)?;
+        let pushed = self.push_expr(
+            TypedExprKind::String(label.to_string()),
+            span,
+            Type::StringLiteral(label.to_string()),
+        );
+        self.leave();
+        pushed
     }
 
     /// The test of the comparison `node` that `operand`'s `typeof` is

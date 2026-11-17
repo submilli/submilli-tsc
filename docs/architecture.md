@@ -94,9 +94,10 @@ recorded), `narrowing` (a read the checker narrowed: the contract's
 `Narrowed` around the plain read, cast to the type the checker recorded at
 that read, with a binding of its own; no region is built, since the flow
 walk says read by read where a narrowing holds; INT-006, D-228),
-`conditions` (`? :`, `??`, `typeof` beside a tag, `x!`, and a `&&`, `||`
-or `??` whose right operand TypeScript leaves out of its type, which is
-its left operand, but a `??` on a read that may find no value),
+`conditions` (`? :`, `??`, `typeof` beside a tag and as a value, `x!`,
+and a `&&`, `||` or `??` (or a logical assignment) whose right operand
+TypeScript leaves out of its type, which is its left operand, but a `??`
+on a read that may find no value),
 `literals` (object, array and tuple literals: an object's members in
 source order and its fields' origins in canonical order, a spread's
 properties as sources of their own, a computed key's literal built by
@@ -122,7 +123,13 @@ part), an intersection's indexed part, a type parameter's value by the
 key's name; a key of one literal type that is no literal runs after its
 held receiver; a key whose values may name a member tested by its name,
 each member and the element read on the held receiver; INT-031, INT-033,
-D-262, D-270), the types (below), `runtime_tests` (the table of
+D-262, D-270), `strings` (a template and `+` that TypeScript types
+`string`: a concatenation, each substitution and each primitive operand
+that is no string converted by the runtime's `ToString`, an operand that
+may hold an object left to the addition; INT-020, D-274, D-275), `assignments` (the writes of a
+name: `=`, the compound and logical assignments, `++` and `--`, as a
+statement the assignment, as a value a `Sequence` that holds the value,
+`x++` a `PostfixUnary`; INT-020, D-274), the types (below), `runtime_tests` (the table of
 runtime type tests), and `validate`, which every produced tree passes.
 Every read has the type the checker gives it: where TypeScript's
 narrowing does not hold at run time, the case is a `Proposed` row for the

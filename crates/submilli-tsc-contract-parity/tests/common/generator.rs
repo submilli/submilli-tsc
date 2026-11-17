@@ -316,11 +316,16 @@ struct Profile {
     /// The parameters held in an object's fields, tested and read by
     /// their paths (`h.a`: INT-030's narrowed paths).
     members: bool,
+    /// INT-020's operators and literal forms: templates, `+` and `+=` with
+    /// strings, `typeof` as a value, the comma, `void`, logical
+    /// assignments, assignments used as values and counters' updates.
+    operators: bool,
 }
 
 /// The profiles by name, the share of scripts each takes (in percent).
-pub const PROFILES: [(&str, usize); 10] = [
-    ("plain", 10),
+pub const PROFILES: [(&str, usize); 11] = [
+    ("plain", 5),
+    ("operators", 5),
     ("opaque", 10),
     ("boxed", 10),
     ("globals", 15),
@@ -343,10 +348,17 @@ impl Profile {
             coalescing: false,
             structures: false,
             members: false,
+            operators: false,
         };
         Some(match name {
             "plain" => Profile {
                 coalescing: true,
+                ..none
+            },
+            "operators" => Profile {
+                locals: true,
+                coalescing: true,
+                operators: true,
                 ..none
             },
             "opaque" => Profile {
@@ -389,6 +401,7 @@ impl Profile {
                 coalescing: true,
                 structures: true,
                 members: true,
+                operators: true,
             },
             _ => return None,
         })
@@ -664,6 +677,9 @@ impl Script {
 
     /// A value, of any type.
     fn value(&mut self, depth: usize) -> String {
+        if self.profile.operators && depth < 2 && self.rng.chance(15) {
+            return self.operator_value(depth);
+        }
         if depth >= 2 || self.rng.chance(25) {
             let atom = self.atom();
             if atom.local && self.rng.chance(15) {
@@ -698,6 +714,36 @@ impl Script {
                     None => atom.text.to_string(),
                 }
             }
+        }
+    }
+
+    /// A value of INT-020's forms: a template, `+` with a string, `typeof`
+    /// as a value, the comma after a call, or `void` of a value.
+    fn operator_value(&mut self, depth: usize) -> String {
+        let inner = self.value(depth + 1);
+        let plain = self.plus_operand(&inner);
+        match self.rng.below(6) {
+            // In `String(…)`, whose parameter gives the template no literal
+            // context: one typed as a template literal type the back end at
+            // the pin rejects (SUB-2378, parity 321).
+            0 => format!("String(`<${{{inner}}}>`)"),
+            1 => format!("(\"<\" + {plain})"),
+            2 => format!("({plain} + \">\")"),
+            3 => format!("(typeof {inner})"),
+            4 => format!("(String(0), {inner})"),
+            _ => format!("(void {inner})"),
+        }
+    }
+
+    /// `value` as an operand of `+` with a string: as it is where the
+    /// profile's values are primitives, through `String` where they may be
+    /// objects (opaque and boxed values), whose `+` the back end at the pin
+    /// does not load (SUB-2376, parity 320).
+    fn plus_operand(&self, value: &str) -> String {
+        if self.profile.opaque || self.profile.boxed {
+            format!("String({value})")
+        } else {
+            value.to_string()
         }
     }
 
@@ -755,7 +801,7 @@ impl Script {
             }
             25..=44 => {
                 let value = self.value(0);
-                format!("{indent}acc = acc.concat(String({value}), \",\");\n")
+                self.accumulate(&value, indent)
             }
             45..=52 => self.typed_use(indent),
             53..=57 => {
@@ -783,6 +829,20 @@ impl Script {
                 format!("{indent}acc = acc.concat(String({value}), \",\");\n")
             }
         }
+    }
+
+    /// `acc` with `value` and a comma appended: by `concat`, or, with
+    /// INT-020's forms, by `+=` or a template.
+    fn accumulate(&mut self, value: &str, indent: &str) -> String {
+        if self.profile.operators {
+            let plain = self.plus_operand(value);
+            match self.rng.below(3) {
+                0 => return format!("{indent}acc += {plain} + \",\";\n"),
+                1 => return format!("{indent}acc = `${{acc}}${{{value}}},`;\n"),
+                _ => {}
+            }
+        }
+        format!("{indent}acc = acc.concat(String({value}), \",\");\n")
     }
 
     /// A statement of a script that keeps to locals and loops.
@@ -850,9 +910,19 @@ impl Script {
         let counter = format!("i{}", self.counters);
         self.counters += 1;
         let bound = 1 + self.rng.below(3);
+        let step = if self.profile.operators {
+            match self.rng.below(4) {
+                0 => format!("{counter}++"),
+                1 => format!("++{counter}"),
+                2 => format!("{counter} += 1"),
+                _ => format!("{counter} = {counter} + 1"),
+            }
+        } else {
+            format!("{counter} = {counter} + 1")
+        };
         let body = self.statements(depth + 1, loops + 1, &inner);
         format!(
-            "{indent}let {counter} = 0;\n{indent}while ({counter} < {bound}) {{\n{inner}{counter} = {counter} + 1;\n{body}{indent}}}\n"
+            "{indent}let {counter} = 0;\n{indent}while ({counter} < {bound}) {{\n{inner}{step};\n{body}{indent}}}\n"
         )
     }
 
@@ -884,14 +954,27 @@ impl Script {
             6 => format!("keep(({other} || {literal}))"),
             _ => format!("({} ? {other} : {literal})", self.condition(1)),
         };
+        // INT-020's forms: a logical assignment (of the locals' type, as
+        // the operator's value is), or the assignment used as a value.
+        let write = if self.profile.operators {
+            match self.rng.below(5) {
+                0 => format!("{} ||= {source}", target.text),
+                1 => format!("{} &&= {source}", target.text),
+                2 => format!("{} ??= {source}", target.text),
+                3 => format!(
+                    "acc = acc.concat(String(({} = {source})), \",\")",
+                    target.text
+                ),
+                _ => format!("{} = {source}", target.text),
+            }
+        } else {
+            format!("{} = {source}", target.text)
+        };
         if self.rng.chance(40) {
             let condition = self.condition(0);
-            format!(
-                "{indent}if ({condition}) {{\n{indent}  {} = {source};\n{indent}}}\n",
-                target.text
-            )
+            format!("{indent}if ({condition}) {{\n{indent}  {write};\n{indent}}}\n")
         } else {
-            format!("{indent}{} = {source};\n", target.text)
+            format!("{indent}{write};\n")
         }
     }
 
