@@ -544,6 +544,72 @@ const CASES: &[(&str, &str, &[&str])] = &[
         "function f(x: number | undefined): number {\n  const y: string = x!;\n  return missing!;\n}\nfunction main(): number {\n  return f(1);\n}\n",
         &["x!", "missing!"],
     ),
+    // Keys and elements INT-031 leaves (INT-033).
+    (
+        "member_key_beside",
+        "function f(xs: number[], k: \"length\" | 0): number {\n  return xs[k] + nope;\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &["xs[k] + nope"],
+    ),
+    (
+        "member_key_receiver_unresolved",
+        "function f(k: \"length\" | 0): number {\n  return nope[k];\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &["nope[k]"],
+    ),
+    (
+        "member_key_erroneous_receiver",
+        "function g(a: number): number[] | string {\n  return [a];\n}\nfunction f(k: \"length\" | 0): unknown {\n  return [g(\"x\")[k]];\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &["g(\"x\")[k]"],
+    ),
+    (
+        "member_key_read_rejected",
+        "function f(x: number[] | string, k: \"length\" | 0): boolean {\n  const v: boolean = x[k];\n  return v;\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &[],
+    ),
+    (
+        "intersection_member_element_key_unresolved",
+        "function f(x: (number[] & { e?: number }) | string): number | string {\n  return x[nope];\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &["nope"],
+    ),
+    (
+        "intersection_member_erroneous_receiver",
+        "function g(a: number): (number[] & { e?: number }) | number[] {\n  return [a];\n}\nfunction f(i: number): number {\n  return g(\"x\")[i];\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &["g(\"x\")[i]"],
+    ),
+    (
+        "type_parameter_key_constraint_unresolved",
+        "function f<K extends Missing | 0>(xs: number[], k: K): unknown {\n  return xs[k];\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &[],
+    ),
+    (
+        "brand_member_beside",
+        "interface I {\n  a?: number;\n}\nfunction f(x: string & I): number {\n  return (x.a ?? 1) + nope;\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &["(x.a ?? 1) + nope"],
+    ),
+    (
+        "brand_member_erroneous_receiver",
+        "type Id = string & { __brand?: \"id\" };\nfunction g(a: number): Id {\n  return \"z\";\n}\nfunction f(): unknown {\n  return [g(\"x\").__brand];\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &["g(\"x\").__brand"],
+    ),
+    (
+        "tuple_part_length_rejected",
+        "function n(t: [number, string] & { e?: number }): string {\n  return t.length;\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &[],
+    ),
+    (
+        "generic_part_argument_rejected",
+        "function f<T extends number[]>(x: T & { e?: number }): number {\n  x.push(\"a\");\n  return x.length;\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &["x.push(\"a\")"],
+    ),
+    (
+        "generic_field_rejected",
+        "function f<T extends { a: number }>(x: T & { e?: number }): string {\n  return x.a;\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &[],
+    ),
+    (
+        "generic_field_erroneous_receiver",
+        "function f<T extends { a: number }>(g: (a: number) => T & { e?: number }): number {\n  return g(\"x\").a;\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &["g(\"x\").a"],
+    ),
 ];
 
 /// The cases with a construct the lowering does not take, whose error

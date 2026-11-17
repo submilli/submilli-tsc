@@ -158,13 +158,6 @@ fn a_key_of_a_number_type_of_strings_reads_the_element_its_name_is() {
             ..
         }
     )));
-    // A key whose values may name a member, not only an element (I-167).
-    assert_eq!(
-        messages(
-            "function f(xs: number[], k: \"length\" | 0): number { return xs[k]; }\nfunction main(): number { return 0; }"
-        ),
-        [not_lowered("an element index of type `\"length\" | 0`")]
-    );
 }
 
 #[test]
@@ -250,20 +243,18 @@ fn a_member_of_an_intersections_part_is_read_through_its_view() {
             .iter()
             .any(|e| matches!(&e.kind, TypedExprKind::CallClosure { .. }))
     );
-    // A member of a branded primitive's other part, which the primitive
-    // does not have, is its brand's (row `intersections`, O-50).
-    for (source, construct) in [
-        (
-            "interface I { a: number }\nfunction f(x: string & I): number { return x.a; }\nfunction main(): number { return 0; }",
-            "the member `x.a` of a branded primitive's brand",
+    // A call of a method of a branded primitive's other part, which the
+    // primitive does not have (JavaScript's `TypeError`, a call of
+    // `undefined`: INT-021); its field is read as JavaScript reads it
+    // (INT-033, `lowering_member_keys.rs`).
+    assert_eq!(
+        messages(
+            "interface I { m(): number }\nfunction f(x: string & I): number { return x.m(); }\nfunction main(): number { return 0; }"
         ),
-        (
-            "interface I { m(): number }\nfunction f(x: string & I): number { return x.m(); }\nfunction main(): number { return 0; }",
-            "the member `x.m` of a branded primitive's brand",
-        ),
-    ] {
-        assert_eq!(messages(source), [not_lowered(construct)], "{source}");
-    }
+        [not_lowered(
+            "the member `x.m` of a branded primitive's brand"
+        )]
+    );
 }
 
 #[test]
@@ -509,27 +500,17 @@ fn a_type_parameters_element_of_an_erroneous_receiver_is_its_errors() {
 }
 
 #[test]
-fn a_key_that_may_name_a_member_is_refused_on_every_route_by_index() {
-    // `"0" | "length"`: JavaScript reads `length` by its name, which no
-    // index is (I-167, INT-033): refused on the plain array, the union
-    // (one group, dispatched, written) and the intersection's part alike
-    // (review round 1).
-    for (receiver, write) in [
-        ("number[]", false),
-        ("number[] | [number, number]", false),
-        ("string | number[]", false),
-        ("string | Uint8Array", false),
-        ("number[] & { extra?: number }", false),
-        ("number[] | [number, number]", true),
-        ("number[] & { extra?: number }", true),
+fn a_write_by_a_key_that_may_name_a_member_is_refused_on_every_route_by_index() {
+    // `x[k] = 1`, `k: "0" | "length"`: JavaScript writes `length` by its
+    // name, which no index is; a read tests the key's name (I-167,
+    // `lowering_member_keys.rs`), a write is INT-020's (I-181): refused on
+    // the union and the intersection's part alike (review round 1).
+    for receiver in [
+        "number[] | [number, number]",
+        "number[] & { extra?: number }",
     ] {
-        let body = if write {
-            "x[k] = 1; return 0;"
-        } else {
-            "return x[k] === undefined ? 0 : 1;"
-        };
         let source = format!(
-            "function f(x: {receiver}, k: \"0\" | \"length\"): number {{ {body} }}\nfunction main(): number {{ return 0; }}"
+            "function f(x: {receiver}, k: \"0\" | \"length\"): number {{ x[k] = 1; return 0; }}\nfunction main(): number {{ return 0; }}"
         );
         assert_eq!(
             messages(&source),
@@ -538,18 +519,12 @@ fn a_key_that_may_name_a_member_is_refused_on_every_route_by_index() {
         );
     }
     // A string enum whose values are numbers' names reads the elements
-    // they name; one that names a member is refused as above.
+    // they name.
     lowered(
         "enum E { A = \"0\", B = \"1\" }\n\
          function at(xs: number[], k: E): number { return xs[k] + xs[E.B]; }\n\
          function u(x: string | number[], k: E): string | number { return x[k]; }\n\
          function main(): number { return 0; }",
-    );
-    assert_eq!(
-        messages(
-            "enum L { Z = \"0\", N = \"length\" }\nfunction f(xs: number[], k: L): number { return xs[k]; }\nfunction main(): number { return 0; }"
-        ),
-        [not_lowered("an element index of type `L`")]
     );
     // A member a branded string has of its own is no brand's.
     let found = messages(
@@ -599,46 +574,6 @@ fn a_key_that_is_a_name_holds_a_type_parameters_value_inside_its_bounds_view() {
             messages(&source),
             [not_lowered(&format!("an element index of type `{key}`"))],
             "{source}"
-        );
-    }
-}
-
-#[test]
-fn a_part_that_is_a_type_parameters_bound_has_no_view() {
-    // `x.length` of a `T & { extra?: number }`, `T extends number[]`: the
-    // apparent intersection's part (`number[]`) is no part of the value's
-    // own type, which a view would refine: refused for INT-033 (I-173),
-    // on every route (review round 3), with no internal failure.
-    for (source, construct) in [
-        (
-            "function f<T extends number[]>(x: T & { extra?: number }): number { return x.length; }",
-            "the member `x.length` of an intersection of types",
-        ),
-        (
-            "function f<T extends number[]>(x: T & { extra?: number }): number { x.push(1); return 0; }",
-            "the member `x.push` of an intersection of types",
-        ),
-        (
-            "function f<T extends number[]>(x: T & { extra?: number }): number { return x[\"length\"]; }",
-            "the member `x[\"length\"]` of an intersection of types",
-        ),
-    ] {
-        let source = format!("{source}\nfunction main(): number {{ return 0; }}");
-        assert_eq!(messages(&source), [not_lowered(construct)], "{source}");
-    }
-    for source in [
-        "const L = \"length\";\nfunction f<T extends string[]>(x: T & { extra?: number }): number { return x[L]; }",
-        "function f<T extends number[], U extends { extra?: number }>(x: T & U): number { return x.length; }",
-        "function f<T extends number[]>(x: (T & { extra?: number }) | string): number { return x.length; }",
-        "function f<T extends number[]>(x: T & { extra?: number }, i: number): number { return x[i]; }",
-    ] {
-        let source = format!("{source}\nfunction main(): number {{ return 0; }}");
-        let found = messages(&source);
-        // (An element by a number, `x[i]`, is the erased value's by the
-        // key's name, upstream's form of tsc's `T[K]`.)
-        assert!(
-            found.iter().all(|message| !message.contains("internal")),
-            "{source}: {found:#?}"
         );
     }
 }

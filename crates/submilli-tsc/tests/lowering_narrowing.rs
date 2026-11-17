@@ -864,7 +864,7 @@ fn a_functions_tree_is_the_same_wherever_the_functions_are_declared() {
     // unfinished loop analysis is the cause, and no program is known
     // whose types TypeScript then keeps the same in every order. The
     // audit of the typed facts and the tests of one order hold the rule.
-    let programs: [&[&str]; 11] = [
+    let programs: [&[&str]; 12] = [
         // Callers before and after their callees; narrowed reads and
         // conditions.
         &[
@@ -952,6 +952,14 @@ fn a_functions_tree_is_the_same_wherever_the_functions_are_declared() {
             "function copy(v: { a: number } | { b: string }) {\n  return { ...v, w: 1 };\n}\n",
             "interface P {\n  p: number;\n}\nfunction lift<T extends object>(t: T, q: P) {\n  return { ...t, ...q, z: copy({ a: 1 }).w };\n}\n",
             "function main(): number {\n  return copy({ b: \"s\" }).w + lift({ y: 2 }, { p: 3 }).p;\n}\n",
+        ],
+        // Keys and elements (INT-033): return types inferred from a key
+        // that may name a member, a union's intersection member and a
+        // generic intersection's field, read by callers before and after.
+        &[
+            "function pick(x: number[] | string, k: \"length\" | 0) {\n  return x[k];\n}\n",
+            "function part<T extends { a: number }>(x: T & { e?: number }, y: (number[] & { e?: number }) | string) {\n  return x.a + String(y[0]).length + String(pick(\"ab\", \"length\")).length;\n}\n",
+            "function main(): number {\n  return String(pick([1], 0)).length + part({ a: 1 }, [2]);\n}\n",
         ],
     ];
     for functions in programs {

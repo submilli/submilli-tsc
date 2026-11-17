@@ -658,6 +658,79 @@ fn nested_part_view(k: usize) -> String {
     )
 }
 
+/// `xs[k]` of a `number[]` with `k: "length" | 0` below `k` additions: the
+/// read's `Sequence`, the key's test's `Ternary`, the element, its index's
+/// `Ternary`, the test, the name, the number and the held key's read, `k +
+/// 10` levels (INT-033).
+fn nested_member_key(k: usize) -> String {
+    nested_after(
+        "function f(xs: number[], k: \"length\" | 0): number",
+        "",
+        k,
+        "xs[k]",
+        "f([7], 0)",
+        "7",
+    )
+}
+
+/// `String(x[k]).length` of a `string | string[]` with `k: "length" | 0`
+/// below `k` additions: the length, the call, then as
+/// [`nested_member_key`] with the element decided by the value's tag (its
+/// `Ternary`) between the key's test and the element, `k + 13` levels
+/// (INT-033).
+fn nested_dispatched_member_key(k: usize) -> String {
+    nested_after(
+        "function f(x: string | string[], k: \"length\" | 0): number",
+        "",
+        k,
+        "String(x[k]).length",
+        "f([\"abcdefg\"], 0)",
+        "7",
+    )
+}
+
+/// `x[i]` of a `(number[] & { e?: number }) | number[]` below `k`
+/// additions: the element, the receiver's view as the union of its parts
+/// and the receiver, `k + 5` levels (INT-033).
+fn nested_parts_view(k: usize) -> String {
+    nested_after(
+        "function f(x: (number[] & { e?: number }) | number[], i: number): number",
+        "",
+        k,
+        "x[i]",
+        "f([7], 0)",
+        "7",
+    )
+}
+
+/// `(x.a ?? 7)` of a `string & { a?: number }` below `k` additions: the
+/// `??`, the read's `Sequence`, the held receiver's declaration and its
+/// value, `k + 6` levels (INT-033).
+fn nested_brand_member(k: usize) -> String {
+    nested_after(
+        "function f(x: string & { a?: number }): number",
+        "",
+        k,
+        "(x.a ?? 7)",
+        "f(\"s\")",
+        "7",
+    )
+}
+
+/// `x.a` of a `T & { e?: number }`, `T extends { a: number }`, below `k`
+/// additions: the read, the view of the value as its constraint and the
+/// value, `k + 5` levels (INT-033).
+fn nested_constraint_field(k: usize) -> String {
+    nested_after(
+        "function f<T extends { a: number }>(x: T & { e?: number }): number",
+        "",
+        k,
+        "x.a",
+        "f({ a: 7 })",
+        "7",
+    )
+}
+
 /// A written field of an object literal of a union type below `k`
 /// additions: the read, the view as the union, the literal built by name
 /// and the field's value, `k + 6` levels (INT-032).
@@ -720,7 +793,7 @@ const TYPE_DEPTH: &str = "Limit: type nesting exceeds the compiler limit of 512 
 
 #[test]
 fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
-    let limits: [Limit<'_>; 48] = [
+    let limits: [Limit<'_>; 53] = [
         ("typed height, left-deep", left_chain, 1022, TYPED_HEIGHT),
         (
             "typed height, right-nested",
@@ -955,6 +1028,36 @@ fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
         (
             "typed height, a part's view",
             nested_part_view,
+            1019,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a key that may name a member",
+            nested_member_key,
+            1014,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a key that may name a member of a union",
+            nested_dispatched_member_key,
+            1011,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a union's receiver viewed as its parts",
+            nested_parts_view,
+            1019,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a branded primitive's brand",
+            nested_brand_member,
+            1018,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a field through a constraint's view",
+            nested_constraint_field,
             1019,
             TYPED_HEIGHT,
         ),

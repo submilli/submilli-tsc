@@ -110,12 +110,20 @@ pub(super) enum Reading<'l> {
         member: InterfaceMember<'l>,
         part: TypeId,
     },
+    /// By name, as a field of the value viewed as `part`, the base
+    /// constraint of its generic intersection, which declares it where
+    /// the intersection itself does not (`a` of a `T & { extra?: number }`,
+    /// `T extends { a: number }`, I-174).
+    ConstraintField { part: TypeId },
 }
 
 impl Reading<'_> {
     fn same(&self, other: &Self) -> bool {
         match (self, other) {
             (Reading::Field, Reading::Field) | (Reading::Absent, Reading::Absent) => true,
+            (Reading::ConstraintField { part: this }, Reading::ConstraintField { part: that }) => {
+                this == that
+            }
             (Reading::Element(this), Reading::Element(that)) => this.to_bits() == that.to_bits(),
             (Reading::Indexed(this), Reading::Indexed(that)) => this == that,
             (
@@ -213,7 +221,12 @@ impl<'l> Lowerer<'l, '_> {
     /// The groups of the values the receiver `receiver` holds for the
     /// member `name` (see the module documentation), in tag order; `None`
     /// where a value has no way to read it that the lowering knows.
-    fn member_groups(&mut self, receiver: Node, name: &str, used: Use) -> Option<Vec<Group<'l>>> {
+    pub(super) fn member_groups(
+        &mut self,
+        receiver: Node,
+        name: &str,
+        used: Use,
+    ) -> Option<Vec<Group<'l>>> {
         let values = self.receiver_values(receiver)?;
         let primitives = self.primitive_tags();
         let mut groups: Vec<Group<'l>> = Vec::new();
@@ -227,11 +240,31 @@ impl<'l> Lowerer<'l, '_> {
             let primitive = primitive_of(&primitives, tag)
                 .filter(|_| !self.checker.ty(value).flags.intersects(PRIMITIVE_FLAGS));
             let reading = self.reading_of(primitive.unwrap_or(value), name, tag, used)?;
-            // A branded primitive's brand and a type parameter's member are
-            // the type's, which its primitive does not have (row
-            // `intersections`; the pin rejects the other, TS2339).
-            if matches!(reading, Reading::Absent | Reading::Element(_)) && primitive.is_some() {
+            // A branded primitive's brand (`x.a` of a `string & I`,
+            // `b.__brand`, and of a type parameter or a generic
+            // intersection whose values are such a primitive: the pin finds
+            // no other member a primitive lacks, TS2339) is read as
+            // JavaScript reads it on the primitive, `undefined` (I-170),
+            // where TypeScript's type of it holds
+            // `undefined` (`__brand?: "id"`). One whose type does not (a
+            // required brand) has no tree that is both TypeScript's type
+            // and the value `undefined`: refused for row `brand-member`'s
+            // decision (PRF-005, D-271).
+            // A member named by an array index (`x[1]` of a `(string & { 1?:
+            // string }) | string[]`) is an element, which the union's element
+            // route reads (`keyed`, as the base read it): no brand's reading.
+            if primitive.is_some()
+                && (matches!(reading, Reading::Element(_))
+                    || (matches!(reading, Reading::Absent)
+                        && super::elements::array_index(name).is_some()))
+            {
                 return None;
+            }
+            if matches!(reading, Reading::Absent) && primitive.is_some() {
+                let member = self.member_type_of(value, name);
+                if !self.admits_undefined(member) {
+                    return None;
+                }
             }
             let value = match primitive {
                 Some(primitive)
@@ -334,7 +367,7 @@ impl<'l> Lowerer<'l, '_> {
     /// primitive's, of an intersection that holds one (a branded string,
     /// `string & { brand: "id" }`) or of a type parameter whose bound is
     /// one, or an object's.
-    fn tag_of(&mut self, ty: TypeId) -> Tag {
+    pub(super) fn tag_of(&mut self, ty: TypeId) -> Tag {
         let of_flags = |flags: TypeFlags| {
             if flags.intersects(TypeFlags::STRING_LIKE) {
                 Some(Tag::String)
@@ -371,8 +404,45 @@ impl<'l> Lowerer<'l, '_> {
             {
                 return tag;
             }
+            // A bound that is a branded primitive (`T extends string & {
+            // __brand?: "id" }`) is its primitive's (I-170). The bound is no
+            // type parameter: one step.
+            if bound.is_some()
+                && let TypeData::Intersection(intersection) = &self.checker.ty(bound).data
+            {
+                for member in intersection.union_or_intersection.types.iter() {
+                    if let Some(tag) = of_flags(self.checker.ty(*member).flags) {
+                        return tag;
+                    }
+                }
+            }
+        }
+        // A generic intersection's values are its constraint's (`T & { e?:
+        // number }`, `T extends string`: a branded string's, I-173). The
+        // constraint is no generic type: one step.
+        if matches!(self.checker.ty(ty).data, TypeData::Intersection(_))
+            && let Some(constraint) = self.generic_constraint(ty)
+        {
+            return self.tag_of(constraint);
         }
         Tag::Object
+    }
+
+    /// Whether the value `receiver` is of a generic intersection whose
+    /// values are a primitive's (`T & { e?: number }`, `T extends
+    /// string`): its members are read through its view as its
+    /// constraint, as a type parameter's value's through its bound's.
+    pub(super) fn is_primitive_generic_intersection(&mut self, receiver: Node) -> bool {
+        let receiver = super::expressions::skip_parentheses(self.ast, receiver);
+        let Some(ty) = self
+            .checker
+            .typed_facts()
+            .expression(receiver)
+            .map(|facts| facts.ty)
+        else {
+            return false;
+        };
+        self.is_generic_intersection(ty) && self.tag_of(ty) != Tag::Object
     }
 
     /// How a value of `ty`, of the tag `tag`, reads the member `name` for
@@ -383,7 +453,19 @@ impl<'l> Lowerer<'l, '_> {
         let apparent = self.checker.get_apparent_type_exported(ty);
         let property = self.checker.get_property_of_type_exported(apparent, name);
         if property.is_nil() {
-            return self.reading_without_property(apparent, name, tag, used);
+            let reading = self.reading_without_property(apparent, name, tag, used);
+            // Of a generic intersection whose lowering holds no index
+            // signature, through its view as its constraint, which does
+            // (`x.k` of a `T & { e?: number }`, `T extends Record<string,
+            // number>`, I-174).
+            if matches!(reading, Some(Reading::Field))
+                && used == Use::Read
+                && !matches!(self.lower_type(ty), Ok(Some(lowered)) if self.holds_field(&lowered, name))
+                && let Some(through) = self.constraint_field(ty, name)
+            {
+                return Some(through);
+            }
+            return reading;
         }
         // A tuple's `length`, which the tuple type declares, is `Array`'s
         // property of the value (D-243, as `lower_tuple_length` reads it).
@@ -414,6 +496,35 @@ impl<'l> Lowerer<'l, '_> {
                 _ => None,
             };
         }
+        // The apparent type, whose parts a value's members are read
+        // through: of a value of a type parameter or of a generic
+        // intersection, TypeScript's apparent type of its base constraint
+        // (`number[] & { extra?: number }` of a `T & { extra?: number }`,
+        // `T extends number[]`, I-173), whose part a view refines the
+        // value's own type by (`part_view_type`).
+        // A tuple part's own `length` (`t.length` of a `[number, string] & {
+        // extra?: number }`), which the tuple type declares: `Array`'s
+        // property through the part's view, as a tuple's own is read
+        // (I-172, D-264). (A call of it is TypeScript's error: a defence.)
+        if used == Use::Read
+            && name == "length"
+            && let Some(part) = self.tuple_part(apparent)
+        {
+            let array = self.checker.global_array_type;
+            let length = self.checker.get_property_of_type_exported(array, "length");
+            return match self.interface_member(length) {
+                Some(
+                    found @ InterfaceMember {
+                        kind: MemberKind::Property(_),
+                        ..
+                    },
+                ) => Some(Reading::Part {
+                    member: found,
+                    part,
+                }),
+                _ => None,
+            };
+        }
         let member = self.interface_member(property);
         let declared = member.filter(|found| self.is_instance_of(apparent, found.owner));
         // A script interface's field that an intersection's part declares
@@ -428,17 +539,29 @@ impl<'l> Lowerer<'l, '_> {
                     && PropertyRead::of(found.owner) == Some(PropertyRead::Field)
             })
         {
+            // Of a generic intersection that holds its object part as the
+            // type parameter's refinement (`T & { extra?: number }`, `T
+            // extends I`), through its view as its base constraint, which
+            // holds the field (I-174).
+            if used == Use::Read
+                && let Some(constraint) = self.generic_constraint(ty)
+                && matches!(self.checker.ty(ty).data, TypeData::Intersection(_))
+                && matches!(self.lower_type(ty), Ok(Some(lowered))
+                    if matches!(lowered.peel(), Type::Object { fields, index: None, more_indexes }
+                        if !fields.contains_key(name) && more_indexes.is_empty()))
+            {
+                return Some(Reading::ConstraintField { part: constraint });
+            }
             return Some(Reading::Field);
         }
         // Any other member of an intersection's part, through the part's
-        // view (D-262): of the value's own intersection, which the view
-        // refines; one whose part is a type parameter's bound (`x.length`
-        // of a `T & { extra?: number }`, `T extends number[]`) has no such
-        // view (I-173, INT-033).
+        // view (D-262); of a value of a type parameter or of a generic
+        // intersection, a part of its base constraint, through the view
+        // of the value as that part (`x.length` of a `T & { extra?: number
+        // }`, `T extends number[]`: the bound's view and the part's, I-173).
         if declared.is_none()
             && tag == Tag::Object
             && let Some(found) = member
-            && !self.checker.is_generic_object_type(ty)
             && let Some(part) = self.part_of(apparent, found.owner)
         {
             return match (found.kind, used) {
@@ -528,7 +651,14 @@ impl<'l> Lowerer<'l, '_> {
                     return None;
                 }
                 match self.lower_type(holder) {
-                    Ok(Some(lowered)) => self.holds_field(&lowered, name).then_some(Reading::Field),
+                    Ok(Some(lowered)) if self.holds_field(&lowered, name) => Some(Reading::Field),
+                    // A field of a generic intersection that its base
+                    // constraint declares and the intersection does not
+                    // (`a` of a `T & { extra?: number }`, `T extends { a:
+                    // number }`): through the value's view as the
+                    // constraint (I-174).
+                    Ok(Some(_)) if used == Use::Read => self.constraint_field(ty, name),
+                    Ok(Some(_)) => None,
                     // A type with no lowering is the read's to refuse,
                     // where it lowers its receiver (a refused
                     // declaration's error is the root).
@@ -563,6 +693,75 @@ impl<'l> Lowerer<'l, '_> {
             let part_apparent = self.checker.get_apparent_type_exported(*part);
             self.is_instance_of(part_apparent, owner)
         })
+    }
+
+    /// The base constraint of `ty` where `ty` is a type parameter or a
+    /// generic intersection (an intersection with one, `T & { extra?:
+    /// number }`, TypeScript's `isGenericObjectType`): the type whose
+    /// members a value of it reads (`number[] & { extra?: number }` for
+    /// `T extends number[]`), TypeScript's `getBaseConstraintOfType`;
+    /// `None` for any other type, and where the constraint is none, or (a
+    /// defence: the checker resolves a base constraint past them) a type
+    /// parameter or still generic.
+    pub(super) fn generic_constraint(&mut self, ty: TypeId) -> Option<TypeId> {
+        let data = self.checker.ty(ty);
+        let generic = data.flags.intersects(TypeFlags::TYPE_PARAMETER)
+            || (matches!(data.data, TypeData::Intersection(_))
+                && self.checker.is_generic_object_type(ty));
+        if !generic {
+            return None;
+        }
+        let constraint = self.checker.get_base_constraint_of_type(ty);
+        if constraint.is_nil()
+            || self
+                .checker
+                .ty(constraint)
+                .flags
+                .intersects(TypeFlags::TYPE_PARAMETER)
+            || self.checker.is_generic_object_type(constraint)
+        {
+            return None;
+        }
+        Some(constraint)
+    }
+
+    /// Whether `ty` is a generic intersection ([`Self::generic_constraint`])
+    /// whose base constraint is known.
+    pub(super) fn is_generic_intersection(&mut self, ty: TypeId) -> bool {
+        matches!(self.checker.ty(ty).data, TypeData::Intersection(_))
+            && self.generic_constraint(ty).is_some()
+    }
+
+    /// The tuple part of the intersection `parts` (`[number, string]` of a
+    /// `[number, string] & { extra?: number }`), whose `length` JavaScript
+    /// reads, the array's, whatever another part declares; `None` where
+    /// `parts` is no intersection or has none.
+    fn tuple_part(&self, parts: TypeId) -> Option<TypeId> {
+        let TypeData::Intersection(intersection) = &self.checker.ty(parts).data else {
+            return None;
+        };
+        intersection
+            .union_or_intersection
+            .types
+            .iter()
+            .copied()
+            .find(|part| self.checker.is_tuple_type_exported(*part))
+    }
+
+    /// How a value of the generic intersection `ty` reads its field
+    /// `name` that the intersection's lowering does not hold: through the
+    /// value's view as its base constraint, where the constraint's
+    /// lowering holds it (I-174); `None` otherwise (a defence: the checker
+    /// found the property on the constraint). A type parameter's value
+    /// reads its bound's field without it (`reading_of`'s holder).
+    fn constraint_field(&mut self, ty: TypeId, name: &str) -> Option<Reading<'l>> {
+        let constraint = self.generic_constraint(ty)?;
+        match self.lower_type(constraint) {
+            Ok(Some(lowered)) if self.holds_field(&lowered, name) => {
+                Some(Reading::ConstraintField { part: constraint })
+            }
+            _ => None,
+        }
     }
 
     /// How a value of the apparent type `apparent` and the tag `tag`
@@ -645,14 +844,36 @@ impl<'l> Lowerer<'l, '_> {
                     let kind = self.interface_read(receiver, member.owner, name);
                     Ok((kind, ty))
                 }
-                // A defence: a primitive's group is never the only one
-                // here (`member_groups` gives a branded or a type
-                // parameter's value no absent reading or element).
-                Reading::Absent | Reading::Element(_) | Reading::Indexed(_) => {
-                    Err(self.refuse_kind(node))
+                Reading::ConstraintField { part } => {
+                    self.view_as_part(left, part);
+                    let (receiver, _) = self.lower_receiver(left)?;
+                    self.externals.fields.insert(name.name.clone());
+                    Ok((TypedExprKind::FieldAccess { receiver, name }, ty))
                 }
+                // A branded primitive's brand, which its primitive has not
+                // (`undefined`) or holds as an element (I-170): the receiver
+                // held for its effect, and the one group's branch.
+                Reading::Absent | Reading::Element(_) => {
+                    self.read_dispatched(node, left, &name, &groups, ty)
+                }
+                // A defence: an element's groups are `keyed`'s.
+                Reading::Indexed(_) => Err(self.refuse_kind(node)),
             };
         }
+        self.read_dispatched(node, left, &name, &groups, ty)
+    }
+
+    /// The dispatch of the read `node` of the property `name` of the value
+    /// `left` over `groups`, of the type `ty` (a chain of one group's
+    /// branch where one group reads it so).
+    fn read_dispatched(
+        &mut self,
+        node: Node,
+        left: Node,
+        name: &Ident,
+        groups: &[Group<'l>],
+        ty: Type,
+    ) -> Step<(TypedExprKind, Type)> {
         let site = Site {
             node,
             left,
@@ -661,53 +882,69 @@ impl<'l> Lowerer<'l, '_> {
             ty,
             callee: None,
         };
-        self.dispatch(&site, &groups, &mut |lowerer, group, receiver| {
-            match group.reading {
-                Reading::Absent => return Ok((TypedExprKind::Undefined, Type::Undefined)),
-                // A string's element at an index, a string (row
-                // `missing-value` where there is none, INT-010).
-                Reading::Element(index) => {
-                    // A defence: a read's branch has its view.
-                    let Some(receiver) = receiver else {
-                        return Err(lowerer.refuse_kind(node));
-                    };
-                    let span = lowerer.span(node)?;
-                    lowerer.enter(node)?;
-                    let index = lowerer.push_expr(TypedExprKind::Number(index), span, Type::Number);
-                    lowerer.leave();
-                    return Ok((
-                        TypedExprKind::IndexAccess {
-                            receiver,
-                            index: index?,
-                        },
-                        Type::String,
-                    ));
-                }
-                Reading::Field | Reading::Interface(_) | Reading::Part { .. } => {}
-                // A defence: an element's groups are `keyed`'s.
-                Reading::Indexed(_) => return Err(lowerer.refuse_kind(node)),
-            }
-            let read_ty = lowerer.group_member_type(node, &group.types, &name.name)?;
-            // A defence: a read's branch has its view.
-            let Some(receiver) = receiver else {
-                return Err(lowerer.refuse_kind(node));
-            };
-            let kind = match group.reading {
-                Reading::Field => {
-                    lowerer.externals.fields.insert(name.name.clone());
-                    TypedExprKind::FieldAccess {
-                        receiver,
-                        name: name.clone(),
-                    }
-                }
-                Reading::Interface(found) | Reading::Part { member: found, .. } => {
-                    lowerer.interface_read(receiver, found.owner, name.clone())
-                }
-                Reading::Absent => TypedExprKind::Undefined,
-                Reading::Element(_) | Reading::Indexed(_) => return Err(lowerer.refuse_kind(node)),
-            };
-            Ok((kind, read_ty))
+        self.dispatch(&site, groups, &mut |lowerer, group, receiver| {
+            lowerer.member_branch(node, name, group, receiver)
         })
+    }
+
+    /// The branch of `group` of the read `node` of the property `name`, on
+    /// the held receiver viewed as the group's values (`receiver`): as the
+    /// group's values read it.
+    pub(super) fn member_branch(
+        &mut self,
+        node: Node,
+        name: &Ident,
+        group: &Group<'l>,
+        receiver: Option<ExprId>,
+    ) -> Step<(TypedExprKind, Type)> {
+        match group.reading {
+            Reading::Absent => return Ok((TypedExprKind::Undefined, Type::Undefined)),
+            // A string's element at an index, a string (row
+            // `missing-value` where there is none, INT-010).
+            Reading::Element(index) => {
+                // A defence: a read's branch has its view.
+                let Some(receiver) = receiver else {
+                    return Err(self.refuse_kind(node));
+                };
+                let span = self.span(node)?;
+                self.enter(node)?;
+                let index = self.push_expr(TypedExprKind::Number(index), span, Type::Number);
+                self.leave();
+                return Ok((
+                    TypedExprKind::IndexAccess {
+                        receiver,
+                        index: index?,
+                    },
+                    Type::String,
+                ));
+            }
+            Reading::Field
+            | Reading::ConstraintField { .. }
+            | Reading::Interface(_)
+            | Reading::Part { .. } => {}
+            // A defence: an element's groups are `keyed`'s.
+            Reading::Indexed(_) => return Err(self.refuse_kind(node)),
+        }
+        let read_ty = self.group_member_type(node, &group.types, &name.name)?;
+        // A defence: a read's branch has its view.
+        let Some(receiver) = receiver else {
+            return Err(self.refuse_kind(node));
+        };
+        let kind = match group.reading {
+            Reading::Field | Reading::ConstraintField { .. } => {
+                self.externals.fields.insert(name.name.clone());
+                TypedExprKind::FieldAccess {
+                    receiver,
+                    name: name.clone(),
+                }
+            }
+            Reading::Interface(found) | Reading::Part { member: found, .. } => {
+                self.interface_read(receiver, found.owner, name.clone())
+            }
+            Reading::Absent => TypedExprKind::Undefined,
+            Reading::Element(_) | Reading::Indexed(_) => return Err(self.refuse_kind(node)),
+        };
+        Ok((kind, read_ty))
     }
 
     /// The read of the property `name` of `receiver` through the getter
@@ -779,6 +1016,7 @@ impl<'l> Lowerer<'l, '_> {
                 // reading of none is a read's, `reading_of`).
                 Reading::Interface(_)
                 | Reading::Part { .. }
+                | Reading::ConstraintField { .. }
                 | Reading::Absent
                 | Reading::Element(_)
                 | Reading::Indexed(_) => {
@@ -974,7 +1212,12 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// The checker's type of the member `name` of the values of `types`.
-    fn group_member_type(&mut self, node: Node, types: &[TypeId], name: &str) -> Step<Type> {
+    pub(super) fn group_member_type(
+        &mut self,
+        node: Node,
+        types: &[TypeId],
+        name: &str,
+    ) -> Step<Type> {
         let mut members = Vec::with_capacity(types.len());
         for ty in types {
             let member = self.member_type_of(*ty, name);
@@ -987,6 +1230,32 @@ impl<'l> Lowerer<'l, '_> {
         }
         let member = self.checker.get_union_type(&members);
         self.lower_type_at(member, node)
+    }
+
+    /// Whether a value of `ty` may be `undefined` by its type: `undefined`,
+    /// `void`, `unknown`, `any`, or a union with one of them (nil: no type,
+    /// none).
+    fn admits_undefined(&self, ty: TypeId) -> bool {
+        if ty.is_nil() {
+            return false;
+        }
+        let holds = |flags: TypeFlags| {
+            flags.intersects(
+                TypeFlags::UNDEFINED | TypeFlags::VOID | TypeFlags::UNKNOWN | TypeFlags::ANY,
+            )
+        };
+        let data = self.checker.ty(ty);
+        if holds(data.flags) {
+            return true;
+        }
+        match &data.data {
+            TypeData::Union(union) => union
+                .union_or_intersection
+                .types
+                .iter()
+                .any(|member| holds(self.checker.ty(*member).flags)),
+            _ => false,
+        }
     }
 
     /// The checker's type of the member `name` of a value of `ty`: its
@@ -1091,7 +1360,11 @@ impl<'l> Lowerer<'l, '_> {
     /// value of a type parameter is held as it is, and its values viewed
     /// in their branches: they may be primitives (D-234), which the bound's
     /// view does not hold.
-    fn hold_receiver(&mut self, site: &Site, span: Span) -> Step<(Vec<StmtId>, HeldReceiver)> {
+    pub(super) fn hold_receiver(
+        &mut self,
+        site: &Site,
+        span: Span,
+    ) -> Step<(Vec<StmtId>, HeldReceiver)> {
         let left = site.left;
         // A key that is a name runs after the receiver (`held_key`).
         let key = self.take_held_key(left);
@@ -1100,12 +1373,17 @@ impl<'l> Lowerer<'l, '_> {
             .typed_facts()
             .expression(super::expressions::skip_parentheses(self.ast, left))
             .map(|facts| facts.ty);
+        // A generic intersection whose values are a primitive's is held as
+        // one, viewed through its constraint in its branches (`x.e` of a `T
+        // & { e?: number }`, `T extends string`).
         let parameter = checker_ty.filter(|ty| {
             self.checker
                 .ty(*ty)
                 .flags
                 .intersects(TypeFlags::TYPE_PARAMETER)
         });
+        let parameter = parameter
+            .or_else(|| checker_ty.filter(|_| self.is_primitive_generic_intersection(left)));
         let (receiver, receiver_ty, bound_view) = match parameter {
             Some(parameter) => {
                 let written = super::expressions::skip_parentheses(self.ast, left);
@@ -1361,7 +1639,7 @@ impl<'l> Lowerer<'l, '_> {
     /// group's branch, or a `Ternary` on the first group's tag whose test
     /// and branches are a level below it. The recursion is one call a
     /// group, of which there are at most five (one a [`Tag`]).
-    fn chain(
+    pub(super) fn chain(
         &mut self,
         site: &Site,
         receiver: &HeldReceiver,
@@ -1420,7 +1698,7 @@ impl<'l> Lowerer<'l, '_> {
     /// group's test proved it; a level below the branch, the temporary's
     /// read one below the view); a field's call has no view, as it calls
     /// the held function.
-    fn branch(
+    pub(super) fn branch(
         &mut self,
         site: &Site,
         receiver: &HeldReceiver,
@@ -1470,12 +1748,52 @@ impl<'l> Lowerer<'l, '_> {
         // A group that reads through a part of its intersection, that
         // part's view of the group's.
         match group.reading {
-            Reading::Part { part, .. } => {
+            Reading::Part { part, .. } | Reading::ConstraintField { part } => {
                 let around = match group.types.as_slice() {
                     [only] => Some(*only),
                     _ => receiver.checker_ty,
                 };
-                self.part_view_type(node, viewed, part, around)
+                // A part of a type parameter's bound refines the value's
+                // own type, not its view through the bound (I-173).
+                let bound_view = receiver.bound_view.is_some()
+                    || group.types.iter().any(|ty| {
+                        self.checker
+                            .ty(*ty)
+                            .flags
+                            .intersects(TypeFlags::TYPE_PARAMETER)
+                    });
+                let whole = match viewed {
+                    Type::Refined { original, .. }
+                        if bound_view
+                            && around.is_some_and(|around| {
+                                self.generic_constraint(around).is_some()
+                            }) =>
+                    {
+                        *original
+                    }
+                    viewed => viewed,
+                };
+                self.part_view_type(node, whole, part, around)
+            }
+            // An element of a group that holds an intersection, through
+            // its view as the part that reads elements (I-169); of a group
+            // of a generic intersection (alone, `element_groups`), through
+            // the view of the value as its constraint's indexed part, or as
+            // its constraint (`T & { e?: number }`, `T extends string`): the
+            // bound's view and the part's in one (review round 2).
+            Reading::Indexed(_) => {
+                if let [only] = group.types.as_slice()
+                    && self.is_generic_intersection(*only)
+                {
+                    let holder = self.element_holder(*only);
+                    let part = self.indexed_part_of(holder).unwrap_or(holder);
+                    let lowered = self.lower_type_at(part, node)?;
+                    return self.refinement(node, viewed, lowered);
+                }
+                match super::keyed::indexed_view(&viewed) {
+                    Some(parts) => self.refinement(node, viewed, parts),
+                    None => Ok(viewed),
+                }
             }
             _ => Ok(viewed),
         }
@@ -1498,6 +1816,17 @@ impl<'l> Lowerer<'l, '_> {
         part: TypeId,
         around: Option<TypeId>,
     ) -> Step<Type> {
+        // A part of the base constraint of a value of a type parameter or
+        // of a generic intersection (I-173, I-174): the value's own type
+        // (`whole`, not its bound's view) refined by the part, lowered on its own,
+        // as the bound's view is (`refined_by_bound`): the bound's view
+        // and the part's in one.
+        if let Some(around) = around
+            && self.generic_constraint(around).is_some()
+        {
+            let lowered = self.lower_type_at(part, node)?;
+            return self.refinement(node, whole, lowered);
+        }
         let lowered = match around {
             Some(around) => self.lower_type_inside_alias_at(part, around, node)?,
             None => self.lower_type_at(part, node)?,
@@ -1508,9 +1837,15 @@ impl<'l> Lowerer<'l, '_> {
                 super::members::NotOneInterface::Intersection,
             ));
         };
+        self.refinement(node, whole, part)
+    }
+
+    /// The refinement of `original` by `ty`, within the contract's limits
+    /// of a type (a level above its types), at `node`.
+    pub(super) fn refinement(&mut self, node: Node, original: Type, ty: Type) -> Step<Type> {
         let refined = Type::Refined {
-            original: Box::new(whole),
-            ty: Box::new(part),
+            original: Box::new(original),
+            ty: Box::new(ty),
         };
         if let Err(exceeded) = submilli_front_end::type_size::check(&refined) {
             let span = self.span(node)?;

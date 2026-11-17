@@ -2182,6 +2182,10 @@ fixes an entry removes it in the same change. IDs are never reused.
   number }) | string[]`, read by name as objects of two readings are
   (an intersection's part beside another array), parity
   `282_union_with_an_intersection_part.ts`, in the ledger.
+- Also (INT-033, review round 2): `t.length` of a `([number] & { e?:
+  number }) | ([number, number] & { f?: number })`, each member's tuple
+  part a view of its own, so read by name; parity
+  `300_union_of_tuple_part_lengths.ts`, in the ledger.
 
 ## I-155 — Upstream note: writing a built-in array's method gives a module that does not load
 
@@ -2454,6 +2458,11 @@ INT-030.
   forms the contract has (`===`, `Ternary`, a member read by name), and
   every route by index (the array's, a union's, an intersection part's)
   refuses it alike since INT-031's review round 1.
+- Done by INT-033 (D-270): the receiver held, the key by its name, the
+  name tested and the member or the element read, on every route by index
+  (parity 292); a key of a method is refused for INT-021; a write by such a
+  key is I-181's (INT-020), a key of no literals beside an index signature
+  I-185's (INT-024).
 
 ## I-168 — An element of a union whose objects read elements in two ways
 
@@ -2490,6 +2499,9 @@ INT-030.
   (`lower_part_element`), which a group of a union would need too. The
   dot form (`x.length`) lowers (parity 274).
 - Owner: INT-033 (D-263). Pick up there.
+- Done by INT-033 (D-270): the group that holds the intersection reads
+  through its view as the indexed part, the one group's receiver through
+  its view as the union of its parts, read and written (parity 293).
 
 ## I-170 — A member of a branded primitive's other part
 
@@ -2504,6 +2516,21 @@ INT-030.
   primitive's property, `undefined` where its apparent type has none,
   INT-030's `Reading::Absent`), with a `Proposed` row of §7 for the type
   TypeScript gives a value no primitive has.
+- Done by INT-033 (D-270, D-271) where TypeScript's type of the read
+  holds `undefined` (an optional brand, `__brand?: "id"`): read as
+  JavaScript reads it, the receiver held for its effect and then
+  `undefined` (parity 294). A required brand's read (`x.a` above) has no
+  tree that is both TypeScript's type and the value `undefined` (the back
+  end does not load the module that holds one): it stays refused as "the
+  member `x.a` of a branded primitive's brand" for row `brand-member`'s
+  decision (§7, `Proposed`; PRF-005 builds the decided rule, D-271), and
+  so is such a member named by a key that may name a member (`x[k]`, `k:
+  "length" | "__brand"`: "the member `__brand` of `x` read by a key"). A
+  call of the brand's method is I-184's (INT-021). (A type parameter's
+  value of such a bound read by a key goes the generic route, by the
+  key's name, typed TypeScript's way, `number | "id"`, the base's tree:
+  the same question of the row; no program of the subset makes such a
+  value without `as`.)
 
 ## I-171 — Upstream note: a regex match array's fields read by name through a type parameter
 
@@ -2538,6 +2565,8 @@ INT-030.
   of the same type lowers through the part's view.
 - Owner: INT-033 (D-264): read it through the tuple part's view as
   `Array`'s `length`, as a plain tuple's is. Pick up there.
+- Done by INT-033 (D-270): `Array`'s `length` through the tuple part's
+  view (parity 295).
 
 ## I-173 — A member of an intersection's part that is a type parameter's bound
 
@@ -2553,6 +2582,9 @@ INT-030.
   through the bound, then the part. An element by a number (`x[i]`) is
   the erased value's by the key's name (the generic route) and lowers.
 - Owner: INT-033 (D-265). Pick up there.
+- Done by INT-033 (D-270): through one view of the value's own type as
+  the part of its base constraint (parity 296; the back end stops at the
+  call that passes an array, I-182).
 
 ## I-174 — A field of an intersection with a type parameter, an internal failure
 
@@ -2566,6 +2598,8 @@ INT-030.
   finds no `a` in.
 - Owner: INT-033 (D-265), with I-173's view through the bound. Pick up
   there.
+- Done by INT-033 (D-270): through the view of the value as its base
+  constraint (parity 298, the generic spread's literal among them).
 - Since INT-032 an ordinary generic spread reaches it too: `function f<T
   extends { a: number }>(t: T): number { const o = { ...t, b: 1 }; return
   o.a + o.b; }` (`o: T & { b: number }`; JavaScript `3` for `f({ a: 2, c:
@@ -2644,6 +2678,14 @@ INT-030.
 - Upstream issue: SUB-2363. Records: row `and-narrowed-type-parameter`
   (§12); parity script `tests/lowering/289_and_of_a_narrowed_type_parameter.ts`,
   in the ledger.
+- Another form (INT-033's long fuzz run, seed 4133, 2026-11-17; the base
+  gives the same): a value narrowed to `number` with a `boolean` right
+  operand (`const k = a && (c === 3)`, TypeScript's `(T & number) |
+  boolean`) stops codegen with "value representation does not fit the
+  recorded slot"; JavaScript gives `"0"` for `f(0, 3)`. Commented on
+  SUB-2363; parity script
+  `tests/lowering/299_and_of_a_number_narrowed_type_parameter.ts`, in the
+  ledger.
 
 ## I-179 — Upstream note: a spread of a function-typed value
 
@@ -2679,3 +2721,130 @@ INT-030.
   row `spread-built-in-instance` (`Proposed`).
 - Upstream issue: SUB-2365. Records: row `error-spread` (§12); parity
   script `tests/lowering/291_error_spread.ts`, in the ledger.
+
+## I-181 — A write by a key that may name a member
+
+- Program: `function w(x: number[], k: "length" | 0): void { x[k] = 1; }`
+  (found by INT-033, 2026-11-17; INT-031's review round 1 refused it with
+  the reads).
+- TypeScript: accepted; JavaScript writes the property of the key's name:
+  `x.length = 1` for `"length"`, the element for `0`.
+- Ours: STC0025 "an element index of type `"length" | 0`". A read tests
+  the key's name in an expression (INT-033, D-270); a write needs the two
+  writes (`AssignField`, `AssignIndex`) chosen by the test, a statement the
+  tree holds in no `Sequence` the lowering builds.
+- Owner: INT-020 (the assignments on every target, an assignment as a
+  value), which builds the statement forms of a write in an expression.
+
+## I-182 — Upstream note: an array passed at a type parameter refined by an object type
+
+- Program: `function f<T extends number[]>(x: T & { extra?: number }):
+  number { return x.length; }` with `f([5])`, and `f`'s call alone (found
+  by INT-033, 2026-11-17, through upstream's back end at `3f7ba121`; the
+  base's call stops the same way).
+- JavaScript: `1` (`0` for a body that reads nothing).
+- The back end: `cast failure` at the call, before any read. The
+  parameter is `Refined { original: TypeVar("T"), ty: Object { extra?:
+  number } }`, the tree's form of `T & { … }`; an object type argument
+  runs (parity 298).
+- A primitive passed there stops the same call: `cast failure` for a
+  string at `T & { e?: number }`, `T extends string`, and a module that
+  does not load for a number (`type mismatch: expected (ref $type),
+  found (ref $type)`), which INT-033's reads through the constraint
+  (`x.length`, `x.charAt(1)`) reach.
+- Through a recursive bound (`type RA = number[] & { self?: RA }; f<T
+  extends RA>(x: T & { e?: number })` called with an `RA`) the call stops
+  codegen ("recursive runtime validator pre-allocated during
+  discovery"; INT-033's review, round 3; commented on SUB-2366).
+- Proposed fix (a runtime change): the value at a type parameter's
+  refinement is the type argument's, an array held as that array, a
+  primitive as that primitive.
+- Upstream issue: SUB-2366. Records: row `generic-refinement-array`
+  (§12); parity script `tests/lowering/296_generic_intersection_of_an_array.ts`,
+  in the ledger.
+
+## I-183 — Upstream note: a regex match array's element through a type parameter's bound
+
+- Program: `function at<T extends RegExpMatchArray>(m: T, i: number):
+  string | undefined { return m[i]; }` with `at("ab".match(new
+  RegExp("b"))!, 0)`, and the element read by a key that may name a
+  member (found by INT-033's matrix, 2026-11-17, through upstream's back
+  end at `3f7ba121`; the base's `m[i]` gives the same).
+- JavaScript: `"b"`.
+- The back end: `TypeError: type mismatch: expected string, got number`.
+  The tree reads `IndexAccess` of the bound's view (`Cast` to `Refined {
+  original: TypeVar("T"), ty: RegExpMatchArray }`) by the number; a plain
+  match array runs. Codegen seems to tell a match array by the receiver's
+  own type, not through the refinement, and to read by name.
+- Proposed fix (a runtime change): index a match array through a
+  refinement as a plain one.
+- Upstream issue: SUB-2296 (upstream's front end's form of the same
+  gap; the back end's path commented there). Records: row
+  `match-array-through-a-bound` (§12); parity script
+  `tests/lowering/297_match_array_element_through_a_bound.ts`, in the
+  ledger.
+
+## I-184 — A call of a branded primitive's brand's method
+
+- Program: `interface I { m(): number } function f(x: string & I): number
+  { return x.m(); }` (found by INT-030's review, round 4; INT-033 lowers
+  the brand's read).
+- TypeScript: accepted; JavaScript throws `TypeError` (`x.m` is
+  `undefined`, which is called).
+- Ours: STC0025 "the member `x.m` of a branded primitive's brand".
+- Owner: INT-021 (calls of values: a call of `undefined` is its
+  `TypeError`).
+
+## I-185 — A key of no literals where another part reads names through an index signature
+
+- Program: `function at(x: number[] & { [k: string]: number }, k:
+  `le${string}`): number { return x[k]; }`, and `k: `${number}`` there
+  (found by INT-031's review, round 2, D-264; INT-033 lowers keys of
+  literals).
+- TypeScript: accepted (the index signature's `number`); JavaScript reads
+  the property of the key's name: the array's `length` for `"length"`, an
+  element for `"0"`, the object part's property by name for any other
+  (`"01"`, `"le1"`).
+- Ours: STC0025 "an element index of type `<T>`". The key's values are not
+  known names to test, so lowering it needs the array part's members by a
+  run-time name and a by-name read of a built-in value (row
+  `union-built-in-field`'s class at the pin); and `${string}` beside such a
+  part names its methods too, read as the signature's `number`, a type the
+  value does not have.
+- Owner: INT-024 (the members of a built-in's instance and the run-time
+  test of a value's interface), with a `Proposed` row for the method's
+  type if its lowering reads one.
+
+## I-186 — A method call through a generic intersection's interface constraint
+
+- Program: `interface M { m(): number } function f<T extends M>(x: T & {
+  e?: number }): number { return x.m(); }` (found by INT-033's behavior
+  review, round 1, 2026-11-17; the base refuses it the same way).
+- TypeScript: accepted; JavaScript calls the object's method.
+- Ours: STC0025 "the member `x.m` of an intersection of types". The
+  constraint `M & { e?: number }` lowers to one object type (O-50), whose
+  method is a field: the call needs the field's function read through the
+  value's view as its constraint, which the dispatch's held callee (read
+  on the group's view, no constraint's) does not have. A read of the
+  constraint's field lowers (INT-033, `Reading::ConstraintField`), as do
+  the non-generic `M & { e?: number }` and a plain `T extends M`.
+- Owner: INT-021 (calls of the functions fields hold, and of a generic
+  value's members).
+
+## I-187 — An element of a union whose group holds a generic intersection beside other values
+
+- Program: `function u<T extends number[]>(x: (T & { e?: number }) |
+  number[], i: number): number { return x[i]; }` (found by INT-033's
+  behavior review, round 2, 2026-11-17; the base refuses it the same way).
+- TypeScript: accepted; JavaScript reads the element of whichever array
+  the value is.
+- Ours: STC0025 "the element `x[i]` of a union of types". A generic
+  intersection's elements are read through the view of the value as its
+  constraint's indexed part, a type the tree's lowered union does not
+  hold; alone in its `typeof` group it is viewed so (INT-033), beside other
+  values of the group the one view of the group would refine a type
+  parameter's refinement and an array together, which no view the
+  validator admits says.
+- Owner: INT-024 (the run-time test of a value's interface, by which a
+  group's values are told apart and each viewed as its own), or a view of
+  such a group the validator admits.

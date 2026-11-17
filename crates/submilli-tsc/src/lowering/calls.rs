@@ -878,6 +878,12 @@ impl<'l> Lowerer<'l, '_> {
                 .flags
                 .intersects(TypeFlags::TYPE_PARAMETER)
         });
+        // A generic intersection whose values are a primitive's is viewed
+        // through its constraint, as a type parameter's value through its
+        // bound (`x.length` of a `T & { e?: number }`, `T extends string`,
+        // I-173).
+        let generic = generic
+            .or_else(|| recorded.filter(|_| self.is_primitive_generic_intersection(receiver)));
         let Some(parameter) = generic else {
             return self.lower_expression(receiver);
         };

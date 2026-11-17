@@ -22,12 +22,22 @@
 //!   then the key), each branch reading its view of the receiver by the
 //!   key as its group reads. Objects that read elements in two ways
 //!   (`number[] | Uint8Array`, which `typeof` does not tell apart) wait
-//!   for a run-time test of a value's interface (INT-024, I-067).
+//!   for a run-time test of a value's interface (INT-024, I-067). A group
+//!   that holds an intersection reads them through its view as the part
+//!   that reads them ([`indexed_view`], INT-033).
+//! - **A key whose values may name a member** as well as an element of a
+//!   value read by index (`xs[k]`, `k: "length" | 0`, INT-033, D-270):
+//!   JavaScript reads the property of the key's name, so the receiver is
+//!   held, then the key by its name, and the name tested: `Sequence {
+//!   const #member_n = xs; const #key_n = ToString(k); } #key_n ===
+//!   "length" ? <xs.length> : <xs[i]>`, each read as the receiver's values
+//!   read it (`dispatch`'s groups and views on the held receiver).
 
 use submilli_front_end::typed_ast::{Intrinsic, TypedExprKind, TypedStmtKind};
-use submilli_front_end::{BinOp, ExprId, Span, StmtId, Type, UnOp};
+use submilli_front_end::{BinOp, ExprId, Ident, Span, StmtId, Type, UnOp};
 
-use super::dispatch::{Group, Reading, Site, Temporary, Use};
+use super::dispatch::{Group, HeldReceiver, Reading, Site, Temporary, Use};
+use super::elements::unlabeled;
 use super::elements::{Indexing, Written};
 use super::script::{Lowerer, Step, Stop};
 use super::types::TypeLimit;
@@ -209,17 +219,44 @@ impl<'l> Lowerer<'l, '_> {
         let Some(values) = self.receiver_values(left) else {
             return Ok(None);
         };
-        let mut groups: Vec<(Group<'l>, ElementKind)> = Vec::new();
+        // Each group, its values' kind, and whether it holds a generic
+        // intersection (alone: one test a value).
+        let mut groups: Vec<(Group<'l>, ElementKind, bool)> = Vec::new();
         for (value, tag) in values {
             let kind = match self.element_kind(value) {
                 Ok(Some(kind)) => kind,
+                // An intersection with a part that reads elements by index
+                // (`number[] & { extra?: number }`) reads them so, through
+                // its view as that part in its group (I-169).
+                Ok(None)
+                    if let Some(part) = {
+                        let holder = self.element_holder(value);
+                        self.indexed_part_of(holder)
+                    } =>
+                {
+                    match self.element_kind(part) {
+                        Ok(Some(kind)) => kind,
+                        Ok(None) => return Ok(None),
+                        Err(limit) => {
+                            let span = self.span(left)?;
+                            return Err(Stop::Failed(limit.into_failure(Some(span))));
+                        }
+                    }
+                }
                 Ok(None) => return Ok(None),
                 Err(limit) => {
                     let span = self.span(left)?;
                     return Err(Stop::Failed(limit.into_failure(Some(span))));
                 }
             };
-            match groups.iter_mut().find(|(group, _)| group.tag == tag) {
+            // A generic intersection's group is viewed through its
+            // constraint (`viewed_type`), alone: beside other values its
+            // elements wait (the base's refusal).
+            let generic = self.is_generic_intersection(value);
+            match groups.iter_mut().find(|(group, ..)| group.tag == tag) {
+                Some((_, _, holds_generic)) if generic || *holds_generic => {
+                    return Ok(None);
+                }
                 None => groups.push((
                     Group {
                         tag,
@@ -227,8 +264,9 @@ impl<'l> Lowerer<'l, '_> {
                         reading: Reading::Indexed(kind.indexing()),
                     },
                     kind,
+                    generic,
                 )),
-                Some((group, of_group)) => {
+                Some((group, of_group, _)) => {
                     if *of_group != kind {
                         return Ok(None);
                     }
@@ -236,7 +274,7 @@ impl<'l> Lowerer<'l, '_> {
                 }
             }
         }
-        let mut groups: Vec<Group<'l>> = groups.into_iter().map(|(group, _)| group).collect();
+        let mut groups: Vec<Group<'l>> = groups.into_iter().map(|(group, ..)| group).collect();
         groups.sort_by_key(|group| group.tag);
         Ok(Some(groups))
     }
@@ -254,7 +292,7 @@ impl<'l> Lowerer<'l, '_> {
         {
             self.checker.get_base_constraint_of_type(ty)
         } else {
-            ty
+            self.element_holder(ty)
         };
         if holder.is_nil() {
             return Ok(None);
@@ -286,11 +324,29 @@ impl<'l> Lowerer<'l, '_> {
     pub(super) fn indexed_part(&mut self, left: Node) -> Option<TypeId> {
         let receiver = super::expressions::skip_parentheses(self.ast, left);
         let ty = self.checker.typed_facts().expression(receiver)?.ty;
+        self.indexed_part_of(ty)
+    }
+
+    /// The type whose values a value of `ty` reads its elements as: a
+    /// generic intersection's base constraint (`number[] & { e?: number }`
+    /// of a `T & { e?: number }`, `T extends number[]`, as a type
+    /// parameter's are its bound's; INT-033's review, round 2), else `ty`.
+    pub(super) fn element_holder(&mut self, ty: TypeId) -> TypeId {
+        if self.is_generic_intersection(ty)
+            && let Some(constraint) = self.generic_constraint(ty)
+        {
+            return constraint;
+        }
+        ty
+    }
+
+    /// The part of the intersection `ty` (of no primitive, and no generic
+    /// one) that reads its elements by index ([`Self::indexed_part`]).
+    pub(super) fn indexed_part_of(&mut self, ty: TypeId) -> Option<TypeId> {
         let apparent = self.checker.get_apparent_type_exported(ty);
-        // The value's own intersection, which the view refines: one whose
-        // part is a type parameter's bound has no such view (I-173,
-        // INT-033). A defence: the generic route (`o[k]` by the key's name)
-        // takes such a receiver first.
+        // The value's own intersection, which the view refines: a generic
+        // one's elements are the generic route's, by the key's name (`o[k]`,
+        // which takes such a receiver first: a defence there).
         if self.checker.is_generic_object_type(ty) {
             return None;
         }
@@ -350,7 +406,8 @@ impl<'l> Lowerer<'l, '_> {
     /// indexed part `part` where its key is a string and another part
     /// reads names through an index signature (`x["01"]` of a `number[] &
     /// { [k: string]: number }` may be the object part's property, which
-    /// no index is; I-167, INT-033).
+    /// no index is; a key of literals is `lower_member_or_element`'s, any
+    /// other INT-024's, I-185).
     fn refuse_named_by_other_part(&mut self, node: Node, part: TypeId) -> Step<()> {
         let ast = self.ast;
         let key = super::expressions::skip_parentheses(ast, node.argument_expression(ast));
@@ -514,7 +571,9 @@ impl<'l> Lowerer<'l, '_> {
         let Some(groups) = self.element_groups(left)? else {
             return Err(self.refuse_union_element(node));
         };
-        // A key that may name a member of a value read by index (I-167).
+        // A key that may name a member of a value read by index: one of
+        // literals is `lower_member_or_element`'s, taken before (I-167);
+        // any other is refused (I-185).
         if groups
             .iter()
             .any(|group| matches!(group.reading, Reading::Indexed(Indexing::ByElement)))
@@ -557,13 +616,10 @@ impl<'l> Lowerer<'l, '_> {
             };
             let index = lowerer.held_index(node, &held, indexing);
             let group_ty = lowerer.checker.get_union_type(&group.types);
-            lowerer.checker.begin_query();
-            let element = lowerer.checker.get_indexed_access_type(group_ty, key_id);
-            // A defence: the checker indexes each member of the union.
-            if element.is_nil() {
-                return Err(lowerer.refuse_kind(node));
-            }
-            let element_ty = lowerer.lower_type_at(element, node)?;
+            // As the checker types the read: a type parameter's value is
+            // indexed through its constraint (an element of a `T extends
+            // Uint8Array` is a `number`, not `T[number]`, INT-033).
+            let element_ty = lowerer.indexed_type(node, group_ty, key_id)?;
             Ok((
                 TypedExprKind::IndexAccess {
                     receiver,
@@ -607,21 +663,39 @@ impl<'l> Lowerer<'l, '_> {
         })
     }
 
-    /// The receiver `left` of an element read on it as it is; one the
+    /// The receiver `left` of an element read on it as it is, or, where
+    /// its values hold an intersection, viewed as the parts that read
+    /// elements ([`indexed_view`], a level above it: I-169); one the
     /// checker typed through its error recovery (a placeholder, INT-026)
     /// has no value to read an element of: its error covers the read.
     fn lower_indexed_receiver(&mut self, left: Node) -> Step<ExprId> {
-        let (receiver, receiver_ty) = self.lower_receiver(left)?;
+        let ((receiver, receiver_ty), reached) =
+            self.reach(|lowerer| lowerer.lower_receiver(left))?;
         if receiver_ty == Type::Error {
             return Err(Stop::Covered);
         }
-        Ok(receiver)
+        let Some(parts) = indexed_view(&receiver_ty) else {
+            return Ok(receiver);
+        };
+        self.sink(left, reached, 1)?;
+        let viewed = self.refinement(left, receiver_ty, parts)?;
+        let span = self.span(left)?;
+        self.push_expr(
+            TypedExprKind::Cast {
+                value: receiver,
+                target_ty: viewed.clone(),
+                check: None,
+            },
+            span,
+            viewed,
+        )
     }
 
     /// The index of an element read `indexing`'s way by the key `key` as
     /// written: by index, a number as it is and any other key by its name
     /// ([`Self::lower_key_index`]); by name, its property name.
-    /// A key that may name a member is refused (I-167).
+    /// A key that may name a member is refused: a read's is taken before
+    /// (`lower_member_or_element`, I-167), a write's is INT-020's (I-181).
     fn written_index(&mut self, key: Node, indexing: Indexing) -> Step<ExprId> {
         let written = super::expressions::skip_parentheses(self.ast, key);
         let key_ty = self.recorded_type(written)?;
@@ -675,7 +749,10 @@ impl<'l> Lowerer<'l, '_> {
 
     /// Refuses the key `key` of an element read by index where its values
     /// may name a member, not only an element (`"length" | 0`: JavaScript
-    /// reads the member by its name; I-167, INT-033).
+    /// reads the member by its name): a read by such a key of literals is
+    /// `lower_member_or_element`'s, taken before (I-167); a write is
+    /// INT-020's (I-181), and a key of no literals beside an index
+    /// signature INT-024's (I-185).
     pub(super) fn refuse_member_key(&mut self, key: Node) -> Step<()> {
         let written = super::expressions::skip_parentheses(self.ast, key);
         // A number (a branded one too, `number & { __brand?: "idx" }`,
@@ -687,69 +764,507 @@ impl<'l> Lowerer<'l, '_> {
         Err(self.refuse(key, &format!("an element index of type `{text}`")))
     }
 
-    /// Whether every value of the key `key` (by the checker's type of it)
-    /// names an element, or no property, of an array, a tuple or a string:
-    /// a number, a string that is a number's canonical name (`"1"`,
-    /// `"1.5"`, a string enum's member of such a value), or a number's
-    /// template (`` `${number}` ``), whose other values (`"01"`) name no
-    /// property of such a value.
+    /// Whether every value of the key `key` (by the checker's type of it, a
+    /// type parameter's by its constraint) names an element, or no
+    /// property, of an array, a tuple or a string ([`Self::names_element`]).
     pub(super) fn key_names_elements_only(&mut self, key: Node) -> bool {
-        let Some(ty) = self
-            .checker
-            .typed_facts()
-            .expression(key)
-            .map(|facts| facts.ty)
-        else {
+        let Some(ty) = self.key_value_type(key) else {
             return false;
         };
         let members = match &self.checker.ty(ty).data {
             TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
             _ => vec![ty],
         };
-        members.into_iter().all(|member| {
-            // The checker's error type: the placeholder of what an error
-            // covers (INT-026), as `is_number_key` takes it.
-            if self.checker.is_error_type(member) {
-                return true;
+        members.into_iter().all(|member| self.names_element(member))
+    }
+
+    /// The checker's type of the values of the key `key`: of a type
+    /// parameter, its constraint's (`k: K`, `K extends "length" | 0`);
+    /// `None` where the check recorded none, or the parameter has no
+    /// constraint.
+    fn key_value_type(&mut self, key: Node) -> Option<TypeId> {
+        let ty = self.checker.typed_facts().expression(key)?.ty;
+        if !self
+            .checker
+            .ty(ty)
+            .flags
+            .intersects(TypeFlags::TYPE_PARAMETER)
+        {
+            return Some(ty);
+        }
+        let constraint = self.checker.get_base_constraint_of_type(ty);
+        (!constraint.is_nil()).then_some(constraint)
+    }
+
+    /// Whether a key's value of the type `member` names an element, or no
+    /// property, of an array, a tuple or a string: a number (or `never`),
+    /// a string that is a number's canonical name (`"1"`, `"1.5"`, a string
+    /// enum's member of such a value), or a number's template (`` `${number}`
+    /// ``), whose other values (`"01"`) name no property of such a value;
+    /// and the checker's error type, the placeholder of what an error
+    /// covers (INT-026), as `is_number_key` takes it.
+    fn names_element(&mut self, member: TypeId) -> bool {
+        if self.checker.is_error_type(member) {
+            return true;
+        }
+        let data = self.checker.ty(member);
+        if data
+            .flags
+            .intersects(TypeFlags::NUMBER_LIKE | TypeFlags::NEVER)
+        {
+            return true;
+        }
+        match &data.data {
+            // `${number}` alone: another template's values may name a
+            // member. A defence: the checker admits another template as an
+            // element's key only where a part reads names through an index
+            // signature (`le${string}` of a `number[] & { [k: string]:
+            // number }`), which `refuse_named_by_other_part` refuses before.
+            TypeData::TemplateLiteral(template) => {
+                member == self.checker.numeric_string_type
+                    || (template.texts.iter().all(String::is_empty)
+                        && matches!(template.types.as_ref(), [only] if *only == self.checker.number_type))
             }
-            let data = self.checker.ty(member);
-            if data.flags.intersects(TypeFlags::NUMBER_LIKE | TypeFlags::NEVER) {
-                return true;
+            TypeData::Literal(literal) => matches!(
+                literal.value.as_ref(),
+                Some(crate::prelude::LiteralValue::String(value))
+                    if crate::prelude::is_numeric_literal_name(&crate::sources::literal_text(value))
+            ),
+            _ => false,
+        }
+    }
+
+    /// The names a key of the element access `node` gives, where its values
+    /// may name a member of a value read by index as well as an element
+    /// (`xs[k]`, `k: "length" | 0`, a string enum of both, a `keyof` of
+    /// such literals): the receiver's values read elements by index, and
+    /// the key's type is a union of numbers, numbers' canonical names
+    /// (`"0"`), `${number}` and strings that are no number's canonical
+    /// name, one of them at least, each a member's name (`"length"`).
+    /// `None` for any other key, which its route reads or refuses.
+    pub(super) fn member_key_names(&mut self, node: Node) -> Step<Option<KeyNames>> {
+        let ast = self.ast;
+        let key = super::expressions::skip_parentheses(ast, node.argument_expression(ast));
+        let Some(names) = self.key_names(key) else {
+            return Ok(None);
+        };
+        let Some(groups) = self.element_groups(node.expression(ast))? else {
+            return Ok(None);
+        };
+        let by_index = groups
+            .iter()
+            .any(|group| matches!(group.reading, Reading::Indexed(Indexing::ByElement)));
+        Ok(by_index.then_some(names))
+    }
+
+    /// The names of the values of the key `key` (by the checker's type of
+    /// it), where it is a union of names of elements and of members, one
+    /// member's at least ([`Self::member_key_names`]).
+    fn key_names(&mut self, key: Node) -> Option<KeyNames> {
+        let ty = self.key_value_type(key)?;
+        let TypeData::Union(union) = &self.checker.ty(ty).data else {
+            return None;
+        };
+        let members = union.union_or_intersection.types.to_vec();
+        let mut names = KeyNames {
+            members: Vec::new(),
+            elements: Vec::new(),
+        };
+        // The members' names seen, each looked up once: linear in the key's
+        // values.
+        let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for member in members {
+            if self.names_element(member) {
+                names.elements.push(member);
+                continue;
             }
-            match &data.data {
-                // `${number}` alone: another template's values may name a
-                // member. A defence: the checker admits another template as
-                // an element's key only where a part reads names through an
-                // index signature (`le${string}` of a `number[] & { [k:
-                // string]: number }`), which `refuse_named_by_other_part`
-                // refuses before.
-                TypeData::TemplateLiteral(template) => {
-                    member == self.checker.numeric_string_type
-                        || (template.texts.iter().all(String::is_empty)
-                            && matches!(template.types.as_ref(), [only] if *only == self.checker.number_type))
-                }
-                TypeData::Literal(literal) => matches!(
-                    literal.value.as_ref(),
-                    Some(crate::prelude::LiteralValue::String(value))
-                        if crate::prelude::is_numeric_literal_name(&crate::sources::literal_text(value))
-                ),
-                _ => false,
+            let TypeData::Literal(literal) = &self.checker.ty(member).data else {
+                return None;
+            };
+            let Some(crate::prelude::LiteralValue::String(value)) = literal.value.as_ref() else {
+                return None;
+            };
+            let name = crate::sources::literal_text(value);
+            if seen.insert(name.clone()) {
+                names.members.push((name, member));
             }
-        })
+        }
+        (!names.members.is_empty()).then_some(names)
+    }
+
+    /// The read `node` (`xs[k]`) of a value read by index, by a key whose
+    /// values may name a member as well as an element (`names`, I-167), of
+    /// the type `ty` (`None`: the checker's): JavaScript reads the property
+    /// of the key's name, so the key's name is tested and the member or
+    /// the element read: `Sequence { const #member_n = xs; const #key_n =
+    /// ToString(k); } #key_n === "length" ? <xs.length> : <xs[i]>`, where
+    /// `i` is the number whose canonical name the key's name is (`NaN`
+    /// for none, as `lower_key_index`'s), each read as the receiver's
+    /// values read it (`dispatch`'s groups and views on the held receiver,
+    /// a union's decided by its tag in the branch). Every member is decided
+    /// before anything is lowered: one that is no read the lowering knows
+    /// (a method, read as a value: INT-021) is refused.
+    pub(super) fn lower_member_or_element(
+        &mut self,
+        node: Node,
+        names: KeyNames,
+        ty: Option<Type>,
+    ) -> Step<(TypedExprKind, Type)> {
+        let ast = self.ast;
+        let left = node.expression(ast);
+        let key = node.argument_expression(ast);
+        let Some(element_groups) = self.element_groups(left)? else {
+            return Err(self.refuse_union_element(node));
+        };
+        let receiver_ty = self
+            .checker
+            .typed_facts()
+            .expression(super::expressions::skip_parentheses(ast, left))
+            .map(|facts| facts.ty);
+        let Some(receiver_ty) = receiver_ty else {
+            return Err(self.refuse_kind(node));
+        };
+        let mut members = Vec::with_capacity(names.members.len());
+        for (name, key_ty) in &names.members {
+            let Some(groups) = self.member_groups(left, name, Use::Read) else {
+                return Err(self.refuse_named_member(node, name));
+            };
+            let read_ty = self.indexed_type(node, receiver_ty, *key_ty)?;
+            members.push(KeyedMember {
+                name: Ident {
+                    name: name.clone(),
+                    span: self.span(key)?,
+                },
+                key_ty: *key_ty,
+                groups,
+                ty: read_ty,
+            });
+        }
+        let element = if names.elements.is_empty() {
+            None
+        } else {
+            let key_ty = self.checker.get_union_type(&names.elements);
+            Some((key_ty, self.indexed_type(node, receiver_ty, key_ty)?))
+        };
+        let ty = self.access_type(node, ty)?;
+        let site = Site {
+            node,
+            left,
+            arguments: Vec::new(),
+            used: Use::Read,
+            ty: ty.clone(),
+            callee: None,
+        };
+        let span = self.span(node)?;
+        self.enter(node)?;
+        let built = self.member_or_element_in(&site, key, span, &members, element, &element_groups);
+        self.leave();
+        let (stmts, result) = built?;
+        Ok((TypedExprKind::Sequence { stmts, result }, ty))
+    }
+
+    /// TypeScript's type of the element access `node` of a value of `ty`
+    /// by a key of `key_ty`, as the checker types the read
+    /// (`getIndexedAccessTypeOrUndefined` in an expression's position, of
+    /// the access: a type parameter's value is indexed through its
+    /// constraint, `number` for an element of a `T extends Uint8Array`,
+    /// not `T[0]`), lowered: a branch's type, as the whole read's is the
+    /// checker's of it.
+    fn indexed_type(&mut self, node: Node, ty: TypeId, key_ty: TypeId) -> Step<Type> {
+        // The access node is not passed: the checker would record the
+        // property it finds as the node's own (`CacheSymbol`), a fact the
+        // lowering reads. An expression's position resolves a generic
+        // object through its apparent type, which is asked here first
+        // (TypeScript's `getReducedApparentType` of each member, as
+        // `getIndexedAccessTypeOrUndefined` does for an access node).
+        let members = match &self.checker.ty(ty).data {
+            TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
+            _ => vec![ty],
+        };
+        let mut apparent = Vec::with_capacity(members.len());
+        for member in members {
+            apparent.push(if self.checker.is_generic_object_type(member) {
+                self.checker.get_apparent_type_exported(member)
+            } else {
+                member
+            });
+        }
+        let object = self.checker.get_union_type(&apparent);
+        self.checker.begin_query();
+        let element = self.checker.get_indexed_access_type_or_undefined(
+            object,
+            key_ty,
+            crate::prelude::AccessFlags::EXPRESSION_POSITION,
+            Node::NIL,
+            None,
+        );
+        // A defence: the checker indexes each value by the key's names.
+        if element.is_nil() {
+            return Err(self.refuse_kind(node));
+        }
+        self.lower_type_at(element, node)
+    }
+
+    /// The held receiver, the key held by its name and the chain of
+    /// [`Self::lower_member_or_element`], at its statements' level.
+    fn member_or_element_in(
+        &mut self,
+        site: &Site,
+        key: Node,
+        span: Span,
+        members: &[KeyedMember<'l>],
+        element: Option<(TypeId, Type)>,
+        element_groups: &[Group<'l>],
+    ) -> Step<(Vec<StmtId>, ExprId)> {
+        let (mut stmts, receiver) = self.hold_receiver(site, span)?;
+        let written = super::expressions::skip_parentheses(self.ast, key);
+        let key_ty = self.recorded_type(written)?;
+        let value = if is_string_key(&key_ty) {
+            self.lower_expression(key)?.0
+        } else {
+            let key_span = self.span(key)?;
+            self.enter(key)?;
+            let converted = self.lower_expression(key).and_then(|(value, _)| {
+                self.push_expr(
+                    TypedExprKind::IntrinsicCall {
+                        kind: Intrinsic::ToString,
+                        args: vec![value],
+                    },
+                    key_span,
+                    Type::String,
+                )
+            });
+            self.leave();
+            converted?
+        };
+        let held_key = Temporary {
+            name: self.key_temporary(span),
+            ty: Type::String,
+        };
+        stmts.push(self.push_stmt(
+            TypedStmtKind::Const {
+                name: held_key.name.clone(),
+                ty: Type::String,
+                value,
+                doc: None,
+            },
+            span,
+        )?);
+        let keyed = Keyed {
+            site,
+            receiver: &receiver,
+            key: &held_key,
+            element,
+            element_groups,
+        };
+        let chain = self.key_chain(&keyed, members)?;
+        Ok((stmts, chain))
+    }
+
+    /// The chain of the tests of the held key's name, at the current
+    /// level: `#key_n === "<member>" ? <member> : <the rest>`, its test and
+    /// branches a level below it; the last member's read where no element
+    /// is read, and the element's read after every member. One call a
+    /// member, each a level of the tree deeper (`enter`).
+    fn key_chain(&mut self, keyed: &Keyed<'_, 'l>, members: &[KeyedMember<'l>]) -> Step<ExprId> {
+        let node = keyed.site.node;
+        let Some((first, rest)) = members.split_first() else {
+            return self.keyed_element(keyed);
+        };
+        if rest.is_empty() && keyed.element.is_none() {
+            return self.keyed_member(keyed, first);
+        }
+        let span = self.span(node)?;
+        self.enter(node)?;
+        let built = self
+            .key_test(node, span, keyed.key, &first.name.name)
+            .and_then(|test| {
+                let then = self.keyed_member(keyed, first)?;
+                let otherwise = self.key_chain(keyed, rest)?;
+                Ok((test, then, otherwise))
+            });
+        self.leave();
+        let (cond, then_, else_) = built?;
+        self.push_expr(
+            TypedExprKind::Ternary { cond, then_, else_ },
+            span,
+            keyed.site.ty.clone(),
+        )
+    }
+
+    /// `#key_n === "<name>"`, at the current level, its operands a level
+    /// below it.
+    fn key_test(&mut self, node: Node, span: Span, key: &Temporary, name: &str) -> Step<ExprId> {
+        self.enter(node)?;
+        let operands = self.read_temporary(span, key).and_then(|read| {
+            let literal = self.push_expr(
+                TypedExprKind::String(name.to_string()),
+                span,
+                Type::StringLiteral(name.to_string()),
+            )?;
+            Ok((read, literal))
+        });
+        self.leave();
+        let (lhs, rhs) = operands?;
+        self.push_expr(
+            TypedExprKind::Binary {
+                op: BinOp::Eq,
+                lhs,
+                rhs,
+            },
+            span,
+            Type::Boolean,
+        )
+    }
+
+    /// The read of the member `member` of the held receiver, at the current
+    /// level: its one group's branch, or the chain of its groups' tags.
+    fn keyed_member(&mut self, keyed: &Keyed<'_, 'l>, member: &KeyedMember<'l>) -> Step<ExprId> {
+        let node = keyed.site.node;
+        let site = Site {
+            node,
+            left: keyed.site.left,
+            arguments: Vec::new(),
+            used: Use::Read,
+            ty: member.ty.clone(),
+            callee: None,
+        };
+        let name = member.name.clone();
+        let mut branch = |lowerer: &mut Self, group: &Group<'l>, viewed: Option<ExprId>| {
+            lowerer.member_branch(node, &name, group, viewed)
+        };
+        match member.groups.as_slice() {
+            [group] => self.branch(&site, keyed.receiver, group, &mut branch),
+            groups => self.chain(&site, keyed.receiver, groups, &mut branch),
+        }
+    }
+
+    /// The read of the element the held key's name names, at the current
+    /// level: by index, at the number whose canonical name it is (`NaN`
+    /// for none); by name, at the name; each group's on its view.
+    fn keyed_element(&mut self, keyed: &Keyed<'_, 'l>) -> Step<ExprId> {
+        let node = keyed.site.node;
+        let Some((key_ty, element_ty)) = keyed.element.clone() else {
+            // A defence: a chain with no element ends at its last member.
+            return Err(self.refuse_kind(node));
+        };
+        let site = Site {
+            node,
+            left: keyed.site.left,
+            arguments: Vec::new(),
+            used: Use::Read,
+            ty: element_ty,
+            callee: None,
+        };
+        let key = keyed.key.clone();
+        let mut branch = |lowerer: &mut Self, group: &Group<'l>, viewed: Option<ExprId>| {
+            // A defence: a read's branch has its view, and an element's
+            // group reads by the key.
+            let (Some(receiver), Reading::Indexed(indexing)) = (viewed, group.reading) else {
+                return Err(lowerer.refuse_kind(node));
+            };
+            let span = lowerer.span(node)?;
+            lowerer.enter(node)?;
+            let index = match indexing {
+                Indexing::ByElement => lowerer.canonical_index(node, span, &key),
+                Indexing::ByName => lowerer.read_temporary(span, &key),
+            };
+            lowerer.leave();
+            let group_ty = lowerer.checker.get_union_type(&group.types);
+            let element_ty = lowerer.indexed_type(node, group_ty, key_ty)?;
+            Ok((
+                TypedExprKind::IndexAccess {
+                    receiver,
+                    index: index?,
+                },
+                element_ty,
+            ))
+        };
+        match keyed.element_groups {
+            [group] => self.branch(&site, keyed.receiver, group, &mut branch),
+            groups => self.chain(&site, keyed.receiver, groups, &mut branch),
+        }
+    }
+
+    /// `ToString(+#key_n) === #key_n ? +#key_n : NaN`, at the current
+    /// level, its parts a level below it: the index of the element the held
+    /// key's name names (see the module documentation).
+    fn canonical_index(&mut self, node: Node, span: Span, key: &Temporary) -> Step<ExprId> {
+        self.enter(node)?;
+        let parts = self.canonical_test(node, span, key).and_then(|test| {
+            let number = self.key_number(node, span, key)?;
+            let not_a_number =
+                self.push_expr(TypedExprKind::Number(f64::NAN), span, Type::Number)?;
+            Ok((test, number, not_a_number))
+        });
+        self.leave();
+        let (cond, then_, else_) = parts?;
+        self.push_expr(
+            TypedExprKind::Ternary { cond, then_, else_ },
+            span,
+            Type::Number,
+        )
+    }
+
+    /// The refusal of the element access `node` by a key one of whose
+    /// values names the member `name`, which the receiver's values read in
+    /// no way the lowering knows: a method, read as a value (INT-021), or
+    /// any other.
+    fn refuse_named_member(&mut self, node: Node, name: &str) -> Stop {
+        let construct = format!(
+            "the member `{name}` of `{}` read by a key",
+            self.source_text(node.expression(self.ast))
+        );
+        self.refuse(node, &construct)
     }
 
     /// The refusal of the element access `node` of a value of a union of
     /// types whose values read no element the lowering knows, or whose
     /// objects read them in two ways that `typeof` does not tell apart,
     /// which the contract has no test of (INT-024's run-time test of a
-    /// value's interface, I-067, I-168), or whose member is an
-    /// intersection (I-169, INT-033).
+    /// value's interface, I-067, I-168).
     fn refuse_union_element(&mut self, node: Node) -> Stop {
         let construct = format!(
             "the element `{}` of a union of types",
             self.source_text(node)
         );
         self.refuse(node, &construct)
+    }
+}
+
+/// The view of a value of `ty`, whose values read elements by index, as
+/// the parts that read them where it holds an intersection (I-169): an
+/// intersection of no primitive as its member that reads them (`number[]`
+/// of a `number[] & { extra?: number }`), a union with such a member as the
+/// union of its members with each such intersection so viewed; `None` where
+/// `ty` holds none (or one with no such part, a defence: `element_groups`
+/// reads it by its part). Each part is the lowered type's own member.
+pub(super) fn indexed_view(ty: &Type) -> Option<Type> {
+    let part_of = |member: &Type| -> Option<Type> {
+        let unlabeled = unlabeled(member);
+        let Type::Intersection(parts) = unlabeled else {
+            return None;
+        };
+        // A branded primitive is its primitive (`Type::peel`).
+        if !matches!(member.peel(), Type::Intersection(_)) {
+            return None;
+        }
+        parts
+            .iter()
+            .find(|part| super::elements::indexing(part) == Some(Indexing::ByElement))
+            .cloned()
+    };
+    match unlabeled(ty) {
+        Type::Union(members) if members.iter().any(|member| part_of(member).is_some()) => {
+            Some(Type::union(
+                members
+                    .iter()
+                    .map(|member| part_of(member).unwrap_or_else(|| member.clone()))
+                    .collect(),
+            ))
+        }
+        Type::Union(_) => None,
+        _ => part_of(ty),
     }
 }
 
@@ -787,6 +1302,39 @@ pub(super) fn is_string_key(ty: &Type) -> bool {
         Type::Union(members) => members.iter().all(string),
         other => string(other),
     }
+}
+
+/// The names a key that may name a member gives
+/// ([`Lowerer::member_key_names`]).
+pub(super) struct KeyNames {
+    /// The members' names, each once, in the key's order, with the
+    /// checker's type of the key's value that names it.
+    members: Vec<(String, TypeId)>,
+    /// The key's values that name elements (numbers, numbers' canonical
+    /// names, `${number}`), as the checker's types.
+    elements: Vec<TypeId>,
+}
+
+/// A member a key may name, and how the receiver's values read it.
+struct KeyedMember<'l> {
+    name: Ident,
+    /// The checker's type of the key's value that names it.
+    key_ty: TypeId,
+    groups: Vec<Group<'l>>,
+    /// The type of its read.
+    ty: Type,
+}
+
+/// What the chain of a key that may name a member reads.
+struct Keyed<'k, 'l> {
+    site: &'k Site,
+    receiver: &'k HeldReceiver,
+    /// The key held by its name (`#key_n`, a string).
+    key: &'k Temporary,
+    /// The checker's type of the key's values that name elements, and the
+    /// type of their read; `None` where every value names a member.
+    element: Option<(TypeId, Type)>,
+    element_groups: &'k [Group<'l>],
 }
 
 /// How a value reads its elements at run time, by its kind: two kinds of

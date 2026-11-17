@@ -112,12 +112,17 @@ every value of the receiver: its values grouped by `typeof` tag, a
 primitive at an object type among them, each group's read or call, and,
 for several, the receiver and arguments held in temporaries and a
 `Ternary` chain on the tag; a member of an intersection's part through
-the part's view; INT-030, D-248, D-262), `keyed` (elements by keys and
-receivers only the run time decides: a key of a string type by the number
-its name is, an element of a union by the way its values read one, an
-intersection's indexed part, a type parameter's value by the key's name;
-a key of one literal type that is no literal runs after its held
-receiver; INT-031, D-262), the types (below), `runtime_tests` (the table of
+the part's view, a part of a type parameter's or a generic
+intersection's base constraint through one view of the value, and a
+branded primitive's brand as `undefined`; INT-030, D-248, D-262, D-270),
+`keyed` (elements by keys and receivers only the run time decides: a key
+of a string type by the number its name is, an element of a union by the
+way its values read one (a group's intersection through its indexed
+part), an intersection's indexed part, a type parameter's value by the
+key's name; a key of one literal type that is no literal runs after its
+held receiver; a key whose values may name a member tested by its name,
+each member and the element read on the held receiver; INT-031, INT-033,
+D-262, D-270), the types (below), `runtime_tests` (the table of
 runtime type tests), and `validate`, which every produced tree passes.
 Every read has the type the checker gives it: where TypeScript's
 narrowing does not hold at run time, the case is a `Proposed` row for the

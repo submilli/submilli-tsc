@@ -54,6 +54,7 @@ use submilli_front_end::{
     ExprId, MangledName, Member, MemberKey, Shape, StmtId, Type, TypedAst, mangle,
 };
 
+use super::elements::unlabeled;
 use super::script::MAX_TYPED_HEIGHT;
 
 /// The member an interface call goes through, owned: upstream's
@@ -1251,13 +1252,16 @@ impl<'t> Validator<'t> {
                     }
                 } else {
                     // The refinement of the value's own type, a type
-                    // parameter, by its bound; or of an intersection by one
+                    // parameter or a generic intersection, by its bound or
+                    // a part of it (INT-033); or of an intersection by one
                     // of its parts (INT-031).
                     let viewed = &viewed.ty;
                     let of_viewed = matches!(target_ty, Type::Refined { original, .. } if **original == *viewed);
                     if check.is_some()
                         || !of_viewed
-                        || !(matches!(viewed, Type::TypeVar(_)) || views_part(viewed, target_ty))
+                        || !(is_generic_value(viewed)
+                            || views_part(viewed, target_ty)
+                            || views_parts(viewed, target_ty))
                         || *target_ty != expression.ty
                     {
                         return Err(invalid("a cast that is no view through a bound"));
@@ -2241,6 +2245,86 @@ fn views_part(whole: &Type, target: &Type) -> bool {
         && matches!(intersection, Type::Intersection(parts) if parts.contains(&**ty))
 }
 
+/// Whether a value of `ty` is a type parameter's or a generic
+/// intersection's (`T & { extra?: number }`, which the tree holds as the
+/// type parameter's refinement by the object type, or an intersection
+/// with a type parameter part), without its aliases' labels: its members
+/// are read through a view by its bound, a type the validator does not
+/// know.
+fn is_generic_value(ty: &Type) -> bool {
+    match unlabeled(ty) {
+        Type::TypeVar(_) => true,
+        Type::Refined { original, .. } => matches!(unlabeled(original), Type::TypeVar(_)),
+        Type::Intersection(parts) => parts
+            .iter()
+            .any(|part| matches!(unlabeled(part), Type::TypeVar(_))),
+        _ => false,
+    }
+}
+
+/// Whether `target` views a value of `whole`, a union with an
+/// intersection member, as the parts of its intersections that read
+/// elements (`keyed::indexed_view`, INT-033): the refinement of `whole` by
+/// the union of its members with some intersections each viewed as one of
+/// its parts, every member of the view one of the whole's or a part of
+/// one of its intersections, and every member of the whole in the view or
+/// an intersection with a part in it (aliases' labels aside, as a union
+/// keeps one of two members that differ only by them). Linear in the
+/// members and parts, each looked up in a set.
+fn views_parts(whole: &Type, target: &Type) -> bool {
+    let Type::Refined { original, ty } = target else {
+        return false;
+    };
+    let Type::Union(members) = unlabeled(whole) else {
+        return false;
+    };
+    // A defence: both callers hold the original to the viewed value's type.
+    if **original != *whole {
+        return false;
+    }
+    let viewed: Vec<&Type> = match unlabeled(ty) {
+        Type::Union(viewed) => viewed.iter().map(bare).collect(),
+        other => vec![bare(other)],
+    };
+    let viewed_set: BTreeSet<&Type> = viewed.iter().copied().collect();
+    let mut sources: BTreeSet<&Type> = BTreeSet::new();
+    let mut intersections = 0usize;
+    for member in members {
+        let parts = intersection_parts(member);
+        if !parts.is_empty() {
+            intersections = intersections.saturating_add(1);
+        }
+        let in_view =
+            viewed_set.contains(bare(member)) || parts.iter().any(|part| viewed_set.contains(part));
+        if !in_view {
+            return false;
+        }
+        sources.insert(bare(member));
+        sources.extend(parts);
+    }
+    intersections > 0 && viewed.iter().all(|member| sources.contains(member))
+}
+
+/// The parts of `member`, without their aliases' labels, where it is an
+/// intersection of no primitive; none otherwise.
+fn intersection_parts(member: &Type) -> Vec<&Type> {
+    match unlabeled(member) {
+        Type::Intersection(parts) if matches!(member.peel(), Type::Intersection(_)) => {
+            parts.iter().map(bare).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// `ty` without the labels of the aliases above it.
+fn bare(ty: &Type) -> &Type {
+    let mut ty = ty;
+    while let Type::Alias { ty: inner, .. } = ty {
+        ty = inner;
+    }
+    ty
+}
+
 /// What a dispatch's chain reads (`dispatched_read`).
 enum Dispatched {
     /// A member, by its name.
@@ -2293,16 +2377,17 @@ fn holds(whole: &Type, part: &Type) -> bool {
         if **original != *whole && !contained(original) {
             return false;
         }
-        // A part of a held intersection's (INT-031).
-        if views_part(original, part) {
+        // A part of a held intersection's (INT-031), or the parts of a
+        // group's intersections that read elements (INT-033).
+        if views_part(original, part) || views_parts(original, part) {
             return true;
         }
-        // A refinement of a type parameter's values is to its bound's
-        // view, which the validator does not know; another's is to types
-        // the receiver holds, as a plain view's.
-        let refines_parameter = members(original)
-            .iter()
-            .any(|member| matches!(member, Type::TypeVar(_)));
+        // A refinement of a type parameter's values, or of a generic
+        // intersection's (INT-033), is to its bound's view or a part of
+        // it, which the validator does not know; another's is to types the
+        // receiver holds, as a plain view's.
+        let refines_parameter =
+            is_generic_value(original) || members(original).iter().any(is_generic_value);
         return refines_parameter
             || members(ty).iter().all(|member| {
                 whole_members.contains(member) || (holds_others && is_primitive(member))

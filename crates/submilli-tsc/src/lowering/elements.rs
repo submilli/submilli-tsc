@@ -208,15 +208,26 @@ impl Lowerer<'_, '_> {
             };
             return self.lower_enum_member(node, member, variant);
         }
-        // A property named by a literal key that is not the receiver's own
-        // for every value (`s["length"]`, a member of a union, a field of
-        // a type a primitive is a value of) is read as its property access
-        // is (`dispatch`); the key has no effect.
         let property = self
             .checker
             .typed_facts()
             .expression(node)
             .and_then(|facts| facts.symbol);
+        // An element at an array index of a generic intersection's value
+        // whose bound reads no element by index (`x[0]` of a `T & { f?:
+        // number }`, `T extends [number, string]`: its tuple part is no
+        // part of the value's own type), by the key's name, as any element
+        // of a type parameter's value (`keyed`; INT-033's review, round 1).
+        if self.is_generic_intersection_receiver(node.expression(ast))
+            && self.names_no_member(node, property)?
+            && self.is_generic_element_receiver(node.expression(ast))
+        {
+            return self.lower_generic_element(node, ty);
+        }
+        // A property named by a literal key that is not the receiver's own
+        // for every value (`s["length"]`, a member of a union, a field of
+        // a type a primitive is a value of) is read as its property access
+        // is (`dispatch`); the key has no effect.
         if let Some(property) = property
             && let Some((name, key)) = self.member_key(node)?
         {
@@ -266,6 +277,12 @@ impl Lowerer<'_, '_> {
         // (`o[k]`, `K extends keyof O`), by the key's name (`keyed`).
         if property.is_none() && self.is_generic_element_receiver(node.expression(ast)) {
             return self.lower_generic_element(node, ty);
+        }
+        // An element by a key whose values may name a member as well as an
+        // element of a value read by index (`xs[k]`, `k: "length" | 0`):
+        // the key's name tested (`keyed`, I-167).
+        if let Some(names) = self.member_key_names(node)? {
+            return self.lower_member_or_element(node, names, ty);
         }
         // Any other element of a union's values, by the way each reads it
         // (`keyed`); an element of an intersection that no property
@@ -414,6 +431,22 @@ impl Lowerer<'_, '_> {
                     }),
                 _ => false,
             });
+        // A type parameter or a generic intersection whose values are a
+        // branded primitive's (`T extends string & { __brand: "id" }`).
+        let branded = branded
+            || self
+                .checker
+                .typed_facts()
+                .expression(receiver)
+                .map(|facts| facts.ty)
+                .is_some_and(|ty| {
+                    !self
+                        .checker
+                        .ty(ty)
+                        .flags
+                        .intersects(crate::prelude::TypeFlags::PRIMITIVE)
+                        && self.tag_of(ty) != super::dispatch::Tag::Object
+                });
         if branded {
             let construct = format!(
                 "the member `{}` of a branded primitive's brand",
@@ -743,9 +776,10 @@ impl Lowerer<'_, '_> {
         }
         // Any other key that is no number (a union of numbers' names, a
         // template `${number}`) is read by its name in JavaScript: the
-        // element its number names. A key whose values may name a member
-        // (`"length" | 0`) is read by a name that is not only an element's
-        // (I-167).
+        // element its number names. A read by a key whose values may name a
+        // member (`"length" | 0`) of literals is `lower_member_or_element`'s,
+        // taken before (I-167); a write by one is refused (I-181), as is a
+        // key of no literals (I-185).
         if !is_number_key(&key_ty) {
             self.refuse_member_key(key)?;
             return Ok(Some(Target::Element(self.lower_key_index(key, &key_ty)?)));
@@ -918,6 +952,17 @@ impl Lowerer<'_, '_> {
         }
     }
 
+    /// Whether the checker's type of the receiver `left` is a generic
+    /// intersection (`dispatch::generic_constraint`).
+    fn is_generic_intersection_receiver(&mut self, left: Node) -> bool {
+        let left = super::expressions::skip_parentheses(self.ast, left);
+        self.checker
+            .typed_facts()
+            .expression(left)
+            .map(|facts| facts.ty)
+            .is_some_and(|ty| self.is_generic_intersection(ty))
+    }
+
     /// Whether the element access `node`, which resolved to `property`,
     /// names no member but an element: the checker resolved no property
     /// (an index signature reads it), or one at an array index (a tuple's
@@ -983,7 +1028,14 @@ impl Lowerer<'_, '_> {
             Type::InterfaceRef { .. } => self.is_script_interface(part),
             _ => false,
         };
-        match unlabeled(ty) {
+        // A type parameter's value viewed through its bound is its bound's
+        // (`x.e` of a `T extends number[] & { e?: number }`; INT-033's
+        // review, round 4).
+        let mut viewed = unlabeled(ty);
+        while let Type::Refined { ty: inner, .. } = viewed {
+            viewed = unlabeled(inner);
+        }
+        match viewed {
             // `peel` reads an intersection that holds a primitive as the
             // primitive (a branded primitive).
             Type::Intersection(parts) => {
@@ -1180,7 +1232,7 @@ fn object_declares(ty: &Type, name: &str) -> bool {
 /// `ty` without the labels of its aliases and its read-only view: an
 /// intersection as it is (`Type::peel` reads a branded primitive as its
 /// primitive).
-fn unlabeled(ty: &Type) -> &Type {
+pub(super) fn unlabeled(ty: &Type) -> &Type {
     let mut ty = ty;
     while let Type::Alias { ty: inner, .. } | Type::Readonly(inner) = ty {
         ty = inner;

@@ -6498,3 +6498,141 @@ fn a_dispatchs_view_is_of_the_values_its_branchs_test_admits() {
         "a cast that is no view of a held receiver"
     );
 }
+
+#[test]
+fn each_defect_of_a_view_of_parts_or_of_a_generic_value_is_found() {
+    // INT-033 (D-270): a union with an intersection member viewed as the
+    // union of its members with each intersection as one of its parts
+    // (`views_parts`), and a generic value (a type parameter's refinement
+    // by an object type, an intersection with a type parameter) viewed as
+    // any type, as a type parameter's is.
+    let array = Type::Array(Box::new(Type::Number));
+    let strings = Type::Array(Box::new(Type::String));
+    let extra = object_of_x(Type::Number);
+    let both = Type::Intersection(vec![array.clone(), extra.clone()]);
+    let union = Type::Union(vec![both.clone(), strings.clone()]);
+    // `p` of `param_ty`, cast to `Refined { original, ty }` and read by an
+    // element.
+    let viewed = |param_ty: Type, original: Type, ty: Type, check: Option<Box<Type>>| {
+        let mut typed_ast = generic_tree(|t| {
+            let value = expr(
+                t,
+                TypedExprKind::LocalRef {
+                    ident: ident("p"),
+                    boxed: false,
+                },
+                param_ty.clone(),
+            );
+            let target = Type::Refined {
+                original: Box::new(original),
+                ty: Box::new(ty),
+            };
+            let receiver = expr(
+                t,
+                TypedExprKind::Cast {
+                    value,
+                    target_ty: target.clone(),
+                    check,
+                },
+                target,
+            );
+            let index = number(t);
+            expr(
+                t,
+                TypedExprKind::IndexAccess { receiver, index },
+                Type::Number,
+            )
+        });
+        if let Some(param) = typed_ast
+            .functions
+            .first_mut()
+            .and_then(|function| function.params.first_mut())
+        {
+            param.ty = param_ty;
+        }
+        defect(&typed_ast)
+    };
+    const BOUND: &str = "a cast that is no view through a bound";
+    // The union `(number[] & { x: number }) | string[]` as `number[] |
+    // string[]`.
+    let parts = Type::Union(vec![array.clone(), strings.clone()]);
+    assert_eq!(
+        viewed(union.clone(), union.clone(), parts.clone(), None),
+        "valid"
+    );
+    // `(number[] & { x: number }) | number[]` as `number[]` alone.
+    let with_array = Type::Union(vec![both.clone(), array.clone()]);
+    assert_eq!(
+        viewed(with_array.clone(), with_array, array.clone(), None),
+        "valid"
+    );
+    for (defect, original, ty, check) in [
+        // A member of the view no member of the whole is or holds.
+        (
+            "another part",
+            union.clone(),
+            Type::Union(vec![Type::Array(Box::new(Type::Boolean)), strings.clone()]),
+            None,
+        ),
+        // A member of the view that is no member or part of the whole's,
+        // beside every member of the whole.
+        (
+            "an extra member",
+            union.clone(),
+            Type::Union(vec![
+                array.clone(),
+                strings.clone(),
+                Type::Array(Box::new(Type::Boolean)),
+            ]),
+            None,
+        ),
+        // A member of the whole the view leaves out.
+        ("a member left out", union.clone(), array.clone(), None),
+        // The refinement of another type than the value's.
+        (
+            "of another original",
+            Type::Union(vec![both, Type::Number]),
+            parts.clone(),
+            None,
+        ),
+        (
+            "with a check",
+            union.clone(),
+            parts.clone(),
+            Some(Box::new(parts)),
+        ),
+    ] {
+        assert_eq!(
+            viewed(union.clone(), original, ty, check),
+            BOUND,
+            "{defect}"
+        );
+    }
+    // A union of no intersection, viewed as itself (each member as
+    // itself): no part's view.
+    let arrays = Type::Union(vec![array.clone(), strings.clone()]);
+    assert_eq!(viewed(arrays.clone(), arrays.clone(), arrays, None), BOUND);
+    // A generic value: `T & { x: number }` as the tree holds it, and an
+    // intersection with `T`, viewed as any type; an object type is none.
+    let refinement = Type::Refined {
+        original: Box::new(Type::TypeVar("T".to_string())),
+        ty: Box::new(extra.clone()),
+    };
+    let with_t = Type::Intersection(vec![Type::TypeVar("T".to_string()), strings]);
+    for generic in [refinement, with_t] {
+        assert_eq!(
+            viewed(generic.clone(), generic.clone(), array.clone(), None),
+            "valid",
+            "{generic:?}"
+        );
+    }
+    let not_generic = Type::Refined {
+        original: Box::new(extra.clone()),
+        ty: Box::new(extra.clone()),
+    };
+    assert_eq!(
+        viewed(not_generic.clone(), not_generic, array.clone(), None),
+        BOUND
+    );
+    assert_eq!(viewed(extra.clone(), extra, array, None), BOUND);
+}
