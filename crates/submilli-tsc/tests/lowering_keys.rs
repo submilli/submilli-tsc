@@ -500,11 +500,11 @@ fn a_type_parameters_element_of_an_erroneous_receiver_is_its_errors() {
 }
 
 #[test]
-fn a_write_by_a_key_that_may_name_a_member_is_refused_on_every_route_by_index() {
+fn a_write_by_a_key_that_may_name_a_member_tests_its_name_on_every_route_by_index() {
     // `x[k] = 1`, `k: "0" | "length"`: JavaScript writes `length` by its
     // name, which no index is; a read tests the key's name (I-167,
-    // `lowering_member_keys.rs`), a write is INT-034's (I-181, D-273): refused on
-    // the union and the intersection's part alike (review round 1).
+    // `lowering_member_keys.rs`), and since INT-034 a write does (I-181):
+    // on the union and the intersection's part alike (review round 1).
     for receiver in [
         "number[] | [number, number]",
         "number[] & { extra?: number }",
@@ -512,11 +512,16 @@ fn a_write_by_a_key_that_may_name_a_member_is_refused_on_every_route_by_index() 
         let source = format!(
             "function f(x: {receiver}, k: \"0\" | \"length\"): number {{ x[k] = 1; return 0; }}\nfunction main(): number {{ return 0; }}"
         );
-        assert_eq!(
-            messages(&source),
-            [not_lowered("an element index of type `\"0\" | \"length\"`")],
-            "{source}"
-        );
+        let typed_ast = lowered(&source);
+        let chains = (0..typed_ast.stmts_len())
+            .filter(|index| {
+                matches!(
+                    statement(&typed_ast, StmtId(u32::try_from(*index).unwrap())),
+                    TypedStmtKind::If { .. }
+                )
+            })
+            .count();
+        assert_eq!(chains, 1, "{source}");
     }
     // A string enum whose values are numbers' names reads the elements
     // they name.

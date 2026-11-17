@@ -88,8 +88,10 @@ pub struct ExpressionFacts {
     /// declared type, the one before narrowing: `ty` differs from it where
     /// the read is narrowed. For a property or element access whose check
     /// asked the flow walk about it (`getFlowTypeOfAccessExpression`), the
-    /// member's or element's type it asked with (INT-019): of a read only,
-    /// not of an assignment's target.
+    /// member's or element's type it asked with (INT-019): of a read, and
+    /// of a compound assignment's or an update's target, which the write
+    /// reads first (D-277); not of the target of `=` or of a logical
+    /// assignment, which the pin does not narrow.
     pub declared: Option<TypeId>,
     /// For an element access whose key names a property, whether the flow
     /// walk narrowed the property's read inside the indexed access

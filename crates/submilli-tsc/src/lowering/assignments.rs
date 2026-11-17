@@ -1,9 +1,11 @@
 //! The writes of a name (INT-020, D-274): an assignment of a local or a
 //! global (`=`), a compound one (`+=` and the other arithmetic, bitwise
 //! and shift operators, `&&=`, `||=`, `??=`), and its prefix and postfix
-//! updates (`++x`, `x--`). A write of a property or an element in an
-//! expression, a compound one or an update of one is INT-034's (D-273);
-//! `=` of one as a statement is `elements`' (INT-019).
+//! updates (`++x`, `x--`); and what the writes of a property or an element
+//! (`member_writes`, INT-034) share with them: the syntax of a write
+//! ([`Write`]), the value a compound one or an update computes, and the
+//! one an update adds. `=` of a property or an element as a statement is
+//! `elements`' (INT-019).
 //!
 //! As a statement, a write is the contract's `AssignLocal` or
 //! `AssignGlobal` of its value: the right operand for `=`; for a compound
@@ -23,33 +25,50 @@
 //! contract's `PostfixUnary` of the binding, in either position, with the
 //! type the read of the target has where it is updated in
 //! `postfix_operand_types`, keyed by the name's span.
+//!
+//! An update of a value that may be a number or a bigint (`x++` of a
+//! `number | bigint`, I-189) adds the one of the value's kind, which only
+//! the run time knows: the value read is held (`#updated_<n>`) and
+//! `typeof #updated_n === "bigint" ? #updated_n + 1n : #updated_n + 1`
+//! computes the new value, each operand the held value viewed as the
+//! values its branch holds (a `Cast` with no check: the test proved it),
+//! as a dispatch views its held receiver (`dispatch`). Such an update is
+//! a `Sequence` in every position: the held read, the new value held and
+//! written, then the new value (`++x`) or the read (`x++`, JavaScript's
+//! ToNumeric of it, which is the value itself).
 
-use submilli_front_end::typed_ast::{PostfixTarget, TypedExprKind, TypedStmtKind};
+use submilli_front_end::typed_ast::{PostfixTarget, TypedExprKind, TypedStmtKind, TypeofTagKind};
 use submilli_front_end::types::LiteralF64;
 use submilli_front_end::{BinOp, ExprId, Ident, PostfixOp, Span, StmtId, Type};
 
 use super::dispatch::Temporary;
 use super::expressions::{Assigned, is_operand_of, skip_parentheses};
 use super::script::{Lowerer, Step};
-use crate::prelude::{Node, SyntaxKind};
+use crate::prelude::{Node, SyntaxKind, TypeData, TypeFlags, TypeId};
 use crate::scanner_util::token_to_string;
 
 /// The role of the temporary that holds the value of a write used as a
 /// value, `#assigned_<n>` (the validator tells it by it).
 pub(super) const ASSIGNED_TEMPORARY: &str = "assigned";
 
-/// A write of a name: the expression `node`, whose target is the name
-/// `target`, of the kind `kind`.
+/// The role of the temporary that holds the value an update reads, where
+/// the update needs it twice: to add the one of the value's kind (I-189),
+/// or as a property's or an element's postfix update's value
+/// (`member_writes`), `#updated_<n>`.
+pub(super) const UPDATED_TEMPORARY: &str = "updated";
+
+/// A write: the expression `node`, whose target is `target` (out of its
+/// parentheses), of the kind `kind`.
 #[derive(Clone, Copy)]
-pub(super) struct NameWrite {
+pub(super) struct Write {
     pub(super) node: Node,
     pub(super) target: Node,
-    kind: WriteKind,
+    pub(super) kind: WriteKind,
 }
 
-/// What a write of a name computes.
+/// What a write computes.
 #[derive(Clone, Copy)]
-enum WriteKind {
+pub(super) enum WriteKind {
     /// `x = value`.
     Assign { value: Node },
     /// `x op= value` of an arithmetic, bitwise, shift or logical (`&&`,
@@ -57,8 +76,8 @@ enum WriteKind {
     Compound { op: BinOp, value: Node },
     /// `x ??= value`.
     Coalesce { value: Node },
-    /// `++x` (`Add`) or `--x` (`Sub`).
-    Step { op: BinOp },
+    /// `++x` and `x++` (`Add`), `--x` and `x--` (`Sub`).
+    Step { op: BinOp, postfix: bool },
 }
 
 /// The binary operator of the compound assignment operator `token`.
@@ -97,7 +116,7 @@ pub(super) enum TargetForm {
     /// A name: lowered here.
     Name,
     /// A property or an element: `=` as a statement is `elements`'; any
-    /// other write of one is INT-034's.
+    /// other write of one is `member_writes`'.
     Member,
     /// Anything else (a pattern, INT-022's; what TypeScript rejects).
     Other,
@@ -114,47 +133,20 @@ pub(super) fn target_form(ast: &crate::ast::Ast, target: Node) -> TargetForm {
     }
 }
 
-/// A write of a property or an element that INT-034 lowers (D-273), by
-/// the phrase of its refusal.
-#[derive(Clone, Copy)]
-pub(super) enum MemberWrite {
-    /// `=` used as a value.
-    AssignedValue,
-    /// A compound or logical assignment operator, in any position.
-    Operator(SyntaxKind),
-    /// `++` or `--`, prefix or postfix.
-    Update,
-}
-
-impl MemberWrite {
-    /// The write of the assignment operator `token` used as a value.
-    pub(super) fn in_value(token: SyntaxKind) -> Self {
-        if token == SyntaxKind::EqualsToken {
-            MemberWrite::AssignedValue
-        } else {
-            MemberWrite::Operator(token)
-        }
-    }
-
-    /// The phrase of its refusal.
-    pub(super) fn phrase(self) -> String {
-        match self {
-            MemberWrite::AssignedValue => {
-                "an assignment to a property or an element used as a value".to_string()
-            }
-            MemberWrite::Operator(token) => format!(
-                "the operator `{}` on a property or an element",
-                token_to_string(token)
-            ),
-            MemberWrite::Update => "an update of a property or an element".to_string(),
-        }
+/// The step `op` of the update operator `token` (`++`, `--`).
+fn step_op(token: SyntaxKind) -> Option<BinOp> {
+    match token {
+        SyntaxKind::PlusPlusToken => Some(BinOp::Add),
+        SyntaxKind::MinusMinusToken => Some(BinOp::Sub),
+        _ => None,
     }
 }
 
 impl Lowerer<'_, '_> {
-    /// The write of a name `node` is, by its syntax: an assignment whose
-    /// target is a name, or a prefix `++` or `--` of one.
-    pub(super) fn name_write(&self, node: Node) -> Option<NameWrite> {
+    /// The write `node` is, by its syntax, with the form of its target: an
+    /// assignment, or a prefix or postfix `++` or `--`; `None` for any
+    /// other expression, or a target that is no name, property or element.
+    fn write_of(&self, node: Node) -> Option<(Write, TargetForm)> {
         let ast = self.ast;
         let (target, kind) = match node.kind(ast) {
             SyntaxKind::BinaryExpression => {
@@ -170,27 +162,65 @@ impl Lowerer<'_, '_> {
                 };
                 (node.left(ast), kind)
             }
-            SyntaxKind::PrefixUnaryExpression => {
-                let op = match node.operator(ast) {
-                    SyntaxKind::PlusPlusToken => BinOp::Add,
-                    SyntaxKind::MinusMinusToken => BinOp::Sub,
-                    _ => return None,
-                };
-                (node.operand(ast), WriteKind::Step { op })
-            }
+            SyntaxKind::PrefixUnaryExpression => (
+                node.operand(ast),
+                WriteKind::Step {
+                    op: step_op(node.operator(ast))?,
+                    postfix: false,
+                },
+            ),
+            SyntaxKind::PostfixUnaryExpression => (
+                node.operand(ast),
+                WriteKind::Step {
+                    op: step_op(node.operator(ast))?,
+                    postfix: true,
+                },
+            ),
             _ => return None,
         };
-        (target_form(ast, target) == TargetForm::Name).then(|| NameWrite {
-            node,
-            target: skip_parentheses(ast, target),
-            kind,
+        let form = target_form(ast, target);
+        (form != TargetForm::Other).then(|| {
+            (
+                Write {
+                    node,
+                    target: skip_parentheses(ast, target),
+                    kind,
+                },
+                form,
+            )
         })
     }
 
-    /// The write `write` as a statement at `span`: the assignment of its
-    /// value, or, for a logical one whose right operand TypeScript leaves
-    /// out, the target's read.
-    pub(super) fn lower_write_statement(&mut self, write: NameWrite, span: Span) -> Step<StmtId> {
+    /// The write of a name `node` is, by its syntax: an assignment whose
+    /// target is a name, or a prefix `++` or `--` of one (a postfix one is
+    /// [`Self::lower_postfix_update`]'s).
+    pub(super) fn name_write(&self, node: Node) -> Option<Write> {
+        match self.write_of(node)? {
+            (
+                Write {
+                    kind: WriteKind::Step { postfix: true, .. },
+                    ..
+                },
+                _,
+            ) => None,
+            (write, TargetForm::Name) => Some(write),
+            _ => None,
+        }
+    }
+
+    /// The write of a property or an element `node` is, by its syntax:
+    /// an assignment whose target is one, or an update of one.
+    pub(super) fn member_write(&self, node: Node) -> Option<Write> {
+        match self.write_of(node)? {
+            (write, TargetForm::Member) => Some(write),
+            _ => None,
+        }
+    }
+
+    /// The write of a name `write` as a statement at `span`: the
+    /// assignment of its value, or, for a logical one whose right operand
+    /// TypeScript leaves out, the target's read.
+    pub(super) fn lower_write_statement(&mut self, write: Write, span: Span) -> Step<StmtId> {
         if self.sole_left_operand(write.node).is_some() {
             let (read, _) = self.lower_expression(write.target)?;
             return self.push_stmt(TypedStmtKind::Expr(read), span);
@@ -200,12 +230,12 @@ impl Lowerer<'_, '_> {
         self.push_stmt(assigned.statement(ident, value), span)
     }
 
-    /// The write `write` used as a value, at the current level: `Sequence
-    /// { const #assigned_n = value; target = #assigned_n; } #assigned_n`,
-    /// its statements a level below it and the value two.
+    /// The write of a name `write` used as a value, at the current level:
+    /// `Sequence { const #assigned_n = value; target = #assigned_n; }
+    /// #assigned_n`, its statements a level below it and the value two.
     pub(super) fn lower_write_value_sequence(
         &mut self,
-        write: NameWrite,
+        write: Write,
     ) -> Step<(TypedExprKind, Type)> {
         let node = write.node;
         let span = self.span(node)?;
@@ -230,14 +260,47 @@ impl Lowerer<'_, '_> {
     /// level: the temporary's declaration and the write of it.
     fn held_write(
         &mut self,
-        write: NameWrite,
+        write: Write,
         assigned: Assigned,
         ident: Ident,
         span: Span,
     ) -> Step<(Vec<StmtId>, Temporary)> {
         let (value, ty) = self.lower_write_value(write)?;
-        let name = self.temporary(ASSIGNED_TEMPORARY, span);
-        let held = self.push_stmt(
+        let mut stmts = Vec::with_capacity(2);
+        let temporary = self.declare_assigned(value, ty, span, &mut stmts)?;
+        self.enter(write.node)?;
+        let read = self.read_temporary(span, &temporary);
+        self.leave();
+        stmts.push(self.push_stmt(assigned.statement(ident, read?), span)?);
+        Ok((stmts, temporary))
+    }
+
+    /// Declares the value `value`, of `ty`, which a write writes, in a new
+    /// `#assigned_<n>` after `stmts`, at the current level (the value a
+    /// level below it): the temporary.
+    pub(super) fn declare_assigned(
+        &mut self,
+        value: ExprId,
+        ty: Type,
+        span: Span,
+        stmts: &mut Vec<StmtId>,
+    ) -> Step<Temporary> {
+        self.declare_temporary(ASSIGNED_TEMPORARY, value, ty, span, stmts)
+    }
+
+    /// Declares `value`, of `ty`, in a new temporary of the role `role`
+    /// after `stmts`, at the current level (the value a level below it):
+    /// the temporary.
+    pub(super) fn declare_temporary(
+        &mut self,
+        role: &str,
+        value: ExprId,
+        ty: Type,
+        span: Span,
+        stmts: &mut Vec<StmtId>,
+    ) -> Step<Temporary> {
+        let name = self.temporary(role, span);
+        stmts.push(self.push_stmt(
             TypedStmtKind::Const {
                 name: name.clone(),
                 ty: ty.clone(),
@@ -245,20 +308,17 @@ impl Lowerer<'_, '_> {
                 doc: None,
             },
             span,
-        )?;
-        let temporary = Temporary { name, ty };
-        self.enter(write.node)?;
-        let read = self.read_temporary(span, &temporary);
-        self.leave();
-        let written = self.push_stmt(assigned.statement(ident, read?), span)?;
-        Ok((vec![held, written], temporary))
+        )?);
+        Ok(Temporary { name, ty })
     }
 
     /// The value `write` writes, a level below the current one, with its
     /// type: the right operand of `=` (a placeholder where the checker
     /// rejected it as the target's value), or the operator's node on the
-    /// target's read, of TypeScript's type of the write.
-    fn lower_write_value(&mut self, write: NameWrite) -> Step<(ExprId, Type)> {
+    /// target's read, of TypeScript's type of the write. A logical one of
+    /// a property or an element writes conditionally (`member_writes`),
+    /// and a postfix update holds its read: neither reaches here.
+    pub(super) fn lower_write_value(&mut self, write: Write) -> Step<(ExprId, Type)> {
         let node = write.node;
         let op = match write.kind {
             WriteKind::Assign { value } => {
@@ -268,7 +328,7 @@ impl Lowerer<'_, '_> {
                     self.lower_expression(value)
                 };
             }
-            WriteKind::Compound { op, .. } | WriteKind::Step { op } => op,
+            WriteKind::Compound { op, .. } | WriteKind::Step { op, .. } => op,
             WriteKind::Coalesce { .. } => BinOp::NullishCoalesce,
         };
         let ty = self.recorded_type(node)?;
@@ -282,7 +342,7 @@ impl Lowerer<'_, '_> {
 
     /// The node of the operator `op` of `write` (not `=`), of the type
     /// `ty`, its operands a level below the current one.
-    fn lower_operation(&mut self, write: NameWrite, op: BinOp, ty: &Type) -> Step<TypedExprKind> {
+    fn lower_operation(&mut self, write: Write, op: BinOp, ty: &Type) -> Step<TypedExprKind> {
         let node = write.node;
         let target = write.target;
         match write.kind {
@@ -334,8 +394,26 @@ impl Lowerer<'_, '_> {
                 }
                 Ok(TypedExprKind::Binary { op, lhs, rhs })
             }
+            WriteKind::Step { .. } if is_mixed_update(ty) => {
+                // The read held, then the one of its kind added (I-189):
+                // `Sequence { const #updated_n = x; } <the step>`, its
+                // statement a level below it and the read two.
+                let span = self.span(node)?;
+                self.enter(node)?;
+                let built = self.lower_expression(target).and_then(|(read, read_ty)| {
+                    let mut stmts = Vec::with_capacity(1);
+                    let updated =
+                        self.declare_temporary(UPDATED_TEMPORARY, read, read_ty, span, &mut stmts)?;
+                    let result = self.mixed_step(node, target, &updated, op, ty)?;
+                    Ok((stmts, result))
+                });
+                self.leave();
+                let (stmts, result) = built?;
+                Ok(TypedExprKind::Sequence { stmts, result })
+            }
             WriteKind::Step { .. } => {
-                let (lhs, _) = self.lower_expression(target)?;
+                let (lhs, target_ty) = self.lower_expression(target)?;
+                self.refuse_step_of(node, target, target_ty)?;
                 let rhs = self.step_one(node, ty)?;
                 Ok(TypedExprKind::Binary { op, lhs, rhs })
             }
@@ -344,22 +422,29 @@ impl Lowerer<'_, '_> {
         }
     }
 
+    /// Refuses the update `node` of `target`, read as a value of `ty` in
+    /// the tree, where the read is no number's or bigint's: a type
+    /// parameter's value, which an operator reads through its bound's view
+    /// (INT-021's, I-193, as `+=` of one is).
+    pub(super) fn refuse_step_of(&mut self, node: Node, target: Node, ty: Type) -> Step<()> {
+        let read = self.read_type(target, ty)?;
+        if is_operand_of(&read, &Type::Number) || is_operand_of(&read, &Type::BigInt) {
+            return Ok(());
+        }
+        let construct = format!(
+            "the operator `{}` on a value of type `{}`",
+            token_to_string(node.operator(self.ast)),
+            self.recorded_text(target)
+        );
+        Err(self.refuse(node, &construct))
+    }
+
     /// The one `++x` or `--x` adds or takes, of the kind of its result
     /// `ty` (TypeScript's `number` or `bigint`), a level below the current
     /// one. A target that may hold either is decided by its value at run
-    /// time: INT-034's (I-189).
-    fn step_one(&mut self, node: Node, ty: &Type) -> Step<ExprId> {
-        let (kind, one_ty) = if is_operand_of(ty, &Type::Number) {
-            (
-                TypedExprKind::Number(1.0),
-                Type::NumberLiteral(LiteralF64(1.0)),
-            )
-        } else if is_operand_of(ty, &Type::BigInt) {
-            (
-                TypedExprKind::BigInt("1".to_string()),
-                submilli_front_end::types::bigint_literal_type("1"),
-            )
-        } else {
+    /// time ([`Self::mixed_step`]).
+    pub(super) fn step_one(&mut self, node: Node, ty: &Type) -> Step<ExprId> {
+        let Some(kind) = StepKind::of(ty) else {
             let construct = format!(
                 "the operator `{}` on a value of type `{}`",
                 token_to_string(node.operator(self.ast)),
@@ -369,16 +454,168 @@ impl Lowerer<'_, '_> {
         };
         let span = self.span(node)?;
         self.enter(node)?;
-        let one = self.push_expr(kind, span, one_ty);
+        let one = self.push_one(kind, span);
         self.leave();
         one
+    }
+
+    /// The one of `kind` at the current level.
+    fn push_one(&mut self, kind: StepKind, span: Span) -> Step<ExprId> {
+        match kind {
+            StepKind::Number => self.push_expr(
+                TypedExprKind::Number(1.0),
+                span,
+                Type::NumberLiteral(LiteralF64(1.0)),
+            ),
+            StepKind::BigInt => self.push_expr(
+                TypedExprKind::BigInt("1".to_string()),
+                span,
+                submilli_front_end::types::bigint_literal_type("1"),
+            ),
+        }
+    }
+
+    /// The step `op` of the update `node` of a value that may be a number
+    /// or a bigint, held in `updated` (the read of `target`), of
+    /// TypeScript's type of the update `ty`, at the current level (I-189):
+    /// `typeof #updated_n === "bigint" ? #updated_n + 1n : #updated_n + 1`,
+    /// its test and branches a level below it, each operand the held value
+    /// viewed as the values of its branch (the checker's members of the
+    /// read's type of the branch's kind).
+    pub(super) fn mixed_step(
+        &mut self,
+        node: Node,
+        target: Node,
+        updated: &Temporary,
+        op: BinOp,
+        ty: &Type,
+    ) -> Step<ExprId> {
+        let (bigints, numbers) = self.step_views(node, target)?;
+        let span = self.span(node)?;
+        self.enter(node)?;
+        let built = self.typeof_bigint_test(node, updated).and_then(|test| {
+            let then = self.viewed_step(node, updated, op, StepKind::BigInt, bigints)?;
+            let otherwise = self.viewed_step(node, updated, op, StepKind::Number, numbers)?;
+            Ok((test, then, otherwise))
+        });
+        self.leave();
+        let (cond, then_, else_) = built?;
+        self.push_expr(
+            TypedExprKind::Ternary { cond, then_, else_ },
+            span,
+            ty.clone(),
+        )
+    }
+
+    /// The views of the update `node`'s read of `target` as its bigints and
+    /// as its numbers: the members of the checker's type of the read of
+    /// each kind, lowered. A read of another type (a type parameter's
+    /// value, I-193's) is refused.
+    fn step_views(&mut self, node: Node, target: Node) -> Step<(Type, Type)> {
+        let recorded = self
+            .checker
+            .typed_facts()
+            .expression(target)
+            .map(|facts| facts.ty);
+        let members: Vec<TypeId> = match recorded {
+            Some(ty) => match &self.checker.ty(ty).data {
+                TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
+                _ => vec![ty],
+            },
+            None => Vec::new(),
+        };
+        // TypeScript's own test of each member's kind (`maybeTypeOfKind`,
+        // which `getUnaryResultType` asks): a branded bigint or number
+        // (`bigint & { __b?: 1 }`) is of its primitive's kind.
+        let (bigints, numbers): (Vec<TypeId>, Vec<TypeId>) = members.iter().partition(|member| {
+            self.checker
+                .maybe_type_of_kind(**member, TypeFlags::BIG_INT_LIKE)
+        });
+        let numeric = numbers.iter().all(|member| {
+            self.checker
+                .maybe_type_of_kind(*member, TypeFlags::NUMBER_LIKE)
+        });
+        if bigints.is_empty() || numbers.is_empty() || !numeric {
+            let construct = format!(
+                "the operator `{}` on a value of type `{}`",
+                token_to_string(node.operator(self.ast)),
+                self.recorded_text(target)
+            );
+            return Err(self.refuse(node, &construct));
+        }
+        let bigints = self.checker.get_union_type(&bigints);
+        let numbers = self.checker.get_union_type(&numbers);
+        Ok((
+            self.lower_type_at(bigints, target)?,
+            self.lower_type_at(numbers, target)?,
+        ))
+    }
+
+    /// `typeof #updated_n === "bigint"` at the current level, the read one
+    /// below it.
+    fn typeof_bigint_test(&mut self, node: Node, updated: &Temporary) -> Step<ExprId> {
+        let span = self.span(node)?;
+        self.enter(node)?;
+        let value = self.read_temporary(span, updated);
+        self.leave();
+        self.push_expr(
+            TypedExprKind::TypeofTag {
+                value: value?,
+                tag: TypeofTagKind::BigInt,
+            },
+            span,
+            Type::Boolean,
+        )
+    }
+
+    /// `(#updated_n as <view>) op 1` of `kind` at the current level: the
+    /// view and the one a level below it, the read two.
+    fn viewed_step(
+        &mut self,
+        node: Node,
+        updated: &Temporary,
+        op: BinOp,
+        kind: StepKind,
+        view: Type,
+    ) -> Step<ExprId> {
+        let span = self.span(node)?;
+        self.enter(node)?;
+        let operands = self
+            .enter(node)
+            .and_then(|()| {
+                let read = self.read_temporary(span, updated);
+                self.leave();
+                read
+            })
+            .and_then(|read| {
+                let viewed = self.push_expr(
+                    TypedExprKind::Cast {
+                        value: read,
+                        target_ty: view.clone(),
+                        check: None,
+                    },
+                    span,
+                    view.clone(),
+                )?;
+                let one = self.push_one(kind, span)?;
+                Ok((viewed, one))
+            });
+        self.leave();
+        let (lhs, rhs) = operands?;
+        let ty = match kind {
+            StepKind::Number => Type::Number,
+            StepKind::BigInt => Type::BigInt,
+        };
+        self.push_expr(TypedExprKind::Binary { op, lhs, rhs }, span, ty)
     }
 
     /// `x++` or `x--` of a name: the contract's `PostfixUnary` of its
     /// binding (of its declared type), of TypeScript's type of the update,
     /// with the type of the read of the target there kept by the name's
-    /// span (`postfix_operand_types`). An update of a property or an
-    /// element is INT-034's.
+    /// span (`postfix_operand_types`); of a value that may be a number or
+    /// a bigint, the held read, the step of its kind written, then the
+    /// read ([`Self::lower_mixed_postfix`]). An update of a property or an
+    /// element is `member_writes`'.
     pub(super) fn lower_postfix_update(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
         let op = match node.operator(ast) {
@@ -387,22 +624,20 @@ impl Lowerer<'_, '_> {
             // A defence: the parser makes no other postfix operator.
             _ => return Err(self.refuse_syntax_kind(node)),
         };
+        if let Some(write) = self.member_write(node) {
+            return self.lower_member_write(write);
+        }
         let operand = node.operand(ast);
-        match target_form(ast, operand) {
-            TargetForm::Name => {}
-            TargetForm::Member => {
-                return Err(self.refuse_syntax(node, &MemberWrite::Update.phrase()));
-            }
-            TargetForm::Other => {
-                return Err(self.refuse_syntax_kind(skip_parentheses(ast, operand)));
-            }
+        if target_form(ast, operand) != TargetForm::Name {
+            return Err(self.refuse_syntax_kind(skip_parentheses(ast, operand)));
         }
         let target = skip_parentheses(ast, operand);
         let (assigned, ident) = self.assignment_target(target)?;
         let ty = self.recorded_type(node)?;
-        // A value that may be a number or a bigint is decided at run time:
-        // INT-034's (I-189).
-        if !is_operand_of(&ty, &Type::Number) && !is_operand_of(&ty, &Type::BigInt) {
+        if is_mixed_update(&ty) {
+            return self.lower_mixed_postfix(node, target, assigned, ident, ty);
+        }
+        if StepKind::of(&ty).is_none() {
             let construct = format!(
                 "the operator `{}` on a value of type `{}`",
                 token_to_string(node.operator(ast)),
@@ -425,6 +660,98 @@ impl Lowerer<'_, '_> {
             },
         };
         Ok((TypedExprKind::PostfixUnary { op, target }, ty))
+    }
+
+    /// `x++` or `x--` of a name that may hold a number or a bigint (I-189),
+    /// at the current level: `Sequence { const #updated_n = x; const
+    /// #assigned_n = <the step>; x = #assigned_n; } #updated_n`, its
+    /// statements a level below it and their values two.
+    fn lower_mixed_postfix(
+        &mut self,
+        node: Node,
+        target: Node,
+        assigned: Assigned,
+        ident: Ident,
+        ty: Type,
+    ) -> Step<(TypedExprKind, Type)> {
+        let span = self.span(node)?;
+        self.enter(node)?;
+        let built = self.mixed_postfix_in(node, target, assigned, ident, &ty);
+        self.leave();
+        let (stmts, updated) = built?;
+        self.enter(node)?;
+        let result = self.read_temporary(span, &updated);
+        self.leave();
+        Ok((
+            TypedExprKind::Sequence {
+                stmts,
+                result: result?,
+            },
+            ty,
+        ))
+    }
+
+    /// The statements of [`Self::lower_mixed_postfix`], at their level,
+    /// and the held read.
+    fn mixed_postfix_in(
+        &mut self,
+        node: Node,
+        target: Node,
+        assigned: Assigned,
+        ident: Ident,
+        ty: &Type,
+    ) -> Step<(Vec<StmtId>, Temporary)> {
+        // A defence: `lower_postfix_update` took `++` or `--`.
+        let Some(op) = step_op(node.operator(self.ast)) else {
+            return Err(self.refuse_syntax_kind(node));
+        };
+        let span = self.span(node)?;
+        let mut stmts = Vec::with_capacity(3);
+        let (read, read_ty) = self.lower_expression(target)?;
+        let updated = self.declare_temporary(UPDATED_TEMPORARY, read, read_ty, span, &mut stmts)?;
+        self.enter(node)?;
+        let step = self.mixed_step(node, target, &updated, op, ty);
+        self.leave();
+        let held = self.declare_assigned(step?, ty.clone(), span, &mut stmts)?;
+        self.enter(node)?;
+        let read = self.read_temporary(span, &held);
+        self.leave();
+        stmts.push(self.push_stmt(assigned.statement(ident, read?), span)?);
+        Ok((stmts, updated))
+    }
+}
+
+/// The kind of the one an update adds.
+#[derive(Clone, Copy)]
+pub(super) enum StepKind {
+    Number,
+    BigInt,
+}
+
+impl StepKind {
+    /// The kind of an update whose result TypeScript types `ty`: a
+    /// number's or a bigint's; `None` for a value that may be either
+    /// ([`is_mixed_update`]) or anything else.
+    fn of(ty: &Type) -> Option<Self> {
+        if is_operand_of(ty, &Type::Number) {
+            Some(StepKind::Number)
+        } else if is_operand_of(ty, &Type::BigInt) {
+            Some(StepKind::BigInt)
+        } else {
+            None
+        }
+    }
+}
+
+/// Whether an update whose result TypeScript types `ty` may be of a number
+/// or of a bigint (`getUnaryResultType`'s `number | bigint`): one whose
+/// one only the value's kind decides (I-189).
+pub(super) fn is_mixed_update(ty: &Type) -> bool {
+    match ty.widen_literal() {
+        Type::Union(members) => {
+            members.len() == 2 && members.contains(&Type::Number) && members.contains(&Type::BigInt)
+        }
+        _ => false,
     }
 }
 

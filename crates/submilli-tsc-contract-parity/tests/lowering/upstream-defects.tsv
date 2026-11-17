@@ -80,3 +80,5 @@ callers/a method of an interface an array carries	SUB-1832	throws	cast failure	(
 316_unary_conversions_of_other_values.ts	SUB-2375	load	type mismatch: expected f64, found i32
 320_plus_of_a_string_and_an_object.ts	SUB-2376	load	type mismatch: expected (ref $type)
 321_template_of_a_template_literal_type.ts	SUB-2378	codegen	typechecker rejects `+` for TemplateLiteral
+333_compound_write_to_a_primitive_at_a_bound.ts	SUB-2263	throws	cast failure	(nothing)
+334_compound_write_of_a_built_in_expando.ts	SUB-2357	throws	cast failure	(nothing)

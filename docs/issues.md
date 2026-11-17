@@ -2174,6 +2174,10 @@ fixes an entry removes it in the same change. IDs are never reused.
   { 0: string }` or a `Uint8Array | { 0: number }`, read by name (the
   objects' group, `x["0"]`), traps where the value is the array
   (JavaScript: its element; INT-030's review, round 9; script 250).
+- Also (INT-034, review round 1): `u.length` of a `number[] | { length:
+  number }` holding an array, read by name, and so its writes in an
+  expression (`u.length -= 1`, `u.length++`), which read it first; with
+  an object value they run.
 - Upstream issue: SUB-2341 (the second and third forms added as comments). Records:
   row `union-built-in-field` (§12); parity scripts
   `tests/lowering/230_union_of_built_in_values.ts` and
@@ -2736,6 +2740,13 @@ INT-030.
 - Owner: INT-034 (the writes of members and elements in an expression,
   split from INT-020 by D-273), which builds the statement forms of a
   write in an expression.
+- Done by INT-034 (D-277): the key held by its name (`#key_n`) and the
+  store chosen by `if (#key_n === "length") { x.length = v } else {
+  x[i] = v }`, `i` the number whose canonical name the key's name is, in
+  every position; a method of the script's interface a key names is
+  refused as `=` of it is (INT-021, D-246). Tests:
+  `lowering_member_writes.rs`, `lowering_keys.rs`; parity
+  `330_writes_by_key_names.ts`.
 
 ## I-182 — Upstream note: an array passed at a type parameter refined by an object type
 
@@ -2885,6 +2896,11 @@ INT-030.
   the result; a value of both needs the value's kind decided at run time
   (`typeof`, as a dispatch decides a member).
 - Owner: INT-034 (the updates of every target).
+- Done by INT-034 (D-277): the read held (`#updated_n`) and `typeof
+  #updated_n === "bigint" ? #updated_n + 1n : #updated_n + 1`, each operand
+  the held read viewed as its branch's values, of a local, a global, a
+  property or an element, prefix and postfix. Tests:
+  `lowering_member_writes.rs`; parity `329_updates_of_numbers_or_bigints.ts`.
 
 ## I-190 — Upstream note: a comparison of two values of different kinds
 
@@ -2961,7 +2977,63 @@ INT-030.
   was tried in review: the back end loads only a shift of such a value
   (`t << 2`); the others need the value viewed through its bound, as a
   member read through a bound is (`refined_by_bound`), which the
-  validator admits for a receiver only. `++`/`--` and unary `-` of such a
-  value lower and run.
+  validator admits for a receiver only. A name's postfix `++`/`--` of
+  such a value (the contract's `PostfixUnary`) and unary `-` lower and
+  run; a name's prefix update of one, which INT-020 lowered as `x = x +
+  1`, gives a module the back end does not load (`++x;` and `const y =
+  ++x;` of a `T extends number`: `type mismatch: expected f64, found (ref
+  null $type)`, INT-034's probes), the same class: since INT-034 (D-277)
+  it is refused with "the operator `++` on a value of type `T`", as is an
+  update of a property's or an element's such value (`o.n++`, `--xs[0]`).
 - Owner: INT-021 (generic functions' bodies and values: the view of a type
   parameter's value as its bound where an operator takes it).
+
+## I-194 — Upstream note: a host setter's value that an element read gave
+
+- Program (found by INT-034, 2026-11-17, through upstream's back end at
+  `3f7ba121`; INT-019's `=` of `length` gives it too):
+
+  ```ts
+  function main(): number {
+    const zs = [4, 2];
+    const ys = [4, 5];
+    const t = zs[1];
+    ys.length = t;
+    return ys.length - 2;
+  }
+  ```
+
+- JavaScript: `0` (`ys.length = 2` keeps both elements). The same with
+  `ys.length = t - 1`, a compound write (`ys.length -= zs[1]`), or a write
+  by a key that names `length` whose value reads an element (`ys[k] -=
+  1`, `k: "length" | 0`, I-181).
+- The back end: the module does not load (`type mismatch: expected f64,
+  found (ref null $type)`); with a value no element read gave
+  (`ys.length = f()`, a constant, a local of a number) it loads and runs.
+  An element written with the same value (`ys[0] = t - 1`) loads.
+- Proposed fix (a runtime change): pass the value to `Array#length`'s
+  host setter as the `f64` the setter takes, unboxing it where codegen
+  keeps the element read's value boxed.
+- Upstream issue: to file (no Linear access in this session, D-219): an
+  issue in the Submilli team's `interpreter` project. Records: row
+  `host-setter-element-value` (§12); the tree-level test
+  `a_host_setters_value_from_an_element_read_lowers` in
+  `crates/submilli-tsc/tests/lowering_member_writes.rs`. The parity script
+  (the program above, `// result: 0`) and its ledger entry (`load`,
+  `type mismatch: expected f64, found (ref null $type)`) wait for the
+  issue's id.
+
+## I-195 — A write whose target is a non-null assertion
+
+- Program: `type O = { p?: number }; function main(): number { const o: O
+  = { p: 1 }; o.p! += 1; o.p! = 3; return o.p === 3 ? 0 : 1; }` (found by
+  INT-034's behavior review, round 1, 2026-11-17; the base refuses it the
+  same way).
+- TypeScript: accepted (`checkReferenceExpression` skips the assertion,
+  `skipOuterExpressions`); JavaScript writes `o.p` (`0`).
+- Ours: STC0025 "a `NonNullExpression`" at the target, for `=`, a
+  compound or logical assignment and an update alike.
+- What `!` means as a write target in `submilli` mode (row O-42 checks a
+  read's `x!` at run time; a write's target reads nothing for `=`) needs
+  its form decided with the assertions and casts: owner INT-023 (optional
+  chains, `as` and `!`).

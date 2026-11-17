@@ -650,6 +650,39 @@ const CASES: &[(&str, &str, &[&str])] = &[
         "function main(): number {\n  const b = 1n + 1;\n  const r: number = /a/;\n  const p = BigInt.fromString(1);\n  return 0;\n}\n",
         &["1n + 1", "/a/", "BigInt.fromString(1)"],
     ),
+    // INT-034's writes of members and elements, each with an error in a
+    // receiver, a key, a value, the target or the operand's type.
+    (
+        "member_write_receiver_error",
+        "function main(): number {\n  missing.p += 1;\n  nope[0]++;\n  return 0;\n}\n",
+        &["missing.p += 1", "nope[0]++"],
+    ),
+    (
+        "member_write_key_error",
+        "function main(): number {\n  const xs = [1];\n  xs[missing] += 1;\n  const v = (xs[other] = 2);\n  return v;\n}\n",
+        &["missing", "other"],
+    ),
+    (
+        "member_write_value_error",
+        "function main(): number {\n  const o: { a: number; b?: number } = { a: 1 };\n  o.a += missing;\n  o.b ??= nope;\n  const v = (o.a = other);\n  return v;\n}\n",
+        // The checker types each write through its error recovery.
+        &["o.a += missing", "o.b ??= nope", "o.a = other"],
+    ),
+    (
+        "member_write_type_error",
+        "type O = { a: number; s: string; v: number | bigint | string };\nfunction main(): number {\n  const o: O = { a: 1, s: \"x\", v: 1 };\n  o.a = (o.a += \"s\");\n  o.s++;\n  --o.v;\n  return 0;\n}\n",
+        &[],
+    ),
+    (
+        "member_write_missing_property",
+        "function main(): number {\n  const o = { a: 1 };\n  o.zz += 1;\n  o.zz++;\n  o.zz ??= 1;\n  return 0;\n}\n",
+        &[],
+    ),
+    (
+        "keyed_write_with_error",
+        "function f(xs: number[], k: \"length\" | 0): number {\n  xs[k] = missing;\n  xs[k] += nope;\n  return 0;\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &["xs[k] = missing", "xs[k] += nope"],
+    ),
     (
         "member_write_beside",
         "function main(): number {\n  const o = { a: 1 };\n  o.a += 1;\n  return missing;\n}\n",
@@ -669,12 +702,8 @@ const BESIDE: &[(&str, &str)] = &[
     ("computed_key_searched", "an `AsExpression`"),
     ("array_spread_searched", "an `AsExpression`"),
     ("proto_searched", "a `__proto__` property"),
-    (
-        "member_write_beside",
-        "the operator `+=` on a property or an element",
-    ),
     // (`other.x = 1` lowers since INT-019: its unresolved receiver is the
-    // error's placeholder.)
+    // error's placeholder; `o.a += 1` since INT-034.)
 ];
 
 /// A new directory with `files` (name, text).
@@ -1053,13 +1082,11 @@ const ROUND_1: &[(&str, &[&str])] = &[
     ),
     (
         "function g(x): number {\n  let o = { a: 1 };\n  o.a += (\"a\" as string).length;\n  const v = (o.a += (\"b\" as string).length);\n  const w = (o.a = (\"c\" as string).length);\n  return 0;\n}\nfunction main(): number {\n  return 0;\n}\n",
+        // (The writes lower since INT-034: their values are searched.)
         &[
             "Parameter 'x' implicitly has an 'any' type.",
-            "this compiler cannot lower the operator `+=` on a property or an element to the runtime's typed AST yet",
             "this compiler cannot lower an `AsExpression` to the runtime's typed AST yet",
-            "this compiler cannot lower the operator `+=` on a property or an element to the runtime's typed AST yet",
             "this compiler cannot lower an `AsExpression` to the runtime's typed AST yet",
-            "this compiler cannot lower an assignment to a property or an element used as a value to the runtime's typed AST yet",
             "this compiler cannot lower an `AsExpression` to the runtime's typed AST yet",
         ],
     ),
@@ -1075,12 +1102,13 @@ const ROUND_1: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "function main(): number {\n  const o = { a: 1 };\n  const s: string = o[missing]++;\n  return 0;\n}\n",
+        // (Since INT-034 the update lowers: its key is searched.)
+        "function main(): number {\n  const o = { a: 1 };\n  const s: string = o[missing + (\"a\" as string).length]++;\n  return 0;\n}\n",
         &[
             "Type 'number' is not assignable to type 'string'.",
             "Element implicitly has an 'any' type because expression of type 'any' can't be used to index type '{ a: number; }'.",
             "Cannot find name 'missing'.",
-            "this compiler cannot lower an update of a property or an element to the runtime's typed AST yet",
+            "this compiler cannot lower an `AsExpression` to the runtime's typed AST yet",
         ],
     ),
     (
@@ -1093,9 +1121,17 @@ const ROUND_1: &[(&str, &[&str])] = &[
     ),
     (
         "function g(x): number {\n  const o = { a: 1 };\n  o.a += 1;\n  return 0;\n}\nfunction main(): number {\n  return 0;\n}\n",
+        // (The write lowers since INT-034.)
+        &["Parameter 'x' implicitly has an 'any' type."],
+    ),
+    // INT-034: in a function left out, a member's compound assignment and
+    // update are searched by their receivers and keys.
+    (
+        "function g(x): number {\n  const o = [1];\n  o[(\"a\" as string).length] += 1;\n  (o as number[])[0]++;\n  return 0;\n}\nfunction main(): number {\n  return 0;\n}\n",
         &[
             "Parameter 'x' implicitly has an 'any' type.",
-            "this compiler cannot lower the operator `+=` on a property or an element to the runtime's typed AST yet",
+            "this compiler cannot lower an `AsExpression` to the runtime's typed AST yet",
+            "this compiler cannot lower an `AsExpression` to the runtime's typed AST yet",
         ],
     ),
     // Review round 4: an expression no error is in, under a placeholder,

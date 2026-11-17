@@ -129,7 +129,12 @@ that is no string converted by the runtime's `ToString`, an operand that
 may hold an object left to the addition; INT-020, D-274, D-275), `assignments` (the writes of a
 name: `=`, the compound and logical assignments, `++` and `--`, as a
 statement the assignment, as a value a `Sequence` that holds the value,
-`x++` a `PostfixUnary`; INT-020, D-274), the types (below), `runtime_tests` (the table of
+`x++` a `PostfixUnary`; INT-020, D-274; an update of a `number | bigint`
+by the value's `typeof`, INT-034, I-189), `member_writes` (the writes of
+a property or an element in an expression: the receiver and a key that
+is no literal held first, which every lowering of those nodes then reads,
+so the target's read and write are the routes' own; a `Sequence` in every
+position; INT-034, D-277), the types (below), `runtime_tests` (the table of
 runtime type tests), and `validate`, which every produced tree passes.
 Every read has the type the checker gives it: where TypeScript's
 narrowing does not hold at run time, the case is a `Proposed` row for the

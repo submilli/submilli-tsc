@@ -320,15 +320,21 @@ struct Profile {
     /// strings, `typeof` as a value, the comma, `void`, logical
     /// assignments, assignments used as values and counters' updates.
     operators: bool,
+    /// INT-034's writes of members and elements: a counter object's field
+    /// and an array's elements compounded and updated, as statements and
+    /// as values, and the parameters' paths written by logical
+    /// assignments and by `=` used as a value (with `members`).
+    writes: bool,
 }
 
 /// The profiles by name, the share of scripts each takes (in percent).
-pub const PROFILES: [(&str, usize); 11] = [
+pub const PROFILES: [(&str, usize); 12] = [
     ("plain", 5),
     ("operators", 5),
+    ("writes", 5),
     ("opaque", 10),
     ("boxed", 10),
-    ("globals", 15),
+    ("globals", 10),
     ("locals", 10),
     ("recipe", 10),
     ("holds", 5),
@@ -349,6 +355,7 @@ impl Profile {
             structures: false,
             members: false,
             operators: false,
+            writes: false,
         };
         Some(match name {
             "plain" => Profile {
@@ -359,6 +366,12 @@ impl Profile {
                 locals: true,
                 coalescing: true,
                 operators: true,
+                ..none
+            },
+            "writes" => Profile {
+                members: true,
+                coalescing: true,
+                writes: true,
                 ..none
             },
             "opaque" => Profile {
@@ -402,6 +415,7 @@ impl Profile {
                 structures: true,
                 members: true,
                 operators: true,
+                writes: true,
             },
             _ => return None,
         })
@@ -555,6 +569,9 @@ impl Script {
                 });
             }
         }
+        if self.profile.writes {
+            let _ = writeln!(out, "  const cnt = {{ n: 0 }};\n  const cs = [0, 0];");
+        }
         if let Some(local_ty) = self.local_ty {
             for name in LOCAL_NAMES.iter().take(2 + self.rng.below(2)) {
                 let initial = self.rng.pick(local_ty.values);
@@ -568,6 +585,9 @@ impl Script {
         }
         let body = self.statements(0, 0, "  ");
         out.push_str(&body);
+        if self.profile.writes {
+            out.push_str("  acc = acc.concat(String(cnt.n), \",\", cs.join(), \",\");\n");
+        }
         out.push_str("  return acc;\n}\n");
         let calls: Vec<String> = (0..3 + self.rng.below(3))
             .map(|_| {
@@ -817,6 +837,9 @@ impl Script {
             }
             70..=81 if self.local_ty.is_some() => self.assignment(indent),
             82..=89 if !self.globals.is_empty() => self.call_between(indent),
+            82..=89 if self.profile.writes && (self.globals.is_empty() || self.rng.chance(50)) => {
+                self.member_write(indent)
+            }
             90..=92 if self.profile.holds => self.enum_hold(indent),
             93..=94 if self.profile.holds => self.array_hold(indent),
             95..=97 if loops > 0 => {
@@ -975,6 +998,49 @@ impl Script {
             format!("{indent}if ({condition}) {{\n{indent}  {write};\n{indent}}}\n")
         } else {
             format!("{indent}{write};\n")
+        }
+    }
+
+    /// A write of a member or an element (INT-034): the counter's field or
+    /// one of the array's elements compounded or updated, as a statement or
+    /// as a value; a parameter's path written by a logical assignment or by
+    /// `=` used as a value.
+    fn member_write(&mut self, indent: &str) -> String {
+        let element = format!("cs[{}]", self.rng.pick(&["0", "1", "cnt.n & 1"]));
+        let target = if self.rng.chance(50) {
+            "cnt.n".to_string()
+        } else {
+            element
+        };
+        let step = 1 + self.rng.below(3);
+        match self.rng.below(8) {
+            0 => format!("{indent}{target} += {step};\n"),
+            1 => format!("{indent}{target} *= {step};\n"),
+            2 => format!("{indent}{target}++;\n"),
+            3 => format!("{indent}--{target};\n"),
+            4 => format!("{indent}acc = acc.concat(String({target}++), \",\");\n"),
+            5 => format!("{indent}acc = acc.concat(String({target} -= {step}), \",\");\n"),
+            _ => {
+                let paths: Vec<Name> = self
+                    .names
+                    .iter()
+                    .copied()
+                    .filter(|name| name.text.starts_with("h."))
+                    .collect();
+                if paths.is_empty() {
+                    return format!("{indent}acc = acc.concat(String(++{target}), \",\");\n");
+                }
+                let path = self.rng.pick(&paths);
+                let value = self.value_of(path.ty);
+                match self.rng.below(3) {
+                    0 => format!("{indent}{} ||= {value};\n", path.text),
+                    1 => format!("{indent}{} &&= {value};\n", path.text),
+                    _ => format!(
+                        "{indent}acc = acc.concat(String(({} = {value})), \",\");\n",
+                        path.text
+                    ),
+                }
+            }
         }
     }
 

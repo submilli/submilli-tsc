@@ -1,0 +1,272 @@
+//! The writes of properties and elements in an expression (INT-034,
+//! D-277): a compound assignment (every operator, the logical ones too),
+//! a prefix or postfix update and an assignment used as a value whose
+//! target is a property or an element, and an assignment `=` by a key
+//! whose values may name a member as well as an element (I-181, `keyed`).
+//!
+//! JavaScript evaluates the target's receiver and key once, first, then
+//! reads the target (a compound or logical assignment, an update), then
+//! the right operand, then writes. So the receiver and a key that is no
+//! literal are held in temporaries before anything else (`#object_<n>`,
+//! `#property_<n>`), and while the write is lowered, every lowering of
+//! those two nodes is a read of its temporary ([`Lowerer::held_operand`],
+//! which `lower_expression` asks first): the read of the target and its
+//! write are then those of the routes a read and an `=` of the target
+//! take (`elements`, `members`, `dispatch`, `keyed`), on the held values,
+//! with whatever views and dispatches those routes build, so every route
+//! a read or a write takes is the write's. A literal key has no effect
+//! and is not held: the routes read its text.
+//!
+//! The write is a `Sequence` in every position (a statement is the
+//! expression's `Expr`), its statements the holds, then:
+//!
+//! - `o.p = v` used as a value: `const #assigned_n = v;` and the write of
+//!   it, the value `#assigned_n` (upstream's `infer_assign_expr`, its
+//!   receiver and index held too);
+//! - `o.p op= v` and `++o.p`: `const #assigned_n = <o.p> op v;` (`+=`
+//!   typed `string` a concatenation, `assignments`) and its write, the
+//!   value `#assigned_n`;
+//! - `o.p++`: `const #updated_n = <o.p>; const #assigned_n = #updated_n +
+//!   1;` and its write, the value `#updated_n` (JavaScript's ToNumeric of
+//!   the read, which is the read: TypeScript admits a number or a bigint);
+//! - `o.p &&= v`, `o.p ||= v`, `o.p ??= v`: the value `<o.p> && Sequence
+//!   { const #assigned_n = v; <write> } #assigned_n` (`||`, `??`), which
+//!   writes only where the operator evaluates its right operand, as
+//!   JavaScript's does (a name's writes its value back, which no program
+//!   tells apart; a property's write may run a setter or throw). One whose
+//!   right operand TypeScript leaves out of its type is the read alone
+//!   (`conditions`' `sole_left_operand`).
+//!
+//! An update of a value that may be a number or a bigint adds the one of
+//! the value's kind (`assignments`' `mixed_step`, I-189). The read of a
+//! compound assignment's or an update's target is narrowed where the flow
+//! walk narrowed it (the record of such a target keeps the type the walk
+//! was asked with, D-277's extension of D-243's recording point), and an
+//! element's write is of the element's type before narrowing.
+
+use submilli_front_end::BinOp;
+use submilli_front_end::typed_ast::{TypedExprKind, TypedStmtKind};
+use submilli_front_end::{ExprId, Span, StmtId, Type};
+
+use super::assignments::{UPDATED_TEMPORARY, Write, WriteKind, is_mixed_update};
+use super::dispatch::Temporary;
+use super::elements::WriteRoute;
+use super::script::{Lowerer, Step};
+use crate::prelude::{Node, SyntaxKind};
+
+/// The role of the temporary that holds a written member's receiver,
+/// `#object_<n>`.
+pub(super) const OBJECT_TEMPORARY: &str = "object";
+
+/// The role of the temporary that holds a written element's key that is
+/// no literal, `#property_<n>`.
+pub(super) const PROPERTY_TEMPORARY: &str = "property";
+
+impl Lowerer<'_, '_> {
+    /// The temporary that holds the node `node` (out of its parentheses)
+    /// while a write of a property or an element is lowered: its receiver,
+    /// or its key.
+    pub(super) fn held_operand(&self, node: Node) -> Option<Temporary> {
+        self.held_operands
+            .iter()
+            .rev()
+            .find(|(held, _)| *held == node)
+            .map(|(_, temporary)| temporary.clone())
+    }
+
+    /// The write of a property or an element `write` as a value, at the
+    /// current level: the `Sequence` of the module documentation, its
+    /// statements a level below it and their values two.
+    pub(super) fn lower_member_write(&mut self, write: Write) -> Step<(TypedExprKind, Type)> {
+        let node = write.node;
+        let span = self.span(node)?;
+        self.enter(node)?;
+        let mark = self.held_operands.len();
+        let built = self.member_write_in(write, span);
+        self.held_operands.truncate(mark);
+        self.leave();
+        let (stmts, result, ty) = built?;
+        Ok((TypedExprKind::Sequence { stmts, result }, ty))
+    }
+
+    /// The statements, the value and the type of
+    /// [`Self::lower_member_write`], at its statements' level.
+    fn member_write_in(&mut self, write: Write, span: Span) -> Step<(Vec<StmtId>, ExprId, Type)> {
+        let node = write.node;
+        let mut stmts = Vec::new();
+        self.hold_operands(write.target, &mut stmts)?;
+        match write.kind {
+            WriteKind::Assign { value } => {
+                let (value, ty) = if self.is_rejected_value(node, value)? {
+                    self.rejected_placeholder(value)?
+                } else {
+                    self.lower_expression(value)?
+                };
+                let assigned = self.declare_assigned(value, ty.clone(), span, &mut stmts)?;
+                self.write_member(write.target, &assigned, span, &mut stmts)?;
+                let result = self.read_temporary(span, &assigned)?;
+                Ok((stmts, result, ty))
+            }
+            WriteKind::Compound {
+                op: op @ (BinOp::And | BinOp::Or),
+                value,
+            } => {
+                let ty = self.recorded_type(node)?;
+                let result = self.conditional_write(write, op, value, &ty, span)?;
+                Ok((stmts, result, ty))
+            }
+            WriteKind::Coalesce { value } => {
+                let ty = self.recorded_type(node)?;
+                let result =
+                    self.conditional_write(write, BinOp::NullishCoalesce, value, &ty, span)?;
+                Ok((stmts, result, ty))
+            }
+            WriteKind::Step { op, postfix: true } => {
+                let ty = self.recorded_type(node)?;
+                let (read, read_ty) = self.lower_expression(write.target)?;
+                let updated =
+                    self.declare_temporary(UPDATED_TEMPORARY, read, read_ty, span, &mut stmts)?;
+                self.enter(node)?;
+                let step = if is_mixed_update(&ty) {
+                    self.mixed_step(node, write.target, &updated, op, &ty)
+                } else {
+                    self.refuse_step_of(node, write.target, updated.ty.clone())
+                        .and_then(|()| self.held_step(node, &updated, op, &ty))
+                };
+                self.leave();
+                let assigned = self.declare_assigned(step?, ty.clone(), span, &mut stmts)?;
+                self.write_member(write.target, &assigned, span, &mut stmts)?;
+                let result = self.read_temporary(span, &updated)?;
+                Ok((stmts, result, ty))
+            }
+            WriteKind::Compound { .. } | WriteKind::Step { postfix: false, .. } => {
+                let (value, ty) = self.lower_write_value(write)?;
+                let assigned = self.declare_assigned(value, ty.clone(), span, &mut stmts)?;
+                self.write_member(write.target, &assigned, span, &mut stmts)?;
+                let result = self.read_temporary(span, &assigned)?;
+                Ok((stmts, result, ty))
+            }
+        }
+    }
+
+    /// Holds the receiver of the property or element `target`, and its key
+    /// where it is no literal, each in a temporary declared after `stmts`
+    /// at the current level (its value a level below it), which every
+    /// lowering of the node reads until the write is lowered
+    /// ([`Self::held_operand`]): JavaScript's order, the receiver, then the
+    /// key.
+    fn hold_operands(&mut self, target: Node, stmts: &mut Vec<StmtId>) -> Step<()> {
+        let ast = self.ast;
+        let receiver = super::expressions::skip_parentheses(ast, target.expression(ast));
+        self.hold_operand(receiver, OBJECT_TEMPORARY, stmts)?;
+        if target.kind(ast) == SyntaxKind::ElementAccessExpression {
+            let key = target.argument_expression(ast);
+            if !super::elements::is_literal_key(ast, key) {
+                let key = super::expressions::skip_parentheses(ast, key);
+                self.hold_operand(key, PROPERTY_TEMPORARY, stmts)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Holds `node` in a new temporary of the role `role` after `stmts`.
+    fn hold_operand(&mut self, node: Node, role: &str, stmts: &mut Vec<StmtId>) -> Step<()> {
+        let (value, ty) = self.lower_expression(node)?;
+        let span = self.span(node)?;
+        let temporary = self.declare_temporary(role, value, ty, span, stmts)?;
+        self.held_operands.push((node, temporary));
+        Ok(())
+    }
+
+    /// The write of the value held in `assigned` to the property or element
+    /// `target`, as `=` writes it (`elements`' `lower_written_member`, on
+    /// the held operands), after `stmts`, at the current level.
+    fn write_member(
+        &mut self,
+        target: Node,
+        assigned: &Temporary,
+        span: Span,
+        stmts: &mut Vec<StmtId>,
+    ) -> Step<()> {
+        match self.lower_written_member(target)? {
+            WriteRoute::ByKeyName(names) => {
+                self.write_by_key_name(target, &names, assigned, span, stmts)
+            }
+            WriteRoute::Store(written) => {
+                self.enter(target)?;
+                let value = self.read_temporary(span, assigned);
+                self.leave();
+                stmts.push(self.push_stmt(written.statement(value?), span)?);
+                Ok(())
+            }
+        }
+    }
+
+    /// `#updated_n op 1` of the kind of `ty` (TypeScript's type of the
+    /// update), at the current level, its operands a level below it.
+    fn held_step(&mut self, node: Node, updated: &Temporary, op: BinOp, ty: &Type) -> Step<ExprId> {
+        let span = self.span(node)?;
+        self.enter(node)?;
+        let lhs = self.read_temporary(span, updated);
+        self.leave();
+        let lhs = lhs?;
+        let rhs = self.step_one(node, ty)?;
+        self.push_expr(TypedExprKind::Binary { op, lhs, rhs }, span, ty.clone())
+    }
+
+    /// A logical assignment `write` of a property or an element (`op`:
+    /// `&&`, `||` or `??`) whose right operand is `value`, of
+    /// TypeScript's type `ty`, at the current level: the operator on the
+    /// target's read and `Sequence { const #assigned_n = value; <the
+    /// write>; } #assigned_n`, its operands a level below it, which writes
+    /// only where the operator evaluates its right operand.
+    fn conditional_write(
+        &mut self,
+        write: Write,
+        op: BinOp,
+        value: Node,
+        ty: &Type,
+        span: Span,
+    ) -> Step<ExprId> {
+        let node = write.node;
+        let (lhs, _) = self.lower_expression(write.target)?;
+        self.enter(node)?;
+        let built = self.enter(node).and_then(|()| {
+            let built = self.written_value_in(write, value, span);
+            self.leave();
+            built
+        });
+        self.leave();
+        let (stmts, result, value_ty) = built?;
+        self.enter(node)?;
+        let rhs = self.push_expr(TypedExprKind::Sequence { stmts, result }, span, value_ty);
+        self.leave();
+        let rhs = rhs?;
+        let kind = match op {
+            BinOp::NullishCoalesce => TypedExprKind::NullishCoalesce { lhs, rhs },
+            op => TypedExprKind::Binary { op, lhs, rhs },
+        };
+        self.push_expr(kind, span, ty.clone())
+    }
+
+    /// The statements and the value of the sequence that writes the right
+    /// operand `value` of a logical assignment `write`, at its
+    /// statements' level, with the value's type.
+    fn written_value_in(
+        &mut self,
+        write: Write,
+        value: Node,
+        span: Span,
+    ) -> Step<(Vec<StmtId>, ExprId, Type)> {
+        let (value, ty) = if self.is_rejected_value(write.node, value)? {
+            self.rejected_placeholder(value)?
+        } else {
+            self.lower_expression(value)?
+        };
+        let mut stmts = Vec::with_capacity(2);
+        let assigned = self.declare_assigned(value, ty.clone(), span, &mut stmts)?;
+        self.write_member(write.target, &assigned, span, &mut stmts)?;
+        let result = self.read_temporary(span, &assigned)?;
+        Ok((stmts, result, ty))
+    }
+}

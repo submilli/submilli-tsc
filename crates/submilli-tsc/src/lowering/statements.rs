@@ -7,6 +7,7 @@ use submilli_front_end::typed_ast::{GlobalKind, TypedStmtKind};
 use submilli_front_end::{ExprId, StmtId};
 
 use super::assignments::TargetForm;
+use super::elements::WriteRoute;
 use super::script::{Lowerer, Step, Stop, binding_kind};
 use crate::prelude::{Node, SyntaxKind};
 
@@ -214,8 +215,9 @@ impl Lowerer<'_, '_> {
     /// assignment operator, or `++x` and `--x` (`assignments`, INT-020),
     /// an assignment `=` to a field or an element (`AssignField`,
     /// `AssignIndex`, INT-019), or an expression evaluated for its effect
-    /// (`Expr`; `x++` there is the update's `PostfixUnary`). Any other
-    /// write of a property or an element is INT-034's (D-273).
+    /// (`Expr`; `x++` there is the update's `PostfixUnary`, and any other
+    /// write of a property or an element, or `=` by a key whose values may
+    /// name a member, the `Sequence` of `member_writes`, INT-034).
     fn lower_expression_statement(&mut self, statement: Node) -> Step<StmtId> {
         let ast = self.ast;
         let expression = statement.expression(ast);
@@ -236,7 +238,17 @@ impl Lowerer<'_, '_> {
                 // A target in parentheses is the target (`(o.a) = 2`);
                 // its receiver (and key) run before the value.
                 let target = super::expressions::skip_parentheses(ast, target);
-                let written = sibling(self.lower_written_member(target))?;
+                let written = match sibling(self.lower_written_member(target))? {
+                    Some(WriteRoute::Store(written)) => Some(written),
+                    // A key whose values may name a member chooses the
+                    // write by its name, which needs the value held: the
+                    // write as a value (`member_writes`).
+                    Some(WriteRoute::ByKeyName(_)) => {
+                        let (value, _) = self.lower_expression(expression)?;
+                        return self.push_stmt(TypedStmtKind::Expr(value), span);
+                    }
+                    None => None,
+                };
                 let right = expression.right(ast);
                 let value = if self.is_rejected_value(expression, right)? {
                     sibling(self.rejected_placeholder(right))?
@@ -248,16 +260,13 @@ impl Lowerer<'_, '_> {
                 };
                 self.push_stmt(written.statement(value), span)
             }
-            // A logical assignment whose right operand TypeScript leaves
-            // out of its type is the target's read.
-            TargetForm::Member if self.sole_left_operand(expression).is_some() => {
+            // A compound or a logical assignment (`member_writes`; one whose
+            // right operand TypeScript leaves out of its type is the
+            // target's read, `lower_expression`).
+            TargetForm::Member => {
                 let (value, _) = self.lower_expression(expression)?;
                 self.push_stmt(TypedStmtKind::Expr(value), span)
             }
-            TargetForm::Member => Err(self.refuse_syntax(
-                expression,
-                &super::assignments::MemberWrite::Operator(token).phrase(),
-            )),
             // A defence: a name's write is lowered above.
             TargetForm::Name => Err(self.refuse_kind(expression)),
             TargetForm::Other => {
@@ -322,9 +331,9 @@ impl Lowerer<'_, '_> {
         let token = (expression.kind(ast) == SyntaxKind::BinaryExpression)
             .then(|| expression.operator_token(ast).kind(ast))
             .filter(|token| super::assignments::is_assignment(*token));
-        let Some(token) = token else {
+        if token.is_none() {
             return self.report_unlowered_under(expression);
-        };
+        }
         // A logical assignment whose right operand TypeScript leaves out is
         // the target's read, of a name or a member, as the walk lowers it.
         if self.sole_left_operand(expression).is_some() {
@@ -334,18 +343,14 @@ impl Lowerer<'_, '_> {
         match super::assignments::target_form(ast, target) {
             // A name's write reads (a compound one) and writes it.
             TargetForm::Name => {}
-            // A field's or an element's write (INT-019): its receiver and
-            // key.
-            TargetForm::Member if token == SyntaxKind::EqualsToken => {
+            // A field's or an element's write (INT-019, INT-034): its
+            // receiver and key.
+            TargetForm::Member => {
                 self.report_unlowered_under(target.expression(ast))?;
                 if target.kind(ast) == SyntaxKind::ElementAccessExpression {
                     self.report_unlowered_under(target.argument_expression(ast))?;
                 }
             }
-            TargetForm::Member => self.report_unlowered(
-                expression,
-                &super::assignments::MemberWrite::Operator(token).phrase(),
-            )?,
             TargetForm::Other => {
                 self.report_unlowered(target, &super::kind_phrase(target.kind(ast)))?;
             }

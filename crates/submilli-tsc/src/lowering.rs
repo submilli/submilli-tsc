@@ -29,7 +29,9 @@
 //! language to INT-019 to INT-025). INT-020 lowers templates and `+`
 //! with strings (`strings`), the writes of a name (`assignments`), the
 //! comma, `void`, `typeof` as a value, bigint and regular-expression
-//! literals and the operators left (D-274). Everything else is a lowering error
+//! literals and the operators left (D-274); INT-034 the writes of a
+//! property or an element in an expression (`member_writes`, D-277).
+//! Everything else is a lowering error
 //! at the construct (STC0025, row `not-lowered`, D-157), whose place in
 //! the tree is a placeholder. A program with errors is lowered too
 //! (INT-026, `covering`): what an error covers is a placeholder with no
@@ -73,6 +75,7 @@ mod expressions;
 mod interfaces;
 mod keyed;
 mod literals;
+mod member_writes;
 mod members;
 mod named;
 mod narrowing;

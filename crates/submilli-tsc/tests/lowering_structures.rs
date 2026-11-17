@@ -534,9 +534,10 @@ fn what_another_issue_lowers_is_refused() {
             "function main(): number { const xs = [1, , 2]; return 0; }",
             "a hole in an array literal",
         ),
+        // (A member's compound assignment lowers since INT-034.)
         (
-            "function main(): number { const o = { a: 1 }; o.a += 1; return 0; }",
-            "the operator `+=` on a property or an element",
+            "function main(): number { const o: { a?: number } = { a: 1 }; delete o.a; return 0; }",
+            "a `DeleteExpression`",
         ),
         (
             "function main(): number { const o = { a: 1 }; return o?.a; }",

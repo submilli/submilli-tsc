@@ -922,6 +922,126 @@ fn nested_typeof_operand(k: usize) -> String {
     )
 }
 
+/// A compound assignment of a field used as a value below `k` additions:
+/// the sequence, the held receiver, the held operator, the field's read
+/// and the held receiver's read (INT-034).
+fn nested_field_compound(k: usize) -> String {
+    nested_after(
+        "type O = { p: number };\nfunction f(o: O): number",
+        "",
+        k,
+        "(o.p += 6)",
+        "f({ p: 1 })",
+        "7",
+    )
+}
+
+/// A compound assignment of an element by a held key below `k` additions
+/// (INT-034).
+fn nested_element_compound(k: usize) -> String {
+    nested_after(
+        "function f(xs: number[], i: number): number",
+        "",
+        k,
+        "(xs[i] *= 7)",
+        "f([1], 0)",
+        "7",
+    )
+}
+
+/// A postfix update of a field below `k` additions: the held read, the
+/// held step and its operands (INT-034).
+fn nested_field_postfix(k: usize) -> String {
+    nested_after(
+        "type O = { p: number };\nfunction f(o: O): number",
+        "",
+        k,
+        "(o.p++)",
+        "f({ p: 7 })",
+        "7",
+    )
+}
+
+/// A prefix update of an element below `k` additions (INT-034).
+fn nested_element_prefix(k: usize) -> String {
+    nested_after(
+        "function f(xs: number[]): number",
+        "",
+        k,
+        "(++xs[0])",
+        "f([6])",
+        "7",
+    )
+}
+
+/// An assignment of a field used as a value below `k` additions
+/// (INT-034).
+fn nested_field_assignment(k: usize) -> String {
+    nested_after(
+        "type O = { p: number };\nfunction f(o: O): number",
+        "",
+        k,
+        "(o.p = 7)",
+        "f({ p: 1 })",
+        "7",
+    )
+}
+
+/// A logical assignment of a field below `k` additions: the operator,
+/// the conditional write's sequence, its held value and its write
+/// (INT-034).
+fn nested_field_logical(k: usize) -> String {
+    nested_after(
+        "type O = { p?: number };\nfunction f(o: O): number",
+        "",
+        k,
+        "(o.p ??= 7)",
+        "f({})",
+        "7",
+    )
+}
+
+/// An update of a value that may be a number or a bigint below `k`
+/// additions: the held read, the step's test and its branches' views
+/// (INT-034, I-189).
+fn nested_mixed_update(k: usize) -> String {
+    nested_after(
+        "function f(x: number | bigint): number",
+        "",
+        k,
+        "(x++ === 7 ? 7 : 0)",
+        "f(7)",
+        "7",
+    )
+}
+
+/// A write by a key that may name a member below `k` additions: the
+/// chain of the key's tests, its blocks, the element's store and its
+/// index by the key's name (INT-034, I-181).
+fn nested_keyed_write(k: usize) -> String {
+    nested_after(
+        "function pick(): \"length\" | 0 {\n  return 0;\n}\nfunction f(xs: number[]): number",
+        "",
+        k,
+        "(xs[pick()] = 7)",
+        "f([1])",
+        "7",
+    )
+}
+
+/// A compound assignment of a narrowed field below `k` additions: the
+/// narrowed read of the held receiver (INT-034).
+fn nested_narrowed_compound(k: usize) -> String {
+    nested_after(
+        "type O = { p?: number };\nfunction f(o: O): number",
+        "  if (o.p === undefined) {\n    return 0;\n  }\n",
+        k,
+        "(o.p += 6)",
+        "f({ p: 1 })",
+        "7",
+    )
+}
+
 /// What `source` gives past a bound: ours, each error printed.
 fn refused(source: &str) -> Vec<String> {
     let parsed = TscFrontEnd.parse_script(source.to_string(), contract::FileId(0));
@@ -956,7 +1076,7 @@ const TYPE_DEPTH: &str = "Limit: type nesting exceeds the compiler limit of 512 
 
 #[test]
 fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
-    let limits: [Limit<'_>; 66] = [
+    let limits: [Limit<'_>; 75] = [
         ("typed height, left-deep", left_chain, 1022, TYPED_HEIGHT),
         (
             "typed height, right-nested",
@@ -1302,6 +1422,60 @@ fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
             "typed height, `typeof` of a deeper operand",
             nested_typeof_operand,
             507,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a field's compound assignment",
+            nested_field_compound,
+            1017,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, an element's compound assignment",
+            nested_element_compound,
+            1017,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a field's postfix update",
+            nested_field_postfix,
+            1018,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, an element's prefix update",
+            nested_element_prefix,
+            1017,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a field's assignment used as a value",
+            nested_field_assignment,
+            1019,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a field's logical assignment",
+            nested_field_logical,
+            1017,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, an update of a number or a bigint",
+            nested_mixed_update,
+            1014,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a write by a key's name",
+            nested_keyed_write,
+            1013,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a narrowed field's compound assignment",
+            nested_narrowed_compound,
+            1016,
             TYPED_HEIGHT,
         ),
         ("type nodes, shared", typeof_chain, 9, TYPE_NODES),

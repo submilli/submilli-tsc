@@ -191,6 +191,7 @@ pub(super) fn validate(
         scopes: Vec::new(),
         in_scope: BTreeMap::new(),
         temporaries: BTreeMap::new(),
+        held_operands: BTreeMap::new(),
         proven_tags: Vec::new(),
         narrow_bindings: BTreeSet::new(),
         updated: BTreeSet::new(),
@@ -728,6 +729,10 @@ struct Validator<'t> {
     /// The type each dispatch's temporary is declared at (`held_values`;
     /// a temporary's name is the script's alone): its reads are at it.
     temporaries: BTreeMap<&'t str, &'t Type>,
+    /// The value each held operand of a property's or an element's write
+    /// holds (`member_writes`' `#object_n` and `#property_n`): a path read
+    /// through one is read through its value.
+    held_operands: BTreeMap<&'t str, ExprId>,
     /// What the enclosing branches of dispatches proved of their held
     /// receivers' `typeof` tags, innermost last: that it is the tag (a
     /// test's `then`), or that it is not (its `else`). A view in a branch
@@ -838,6 +843,24 @@ impl<'t> Validator<'t> {
                 self.global(mangled)?;
                 self.expression(*value, None)?;
             }
+            TypedStmtKind::AssignField { .. } | TypedStmtKind::AssignIndex { .. } => {
+                self.store(&statement.kind)?;
+            }
+            _ => {
+                return Err(invalid(
+                    "a statement of a kind the lowering does not produce",
+                ));
+            }
+        }
+        self.depth = self.depth.saturating_sub(1);
+        Ok(())
+    }
+
+    /// The store `kind` (an `AssignField` or an `AssignIndex`): a field
+    /// its receiver's type declares or one written by name, an element of
+    /// the kind its receiver reads.
+    fn store(&mut self, kind: &'t TypedStmtKind) -> Result<(), CompilerFailure> {
+        match kind {
             TypedStmtKind::AssignField {
                 receiver,
                 name,
@@ -857,7 +880,7 @@ impl<'t> Validator<'t> {
                     self.field_of(*receiver, &name.name)?;
                 }
                 self.expression_at(*receiver, None, Place::Receiver)?;
-                self.expression(*value, None)?;
+                self.expression(*value, None)
             }
             TypedStmtKind::AssignIndex {
                 receiver,
@@ -868,16 +891,101 @@ impl<'t> Validator<'t> {
                 self.indexed(*receiver, *index)?;
                 self.expression_at(*receiver, None, Place::Receiver)?;
                 self.expression_at(*index, None, Place::ElementIndex)?;
-                self.expression(*value, None)?;
+                self.expression(*value, None)
             }
-            _ => {
+            _ => Err(invalid("a store that is no field's or element's")),
+        }
+    }
+
+    /// The write of the held value `assigned` that follows its declaration
+    /// in a sequence (INT-020, INT-034), `kind`: the store of a read of it
+    /// to a local, a global, a field or an element; or, after the key held
+    /// by its name (`held_key`), the chain of the tests of the key's name
+    /// whose blocks each store it once (`keyed`'s `write_by_key_name`,
+    /// I-181). A loop down the chain.
+    fn write_of_held(
+        &mut self,
+        kind: &'t TypedStmtKind,
+        assigned: &str,
+        held_key: Option<&str>,
+    ) -> Result<(), CompilerFailure> {
+        let mut kind = kind;
+        loop {
+            let value = match kind {
+                TypedStmtKind::AssignLocal { value, .. }
+                | TypedStmtKind::AssignGlobal { value, .. }
+                | TypedStmtKind::AssignField { value, .. }
+                | TypedStmtKind::AssignIndex { value, .. } => *value,
+                TypedStmtKind::If {
+                    condition,
+                    then_block,
+                    else_block: Some(else_block),
+                } if held_key.is_some_and(|key| self.tests_key_name(*condition, key)) => {
+                    self.expression(*condition, None)?;
+                    let then_store = self.one_in_block(*then_block)?;
+                    self.write_of_held(then_store, assigned, None)?;
+                    kind = self.one_in_block(*else_block)?;
+                    continue;
+                }
+                _ => return Err(invalid("an assignment used as a value writes nothing")),
+            };
+            let read = self.typed_ast.try_expr(value).map_err(arena)?;
+            if !matches!(&read.kind, TypedExprKind::LocalRef { ident, .. } if ident.name == assigned)
+            {
                 return Err(invalid(
-                    "a statement of a kind the lowering does not produce",
+                    "an assignment used as a value writes no read of its temporary",
                 ));
             }
+            return match kind {
+                TypedStmtKind::AssignLocal { ident, .. } => {
+                    self.local(&ident.name)?;
+                    self.expression(value, None)
+                }
+                TypedStmtKind::AssignGlobal { mangled, .. } => {
+                    self.global(mangled)?;
+                    self.expression(value, None)
+                }
+                store => self.store(store),
+            };
         }
-        self.depth = self.depth.saturating_sub(1);
-        Ok(())
+    }
+
+    /// The one statement of the block `id`, seen.
+    fn one_in_block(&mut self, id: StmtId) -> Result<&'t TypedStmtKind, CompilerFailure> {
+        once(&mut self.seen_stmts, id.0)?;
+        let block = &self.typed_ast.try_stmt(id).map_err(arena)?.kind;
+        let TypedStmtKind::Block(statements) = block else {
+            return Err(invalid("a keyed write's branch is no block"));
+        };
+        let [only] = statements.as_slice() else {
+            return Err(invalid("a keyed write's branch is no one store"));
+        };
+        once(&mut self.seen_stmts, only.0)?;
+        Ok(&self.typed_ast.try_stmt(*only).map_err(arena)?.kind)
+    }
+
+    /// Whether `condition` tests the name held in `key`:
+    /// `#key_n === "<name>"`.
+    fn tests_key_name(&self, condition: ExprId, key: &str) -> bool {
+        let Ok(test) = self.typed_ast.try_expr(condition) else {
+            return false;
+        };
+        let TypedExprKind::Binary {
+            op: submilli_front_end::BinOp::Eq,
+            lhs,
+            rhs,
+        } = &test.kind
+        else {
+            return false;
+        };
+        let reads_key = self.typed_ast.try_expr(*lhs).is_ok_and(
+            |read| matches!(&read.kind, TypedExprKind::LocalRef { ident, .. } if ident.name == key),
+        );
+        let names = self
+            .typed_ast
+            .try_expr(*rhs)
+            .is_ok_and(|name| matches!(name.kind, TypedExprKind::String(_)));
+        reads_key && names
     }
 
     /// Whether the type `ty`, of an expression or a local of the function
@@ -1289,6 +1397,29 @@ impl<'t> Validator<'t> {
                     {
                         return Err(invalid("a cast that is no view of a literal built by name"));
                     }
+                } else if let TypedExprKind::LocalRef { ident, .. } = &viewed.kind
+                    && is_role(&ident.name, super::assignments::UPDATED_TEMPORARY)
+                {
+                    // The view of an update's held read as the numbers or
+                    // the bigints it holds (`assignments`' `mixed_step`,
+                    // I-189), which its branch's test proved.
+                    let viewed_tag = typeof_tag_of(target_ty);
+                    let tested = self
+                        .proven_tags
+                        .iter()
+                        .filter(|(held, _, _)| *held == ident.name.as_str())
+                        .collect::<Vec<_>>();
+                    let admitted = !tested.is_empty()
+                        && tested
+                            .iter()
+                            .all(|(_, tag, is)| (*tag == viewed_tag) == *is);
+                    if check.is_some()
+                        || *target_ty != expression.ty
+                        || !holds(&viewed.ty, target_ty)
+                        || !admitted
+                    {
+                        return Err(invalid("a cast that is no view of an update's read"));
+                    }
                 } else if place != Place::Receiver {
                     return Err(invalid("a cast that is no receiver's view"));
                 } else if let TypedExprKind::LocalRef { ident, .. } = &viewed.kind
@@ -1675,7 +1806,10 @@ impl<'t> Validator<'t> {
         };
         let value = self.typed_ast.try_expr(*value).map_err(arena)?;
         Ok(match &value.kind {
-            TypedExprKind::LocalRef { ident, .. } if is_held_receiver(&ident.name) => {
+            TypedExprKind::LocalRef { ident, .. }
+                if is_held_receiver(&ident.name)
+                    || is_role(&ident.name, super::assignments::UPDATED_TEMPORARY) =>
+            {
                 Some((ident.name.as_str(), *tag))
             }
             _ => None,
@@ -1687,35 +1821,21 @@ impl<'t> Validator<'t> {
     /// source name does, declared in the innermost scope.
     fn held_values(&mut self, stmts: &[StmtId]) -> Result<(), CompilerFailure> {
         let mut after_receiver = false;
-        // The temporary of an assignment used as a value (INT-020), which
-        // the next statement writes to its binding.
+        // The temporary of an assignment used as a value (INT-020, INT-034),
+        // which the next statement writes (after the key held by its name,
+        // for a write by a key that may name a member).
         let mut assigned: Option<&str> = None;
+        let mut held_key: Option<&str> = None;
         for stmt in stmts {
             once(&mut self.seen_stmts, stmt.0)?;
             let statement = self.typed_ast.try_stmt(*stmt).map_err(arena)?;
-            if let TypedStmtKind::AssignLocal { value, .. }
-            | TypedStmtKind::AssignGlobal { value, .. } = &statement.kind
-            {
-                let Some(held) = assigned.take() else {
-                    return Err(invalid("a sequence declares no temporary"));
-                };
-                let read = self.typed_ast.try_expr(*value).map_err(arena)?;
-                if !matches!(&read.kind, TypedExprKind::LocalRef { ident, .. } if ident.name == held)
-                {
-                    return Err(invalid(
-                        "an assignment used as a value writes no read of its temporary",
-                    ));
-                }
-                match &statement.kind {
-                    TypedStmtKind::AssignLocal { ident, .. } => self.local(&ident.name)?,
-                    TypedStmtKind::AssignGlobal { mangled, .. } => self.global(mangled)?,
-                    _ => {}
-                }
-                self.expression(*value, None)?;
+            let declares = matches!(&statement.kind, TypedStmtKind::Const { name, .. }
+                if is_role(&name.name, super::dispatch::KEY_TEMPORARY));
+            if let Some(held) = assigned.filter(|_| !declares) {
+                self.write_of_held(&statement.kind, held, held_key)?;
+                assigned = None;
+                held_key = None;
                 continue;
-            }
-            if assigned.is_some() {
-                return Err(invalid("an assignment used as a value writes nothing"));
             }
             // A key that is a name, run right after the held receiver it
             // names (`dispatch`'s `held_key`, INT-031).
@@ -1743,6 +1863,13 @@ impl<'t> Validator<'t> {
             after_receiver = is_held_receiver(&name.name);
             if is_role(&name.name, super::assignments::ASSIGNED_TEMPORARY) {
                 assigned = Some(name.name.as_str());
+            } else if assigned.is_some() {
+                held_key = Some(name.name.as_str());
+            }
+            if is_role(&name.name, super::member_writes::OBJECT_TEMPORARY)
+                || is_role(&name.name, super::member_writes::PROPERTY_TEMPORARY)
+            {
+                self.held_operands.insert(&name.name, *value);
             }
             self.shaped(ty, "a declaration's type has no shape")?;
             self.type_parameters_in_scope(ty)?;
@@ -1777,6 +1904,15 @@ impl<'t> Validator<'t> {
                     _ => return Ok(false),
                 },
                 (TypedExprKind::EffectThen { effect, .. }, PathElem::Key(..)) => id = *effect,
+                // A write's held key (`member_writes`): its value.
+                (TypedExprKind::LocalRef { ident, .. }, _)
+                    if self.held_operands.contains_key(ident.name.as_str()) =>
+                {
+                    match self.held_operands.get(ident.name.as_str()) {
+                        Some(value) => id = *value,
+                        None => return Ok(false),
+                    }
+                }
                 // A key held by its name (`keyed`'s `#key_n`, INT-031), whose
                 // index is the held key's number: the key its declaration
                 // holds.
@@ -2059,6 +2195,14 @@ impl<'t> Validator<'t> {
                 ) => {
                     return Ok(start.root == path.root
                         && path.chain.get(..rest) == Some(start.chain.as_slice()));
+                }
+                // A write's held receiver (`member_writes`): its value.
+                (TypedExprKind::LocalRef { ident, .. }, _)
+                    if self.held_operands.contains_key(ident.name.as_str()) =>
+                {
+                    if let Some(value) = self.held_operands.get(ident.name.as_str()) {
+                        id = *value;
+                    }
                 }
                 (TypedExprKind::LocalRef { ident, .. }, None) => {
                     return Ok(
@@ -2548,7 +2692,10 @@ fn is_temporary(name: &str) -> bool {
         super::dispatch::ARGUMENT_TEMPORARY,
         super::dispatch::KEY_TEMPORARY,
         super::assignments::ASSIGNED_TEMPORARY,
+        super::assignments::UPDATED_TEMPORARY,
         super::conditions::TYPEOF_TEMPORARY,
+        super::member_writes::OBJECT_TEMPORARY,
+        super::member_writes::PROPERTY_TEMPORARY,
     ]
     .iter()
     .any(|role| is_role(name, role))

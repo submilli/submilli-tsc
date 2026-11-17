@@ -51,6 +51,17 @@ enum Target {
     Element(ExprId),
 }
 
+/// How an assignment to a field or an element writes
+/// ([`Lowerer::lower_written_member`]).
+pub(super) enum WriteRoute {
+    /// One store, of any value.
+    Store(Written),
+    /// The store a key whose values may name a member as well as an
+    /// element chooses by its name (`x[k] = v`, `k: "length" | 0`, I-181):
+    /// `keyed`'s, of a value held (`member_writes`).
+    ByKeyName(super::keyed::KeyNames),
+}
+
 /// What an assignment to a field or an element writes.
 pub(super) enum Written {
     Field {
@@ -130,6 +141,48 @@ impl Lowerer<'_, '_> {
             Some(ty) => Ok(ty),
             None => self.recorded_type(node),
         }
+    }
+
+    /// The type of the element the target `node` of an assignment writes:
+    /// the checker's type of the target, which for the target of `=` is
+    /// TypeScript's write type of the element; for a compound
+    /// assignment's or an update's, which the write reads first and the
+    /// flow walk narrows, the type before the walk, which the record keeps
+    /// (D-277).
+    ///
+    /// Where the walk narrowed the property a key names inside the indexed
+    /// access (`narrowed_inside`), whose `declared` is then narrowed already
+    /// (TypeScript's `getPropertyTypeForIndexType` of a target that is no
+    /// `=`'s), the type before the walk is the property's write type, or,
+    /// for a key of a union of literals, the receiver's indexed access by
+    /// the key for writing (`AccessFlags.WRITING`), as `access_narrowing`
+    /// takes the read's.
+    pub(super) fn written_type(&mut self, node: Node) -> Step<Type> {
+        let Some(facts) = self.checker.typed_facts().expression(node).copied() else {
+            return Err(self.refuse_kind(node));
+        };
+        if !facts.narrowed_inside {
+            return self.lower_type_at(facts.declared.unwrap_or(facts.ty), node);
+        }
+        if let Some(member) = facts.symbol {
+            let written = self.checker.get_write_type_of_symbol(member);
+            return self.lower_type_at(written, node);
+        }
+        let ast = self.ast;
+        let recorded = |lowerer: &Self, of: Node| {
+            lowerer
+                .checker
+                .typed_facts()
+                .expression(super::expressions::skip_parentheses(ast, of))
+                .map(|facts| facts.ty)
+        };
+        let (Some(object), Some(key)) = (
+            recorded(self, node.expression(ast)),
+            recorded(self, node.argument_expression(ast)),
+        ) else {
+            return Err(self.refuse_kind(node));
+        };
+        self.indexed_type_by(node, object, key, crate::prelude::AccessFlags::WRITING)
     }
 
     /// Whether a member that no interface declares, read from `receiver`,
@@ -832,9 +885,24 @@ impl Lowerer<'_, '_> {
         converted
     }
 
-    /// The target `node` of an assignment `=` that is a property or an
-    /// element: what the assignment writes.
-    pub(super) fn lower_written_member(&mut self, node: Node) -> Step<Written> {
+    /// The target `node` of an assignment that is a property or an
+    /// element: how the assignment writes it. A key whose values may name a
+    /// member as well as an element of a value read by index (I-181) is
+    /// the read's (`element_read`, `member_key_names`; a type parameter's
+    /// value whose bound reads no element by index, which `element_read`
+    /// takes before, has no such key: its values read elements by name).
+    pub(super) fn lower_written_member(&mut self, node: Node) -> Step<WriteRoute> {
+        if node.kind(self.ast) == SyntaxKind::ElementAccessExpression
+            && let Some(names) = self.member_key_names(node)?
+        {
+            return Ok(WriteRoute::ByKeyName(names));
+        }
+        self.lower_written_store(node).map(WriteRoute::Store)
+    }
+
+    /// The store of [`Self::lower_written_member`] of a target that needs
+    /// one.
+    fn lower_written_store(&mut self, node: Node) -> Step<Written> {
         let ast = self.ast;
         let member = self
             .checker
@@ -896,7 +964,7 @@ impl Lowerer<'_, '_> {
                 match target {
                     Some(Target::Field(name)) => Ok(Written::Field { receiver, name }),
                     Some(Target::Element(index)) => {
-                        let elem_ty = self.recorded_type(node)?;
+                        let elem_ty = self.written_type(node)?;
                         Ok(Written::Index {
                             receiver,
                             index,
@@ -1000,7 +1068,7 @@ impl Lowerer<'_, '_> {
     /// is the receiver's and writable. A method of an interface the script
     /// declares, in any declaration of the property (a union's too), is
     /// INT-021's, which writes it with its closures (D-246).
-    fn is_written_by_name(&mut self, member: SymbolId) -> bool {
+    pub(super) fn is_written_by_name(&mut self, member: SymbolId) -> bool {
         let declarations = self.checker.sym(member).declarations.clone();
         !declarations.iter().any(|declaration| {
             declaration.kind(self.ast) == SyntaxKind::MethodSignature
@@ -1066,7 +1134,7 @@ impl Lowerer<'_, '_> {
     /// Whether a value of `ty` holds the property `name` as its own field:
     /// an object type that declares it or reads it through an index
     /// signature, or the script's interface.
-    fn declares_field(&self, ty: &Type, name: &str) -> bool {
+    pub(super) fn declares_field(&self, ty: &Type, name: &str) -> bool {
         match ty.peel() {
             Type::InterfaceRef { .. } => self.is_script_interface(ty),
             _ => object_declares(ty, name),
@@ -1126,7 +1194,7 @@ impl Lowerer<'_, '_> {
     /// Notes, for the validator, the field `name` of a receiver of `ty`
     /// that is an interface of the script: read and written as a field of
     /// its objects, as a read of its property is (`members`).
-    fn note_interface_field(&mut self, ty: &Type, name: &Ident) {
+    pub(super) fn note_interface_field(&mut self, ty: &Type, name: &Ident) {
         if matches!(ty.peel(), Type::InterfaceRef { .. }) {
             self.externals.fields.insert(name.name.clone());
         }
@@ -1135,7 +1203,7 @@ impl Lowerer<'_, '_> {
 
 /// Whether the key `key` of an element access is a literal, which has no
 /// effect: a string, a number or a template of no substitution.
-fn is_literal_key(ast: &crate::ast::Ast, key: Node) -> bool {
+pub(super) fn is_literal_key(ast: &crate::ast::Ast, key: Node) -> bool {
     matches!(
         super::expressions::skip_parentheses(ast, key).kind(ast),
         SyntaxKind::StringLiteral

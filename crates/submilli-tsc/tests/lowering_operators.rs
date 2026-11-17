@@ -436,38 +436,8 @@ fn unary_plus_converts_any_operand() {
     assert_eq!(pluses, 2);
 }
 
-#[test]
-fn a_write_of_a_member_as_a_value_waits_for_its_row() {
-    // INT-034's (D-273): each refused at the write, with its phrase.
-    let messages = messages(
-        "function f(o: { a: number }): number { o.a += 1; o.a++; ++o.a; const v = (o.a = 2); return (o[\"a\"] -= 1); }",
-    );
-    assert_eq!(
-        messages,
-        [
-            not_lowered("the operator `+=` on a property or an element"),
-            not_lowered("an update of a property or an element"),
-            not_lowered("an update of a property or an element"),
-            not_lowered("an assignment to a property or an element used as a value"),
-            not_lowered("the operator `-=` on a property or an element"),
-        ]
-    );
-}
-
-#[test]
-fn an_update_of_a_number_or_a_bigint_waits_for_its_row() {
-    // The one it adds is of the value's kind, decided at run time
-    // (INT-034, I-189).
-    let construct = "the operator `++` on a value of type `number | bigint`";
-    assert_eq!(
-        messages("function f(x: number | bigint): number | bigint { x++; return x; }"),
-        [not_lowered(construct)]
-    );
-    assert_eq!(
-        messages("function f(x: number | bigint): number | bigint { return ++x; }"),
-        [not_lowered(construct)]
-    );
-}
+// (A member's writes and an update of a `number | bigint` lower since
+// INT-034: `lowering_member_writes.rs`.)
 
 #[test]
 fn a_logical_assignment_whose_value_typescript_leaves_out_is_the_targets_read() {

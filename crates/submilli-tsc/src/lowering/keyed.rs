@@ -394,7 +394,7 @@ impl<'l> Lowerer<'l, '_> {
         self.view_as_part(left, part);
         let (receiver, _) = self.lower_receiver(left)?;
         let index = self.written_index(node.argument_expression(ast), Indexing::ByElement)?;
-        let elem_ty = self.recorded_type(node)?;
+        let elem_ty = self.written_type(node)?;
         Ok(Written::Index {
             receiver,
             index,
@@ -533,7 +533,7 @@ impl<'l> Lowerer<'l, '_> {
         let ast = self.ast;
         let receiver = self.lower_generic_receiver(node.expression(ast))?;
         let index = self.lower_property_key(node.argument_expression(ast))?;
-        let elem_ty = self.recorded_type(node)?;
+        let elem_ty = self.written_type(node)?;
         Ok(Written::Index {
             receiver,
             index,
@@ -655,7 +655,7 @@ impl<'l> Lowerer<'l, '_> {
         };
         let receiver = self.lower_indexed_receiver(left)?;
         let index = self.written_index(key, indexing)?;
-        let elem_ty = self.recorded_type(node)?;
+        let elem_ty = self.written_type(node)?;
         Ok(Written::Index {
             receiver,
             index,
@@ -971,6 +971,24 @@ impl<'l> Lowerer<'l, '_> {
     /// not `T[0]`), lowered: a branch's type, as the whole read's is the
     /// checker's of it.
     fn indexed_type(&mut self, node: Node, ty: TypeId, key_ty: TypeId) -> Step<Type> {
+        self.indexed_type_by(
+            node,
+            ty,
+            key_ty,
+            crate::prelude::AccessFlags::EXPRESSION_POSITION,
+        )
+    }
+
+    /// [`Self::indexed_type`] of an access of the flags `flags`: a read's
+    /// in an expression's position, or a write's (`WRITING`, TypeScript's
+    /// write type of the element, which a store is of).
+    pub(super) fn indexed_type_by(
+        &mut self,
+        node: Node,
+        ty: TypeId,
+        key_ty: TypeId,
+        flags: crate::prelude::AccessFlags,
+    ) -> Step<Type> {
         // The access node is not passed: the checker would record the
         // property it finds as the node's own (`CacheSymbol`), a fact the
         // lowering reads. An expression's position resolves a generic
@@ -994,7 +1012,7 @@ impl<'l> Lowerer<'l, '_> {
         let element = self.checker.get_indexed_access_type_or_undefined(
             object,
             key_ty,
-            crate::prelude::AccessFlags::EXPRESSION_POSITION,
+            flags,
             Node::NIL,
             None,
         );
@@ -1206,6 +1224,238 @@ impl<'l> Lowerer<'l, '_> {
         )
     }
 
+    /// The write of the value held in `assigned` to the element access
+    /// `node` by a key whose values may name a member as well as an element
+    /// of a value read by index (`names`, I-181), after `stmts`, at the
+    /// current level: `const #key_n = ToString(k);` (`k` held by
+    /// `member_writes`) and `if (#key_n === "<member>") { <the member's
+    /// write> } else { <the element's write> }`, JavaScript's write of the
+    /// property of the key's name, as the read tests it
+    /// ([`Self::lower_member_or_element`]): a member by its name on the
+    /// receiver (an array's `length` through its setter), the element at
+    /// the number whose canonical name the key's name is (`NaN` for none).
+    /// Every write is decided before anything is lowered: a receiver whose
+    /// values write elements in more than one way is refused, as a write
+    /// by any key is (`lower_written_element_by_value`), and so is a member
+    /// that no write by name reaches (a method: INT-021's, D-246).
+    pub(super) fn write_by_key_name(
+        &mut self,
+        node: Node,
+        names: &KeyNames,
+        assigned: &Temporary,
+        span: Span,
+        stmts: &mut Vec<StmtId>,
+    ) -> Step<()> {
+        let ast = self.ast;
+        let left = node.expression(ast);
+        let key = node.argument_expression(ast);
+        // A defence where the program has no error: TypeScript lets no
+        // program write such a key to values that write elements in two
+        // ways (a `Uint8Array`'s `length`, a string's, is read-only).
+        let one_way = matches!(
+            self.element_groups(left)?.as_deref(),
+            Some([Group {
+                reading: Reading::Indexed(Indexing::ByElement),
+                ..
+            },],)
+        );
+        if !one_way {
+            return Err(self.refuse_union_element(node));
+        }
+        let receiver_ty = self
+            .checker
+            .typed_facts()
+            .expression(super::expressions::skip_parentheses(ast, left))
+            .map(|facts| facts.ty);
+        let Some(receiver_ty) = receiver_ty else {
+            return Err(self.refuse_kind(node));
+        };
+        let apparent = self.checker.get_apparent_type_exported(receiver_ty);
+        for (name, _) in &names.members {
+            let property = self.checker.get_property_of_type_exported(apparent, name);
+            if property.is_nil() || !self.is_written_by_name(property) {
+                let construct = format!(
+                    "the member `{name}` of `{}` written by a key",
+                    self.source_text(left)
+                );
+                return Err(self.refuse(node, &construct));
+            }
+        }
+        let element = if names.elements.is_empty() {
+            None
+        } else {
+            let key_ty = self.checker.get_union_type(&names.elements);
+            Some(self.indexed_type_by(
+                node,
+                receiver_ty,
+                key_ty,
+                crate::prelude::AccessFlags::WRITING,
+            )?)
+        };
+        // A defence: `member_writes` holds a key that is no literal, and a
+        // literal is of one name.
+        let written = super::expressions::skip_parentheses(ast, key);
+        if self.held_operand(written).is_none() {
+            return Err(self.refuse_kind(node));
+        }
+        let key_ty = self.recorded_type(written)?;
+        let value = if is_string_key(&key_ty) {
+            self.lower_expression(key)?.0
+        } else {
+            let key_span = self.span(key)?;
+            self.enter(key)?;
+            let converted = self.lower_expression(key).and_then(|(value, _)| {
+                self.push_expr(
+                    TypedExprKind::IntrinsicCall {
+                        kind: Intrinsic::ToString,
+                        args: vec![value],
+                    },
+                    key_span,
+                    Type::String,
+                )
+            });
+            self.leave();
+            converted?
+        };
+        let held_key = Temporary {
+            name: self.key_temporary(span),
+            ty: Type::String,
+        };
+        stmts.push(self.push_stmt(
+            TypedStmtKind::Const {
+                name: held_key.name.clone(),
+                ty: Type::String,
+                value,
+                doc: None,
+            },
+            span,
+        )?);
+        let writes = KeyedWrites {
+            node,
+            key: &held_key,
+            assigned,
+            element: element.as_ref(),
+            span,
+        };
+        let chain = self.key_write_chain(&writes, &names.members)?;
+        stmts.push(chain);
+        Ok(())
+    }
+
+    /// The chain of the tests of the held key's name of
+    /// [`Self::write_by_key_name`] as a statement at the current level:
+    /// `if (#key_n === "<member>") { <its write> } else { <the rest> }`,
+    /// its test and blocks a level below it and their writes two; the
+    /// element's after every member. One call a member, each two levels of
+    /// the tree deeper (`enter`).
+    fn key_write_chain(
+        &mut self,
+        writes: &KeyedWrites<'_>,
+        members: &[(String, TypeId)],
+    ) -> Step<StmtId> {
+        let node = writes.node;
+        let span = writes.span;
+        // (A key of members' names alone writes none: TypeScript lets no
+        // program write two members of a value read by index, of which
+        // only an array's `length` is a property; the chain ends at the
+        // element, which a defence then refuses.)
+        let Some(((first, _), rest)) = members.split_first() else {
+            return self.keyed_element_write(writes);
+        };
+        self.enter(node)?;
+        let built = self
+            .key_test(node, span, writes.key, first)
+            .and_then(|condition| {
+                let then_block =
+                    self.write_block(writes, |lowerer| lowerer.keyed_member_write(writes, first))?;
+                let else_block =
+                    self.write_block(writes, |lowerer| lowerer.key_write_chain(writes, rest))?;
+                Ok((condition, then_block, else_block))
+            });
+        self.leave();
+        let (condition, then_block, else_block) = built?;
+        self.push_stmt(
+            TypedStmtKind::If {
+                condition,
+                then_block,
+                else_block: Some(else_block),
+            },
+            span,
+        )
+    }
+
+    /// The block of the one statement `write` builds, at the current level,
+    /// the statement a level below it.
+    fn write_block(
+        &mut self,
+        writes: &KeyedWrites<'_>,
+        write: impl FnOnce(&mut Self) -> Step<StmtId>,
+    ) -> Step<StmtId> {
+        self.enter(writes.node)?;
+        let written = write(self);
+        self.leave();
+        self.push_stmt(TypedStmtKind::Block(vec![written?]), writes.span)
+    }
+
+    /// The write of the held value to the member `name` of the receiver, by
+    /// its name, at the current level: `AssignField`, its receiver and
+    /// value a level below it.
+    fn keyed_member_write(&mut self, writes: &KeyedWrites<'_>, name: &str) -> Step<StmtId> {
+        let node = writes.node;
+        let ast = self.ast;
+        let (receiver, receiver_ty) = self.lower_receiver(node.expression(ast))?;
+        let name = Ident {
+            name: name.to_string(),
+            span: self.span(node.argument_expression(ast))?,
+        };
+        if !self.declares_field(&receiver_ty, &name.name) {
+            self.externals
+                .written
+                .insert((receiver_ty.clone(), name.name.clone()));
+        }
+        self.note_interface_field(&receiver_ty, &name);
+        self.enter(node)?;
+        let value = self.read_temporary(writes.span, writes.assigned);
+        self.leave();
+        self.push_stmt(
+            TypedStmtKind::AssignField {
+                receiver,
+                name,
+                value: value?,
+            },
+            writes.span,
+        )
+    }
+
+    /// The write of the held value to the element the held key's name
+    /// names, at the current level: `AssignIndex` at the number whose
+    /// canonical name it is (`NaN` for none), of the element's type,
+    /// its receiver, index and value a level below it.
+    fn keyed_element_write(&mut self, writes: &KeyedWrites<'_>) -> Step<StmtId> {
+        let node = writes.node;
+        let span = writes.span;
+        // A defence: a chain with no element ends at its last member.
+        let Some(elem_ty) = writes.element.cloned() else {
+            return Err(self.refuse_kind(node));
+        };
+        let receiver = self.lower_indexed_receiver(node.expression(self.ast))?;
+        self.enter(node)?;
+        let parts = self
+            .canonical_index(node, span, writes.key)
+            .and_then(|index| Ok((index, self.read_temporary(span, writes.assigned)?)));
+        self.leave();
+        let (index, value) = parts?;
+        self.push_stmt(
+            TypedStmtKind::AssignIndex {
+                receiver,
+                index,
+                value,
+                elem_ty,
+            },
+            span,
+        )
+    }
+
     /// The refusal of the element access `node` by a key one of whose
     /// values names the member `name`, which the receiver's values read in
     /// no way the lowering knows: a method, read as a value (INT-021), or
@@ -1335,6 +1585,21 @@ struct Keyed<'k, 'l> {
     /// type of their read; `None` where every value names a member.
     element: Option<(TypeId, Type)>,
     element_groups: &'k [Group<'l>],
+}
+
+/// What the writes by a key that may name a member write
+/// ([`Lowerer::write_by_key_name`]).
+struct KeyedWrites<'k> {
+    /// The element access written.
+    node: Node,
+    /// The key held by its name (`#key_n`, a string).
+    key: &'k Temporary,
+    /// The value written, held.
+    assigned: &'k Temporary,
+    /// The type of the element written, where a value of the key names an
+    /// element.
+    element: Option<&'k Type>,
+    span: Span,
 }
 
 /// How a value reads its elements at run time, by its kind: two kinds of

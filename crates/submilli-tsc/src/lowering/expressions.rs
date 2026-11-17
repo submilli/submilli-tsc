@@ -34,6 +34,15 @@ impl Lowerer<'_, '_> {
         // expression inside (INT-026).
         let mut reported_around = self.is_reported_at_parentheses(node)?;
         let mut node = skip_parentheses(self.ast, node);
+        // The receiver or the key of a property or an element being
+        // written, held before the write (`member_writes`): its read.
+        if let Some(held) = self.held_operand(node) {
+            let span = self.span(node)?;
+            self.enter(node)?;
+            let read = self.read_temporary(span, &held);
+            self.leave();
+            return Ok((read?, held.ty));
+        }
         // An `&&`, `||` or `??` whose right operand TypeScript leaves out
         // of its type is its left operand (`conditions`): that operand is
         // the node, with its own span and type, so that what is kept by a
@@ -318,13 +327,12 @@ impl Lowerer<'_, '_> {
                     pending.push((target, token != SyntaxKind::EqualsToken));
                     return Ok(None);
                 }
-                // Refused, its value searched as an expression statement's
-                // is: it stays out of the tree until INT-034 lowers it.
+                // A property's or an element's write (`member_writes`):
+                // its receiver and key, held as values, then its value.
                 super::assignments::TargetForm::Member => {
                     pending.push((node.right(ast), true));
-                    return Ok(Some(
-                        super::assignments::MemberWrite::in_value(token).phrase(),
-                    ));
+                    self.member_target_operands(skip_parentheses(ast, target), pending);
+                    return Ok(None);
                 }
                 super::assignments::TargetForm::Other => {
                     let target = skip_parentheses(ast, target);
@@ -346,9 +354,9 @@ impl Lowerer<'_, '_> {
     }
 
     /// The operand of the update `node` (`++x`, `x--`) that the walk would
-    /// lower, pushed on `pending`: a name, which it reads and writes; or
-    /// the phrase of the update of a property or an element (INT-034), the
-    /// refusal of another target reported at it.
+    /// lower, pushed on `pending`: a name, which it reads and writes; a
+    /// property or an element, whose receiver and key it holds
+    /// (`member_writes`); the refusal of another target reported at it.
     fn update_operand(
         &mut self,
         node: Node,
@@ -362,7 +370,8 @@ impl Lowerer<'_, '_> {
                 Ok(None)
             }
             super::assignments::TargetForm::Member => {
-                Ok(Some(super::assignments::MemberWrite::Update.phrase()))
+                self.member_target_operands(skip_parentheses(ast, operand), pending);
+                Ok(None)
             }
             super::assignments::TargetForm::Other => {
                 let operand = skip_parentheses(ast, operand);
@@ -370,6 +379,18 @@ impl Lowerer<'_, '_> {
                 Ok(None)
             }
         }
+    }
+
+    /// The operands of the written property or element `target` that a
+    /// write of it lowers first (`member_writes`), pushed on `pending`
+    /// (the receiver on top): its receiver and its key, each walked as a
+    /// value, as the write holds them.
+    pub(super) fn member_target_operands(&self, target: Node, pending: &mut Vec<(Node, bool)>) {
+        let ast = self.ast;
+        if target.kind(ast) == SyntaxKind::ElementAccessExpression {
+            pending.push((target.argument_expression(ast), true));
+        }
+        pending.push((target.expression(ast), true));
     }
 
     /// Whether the expression `node` is what the checker typed through
@@ -647,7 +668,7 @@ impl Lowerer<'_, '_> {
     }
 
     /// `++x` or `--x` (row `prefix-update`): the write of a name
-    /// (`assignments`); of a property or an element, INT-034's.
+    /// (`assignments`), or of a property or an element (`member_writes`).
     fn lower_prefix_update(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
         if !matches!(
@@ -660,13 +681,10 @@ impl Lowerer<'_, '_> {
         if let Some(write) = self.name_write(node) {
             return self.lower_write_value_sequence(write);
         }
-        let operand = node.operand(ast);
-        match super::assignments::target_form(ast, operand) {
-            super::assignments::TargetForm::Member => {
-                Err(self.refuse_syntax(node, &super::assignments::MemberWrite::Update.phrase()))
-            }
-            _ => Err(self.refuse_syntax_kind(skip_parentheses(ast, operand))),
+        if let Some(write) = self.member_write(node) {
+            return self.lower_member_write(write);
         }
+        Err(self.refuse_syntax_kind(skip_parentheses(ast, node.operand(ast))))
     }
 
     /// `void x`: `undefined` after the operand (`EffectThen`, upstream's
@@ -793,7 +811,7 @@ impl Lowerer<'_, '_> {
             return self.lower_comma(node);
         }
         if super::assignments::is_assignment(token) {
-            return self.lower_assignment_value(node, token);
+            return self.lower_assignment_value(node);
         }
         if token == SyntaxKind::PlusToken && self.is_concatenation(node) {
             return self.lower_concatenation(node);
@@ -1010,26 +1028,18 @@ impl Lowerer<'_, '_> {
         Ok((assigned, self.ident(node)?))
     }
 
-    /// An assignment used as a value, `node`, of the operator `token`: of
-    /// a name, the `Sequence` that holds and writes its value
-    /// (`assignments`); of a property or an element, INT-034's (D-273); of
-    /// a pattern, INT-022's.
-    fn lower_assignment_value(
-        &mut self,
-        node: Node,
-        token: SyntaxKind,
-    ) -> Step<(TypedExprKind, Type)> {
+    /// An assignment used as a value, `node`: of a name, the `Sequence`
+    /// that holds and writes its value (`assignments`); of a property or an
+    /// element, the one that holds its receiver and key too
+    /// (`member_writes`, INT-034); of a pattern, INT-022's.
+    fn lower_assignment_value(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         if let Some(write) = self.name_write(node) {
             return self.lower_write_value_sequence(write);
         }
-        let target = node.left(self.ast);
-        match super::assignments::target_form(self.ast, target) {
-            super::assignments::TargetForm::Member => Err(self.refuse_syntax(
-                node,
-                &super::assignments::MemberWrite::in_value(token).phrase(),
-            )),
-            _ => Err(self.refuse_syntax_kind(skip_parentheses(self.ast, target))),
+        if let Some(write) = self.member_write(node) {
+            return self.lower_member_write(write);
         }
+        Err(self.refuse_syntax_kind(skip_parentheses(self.ast, node.left(self.ast))))
     }
 
     /// The checker's text of the type it recorded for `node` (in

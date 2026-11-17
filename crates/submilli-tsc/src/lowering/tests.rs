@@ -7050,3 +7050,280 @@ fn the_forms_of_operators_and_literals_are_valid_and_each_defect_found() {
         "a call's arguments do not match its parameters"
     );
 }
+
+// ----------------------------------------------------------------------
+// The writes of members and elements (INT-034)
+// ----------------------------------------------------------------------
+
+/// The tree and the externals of `source`, which must lower.
+fn lowered_tree(source: &str) -> (TypedAst, Externals) {
+    match lowered_with_externals(source, &[]).0 {
+        Ok(Ok(lowered)) => lowered,
+        other => panic!("{source}: {other:?}"),
+    }
+}
+
+/// The ids of the statements of `typed_ast` that `found` picks.
+fn statement_ids(typed_ast: &TypedAst, found: impl Fn(&TypedStmtKind) -> bool) -> Vec<StmtId> {
+    (0..typed_ast.stmts_len())
+        .map(|index| StmtId(u32::try_from(index).unwrap()))
+        .filter(|id| found(&typed_ast.try_stmt(*id).unwrap().kind))
+        .collect()
+}
+
+/// The ids of the expressions of `typed_ast` that `found` picks.
+fn expression_ids(typed_ast: &TypedAst, found: impl Fn(&TypedExpr) -> bool) -> Vec<ExprId> {
+    (0..typed_ast.exprs_len())
+        .map(|index| ExprId(u32::try_from(index).unwrap()))
+        .filter(|id| found(typed_ast.try_expr(*id).unwrap()))
+        .collect()
+}
+
+/// Whether `name` is a temporary of the role `role`.
+fn of_role(name: &str, role: &str) -> bool {
+    name.strip_prefix('#')
+        .and_then(|rest| rest.strip_prefix(role))
+        .is_some_and(|rest| rest.starts_with('_'))
+}
+
+/// The defect of `source`'s tree after `mutate`.
+fn defect_after(source: &str, mutate: impl FnOnce(&mut TypedAst)) -> String {
+    let (mut typed_ast, externals) = lowered_tree(source);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid", "{source}");
+    mutate(&mut typed_ast);
+    defect_with(&typed_ast, &externals)
+}
+
+/// The value the store `id` writes, made the number `1`.
+fn store_a_number(typed_ast: &mut TypedAst, id: StmtId) {
+    let one = expr(typed_ast, TypedExprKind::Number(1.0), Type::Number);
+    match &mut typed_ast.try_stmt_mut(id).unwrap().kind {
+        TypedStmtKind::AssignField { value, .. } | TypedStmtKind::AssignIndex { value, .. } => {
+            *value = one;
+        }
+        other => panic!("no store: {other:?}"),
+    }
+}
+
+#[test]
+fn the_writes_of_members_are_valid_and_each_defect_found() {
+    let source = "type O = { p: number }; function f(o: O, xs: number[], i: number): number { o.p += 1; xs[i]++; const v = (xs[i] = 2); return v; }";
+    // A held value's store that writes another value; that is no store.
+    assert_eq!(
+        defect_after(source, |t| {
+            let field = statement_ids(t, |s| matches!(s, TypedStmtKind::AssignField { .. }));
+            store_a_number(t, field[0]);
+        }),
+        "an assignment used as a value writes no read of its temporary"
+    );
+    assert_eq!(
+        defect_after(source, |t| {
+            let index = statement_ids(t, |s| matches!(s, TypedStmtKind::AssignIndex { .. }));
+            let one = number(t);
+            t.try_stmt_mut(index[0]).unwrap().kind = TypedStmtKind::Expr(one);
+        }),
+        "an assignment used as a value writes nothing"
+    );
+    // A held receiver of a role no write holds.
+    assert_eq!(
+        defect_after(source, |t| {
+            let held = statement_ids(
+                t,
+                |s| matches!(s, TypedStmtKind::Const { name, .. } if of_role(&name.name, "object")),
+            );
+            if let TypedStmtKind::Const { name, .. } = &mut t.try_stmt_mut(held[0]).unwrap().kind {
+                name.name = name.name.replace("#object_", "#objects_");
+            }
+        }),
+        "a sequence declares no temporary"
+    );
+    // A held update's read of a role no update holds.
+    assert_eq!(
+        defect_after(source, |t| {
+            let held = statement_ids(
+                t,
+                |s| matches!(s, TypedStmtKind::Const { name, .. } if of_role(&name.name, "updated")),
+            );
+            if let TypedStmtKind::Const { name, .. } = &mut t.try_stmt_mut(held[0]).unwrap().kind {
+                name.name = name.name.replace("#updated_", "#updates_");
+            }
+        }),
+        "a sequence declares no temporary"
+    );
+}
+
+#[test]
+fn a_write_by_a_keys_name_is_valid_and_each_defect_found() {
+    let source = "function w(x: number[], k: \"length\" | 0): void { x[k] = 1; }";
+    let chain = |t: &TypedAst| statement_ids(t, |s| matches!(s, TypedStmtKind::If { .. }))[0];
+    let branches = |t: &TypedAst| match &t.try_stmt(chain(t)).unwrap().kind {
+        TypedStmtKind::If {
+            condition,
+            then_block,
+            else_block: Some(else_block),
+        } => (*condition, *then_block, *else_block),
+        other => panic!("no chain: {other:?}"),
+    };
+    // A branch's store of another value.
+    assert_eq!(
+        defect_after(source, |t| {
+            let field = statement_ids(t, |s| matches!(s, TypedStmtKind::AssignField { .. }));
+            store_a_number(t, field[0]);
+        }),
+        "an assignment used as a value writes no read of its temporary"
+    );
+    assert_eq!(
+        defect_after(source, |t| {
+            let index = statement_ids(t, |s| matches!(s, TypedStmtKind::AssignIndex { .. }));
+            store_a_number(t, index[0]);
+        }),
+        "an assignment used as a value writes no read of its temporary"
+    );
+    // A test of no held key's name: of another value, or of no name.
+    assert_eq!(
+        defect_after(source, |t| {
+            let (condition, ..) = branches(t);
+            let other = expr(t, TypedExprKind::Boolean(true), Type::Boolean);
+            if let TypedExprKind::Binary { lhs, .. } = &mut t.try_expr_mut(condition).unwrap().kind
+            {
+                *lhs = other;
+            }
+        }),
+        "an assignment used as a value writes nothing"
+    );
+    assert_eq!(
+        defect_after(source, |t| {
+            let (condition, ..) = branches(t);
+            let other = number(t);
+            if let TypedExprKind::Binary { rhs, .. } = &mut t.try_expr_mut(condition).unwrap().kind
+            {
+                *rhs = other;
+            }
+        }),
+        "an assignment used as a value writes nothing"
+    );
+    // A branch of two statements, or of no block.
+    assert_eq!(
+        defect_after(source, |t| {
+            let (_, then_block, _) = branches(t);
+            let one = number(t);
+            let more = stmt(t, TypedStmtKind::Expr(one));
+            if let TypedStmtKind::Block(stmts) = &mut t.try_stmt_mut(then_block).unwrap().kind {
+                stmts.push(more);
+            }
+        }),
+        "a keyed write's branch is no one store"
+    );
+    assert_eq!(
+        defect_after(source, |t| {
+            let (_, _, else_block) = branches(t);
+            let store = match &t.try_stmt(else_block).unwrap().kind {
+                TypedStmtKind::Block(stmts) => stmts[0],
+                other => panic!("no block: {other:?}"),
+            };
+            if let TypedStmtKind::If { else_block, .. } =
+                &mut t.try_stmt_mut(chain(t)).unwrap().kind
+            {
+                *else_block = Some(store);
+            }
+        }),
+        "a keyed write's branch is no block"
+    );
+}
+
+#[test]
+fn an_updates_views_of_its_read_are_valid_and_each_defect_found() {
+    let source = "function f(x: number | bigint): number | bigint { return x++; }";
+    let views = |t: &TypedAst| {
+        expression_ids(t, |e| {
+            matches!(&e.kind, TypedExprKind::Cast { value, .. }
+                if matches!(&t.try_expr(*value).unwrap().kind,
+                    TypedExprKind::LocalRef { ident, .. } if of_role(&ident.name, "updated")))
+        })
+    };
+    let not_a_view = "a cast that is no view of an update's read";
+    // A view with a check; of the other kind than its branch's test
+    // proves; at another type than its own.
+    assert_eq!(
+        defect_after(source, |t| {
+            let first = views(t)[0];
+            if let TypedExprKind::Cast {
+                check, target_ty, ..
+            } = &mut t.try_expr_mut(first).unwrap().kind
+            {
+                *check = Some(Box::new(target_ty.clone()));
+            }
+        }),
+        not_a_view
+    );
+    assert_eq!(
+        defect_after(source, |t| {
+            let [first, second] = views(t)[..] else {
+                panic!("two views");
+            };
+            let swapped = t.try_expr(second).unwrap().clone();
+            let first = t.try_expr_mut(first).unwrap();
+            first.ty = swapped.ty;
+            first.kind = match (&first.kind, swapped.kind) {
+                (
+                    TypedExprKind::Cast { value, check, .. },
+                    TypedExprKind::Cast { target_ty, .. },
+                ) => TypedExprKind::Cast {
+                    value: *value,
+                    target_ty,
+                    check: check.clone(),
+                },
+                _ => panic!("two casts"),
+            };
+        }),
+        not_a_view
+    );
+    assert_eq!(
+        defect_after(source, |t| {
+            let first = views(t)[0];
+            t.try_expr_mut(first).unwrap().ty = Type::union(vec![Type::Number, Type::BigInt]);
+        }),
+        not_a_view
+    );
+    // A view under no test of its read: the test made a constant.
+    assert_eq!(
+        defect_after(source, |t| {
+            let tests = expression_ids(t, |e| matches!(e.kind, TypedExprKind::TypeofTag { .. }));
+            let test = t.try_expr_mut(tests[0]).unwrap();
+            test.kind = TypedExprKind::Boolean(true);
+        }),
+        not_a_view
+    );
+}
+
+#[test]
+fn a_narrowed_read_of_a_held_target_reads_its_path_through_the_held_receiver() {
+    let source = "type O = { p?: number }; function f(o: O, q: O): void { if (o.p !== undefined) { o.p += 1; } }";
+    // The held receiver made another value: the narrowed read's source no
+    // longer reads `o.p`.
+    assert_eq!(
+        defect_after(source, |t| {
+            let held = statement_ids(
+                t,
+                |s| matches!(s, TypedStmtKind::Const { name, .. } if of_role(&name.name, "object")),
+            );
+            let other = expression_ids(
+                t,
+                |e| matches!(&e.kind, TypedExprKind::LocalRef { ident, .. } if ident.name == "o"),
+            );
+            let other_ty = t.try_expr(other[0]).unwrap().ty.clone();
+            let q = expr(
+                t,
+                TypedExprKind::LocalRef {
+                    ident: ident("q"),
+                    boxed: false,
+                },
+                other_ty,
+            );
+            if let TypedStmtKind::Const { value, .. } = &mut t.try_stmt_mut(held[0]).unwrap().kind {
+                *value = q;
+            }
+        }),
+        "a narrowed read's path is not the reference its source reads"
+    );
+}

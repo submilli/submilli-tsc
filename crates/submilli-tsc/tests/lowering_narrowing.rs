@@ -864,7 +864,7 @@ fn a_functions_tree_is_the_same_wherever_the_functions_are_declared() {
     // unfinished loop analysis is the cause, and no program is known
     // whose types TypeScript then keeps the same in every order. The
     // audit of the typed facts and the tests of one order hold the rule.
-    let programs: [&[&str]; 13] = [
+    let programs: [&[&str]; 14] = [
         // Callers before and after their callees; narrowed reads and
         // conditions.
         &[
@@ -969,6 +969,15 @@ fn a_functions_tree_is_the_same_wherever_the_functions_are_declared() {
             "function tag(x: number | string | null) {\n  let n = 0;\n  n += 2;\n  const t = typeof x;\n  return `${t}:${n++}:${x ?? \"z\"}` + 1n;\n}\n",
             "function count(s: string) {\n  let k: number | null = null;\n  let i = 0;\n  while ((k = s.length) > i) {\n    ++i;\n  }\n  return (tag(k), i);\n}\n",
             "function main(): number {\n  return tag(1).length + count(tag(null)) + count(\"ab\");\n}\n",
+        ],
+        // Writes of members and elements (INT-034): return types inferred
+        // from a member's compound assignment, updates, a logical
+        // assignment, an assignment used as a value, a narrowed target and
+        // a write by a key's name, read by callers before and after.
+        &[
+            "function bump(o: { n: number; m?: number }, xs: number[], i: number) {\n  o.n += 2;\n  o.m ??= xs[i]++;\n  return (xs[i] = o.n++) + --xs[0];\n}\n",
+            "function grow(o: { v?: number }, xs: number[], k: \"length\" | 0) {\n  if (o.v !== undefined) {\n    o.v *= 2;\n  }\n  xs[k] = 1;\n  return o.v ?? bump({ n: 1 }, [1], 0);\n}\n",
+            "function main(): number {\n  return bump({ n: 0 }, [3, 4], 1) + grow({ v: 2 }, [5], 0);\n}\n",
         ],
     ];
     for functions in programs {

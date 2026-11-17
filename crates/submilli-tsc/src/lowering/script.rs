@@ -226,6 +226,10 @@ pub(super) struct Lowerer<'l, 'a> {
     pub(super) narrowing: super::narrowing::Narrowing,
     /// The state of the dispatches by a value's run-time tag (INT-030).
     pub(super) dispatch_state: super::dispatch::DispatchState,
+    /// The receivers and keys of the writes of properties and elements
+    /// being lowered, each with the temporary that holds it, innermost
+    /// last (`member_writes`, INT-034).
+    pub(super) held_operands: Vec<(Node, super::dispatch::Temporary)>,
     /// The top-level function whose body is being lowered.
     pub(super) current_function: Option<Node>,
     /// The declaration of the script whose entry is being built.
@@ -568,6 +572,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             aliases_naming_themselves: FxHashMap::default(),
             narrowing: super::narrowing::Narrowing::default(),
             dispatch_state: super::dispatch::DispatchState::default(),
+            held_operands: Vec::new(),
             current_function: None,
             building: None,
             left_to_aliases: Vec::new(),
