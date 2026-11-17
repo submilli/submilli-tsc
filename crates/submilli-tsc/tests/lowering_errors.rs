@@ -293,6 +293,77 @@ const CASES: &[(&str, &str, &[&str])] = &[
         "function main(): number {\n  const e = new Error(5);\n  const u = new Uint8Array(\"a\");\n  return 0;\n}\n",
         &["new Error(5)", "new Uint8Array(\"a\")"],
     ),
+    // Run-time keys (INT-031).
+    (
+        "held_key_receiver_unresolved",
+        "const K = \"lastIndex\";\nfunction f(): number {\n  return nope[K];\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &["nope[K]"],
+    ),
+    (
+        "held_key_value_rejected",
+        "const K = \"lastIndex\";\nfunction f(r: RegExp): number {\n  r[K] = \"a\";\n  return 0;\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &["\"a\""],
+    ),
+    (
+        "number_name_key_beside",
+        "function f(xs: number[], k: `${number}`): number {\n  return xs[k] + nope;\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &["xs[k] + nope"],
+    ),
+    (
+        "union_element_key_unresolved",
+        "function f(x: string | string[]): string {\n  return x[nope];\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &["nope"],
+    ),
+    (
+        "part_argument_rejected",
+        "function f(x: number[] & { extra?: number }): number {\n  x.push(\"a\");\n  return 0;\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &["x.push(\"a\")"],
+    ),
+    (
+        "generic_element_key_unresolved",
+        "function get<O, K extends keyof O>(o: O, k: K): O[K] {\n  return o[nope];\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &["o[nope]"],
+    ),
+    (
+        "generic_receiver_possibly_undefined",
+        "function f<T extends Record<string, number> | undefined, K extends keyof T>(obj: T, key: K): unknown {\n  return obj[key];\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &["obj[key]"],
+    ),
+    (
+        "generic_receiver_rejected",
+        "function f<S extends Record<string, number> | undefined>(s: S, k: keyof S): void {\n  s[k];\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &["s[k]"],
+    ),
+    (
+        "generic_receiver_after_its_error",
+        "function f<T extends Record<keyof T, string> | undefined, K extends keyof T>(obj: T, key: K): number {\n  const x1 = obj[key];\n  const x2 = obj && obj[key];\n  return 0;\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &["obj[key]"],
+    ),
+    (
+        "held_key_bound_value_rejected",
+        "const K = \"lastIndex\";\nfunction g<T extends RegExp>(r: T): void {\n  r[K] = \"a\";\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &["\"a\""],
+    ),
+    (
+        "erroneous_receiver_of_a_part",
+        "function g(a: number): number[] & { e?: number } {\n  return [a];\n}\nfunction f(i: number, k: `${number}`): number {\n  const a = g(\"x\").length;\n  const b = g(\"y\")[0];\n  const c = g(\"z\")[i];\n  g(\"w\")[k] = 1;\n  g(\"v\").push(1);\n  return 0;\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &["g(\"x\").length"],
+    ),
+    (
+        "erroneous_receiver_held_for_its_key",
+        "const L = \"length\";\nconst K = \"lastIndex\";\nfunction h(): number[] & { e?: number } {\n  return [1];\n}\nfunction f<T extends RegExp>(g: (a: number) => T): number {\n  g(\"x\")[K] = 1;\n  return h(5)[L] + g(\"y\")[K];\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &["g(\"x\")[K] = 1;", "h(5)[L]", "g(\"y\")[K]"],
+    ),
+    (
+        "erroneous_receiver_of_a_union",
+        "function g(a: number): number[] | string[] {\n  return [a];\n}\nfunction t(a: number): [number, string] | [string] {\n  return [\"s\"];\n}\nfunction f(k: `${number}`): unknown {\n  return [g(\"x\")[k], t(\"y\")[0]];\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &["g(\"x\")[k]", "t(\"y\")[0]"],
+    ),
+    (
+        "erroneous_receiver_of_a_bound",
+        "function f<T extends number[]>(g: (a: number) => T, i: number): number {\n  return g(\"x\").length + g(\"y\")[i];\n}\nfunction main(): number {\n  return 0;\n}\n",
+        &["g(\"x\").length", "g(\"y\")[i]"],
+    ),
     (
         "new_unresolved",
         "function main(): number {\n  const x = new Nope(1);\n  return 0;\n}\n",

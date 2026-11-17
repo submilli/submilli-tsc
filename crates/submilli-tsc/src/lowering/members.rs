@@ -572,11 +572,67 @@ impl<'l> Lowerer<'l, '_> {
     ) -> super::script::Stop {
         let of = match why {
             NotOneInterface::Union => "a union of types",
+            // A member of a branded primitive's other part (`x.a` of a
+            // `string & I`), which the primitive value does not have
+            // (row `intersections`, O-50, as `b.__brand`; D-262; INT-033
+            // reads it as JavaScript does, I-170).
+            NotOneInterface::Intersection if self.is_branded_receiver(node) => {
+                "a branded primitive's brand"
+            }
             NotOneInterface::Intersection => "an intersection of types",
             NotOneInterface::ObjectType => "an object type",
         };
         let construct = format!("the member `{}` of {of}", self.source_text(node));
         self.refuse(node, &construct)
+    }
+
+    /// Whether the member or element access `node` reads, from a receiver
+    /// of an intersection that holds a primitive (a branded primitive), a
+    /// member the primitive does not have: one of the brand's (`x.a` of a
+    /// `string & I`), not the primitive's own (`x.concat`).
+    fn is_branded_receiver(&mut self, node: Node) -> bool {
+        let receiver = super::expressions::skip_parentheses(self.ast, node.expression(self.ast));
+        let Some(receiver_ty) = self
+            .checker
+            .typed_facts()
+            .expression(receiver)
+            .map(|facts| facts.ty)
+        else {
+            return false;
+        };
+        let TypeData::Intersection(intersection) = &self.checker.ty(receiver_ty).data else {
+            return false;
+        };
+        let primitives: Vec<TypeId> = intersection
+            .union_or_intersection
+            .types
+            .iter()
+            .copied()
+            .filter(|part| {
+                self.checker
+                    .ty(*part)
+                    .flags
+                    .intersects(TypeFlags::PRIMITIVE)
+            })
+            .collect();
+        if primitives.is_empty() {
+            return false;
+        }
+        let Some(member) = self
+            .checker
+            .typed_facts()
+            .expression(node)
+            .and_then(|facts| facts.symbol)
+        else {
+            return true;
+        };
+        let name = text_of(self.ast.names.text(&self.checker.sym(member).name));
+        primitives.into_iter().all(|primitive| {
+            let apparent = self.checker.get_apparent_type_exported(primitive);
+            self.checker
+                .get_property_of_type_exported(apparent, &name)
+                .is_nil()
+        })
     }
 
     /// The STC0025 error of the member `node`: "`what` `a.b`".

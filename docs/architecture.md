@@ -109,7 +109,13 @@ D-243, D-248), `dispatch` (a member that is not one interface's own for
 every value of the receiver: its values grouped by `typeof` tag, a
 primitive at an object type among them, each group's read or call, and,
 for several, the receiver and arguments held in temporaries and a
-`Ternary` chain on the tag; INT-030, D-248), the types (below), `runtime_tests` (the table of
+`Ternary` chain on the tag; a member of an intersection's part through
+the part's view; INT-030, D-248, D-262), `keyed` (elements by keys and
+receivers only the run time decides: a key of a string type by the number
+its name is, an element of a union by the way its values read one, an
+intersection's indexed part, a type parameter's value by the key's name;
+a key of one literal type that is no literal runs after its held
+receiver; INT-031, D-262), the types (below), `runtime_tests` (the table of
 runtime type tests), and `validate`, which every produced tree passes.
 Every read has the type the checker gives it: where TypeScript's
 narrowing does not hold at run time, the case is a `Proposed` row for the

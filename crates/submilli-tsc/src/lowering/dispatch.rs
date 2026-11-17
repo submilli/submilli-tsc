@@ -61,7 +61,7 @@ pub(super) enum Use {
 /// The run-time tag of a value (`typeof`), which tells the groups apart.
 /// The order is the groups' order in a dispatch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Tag {
+pub(super) enum Tag {
     String,
     Number,
     Boolean,
@@ -84,7 +84,7 @@ impl Tag {
 
 /// How the values of a group read the member.
 #[derive(Clone, Copy)]
-enum Reading<'l> {
+pub(super) enum Reading<'l> {
     /// Through the interface of the global scope that declares it: its
     /// getter (or, for a vtable interface's property, its field), or its
     /// method.
@@ -98,6 +98,18 @@ enum Reading<'l> {
     /// A string's element at an array index (`w[0]` of a string held at
     /// `{ 0?: string; length: number }`): its index signature's.
     Element(f64),
+    /// An element by the key, held (`keyed`): by its index or by its
+    /// name, as a value of the group's type reads one.
+    Indexed(super::elements::Indexing),
+    /// Through the interface of the global scope (or of the script) that
+    /// a part of the value's intersection is an instance of
+    /// (`x.length` of a `string[] & { extra: number }`, `x.m()` of a
+    /// `string[] & I`): its getter or its method, on the value viewed as
+    /// that part (D-262).
+    Part {
+        member: InterfaceMember<'l>,
+        part: TypeId,
+    },
 }
 
 impl Reading<'_> {
@@ -105,6 +117,19 @@ impl Reading<'_> {
         match (self, other) {
             (Reading::Field, Reading::Field) | (Reading::Absent, Reading::Absent) => true,
             (Reading::Element(this), Reading::Element(that)) => this.to_bits() == that.to_bits(),
+            (Reading::Indexed(this), Reading::Indexed(that)) => this == that,
+            (
+                Reading::Part {
+                    member: this,
+                    part: this_part,
+                },
+                Reading::Part {
+                    member: that,
+                    part: that_part,
+                },
+            ) => {
+                this_part == that_part && Reading::Interface(*this).same(&Reading::Interface(*that))
+            }
             (Reading::Interface(this), Reading::Interface(that)) => {
                 this.owner.mangled_name == that.owner.mangled_name
                     && match (this.kind, that.kind) {
@@ -132,11 +157,11 @@ pub(super) enum FieldRead<'l> {
 
 /// The values of a receiver that one tag holds, and how they read the
 /// member.
-struct Group<'l> {
-    tag: Tag,
+pub(super) struct Group<'l> {
+    pub(super) tag: Tag,
     /// The checker's types of the values, in the union's order.
-    types: Vec<TypeId>,
-    reading: Reading<'l>,
+    pub(super) types: Vec<TypeId>,
+    pub(super) reading: Reading<'l>,
 }
 
 impl<'l> Lowerer<'l, '_> {
@@ -147,7 +172,7 @@ impl<'l> Lowerer<'l, '_> {
     /// parameter's values are its bound's. `None` where the check recorded
     /// no type of the receiver. The receiver's union has as many members as
     /// the checker made, each looked at once.
-    fn receiver_values(&mut self, receiver: Node) -> Option<Vec<(TypeId, Tag)>> {
+    pub(super) fn receiver_values(&mut self, receiver: Node) -> Option<Vec<(TypeId, Tag)>> {
         let receiver_ty = self
             .checker
             .typed_facts()
@@ -392,9 +417,10 @@ impl<'l> Lowerer<'l, '_> {
         let member = self.interface_member(property);
         let declared = member.filter(|found| self.is_instance_of(apparent, found.owner));
         // A script interface's field that an intersection's part declares
-        // (`a` of a `string[] & I`): by name, as the plain read does.
+        // (`a` of a `string[] & I`): by name, as the plain read does, and
+        // a call of it as the function the field holds (`x.g()`).
         if declared.is_none()
-            && used == Use::Read
+            && used != Use::Callee
             && tag == Tag::Object
             && matches!(self.checker.ty(apparent).data, TypeData::Intersection(_))
             && member.is_some_and(|found| {
@@ -403,6 +429,38 @@ impl<'l> Lowerer<'l, '_> {
             })
         {
             return Some(Reading::Field);
+        }
+        // Any other member of an intersection's part, through the part's
+        // view (D-262): of the value's own intersection, which the view
+        // refines; one whose part is a type parameter's bound (`x.length`
+        // of a `T & { extra?: number }`, `T extends number[]`) has no such
+        // view (I-173, INT-033).
+        if declared.is_none()
+            && tag == Tag::Object
+            && let Some(found) = member
+            && !self.checker.is_generic_object_type(ty)
+            && let Some(part) = self.part_of(apparent, found.owner)
+        {
+            return match (found.kind, used) {
+                // A getter (a vtable interface's field is read by name
+                // above). A defence: no part of an intersection the tree
+                // holds declares a constant or a getter at an array index
+                // (a match array's, whose intersections have no lowering).
+                (MemberKind::Property(_), Use::Read)
+                    if PropertyRead::of(found.owner) == Some(PropertyRead::Getter)
+                        && super::elements::array_index(name).is_none() =>
+                {
+                    Some(Reading::Part {
+                        member: found,
+                        part,
+                    })
+                }
+                (MemberKind::Method(..), Use::Call) => Some(Reading::Part {
+                    member: found,
+                    part,
+                }),
+                _ => None,
+            };
         }
         match (declared, used) {
             (
@@ -481,6 +539,32 @@ impl<'l> Lowerer<'l, '_> {
         }
     }
 
+    /// The first part of the intersection `apparent` that is an instance
+    /// of the interface `owner`, whose member a value
+    /// of the intersection reads through that part's view. An
+    /// intersection of object types is one object type in the tree (O-50,
+    /// CD-004), whose members are its own: it has no parts to view.
+    pub(super) fn part_of(&mut self, apparent: TypeId, owner: &TypeSymbol) -> Option<TypeId> {
+        let TypeData::Intersection(intersection) = &self.checker.ty(apparent).data else {
+            return None;
+        };
+        // (A branded primitive's parts are read by its tag's group, which is
+        // a primitive's: this is the objects'.)
+        let parts = intersection.union_or_intersection.types.to_vec();
+        let lowered = self.lower_type(apparent).ok()??;
+        let mut unlabeled = &lowered;
+        while let Type::Alias { ty: inner, .. } | Type::Readonly(inner) = unlabeled {
+            unlabeled = inner;
+        }
+        if !matches!(unlabeled, Type::Intersection(_)) {
+            return None;
+        }
+        parts.into_iter().find(|part| {
+            let part_apparent = self.checker.get_apparent_type_exported(*part);
+            self.is_instance_of(part_apparent, owner)
+        })
+    }
+
     /// How a value of the apparent type `apparent` and the tag `tag`
     /// reads `name`, which no property of the type declares: as the
     /// checker reads it then, through the type's applicable index
@@ -555,10 +639,18 @@ impl<'l> Lowerer<'l, '_> {
                     let kind = self.interface_read(receiver, found.owner, name);
                     Ok((kind, ty))
                 }
+                Reading::Part { member, part } => {
+                    self.view_as_part(left, part);
+                    let (receiver, _) = self.lower_receiver(left)?;
+                    let kind = self.interface_read(receiver, member.owner, name);
+                    Ok((kind, ty))
+                }
                 // A defence: a primitive's group is never the only one
                 // here (`member_groups` gives a branded or a type
                 // parameter's value no absent reading or element).
-                Reading::Absent | Reading::Element(_) => Err(self.refuse_kind(node)),
+                Reading::Absent | Reading::Element(_) | Reading::Indexed(_) => {
+                    Err(self.refuse_kind(node))
+                }
             };
         }
         let site = Site {
@@ -591,7 +683,9 @@ impl<'l> Lowerer<'l, '_> {
                         Type::String,
                     ));
                 }
-                Reading::Field | Reading::Interface(_) => {}
+                Reading::Field | Reading::Interface(_) | Reading::Part { .. } => {}
+                // A defence: an element's groups are `keyed`'s.
+                Reading::Indexed(_) => return Err(lowerer.refuse_kind(node)),
             }
             let read_ty = lowerer.group_member_type(node, &group.types, &name.name)?;
             // A defence: a read's branch has its view.
@@ -606,11 +700,11 @@ impl<'l> Lowerer<'l, '_> {
                         name: name.clone(),
                     }
                 }
-                Reading::Interface(found) => {
+                Reading::Interface(found) | Reading::Part { member: found, .. } => {
                     lowerer.interface_read(receiver, found.owner, name.clone())
                 }
                 Reading::Absent => TypedExprKind::Undefined,
-                Reading::Element(_) => return Err(lowerer.refuse_kind(node)),
+                Reading::Element(_) | Reading::Indexed(_) => return Err(lowerer.refuse_kind(node)),
             };
             Ok((kind, read_ty))
         })
@@ -662,7 +756,15 @@ impl<'l> Lowerer<'l, '_> {
                 Reading::Interface(InterfaceMember {
                     owner,
                     kind: MemberKind::Method(key, sig),
-                }) => {
+                })
+                | Reading::Part {
+                    member:
+                        InterfaceMember {
+                            owner,
+                            kind: MemberKind::Method(key, sig),
+                        },
+                    ..
+                } => {
                     let method = Method {
                         owner,
                         key,
@@ -675,7 +777,11 @@ impl<'l> Lowerer<'l, '_> {
                 Reading::Field => GroupCall::Field,
                 // A defence: a call's groups read methods or fields (a
                 // reading of none is a read's, `reading_of`).
-                Reading::Interface(_) | Reading::Absent | Reading::Element(_) => {
+                Reading::Interface(_)
+                | Reading::Part { .. }
+                | Reading::Absent
+                | Reading::Element(_)
+                | Reading::Indexed(_) => {
                     return Err(self.refuse_kind(node));
                 }
             });
@@ -690,6 +796,9 @@ impl<'l> Lowerer<'l, '_> {
         if let ([group], [call]) = (groups.as_slice(), calls.as_slice()) {
             return match call {
                 GroupCall::Method(method) => {
+                    if let Reading::Part { part, .. } = group.reading {
+                        self.view_as_part(left, part);
+                    }
                     let (receiver, _) = self.lower_receiver(left)?;
                     let facts = self.parameter_facts(&method.sig.params);
                     let args = self.bind_arguments(node, &method.sig.params, &facts, None)?;
@@ -929,7 +1038,7 @@ impl<'l> Lowerer<'l, '_> {
     /// for a field's call, which calls the held function). The `Sequence`
     /// is at the node's level of the tree; its declarations and its chain
     /// one below it, the held values two.
-    fn dispatch(
+    pub(super) fn dispatch(
         &mut self,
         site: &Site,
         groups: &[Group<'l>],
@@ -984,6 +1093,8 @@ impl<'l> Lowerer<'l, '_> {
     /// view does not hold.
     fn hold_receiver(&mut self, site: &Site, span: Span) -> Step<(Vec<StmtId>, HeldReceiver)> {
         let left = site.left;
+        // A key that is a name runs after the receiver (`held_key`).
+        let key = self.take_held_key(left);
         let checker_ty = self
             .checker
             .typed_facts()
@@ -1023,8 +1134,14 @@ impl<'l> Lowerer<'l, '_> {
             },
             span,
         )?;
+        let mut stmts = vec![stmt];
+        if let Some(key) = key {
+            let (read, _) = self.lower_expression(key)?;
+            let key_span = self.span(key)?;
+            stmts.push(self.push_stmt(TypedStmtKind::Expr(read), key_span)?);
+        }
         Ok((
-            vec![stmt],
+            stmts,
             HeldReceiver {
                 temporary: Temporary {
                     name,
@@ -1133,6 +1250,103 @@ impl<'l> Lowerer<'l, '_> {
             });
         }
         Ok(held)
+    }
+
+    /// Has the key `key` of an element access run after its receiver
+    /// `receiver` is held, where the member is read by name and the key's
+    /// value names it (`m[K]` of a `Map`, `K = "size"`, D-260): the read
+    /// of a name of one literal type is an effect (a `const` read before
+    /// its initialization throws `ReferenceError`), which JavaScript runs
+    /// after the receiver and before the member. The next lowering of the
+    /// receiver holds it ([`Self::take_held_key`]).
+    pub(super) fn held_key(&mut self, receiver: Node, key: Node) {
+        let receiver = super::expressions::skip_parentheses(self.ast, receiver);
+        self.dispatch_state.key = Some((receiver, key));
+    }
+
+    /// The key to run after the receiver `receiver` ([`Self::held_key`]),
+    /// taken: the receiver's lowering holds it.
+    pub(super) fn take_held_key(&mut self, receiver: Node) -> Option<Node> {
+        let receiver = super::expressions::skip_parentheses(self.ast, receiver);
+        match self.dispatch_state.key {
+            Some((held, key)) if held == receiver => {
+                self.dispatch_state.key = None;
+                Some(key)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a key waits to run after its receiver
+    /// ([`Self::held_key`]): a lowering that read no receiver leaves it,
+    /// and drops it.
+    pub(super) fn drop_held_key(&mut self) -> bool {
+        self.dispatch_state.key.take().is_some()
+    }
+
+    /// The receiver `receiver` of the type `ty`, lowered at the current
+    /// level (`reached` levels below it at most, [`Self::reach`]), held in
+    /// a temporary while the key `key` runs, and then read:
+    /// `Sequence { const #member_n = receiver; key; } #member_n`, at the
+    /// receiver's level, its statements a level below it and the receiver
+    /// and the key two (as a dispatch holds them).
+    pub(super) fn hold_for_key(
+        &mut self,
+        node: Node,
+        receiver: ExprId,
+        ty: Type,
+        reached: u32,
+        key: Node,
+    ) -> Step<ExprId> {
+        self.sink(node, reached, 2)?;
+        let span = self.span(node)?;
+        self.enter(node)?;
+        let built = self.enter(node).and_then(|()| {
+            let built = self.held_for_key_in(span, receiver, &ty, key);
+            self.leave();
+            built
+        });
+        self.leave();
+        let (stmts, result) = built?;
+        self.push_expr(TypedExprKind::Sequence { stmts, result }, span, ty)
+    }
+
+    /// The statements and the read of [`Self::hold_for_key`], built at its
+    /// statements' level.
+    fn held_for_key_in(
+        &mut self,
+        span: Span,
+        receiver: ExprId,
+        ty: &Type,
+        key: Node,
+    ) -> Step<(Vec<StmtId>, ExprId)> {
+        let name = self.temporary(MEMBER_TEMPORARY, span);
+        let held = self.push_stmt(
+            TypedStmtKind::Const {
+                name: name.clone(),
+                ty: ty.clone(),
+                value: receiver,
+                doc: None,
+            },
+            span,
+        )?;
+        let (read, _) = self.lower_expression(key)?;
+        let key_span = self.span(key)?;
+        let run = self.push_stmt(TypedStmtKind::Expr(read), key_span)?;
+        let result = self.read_temporary(
+            span,
+            &Temporary {
+                name,
+                ty: ty.clone(),
+            },
+        )?;
+        Ok((vec![held, run], result))
+    }
+
+    /// A temporary that holds an element's key by its name
+    /// (`#key_<n>`, `elements`' `lower_key_index`), at `span`.
+    pub(super) fn key_temporary(&mut self, span: Span) -> Ident {
+        self.temporary(KEY_TEMPORARY, span)
     }
 
     /// A temporary of a dispatch, `#<role>_<n>`, at `span`: `#` begins no
@@ -1252,6 +1466,84 @@ impl<'l> Lowerer<'l, '_> {
         receiver: &HeldReceiver,
         group: &Group<'l>,
     ) -> Step<Type> {
+        let viewed = self.group_view(node, receiver, group)?;
+        // A group that reads through a part of its intersection, that
+        // part's view of the group's.
+        match group.reading {
+            Reading::Part { part, .. } => {
+                let around = match group.types.as_slice() {
+                    [only] => Some(*only),
+                    _ => receiver.checker_ty,
+                };
+                self.part_view_type(node, viewed, part, around)
+            }
+            _ => Ok(viewed),
+        }
+    }
+
+    /// The view of a value of `whole`, an intersection, as its part
+    /// `part`: the refinement of the one by the other.
+    /// The part is the lowered intersection's own member of it (an alias's
+    /// label kept, `A` of an `A & { e?: number }` with `type A =
+    /// number[]`), which is what the view refines (round 4).
+    /// `around` is the checker's type `whole` lowers: a part of an alias's
+    /// body is lowered inside it (`type R = R[] & { e?: number }`: the
+    /// part `R[]` holds the alias's back-edge, as the body does; round 6).
+    /// A part no member of the lowered intersection is (a defence) is
+    /// refused as the member of an intersection the base refused.
+    pub(super) fn part_view_type(
+        &mut self,
+        node: Node,
+        whole: Type,
+        part: TypeId,
+        around: Option<TypeId>,
+    ) -> Step<Type> {
+        let lowered = match around {
+            Some(around) => self.lower_type_inside_alias_at(part, around, node)?,
+            None => self.lower_type_at(part, node)?,
+        };
+        let Some(part) = own_part(&whole, &lowered) else {
+            return Err(self.refuse_member_not_of_one_interface(
+                node,
+                super::members::NotOneInterface::Intersection,
+            ));
+        };
+        let refined = Type::Refined {
+            original: Box::new(whole),
+            ty: Box::new(part),
+        };
+        if let Err(exceeded) = submilli_front_end::type_size::check(&refined) {
+            let span = self.span(node)?;
+            return Err(super::script::Stop::Failed(
+                super::types::TypeLimit::from(exceeded).into_failure(Some(span)),
+            ));
+        }
+        Ok(refined)
+    }
+
+    /// Has the next lowering of the receiver `receiver` view it as the
+    /// part `part` of its intersection ([`Reading::Part`]).
+    pub(super) fn view_as_part(&mut self, receiver: Node, part: TypeId) {
+        let receiver = super::expressions::skip_parentheses(self.ast, receiver);
+        self.dispatch_state.part = Some((receiver, part));
+    }
+
+    /// The part to view the receiver `receiver` as ([`Self::view_as_part`]),
+    /// taken: the receiver's lowering views it so.
+    pub(super) fn take_part_view(&mut self, receiver: Node) -> Option<TypeId> {
+        let receiver = super::expressions::skip_parentheses(self.ast, receiver);
+        match self.dispatch_state.part {
+            Some((viewed, part)) if viewed == receiver => {
+                self.dispatch_state.part = None;
+                Some(part)
+            }
+            _ => None,
+        }
+    }
+
+    /// The type the values of `group` are viewed as, before a part's view
+    /// ([`Self::viewed_type`]).
+    fn group_view(&mut self, node: Node, receiver: &HeldReceiver, group: &Group<'l>) -> Step<Type> {
         if receiver
             .checker_ty
             .is_some_and(|ty| group.types.as_slice() == [ty])
@@ -1399,10 +1691,16 @@ pub(super) struct DispatchState {
     /// How many temporaries the tree has.
     temporaries: u32,
     /// The held arguments of the call being dispatched.
-    held: Vec<Temporary>,
+    pub(super) held: Vec<Temporary>,
     /// The held field function of the call being dispatched, where a
     /// group calls one.
     callee: Option<Temporary>,
+    /// The key that runs after the receiver it names, while the receiver
+    /// is held (`held_key`): the receiver and the key.
+    key: Option<(Node, Node)>,
+    /// The receiver to view as a part of its intersection, and the part
+    /// (`view_as_part`).
+    part: Option<(Node, TypeId)>,
 }
 
 /// A temporary of a dispatch: a `Const` of a `#` name (its receiver, its
@@ -1424,16 +1722,19 @@ pub(super) const ARGUMENT_TEMPORARY: &str = "argument";
 /// The role of a dispatched call's held field function, `#callee_<n>`.
 pub(super) const CALLEE_TEMPORARY: &str = "callee";
 
+/// The role of an element's key held by its name, `#key_<n>`.
+pub(super) const KEY_TEMPORARY: &str = "key";
+
 /// What a dispatch lowers: the read or call `node` of a member of the
 /// value `left`, with a call's written `arguments`, of the type `ty`, and
 /// the field whose function a call's objects call (`callee`).
-struct Site {
-    node: Node,
-    left: Node,
-    arguments: Vec<Node>,
-    used: Use,
-    ty: Type,
-    callee: Option<Ident>,
+pub(super) struct Site {
+    pub(super) node: Node,
+    pub(super) left: Node,
+    pub(super) arguments: Vec<Node>,
+    pub(super) used: Use,
+    pub(super) ty: Type,
+    pub(super) callee: Option<Ident>,
 }
 
 /// The flags of a primitive type, whose values have its run-time tag.
@@ -1441,6 +1742,37 @@ const PRIMITIVE_FLAGS: TypeFlags = TypeFlags::STRING_LIKE
     .union(TypeFlags::NUMBER_LIKE)
     .union(TypeFlags::BOOLEAN_LIKE)
     .union(TypeFlags::BIG_INT_LIKE);
+
+/// The member of the intersection `whole` (without its own labels, or the
+/// type a refinement views it as) that is `part` but for the labels of
+/// aliases above each.
+fn own_part(whole: &Type, part: &Type) -> Option<Type> {
+    let mut whole = whole;
+    loop {
+        match whole {
+            Type::Alias { ty, .. } | Type::Readonly(ty) => whole = ty,
+            Type::Refined { ty, .. } => whole = ty,
+            _ => break,
+        }
+    }
+    let Type::Intersection(parts) = whole else {
+        return None;
+    };
+    let bare = without_alias_labels(part);
+    parts
+        .iter()
+        .find(|member| without_alias_labels(member) == bare)
+        .cloned()
+}
+
+/// `ty` without the labels of the aliases above it.
+fn without_alias_labels(ty: &Type) -> &Type {
+    let mut ty = ty;
+    while let Type::Alias { ty: inner, .. } = ty {
+        ty = inner;
+    }
+    ty
+}
 
 /// The primitive type of `tag` among `primitives`; `None` for an object's.
 fn primitive_of(primitives: &[(TypeId, Tag)], tag: Tag) -> Option<TypeId> {

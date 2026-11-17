@@ -4925,6 +4925,166 @@ fn each_defect_of_a_narrowed_path_is_found() {
 }
 
 #[test]
+fn each_defect_of_a_narrowed_path_through_a_run_time_key_is_found() {
+    // A narrowed element through the forms of INT-031: an index held by
+    // its name (`#key_n`), and an element of a dispatch by its held key
+    // (`#argument_n`); the path's step is the key's.
+    let array = Type::Array(Box::new(Type::union(vec![Type::Number, Type::Null])));
+    let p = BindingId::Local {
+        name: "p".to_string(),
+        decl_scope: ScopeId(1),
+    };
+    let local = |t: &mut TypedAst, name: &str, ty: Type| {
+        expr(
+            t,
+            TypedExprKind::LocalRef {
+                ident: ident(name),
+                boxed: false,
+            },
+            ty,
+        )
+    };
+    let declare = |t: &mut TypedAst, name: &str, ty: Type, value: ExprId| {
+        stmt(
+            t,
+            TypedStmtKind::Const {
+                name: ident(name),
+                ty,
+                value,
+                doc: None,
+            },
+        )
+    };
+    // `p[p]`'s index: `{ const #key_0 = p; ToString(+#key_0) === #key_0 ?
+    // +#key_0 : NaN }`; or one whose result reads no held key.
+    let by_name_of = |chain: Vec<PathElem>, held_number: bool| {
+        let array = array.clone();
+        let p = p.clone();
+        move |t: &mut TypedAst| {
+            let receiver = local(t, "p", array.clone());
+            let key = local(t, "p", Type::String);
+            let held = declare(t, "#key_0", Type::String, key);
+            let result = if held_number {
+                let cond = expr(t, TypedExprKind::Boolean(true), Type::Boolean);
+                let read = local(t, "#key_0", Type::String);
+                let then_ = expr(
+                    t,
+                    TypedExprKind::Unary {
+                        op: submilli_front_end::UnOp::Pos,
+                        operand: read,
+                    },
+                    Type::Number,
+                );
+                let else_ = expr(t, TypedExprKind::Number(f64::NAN), Type::Number);
+                expr(
+                    t,
+                    TypedExprKind::Ternary { cond, then_, else_ },
+                    Type::Number,
+                )
+            } else {
+                number(t)
+            };
+            let index = expr(
+                t,
+                TypedExprKind::Sequence {
+                    stmts: vec![held],
+                    result,
+                },
+                Type::Number,
+            );
+            let path = ReferencePath {
+                root: p.clone(),
+                chain: chain.clone(),
+            };
+            narrowed_read(
+                t,
+                NarrowedParts {
+                    path: path.clone(),
+                    source_kind: TypedExprKind::IndexAccess { receiver, index },
+                    inner_path: path,
+                    ..narrowed_parts()
+                },
+            )
+        }
+    };
+    let key_of = |binding: BindingId| {
+        vec![PathElem::Key(
+            binding,
+            submilli_front_end::narrowing::KeyKind::Element,
+        )]
+    };
+    let by_name = |chain: Vec<PathElem>| by_name_of(chain, true);
+    assert_eq!(defect_of_value(by_name(key_of(p.clone()))), "valid");
+    let not_its_reference = "a narrowed read's path is not the reference its source reads";
+    assert_eq!(
+        defect_of_value(by_name(key_of(BindingId::Global(name("g"))))),
+        not_its_reference
+    );
+    // An index that reads no held key indexes by no key (review round 2).
+    assert_eq!(
+        defect_of_value(by_name_of(key_of(p.clone()), false)),
+        not_its_reference
+    );
+    // A dispatch's element: `{ const #member_0 = p; const #argument_1 =
+    // 0; } #member_0[#argument_1]`.
+    let dispatched_of = |chain: Vec<PathElem>, by_held: bool| {
+        let array = array.clone();
+        let p = p.clone();
+        move |t: &mut TypedAst| {
+            let receiver = local(t, "p", array.clone());
+            let held = declare(t, "#member_0", array.clone(), receiver);
+            let key = number(t);
+            let argument = declare(t, "#argument_1", Type::Number, key);
+            let viewed = local(t, "#member_0", array.clone());
+            let index = if by_held {
+                local(t, "#argument_1", Type::Number)
+            } else {
+                number(t)
+            };
+            let element = expr(
+                t,
+                TypedExprKind::IndexAccess {
+                    receiver: viewed,
+                    index,
+                },
+                Type::union(vec![Type::Number, Type::Null]),
+            );
+            let path = ReferencePath {
+                root: p.clone(),
+                chain: chain.clone(),
+            };
+            narrowed_read(
+                t,
+                NarrowedParts {
+                    path: path.clone(),
+                    source_kind: TypedExprKind::Sequence {
+                        stmts: vec![held, argument],
+                        result: element,
+                    },
+                    inner_path: path,
+                    ..narrowed_parts()
+                },
+            )
+        }
+    };
+    let index = |n: f64| {
+        vec![PathElem::Index(
+            submilli_front_end::narrowing::LiteralValue::Number(
+                submilli_front_end::types::LiteralF64(n),
+            ),
+        )]
+    };
+    let dispatched = |chain: Vec<PathElem>| dispatched_of(chain, true);
+    assert_eq!(defect_of_value(dispatched(index(1.0))), "valid");
+    assert_eq!(defect_of_value(dispatched(index(2.0))), not_its_reference);
+    // A branch that indexes by no held key (review round 2).
+    assert_eq!(
+        defect_of_value(dispatched_of(index(1.0), false)),
+        not_its_reference
+    );
+}
+
+#[test]
 fn a_narrowed_path_over_a_narrowed_receiver_is_its_receivers_path_and_a_step() {
     // `p.x` read from a narrowed `p`: the receiver's path is the start of
     // the read's (INT-030).
@@ -5124,6 +5284,165 @@ fn each_defect_of_a_dispatch_is_found() {
             )),
             "a cast that is no view of a held receiver",
             "{target:?}"
+        );
+    }
+}
+
+#[test]
+fn each_defect_of_a_run_time_key_is_found() {
+    // A key that is a name runs right after its held receiver, as a
+    // statement of the hold (INT-031): after a held argument, or first,
+    // it is no hold's.
+    let held = |role: &'static str| {
+        move |t: &mut TypedAst| {
+            let value = expr(t, TypedExprKind::String("a".to_string()), Type::String);
+            let declared = stmt(
+                t,
+                TypedStmtKind::Const {
+                    name: ident(role),
+                    ty: Type::String,
+                    value,
+                    doc: None,
+                },
+            );
+            let key = number(t);
+            let run = stmt(t, TypedStmtKind::Expr(key));
+            let result = expr(
+                t,
+                TypedExprKind::LocalRef {
+                    ident: ident(role),
+                    boxed: false,
+                },
+                Type::String,
+            );
+            expr(
+                t,
+                TypedExprKind::Sequence {
+                    stmts: vec![declared, run],
+                    result,
+                },
+                Type::String,
+            )
+        }
+    };
+    assert_eq!(defect_of_value(held("#member_0")), "valid");
+    // One key's statement only: a second is no hold's (review round 5).
+    assert_eq!(
+        defect_of_value(|t| {
+            let value = expr(t, TypedExprKind::String("a".to_string()), Type::String);
+            let declared = stmt(
+                t,
+                TypedStmtKind::Const {
+                    name: ident("#member_0"),
+                    ty: Type::String,
+                    value,
+                    doc: None,
+                },
+            );
+            let first = number(t);
+            let first = stmt(t, TypedStmtKind::Expr(first));
+            let second = number(t);
+            let second = stmt(t, TypedStmtKind::Expr(second));
+            let result = expr(
+                t,
+                TypedExprKind::LocalRef {
+                    ident: ident("#member_0"),
+                    boxed: false,
+                },
+                Type::String,
+            );
+            expr(
+                t,
+                TypedExprKind::Sequence {
+                    stmts: vec![declared, first, second],
+                    result,
+                },
+                Type::String,
+            )
+        }),
+        "a sequence declares no temporary"
+    );
+    assert_eq!(
+        defect_of_value(held("#argument_0")),
+        "a sequence declares no temporary"
+    );
+    // A key held by its name (`#key_n`) is a temporary of its sequence.
+    assert_eq!(
+        defect_of_value(held("#key_0")),
+        "a sequence declares no temporary"
+    );
+    assert_eq!(
+        defect_of_value(|t| held_sequence(t, "#key_0", Type::String, |t, name| {
+            expr(
+                t,
+                TypedExprKind::LocalRef {
+                    ident: ident(name),
+                    boxed: false,
+                },
+                Type::String,
+            )
+        })),
+        "valid"
+    );
+    // The view of an intersection's value as one of its parts (a `Cast`
+    // with no check to the refinement of the intersection by the part),
+    // and of no part.
+    let array = Type::Array(Box::new(Type::Number));
+    let extra = object_of_x(Type::Number);
+    let both = Type::Intersection(vec![array.clone(), extra]);
+    let view = |part: Type, check: Option<Box<Type>>| {
+        let both = both.clone();
+        move |t: &mut TypedAst| {
+            let value = expr(
+                t,
+                TypedExprKind::LocalRef {
+                    ident: ident("p"),
+                    boxed: false,
+                },
+                both.clone(),
+            );
+            let target = Type::Refined {
+                original: Box::new(both.clone()),
+                ty: Box::new(part.clone()),
+            };
+            let receiver = expr(
+                t,
+                TypedExprKind::Cast {
+                    value,
+                    target_ty: target.clone(),
+                    check: check.clone(),
+                },
+                target,
+            );
+            let index = number(t);
+            expr(
+                t,
+                TypedExprKind::IndexAccess { receiver, index },
+                Type::Number,
+            )
+        }
+    };
+    let with_intersection = |value: &dyn Fn(&mut TypedAst) -> ExprId| {
+        let mut typed_ast = tree(|t| {
+            let value = value(t);
+            vec![stmt(t, TypedStmtKind::Expr(value))]
+        });
+        if let Some(function) = typed_ast.functions.first_mut() {
+            if let Some(param) = function.params.first_mut() {
+                param.ty = both.clone();
+            }
+        }
+        defect(&typed_ast)
+    };
+    assert_eq!(with_intersection(&view(array.clone(), None)), "valid");
+    for (part, check) in [
+        (Type::Array(Box::new(Type::String)), None),
+        (array.clone(), Some(Box::new(array))),
+    ] {
+        assert_eq!(
+            with_intersection(&view(part.clone(), check.clone())),
+            "a cast that is no view through a bound",
+            "{part:?}"
         );
     }
 }

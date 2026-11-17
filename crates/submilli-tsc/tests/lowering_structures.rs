@@ -1022,21 +1022,7 @@ fn a_key_of_a_string_literal_type_that_names_a_number_reads_that_element() {
             TypedExprKind::Number(_)
         ));
     }
-    // A key of another string type is read by name in JavaScript, which
-    // an array's element is not (INT-031).
-    assert_eq!(
-        messages(
-            "function g(xs: number[], k: `${number}`): number { return xs[k]; }\nfunction main(): number { return g([1], \"0\"); }"
-        ),
-        // (The checker writes the template type in backquotes.)
-        [not_lowered("an element index of type ``${number}``")]
-    );
-    assert_eq!(
-        messages(
-            "function g(xs: number[], k: \"0\" | \"1\"): number { return xs[k]; }\nfunction main(): number { return g([1, 2], \"1\"); }"
-        ),
-        [not_lowered("an element index of type `\"0\" | \"1\"`")]
-    );
+    // A key of another string type is INT-031's (`lowering_keys`).
 }
 
 #[test]
@@ -1350,20 +1336,13 @@ fn a_dispatch_reads_the_scripts_interface_by_name_and_calls_its_function_propert
 #[test]
 fn what_int_030_leaves_of_members_is_refused_for_its_owner() {
     // A field's function of an optional or a type parameter binds its
-    // arguments as INT-021 does; an element of an array by a key that is
-    // no literal naming a member is INT-031's (a key of another string
-    // type); a write of the script's interface's method is
-    // INT-021's (D-246).
+    // arguments as INT-021 does; a write of the script's interface's
+    // method is INT-021's (D-246).
     let cases = [
         (
             "function f(o: { g: (n?: number) => number }): number { return o.g(); }\n\
              function main(): number { return 0; }",
             "a call of the property `g` of type `(n?: number | undefined) => number`",
-        ),
-        (
-            "function key(): \"length\" { return \"length\"; }\n\
-             function main(): number { const xs = [1]; xs[key()] = 0; return 0; }",
-            "an element index of type `\"length\"`",
         ),
         (
             "interface I { m(): number }\n\
@@ -1401,8 +1380,7 @@ fn a_field_of_an_object_type_a_primitive_is_a_value_of_is_dispatched() {
 fn a_method_of_the_scripts_interface_a_primitive_is_a_value_of_is_dispatched() {
     // `"ab"` is a value of `HasUpper` (D-234): the call is a dispatch, the
     // string's method through `String`, an object's through the
-    // interface's vtable (INT-030). A key that is no literal naming a
-    // member of a string is INT-031's (a key of another string type).
+    // interface's vtable (INT-030).
     let typed_ast = lowered(
         "interface HasUpper { toUpperCase(): string }\n\
          function up(o: HasUpper): string { return o.toUpperCase(); }\n\
@@ -1422,13 +1400,6 @@ fn a_method_of_the_scripts_interface_a_primitive_is_a_value_of_is_dispatched() {
     assert!(
         called.iter().any(|iface| iface.ends_with("#HasUpper")),
         "{called:?}"
-    );
-    assert_eq!(
-        messages(
-            "function key(): \"length\" { return \"length\"; }\n\
-             function main(): number { return \"abc\"[key()]; }"
-        ),
-        [not_lowered("an element index of type `\"length\"`")]
     );
 }
 
@@ -1746,9 +1717,9 @@ fn a_narrowed_path_whose_root_was_refused_reports_the_roots_error_alone() {
 #[test]
 fn a_literal_key_reads_a_member_as_its_property_access_does() {
     // `x["v"]` of a union and `x["extra"]` of an intersection are read
-    // as `x.v` and `x.extra` are (INT-030, review round 5); what the dot
-    // form refuses, the key does by the same name, and an element by a key
-    // that is no literal of a union or an intersection is INT-031's.
+    // as `x.v` and `x.extra` are (INT-030, review round 5); an element by
+    // a key that is no literal of a union or an intersection is INT-031's
+    // (`lowering_keys`).
     for source in [
         "type X = { v: number; k: \"a\" } | { v: string; k: \"b\" };\nfunction f(x: X): number { const v = x[\"v\"]; return typeof v === \"number\" ? v : v.length; }\nfunction main(): number { return f({ v: 4, k: \"a\" }); }",
         "interface I { v: number; i: number }\ninterface J { v: number; j: string }\nfunction f(x: I | J): number { return x[\"v\"] + x.v; }\nfunction main(): number { return f({ v: 4, i: 1 }); }",
@@ -1758,24 +1729,6 @@ fn a_literal_key_reads_a_member_as_its_property_access_does() {
         "function r(x: Record<string, number> | { v: number }): number { return x[\"v\"] + x.v; }\nfunction main(): number { return 0; }",
     ] {
         assert_eq!(messages(source), Vec::<String>::new(), "{source}");
-    }
-    for (source, construct) in [
-        (
-            "function f(x: string[] & { extra: number }, k: \"extra\"): number { return x[k]; }\nfunction main(): number { return 0; }",
-            "the element `x[k]` of an intersection of types",
-        ),
-        // A member of an intersection's built-in part is read through the
-        // part's view, INT-031's.
-        (
-            "function f(x: string[] & { extra: number }): number { return x.length + x[\"length\"]; }\nfunction main(): number { return 0; }",
-            "the member `x.length` of an intersection of types",
-        ),
-        (
-            "function f(x: string | string[], i: number): string { return x[i]; }\nfunction main(): number { return 0; }",
-            "the element `x[i]` of a union of types",
-        ),
-    ] {
-        assert_eq!(messages(source), [not_lowered(construct)], "{source}");
     }
 }
 
@@ -1879,8 +1832,7 @@ fn a_primitive_that_has_no_such_property_reads_undefined() {
     // A string is a value of `{ foo?: number; length: number }` (D-234),
     // and has no `foo`: its group gives `undefined`, viewing nothing; the
     // objects' read the field by name (INT-030, review round 7). A union of
-    // function types in a field is called as INT-021 calls it, and an
-    // element of a union value by its number is INT-031's.
+    // function types in a field is called as INT-021 calls it.
     let typed_ast = lowered(
         "type W = { foo?: number; length: number };\n\
          function f(w: W): number { const v = w.foo; return v === undefined ? w.length : v; }\n\
@@ -1908,22 +1860,14 @@ fn a_primitive_that_has_no_such_property_reads_undefined() {
         .filter(|k| matches!(k, TypedExprKind::Cast { check: None, .. }))
         .count();
     assert_eq!(views, 3);
-    for (source, construct) in [
-        (
-            "type O = { toUpperCase: (() => string) | (() => number) };\nfunction f(x: string | O): string | number { return x.toUpperCase(); }\nfunction main(): number { return 0; }",
-            "a call of the property `toUpperCase` of type `(() => string) | (() => string) | (() => number)`",
+    assert_eq!(
+        messages(
+            "type O = { toUpperCase: (() => string) | (() => number) };\nfunction f(x: string | O): string | number { return x.toUpperCase(); }\nfunction main(): number { return 0; }"
         ),
-        (
-            "function f(x: string | [string]): string { return x[0]; }\nfunction main(): number { return 0; }",
-            "the element `x[0]` of a union of types",
-        ),
-        (
-            "function g(t: [number] | [number, string]): number { return t[0]; }\nfunction main(): number { return 0; }",
-            "the element `t[0]` of a union of types",
-        ),
-    ] {
-        assert_eq!(messages(source), [not_lowered(construct)], "{source}");
-    }
+        [not_lowered(
+            "a call of the property `toUpperCase` of type `(() => string) | (() => string) | (() => number)`"
+        )]
+    );
 }
 
 #[test]
@@ -2114,7 +2058,7 @@ fn a_parenthesized_literal_key_names_its_member_as_a_literal_does() {
 }
 
 #[test]
-fn a_key_that_is_a_name_is_evaluated_or_refused_for_its_owner() {
+fn a_key_that_is_a_name_is_evaluated_after_its_receiver() {
     // A key that is an entity name of one literal type (`o[K]`) is a read,
     // which throws `ReferenceError` before the constant's initialization:
     // where the member is an element by name (an object type's, the
@@ -2141,42 +2085,8 @@ fn a_key_that_is_a_name_is_evaluated_or_refused_for_its_owner() {
         k,
         TypedExprKind::FieldAccess { name, .. } if name.name == "a"
     )));
-    // Where the member is read or written by name, the key would not be
-    // evaluated: refused for INT-031, which holds the receiver while the
-    // key runs; an array's, a string's or a `Uint8Array`'s member by such
-    // a key is INT-031's element index.
-    for (source, construct) in [
-        (
-            "const Z = \"size\";\nfunction f(s: Set<string>): number { return s[Z]; }\nfunction main(): number { return 0; }",
-            "the member `s[Z]` by a key that is a name",
-        ),
-        (
-            "enum E { S = \"size\" }\nfunction f(m: Map<string, number>): number { return m[E.S]; }\nfunction main(): number { return 0; }",
-            "the member `m[E.S]` by a key that is a name",
-        ),
-        (
-            "const K = \"message\";\nfunction w(e: Error): number { e[K] = \"x\"; return 0; }\nfunction main(): number { return 0; }",
-            "the member `e[K]` by a key that is a name",
-        ),
-        (
-            "const K = \"length\";\nfunction f(u: Uint8Array): number { return u[K]; }\nfunction main(): number { return 0; }",
-            "an element index of type `\"length\"`",
-        ),
-        (
-            "const K = \"length\";\nfunction f(xs: number[]): number { return xs[K]; }\nfunction main(): number { return 0; }",
-            "an element index of type `\"length\"`",
-        ),
-        (
-            "const K = \"length\";\nfunction w(xs: number[]): number { xs[K] = 1; return 0; }\nfunction main(): number { return 0; }",
-            "an element index of type `\"length\"`",
-        ),
-        (
-            "const K = \"length\";\nfunction f(s: string): number { return s[K]; }\nfunction main(): number { return 0; }",
-            "an element index of type `\"length\"`",
-        ),
-    ] {
-        assert_eq!(messages(source), vec![not_lowered(construct)], "{source}");
-    }
+    // Where the member is read or written by name, the receiver is held
+    // while the key runs (INT-031, `lowering_keys`).
 }
 
 #[test]

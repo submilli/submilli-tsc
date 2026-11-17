@@ -1235,11 +1235,13 @@ impl<'t> Validator<'t> {
                     }
                 } else {
                     // The refinement of the value's own type, a type
-                    // parameter, by its bound.
+                    // parameter, by its bound; or of an intersection by one
+                    // of its parts (INT-031).
                     let viewed = &viewed.ty;
+                    let of_viewed = matches!(target_ty, Type::Refined { original, .. } if **original == *viewed);
                     if check.is_some()
-                        || !matches!(viewed, Type::TypeVar(_))
-                        || !matches!(target_ty, Type::Refined { original, .. } if **original == *viewed)
+                        || !of_viewed
+                        || !(matches!(viewed, Type::TypeVar(_)) || views_part(viewed, target_ty))
                         || *target_ty != expression.ty
                     {
                         return Err(invalid("a cast that is no view through a bound"));
@@ -1604,9 +1606,19 @@ impl<'t> Validator<'t> {
     /// INT-030): each a `Const` of a name that begins with `#`, which no
     /// source name does, declared in the innermost scope.
     fn held_values(&mut self, stmts: &[StmtId]) -> Result<(), CompilerFailure> {
+        let mut after_receiver = false;
         for stmt in stmts {
             once(&mut self.seen_stmts, stmt.0)?;
             let statement = self.typed_ast.try_stmt(*stmt).map_err(arena)?;
+            // A key that is a name, run right after the held receiver it
+            // names (`dispatch`'s `held_key`, INT-031).
+            if let TypedStmtKind::Expr(read) = &statement.kind {
+                if !std::mem::take(&mut after_receiver) {
+                    return Err(invalid("a sequence declares no temporary"));
+                }
+                self.expression(*read, None)?;
+                continue;
+            }
             let TypedStmtKind::Const {
                 name, ty, value, ..
             } = &statement.kind
@@ -1621,6 +1633,7 @@ impl<'t> Validator<'t> {
             if self.temporaries.insert(&name.name, ty).is_some() {
                 return Err(invalid("a temporary is declared twice"));
             }
+            after_receiver = is_held_receiver(&name.name);
             self.shaped(ty, "a declaration's type has no shape")?;
             self.type_parameters_in_scope(ty)?;
             self.expression(*value, None)?;
@@ -1651,6 +1664,23 @@ impl<'t> Validator<'t> {
                     _ => return Ok(false),
                 },
                 (TypedExprKind::EffectThen { effect, .. }, PathElem::Key(..)) => id = *effect,
+                // A key held by its name (`keyed`'s `#key_n`, INT-031), whose
+                // index is the held key's number: the key its declaration
+                // holds.
+                (TypedExprKind::Sequence { stmts, result }, _) => {
+                    let [held] = stmts.as_slice() else {
+                        return Ok(false);
+                    };
+                    match &self.typed_ast.try_stmt(*held).map_err(arena)?.kind {
+                        TypedStmtKind::Const { name, value, .. }
+                            if is_role(&name.name, super::dispatch::KEY_TEMPORARY)
+                                && self.indexes_by_held_key(*result, &name.name)? =>
+                        {
+                            id = *value;
+                        }
+                        _ => return Ok(false),
+                    }
+                }
                 (_, PathElem::Index(LiteralValue::Number(number))) => {
                     // A string that is the number's name is the same key
                     // (`r["1"]` of a value read by name, TypeScript's
@@ -1702,20 +1732,109 @@ impl<'t> Validator<'t> {
         }
     }
 
-    /// The name of the member a dispatch's chain `id` reads: its last
-    /// branch's (each `Ternary`'s `else` down the chain), a loop.
-    fn dispatched_name(&self, id: ExprId) -> Result<Option<String>, CompilerFailure> {
+    /// Whether `result`, a `#key_n` sequence's, is the index of the key its
+    /// temporary `name` holds: `ToString(+name) === name ? +name : NaN`'s
+    /// number (`keyed`).
+    fn indexes_by_held_key(&self, result: ExprId, name: &str) -> Result<bool, CompilerFailure> {
+        let TypedExprKind::Ternary { then_, .. } =
+            &self.typed_ast.try_expr(result).map_err(arena)?.kind
+        else {
+            return Ok(false);
+        };
+        let TypedExprKind::Unary {
+            op: submilli_front_end::UnOp::Pos,
+            operand,
+        } = &self.typed_ast.try_expr(*then_).map_err(arena)?.kind
+        else {
+            return Ok(false);
+        };
+        Ok(matches!(
+            &self.typed_ast.try_expr(*operand).map_err(arena)?.kind,
+            TypedExprKind::LocalRef { ident, .. } if ident.name == name
+        ))
+    }
+
+    /// Whether the index `index` of a dispatched element reads the held key
+    /// `name`: the temporary, its name (`ToString`), or its number by its
+    /// name (a `#key_n` sequence that holds it).
+    fn reads_held(&self, index: ExprId, name: &str) -> Result<bool, CompilerFailure> {
+        let mut id = index;
+        loop {
+            match &self.typed_ast.try_expr(id).map_err(arena)?.kind {
+                TypedExprKind::LocalRef { ident, .. } => return Ok(ident.name == name),
+                TypedExprKind::IntrinsicCall {
+                    kind: Intrinsic::ToString,
+                    args,
+                } => match args.as_slice() {
+                    [arg] => id = *arg,
+                    _ => return Ok(false),
+                },
+                TypedExprKind::Sequence { stmts, .. } => {
+                    let [held] = stmts.as_slice() else {
+                        return Ok(false);
+                    };
+                    let TypedStmtKind::Const { value, .. } =
+                        &self.typed_ast.try_stmt(*held).map_err(arena)?.kind
+                    else {
+                        return Ok(false);
+                    };
+                    id = *value;
+                }
+                _ => return Ok(false),
+            }
+        }
+    }
+
+    /// What a dispatch's chain `id` reads: its last branch's (each
+    /// `Ternary`'s `else` down the chain), a loop.
+    fn dispatched_read(&self, id: ExprId) -> Result<Dispatched, CompilerFailure> {
         let mut id = id;
         loop {
             match &self.typed_ast.try_expr(id).map_err(arena)?.kind {
                 TypedExprKind::Ternary { else_, .. } => id = *else_,
                 TypedExprKind::FieldAccess { name, .. }
                 | TypedExprKind::InterfacePropertyAccess { name, .. } => {
-                    return Ok(Some(name.name.clone()));
+                    return Ok(Dispatched::Member(name.name.clone()));
                 }
-                _ => return Ok(None),
+                TypedExprKind::IndexAccess { index, .. } => {
+                    return Ok(Dispatched::Element(*index));
+                }
+                _ => return Ok(Dispatched::Other),
             }
         }
+    }
+
+    /// The value `stmts` and `result` of a sequence hold, where they are a
+    /// receiver held while its key runs (`dispatch`'s `held_key`,
+    /// INT-031): a held receiver's declaration, the key's statement, and
+    /// the read of the held receiver.
+    fn held_for_key(
+        &self,
+        stmts: &[StmtId],
+        result: ExprId,
+    ) -> Result<Option<ExprId>, CompilerFailure> {
+        let [held, key] = stmts else {
+            return Ok(None);
+        };
+        let TypedStmtKind::Const { name, value, .. } =
+            &self.typed_ast.try_stmt(*held).map_err(arena)?.kind
+        else {
+            return Ok(None);
+        };
+        if !is_held_receiver(&name.name)
+            || !matches!(
+                self.typed_ast.try_stmt(*key).map_err(arena)?.kind,
+                TypedStmtKind::Expr(_)
+            )
+        {
+            return Ok(None);
+        }
+        Ok(
+            match &self.typed_ast.try_expr(result).map_err(arena)?.kind {
+                TypedExprKind::LocalRef { ident, .. } if ident.name == name.name => Some(*value),
+                _ => None,
+            },
+        )
     }
 
     /// Whether the read `id` reads the reference `path` (INT-006,
@@ -1730,6 +1849,11 @@ impl<'t> Validator<'t> {
         loop {
             let read = self.typed_ast.try_expr(id).map_err(arena)?;
             let step = rest.checked_sub(1).and_then(|last| path.chain.get(last));
+            // A receiver held while its key runs (`held_key`, INT-031).
+            let held = match &read.kind {
+                TypedExprKind::Sequence { stmts, result } => self.held_for_key(stmts, *result)?,
+                _ => None,
+            };
             match (&read.kind, step) {
                 (TypedExprKind::Cast { value, .. } | TypedExprKind::NonNullAssert { value }, _) => {
                     id = *value
@@ -1760,19 +1884,46 @@ impl<'t> Validator<'t> {
                     rest = rest.saturating_sub(1);
                     id = *receiver;
                 }
+                // A receiver held while its key runs (`held_key`,
+                // INT-031): the held value, at the same step.
+                (TypedExprKind::Sequence { .. }, _) if held.is_some() => {
+                    if let Some(value) = held {
+                        id = value;
+                    }
+                }
                 // A read decided by the value (`dispatch`): the member of
-                // the receiver it holds first.
+                // the receiver it holds first, or its element by the key it
+                // holds next (`keyed`, INT-031).
                 // (A number's step is the field of its name, `x[0]`'s.)
-                (
-                    TypedExprKind::Sequence { stmts, result },
-                    Some(step @ (PathElem::Field(_) | PathElem::Index(LiteralValue::Number(_)))),
-                ) => {
-                    let field = match step {
-                        PathElem::Field(field) => field.clone(),
-                        PathElem::Index(LiteralValue::Number(number)) => number_name(number.0),
-                        _ => return Ok(false),
+                (TypedExprKind::Sequence { stmts, result }, Some(step)) => {
+                    let named = match step {
+                        PathElem::Field(field) => Some(field.clone()),
+                        PathElem::Index(LiteralValue::Number(number)) => {
+                            Some(number_name(number.0))
+                        }
+                        PathElem::Index(_) | PathElem::Key(..) => None,
                     };
-                    if self.dispatched_name(*result)?.as_deref() != Some(field.as_str()) {
+                    let reads = match self.dispatched_read(*result)? {
+                        Dispatched::Member(name) => named.as_deref() == Some(name.as_str()),
+                        Dispatched::Element(index) => match stmts.get(1) {
+                            Some(key) => {
+                                match &self.typed_ast.try_stmt(*key).map_err(arena)?.kind {
+                                    TypedStmtKind::Const { name, value, .. }
+                                        if is_role(
+                                            &name.name,
+                                            super::dispatch::ARGUMENT_TEMPORARY,
+                                        ) && self.reads_held(index, &name.name)? =>
+                                    {
+                                        self.index_reads_step(*value, step)?
+                                    }
+                                    _ => false,
+                                }
+                            }
+                            None => false,
+                        },
+                        Dispatched::Other => false,
+                    };
+                    if !reads {
                         return Ok(false);
                     }
                     let held = match stmts.first() {
@@ -2053,6 +2204,32 @@ fn arena(error: submilli_front_end::arena::ArenaError) -> CompilerFailure {
     error.into_compiler_failure(CompilerStage::Infer)
 }
 
+/// Whether `target` views a value of `whole`, an intersection of no
+/// primitive, as one of its parts: the refinement of `whole` by a part.
+fn views_part(whole: &Type, target: &Type) -> bool {
+    let Type::Refined { original, ty } = target else {
+        return false;
+    };
+    let mut intersection = &**original;
+    while let Type::Alias { ty: inner, .. } | Type::Readonly(inner) = intersection {
+        intersection = inner;
+    }
+    **original == *whole
+        && matches!(whole.peel(), Type::Intersection(_))
+        && matches!(intersection, Type::Intersection(parts) if parts.contains(&**ty))
+}
+
+/// What a dispatch's chain reads (`dispatched_read`).
+enum Dispatched {
+    /// A member, by its name.
+    Member(String),
+    /// An element, by the key the dispatch holds (`keyed`): the last
+    /// branch's index.
+    Element(ExprId),
+    /// Anything else, which reads no path.
+    Other,
+}
+
 /// Whether `part`, the view of a dispatch's held receiver of the type
 /// `whole`, is a type the receiver holds: each member of `part` (a union's
 /// members, or the type itself, without aliases' labels) a member of
@@ -2093,6 +2270,10 @@ fn holds(whole: &Type, part: &Type) -> bool {
     if let Type::Refined { original, ty } = part {
         if **original != *whole && !contained(original) {
             return false;
+        }
+        // A part of a held intersection's (INT-031).
+        if views_part(original, part) {
+            return true;
         }
         // A refinement of a type parameter's values is to its bound's
         // view, which the validator does not know; another's is to types
@@ -2165,13 +2346,17 @@ fn is_temporary(name: &str) -> bool {
         super::dispatch::MEMBER_TEMPORARY,
         super::dispatch::CALLEE_TEMPORARY,
         super::dispatch::ARGUMENT_TEMPORARY,
+        super::dispatch::KEY_TEMPORARY,
     ]
     .iter()
-    .any(|role| {
-        name.strip_prefix('#')
-            .and_then(|rest| rest.strip_prefix(role))
-            .is_some_and(|rest| rest.starts_with('_'))
-    })
+    .any(|role| is_role(name, role))
+}
+
+/// Whether `name` is a temporary of the role `role` (`#<role>_<n>`).
+fn is_role(name: &str, role: &str) -> bool {
+    name.strip_prefix('#')
+        .and_then(|rest| rest.strip_prefix(role))
+        .is_some_and(|rest| rest.starts_with('_'))
 }
 
 /// Whether `name` is a dispatched call's held argument (`#argument_<n>`).

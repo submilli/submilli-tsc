@@ -534,6 +534,130 @@ fn nested_in_key(k: usize) -> String {
     )
 }
 
+/// `xs[L]` with `L = "length"` below `k` additions: the read, the held
+/// receiver's `Sequence`, its statements and the receiver and the key,
+/// `k + 6` levels (INT-031).
+fn nested_held_key(k: usize) -> String {
+    nested_after(
+        "function f(xs: number[]): number",
+        "  const L = \"length\";\n",
+        k,
+        "xs[L]",
+        "f([1, 2, 3, 4, 5, 6, 7])",
+        "7",
+    )
+}
+
+/// `id(xs)[L]` below `k` additions: the receiver's call is a level deeper
+/// than the key, so its argument, held two levels below the hold, is the
+/// tree's deepest, `k + 7` levels (INT-031).
+fn nested_held_call_receiver(k: usize) -> String {
+    format!(
+        "// result: 7\nfunction id(a: number[]): number[] {{\n  return a;\n}}\n{}",
+        nested_after(
+            "function f(xs: number[]): number",
+            "  const L = \"length\";\n",
+            k,
+            "id(xs)[L]",
+            "f([1, 2, 3, 4, 5, 6, 7])",
+            "7"
+        )
+        .split_once('\n')
+        .map_or("", |(_, rest)| rest)
+    )
+}
+
+/// `x[K]` of a `string | string[]`, `K = "length"`, below `k` additions:
+/// a dispatch whose held receiver is followed by the key, `k + 7` levels
+/// (INT-031).
+fn nested_dispatched_held_key(k: usize) -> String {
+    nested_after(
+        "function f(x: string | string[]): number",
+        "  const K = \"length\";\n",
+        k,
+        "x[K]",
+        "f(\"abcdefg\")",
+        "7",
+    )
+}
+
+/// `id(xs, <k additions>)[L] = 1`, `L = "length"`: a write whose receiver,
+/// held after it is built for its key, is deeper than the key (INT-031,
+/// review round 4).
+fn nested_held_written_receiver(k: usize) -> String {
+    format!(
+        "// result: 1\nfunction id(a: number[], n: number): number[] {{\n  return a;\n}}\nfunction f(xs: number[]): number {{\n  const L = \"length\";\n  id(xs, {}0{})[L] = 1;\n  return xs.length;\n}}\nfunction main(): number {{\n  return f([1, 2, 3]);\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+/// `id(x, <k additions>)[K]` of a `number[] & { extra?: number }`, `K =
+/// "extra"`: a read by name whose receiver, held after it is built for
+/// its key, is deeper than the key (INT-031, review round 4).
+fn nested_held_read_receiver(k: usize) -> String {
+    format!(
+        "// result: 0\ntype X = number[] & {{ extra?: number }};\nfunction id(a: X, n: number): X {{\n  return a;\n}}\nfunction f(x: X): number | undefined {{\n  const K = \"extra\";\n  return id(x, {}0{})[K];\n}}\nfunction main(): number {{\n  return 0;\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+/// `x[k].length` of a `string | string[]` by a `k: `${number}``, below `k`
+/// additions: a dispatched element whose index is the held key by its
+/// name, `k + 12` levels (INT-031, review round 7).
+fn nested_dispatched_key_index(k: usize) -> String {
+    nested_after(
+        "function f(x: string | string[], i: `${number}`): number",
+        "",
+        k,
+        "x[i].length",
+        "f([\"abcdefg\"], \"0\")",
+        "7",
+    )
+}
+
+/// `xs[k]` with `k: `${number}`` below `k` additions: the read, the key's
+/// `Sequence`, its `Ternary`, the test, the name, the number and the held
+/// key's read, `k + 9` levels (INT-031).
+fn nested_key_index(k: usize) -> String {
+    nested_after(
+        "function f(xs: number[], k: `${number}`): number",
+        "",
+        k,
+        "xs[k]",
+        "f([7], \"0\")",
+        "7",
+    )
+}
+
+/// `x[i].length` of a `string | string[]` below `k` additions: the read,
+/// the `Sequence`, its `Ternary`, a branch's element, its view and the
+/// temporary's read, `k + 8` levels (INT-031).
+fn nested_dispatched_element(k: usize) -> String {
+    nested_after(
+        "function f(x: string | string[], i: number): number",
+        "",
+        k,
+        "x[i].length",
+        "f([\"abcdefg\"], 0)",
+        "7",
+    )
+}
+
+/// `x.length` of a `number[] & { extra?: number }` below `k` additions:
+/// the read, the part's view and the receiver, `k + 5` levels (INT-031).
+fn nested_part_view(k: usize) -> String {
+    nested_after(
+        "function f(x: number[] & { extra?: number }): number",
+        "",
+        k,
+        "x.length",
+        "f([1, 2, 3, 4, 5, 6, 7])",
+        "7",
+    )
+}
+
 /// What `source` gives past a bound: ours, each error printed.
 fn refused(source: &str) -> Vec<String> {
     let parsed = TscFrontEnd.parse_script(source.to_string(), contract::FileId(0));
@@ -568,7 +692,7 @@ const TYPE_DEPTH: &str = "Limit: type nesting exceeds the compiler limit of 512 
 
 #[test]
 fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
-    let limits: [Limit<'_>; 38] = [
+    let limits: [Limit<'_>; 46] = [
         ("typed height, left-deep", left_chain, 1022, TYPED_HEIGHT),
         (
             "typed height, right-nested",
@@ -758,6 +882,54 @@ fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
             TYPED_HEIGHT,
         ),
         ("typed height, an `in`", nested_in_key, 1018, TYPED_HEIGHT),
+        (
+            "typed height, a key held after its receiver",
+            nested_held_key,
+            1018,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a held receiver deeper than its key",
+            nested_held_call_receiver,
+            1017,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a key held in a dispatch",
+            nested_dispatched_held_key,
+            1017,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a written receiver held for its key",
+            nested_held_written_receiver,
+            1018,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, an element decided by the value by a key's name",
+            nested_dispatched_key_index,
+            1012,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a key's index by its name",
+            nested_key_index,
+            1015,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, an element decided by the value",
+            nested_dispatched_element,
+            1016,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a part's view",
+            nested_part_view,
+            1019,
+            TYPED_HEIGHT,
+        ),
         ("type nodes, shared", typeof_chain, 9, TYPE_NODES),
         ("type nodes, exactly", exact_type_nodes, 253, TYPE_NODES),
         ("type depth", returned_function_types, 511, TYPE_DEPTH),
@@ -1317,4 +1489,45 @@ fn a_callers_types_past_the_back_ends_limits_are_the_back_ends() {
         failures
     });
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+#[test]
+fn past_a_held_keys_bound_every_height_is_ours_the_limit() {
+    // A read that fails at a level before it takes its held key gives its
+    // own limit, not a refusal (INT-031, review round 1): each height past
+    // the bound, not only the first.
+    let failures = on_big_stack(|| {
+        let mut failures = Vec::new();
+        for k in 1018..=1022 {
+            let errors = refused(&nested_dispatched_held_key(k));
+            if !is_only(&errors, TYPED_HEIGHT) {
+                failures.push(format!("{k}: {errors:?}"));
+            }
+        }
+        failures
+    });
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+fn a_read_by_name_held_for_its_key_is_ours_at_its_bound() {
+    // The read of an intersection's object field by a key that is a name,
+    // its receiver held after it is built (the back end's by-name read of
+    // an array's field is SUB-2357's, so the bound is checked on our
+    // side: our tree at the bound, our limit past it; review round 4).
+    let failures = on_big_stack(|| {
+        let mut failures = Vec::new();
+        let at = refused(&nested_held_read_receiver(1017));
+        if !matches!(at.as_slice(), [only] if only == "Ok([])") {
+            failures.push(format!("1017: {at:?}"));
+        }
+        for k in 1018..=1020 {
+            let errors = refused(&nested_held_read_receiver(k));
+            if !is_only(&errors, TYPED_HEIGHT) {
+                failures.push(format!("{k}: {errors:?}"));
+            }
+        }
+        failures
+    });
+    assert!(failures.is_empty(), "{failures:#?}");
 }

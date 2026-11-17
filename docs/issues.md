@@ -2086,8 +2086,10 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Here: STC0025 "a `__proto__` property" (`lowering/literals.rs`): the
   contract has no prototype, and an own field `__proto__` would print as
   one. A computed `["__proto__"]` is an own property, and lowers.
-- Owner: INT-031 (D-247; INT-030 until then), which decides between a contract proposal (a literal
-  with a prototype) and a recorded refusal.
+- Owner: PRF-009 (row `prototype-mutation`, O-85, the operator's Reject;
+  D-262). INT-031 decided it: the operator's row holds the construct, so
+  it needs no contract proposal; the lowering's refusal is that row's
+  until PRF-009 builds its rule, which reports it beside the checker.
 
 ## I-150 — Upstream note: an index write at an array's length throws
 
@@ -2176,6 +2178,10 @@ fixes an entry removes it in the same change. IDs are never reused.
   row `union-built-in-field` (§12); parity scripts
   `tests/lowering/230_union_of_built_in_values.ts` and
   `244_built_in_value_at_a_bound.ts` and `250_built_in_element_by_name_in_a_union.ts`, in the ledger.
+- Also (INT-031, review round 7): `x.length` of a `(number[] & { e?:
+  number }) | string[]`, read by name as objects of two readings are
+  (an intersection's part beside another array), parity
+  `282_union_with_an_intersection_part.ts`, in the ledger.
 
 ## I-155 — Upstream note: writing a built-in array's method gives a module that does not load
 
@@ -2394,10 +2400,14 @@ INT-030.
   that is a name of an object type's or the script interface's element
   (`o[K]`) lowers: the element by name, the key evaluated (parity 265,
   266).
-- Owner: INT-031. Its view of an intersection's built-in part takes the
-  calls and the primitive's part. Its run-time keys hold the receiver in
-  a temporary while the key runs, then read the member by name. Pick up
-  with INT-031.
+- Done by INT-031 (D-262): a key of one literal type that is no literal
+  runs after its held receiver, the member read or written by name
+  (parity 268 to 270); the script interface part's method is called
+  through the part's view, its field's function by name (parity 274,
+  tree-level for `x.m()`: no array holds a method in the back end); the
+  field of a primitive's other part (`x.a` of a `string & I`) is refused
+  as a branded primitive's brand, as its object-type form (row
+  `intersections`, O-50).
 
 ## I-166 — The workspace's tests in a debug build: stack overflows and time bounds
 
@@ -2429,3 +2439,146 @@ INT-030.
 - Owner: HRD-002, with I-071. Measure the bounds in a debug build too,
   or state that the tests hold for release only and gate debug runs
   accordingly.
+
+## I-167 — An element of an array, a tuple or a string by a key that may name a member
+
+- Program: `function f(xs: number[], k: "length" | 0): number { return
+  xs[k]; }` (found by INT-031, 2026-11-16).
+- TypeScript: accepted (`number`); JavaScript reads the property of the
+  key's name: `xs.length` for `"length"`, the element for `0`.
+- Ours: STC0025 "an element index of type `"length" | 0`". The index of
+  an element by a key of a string type is its number (`keyed`, D-262),
+  which a key that names a member has none of; reading it needs a test of
+  the key's value before the read (`k === "length" ? xs.length : …`).
+- Owner: INT-033 (D-263): it needs only a test of the key's value with
+  forms the contract has (`===`, `Ternary`, a member read by name), and
+  every route by index (the array's, a union's, an intersection part's)
+  refuses it alike since INT-031's review round 1.
+
+## I-168 — An element of a union whose objects read elements in two ways
+
+- Programs: `function f(x: number[] | Uint8Array): void { x[0] = 1; }`,
+  `x[0]` of a `string[] | RegExpMatchArray` (found by INT-031, 2026-11-16;
+  INT-031's row named the first).
+- TypeScript: accepted; JavaScript writes and reads the element of
+  whatever the value is.
+- Ours: STC0025 "the element `x[0]` of a union of types". The contract
+  has no form for it: `IndexAccess` on a union is defined for a union of
+  arrays and tuples (`is_array_like_union`) and for a receiver read by
+  name (`indexes_by_name`), and `typeof`, its only run-time test of a
+  value's type (D-248), gives `"object"` for both values. A test of the
+  value's interface (`Array.isArray`, a type guard INT-021 lowers, or the
+  run-time test INT-024 proposes, I-067) tells them apart. The same
+  refusal covers objects read by index beside objects read by name:
+  `x[i]` and `x[0]` of a `string[] | { [k: number]: string }`, `x[i]` of
+  a `[string] | { 0: string }`, the write `x[0] = 3` of a `[number] | {
+  0: number }`.
+- Owner: INT-024 (D-262), with I-067's test of a value's interface. Pick
+  up there.
+
+## I-169 — An element of a union whose member is an intersection with an array part
+
+- Programs: `function f(x: (number[] & { extra?: number }) | string):
+  number | string { return x[0]; }`, and `x[i]` of a `(number[] & {
+  extra?: number }) | number[]` (found by INT-031's review, round 1,
+  2026-11-16).
+- TypeScript: accepted; JavaScript reads the element of whatever the
+  value is (both members of the second are arrays at run time).
+- Ours: STC0025 "the element `x[0]` of a union of types": `keyed`'s
+  groups read a member by its kind, and an intersection has none of its
+  own; its element is its indexed part's, through the part's view
+  (`lower_part_element`), which a group of a union would need too. The
+  dot form (`x.length`) lowers (parity 274).
+- Owner: INT-033 (D-263). Pick up there.
+
+## I-170 — A member of a branded primitive's other part
+
+- Programs: `interface I { a: number } function f(x: string & I): number
+  { return x.a; }` (INT-031's row named it), and INT-030's `b.__brand` of
+  a `string & { __brand: "id" }`.
+- TypeScript: accepted (with the feature `intersections` on, row
+  `intersections`, O-50); JavaScript reads the primitive's property of
+  that name, `undefined`, where TypeScript's type is `number`.
+- Ours: STC0025 "the member `x.a` of a branded primitive's brand".
+- Owner: INT-033 (D-263): lower it as JavaScript reads it (the
+  primitive's property, `undefined` where its apparent type has none,
+  INT-030's `Reading::Absent`), with a `Proposed` row of §7 for the type
+  TypeScript gives a value no primitive has.
+
+## I-171 — Upstream note: a regex match array's fields read by name through a type parameter
+
+- Program: `function get<O, K extends keyof O>(o: O, k: K): O[K] { return
+  o[k]; }` with `get(m, "index")` and `get(m, "input")` of `m =
+  "ab".match(new RegExp("b"))` (found by INT-031's review, round 1,
+  2026-11-16, through upstream's back end at `3f7ba121`; our tree is
+  `IndexAccess { receiver: o, index: ToString(k) }` of the type `O[K]`).
+- JavaScript: `1` and `"ab"`.
+- The back end: `undefined` for both, with no failure; `m.index` read
+  directly, `get(m, 0)`, and arrays, strings, a `Uint8Array` and a
+  `RegExp` (`lastIndex`, `source`) read by name agree with JavaScript.
+- Proposed fix (a runtime change): the by-name read of an erased value
+  finds a match array's `index`, `input` and `groups`, as its property
+  reads do.
+- Upstream issue: SUB-2360. Records: row `generic-match-array-field`
+  (§12); parity script `tests/lowering/277_generic_read_of_match_array_fields.ts`,
+  in the ledger.
+
+## I-172 — A tuple part's own `length` of an intersection
+
+- Programs: `function n(t: [number, string] & { extra?: number }): number
+  { return t.length; }` and `t["length"]` (found by INT-031's review,
+  round 2, 2026-11-17; the base has the same tree).
+- TypeScript: accepted (`2`); JavaScript reads the array's `length`.
+- Ours: `t.length` is a `FieldAccess` by name on the intersection's value,
+  which the back end at the pin stops with `cast failure` (SUB-2341's
+  class); `t["length"]` is refused as "the element `t["length"]` of an
+  intersection of types". A tuple's `length` is the tuple type's own
+  property, no interface's, so `part_of` (D-262) does not view it; a
+  plain tuple's is read as `Array`'s (`lower_tuple_length`). `t.join(…)`
+  of the same type lowers through the part's view.
+- Owner: INT-033 (D-264): read it through the tuple part's view as
+  `Array`'s `length`, as a plain tuple's is. Pick up there.
+
+## I-173 — A member of an intersection's part that is a type parameter's bound
+
+- Programs: `function f<T extends number[]>(x: T & { extra?: number }):
+  number { return x.length; }`, `x.push(1)`, `x["length"]`, `x[L]` with
+  `L = "length"` and the union `(T & { extra?: number }) | string`
+  (found by INT-031's review, round 3, 2026-11-17).
+- TypeScript: accepted; JavaScript reads the array's member.
+- Ours: STC0025 "the member `x.length` of an intersection of types" (the
+  base's refusal). The part the member is read through (`number[]`) is
+  the apparent type's, a part of the bound, not of the value's own type
+  (`T & {…}`), which a part's view refines (D-262); the view would be
+  through the bound, then the part. An element by a number (`x[i]`) is
+  the erased value's by the key's name (the generic route) and lowers.
+- Owner: INT-033 (D-265). Pick up there.
+
+## I-174 — A field of an intersection with a type parameter, an internal failure
+
+- Program: `function f<T extends { a: number }>(x: T & { extra?: number }):
+  number { return x.a; } function main(): number { return f({ a: 3 }); }`
+  (found by INT-031's review, round 3, 2026-11-17; the base has it).
+- TypeScript: accepted; JavaScript gives `3`.
+- Ours (base and candidate): STC0001 "a field read names no property of
+  its receiver's type": the field is the bound's, read by name on a value
+  whose type in the tree is `T & { extra?: number }`, which the validator
+  finds no `a` in.
+- Owner: INT-033 (D-265), with I-173's view through the bound. Pick up
+  there.
+
+## I-175 — Upstream note: a field typed as an array intersected with an object type
+
+- Program: `function byDot(o: { a: string[] & { e?: number } }): number {
+  return o.a.length; }` with `{ a: ["x", "y"] }`, and the reads `o[K]`
+  (`const K = "a"`) and `o[k]` (`k: "a"`) (found by INT-031's review,
+  round 5, 2026-11-17, through upstream's back end at `3f7ba121`; the
+  base gives the same).
+- JavaScript: `2` each.
+- The back end: `TypeError: type mismatch: expected string[] & { e?:
+  number }, got array`, at the first read.
+- Proposed fix (a runtime change): an array held at an intersection type
+  with an array part is that array; its slot's check admits it.
+- Upstream issue: SUB-2361. Records: row `intersection-array-field`
+  (§12); parity script `tests/lowering/280_object_field_of_an_intersection_by_key.ts`,
+  in the ledger.

@@ -864,7 +864,7 @@ fn a_functions_tree_is_the_same_wherever_the_functions_are_declared() {
     // unfinished loop analysis is the cause, and no program is known
     // whose types TypeScript then keeps the same in every order. The
     // audit of the typed facts and the tests of one order hold the rule.
-    let programs: [&[&str]; 9] = [
+    let programs: [&[&str]; 10] = [
         // Callers before and after their callees; narrowed reads and
         // conditions.
         &[
@@ -936,6 +936,14 @@ fn a_functions_tree_is_the_same_wherever_the_functions_are_declared() {
             "function size(x: string | string[]) {\n  return x.length;\n}\n",
             "function first(h: { v: number | null }) {\n  if (h.v !== null && \"v\" in h) {\n    return h.v + size(\"ab\");\n  }\n  return size([\"a\"]);\n}\n",
             "function main(): number {\n  return first({ v: 1 }) + size(\"abc\");\n}\n",
+        ],
+        // Run-time keys (INT-031): return types inferred from an element of
+        // a union, a key held by its name and a type parameter's element,
+        // read by callers before and after.
+        &[
+            "function at(x: string | (string | null)[], k: `${number}`) {\n  const v = x[k];\n  if (v !== null) {\n    return v.length;\n  }\n  return 0;\n}\n",
+            "function get<O, K extends keyof O>(o: O, k: K) {\n  return o[k];\n}\n",
+            "function main(): number {\n  return at([\"ab\"], \"0\") + get({ a: 1 }, \"a\") + at(\"abc\", \"1\");\n}\n",
         ],
     ];
     for functions in programs {

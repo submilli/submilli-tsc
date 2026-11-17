@@ -151,6 +151,9 @@ pub(super) struct Lowerer<'l, 'a> {
     pub(super) interfaces: super::interfaces::InterfaceTests<'l>,
     /// The height of the typed tree at the node being lowered.
     depth: u32,
+    /// The greatest height the walk has entered since [`Self::reach`]
+    /// began to measure it.
+    deepest: u32,
     /// Whether the walk is in a function's body (not at the top level).
     pub(super) in_function: bool,
     /// How many `while`s the walk is in: where a `break` or `continue`
@@ -538,6 +541,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             shaped: BTreeSet::new(),
             interfaces: super::interfaces::InterfaceTests::default(),
             depth: 0,
+            deepest: 0,
             in_function: false,
             loops: 0,
             unlowered_reported: FxHashSet::default(),
@@ -1470,11 +1474,43 @@ impl Lowerer<'_, '_> {
             }));
         }
         self.depth = self.depth.saturating_add(1);
+        self.deepest = self.deepest.max(self.depth);
         Ok(())
     }
 
     pub(super) fn leave(&mut self) {
         self.depth = self.depth.saturating_sub(1);
+    }
+
+    /// Runs `step` and gives, with its result, how many levels below the
+    /// current one it entered at most: a subtree built here and later
+    /// placed deeper ([`Self::sink`]) is held to the bound it would have
+    /// met there.
+    pub(super) fn reach<T>(&mut self, step: impl FnOnce(&mut Self) -> Step<T>) -> Step<(T, u32)> {
+        let around = std::mem::replace(&mut self.deepest, self.depth);
+        let result = step(self);
+        let reached = self.deepest.saturating_sub(self.depth);
+        self.deepest = around.max(self.deepest);
+        Ok((result?, reached))
+    }
+
+    /// Checks that a subtree built at the current level, which entered
+    /// `reached` levels below it ([`Self::reach`]), may sit `levels` levels
+    /// deeper: the bound [`Self::enter`] would have met there, at `node`.
+    pub(super) fn sink(&mut self, node: Node, reached: u32, levels: u32) -> Step<()> {
+        let at = self.depth;
+        self.depth = at.saturating_add(reached);
+        let mut entered = 0u32;
+        let mut checked = Ok(());
+        while entered < levels {
+            if let Err(stop) = self.enter(node) {
+                checked = Err(stop);
+                break;
+            }
+            entered = entered.saturating_add(1);
+        }
+        self.depth = at;
+        checked
     }
 
     // ------------------------------------------------------------------

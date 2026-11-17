@@ -792,9 +792,81 @@ impl<'l> Lowerer<'l, '_> {
     /// The receiver of a member, `node`, lowered. A value whose type is a
     /// type parameter is viewed through the parameter's bound: a `Cast` to
     /// the refinement of the parameter by the bound, with no check, as the
-    /// bound is proven. Gives the receiver and its type.
+    /// bound is proven. Gives the receiver and its type. A key that waits
+    /// to run after the receiver (`held_key`) runs so, the receiver held
+    /// while it does.
     pub(super) fn lower_receiver(&mut self, node: Node) -> Step<(ExprId, Type)> {
         let receiver = super::expressions::skip_parentheses(self.ast, node);
+        let Some(key) = self.take_held_key(receiver) else {
+            return self.lower_receiver_value(receiver);
+        };
+        // A view of the value (a part's of its intersection, `view_as_part`,
+        // or a type parameter's through its bound) is of the held receiver,
+        // a level above the hold.
+        let part = self.take_part_view(receiver);
+        let parameter = self
+            .checker
+            .typed_facts()
+            .expression(receiver)
+            .map(|facts| facts.ty)
+            .filter(|ty| {
+                self.checker
+                    .ty(*ty)
+                    .flags
+                    .intersects(TypeFlags::TYPE_PARAMETER)
+            });
+        if part.is_none() && parameter.is_none() {
+            return self.lower_held_receiver(receiver, key);
+        }
+        self.enter(receiver)?;
+        let viewed = self
+            .lower_held_receiver(receiver, key)
+            .and_then(|(held, ty)| {
+                let refined = match (part, parameter) {
+                    (Some(part), _) => {
+                        let around = self.recorded_checker_type(receiver);
+                        self.part_view_type(receiver, ty, part, around)?
+                    }
+                    (None, Some(parameter)) => self.refined_by_bound(receiver, parameter, ty)?,
+                    // A defence: one view is taken above.
+                    (None, None) => return Err(self.refuse_kind(receiver)),
+                };
+                let span = self.span(receiver)?;
+                let cast = self.push_expr(
+                    TypedExprKind::Cast {
+                        value: held,
+                        target_ty: refined.clone(),
+                        check: None,
+                    },
+                    span,
+                    refined.clone(),
+                )?;
+                Ok((cast, refined))
+            });
+        self.leave();
+        viewed
+    }
+
+    /// The value `receiver` held while the key `key` runs
+    /// (`hold_for_key`), with no view.
+    fn lower_held_receiver(&mut self, receiver: Node, key: Node) -> Step<(ExprId, Type)> {
+        let ((value, ty), reached) = self.reach(|lowerer| lowerer.lower_expression(receiver))?;
+        covered_view(&ty)?;
+        let held = self.hold_for_key(receiver, value, ty.clone(), reached, key)?;
+        Ok((held, ty))
+    }
+
+    /// The receiver `receiver` of a member, lowered (see
+    /// [`Self::lower_receiver`]).
+    fn lower_receiver_value(&mut self, receiver: Node) -> Step<(ExprId, Type)> {
+        // A value viewed as a part of its intersection (`view_as_part`):
+        // the view is a level of the tree above the value.
+        if let Some(part) = self.take_part_view(receiver) {
+            self.enter(receiver)?;
+            let viewed = self.lower_part_view(receiver, part);
+            self.leave();
+            return viewed;
+        }
         let recorded = self
             .checker
             .typed_facts()
@@ -816,8 +888,38 @@ impl<'l> Lowerer<'l, '_> {
         viewed
     }
 
+    /// The value `receiver` viewed as `part`, a part of its intersection:
+    /// a `Cast` with no check to the refinement of the value's type by the
+    /// part, as the value is one of the part.
+    fn lower_part_view(&mut self, receiver: Node, part: TypeId) -> Step<(ExprId, Type)> {
+        let (value, value_ty) = self.lower_expression(receiver)?;
+        covered_view(&value_ty)?;
+        let around = self.recorded_checker_type(receiver);
+        let refined = self.part_view_type(receiver, value_ty, part, around)?;
+        let span = self.span(receiver)?;
+        let cast = self.push_expr(
+            TypedExprKind::Cast {
+                value,
+                target_ty: refined.clone(),
+                check: None,
+            },
+            span,
+            refined.clone(),
+        )?;
+        Ok((cast, refined))
+    }
+
+    /// The checker's type of the value `receiver`, as the check recorded it.
+    fn recorded_checker_type(&self, receiver: Node) -> Option<TypeId> {
+        self.checker
+            .typed_facts()
+            .expression(receiver)
+            .map(|facts| facts.ty)
+    }
+
     fn lower_bound_view(&mut self, receiver: Node, parameter: TypeId) -> Step<(ExprId, Type)> {
         let (value, value_ty) = self.lower_expression(receiver)?;
+        covered_view(&value_ty)?;
         let refined = self.refined_by_bound(receiver, parameter, value_ty)?;
         let span = self.span(receiver)?;
         let cast = self.push_expr(
@@ -1118,4 +1220,15 @@ pub(super) struct Method<'d> {
 pub(super) struct HeldArguments<'h> {
     pub(super) temps: &'h [super::dispatch::Temporary],
     pub(super) signature: SignatureId,
+}
+
+/// A view of a value the checker typed through its error recovery (a
+/// placeholder, INT-026: a call that matched no signature) has no value to
+/// view: the error covers the read (`Stop::Covered`), as a dispatch's held
+/// receiver's does.
+fn covered_view(value_ty: &Type) -> Step<()> {
+    if *value_ty == Type::Error {
+        return Err(Stop::Covered);
+    }
+    Ok(())
 }
