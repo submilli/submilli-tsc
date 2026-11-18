@@ -150,8 +150,13 @@ the results and counts in the work item.
 Before-review checklist (D-241), for the classes of major finding that
 recur:
 
-1. Mutation-test every new guard from a green baseline: each mutant fails
-   a test.
+1. Mutation-test every production hunk of the diff from a green baseline,
+   as the rust reviewer does (the operator, D-286): every condition,
+   restore, discard, sort, reversal, early return, span, reported node,
+   order and side-table write, not a hand-picked set of guards. Each
+   survivor gets a test that decides it, or a written and checked reason
+   that no program reaches the line; a line is never removed only because
+   its mutant survives (D-284).
 2. Every new walk or lookup over source input has a time-bound test on a
    large generated input.
 3. Run the crash-corpus sweep and a long fuzz seed.
@@ -209,6 +214,13 @@ at most two full rounds per issue. From then on:
   reviewer.
 
 A `not-lowered` refusal whose owner is missing or wrong is minor (D-259).
+
+Mutation survivors (the operator, D-286): from the fourth full round on, a
+surviving mutant at code that is correct (the tree and the run result are
+right, with no panic, internal failure, unsound or wrong acceptance) is
+minor. It gets its deciding test, the fix check confirms it, and it starts
+no new full round. A mutant whose absence gives a wrong tree, a wrong
+result, an internal failure, a panic or a wrong acceptance stays major.
 
 The rust perspective has no round cap. Recurring findings mean the cause was not found: re-audit
 before the next round. After three full rounds on one issue, decide again

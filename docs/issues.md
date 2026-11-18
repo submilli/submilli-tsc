@@ -3123,7 +3123,9 @@ INT-030.
   `ReferenceError`, and a nested function's closure can be created when
   its block starts.
 - Upstream issue: SUB-2380 (filed 2026-11-17, the Submilli team's
-  `interpreter` project). Records: CD-014 (`Proposed`), rows
+  `interpreter` project; fixed by submilli-runtime #436, merged
+  2026-11-18 at `00c48549`). Records: CD-014 (`Approved`, D-287; INT-041
+  re-pins, INT-040 lowers), rows
   `not-lowered` and `nested-function-tdz`. No script is in the ledger:
   the front end refuses what the tree cannot say.
 

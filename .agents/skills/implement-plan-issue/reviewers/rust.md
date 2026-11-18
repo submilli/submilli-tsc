@@ -62,6 +62,11 @@ Check, in this order:
    callbacks; no `'static` handles into compilation data.
 5. Clean code (docs/clean-code.md) and tests: tests that fail without the
    change for new behavior; focused tests for paths the floor cannot reach.
+   A mutant that survives at code that is correct (the tree and the run
+   result are right, with no panic, internal failure, unsound or wrong
+   acceptance) is major in rounds 1 to 3 and minor from round 4 on
+   (D-286). A mutant whose absence gives a wrong tree, a wrong result, an
+   internal failure, a panic or a wrong acceptance is major in every round.
 
 Issue-specific focus: {{FOCUS}}. Changes since the previous round:
 {{ROUND_CHANGES}}.
