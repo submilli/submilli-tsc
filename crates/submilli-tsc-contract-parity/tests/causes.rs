@@ -63,6 +63,20 @@ const NAMED: &[(&str, &[&str])] = &[
         &["191_falsy_primitive_at_an_object_type.ts"],
     ),
     ("array-invariance", &["121_generic_operators.ts"]),
+    // (Each assertion of these tells the truth: they run as JavaScript.)
+    (
+        "assertion-predicates",
+        &["357_assertion_signatures.ts", "358_assertion_that_fails.ts"],
+    ),
+    // (Its guards `defined` and `isPoint` are not the tests TypeScript
+    // infers from their bodies; each tells the truth for the values the
+    // script passes: it runs as JavaScript.)
+    ("guard-false-branch", &["356_type_guards.ts"]),
+    // (Its `bounded<A extends unknown[]>(a: A)` flattens a receiver of a
+    // type parameter's type, which a caller may give elements that hold
+    // arrays at no array type; the script gives it `number[][]`: it runs
+    // as JavaScript.)
+    ("flat-static-type", &["355_array_flat.ts"]),
 ];
 
 fn name_of(path: &Path) -> String {
@@ -235,6 +249,718 @@ fn no_detector_fires_on_a_parity_script_that_runs_as_javascript_but_its_rows() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn an_assertion_of_a_package_is_its_declarations_and_one_of_the_script_a_cause() {
+    // `assertion-predicates`: the row's rule would hold a script's
+    // assertion to its signature; one a package declares is the
+    // declaration's, as every declared type is, and no site.
+    const CHECKS: &str = "@acme/checks";
+    let mut package = up::PackageDeclaration::with_package(CHECKS);
+    package.values.insert(
+        "must".to_string(),
+        up::ValueSymbol {
+            name: "must".to_string(),
+            mangled_name: up::mangle::package_symbol(CHECKS, "must"),
+            declaration_span: up::Span::at(up::FileId(0)),
+            kind: up::ValueKind::Function {
+                generics: up::GenericParameters::default(),
+                params: vec![up::Param::new("x", up::Type::Unknown)],
+                ret: up::Type::Void,
+                type_predicate: Some(up::TypePredicate {
+                    parameter_index: 0,
+                    asserted_type: up::Type::String,
+                    kind: up::PredicateKind::Asserts,
+                }),
+                doc: None,
+            },
+        },
+    );
+    let found = on_big_stack(move || {
+        let stdlib = stdlib();
+        let declarations: Vec<&up::PackageDeclaration> = stdlib.iter().collect();
+        let request = up::ScriptRequest {
+            dependencies: &[&package],
+            ..up::script_request(&declarations)
+        };
+        [
+            "import { must } from \"@acme/checks\";\nfunction f(x: unknown): number {\n  must(x);\n  return x.length;\n}\nfunction main(): number {\n  return 0;\n}\n",
+            "function must(x: unknown): asserts x is string {}\nfunction f(x: unknown): number {\n  must(x);\n  return x.length;\n}\nfunction main(): number {\n  return 0;\n}\n",
+        ]
+        .map(|source| {
+            let found = causes::detect(source, &request).expect("the detectors");
+            assert!(!found.type_errors, "{source}");
+            found
+                .detections
+                .iter()
+                .map(|detection| detection.cause)
+                .collect::<Vec<_>>()
+        })
+    });
+    assert_eq!(found, [vec![], vec![Cause::AssertionPredicates]]);
+}
+
+#[test]
+fn a_written_guard_is_a_site_unless_it_is_the_test_of_its_body() {
+    // `guard-false-branch`: a function of the script whose guard is not
+    // the predicate TypeScript infers from its body, at the predicate it
+    // writes; `assertion-predicates`: one whose signature is an
+    // assertion. A signature with no body is no site (its value is a
+    // function that is one, or is not the script's).
+    let lines: &[(&str, Option<Cause>)] = &[
+        // The test of its body.
+        (
+            "function exact(x: string | number): x is string { return typeof x === \"string\"; }",
+            None,
+        ),
+        // False for some strings.
+        (
+            "function partial(x: string | number): x is string { return typeof x === \"string\" && x.length < 3; }",
+            Some(Cause::GuardFalseBranch),
+        ),
+        // The test of another parameter.
+        (
+            "function other(a: unknown, b: unknown): b is string { return typeof a === \"string\"; }",
+            Some(Cause::GuardFalseBranch),
+        ),
+        // A wider type than its test.
+        (
+            "function wide(x: string | number | boolean): x is string | number { return typeof x === \"string\"; }",
+            Some(Cause::GuardFalseBranch),
+        ),
+        // No test (true for a number: row `user-predicates` too).
+        (
+            "function lying(x: string | number): x is string { return true; }",
+            Some(Cause::GuardFalseBranch),
+        ),
+        (
+            "const arrow = (x: string | number): x is string => typeof x === \"string\" && x.length < 3;",
+            Some(Cause::GuardFalseBranch),
+        ),
+        (
+            "const expression = function (x: string | number): x is string { return typeof x === \"string\" && x.length < 3; };",
+            Some(Cause::GuardFalseBranch),
+        ),
+        (
+            "const exactArrow = (x: unknown): x is number => typeof x === \"number\";",
+            None,
+        ),
+        (
+            "const o = { m(x: string | number): x is string { return typeof x === \"string\" && x.length < 3; } };",
+            Some(Cause::GuardFalseBranch),
+        ),
+        // Inferred by TypeScript: the test itself, and one that calls a
+        // written guard (found by that guard, line 2).
+        (
+            "const inferred = (x: string | number) => typeof x === \"string\";",
+            None,
+        ),
+        ("const wrapper = (x: string | number) => partial(x);", None),
+        // Two returns: TypeScript infers no predicate from such a body.
+        (
+            "function two(x: string | number): x is string { if (typeof x === \"string\") { return true; } return false; }",
+            Some(Cause::GuardFalseBranch),
+        ),
+        // Signatures with no body.
+        (
+            "interface I { g(x: unknown): x is string; a(x: unknown): asserts x is string }",
+            None,
+        ),
+        ("type F = (x: unknown) => x is string;", None),
+        // Assertions, which TypeScript holds to nothing.
+        (
+            "function asserted(x: unknown): asserts x is string { if (typeof x !== \"string\") { throw new Error(\"no\"); } }",
+            Some(Cause::AssertionPredicates),
+        ),
+        (
+            "const truthy = (x: unknown): asserts x => {};",
+            Some(Cause::AssertionPredicates),
+        ),
+        // Predicates of `this` (the lowering refuses such a function
+        // until INT-039): an assertion, and a guard, which TypeScript
+        // infers from no body.
+        (
+            "function assertsThis(this: unknown, x: number): asserts this is string {}",
+            Some(Cause::AssertionPredicates),
+        ),
+        (
+            "function guardsThis(this: unknown, x: number): this is string { return true; }",
+            Some(Cause::GuardFalseBranch),
+        ),
+        ("function main(): number { return 0; }", None),
+    ];
+    let source = lines
+        .iter()
+        .map(|(line, _)| *line)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let expected: BTreeSet<(Cause, usize)> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (_, cause))| cause.map(|cause| (cause, index + 1)))
+        .collect();
+    assert_eq!(sites(vec![source]), [expected]);
+}
+
+#[test]
+fn a_guard_taken_at_a_guard_of_another_type_is_a_site() {
+    // `guard-false-branch`: TypeScript takes a guard of a narrower type
+    // at a function type whose guard asserts a wider one, and a call
+    // through that type takes the wider type out where the guard
+    // returned false. The site is the expression so taken: a name or a
+    // function, at a declared type, a member (an optional one too), a
+    // parameter, an assignment, an array's element and a `return`.
+    let lines: &[(&str, Option<Cause>)] = &[
+        (
+            "function exact(x: string | number): x is string { return typeof x === \"string\"; }",
+            None,
+        ),
+        (
+            "function narrow(x: string | number): x is \"a\" { return x === \"a\"; }",
+            None,
+        ),
+        (
+            "interface Wide { isStr(x: string | number): x is string }",
+            None,
+        ),
+        (
+            "interface Opt { isStr?: (x: string | number) => x is string }",
+            None,
+        ),
+        (
+            "function takes(g: (x: string | number) => x is string): number { return g(1) ? 1 : 0; }",
+            None,
+        ),
+        (
+            "function gives(): (x: string | number) => x is string { return narrow; }",
+            Some(Cause::GuardFalseBranch),
+        ),
+        (
+            "const held: (x: string | number) => x is string = narrow;",
+            Some(Cause::GuardFalseBranch),
+        ),
+        (
+            "const heldArrow: (x: string | number) => x is string = (x: string | number) => x === \"a\";",
+            Some(Cause::GuardFalseBranch),
+        ),
+        (
+            "const member: Wide = { isStr: (x: string | number) => x === \"a\" };",
+            Some(Cause::GuardFalseBranch),
+        ),
+        (
+            "const optional: Opt = { isStr: narrow };",
+            Some(Cause::GuardFalseBranch),
+        ),
+        (
+            "const passed = takes(narrow);",
+            Some(Cause::GuardFalseBranch),
+        ),
+        (
+            "let later: (x: string | number) => x is string = exact;",
+            None,
+        ),
+        ("later = narrow;", Some(Cause::GuardFalseBranch)),
+        (
+            "const list: ((x: string | number) => x is string)[] = [exact, narrow];",
+            Some(Cause::GuardFalseBranch),
+        ),
+        // A guard of the same type, a function type of no guard, a
+        // method that takes the guard's own type (`filter`), a call.
+        (
+            "const same: (x: string | number) => x is string = exact;",
+            None,
+        ),
+        ("const sameMember: Wide = { isStr: exact };", None),
+        (
+            "const plain: (x: string | number) => boolean = narrow;",
+            None,
+        ),
+        (
+            "const filtered = [1, \"a\"].filter(narrow).length + [1, \"a\"].filter(exact).length;",
+            None,
+        ),
+        ("const called = narrow(1) || exact(1);", None),
+        // The same type written twice (two types of one form).
+        (
+            "const shaped = (x: unknown): x is { a: number } => typeof x === \"object\" && x !== null && \"a\" in x && typeof x.a === \"number\";",
+            Some(Cause::GuardFalseBranch),
+        ),
+        (
+            "const heldShaped: (x: unknown) => x is { a: number } = shaped;",
+            None,
+        ),
+        // An assertion of a narrower type taken at one of a wider: what
+        // it asserts holds (the function is `assertion-predicates`').
+        (
+            "function assertA(x: string | number): asserts x is \"a\" { if (x !== \"a\") { throw new Error(\"no\"); } }",
+            Some(Cause::AssertionPredicates),
+        ),
+        (
+            "const heldAssertion: (x: string | number) => asserts x is string = assertA;",
+            None,
+        ),
+        ("function main(): number { return 0; }", None),
+    ];
+    let source = lines
+        .iter()
+        .map(|(line, _)| *line)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let expected: BTreeSet<(Cause, usize)> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (_, cause))| cause.map(|cause| (cause, index + 1)))
+        .collect();
+    assert_eq!(sites(vec![source]), [expected]);
+}
+
+#[test]
+fn a_flat_whose_type_may_differ_from_its_run_by_the_depth_is_a_site() {
+    // `flat-static-type`, by the depth: its type argument holds the literal `-1`
+    // (the literal, a `const` of it, a union with it; the callee through
+    // `!` and parentheses too), is a type parameter a caller may give
+    // `-1`, or is not sure to be `1`'s where the call may run with no
+    // depth (none passed, a spread, a depth that may be `undefined`).
+    // No site for another depth, for a depth of type `number`, for a
+    // type parameter whose bound holds no `-1`, for a method `flat` the
+    // script declares, or for another callee of the global scope.
+    let lines: &[(&str, bool)] = &[
+        ("const xs: number[][] = [[1, 2], [3]];", false),
+        ("const a = xs.flat(-1);", true),
+        ("const minus = -1;", false),
+        ("const b = xs.flat(minus);", true),
+        (
+            "function f(d: -1 | 1): number { return xs.flat(d).length; }",
+            true,
+        ),
+        ("const c = xs.flat!(-1);", true),
+        ("const e = (xs.flat)(-1);", true),
+        ("const g = xs.flat();", false),
+        ("const h = xs.flat(0);", false),
+        ("const i = xs.flat(1);", false),
+        ("let n = -1;", false),
+        ("const j = xs.flat(n);", false),
+        ("interface Own { flat(depth: -1): number }", false),
+        ("const own: Own = { flat: (depth: -1) => 5 };", false),
+        ("const k = own.flat(-1);", false),
+        ("const flatten = (depth: -1): number => depth;", false),
+        ("const l = flatten(-1);", false),
+        // Another method and a function of the global scope given `-1`.
+        ("const m = xs.at(-1);", false),
+        ("const s = String(-1);", false),
+        // A type parameter's depth: one a caller may give `-1` (a bound
+        // of `number`, a bound with `-1`), one no caller can.
+        (
+            "function generic<D extends number>(d: D): number { return xs.flat(d).length; }",
+            true,
+        ),
+        (
+            "function bounded<D extends -1 | 1>(d: D): number { return xs.flat(d).length; }",
+            true,
+        ),
+        (
+            "function safe<D extends 0 | 1>(d: D): number { return xs.flat(d).length; }",
+            false,
+        ),
+        // A written depth's type with no depth passed: flattened once.
+        ("const w0 = xs.flat<number[][], 0>();", true),
+        ("const w1 = xs.flat<number[][], 1>();", false),
+        ("const w2 = xs.flat<number[][], 2>();", true),
+        ("const wm = xs.flat<number[][], -1>();", true),
+        ("const wn = xs.flat<number[][], number>();", false),
+        ("const wu = xs.flat<number[][], 0 | 1>();", false),
+        ("const wp = xs.flat<number[][], 0>(0);", false),
+        // A type parameter's depth with none passed: any type of its
+        // bound is the caller's to give, so only a bound of `1` is sure.
+        (
+            "function once<D extends 0 | 1>(): number { return xs.flat<number[][], D>().length; }",
+            true,
+        ),
+        (
+            "function only<D extends 1>(): number { return xs.flat<number[][], D>().length; }",
+            false,
+        ),
+        // A depth that may be `undefined` runs as none passed.
+        (
+            "function pick(n: number): 0 | undefined { return n > 0 ? 0 : undefined; }",
+            false,
+        ),
+        ("const u0 = xs.flat(pick(0));", true),
+        (
+            "function pick1(n: number): 1 | undefined { return n > 0 ? 1 : undefined; }",
+            false,
+        ),
+        ("const u1 = xs.flat(pick1(0));", false),
+        ("const u2 = xs.flat<number[][], 0>(undefined);", true),
+        // A spread may give no depth.
+        ("const none: [] = [];", false),
+        ("const s0 = xs.flat<number[][], 0>(...none);", true),
+        ("const one: [1] = [1];", false),
+        ("const s1 = xs.flat(...one);", false),
+        // A literal depth that is no integer of the table's (JavaScript
+        // truncates it), and a branded `-1`.
+        ("const fr = xs.flat(0.5);", true),
+        ("const hi = xs.flat(21);", true),
+        ("const lo = xs.flat(-2);", true),
+        ("const top = xs.flat(20);", false),
+        ("type Minus = -1 & { brand?: true };", false),
+        (
+            "function branded(d: Minus): number { return xs.flat(d).length; }",
+            true,
+        ),
+        ("type One = 1 & { brand?: true };", false),
+        (
+            "function brandedOne(d: One | undefined): number { return xs.flat(d).length; }",
+            false,
+        ),
+        (
+            "function fraction<D extends 0 | 0.5>(d: D): number { return xs.flat(d).length; }",
+            true,
+        ),
+        // A depth of a type that is no number's.
+        ("const anyDepth: any = 0;", false),
+        ("const an = xs.flat(anyDepth);", true),
+        // A method `flat` of the script with a depth's type parameter.
+        (
+            "interface Own2 { flat<A, D extends number>(depth?: D): number }",
+            false,
+        ),
+        (
+            "const own2: Own2 = { flat: <A, D extends number>(depth?: D): number => 1 };",
+            false,
+        ),
+        ("const z = own2.flat<number[], -1>(-1);", false),
+        ("function main(): number { return 0; }", false),
+    ];
+    let source = lines
+        .iter()
+        .map(|(line, _)| *line)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let expected: BTreeSet<(Cause, usize)> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, site))| *site)
+        .map(|(index, _)| (Cause::FlatStaticType, index + 1))
+        .collect();
+    assert_eq!(sites(vec![source]), [expected]);
+}
+
+/// The sites the detectors find in `source` checked with `package`
+/// beside the runtime's declarations, each with its text; a program with
+/// errors is looked at too.
+fn sites_with(
+    source: &'static str,
+    package: Option<up::PackageDeclaration>,
+) -> Vec<(Cause, &'static str)> {
+    on_big_stack(move || {
+        let stdlib = stdlib();
+        let declarations: Vec<&up::PackageDeclaration> = stdlib.iter().collect();
+        let dependencies: Vec<&up::PackageDeclaration> = package.iter().collect();
+        let request = up::ScriptRequest {
+            dependencies: &dependencies,
+            ..up::script_request(&declarations)
+        };
+        let found = causes::detect(source, &request).expect("the detectors");
+        found
+            .detections
+            .iter()
+            .map(|detection| {
+                let (start, end) = (
+                    usize::try_from(detection.span.start).expect("an offset"),
+                    usize::try_from(detection.span.end).expect("an offset"),
+                );
+                (detection.cause, &source[start..end])
+            })
+            .collect()
+    })
+}
+
+#[test]
+fn a_flat_whose_type_may_differ_from_its_run_by_an_element_is_a_site() {
+    // `flat-static-type`, by the array: an element the run may flatten
+    // whose type is no array type and that an array or a tuple may be a
+    // value of (no required member but an array's own, `length` and
+    // indexes among them), or a type parameter's, or a receiver the
+    // detector does not read (a type parameter's, an interface over an
+    // array). No site for elements that are arrays, primitives,
+    // `unknown`, objects with a required member no array has, or that
+    // the depth does not reach.
+    let lines: &[(&str, bool)] = &[
+        ("interface HasLength { length: number }", false),
+        ("interface Point { x: number }", false),
+        (
+            "interface Tagged extends Array<number> { tag?: string }",
+            false,
+        ),
+        ("const sized: HasLength[] = [[1, 2], [3]];", false),
+        ("const a = sized.flat();", true),
+        ("const b = sized.flat(0);", false),
+        ("const objects: object[] = [[1]];", false),
+        ("const c = objects.flat();", true),
+        ("const either: (number | HasLength)[] = [1, [2]];", false),
+        ("const d = either.flat();", true),
+        ("const nested: HasLength[][] = [[[1]]];", false),
+        ("const e = nested.flat();", false),
+        ("const f = nested.flat(2);", true),
+        ("const g = nested.flat(Number(\"2\"));", true),
+        ("const tuple: [number, HasLength] = [1, [2]];", false),
+        ("const h = tuple.flat();", true),
+        (
+            "function generic<T>(ts: T[]): number { return ts.flat().length; }",
+            true,
+        ),
+        (
+            "function inner<T>(ts: T[][]): number { return ts.flat().length; }",
+            false,
+        ),
+        (
+            "function receiver<A extends unknown[]>(a: A): number { return a.flat().length; }",
+            true,
+        ),
+        (
+            "function over(t: Tagged): number { return t.flat().length; }",
+            true,
+        ),
+        // Object types a tuple is a value of, and one of optional
+        // members only.
+        ("interface Pair { length: 2 }", false),
+        ("const duo: [number, number] = [1, 2];", false),
+        ("const pairs: Pair[] = [duo];", false),
+        ("const q = pairs.flat();", true),
+        ("interface First { 0: number }", false),
+        ("const firsts: First[] = [[1, 2]];", false),
+        ("const r = firsts.flat();", true),
+        ("interface Loose { a?: number }", false),
+        ("const looses: Loose[] = [{}];", false),
+        ("const s = looses.flat();", true),
+        (
+            "interface Mapped { map: number; length: number; 0: number }",
+            false,
+        ),
+        (
+            "function mapped(ms: Mapped[]): number { return ms.flat().length; }",
+            true,
+        ),
+        // An object with a required member no array has, beside others.
+        (
+            "interface Named { name: string; length: number; a?: number }",
+            false,
+        ),
+        (
+            "const named: Named[] = [{ name: \"n\", length: 1 }];",
+            false,
+        ),
+        ("const t = named.flat();", false),
+        ("const bytes: Uint8Array[] = [new Uint8Array(2)];", false),
+        ("const u = bytes.flat();", false),
+        // (A member of an empty name is no index.)
+        ("interface Blank { \"\": number }", false),
+        ("const blanks: Blank[] = [{ \"\": 1 }];", false),
+        ("const v = blanks.flat();", false),
+        // Elements the type and the run agree on.
+        ("const numbers: number[][] = [[1], [2]];", false),
+        ("const i = numbers.flat();", false),
+        ("const mixed: (number | number[])[] = [1, [2]];", false),
+        ("const j = mixed.flat();", false),
+        ("const points: Point[][] = [[{ x: 1 }]];", false),
+        ("const k = points.flat(2);", false),
+        ("const unknowns: unknown[] = [[1]];", false),
+        ("const l = unknowns.flat();", false),
+        (
+            "const fixed: readonly [number[], string[]] = [[1], [\"a\"]];",
+            false,
+        ),
+        ("const m = fixed.flat();", false),
+        ("const texts: string[] = [\"ab\"];", false),
+        ("const n = texts.flat(Number(\"3\"));", false),
+        // An array's type argument written as a union of array types.
+        (
+            "const o = numbers.flat<number[][] | string[][], 1>();",
+            false,
+        ),
+        (
+            "const p = numbers.flat<number[][] | HasLength[], 1>();",
+            true,
+        ),
+        ("function main(): number { return 0; }", false),
+    ];
+    let source = lines
+        .iter()
+        .map(|(line, _)| *line)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let expected: BTreeSet<(Cause, usize)> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, site))| *site)
+        .map(|(index, _)| (Cause::FlatStaticType, index + 1))
+        .collect();
+    assert_eq!(sites(vec![source]), [expected]);
+}
+
+#[test]
+fn another_callee_of_the_global_scope_with_a_second_type_argument_is_no_flat() {
+    // `flat-static-type` reads the type arguments of a method named
+    // `flat`: a caller's function and its interface's method of two type
+    // parameters, given `-1` for the second, are no site.
+    const KIT: &str = "@acme/kit";
+    let two = || up::GenericParameters::unconstrained(vec!["T".to_string(), "U".to_string()]);
+    let params = || {
+        vec![
+            up::Param::new("a", up::Type::TypeVar("T".to_string())),
+            up::Param::new("b", up::Type::TypeVar("U".to_string())),
+        ]
+    };
+    let mut package = up::PackageDeclaration::with_package(KIT);
+    package.values.insert(
+        "second".to_string(),
+        up::ValueSymbol {
+            name: "second".to_string(),
+            mangled_name: up::mangle::package_symbol(KIT, "second"),
+            declaration_span: up::Span::at(up::FileId(0)),
+            kind: up::ValueKind::Function {
+                generics: two(),
+                params: params(),
+                ret: up::Type::Number,
+                type_predicate: None,
+                doc: None,
+            },
+        },
+    );
+    let tool = up::Type::InterfaceRef {
+        mangled: up::mangle::package_symbol(KIT, "Tool"),
+        package: up::Package(KIT.to_string()),
+        name: "Tool".to_string(),
+        args: Vec::new(),
+    };
+    package.values.insert(
+        "tool".to_string(),
+        up::ValueSymbol {
+            name: "tool".to_string(),
+            mangled_name: up::mangle::package_symbol(KIT, "tool"),
+            declaration_span: up::Span::at(up::FileId(0)),
+            kind: up::ValueKind::Const {
+                ty: tool,
+                doc: None,
+            },
+        },
+    );
+    package.types.insert(
+        "Tool".to_string(),
+        up::TypeSymbol {
+            name: "Tool".to_string(),
+            mangled_name: up::mangle::package_symbol(KIT, "Tool"),
+            declaration_span: up::Span::at(up::FileId(0)),
+            kind: up::TypeKind::Interface {
+                call: None,
+                construct: None,
+                extends: Vec::new(),
+                more_indexes: Vec::new(),
+                generics: up::GenericParameters::default(),
+                methods: [(
+                    "pair".to_string(),
+                    up::MethodSig {
+                        overloads: Vec::new(),
+                        optional: false,
+                        generics: two(),
+                        params: params(),
+                        ret: up::Type::Number,
+                        predicate: None,
+                        doc: None,
+                    },
+                )]
+                .into_iter()
+                .collect(),
+                properties: std::collections::BTreeMap::new(),
+                index: None,
+                dispatch: up::Dispatch::VTable,
+                doc: None,
+            },
+        },
+    );
+    let source = "import { second, tool } from \"@acme/kit\";\nconst a = second<number, -1>(1, -1);\nconst b = tool.pair<number, -1>(1, -1);\nconst c = second<number, 0>(1, 0);\nfunction main(): number {\n  return 0;\n}\n";
+    assert_eq!(sites_with(source, Some(package)), []);
+}
+
+#[test]
+fn a_guards_overload_signature_is_no_site() {
+    // (Overloads are an error in a script, row `overloads`; the
+    // detectors look at such a program too.) The implementation is the
+    // function: the test of its body here.
+    let source = "function over(x: string): x is string;\nfunction over(x: unknown): x is string {\n  return typeof x === \"string\";\n}\nfunction main(): number {\n  return over(\"a\") ? 1 : 0;\n}\n";
+    assert_eq!(sites_with(source, None), []);
+}
+
+#[test]
+fn a_function_of_the_script_held_at_a_packages_predicate_is_a_site() {
+    // A caller's interface declares a guard and an assertion, and the
+    // script supplies the functions: the calls resolve to the package's
+    // signatures, and the functions that write the predicates are the
+    // script's (node: `short:ab,5,long1` and `none1`; the back end: `cast
+    // failure`, each; review round 2).
+    const CHECKS: &str = "@acme/checks";
+    let method = |ret: up::Type, asserted_type: up::Type, kind: up::PredicateKind| up::MethodSig {
+        overloads: Vec::new(),
+        optional: false,
+        generics: up::GenericParameters::default(),
+        params: vec![up::Param::new(
+            "x",
+            up::Type::union(vec![up::Type::String, up::Type::Number]),
+        )],
+        ret,
+        predicate: Some(up::TypePredicate {
+            parameter_index: 0,
+            asserted_type,
+            kind,
+        }),
+        doc: None,
+    };
+    let mut package = up::PackageDeclaration::with_package(CHECKS);
+    package.types.insert(
+        "Checks".to_string(),
+        up::TypeSymbol {
+            name: "Checks".to_string(),
+            mangled_name: up::mangle::package_symbol(CHECKS, "Checks"),
+            declaration_span: up::Span::at(up::FileId(0)),
+            kind: up::TypeKind::Interface {
+                call: None,
+                construct: None,
+                extends: Vec::new(),
+                more_indexes: Vec::new(),
+                generics: up::GenericParameters::default(),
+                methods: [
+                    (
+                        "isShort".to_string(),
+                        method(
+                            up::Type::Boolean,
+                            up::Type::String,
+                            up::PredicateKind::Guard,
+                        ),
+                    ),
+                    (
+                        "must".to_string(),
+                        method(up::Type::Void, up::Type::Number, up::PredicateKind::Asserts),
+                    ),
+                ]
+                .into_iter()
+                .collect(),
+                properties: std::collections::BTreeMap::new(),
+                index: None,
+                dispatch: up::Dispatch::VTable,
+                doc: None,
+            },
+        },
+    );
+    let source = "import type { Checks } from \"@acme/checks\";\nfunction describe(c: Checks, v: string | number): string {\n  if (c.isShort(v)) {\n    return \"short:\" + v;\n  }\n  c.must(v);\n  return String(v + 1);\n}\nfunction main(): string {\n  const c: Checks = {\n    isShort: (x: string | number): x is string => typeof x === \"string\" && x.length < 3,\n    must: (x: string | number): asserts x is number => {},\n  };\n  return describe(c, \"ab\") + \",\" + describe(c, 4);\n}\n";
+    assert_eq!(
+        sites_with(source, Some(package)),
+        [
+            (Cause::GuardFalseBranch, "x is string"),
+            (Cause::AssertionPredicates, "asserts x is number"),
+        ]
+    );
 }
 
 #[test]

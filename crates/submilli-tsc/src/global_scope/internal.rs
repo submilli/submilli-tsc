@@ -22,7 +22,7 @@ use super::render::{
 use submilli_front_end::compiler_error::CompilerFailure;
 
 /// The names user code cannot name (STC0027), besides placeholders.
-pub(crate) const CHECKER_ONLY: [&str; 10] = [
+pub(crate) const CHECKER_ONLY: [&str; 9] = [
     "Function",
     "CallableFunction",
     "NewableFunction",
@@ -30,7 +30,6 @@ pub(crate) const CHECKER_ONLY: [&str; 10] = [
     "Symbol",
     "SymbolConstructor",
     "globalThis",
-    "FlatArray",
     "TemplateStringsArray",
     "ImportMeta",
 ];

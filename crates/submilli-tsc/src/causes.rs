@@ -35,9 +35,11 @@
     clippy::cast_precision_loss
 )]
 
+mod flat;
 mod flows;
 mod loops;
 mod narrowing;
+mod predicates;
 mod truthiness;
 
 use std::rc::Rc;
@@ -88,11 +90,25 @@ pub enum Cause {
     /// `array-invariance` (O-20): an array held at a mutable array type of
     /// another element type.
     ArrayInvariance,
+    /// `assertion-predicates` (`Proposed`): a function of the script
+    /// whose signature is an assertion, which nothing holds its body to
+    /// (INT-036).
+    AssertionPredicates,
+    /// `guard-false-branch` (`Proposed`): a function of the script whose
+    /// signature is a type guard that is not the test of its body, or a
+    /// guard taken at a function type whose guard asserts another type:
+    /// a call may return false for a value of the type it guards
+    /// (INT-036).
+    GuardFalseBranch,
+    /// `flat-static-type` (`Proposed`): a call of `Array#flat` whose
+    /// type, `FlatArray`, decides from the depth's and the elements'
+    /// types what JavaScript decides from the values (INT-036).
+    FlatStaticType,
 }
 
 impl Cause {
     /// Every cause, in the order of `docs/divergences.md` §7.
-    pub const ALL: [Cause; 9] = [
+    pub const ALL: [Cause; 12] = [
         Cause::NarrowingAcrossCalls,
         Cause::NarrowingAcrossOwnCalls,
         Cause::PathNarrowingAcrossCalls,
@@ -102,6 +118,9 @@ impl Cause {
         Cause::ObjectTypeTruthiness,
         Cause::NominalEnums,
         Cause::ArrayInvariance,
+        Cause::AssertionPredicates,
+        Cause::GuardFalseBranch,
+        Cause::FlatStaticType,
     ];
 
     /// The cause's row in `docs/divergences.md`.
@@ -117,6 +136,9 @@ impl Cause {
             Cause::ObjectTypeTruthiness => "object-type-truthiness",
             Cause::NominalEnums => "nominal-enums",
             Cause::ArrayInvariance => "array-invariance",
+            Cause::AssertionPredicates => "assertion-predicates",
+            Cause::GuardFalseBranch => "guard-false-branch",
+            Cause::FlatStaticType => "flat-static-type",
         }
     }
 
@@ -270,6 +292,9 @@ impl<'s, 'a> Scan<'s, 'a> {
         self.loop_incomplete_narrowing()?;
         self.object_type_truthiness()?;
         self.flows()?;
+        self.written_predicates()?;
+        self.guards_taken_at_another_type()?;
+        self.flat_static_type()?;
         let mut found = self.found;
         found.sort_by_key(|detection| {
             (

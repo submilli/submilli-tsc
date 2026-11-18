@@ -1342,40 +1342,6 @@ fixes an entry removes it in the same change. IDs are never reused.
   `tests/lowering/116_to_string_not_callable.ts`, in the ledger (the
   run's result).
 
-## I-106 — Upstream note: a `main` that returns a union of number literals does not load
-
-- Program: `function main(): 1 | 2 { return 2; }`; the same with `0 | 1 |
-  2` and `1.5 | 2.5` (found by INT-005, 2026-11-12, probing `main` with
-  each type the issue lowers, through upstream's back end at `88625380`).
-  Our tree is the plain lowering, and equal to the tree upstream's own
-  front end builds: the function's result type is the union, the returned
-  expression the literal.
-- JavaScript: `2`.
-- The back end: codegen accepts the tree, and the engine does not load
-  the module: `type mismatch: expected (ref null $type), found f64`. The
-  entry point fails only when every member of the union is a number
-  literal: `main(): 2`, `main(): 1 | "a"`, `1 | undefined`, `1 | null`
-  and `1 | true` run, and `function f(): 1 | 2` called from a `main():
-  number` runs. The function returns the number unboxed, and the entry
-  shim that encodes `main`'s result expects a reference.
-- A generic function is the second place (the INT-005 review, round 3):
-  `function pick<T>(x: T): 1 | 2 { return 2; }` with `String(pick(0))`
-  does not load (`type mismatch: expected ref but found f64`);
-  JavaScript: `2`. The call casts the result from the erased slot, as
-  upstream's `return_erases_to_object_slot` asks for every union, and
-  the back end keeps a union whose members all lower alike in their one
-  representation. Upstream's own front end fails the same way.
-- At `b13b1727` (INT-017's re-pin): `main` loads and returns `2`; the
-  generic function still does not load.
-- Proposed fix (a runtime change): make the call's cast agree with the
-  function on the representation of a union of number literals.
-- Upstream issue: SUB-2264 (filed 2026-11-12, extended to the generic
-  function).
-- Records: row `main-number-literal-union` (§12, D-200); parity script
-  `tests/lowering/137_generic_number_literal_union.ts`, in the ledger (the
-  module does not load); `131_main_number_literal_union.ts` holds
-  JavaScript's result since the re-pin, with no ledger entry.
-
 ## I-108 — A question the lowering asks of the checker past its instantiation depth is "no lowering"
 
 - Repro: `function f(x: Partial<Partial<…<{ a: number }>…>>): void {}`
@@ -1675,7 +1641,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   path takes any value of the global scope that is no function
   declaration). `const g = kit.fnc; g(1)` lowers and loads.
 - Pin behavior: accepted.
-- Owner: INT-036 (D-280; was INT-021 by D-227, INT-006 before) (a call of a value read from a member: `CallClosure` of
+- Owner: INT-042 (D-290; INT-036 by D-280, INT-021 by D-227, INT-006 before) (a call of a value read from a member: `CallClosure` of
   the `GlobalRef`); a planned refusal until then (row `not-lowered`).
 
 ## I-126 — Settling synthesized aliases is quadratic in their number
@@ -2033,9 +1999,14 @@ fixes an entry removes it in the same change. IDs are never reused.
   `FlatArray` that stays generic in a script's own types (an `AliasRef` of
   the prelude's utility, as the lowering already writes `flat`'s declared
   result, `lowering::sweep_tests`).
-- Owner: INT-039 for `Function` (a function's own members) and INT-036
-  for `FlatArray` (`Array#flat`) (D-280; was INT-021), which decide them with the
-  `absent-globals` row.
+- Owner: INT-039 for `Function` (a function's own members), which decides
+  it with the `absent-globals` row. `FlatArray` is done (INT-036, D-291):
+  the name left `CHECKER_ONLY`, so a script names the prelude's utility;
+  an application lowers as the type TypeScript evaluates it to, as the
+  conditional type it defers over a type parameter, or, where both its
+  arguments are type parameters, as the `AliasRef` of the prelude's
+  utility (`tests/lowering_generic_calls.rs`
+  `a_script_names_flat_array_as_the_preludes_utility`, parity script 355).
 
 
 ## I-148 — A nested object literal's types are written out at each level
@@ -2200,7 +2171,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   narrowing runs.
 - Not yet traced: whether the tree's recorded type of `a && c` (`T`
   narrowed to `boolean`, `false`-ish with a `number`) is the lowering's
-  or the back end's fault. Owner: INT-036 (values of a type parameter; D-280, was INT-021),
+  or the back end's fault. Owner: INT-042 (values of a type parameter; D-290, was INT-036 by D-280 and INT-021),
   which traces it and, if the tree is right, records it as an upstream
   defect (D-190); the fuzz's gate seed does not meet it.
 
@@ -2258,6 +2229,17 @@ fixes an entry removes it in the same change. IDs are never reused.
   only, which runs as JavaScript since `00c48549` and left the ledger;
   `tests/lowering/334_compound_write_of_a_built_in_expando.ts` (INT-034),
   in the ledger with 253, both at the write.
+- The same through the prelude's `Object.assign` (found by INT-036's
+  review, its fifth fix checks, 2026-11-18, at `00c48549`): `const a:
+  number[] = [1, 2]; Object.assign(a, { extra: 3 });` then `"extra" in a`
+  and `a.extra`. JavaScript (and tsc `--strict`): `0`, the array has its
+  own `extra`. The back end throws at the call, `TypeError:
+  Object.assign cannot add named properties to an array`
+  (`runtime/prelude/object/assign.rs`). Proposed fix: the same expando
+  storage, written by `Object.assign` for each named key of the sources.
+  Upstream issue: SUB-2391 (filed 2026-11-18, related to SUB-2357).
+  Records: the row above; parity script
+  `tests/lowering/366_object_assign_onto_an_array.ts`, in the ledger.
 
 ## I-162 — Upstream note: a write of a tuple's `length` gives a module that does not load
 
@@ -2442,7 +2424,7 @@ INT-030.
   decision (§7, `Proposed`; PRF-005 builds the decided rule, D-271), and
   so is such a member named by a key that may name a member (`x[k]`, `k:
   "length" | "__brand"`: "the member `__brand` of `x` read by a key"). A
-  call of the brand's method is I-184's (INT-036). (A type parameter's
+  call of the brand's method is I-184's (INT-042). (A type parameter's
   value of such a bound read by a key goes the generic route, by the
   key's name, typed TypeScript's way, `number | "id"`, the base's tree:
   the same question of the row; no program of the subset makes such a
@@ -2614,7 +2596,7 @@ INT-030.
 - TypeScript: accepted; JavaScript throws `TypeError` (`x.m` is
   `undefined`, which is called).
 - Ours: STC0025 "the member `x.m` of a branded primitive's brand".
-- Owner: INT-036 (D-280; was INT-021) (calls of values: a call of `undefined` is its
+- Owner: INT-042 (D-290; was INT-036 by D-280, INT-021) (calls of values: a call of `undefined` is its
   `TypeError`).
 
 ## I-185 — A key of no literals where another part reads names through an index signature
@@ -2650,7 +2632,7 @@ INT-030.
   on the group's view, no constraint's) does not have. A read of the
   constraint's field lowers (INT-033, `Reading::ConstraintField`), as do
   the non-generic `M & { e?: number }` and a plain `T extends M`.
-- Owner: INT-036 (D-280; was INT-021) (calls of the functions fields hold, and of a generic
+- Owner: INT-042 (D-290; was INT-036 by D-280, INT-021) (calls of the functions fields hold, and of a generic
   value's members).
 
 ## I-187 — An element of a union whose group holds a generic intersection beside other values
@@ -2777,7 +2759,7 @@ INT-030.
   null $type)`, INT-034's probes), the same class: since INT-034 (D-277)
   it is refused with "the operator `++` on a value of type `T`", as is an
   update of a property's or an element's such value (`o.n++`, `--xs[0]`).
-- Owner: INT-036 (D-280; was INT-021) (generic functions' bodies and values: the view of a type
+- Owner: INT-042 (D-290; was INT-036 by D-280, INT-021) (generic functions' bodies and values: the view of a type
   parameter's value as its bound where an operator takes it).
 
 ## I-194 — Upstream note: a host setter's value that an element read gave
@@ -3051,3 +3033,160 @@ INT-030.
   without the call (I-006's family if the flow walk is the cause).
 - Owner: SAF-011 (with I-006), the work budget of SAF-002 at the walk.
 
+
+## I-204 — Upstream note: an interface whose base is an array type fails in codegen
+
+- Program: `interface Tagged extends Array<number> { tag?: string }
+  interface Fixed extends ReadonlyArray<string> {}` with functions that
+  read `xs.length`, `xs[i]`, `xs.map(…)` and `xs.flat()` of a `Tagged`
+  and `xs[0]` of a `Fixed`, and a `main` that passes `[1, 2, 3]` and
+  `["a", "b"]` (found by INT-036, 2026-11-18, through upstream's back end
+  at `00c48549`; the base refused such an interface for `Array#flat`'s
+  `this` parameter). The same with the declaration alone, which nothing
+  uses, with a generic interface over an array (`interface G<T> extends
+  Array<T> { tag?: string }`, read at `G<number>`), and with an interface
+  over a tuple through an alias (`type Tup = [number, string]; interface
+  T extends Tup { tag?: string }`, `t.length`; measured in INT-036's
+  review, round 1); an interface that extends `Map<string, number>` or
+  `Set<number>` compiles and runs.
+- JavaScript (and tsc's emit): `main` gives `0` (every check passes).
+- The back end: codegen fails, "type nesting exceeds the compiler limit
+  of 512 levels" (`CompilerFailure::Limit`, stage `Codegen`), as for a
+  base that is a function type (I-129). Our tree: `TypedInterfaceDecl.
+  extends` holds the array type as written (`Type::Array(Number)`,
+  `Type::Readonly(Array(String))`; CD-005, D-220: any base TypeScript
+  accepts), `property_names` `length` and the interface's own, the index
+  signature `number` to the element type, and the interface's runtime
+  test an interface test whose carrier is the array; a member the
+  interface inherits is read and called through `Array`. Upstream's own
+  front end rejects the program ("interface base must be an interface or
+  structural object type").
+- Proposed fix (a runtime change): take a base that is an array type,
+  whose values are arrays and whose inherited members are the array's,
+  without walking the base's type again.
+- Upstream issue: SUB-2390 (filed 2026-11-18; related to SUB-2287).
+- Records: row `array-base` (§12); the tree-level test
+  `an_interface_over_an_array_has_its_base_and_inherits_flat_without_its_this`
+  (`tests/lowering_generic_calls.rs`); the parity script
+  `tests/lowering/361_interface_over_an_array.ts` stating `0`, in the
+  ledger (codegen's failure).
+
+## I-205 — A method of no type parameter boxes a union of numbers where upstream's rule does not
+
+- Program: `interface Dice { roll(side: 0 | 1): 1 | 2 }` and `d.roll(1)`
+  of a value of it (found by INT-036, 2026-11-18, comparing the boxing
+  rules with upstream's at `00c48549`).
+- Upstream's rule (`infer_method_call`'s `needs_box`): a type parameter,
+  `unknown`, or a union that is no primitive's own slot
+  (`Type::is_boxed_union`); a union of numbers or of booleans is not boxed.
+- Ours (`declared::needs_box`): every union, so the call is a
+  `GenericMethodCall` with `is_generic` on the argument and a
+  `return_cast`, where upstream's rule gives a `MethodCall`.
+- Measured: the program runs with JavaScript's result through the back end
+  (a script's interface, dispatched through a vtable). No declaration of
+  the runtime's library has such a parameter or result at a method's or a
+  function's boundary (scanned), and a caller's interface of direct
+  dispatch has no implementation in the harness, so no failing program is
+  known. (The same rule for a generic call's result did fail to load, and
+  INT-036 moved it to the pin's rule, `result_is_erased`.)
+- Owner: INT-009 (the runtime's suites through this compiler), which
+  moves `needs_box` to the pin's rule with a program that decides it, or
+  closes this as harmless.
+
+## I-206 — An interface that inherits a refused method of a base that names it reports a second error
+
+- Program: `interface Tree { isLeaf(): this is Leaf } interface Leaf
+  extends Tree { value: number }` (found by INT-036's review, round 1,
+  2026-11-18): two STC0025 errors, "a `MethodSignature`" at `isLeaf` and
+  "the predicate of `this` of the method `isLeaf` that the interface
+  `Leaf` inherits" at `extends Tree`. The same with a predicate that
+  asserts a type the subset lacks (`interface Base { isSym(x: unknown): x
+  is symbol; other(x: unknown): x is Derived } interface Derived extends
+  Base { n: number }`: "the type `symbol`" at the predicate and again at
+  `extends Base`).
+- TypeScript: accepts both programs.
+- Cause: the base names the interface that extends it, so the extending
+  interface is declared first, while the base is not yet refused, and
+  lowers the member it inherits itself; where the base is declared first,
+  the extending interface is refused for it with no error of its own
+  (`interface B { m(x: unknown): x is symbol } interface I extends B { n:
+  number }`: one error). The base's behavior, for every refused member an interface
+  inherits; INT-036 only names the cause at the clause (a predicate of
+  `this`, or the type the predicate asserts).
+- Both errors are true and name their constructs; one root would do.
+- Owner: INT-039, which lowers a predicate of `this` (the program above);
+  the general case, a refused member inherited through such a cycle, ends
+  as its constructs lower, and INT-025's audit lists what is left.
+
+## I-207 — An element by a literal index of an interface whose base is a tuple is refused
+
+- Program: `type Tup = [number, string]; interface T extends Tup { tag?:
+  string } function f(t: T): number { return t[0]; }` (found by INT-036,
+  2026-11-18, probing the bases of row `array-base`): STC0025 "an
+  `ElementAccessExpression`" at `t[0]`; `t[i]` of a `number` lowers
+  through the interface's index signature, and `t.length` as a property.
+- TypeScript: `t[0]` is the tuple's property `0`, a `number`; JavaScript
+  reads the element.
+- Reachable since INT-036 lowers an interface whose base is an array or a
+  tuple (the base refused the interface for `Array#flat`'s `this`
+  parameter). The interface's entry has the properties `0`, `1` and
+  `length` beside the index signature of `number`, and the element read
+  by a literal that names such a property has no route. No program of it
+  runs at the pin: the back end fails on every such interface (SUB-2390,
+  I-204).
+- Owner: INT-024 (the elements an interface's values read in two ways,
+  with I-168); its plan row names it.
+
+## I-208 — An optional method under `!` on an optional chain is refused by the union call's phrase
+
+- Program: `interface Shape { area?(): number } function c(s: Shape |
+  undefined): number { return s?.area!() ?? 0; }` (found by INT-036's
+  review, round 2, 2026-11-18).
+- TypeScript: accepts it; JavaScript calls `area` where `s` is an object.
+- Ours: STC0025 "a call of a value of the union type `(() => number) |
+  undefined`" (INT-042's phrase), where the same call of a receiver that
+  is no optional chain is the method's call and `s?.area()` is "an
+  optional chain" (INT-023). The base takes the same route (the callee
+  under `!` is called as its value is read, `lower_value_call`): not
+  INT-036's change.
+- Owner: INT-023 (optional chains: a method call inside one, with `!`
+  around its callee).
+
+## I-209 — TypeScript's `FlatArray<A, -1>` is the array, not its element
+
+- Program: `const xs: number[][] = [[1, 2], [3]]; const ys: number[][][] =
+  xs.flat(-1);` type checks at the pin (and in tsc 6.0), and `ys[0][1]`
+  is the number `2` where its type is `number[]` (found by INT-036's
+  review, round 5, 2026-11-18).
+- Cause: `lib.es2019.array.d.ts` declares `flat<A, D extends number =
+  1>(this: A, depth?: D): FlatArray<A, D>[]` and `FlatArray<Arr, Depth>`
+  as `{ done: Arr; recur: Arr extends ReadonlyArray<infer InnerArr> ?
+  FlatArray<InnerArr, […][Depth]> : Arr }[Depth extends -1 ? "done" :
+  "recur"]`: `-1` is the recursion's end marker, reached from a depth of
+  `0` after one level is taken off, so a depth written `-1` takes none off
+  and gives the array type itself, wrapped in `[]` again. JavaScript
+  treats every depth below 1 as `0`.
+- A defect of TypeScript's own library type; recorded here only (no
+  report to microsoft/TypeScript). The internal file's `FlatArray` is the
+  pin's text (row `array-api`).
+- A fractional depth is mistyped by the same definition: the pin
+  accepts `const ys: number[] = xs.flat(0.5)` of a `number[][]`
+  (JavaScript gives a copy, a `number[][]`) and `deep.flat(1.5)` of a
+  `number[][][]` as `number[]`. `xs.flat(0.5)` runs otherwise through the
+  back end by three reads (`[10, 20, 30][ys[0]]`: `RangeError` where
+  JavaScript gives `"undefined"`; `Math.max(ys[0], 0)`; `ys[0].valueOf()`);
+  seven other reads (`+`, `*`, `Math.floor`, `toFixed`, `length`,
+  `toUpperCase`) ran as node, as did `1.5`, `22` and `1e21`.
+- `FlatArray` asks of each element's static type whether it is an array
+  type; JavaScript asks of each value. An element type that is no array
+  type and that an array is a value of (`{ length: number }`, `object`)
+  is kept in the type and flattened in the run.
+- The signature allows more wrong types that are no defect of
+  `FlatArray`: a depth typed by a type parameter that a caller gives
+  `-1`, and a call that may run with no depth (none passed, or an
+  `undefined` one, which the depth's type leaves out) while its depth's
+  type argument is not `1`'s (`xs.flat<number[][], 0>()`, `xs.flat(d)` of
+  a `d: 0 | undefined`, both flattened once).
+- Records: row `flat-static-type` (§7, `Proposed`, D-293, D-294), its
+  detector and programs.
+- Owner: PRF-007, once the operator decides the row.

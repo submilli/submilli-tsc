@@ -1851,12 +1851,52 @@ fn prelude(text: &str) -> MangledName {
 /// `Console#count(label)`.
 fn externals() -> Externals {
     use super::validate::{Arity, MethodKey};
-    let taking = |params, packs_rest| [Arity { params, packs_rest }].into();
+    let taking = |params, packs_rest| {
+        [Arity {
+            params,
+            packs_rest,
+            type_arguments: 0,
+            predicate: false,
+        }]
+        .into()
+    };
     let mut externals = Externals::default();
     externals.values.insert(prelude("console"));
     externals
         .functions
         .insert(prelude("parseInt"), taking(2, false));
+    // A function of no type parameter, one of one, a type guard and a
+    // generic one.
+    let passing = |type_arguments, predicate| -> std::collections::BTreeSet<Arity> {
+        [Arity {
+            params: 1,
+            packs_rest: false,
+            type_arguments,
+            predicate,
+        }]
+        .into()
+    };
+    externals
+        .functions
+        .insert(prelude("parseFloat2"), passing(0, false));
+    externals
+        .functions
+        .insert(prelude("identity"), passing(1, false));
+    externals
+        .functions
+        .insert(prelude("isString"), passing(0, true));
+    externals
+        .functions
+        .insert(prelude("isOne"), passing(1, true));
+    // A method that takes its own type argument, and a type guard.
+    externals.methods.insert(
+        (prelude("Console"), MethodKey::Named("typed".to_string())),
+        passing(1, false),
+    );
+    externals.methods.insert(
+        (prelude("Console"), MethodKey::Named("is".to_string())),
+        passing(0, true),
+    );
     externals.methods.insert(
         (prelude("Console"), MethodKey::Named("log".to_string())),
         taking(1, true),
@@ -2274,7 +2314,30 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
     );
     assert_eq!(
         defect_of(|t| generic(t, name("h"), vec![Type::Number], 1)),
-        "a function reference names no function of the tree"
+        "a call names no function of the tree or of the global scope"
+    );
+    // A generic function of the global scope takes one type argument per
+    // type parameter, by a `GenericCall`; one of none takes none.
+    assert_eq!(
+        defect_of(|t| generic(t, prelude("identity"), vec![Type::Number], 1)),
+        "valid"
+    );
+    for (mangled, type_args) in [
+        (prelude("identity"), vec![Type::Number, Type::Number]),
+        (prelude("parseFloat2"), vec![Type::Number]),
+    ] {
+        assert_eq!(
+            defect_of(|t| generic(t, mangled, type_args, 1)),
+            "a call's type arguments do not match its callee's type parameters"
+        );
+    }
+    assert_eq!(
+        defect_of(|t| call(t, prelude("identity"), 1)),
+        "a call's type arguments do not match its callee's type parameters"
+    );
+    assert_eq!(
+        defect_of(|t| generic(t, prelude("identity"), vec![Type::Number], 2)),
+        "a call's arguments do not match its parameters"
     );
     // A function of no type parameter takes no type argument.
     assert_eq!(
@@ -2451,24 +2514,76 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
         defect_of(|t| boxing(t, Vec::new(), 1, true, Some(Type::Number))),
         "a result cast is not to the call's type"
     );
+    // A method takes its own type arguments where the lowering read that
+    // it does, and then needs to box nothing.
     assert_eq!(
         defect_of(|t| boxed(t, vec![Type::Number], 1)),
-        "a method call has type arguments"
+        "a call's type arguments do not match its callee's type parameters"
+    );
+    let typed = |t: &mut TypedAst, type_args: Vec<Type>, is_generic: bool| {
+        let (receiver, one) = (console(t), number(t));
+        expr(
+            t,
+            TypedExprKind::GenericMethodCall {
+                receiver,
+                iface: prelude("Console"),
+                member: Member::Named(ident("typed")),
+                type_args,
+                args: vec![GenericArgument {
+                    expr: one,
+                    is_generic,
+                }],
+                return_cast: None,
+                type_predicate: None,
+            },
+            Type::Void,
+        )
+    };
+    assert_eq!(defect_of(|t| typed(t, vec![Type::Number], false)), "valid");
+    assert_eq!(defect_of(|t| typed(t, vec![Type::Number], true)), "valid");
+    assert_eq!(
+        defect_of(|t| typed(t, Vec::new(), true)),
+        "a call's type arguments do not match its callee's type parameters"
+    );
+    assert_eq!(
+        defect_of(|t| typed(t, vec![Type::Number, Type::Number], true)),
+        "a call's type arguments do not match its callee's type parameters"
+    );
+    assert_eq!(
+        defect_of(|t| {
+            let (receiver, one) = (console(t), number(t));
+            expr(
+                t,
+                TypedExprKind::MethodCall {
+                    receiver,
+                    iface: prelude("Console"),
+                    member: Member::Named(ident("typed")),
+                    args: vec![one],
+                    type_predicate: None,
+                },
+                Type::Void,
+            )
+        }),
+        "a call's type arguments do not match its callee's type parameters"
     );
     assert_eq!(
         defect_of(|t| boxed(t, Vec::new(), 2)),
         "a call's arguments do not match its parameters"
     );
-    // No call has a type predicate: the lowering refuses a type guard.
-    let predicate = || {
+    // A call has a type predicate exactly where its callee is a type
+    // guard or an assertion: `plain` builds a call of a callee of none,
+    // `guard` a call of one that has one.
+    let predicate_of = |parameter_index: u32, asserted_type: Type| {
         Some(Box::new(submilli_front_end::TypePredicate {
             kind: submilli_front_end::PredicateKind::Guard,
-            parameter_index: 0,
-            asserted_type: Type::String,
+            parameter_index,
+            asserted_type,
         }))
     };
-    for build in [
-        (|t: &mut TypedAst, type_predicate| {
+    let predicate = || predicate_of(0, Type::String);
+    type Build = fn(&mut TypedAst, Option<Box<submilli_front_end::TypePredicate>>) -> ExprId;
+    let plain: [Build; 4] = [
+        |t, type_predicate| {
             let (text, radix) = (string(t), number(t));
             expr(
                 t,
@@ -2479,7 +2594,7 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
                 },
                 Type::Number,
             )
-        }) as fn(&mut TypedAst, Option<Box<submilli_front_end::TypePredicate>>) -> ExprId,
+        },
         |t, type_predicate| {
             let one = number(t);
             expr(
@@ -2530,13 +2645,184 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
                 Type::Void,
             )
         },
-    ] {
+    ];
+    for build in plain {
         assert_eq!(defect_of(|t| build(t, None)), "valid");
         assert_eq!(
             defect_of(|t| build(t, predicate())),
-            "a call has a type predicate"
+            "a call has a type predicate its callee has not"
         );
     }
+    let guard: [Build; 4] = [
+        |t, type_predicate| {
+            let one = number(t);
+            expr(
+                t,
+                TypedExprKind::Call {
+                    mangled: prelude("isString"),
+                    args: vec![one],
+                    type_predicate,
+                },
+                Type::Boolean,
+            )
+        },
+        |t, type_predicate| {
+            let one = number(t);
+            expr(
+                t,
+                TypedExprKind::GenericCall {
+                    mangled: prelude("isOne"),
+                    type_args: vec![Type::Number],
+                    args: vec![GenericArgument {
+                        expr: one,
+                        is_generic: true,
+                    }],
+                    return_cast: None,
+                    type_predicate,
+                },
+                Type::Boolean,
+            )
+        },
+        |t, type_predicate| {
+            let (receiver, one) = (console(t), number(t));
+            expr(
+                t,
+                TypedExprKind::MethodCall {
+                    receiver,
+                    iface: prelude("Console"),
+                    member: Member::Named(ident("is")),
+                    args: vec![one],
+                    type_predicate,
+                },
+                Type::Boolean,
+            )
+        },
+        |t, type_predicate| {
+            let (receiver, one) = (console(t), number(t));
+            expr(
+                t,
+                TypedExprKind::GenericMethodCall {
+                    receiver,
+                    iface: prelude("Console"),
+                    member: Member::Named(ident("is")),
+                    type_args: Vec::new(),
+                    args: vec![GenericArgument {
+                        expr: one,
+                        is_generic: true,
+                    }],
+                    return_cast: None,
+                    type_predicate,
+                },
+                Type::Boolean,
+            )
+        },
+    ];
+    for build in guard {
+        assert_eq!(defect_of(|t| build(t, predicate())), "valid");
+        assert_eq!(
+            defect_of(|t| build(t, None)),
+            "a call of a type guard or an assertion has no type predicate"
+        );
+        // The predicate names one of the call's parameters, and asserts a
+        // type whose type parameters are in scope.
+        assert_eq!(
+            defect_of(|t| build(t, predicate_of(1, Type::String))),
+            "a call's type predicate names no parameter"
+        );
+        assert_eq!(
+            defect_of(|t| build(t, predicate_of(0, Type::TypeVar("T".to_string())))),
+            "valid"
+        );
+        assert_eq!(
+            defect_of(|t| build(t, predicate_of(0, Type::TypeVar("U".to_string())))),
+            "a type names a type parameter outside its scope"
+        );
+    }
+    // A call of a function of the tree has the predicate the function
+    // has: a guard returns a `boolean`, an assertion nothing, of one of
+    // the function's parameters.
+    let own = |function_predicate: Option<submilli_front_end::TypePredicate>,
+               return_type: Type,
+               call_predicate: Option<Box<submilli_front_end::TypePredicate>>| {
+        let mut typed_ast = tree(|t| {
+            let one = number(t);
+            let value = expr(
+                t,
+                TypedExprKind::Call {
+                    mangled: name("f"),
+                    args: vec![one],
+                    type_predicate: call_predicate,
+                },
+                return_type.clone(),
+            );
+            vec![stmt(t, TypedStmtKind::Expr(value))]
+        });
+        typed_ast.functions[0].type_predicate = function_predicate;
+        typed_ast.functions[0].return_type = return_type;
+        defect_with(&typed_ast, &externals())
+    };
+    let kind_of = |kind, parameter_index, asserted_type| submilli_front_end::TypePredicate {
+        kind,
+        parameter_index,
+        asserted_type,
+    };
+    use submilli_front_end::PredicateKind::{Asserts, AssertsTruthy, Guard};
+    assert_eq!(
+        own(
+            Some(kind_of(Guard, 0, Type::String)),
+            Type::Boolean,
+            predicate()
+        ),
+        "valid"
+    );
+    assert_eq!(
+        own(Some(kind_of(Guard, 0, Type::String)), Type::Boolean, None),
+        "a call of a type guard or an assertion has no type predicate"
+    );
+    assert_eq!(
+        own(None, Type::Boolean, predicate()),
+        "a call has a type predicate its callee has not"
+    );
+    for (kind, asserted, return_type, fits) in [
+        (Guard, Type::String, Type::Void, false),
+        (Guard, Type::String, Type::Number, false),
+        (Asserts, Type::String, Type::Void, true),
+        (Asserts, Type::String, Type::Boolean, false),
+        (AssertsTruthy, Type::Unknown, Type::Void, true),
+        (AssertsTruthy, Type::Unknown, Type::Boolean, false),
+    ] {
+        let function_predicate = kind_of(kind, 0, asserted.clone());
+        let call_predicate = Some(Box::new(function_predicate.clone()));
+        assert_eq!(
+            own(
+                Some(function_predicate),
+                return_type.clone(),
+                call_predicate
+            ),
+            if fits {
+                "valid"
+            } else {
+                "a function's type predicate does not fit its signature"
+            },
+            "{kind:?} returning {return_type}"
+        );
+    }
+    assert_eq!(
+        own(
+            Some(kind_of(Guard, 1, Type::String)),
+            Type::Boolean,
+            predicate_of(0, Type::String)
+        ),
+        "a function's type predicate does not fit its signature"
+    );
+    assert_eq!(
+        own(
+            Some(kind_of(Guard, 0, Type::TypeVar("U".to_string()))),
+            Type::Boolean,
+            predicate()
+        ),
+        "a type names a type parameter outside its scope"
+    );
     // Intrinsics.
     let intrinsic = |t: &mut TypedAst, kind: Intrinsic, args: usize| {
         let args = (0..args).map(|_| number(t)).collect();
@@ -2872,6 +3158,8 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
         [super::validate::Arity {
             params: 2,
             packs_rest: true,
+            type_arguments: 0,
+            predicate: false,
         }]
         .into(),
     );
@@ -2911,6 +3199,8 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
         .insert(super::validate::Arity {
             params: 1,
             packs_rest: true,
+            type_arguments: 0,
+            predicate: false,
         });
     for (args, defect) in [
         (2, "valid"),
@@ -4831,6 +5121,8 @@ fn a_call_signature_and_a_method_of_its_name_are_two_members() {
         [Arity {
             params: 0,
             packs_rest: false,
+            type_arguments: 0,
+            predicate: false,
         }]
         .into()
     };
@@ -7457,6 +7749,49 @@ fn a_closure_is_valid_and_each_defect_found() {
             }),
             "a closure is not of the type of its signature",
             "{change}"
+        );
+    }
+    // A closure of a type guard or of an assertion (INT-036): its
+    // predicate names one of its parameters, and it returns what its kind
+    // does, a guard a `boolean`, an assertion nothing.
+    let guards = "function main(): number { const is = (a: number, x: unknown): x is string => typeof x === \"string\"; const must = (x: unknown): asserts x => { assert(!!x, \"no\"); }; return 0; }";
+    let with_predicate =
+        |closure: usize, change: fn(&mut submilli_front_end::types::TypePredicate)| {
+            defect_after(guards, |t| {
+                let id = closure_ids(t, |_, _| true)[closure];
+                // The changed type has the runtime test of the closure's.
+                let before = t.try_expr(id).unwrap().ty.clone();
+                let test = t.runtime_type_tests.get(&before).cloned();
+                change_closure(t, id, |e| {
+                    if let Type::Function {
+                        predicate: Some(predicate),
+                        ..
+                    } = &mut e.ty
+                    {
+                        change(predicate);
+                    }
+                });
+                let after = t.try_expr(id).unwrap().ty.clone();
+                t.runtime_type_tests.extend(test.map(|test| (after, test)));
+            })
+        };
+    use submilli_front_end::types::PredicateKind;
+    assert_eq!(with_predicate(0, |_| {}), "valid");
+    assert_eq!(with_predicate(0, |p| p.parameter_index = 0), "valid");
+    type Change = fn(&mut submilli_front_end::types::TypePredicate);
+    let changes: [(usize, Change); 5] = [
+        // No parameter of the closure.
+        (0, |p| p.parameter_index = 2),
+        (1, |p| p.parameter_index = 1),
+        // A guard returns a `boolean`, an assertion nothing.
+        (0, |p| p.kind = PredicateKind::Asserts),
+        (0, |p| p.kind = PredicateKind::AssertsTruthy),
+        (1, |p| p.kind = PredicateKind::Guard),
+    ];
+    for (closure, change) in changes {
+        assert_eq!(
+            with_predicate(closure, change),
+            "a closure is not of the type of its signature"
         );
     }
     // The type parameters in scope, each listed.

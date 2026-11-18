@@ -996,17 +996,11 @@ fn each_form_of_closure_the_lowering_does_not_take_is_refused_at_it() {
             vec![not_lowered("a `Parameter`")],
         ),
         // A function's own type that is more than its signature: a
-        // parameter a call may leave out, a type guard (INT-036), a
-        // property.
+        // parameter a call may leave out, a property. (A type guard's
+        // and an assertion's have their predicate, INT-036.)
         (
             "function main(): number { const f = (x: void): number => 1; return f(); }",
             vec![not_lowered("the type `(x: void) => number`")],
-        ),
-        (
-            "function main(): number { const is = (x: string | number): x is string => typeof x === \"string\"; return is(1) ? 1 : 0; }",
-            vec![not_lowered(
-                "the type `(x: string | number) => x is string`",
-            )],
         ),
         (
             "function main(): number { function f(): number { return 1; } f.extra = 2; return f(); }",
@@ -1900,8 +1894,8 @@ fn a_refusal_of_a_closures_type_is_at_the_part_that_has_it() {
         "{:#?}",
         located(source)
     );
-    // A nested function's own type (a type guard): at its name.
-    let source = "function main(): number { function isS(x: unknown): x is string { return typeof x === \"string\"; } return 0; }";
+    // A nested function's own type (one with a property): at its name.
+    let source = "function main(): number { function isS(x: unknown): number { return 1; } isS.extra = 2; return 0; }";
     let at = offset(source, "isS");
     let found = located(source);
     assert_eq!(
@@ -2251,9 +2245,9 @@ fn each_refusal_of_closures_is_at_the_construct_it_names() {
         // A closure whose own type is more than its signature: the whole
         // closure.
         (
-            "function main(): number { const g = (x: unknown): x is string => typeof x === \"string\"; return 1; }".to_string(),
-            "(x: unknown): x is string => typeof x === \"string\"",
-            "the type `(x: unknown) => x is string`",
+            "function main(): number { const g = (x: void): number => 1; return 1; }".to_string(),
+            "(x: void): number => 1",
+            "the type `(x: void) => number`",
         ),
         // The search of a closure argument of a failed call: a generic
         // closure, whole.

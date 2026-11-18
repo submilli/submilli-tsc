@@ -425,7 +425,7 @@ impl Lowerer<'_, '_> {
     /// Refuses the update `node` of `target`, read as a value of `ty` in
     /// the tree, where the read is no number's or bigint's: a type
     /// parameter's value, which an operator reads through its bound's view
-    /// (INT-036's, I-193, as `+=` of one is).
+    /// (INT-042's, I-193, as `+=` of one is).
     pub(super) fn refuse_step_of(&mut self, node: Node, target: Node, ty: Type) -> Step<()> {
         let read = self.read_type(target, ty)?;
         if is_operand_of(&read, &Type::Number) || is_operand_of(&read, &Type::BigInt) {

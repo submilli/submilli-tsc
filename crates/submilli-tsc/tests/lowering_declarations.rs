@@ -753,17 +753,6 @@ fn a_base_the_contract_does_not_hold_is_refused_at_it() {
             "interface Made extends RegExpConstructor {}\nfunction f(m: Made): void {}\n",
             "the construct signature that the interface `Made` inherits",
         ),
-        // The global scope's `Array#flat` has a `this` parameter (a
-        // function type with one is INT-036's): every interface that
-        // extends `Array<T>` or `ReadonlyArray<T>` is refused until then.
-        (
-            "interface A2 extends Array<number> {\n  readonly tag?: number;\n}\nfunction f(s: A2): void {}\n",
-            "the method `flat` with a `this` parameter that the interface `A2` inherits",
-        ),
-        (
-            "interface R2 extends ReadonlyArray<string> {}\nfunction f(s: R2): void {}\n",
-            "the method `flat` with a `this` parameter that the interface `R2` inherits",
-        ),
     ] {
         assert_eq!(refused(source), [not_lowered(construct)], "{source}");
     }
@@ -884,8 +873,10 @@ fn an_interface_member_outside_the_contract_is_refused_at_it() {
             "interface I {\n  m(this: I): void;\n}\nfunction f(x: I): void {}\n",
             "a `MethodSignature`",
         ),
+        // A predicate of `this` (an assertion signature has its
+        // predicate, CD-012, INT-036).
         (
-            "interface I {\n  m(x: unknown): asserts x is string;\n}\nfunction f(x: I): void {}\n",
+            "interface I {\n  m(): this is I;\n}\nfunction f(x: I): void {}\n",
             "a `MethodSignature`",
         ),
         (

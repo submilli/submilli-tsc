@@ -13,7 +13,10 @@
 //! INT-019, a value may also pass through an object literal, a spread or
 //! an array literal and be read back by its field or element (profile
 //! `structures`); since INT-030, the parameters may be held in an object
-//! and tested and read by their paths (`h.a`, profile `members`).
+//! and tested and read by their paths (`h.a`, profile `members`); since
+//! INT-036, a value may pass through a generic method or a generic
+//! construct signature of the global scope, and be tested by a type guard
+//! of the script, written or inferred (profile `generics`).
 //!
 //! What it stays away from, as no cause of §7 and no defect to find here:
 //! a value node and the back end print differently (no fractions, no
@@ -331,10 +334,16 @@ struct Profile {
     /// closures that write the accumulator and the locals, a closure
     /// passed to a method of the global scope, and one that calls itself.
     closures: bool,
+    /// INT-036's generic and type-guard calls: a value through `map`,
+    /// `reduce`, `flat`, `Array.of`, `Array.isArray` or a `new Map`, and
+    /// a value tested by a nested function's or a closure's type guard,
+    /// written or inferred by TypeScript (each tells the truth: a guard
+    /// that does not is row `user-predicates`).
+    generics: bool,
 }
 
 /// The profiles by name, the share of scripts each takes (in percent).
-pub const PROFILES: [(&str, usize); 13] = [
+pub const PROFILES: [(&str, usize); 14] = [
     ("plain", 5),
     ("operators", 5),
     ("writes", 5),
@@ -347,7 +356,8 @@ pub const PROFILES: [(&str, usize); 13] = [
     ("holds", 5),
     ("structures", 10),
     ("members", 10),
-    ("mixed", 10),
+    ("generics", 5),
+    ("mixed", 5),
 ];
 
 impl Profile {
@@ -364,8 +374,14 @@ impl Profile {
             operators: false,
             writes: false,
             closures: false,
+            generics: false,
         };
         Some(match name {
+            "generics" => Profile {
+                coalescing: true,
+                generics: true,
+                ..none
+            },
             "closures" => Profile {
                 coalescing: true,
                 closures: true,
@@ -430,6 +446,7 @@ impl Profile {
                 operators: true,
                 writes: true,
                 closures: true,
+                generics: true,
             },
             _ => return None,
         })
@@ -720,6 +737,9 @@ impl Script {
         if self.profile.closures && depth < 2 && self.rng.chance(15) {
             return self.closure_value(depth);
         }
+        if self.profile.generics && depth < 2 && self.rng.chance(15) {
+            return self.generic_value(depth);
+        }
         if depth >= 2 || self.rng.chance(25) {
             let atom = self.atom();
             if atom.local && self.rng.chance(15) {
@@ -767,6 +787,52 @@ impl Script {
             1 => format!("(() => {{ return {inner}; }})()"),
             2 => format!("(function () {{ return {inner}; }})()"),
             _ => format!("((v: string) => v)(String({inner}))"),
+        }
+    }
+
+    /// A value through a generic method or a generic construct signature
+    /// of the global scope (INT-036): the method's type argument is the
+    /// closure's result's or the value's type.
+    fn generic_value(&mut self, depth: usize) -> String {
+        let inner = self.value(depth + 1);
+        match self.rng.below(6) {
+            0 => format!("[{inner}].map((m) => String(m)).join(\"\")"),
+            1 => {
+                let other = self.value(depth + 1);
+                format!("[{inner}, {other}].reduce((a, m) => a.concat(String(m), \";\"), \"\")")
+            }
+            2 => format!("[[{inner}]].flat().length"),
+            3 => format!("new Map([[\"k\", String({inner})]]).get(\"k\")"),
+            4 => format!("(Array.isArray([{inner}]) ? 1 : 0)"),
+            _ => format!("Array.of({inner}).length"),
+        }
+    }
+
+    /// Statements of INT-036's type guards: a nested function's, a
+    /// closure's and one TypeScript infers, each telling the truth about
+    /// a value held as `unknown`, whose narrowed read is used as its type;
+    /// a guard passed to `filter`; and a `find` by a closure.
+    fn generic_statement(&mut self, indent: &str) -> String {
+        let inner = format!("{indent}  ");
+        let k = self.closures;
+        self.closures += 1;
+        let value = self.value(1);
+        match self.rng.below(5) {
+            0 => format!(
+                "{indent}function tg{k}(x: unknown): x is string {{\n{inner}return typeof x === \"string\";\n{indent}}}\n{indent}const tv{k}: unknown = {value};\n{indent}if (tg{k}(tv{k})) {{\n{inner}acc = acc.concat(tv{k}, \",\");\n{indent}}} else {{\n{inner}acc = acc.concat(\"n\", \",\");\n{indent}}}\n"
+            ),
+            1 => format!(
+                "{indent}const ng{k} = (x: unknown): x is number => typeof x === \"number\";\n{indent}acc = acc.concat(String([{value}, 1, \"s\"].filter(ng{k}).length), \",\");\n"
+            ),
+            2 => format!(
+                "{indent}const ig{k} = (x: unknown) => typeof x === \"string\";\n{indent}const iv{k}: unknown = {value};\n{indent}acc = acc.concat(ig{k}(iv{k}) ? iv{k} : \"n\", \",\");\n"
+            ),
+            3 => format!(
+                "{indent}const fd{k} = [{value}].find((m) => m !== undefined);\n{indent}acc = acc.concat(String(fd{k}), \",\");\n"
+            ),
+            _ => format!(
+                "{indent}acc = acc.concat(String(new Set([String({value}), \"x\"]).size), \",\");\n"
+            ),
         }
     }
 
@@ -873,6 +939,9 @@ impl Script {
         }
         if self.profile.closures && self.rng.chance(25) {
             return self.closure_statement(indent);
+        }
+        if self.profile.generics && self.rng.chance(25) {
+            return self.generic_statement(indent);
         }
         match self.rng.below(100) {
             0..=19 if depth < 3 => {

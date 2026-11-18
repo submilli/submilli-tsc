@@ -175,8 +175,10 @@ impl Lowerer<'_, '_> {
                     pending.push((next.condition(ast), true));
                     None
                 }
+                // (A callee under `!` is searched as the callee it is:
+                // `o.m!(…)` calls the method, which no read lowers.)
                 SyntaxKind::NonNullExpression => {
-                    pending.push((next.expression(ast), true));
+                    pending.push((next.expression(ast), value));
                     None
                 }
                 SyntaxKind::PropertyAccessExpression => {
@@ -935,6 +937,23 @@ impl Lowerer<'_, '_> {
         match callee.kind(ast) {
             SyntaxKind::Identifier => {}
             SyntaxKind::PropertyAccessExpression => return self.lower_member_call(node, callee),
+            // A method under non-null assertions is the method (`o.m!()`,
+            // an optional method TypeScript is told is present):
+            // JavaScript calls it with its receiver, and the call of an
+            // absent one throws the `TypeError` the assertion would
+            // (O-42). Any other value under one is called as it is read.
+            SyntaxKind::NonNullExpression => {
+                let mut member = callee;
+                while member.kind(ast) == SyntaxKind::NonNullExpression {
+                    member = skip_parentheses(ast, member.expression(ast));
+                }
+                if member.kind(ast) == SyntaxKind::PropertyAccessExpression
+                    && self.names_interface_method(member)
+                {
+                    return self.lower_member_call(node, member);
+                }
+                return self.lower_value_call(node, callee);
+            }
             _ => return self.lower_value_call(node, callee),
         }
         if let Some(symbol) = self.unbound_symbol(callee) {
@@ -1036,7 +1055,7 @@ impl Lowerer<'_, '_> {
             Callee::Function(mangled) => TypedExprKind::Call {
                 mangled,
                 args,
-                type_predicate: None,
+                type_predicate: self.own_call_predicate(node)?,
             },
             // A value of a generic function type is not called yet
             // (INT-038): no type arguments.

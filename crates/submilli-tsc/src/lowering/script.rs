@@ -17,19 +17,19 @@ use submilli_front_end::typed_ast::{
     TypedStmtKind,
 };
 use submilli_front_end::{
-    Diagnostic, ExprId, GenericParameters, Ident, MangledName, Shape, Span, StmtId, Type, TypedAst,
+    Diagnostic, ExprId, GenericParameters, Ident, MangledName, Shape, Span, StmtId, Type,
+    TypePredicate, TypedAst,
 };
 
 use super::covering::Covering;
 use super::declarations::ScriptTypes;
 use super::declared::Library;
+use super::structures::SignaturePredicate;
 use super::validate::Externals;
 
 use crate::ast::Ast;
 use crate::frontend::diagnosticwriter::FileLike;
-use crate::prelude::{
-    Checker, Node, NodeFlags, SymbolId, SyntaxKind, TypeId, TypePredicateId, is_declaration,
-};
+use crate::prelude::{Checker, Node, NodeFlags, SymbolId, SyntaxKind, TypeId, is_declaration};
 use crate::scanner_util::{get_token_pos_of_node, is_white_space_like};
 use crate::sources::{Files, text_of};
 
@@ -738,17 +738,78 @@ impl Lowerer<'_, '_> {
         let signature = self.checker.get_signature_from_declaration(declaration);
         let return_type = self.checker.get_return_type_of_signature(signature);
         let ret = self.signature_type(return_type, declaration, return_site(ast, declaration))?;
+        // The type a guard or an assertion asserts, as `function_predicate`
+        // lowers it.
+        match self.signature_predicate(signature) {
+            SignaturePredicate::Absent | SignaturePredicate::OfParameter { asserted: None, .. } => {
+            }
+            SignaturePredicate::OfParameter {
+                asserted: Some(asserted),
+                ..
+            } => {
+                if self
+                    .signature_type(asserted, declaration, return_site(ast, declaration))?
+                    .is_none()
+                {
+                    lowerable = false;
+                }
+            }
+            SignaturePredicate::OfThis | SignaturePredicate::Malformed => lowerable = false,
+        }
         Ok(match ret {
             Some(ret) if lowerable => Some((params, ret)),
             _ => None,
         })
     }
 
+    /// The predicate of the function `declaration` (a function of the top
+    /// level or of a block, an arrow function or a function expression),
+    /// of the signature `signature`: a type guard's or an assertion's
+    /// (CD-012), written or inferred by TypeScript (`(x) => x === 2`),
+    /// whose asserted type is located at `site`. A predicate of `this`
+    /// (`function f(x: unknown): this is string`, which TypeScript takes
+    /// on any function) has no form in the contract: the function's type
+    /// `own` is refused at `at`, as a type outside the subset (INT-039).
+    /// One that names no parameter is the pin's error (TS1225) at the
+    /// predicate: the type is refused there, under that error (no error
+    /// of the lowering's beside it, INT-026), and so reported only where
+    /// a directive hides it. Either way the function is no function of
+    /// the tree, and its reads and calls have that refusal as their root.
+    pub(super) fn function_predicate(
+        &mut self,
+        declaration: Node,
+        signature: crate::prelude::SignatureId,
+        site: Option<Node>,
+        (at, own): (Node, TypeId),
+    ) -> Step<Option<TypePredicate>> {
+        let (kind, parameter_index, asserted) = match self.signature_predicate(signature) {
+            SignaturePredicate::Absent => return Ok(None),
+            SignaturePredicate::OfThis => return Err(self.refuse_type(at, own)),
+            SignaturePredicate::Malformed => {
+                return Err(self.refuse_type(site.unwrap_or(at), own));
+            }
+            SignaturePredicate::OfParameter {
+                kind,
+                parameter_index,
+                asserted,
+            } => (kind, parameter_index, asserted),
+        };
+        let asserted_type = match asserted {
+            Some(asserted) => self.lower_annotated_type_at(asserted, declaration, site)?,
+            None => Type::Unknown,
+        };
+        Ok(Some(TypePredicate {
+            parameter_index,
+            asserted_type,
+            kind,
+        }))
+    }
+
     /// Why `own`, the type of the function `declaration` whose signature is
     /// in the subset, is not a function type the subset has, if it is not:
-    /// it has a property (an expando, `f.x = 1`), a parameter that is not
-    /// required (a `void` one) or a type predicate. Decided from its shape,
-    /// never by lowering it: its size is met where it is read.
+    /// it has a property (an expando, `f.x = 1`) or a parameter that is
+    /// not required (a `void` one). Decided from its shape, never by
+    /// lowering it: its size is met where it is read.
     fn own_type_refusal(&mut self, declaration: Node, own: TypeId) -> Option<OwnType> {
         let ast = self.ast;
         let signature = self.checker.get_signature_from_declaration(declaration);
@@ -756,7 +817,6 @@ impl Lowerer<'_, '_> {
         let parameters = declaration.parameters(ast);
         if !self.checker.get_properties_of_type(own).is_empty()
             || required != Some(parameters.len())
-            || self.checker.get_type_predicate_of_signature(signature) != TypePredicateId::NIL
         {
             return Some(OwnType::Outside(own));
         }
@@ -880,14 +940,14 @@ impl Lowerer<'_, '_> {
         self.enter_scope();
         let lowered = self.lower_signature_and_body(declaration, signature);
         self.leave_scope();
-        let (params, return_type, body) = lowered?;
+        let (params, return_type, type_predicate, body) = lowered?;
         Ok(TypedFunction {
             name: self.ident(name)?,
             mangled_name: mangled,
             generics,
             params,
             return_type,
-            type_predicate: None,
+            type_predicate,
             body,
             doc: None,
             span: self.span(declaration)?,
@@ -900,7 +960,7 @@ impl Lowerer<'_, '_> {
         &mut self,
         declaration: Node,
         signature: crate::prelude::SignatureId,
-    ) -> Step<(Vec<TypedParam>, Type, StmtId)> {
+    ) -> Step<(Vec<TypedParam>, Type, Option<TypePredicate>, StmtId)> {
         let ast = self.ast;
         let body = declaration.body(ast);
         let mut params = Vec::new();
@@ -911,6 +971,14 @@ impl Lowerer<'_, '_> {
         let return_type =
             self.lower_annotated_type_at(return_type, declaration, return_site(ast, declaration))?;
         self.collect_shapes(&return_type);
+        let symbol = self.checker.get_symbol_of_declaration(declaration);
+        let own = self.checker.get_type_of_symbol(symbol);
+        let type_predicate = self.function_predicate(
+            declaration,
+            signature,
+            return_site(ast, declaration),
+            (declaration.name(ast), own),
+        )?;
         self.in_function = true;
         self.current_function = Some(declaration);
         // The body is a level of the typed tree too.
@@ -919,7 +987,7 @@ impl Lowerer<'_, '_> {
         self.leave();
         self.in_function = false;
         self.current_function = None;
-        Ok((params, return_type, lowered_body?))
+        Ok((params, return_type, type_predicate, lowered_body?))
     }
 
     /// A parameter: a name and a type, nothing optional, defaulted, rest

@@ -20,6 +20,7 @@ use common::runtime;
 use common::typecheck_to_typed_ast;
 use submilli_front_end::NamespaceSymbol;
 use submilli_front_end::compiler_error::{CompileError, CompilerFailure, CompilerStage};
+use submilli_front_end::typed_ast::TypedExprKind;
 use submilli_front_end::{
     Diagnostic, Dispatch, FileId, GenericParameters, MethodSig, Package, PackageDeclaration, Param,
     PropertySig, Severity, Span, Type, TypeKind, TypeSymbol, ValueKind, ValueSymbol,
@@ -180,6 +181,11 @@ fn names_only_the_checker_needs_cannot_be_named() {
             "{source}"
         );
     }
+    // `FlatArray`, which the prelude declares since SUB-2203 (an upstream
+    // utility) and `Array#flat` gives, is the prelude's (INT-036, I-147).
+    checks(
+        "type F = FlatArray<number[][], 1>;\nconst f: F = 1;\nfunction g<T>(xs: T[][]): FlatArray<T[][], 1>[] { return xs.flat(); }\nconsole.log(f, g([[1]]));\n",
+    );
     // A name the caller declares is the caller's.
     checks("class Function {}\nconst f: Function = new Function();\nconsole.log(f);\n");
     checks("function f(Symbol: number): number { return Symbol; }\nconsole.log(f(1));\n");
@@ -735,11 +741,6 @@ fn checker_only_names_are_caught_however_they_are_reached() {
         ),
         ("export { Symbol };", "Symbol", "Symbol"),
         ("type M = ImportMeta;", "ImportMeta", "ImportMeta"),
-        (
-            "type F = FlatArray<number[][], 1>;",
-            "FlatArray",
-            "FlatArray",
-        ),
         (
             "type S = SymbolConstructor;",
             "SymbolConstructor",
@@ -4002,10 +4003,10 @@ fn a_match_array_is_typescripts_array_of_strings() {
 }
 
 #[test]
-fn a_new_of_a_packages_class_calls_its_constructor_and_of_a_generic_one_waits() {
+fn a_new_of_a_packages_class_calls_its_constructor_and_of_a_generic_one_with_its_type_arguments() {
     // `new Plain()` of a package's class is a call of its constructor
     // (INT-030); a generic class's constructor takes its type arguments,
-    // which a generic call binds (INT-036).
+    // which a generic call binds (INT-036): written or inferred.
     let mut generic = plain_class(BTreeMap::new(), BTreeMap::new(), Vec::new(), None);
     if let TypeKind::Class { generics, .. } = &mut generic {
         generics.names.push("T".to_string());
@@ -4021,7 +4022,7 @@ fn a_new_of_a_packages_class_calls_its_constructor_and_of_a_generic_one_waits() 
     );
     c.types
         .insert("Box".to_string(), class_symbol("@acme/c", "Box", generic));
-    let source = "import { Plain, Box } from \"@acme/c\";\nconst p = new Plain();\nconst b = new Box<number>();\n";
+    let source = "import { Plain, Box } from \"@acme/c\";\nconst p = new Plain();\nconst b = new Box<number>();\nconst c: Box<string> = new Box();\n";
     let (tree, _) = SyntaxTree::parse(source, FILE).unwrap();
     let all: Vec<PackageDeclaration> = runtime().into_iter().chain([c]).collect();
     let refs: Vec<&PackageDeclaration> = all.iter().collect();
@@ -4031,12 +4032,46 @@ fn a_new_of_a_packages_class_calls_its_constructor_and_of_a_generic_one_waits() 
         .iter()
         .map(|diagnostic| diagnostic.message.as_str())
         .collect();
+    assert_eq!(messages, [] as [&str; 0]);
+    assert_eq!(typed_ast.globals.len(), 3);
+    // The plain class's `new` is its constructor's call; the generic
+    // one's the generic call of its constructor, with the class's type
+    // arguments and no cast of the instance.
+    let calls: Vec<String> = (0..typed_ast.exprs_len())
+        .filter_map(|index| {
+            let id = submilli_front_end::ExprId(u32::try_from(index).ok()?);
+            match &typed_ast.try_expr(id).ok()?.kind {
+                TypedExprKind::Call {
+                    mangled,
+                    args,
+                    type_predicate: None,
+                } => Some(format!("{}({})", mangled.as_str(), args.len())),
+                TypedExprKind::GenericCall {
+                    mangled,
+                    type_args,
+                    args,
+                    return_cast: None,
+                    type_predicate: None,
+                } => Some(format!(
+                    "{}<{}>({})",
+                    mangled.as_str(),
+                    type_args
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    args.len()
+                )),
+                _ => None,
+            }
+        })
+        .collect();
     assert_eq!(
-        messages,
+        calls,
         [
-            "this compiler cannot lower a `new` of the generic class `Box` to the runtime's typed AST yet"
+            "@acme/c#Plain#constructor(0)",
+            "@acme/c#Box#constructor<number>(0)",
+            "@acme/c#Box#constructor<string>(0)",
         ]
     );
-    // The plain class's `new` is its constructor's call.
-    assert_eq!(typed_ast.globals.len(), 1);
 }

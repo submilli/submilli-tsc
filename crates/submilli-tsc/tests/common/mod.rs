@@ -136,3 +136,109 @@ pub fn placeholders(typed_ast: &TypedAst) -> Vec<submilli_front_end::Span> {
     found.sort_by_key(|(id, _)| *id);
     found.into_iter().map(|(_, span)| span).collect()
 }
+
+/// The calls of `typed_ast` of a function or of a method, in the order
+/// they were made, each as a text of what the tree says of it: the
+/// callee (a function's mangled name; a method's interface and member),
+/// the type arguments it passes (`<…>`, of a generic call), its
+/// arguments (their number, or, of a generic call, whether each sits in
+/// the erased slot: `boxed` or `plain`), the cast of its result (`as …`),
+/// its predicate (`[<kind> of <parameter>: <type>]`) and its type.
+pub fn described_calls(typed_ast: &TypedAst) -> Vec<String> {
+    use submilli_front_end::typed_ast::{GenericArgument, TypedExprKind};
+    use submilli_front_end::{ExprId, Member, Type, TypePredicate};
+    let types = |types: &[Type]| {
+        types
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let flags = |args: &[GenericArgument]| {
+        args.iter()
+            .map(|arg| if arg.is_generic { "boxed" } else { "plain" })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let cast = |cast: &Option<Type>| match cast {
+        Some(ty) => format!(" as {ty}"),
+        None => String::new(),
+    };
+    let guard = |predicate: &Option<Box<TypePredicate>>| match predicate.as_deref() {
+        Some(predicate) => format!(
+            " [{:?} of {}: {}]",
+            predicate.kind, predicate.parameter_index, predicate.asserted_type
+        ),
+        None => String::new(),
+    };
+    let member = |member: &Member| match member {
+        Member::Named(name) => name.name.clone(),
+        Member::CallSignature(_) => "(call)".to_string(),
+        Member::ConstructSignature(_) => "(new)".to_string(),
+    };
+    (0..typed_ast.exprs_len())
+        .filter_map(|index| {
+            let expr = typed_ast
+                .try_expr(ExprId(u32::try_from(index).ok()?))
+                .ok()?;
+            let call = match &expr.kind {
+                TypedExprKind::Call {
+                    mangled,
+                    args,
+                    type_predicate,
+                } => format!(
+                    "{}({}){}",
+                    mangled.as_str(),
+                    args.len(),
+                    guard(type_predicate)
+                ),
+                TypedExprKind::GenericCall {
+                    mangled,
+                    type_args,
+                    args,
+                    return_cast,
+                    type_predicate,
+                } => format!(
+                    "{}<{}>({}){}{}",
+                    mangled.as_str(),
+                    types(type_args),
+                    flags(args),
+                    cast(return_cast),
+                    guard(type_predicate)
+                ),
+                TypedExprKind::MethodCall {
+                    iface,
+                    member: called,
+                    args,
+                    type_predicate,
+                    ..
+                } => format!(
+                    "{}.{}({}){}",
+                    iface.as_str(),
+                    member(called),
+                    args.len(),
+                    guard(type_predicate)
+                ),
+                TypedExprKind::GenericMethodCall {
+                    iface,
+                    member: called,
+                    type_args,
+                    args,
+                    return_cast,
+                    type_predicate,
+                    ..
+                } => format!(
+                    "{}.{}<{}>({}){}{}",
+                    iface.as_str(),
+                    member(called),
+                    types(type_args),
+                    flags(args),
+                    cast(return_cast),
+                    guard(type_predicate)
+                ),
+                _ => return None,
+            };
+            Some(format!("{call}: {}", expr.ty))
+        })
+        .collect()
+}

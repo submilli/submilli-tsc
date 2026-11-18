@@ -790,7 +790,7 @@ fn every_expression_has_the_type_the_checker_gave_it() {
 /// One program per refusal guard, each of which type checks: the source,
 /// the refused construct's text and its phrase (an empty needle: the
 /// program lowers).
-const GUARDS: [(&str, &str, &str); 52] = [
+const GUARDS: [(&str, &str, &str); 53] = [
     // An inferred return type is located at the function's name.
     (
         "function h<T>(x: T): T {\n  return x;\n}\nfunction g() {\n  return h;\n}\n",
@@ -986,8 +986,8 @@ const GUARDS: [(&str, &str, &str); 52] = [
         "(this: void) => void",
         "the type `(this: void) => void`",
     ),
-    // A type guard's function type lowers with its predicate (INT-005);
-    // an assertion's has no form in the contract.
+    // A type guard's function type lowers with its predicate (INT-005),
+    // an assertion's with its kind (CD-012, INT-036).
     (
         "function f(g: (x: number) => x is 1): number {\n  return 1;\n}\n",
         "",
@@ -995,8 +995,13 @@ const GUARDS: [(&str, &str, &str); 52] = [
     ),
     (
         "function f(g: (x: unknown) => asserts x is 1): number {\n  return 1;\n}\n",
-        "(x: unknown) => asserts x is 1",
-        "the type `(x: unknown) => asserts x is 1`",
+        "",
+        "",
+    ),
+    (
+        "function f(g: (x: unknown) => asserts x): number {\n  return 1;\n}\n",
+        "",
+        "",
     ),
     (
         "function f(g: <T>(x: number) => number): number {\n  return 1;\n}\n",

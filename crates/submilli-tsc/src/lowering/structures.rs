@@ -25,6 +25,28 @@ use crate::prelude::{
 };
 use crate::sources::{literal_text, text_of};
 
+/// The predicate of a signature as the checker reads it.
+#[derive(Clone, Copy)]
+pub(super) enum SignaturePredicate {
+    /// The signature has none.
+    Absent,
+    /// `x is T`, `asserts x is T` or `asserts x` (which asserts no type:
+    /// `asserted` is none), of the parameter at `parameter_index`.
+    OfParameter {
+        kind: PredicateKind,
+        parameter_index: u32,
+        asserted: Option<TypeId>,
+    },
+    /// A predicate of `this` (`this is T`, `asserts this is T`, which
+    /// TypeScript takes on any function or method), which the contract
+    /// has no form of (INT-039).
+    OfThis,
+    /// A predicate of a parameter that names none (the pin's error,
+    /// TS1225, which a suppression directive hides), or (a defence) a
+    /// guard that asserts no type: no form in the contract either.
+    Malformed,
+}
+
 impl Lowerer<'_, '_> {
     /// A union: its members in the contract's canonical form, which folds
     /// `true | false` to `boolean` and an enum's members to the enum.
@@ -550,38 +572,84 @@ impl Lowerer<'_, '_> {
         RestTuple::Elements(fixed, tail)
     }
 
-    /// The type guard of `signature` (`x is T`), if it is one. An
-    /// assertion signature (`asserts x is T`, `asserts x`) has no form in
-    /// the contract until CD-012 (approved) is built, nor has a guard of `this`.
+    /// The predicate of `signature`, if it has one: a type guard (`x is
+    /// T`) or an assertion (`asserts x is T`, `asserts x`; CD-012), of the
+    /// parameter it names. A predicate of `this` has no form in the
+    /// contract, as a `this` parameter has none.
     pub(super) fn lower_type_predicate(
         &mut self,
         signature: SignatureId,
         depth: u32,
         walk: &mut Walk,
     ) -> Result<Option<TypePredicate>, NotLowered> {
+        let (kind, parameter_index, asserted) = match self.signature_predicate(signature) {
+            SignaturePredicate::Absent => return Ok(None),
+            SignaturePredicate::OfThis | SignaturePredicate::Malformed => {
+                return Err(Outside::Unexpressed.into());
+            }
+            SignaturePredicate::OfParameter {
+                kind,
+                parameter_index,
+                asserted,
+            } => (kind, parameter_index, asserted),
+        };
+        let asserted_type = match asserted {
+            Some(asserted) => self.lower_type_within(asserted, depth, walk)?,
+            // `asserts x` asserts no type (the contract writes `unknown`).
+            None => Type::Unknown,
+        };
+        Ok(Some(TypePredicate {
+            parameter_index,
+            asserted_type,
+            kind,
+        }))
+    }
+
+    /// The predicate of `signature` as the checker reads it
+    /// (`getTypePredicateOfSignature`: written, or inferred for a function
+    /// whose body tests its parameter).
+    pub(super) fn signature_predicate(&mut self, signature: SignatureId) -> SignaturePredicate {
         let predicate = self.checker.get_type_predicate_of_signature(signature);
         if predicate == TypePredicateId::NIL {
-            return Ok(None);
+            return SignaturePredicate::Absent;
         }
         let (kind, index, asserted) = {
             let predicate = self.checker.pred(predicate);
             (predicate.kind, predicate.parameter_index, predicate.t)
         };
-        let index = u32::try_from(index).ok();
-        let (true, Some(parameter_index), false) = (
-            kind == TypePredicateKind::IDENTIFIER,
-            index,
-            asserted.is_nil(),
-        ) else {
-            return Err(Outside::Unexpressed.into());
+        let asserted = (!asserted.is_nil()).then_some(asserted);
+        let kind = if kind == TypePredicateKind::IDENTIFIER {
+            PredicateKind::Guard
+        } else if kind == TypePredicateKind::ASSERTS_IDENTIFIER {
+            match asserted {
+                Some(_) => PredicateKind::Asserts,
+                None => PredicateKind::AssertsTruthy,
+            }
+        } else {
+            return SignaturePredicate::OfThis;
         };
-        let asserted_type = self.lower_type_within(asserted, depth, walk)?;
-        Ok(Some(TypePredicate {
-            parameter_index,
-            asserted_type,
-            // An assertion signature (CD-012) is refused above: INT-036's.
-            kind: PredicateKind::Guard,
-        }))
+        // (A predicate of a parameter names one, and a guard asserts a
+        // type.)
+        match (u32::try_from(index), kind, asserted) {
+            (Err(_), ..) | (_, PredicateKind::Guard, None) => SignaturePredicate::Malformed,
+            (Ok(parameter_index), ..) => SignaturePredicate::OfParameter {
+                kind,
+                parameter_index,
+                asserted,
+            },
+        }
+    }
+
+    /// The type the predicate of `signature` asserts, where it is a
+    /// predicate of a parameter that asserts one: the type that is outside
+    /// the subset where the rest of a predicate is in it.
+    pub(super) fn asserted_type(&mut self, signature: SignatureId) -> Option<TypeId> {
+        match self.signature_predicate(signature) {
+            SignaturePredicate::OfParameter { asserted, .. } => asserted,
+            SignaturePredicate::Absent
+            | SignaturePredicate::OfThis
+            | SignaturePredicate::Malformed => None,
+        }
     }
 
     /// A template literal type: its texts and the types between them,

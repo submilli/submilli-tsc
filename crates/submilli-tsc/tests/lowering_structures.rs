@@ -1182,7 +1182,7 @@ fn a_literal_key_that_names_a_number_is_its_index_in_a_path() {
 fn a_new_of_a_value_of_a_union_type_is_refused() {
     // The checker's union signature carries the first member's
     // declaration; the value's own constructor is the run time's
-    // (INT-036).
+    // (INT-042).
     let messages = messages(
         "function make(c: typeof TextEncoder | typeof TextDecoder): number { const v = new c(); return 0; }\n\
          function main(): number { return make(TextEncoder); }",
@@ -1824,7 +1824,7 @@ fn a_primitive_that_has_no_such_property_reads_undefined() {
     // A string is a value of `{ foo?: number; length: number }` (D-234),
     // and has no `foo`: its group gives `undefined`, viewing nothing; the
     // objects' read the field by name (INT-030, review round 7). A union of
-    // function types in a field is called as INT-036 calls it.
+    // function types in a field is called as INT-042 calls it.
     let typed_ast = lowered(
         "type W = { foo?: number; length: number };\n\
          function f(w: W): number { const v = w.foo; return v === undefined ? w.length : v; }\n\

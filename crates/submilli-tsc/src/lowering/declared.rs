@@ -89,6 +89,12 @@ pub(super) struct Library<'l> {
 }
 
 impl<'l> Library<'l> {
+    /// Whether a package lists the function or method `symbol` as generic
+    /// at run time (`PackageDeclaration::runtime_generics`).
+    pub(super) fn is_runtime_generic(&self, symbol: &MangledName) -> bool {
+        self.scope.is_runtime_generic(symbol)
+    }
+
     /// The rendered files of `scope` as `program` loaded them.
     pub(super) fn new(program: &Program, scope: &'l GlobalScope<'l>) -> Self {
         let files = scope
@@ -646,6 +652,10 @@ fn is_refined_declaration(ty: &Type) -> bool {
     refined
 }
 
+/// The prelude's array interface, which the internal file declares
+/// members of too.
+const ARRAY: &str = "Array";
+
 /// A parameter list of the global scope's declarations as the key of
 /// what is kept about it: the list itself, not its content. Two keys are
 /// one when they are the same list of the same declaration, which the
@@ -711,11 +721,15 @@ pub(super) enum RestParameter {
 }
 
 impl ParameterFacts {
-    /// What the validator checks a call of `params` by.
-    pub(super) fn arity(&self, params: &[Param]) -> Arity {
+    /// What the validator checks a call of `params` by: one that passes
+    /// `type_arguments` type arguments and, of a type guard or an
+    /// assertion (`predicate`), carries its predicate.
+    pub(super) fn arity(&self, params: &[Param], type_arguments: usize, predicate: bool) -> Arity {
         Arity {
             params: params.len(),
             packs_rest: self.rest == RestParameter::Packed,
+            type_arguments,
+            predicate,
         }
     }
 
@@ -767,24 +781,28 @@ impl ParameterFacts {
 /// slot at the boundary of a method of an interface of no type parameter
 /// (upstream's `needs_box`, `infer_method_call`): a type parameter,
 /// `unknown`, or a union. (A type parameter there is the method's own: a
-/// generic method of a package is INT-036's.)
+/// generic method is boxed by this rule too, `calls::method_call`.)
 pub(super) fn needs_box(ty: &Type) -> bool {
     matches!(ty.peel(), Type::TypeVar(_) | Type::Unknown | Type::Union(_))
 }
 
-/// Whether the declared result `ret` of a method of a generic interface
-/// comes back in the erased slot and is cast to the call's type
-/// (upstream's `return_erases_to_object_slot`).
+/// Whether the declared result `ret` of a method of a generic interface,
+/// or of one with type parameters of its own, comes back in the erased
+/// slot and is cast to the call's type (upstream's
+/// `return_erases_to_object_slot`): a type parameter or a type computed
+/// from one, `unknown`, or a union that is no primitive's own slot (a
+/// union of numbers is a number's, one of booleans a boolean's:
+/// `Type::is_boxed_union`; a cast of such a result reads a slot it is not
+/// in, INT-036).
 pub(super) fn result_is_erased(ret: &Type) -> bool {
-    ret.lowers_to_erased_slot() || matches!(ret.peel(), Type::Unknown | Type::Union(_))
+    ret.lowers_to_erased_slot() || matches!(ret.peel(), Type::Unknown) || ret.is_boxed_union()
 }
 
-/// Whether the declared result `ret` of a script's generic function comes
-/// back in the erased slot and is cast to the call's type (upstream's
-/// `return_erases_to_object_slot`): a type parameter or a type computed
-/// from one, `unknown`, a union; and a refinement of one of these (`T &
-/// {}`, which upstream's front end never writes in a signature): the
-/// value is the original's.
+/// Whether the declared result `ret` of a generic function, the script's
+/// or a package's, comes back in the erased slot and is cast to the
+/// call's type ([`result_is_erased`]); and a refinement of such a type
+/// (`T & {}`, which upstream's front end never writes in a signature):
+/// the value is the original's.
 pub(super) fn generic_result_is_erased(ret: &Type) -> bool {
     let mut ret = ret.without_aliases();
     while let Type::Refined { original, .. } = ret {
@@ -1142,7 +1160,12 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// The prelude's collection whose read-only view the interface
-    /// `holder` of the internal file is.
+    /// `holder` of the internal file is, or, for the internal file's own
+    /// declaration of `Array`, the prelude's `Array`, which it merges
+    /// with: the member it adds there (`flat`, as TypeScript's library
+    /// declares it, `global_scope::internal`) is the prelude's method of
+    /// that name, whatever value it is read from (an array, or an
+    /// interface that extends one, INT-036).
     fn viewed_collection(&self, holder: Node) -> Option<&'l TypeSymbol> {
         let ast = self.ast;
         if self.library_file(holder)? != INTERNAL_INDEX
@@ -1154,7 +1177,11 @@ impl<'l> Lowerer<'l, '_> {
         if name.kind(ast) != SyntaxKind::Identifier {
             return None;
         }
-        let collection = crate::global_scope::viewed_collection(name.text(ast))?;
+        let collection = match crate::global_scope::viewed_collection(name.text(ast)) {
+            Some(collection) => collection,
+            None if text_of(name.text(ast)) == ARRAY => ARRAY,
+            None => return None,
+        };
         self.library.prelude_type(collection)
     }
 

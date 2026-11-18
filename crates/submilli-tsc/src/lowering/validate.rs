@@ -60,7 +60,8 @@ use submilli_front_end::typed_ast::{
 };
 use submilli_front_end::types::{EnumValue, LiteralF64};
 use submilli_front_end::{
-    ExprId, MangledName, Member, MemberKey, Shape, StmtId, Type, TypedAst, mangle,
+    ExprId, MangledName, Member, MemberKey, PredicateKind, Shape, StmtId, Type, TypePredicate,
+    TypedAst, mangle,
 };
 
 use super::elements::unlabeled;
@@ -149,6 +150,13 @@ pub(super) struct Arity {
     /// Whether the last argument is the packed rest arguments, an array
     /// literal.
     pub(super) packs_rest: bool,
+    /// How many type arguments a call passes: a generic function's or a
+    /// generic class's constructor's type parameters, and a method's own
+    /// where its calls pass them.
+    pub(super) type_arguments: usize,
+    /// Whether a call carries a predicate: the callee is a type guard or
+    /// an assertion.
+    pub(super) predicate: bool,
 }
 
 /// A function of the tree as its calls must name it.
@@ -156,6 +164,15 @@ pub(super) struct Arity {
 struct Callee {
     params: usize,
     type_parameters: usize,
+    /// Whether it is a type guard or an assertion.
+    predicate: bool,
+}
+
+/// What a call into the global scope passes beside its arguments.
+#[derive(Clone, Copy)]
+struct Passed {
+    type_arguments: usize,
+    predicate: bool,
 }
 
 /// Checks the tree `typed_ast`, which names `externals` outside itself
@@ -181,6 +198,7 @@ pub(super) fn validate(
             let callee = Callee {
                 params: function.params.len(),
                 type_parameters: function.generics.names.len(),
+                predicate: function.type_predicate.is_some(),
             };
             (&function.mangled_name, callee)
         })
@@ -235,6 +253,16 @@ pub(super) fn validate(
         }
         for bound in function.generics.constraints.values() {
             validator.type_parameters_in_scope(bound)?;
+        }
+        // A type guard returns a `boolean` and an assertion nothing, of
+        // one of the function's parameters.
+        if let Some(predicate) = &function.type_predicate {
+            if !predicate_fits(predicate, function.params.len(), &function.return_type) {
+                return Err(invalid(
+                    "a function's type predicate does not fit its signature",
+                ));
+            }
+            validator.type_parameters_in_scope(&predicate.asserted_type)?;
         }
         validator.scopes.clear();
         validator.in_scope.clear();
@@ -1228,16 +1256,21 @@ impl<'t> Validator<'t> {
                 args,
                 type_predicate,
             } => {
-                no_predicate(type_predicate.is_some())?;
+                let predicate = self.predicate(type_predicate.as_deref(), args.len())?;
                 match self.functions.get(mangled) {
                     // A generic function is called by a `GenericCall`.
                     Some(callee) if callee.type_parameters == 0 => {
+                        own_predicate(*callee, predicate)?;
                         self.arguments(id, callee.params, args.iter().copied())?;
                     }
                     Some(_) => return Err(invalid("a plain call of a generic function")),
                     None => {
                         let arities = self.external_function(mangled)?;
-                        self.external_arguments(id, arities, args.iter().copied())?;
+                        let passed = Passed {
+                            type_arguments: 0,
+                            predicate,
+                        };
+                        self.external_arguments(id, arities, passed, args.iter().copied())?;
                     }
                 }
             }
@@ -1248,16 +1281,40 @@ impl<'t> Validator<'t> {
                 return_cast,
                 type_predicate,
             } => {
-                no_predicate(type_predicate.is_some())?;
+                let predicate = self.predicate(type_predicate.as_deref(), args.len())?;
                 result_cast(return_cast.as_ref(), &expression.ty)?;
-                let callee = self.function(mangled)?;
                 // A function of no type parameter is called by a `Call`.
-                if callee.type_parameters == 0 || callee.type_parameters != type_args.len() {
+                if type_args.is_empty() {
                     return Err(invalid(
                         "a generic call's type arguments do not match its type parameters",
                     ));
                 }
-                self.arguments(id, callee.params, args.iter().map(|arg| arg.expr))?;
+                match self.functions.get(mangled) {
+                    Some(callee) => {
+                        if callee.type_parameters != type_args.len() {
+                            return Err(invalid(
+                                "a generic call's type arguments do not match its type parameters",
+                            ));
+                        }
+                        own_predicate(*callee, predicate)?;
+                        self.arguments(id, callee.params, args.iter().map(|arg| arg.expr))?;
+                    }
+                    // A generic function of a package, or the constructor
+                    // of its generic class (INT-036).
+                    None => {
+                        let arities = self.external_function(mangled)?;
+                        let passed = Passed {
+                            type_arguments: type_args.len(),
+                            predicate,
+                        };
+                        self.external_arguments(
+                            id,
+                            arities,
+                            passed,
+                            args.iter().map(|arg| arg.expr),
+                        )?;
+                    }
+                }
             }
             // A closure (INT-021): of the plain function type of its
             // signature, each parameter a required name, nothing
@@ -1285,11 +1342,14 @@ impl<'t> Validator<'t> {
                     params: types,
                     optional: 0,
                     ret,
-                    predicate: None,
+                    predicate,
                     has_rest: false,
                     ..
                 } if **ret == *return_type
-                    && types.iter().eq(params.iter().map(|param| &param.ty)));
+                    && types.iter().eq(params.iter().map(|param| &param.ty))
+                    && predicate.as_deref().is_none_or(|predicate| {
+                        predicate_fits(predicate, params.len(), return_type)
+                    }));
                 if !plain {
                     return Err(invalid("a closure is not of the type of its signature"));
                 }
@@ -1338,10 +1398,13 @@ impl<'t> Validator<'t> {
                 args,
                 type_predicate,
             } => {
-                no_predicate(type_predicate.is_some())?;
+                let passed = Passed {
+                    type_arguments: 0,
+                    predicate: self.predicate(type_predicate.as_deref(), args.len())?,
+                };
                 self.expression_at(*receiver, Some(id), Place::Receiver)?;
                 let arities = self.method(iface, member)?;
-                self.external_arguments(id, arities, args.iter().copied())?;
+                self.external_arguments(id, arities, passed, args.iter().copied())?;
             }
             TypedExprKind::GenericMethodCall {
                 receiver,
@@ -1352,20 +1415,22 @@ impl<'t> Validator<'t> {
                 return_cast,
                 type_predicate,
             } => {
-                no_predicate(type_predicate.is_some())?;
-                // The lowering calls no method with type parameters of its
-                // own.
-                if !type_args.is_empty() {
-                    return Err(invalid("a method call has type arguments"));
-                }
-                // A call that boxes nothing is a `MethodCall`.
-                if return_cast.is_none() && !args.iter().any(|arg| arg.is_generic) {
+                let passed = Passed {
+                    type_arguments: type_args.len(),
+                    predicate: self.predicate(type_predicate.as_deref(), args.len())?,
+                };
+                // A call that boxes nothing and passes no type argument is
+                // a `MethodCall`.
+                if type_args.is_empty()
+                    && return_cast.is_none()
+                    && !args.iter().any(|arg| arg.is_generic)
+                {
                     return Err(invalid("a generic method call boxes nothing"));
                 }
                 result_cast(return_cast.as_ref(), &expression.ty)?;
                 self.expression_at(*receiver, Some(id), Place::Receiver)?;
                 let arities = self.method(iface, member)?;
-                self.external_arguments(id, arities, args.iter().map(|arg| arg.expr))?;
+                self.external_arguments(id, arities, passed, args.iter().map(|arg| arg.expr))?;
             }
             TypedExprKind::IntrinsicCall { kind, args } => {
                 // `JSON.stringify` takes its value, and the replacer and
@@ -1748,6 +1813,7 @@ impl<'t> Validator<'t> {
         &mut self,
         call: ExprId,
         arities: &BTreeSet<Arity>,
+        passed: Passed,
         args: impl ExactSizeIterator<Item = ExprId> + Clone,
     ) -> Result<(), CompilerFailure> {
         let count = args.len();
@@ -1777,11 +1843,32 @@ impl<'t> Validator<'t> {
         if taking.peek().is_none() {
             return Err(invalid("a call's arguments do not match its parameters"));
         }
-        if !taking.any(|arity| arity.packs_rest == packed) {
+        let mut packing = taking.filter(|arity| arity.packs_rest == packed).peekable();
+        if packing.peek().is_none() {
             return Err(invalid(if packed {
                 "an array literal is no packed rest argument of a call"
             } else {
                 "a call does not pack its rest arguments"
+            }));
+        }
+        // The type arguments and the predicate are the callee's: a generic
+        // function's call passes one type argument per type parameter, a
+        // method's its own where the callee takes them, and a call has a
+        // predicate exactly where its callee is a type guard or an
+        // assertion.
+        let mut typed = packing
+            .filter(|arity| arity.type_arguments == passed.type_arguments)
+            .peekable();
+        if typed.peek().is_none() {
+            return Err(invalid(
+                "a call's type arguments do not match its callee's type parameters",
+            ));
+        }
+        if !typed.any(|arity| arity.predicate == passed.predicate) {
+            return Err(invalid(if passed.predicate {
+                "a call has a type predicate its callee has not"
+            } else {
+                "a call of a type guard or an assertion has no type predicate"
             }));
         }
         let last = count.saturating_sub(1);
@@ -2604,6 +2691,26 @@ impl<'t> Validator<'t> {
         Ok(())
     }
 
+    /// Whether a call of `params` arguments has a predicate, `predicate`,
+    /// which names one of its parameters and asserts a type whose type
+    /// parameters are in scope.
+    fn predicate(
+        &mut self,
+        predicate: Option<&'t TypePredicate>,
+        params: usize,
+    ) -> Result<bool, CompilerFailure> {
+        let Some(predicate) = predicate else {
+            return Ok(false);
+        };
+        let names_parameter =
+            usize::try_from(predicate.parameter_index).is_ok_and(|index| index < params);
+        if !names_parameter {
+            return Err(invalid("a call's type predicate names no parameter"));
+        }
+        self.type_parameters_in_scope(&predicate.asserted_type)?;
+        Ok(true)
+    }
+
     /// What the method or signature `member` of the interface `iface`
     /// takes.
     fn method(
@@ -2618,13 +2725,30 @@ impl<'t> Validator<'t> {
     }
 }
 
-/// The lowering refuses every call of a type guard: no call has a type
-/// predicate.
-fn no_predicate(has_predicate: bool) -> Result<(), CompilerFailure> {
-    if has_predicate {
-        Err(invalid("a call has a type predicate"))
-    } else {
+/// Whether `predicate`, of a function of `params` parameters that returns
+/// `return_type`, names one of them, and the function returns what its
+/// kind does: a guard a `boolean`, an assertion nothing.
+fn predicate_fits(predicate: &TypePredicate, params: usize, return_type: &Type) -> bool {
+    let names_parameter =
+        usize::try_from(predicate.parameter_index).is_ok_and(|index| index < params);
+    let returns = match predicate.kind {
+        PredicateKind::Guard => Type::Boolean,
+        PredicateKind::Asserts | PredicateKind::AssertsTruthy => Type::Void,
+    };
+    names_parameter && *return_type.peel() == returns
+}
+
+/// A call of the function `callee` of the tree has a predicate exactly
+/// where the function is a type guard or an assertion.
+fn own_predicate(callee: Callee, predicate: bool) -> Result<(), CompilerFailure> {
+    if callee.predicate == predicate {
         Ok(())
+    } else if predicate {
+        Err(invalid("a call has a type predicate its callee has not"))
+    } else {
+        Err(invalid(
+            "a call of a type guard or an assertion has no type predicate",
+        ))
     }
 }
 

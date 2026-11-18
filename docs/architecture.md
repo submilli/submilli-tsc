@@ -192,7 +192,20 @@ what a call reads of its callee's parameters once per declaration
 kind the back end reads (`Call` of a package's function, `MethodCall` or
 `GenericMethodCall` with the declaring interface, `IntrinsicCall`,
 `GenericCall` of a script's generic function), with the omitted arguments
-spliced from the parameters' defaults and the rest arguments packed;
+spliced from the parameters' defaults and the rest arguments packed.
+Since INT-036 (D-291) it lowers the generic and type-guard members of
+packages too: a package's generic function and its generic class's
+constructor are a `GenericCall` (`function_call`), a method with type
+parameters of its own boxes what its declaration types by a type
+parameter and passes its own type arguments where upstream passes them
+(`method_call`, `takes_type_arguments`: a program's or a caller's
+interface, or a method its package lists in `runtime_generics`), a
+call's type arguments are the ones the check resolved
+(`call_type_arguments`), and a call of a type guard or of an assertion
+carries the predicate of the signature it reads its callee as
+(`call_predicate`; the script's own functions and closures have theirs
+from `structures::signature_predicate`, written or inferred by
+TypeScript);
 `members` the reads (`GlobalRef`; a property by its interface's dispatch:
 `InterfacePropertyAccess` of a getter or of a static interface's constant,
 `FieldAccess` for an interface dispatched through a vtable; the view of a

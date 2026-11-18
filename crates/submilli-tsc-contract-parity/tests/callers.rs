@@ -683,6 +683,248 @@ fn a_class_of_a_callers_package_compiles_and_loads() {
     });
 }
 
+const GENERICS: &str = "@acme/generics";
+
+/// `@acme/generics` (INT-036): a generic function `first<T>(x: T): T`,
+/// three whose result is a refinement (`refineG`, `eitherG`, `presentG`), a
+/// type guard `isText(x: unknown): x is string`, the assertions
+/// `mustText(x: unknown): asserts x is string` and `sure(x: unknown):
+/// asserts x`, a generic class `Box<T>` (`constructor(value: T)`), and an
+/// interface `Tool` with a generic method `pick<T>(x: T): T`, a type
+/// guard `isText`, an optional method `maybe?(): number` and a value
+/// `tool` of it.
+fn generics() -> contract::PackageDeclaration {
+    let name = |name: &str| contract::mangle::package_symbol(GENERICS, name);
+    let var = || contract::Type::TypeVar("T".to_string());
+    let one = || contract::GenericParameters::unconstrained(vec!["T".to_string()]);
+    let predicate = |kind, asserted_type| {
+        Some(contract::TypePredicate {
+            parameter_index: 0,
+            asserted_type,
+            kind,
+        })
+    };
+    let function = |generics, params, ret, type_predicate| contract::ValueKind::Function {
+        generics,
+        params,
+        ret,
+        type_predicate,
+        doc: None,
+    };
+    let unknown = || vec![contract::Param::new("x", contract::Type::Unknown)];
+    let refined = |original, ty| contract::Type::Refined {
+        original: Box::new(original),
+        ty: Box::new(ty),
+    };
+    let tool = contract::Type::InterfaceRef {
+        mangled: name("Tool"),
+        package: contract::Package(GENERICS.to_string()),
+        name: "Tool".to_string(),
+        args: Vec::new(),
+    };
+    let mut declaration = contract::PackageDeclaration::with_package(GENERICS);
+    for (symbol, kind) in [
+        (
+            "first",
+            function(one(), vec![contract::Param::new("x", var())], var(), None),
+        ),
+        // Generic functions whose result is a refinement, kept as what
+        // it refines to: of `unknown`, of a union, of the type parameter.
+        (
+            "refineG",
+            function(
+                one(),
+                Vec::new(),
+                refined(contract::Type::Unknown, contract::Type::Number),
+                None,
+            ),
+        ),
+        (
+            "eitherG",
+            function(
+                one(),
+                vec![contract::Param::new("n", contract::Type::Number)],
+                refined(
+                    contract::Type::union(vec![contract::Type::Number, contract::Type::String]),
+                    contract::Type::Number,
+                ),
+                None,
+            ),
+        ),
+        (
+            "presentG",
+            function(
+                one(),
+                vec![contract::Param::new("x", var())],
+                refined(
+                    var(),
+                    contract::Type::Object {
+                        fields: std::collections::BTreeMap::new(),
+                        index: None,
+                        more_indexes: Vec::new(),
+                    },
+                ),
+                None,
+            ),
+        ),
+        (
+            "isText",
+            function(
+                contract::GenericParameters::default(),
+                unknown(),
+                contract::Type::Boolean,
+                predicate(contract::PredicateKind::Guard, contract::Type::String),
+            ),
+        ),
+        (
+            "mustText",
+            function(
+                contract::GenericParameters::default(),
+                unknown(),
+                contract::Type::Void,
+                predicate(contract::PredicateKind::Asserts, contract::Type::String),
+            ),
+        ),
+        (
+            "sure",
+            function(
+                contract::GenericParameters::default(),
+                unknown(),
+                contract::Type::Void,
+                predicate(
+                    contract::PredicateKind::AssertsTruthy,
+                    contract::Type::Unknown,
+                ),
+            ),
+        ),
+        (
+            "tool",
+            contract::ValueKind::Const {
+                ty: tool,
+                doc: None,
+            },
+        ),
+    ] {
+        declaration.values.insert(
+            symbol.to_string(),
+            contract::ValueSymbol {
+                name: symbol.to_string(),
+                mangled_name: name(symbol),
+                declaration_span: contract::Span::at(contract::FileId(0)),
+                kind,
+            },
+        );
+    }
+    declaration.runtime_generics.insert(name("first"));
+    let pick = contract::MethodSig {
+        generics: one(),
+        ..method(vec![contract::Param::new("x", var())], var())
+    };
+    let is_text = contract::MethodSig {
+        predicate: predicate(contract::PredicateKind::Guard, contract::Type::String),
+        ..method(unknown(), contract::Type::Boolean)
+    };
+    let maybe = contract::MethodSig {
+        optional: true,
+        ..method(Vec::new(), contract::Type::Number)
+    };
+    let interface = contract::TypeKind::Interface {
+        call: None,
+        construct: None,
+        extends: Vec::new(),
+        more_indexes: Vec::new(),
+        generics: contract::GenericParameters::default(),
+        methods: [("pick", pick), ("isText", is_text), ("maybe", maybe)]
+            .into_iter()
+            .map(|(name, sig)| (name.to_string(), sig))
+            .collect(),
+        properties: std::collections::BTreeMap::new(),
+        index: None,
+        dispatch: contract::Dispatch::VTable,
+        doc: None,
+    };
+    let class = contract::TypeKind::Class {
+        generics: one(),
+        fields: [(
+            "value".to_string(),
+            contract::FieldSig {
+                ty: var(),
+                visibility: contract::Visibility::Public,
+                readonly: false,
+                optional: false,
+                method: false,
+                doc: None,
+            },
+        )]
+        .into(),
+        narrowing_checks: std::collections::BTreeMap::new(),
+        methods: std::collections::BTreeMap::new(),
+        method_visibility: std::collections::BTreeMap::new(),
+        accessors: Vec::new(),
+        constructor: vec![contract::Param::new("value", var())],
+        constructor_visibility: contract::Visibility::Public,
+        statics: std::collections::BTreeMap::new(),
+        static_visibility: std::collections::BTreeMap::new(),
+        static_fields: std::collections::BTreeMap::new(),
+        extends: None,
+        implements: Vec::new(),
+        doc: None,
+    };
+    for (symbol, kind) in [("Tool", interface), ("Box", class)] {
+        declaration.types.insert(
+            symbol.to_string(),
+            contract::TypeSymbol {
+                name: symbol.to_string(),
+                mangled_name: name(symbol),
+                declaration_span: contract::Span::at(contract::FileId(0)),
+                kind,
+            },
+        );
+    }
+    declaration
+}
+
+#[test]
+fn the_generic_and_type_guard_members_of_a_callers_package_compile_and_load() {
+    // INT-036: a call of a package's generic function and of its generic
+    // class's constructor (a `GenericCall` with the call's type
+    // arguments), of its type guard and its assertions (the call's
+    // predicate; the reads after it narrowed), of a generic method of
+    // its interface (the method's own type arguments), of a type guard
+    // and of an optional method of it. The package's functions and
+    // values have no implementation here: each script is loaded.
+    on_big_stack(|| {
+        let engine = Runtime::new();
+        let declarations = stdlib();
+        let package = generics();
+        for statements in [
+            "const n: number = 2;\nconst m = g.first(n);\nconst s = g.first<string>(\"a\");",
+            "function f(x: unknown): number {\n  if (g.isText(x)) {\n    return x.length;\n  }\n  return 0;\n}",
+            "function f(x: unknown): number {\n  g.mustText(x);\n  return x.length;\n}",
+            "function f(x: number | undefined): number {\n  g.sure(x);\n  return x + 1;\n}",
+            "const b = new g.Box<number>(1);\nconst c = new g.Box(\"a\");\nconst d: g.Box<bigint> = new g.Box(1n);",
+            "const n = g.tool.pick(1);\nconst s = g.tool.pick<string>(\"a\");",
+            "function f(x: unknown): number {\n  if (g.tool.isText(x)) {\n    return x.length;\n  }\n  return 0;\n}",
+            "const n = g.tool.maybe!();",
+            // A generic function's refined result sits in the slot of
+            // what it refines to: no cast from the erased slot (which did
+            // not load, "expected ref but found f64": review round 2).
+            "const r = g.refineG<string>();\nconst e = g.eitherG<string>(1);\nconst p = g.presentG(\"a\");",
+        ] {
+            let source = format!(
+                "import * as g from \"@acme/generics\";\n{statements}\nfunction main(): number {{\n  return 0;\n}}\n"
+            );
+            let run = load_ours_with(&source, &engine, &declarations, &package);
+            assert_eq!(
+                run,
+                Run::Loaded,
+                "{statements}\n{}",
+                format!("{run:?}").chars().take(900).collect::<String>()
+            );
+        }
+    });
+}
+
 #[test]
 fn a_refined_declaration_of_a_callers_package_compiles_and_loads() {
     // A declaration typed by a refinement (a value TypeScript reads as

@@ -688,6 +688,95 @@ const CASES: &[(&str, &str, &[&str])] = &[
         "function main(): number {\n  const o = { a: 1 };\n  o.a += 1;\n  return missing;\n}\n",
         &["missing"],
     ),
+    // INT-036's generic and type-guard calls, each with an error in an
+    // argument, in a callback, in the call's own arguments or type
+    // arguments, in a guard's body or around the call.
+    (
+        "generic_method_callback_error",
+        "function main(): number {\n  const xs = [1, 2];\n  const ys = xs.map((x) => x + missing);\n  const t = xs.reduce((a, x) => a + nope, 0);\n  return ys.length + t;\n}\n",
+        &["x + missing", "a + nope"],
+    ),
+    (
+        "generic_method_rejected",
+        "function main(): number {\n  const xs = [1, 2];\n  const ys: string[] = xs.map((x) => x * 2);\n  const zs = xs.map(1);\n  const b: string = Array.isArray(xs);\n  return 0;\n}\n",
+        &[],
+    ),
+    (
+        "generic_construct_with_error",
+        "function main(): number {\n  const m = new Map<string>();\n  const s = new Set<number>([missing]);\n  const t: Set<string> = new Set([1]);\n  return 0;\n}\n",
+        &["missing"],
+    ),
+    (
+        "type_guard_call_with_error",
+        "function isNum(x: number | string): x is number {\n  return typeof x === \"number\";\n}\nfunction main(): number {\n  const a = isNum(missing);\n  const b = isNum();\n  const v: number | string = a ? 1 : \"s\";\n  if (isNum(v)) {\n    const s: string = v;\n  }\n  return 0;\n}\n",
+        &["missing"],
+    ),
+    (
+        "type_guard_body_with_error",
+        "function isNum(x: number | string): x is number {\n  return missing;\n}\nfunction check(x: unknown): asserts x is string {\n  nope;\n}\nfunction main(): number {\n  check(1);\n  return isNum(1) ? 1 : 0;\n}\n",
+        &["missing", "nope"],
+    ),
+    (
+        "predicate_of_an_unresolved_type",
+        "function isIt(x: unknown): x is Nope {\n  return true;\n}\nfunction main(u: unknown): number {\n  const g = (x: unknown): x is Other => true;\n  return isIt(u) ? 1 : 0;\n}\n",
+        &[],
+    ),
+    (
+        "assertion_call_rejected",
+        "function main(u: unknown): number {\n  const check = (x: unknown): asserts x is string => {\n    assert(typeof x === \"string\", \"no\");\n  };\n  check(u);\n  return 0;\n}\n",
+        &[],
+    ),
+    (
+        "optional_method_called_plainly",
+        "interface Shape {\n  area?(): number;\n}\nfunction main(s: Shape): number {\n  return s.area() + s.area!() + missing;\n}\n",
+        // (An argument too many adds an error of the lowering's, I-160,
+        // INT-037's.)
+        &["s.area() + s.area!() + missing"],
+    ),
+    // A method called under `!` with an error in the call: the callee is
+    // searched as a callee, never as a read of the method (no error of
+    // the lowering's for `s.m`).
+    (
+        "non_null_callee_with_error",
+        "interface S {\n  m?(x: number): number;\n  n(x: number): number;\n}\nfunction main(s: S): number {\n  const a = s.m!(\"a\");\n  const b = (s.m)!(\"b\");\n  const c = s.n!(\"c\");\n  const d = s.m!!(\"d\");\n  return 0;\n}\n",
+        &[],
+    ),
+    // A predicate that names no parameter (TS1225), of a function, a
+    // nested function, an assertion, a closure and an interface's method
+    // that another interface inherits: the pin's error covers each.
+    (
+        "predicate_that_names_no_parameter",
+        "function bad(x: unknown): y is string {\n  return true;\n}\nfunction must(x: unknown): asserts y is string {}\nfunction truthy(x: unknown): asserts y {}\ninterface Base {\n  m(x: unknown): y is string;\n  other: Derived | undefined;\n}\ninterface Derived extends Base {\n  n: number;\n}\nfunction main(u: unknown): number {\n  function inner(x: unknown): y is string {\n    return true;\n  }\n  const g = (x: unknown): y is string => true;\n  const h = bad;\n  const k = [u].filter(bad);\n  const i = inner;\n  must(u);\n  truthy(u);\n  return bad(u) && inner(u) && h(u) && i(u) ? k.length : 0;\n}\n",
+        &[],
+    ),
+    // A method read as a value under `!` where the checker rejects the
+    // value: the operand of `!` in a value's position is searched as a
+    // value, and the method's refusal comes beside the error.
+    (
+        "non_null_method_value_with_error",
+        "function takes(s: string): number {\n  return 1;\n}\nfunction main(xs: number[]): number {\n  return takes(xs.map!);\n}\n",
+        &[],
+    ),
+    (
+        "flat_with_error",
+        "function main(): number {\n  const xs = [[1], [2]];\n  const a = xs.flat(\"deep\");\n  const b: string[] = xs.flat();\n  return xs.flat(missing).length;\n}\n",
+        &["missing"],
+    ),
+    (
+        "generic_function_of_a_package_with_error",
+        "import * as session from \"submilli:session\";\nfunction main(): number {\n  const a = session.get<number>(missing);\n  const b = session.get<number, string>(\"k\");\n  const c: string = session.get<number>(\"k\");\n  return 0;\n}\n",
+        &["missing"],
+    ),
+    (
+        "interface_over_an_array_with_error",
+        "interface Tagged extends Array<number> {\n  tag?: string;\n}\nfunction main(xs: Tagged): number {\n  const n: string = xs.flat().length;\n  return xs.map((x) => x + missing).length;\n}\n",
+        &["x + missing"],
+    ),
+    (
+        "closure_guard_with_error",
+        "function main(): number {\n  const isTwo = (x: number) => x === missing;\n  const g = (x: unknown): x is string => nope;\n  return [1, 2].filter(isTwo).length;\n}\n",
+        &["missing", "nope"],
+    ),
 ];
 
 /// The cases with a construct the lowering does not take, whose error
@@ -701,6 +790,8 @@ const BESIDE: &[(&str, &str)] = &[
     ("computed_key_searched", "an `AsExpression`"),
     ("array_spread_searched", "an `AsExpression`"),
     ("proto_searched", "a `__proto__` property"),
+    // (A method read as a value is INT-039's.)
+    ("non_null_method_value_with_error", "the method `xs.map`"),
     // (`other.x = 1` lowers since INT-019: its unresolved receiver is the
     // error's placeholder; `o.a += 1` since INT-034.)
 ];
@@ -872,11 +963,13 @@ fn each_construct_with_an_error_keeps_the_checkers_diagnostics_and_adds_none() {
             }
         }
         // The functions are all there: none is dropped for an error in it,
-        // but a second of one name.
-        let declared = if matches!(*name, "redeclared" | "write_target_left_out") {
-            2
-        } else {
-            source.matches("function ").count()
+        // but a second of one name, and one whose own signature the error
+        // is in (a predicate that names no parameter: `main` alone is
+        // left, the nested function a placeholder).
+        let declared = match *name {
+            "redeclared" | "write_target_left_out" => 2,
+            "predicate_that_names_no_parameter" => 1,
+            _ => source.matches("function ").count(),
         };
         if checked.typed_ast.functions.len() != declared {
             failures.push(format!(
@@ -1437,10 +1530,11 @@ fn a_long_comment_before_a_deep_chain_with_an_error_is_scanned_once() {
 #[test]
 fn an_overloaded_function_registers_its_implementation_as_before() {
     // The implementation after an overload's signatures is the symbol's
-    // registration (review round 3), so a type guard's is refused for its
-    // own type and is no function of the tree, as before INT-026; only a
-    // second implementation (TS2393) registers nothing.
-    let source = "function g(x: number): x is number;\nfunction g(x: number | string): x is number;\nfunction g(x: number | string): x is number {\n  return typeof x === \"number\";\n}\nfunction main(): number {\n  return 0;\n}\n";
+    // registration (review round 3), so one whose parameter a call may
+    // leave out is refused for its own type and is no function of the
+    // tree, as before INT-026; only a second implementation (TS2393)
+    // registers nothing.
+    let source = "function g(x: number): number;\nfunction g(x: void): number;\nfunction g(x: void | number): number {\n  return 1;\n}\nfunction main(): number {\n  return 0;\n}\n";
     let checked = check_script(source, FILE).unwrap();
     let names: Vec<&str> = checked
         .typed_ast

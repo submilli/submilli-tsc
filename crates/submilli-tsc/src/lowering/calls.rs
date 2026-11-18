@@ -37,7 +37,7 @@ use submilli_front_end::type_size::check;
 use submilli_front_end::typed_ast::{GenericArgument, Intrinsic, TypedArrayElement, TypedExprKind};
 use submilli_front_end::{
     DefaultValue, ExprId, MangledName, Member, MemberKey, MethodSig, Param, Type, TypeKind,
-    TypeSymbol, ValueKind, ValueSymbol, mangle,
+    TypePredicate, TypeSymbol, ValueKind, ValueSymbol, mangle,
 };
 
 use super::declared::{
@@ -46,6 +46,7 @@ use super::declared::{
 };
 use super::members::shortened;
 use super::script::{GenericSignature, Lowerer, Step, Stop};
+use super::structures::SignaturePredicate;
 use super::types::TypeLimit;
 use super::validate::MethodKey;
 use crate::prelude::{
@@ -124,19 +125,10 @@ impl<'l> Lowerer<'l, '_> {
                 _ => self.lower_value_call(node, callee),
             };
         }
-        // A method that is not one interface's own for every value of the
-        // receiver is decided by the value (`dispatch`, INT-030), but one
-        // the receiver's interface inherits from a base that is no
-        // interface.
-        let found = match self.member_not_of_one_interface(left, member) {
-            None => self
-                .interface_member(member)
-                .or_else(|| self.receiver_entry_member(left, member)),
-            Some(why) => match self.receiver_entry_member(left, member) {
-                Some(found) => Some(found),
-                // Decided by the value (`dispatch`).
-                None => return self.lower_call_by_value(node, callee, Some(why)),
-            },
+        let found = match self.member_of_one_interface(left, member) {
+            Ok(found) => found,
+            // Decided by the value (`dispatch`).
+            Err(why) => return self.lower_call_by_value(node, callee, Some(why)),
         };
         match found {
             // A method of an interface dispatched through a vtable (the
@@ -260,7 +252,7 @@ impl<'l> Lowerer<'l, '_> {
         let ast = self.ast;
         // A value of a union of types is called by the signature of the
         // type it has at run time, where the checker's union signature
-        // carries the first member's declaration (INT-036).
+        // carries the first member's declaration (INT-042).
         let callee_ty = self
             .checker
             .typed_facts()
@@ -310,7 +302,7 @@ impl<'l> Lowerer<'l, '_> {
                 self.lower_method_call(node, callee, &method)
             }
             // A name that holds a value the lowering does not call: one
-            // of a type parameter, called through its bound (INT-036).
+            // of a type parameter, called through its bound (INT-042).
             _ if is_entity_name_expression(ast, callee) => {
                 // A value the checker reads as `never` has no signature.
                 if self.is_never(callee) {
@@ -387,10 +379,11 @@ impl<'l> Lowerer<'l, '_> {
     /// signature of the interface of the global scope that the value `C`
     /// is of (`ErrorConstructor`'s `new`): the signature's call on the
     /// value (`Member::ConstructSignature`), as a call signature's is
-    /// ([`Self::lower_value_call`]), with what such a call cannot be yet
-    /// refused there (a generic or overloaded signature, INT-036). A class
+    /// ([`Self::lower_value_call`]), a generic signature's with what it
+    /// boxes (`new Map<K, V>()`), with what such a call cannot be yet
+    /// refused there (an overloaded signature). A class
     /// of the script is INT-024's; a value of a union type is constructed
-    /// by the signature of the type it has at run time (INT-036).
+    /// by the signature of the type it has at run time (INT-042).
     pub(super) fn lower_new(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
         let callee = node.expression(ast);
@@ -497,7 +490,7 @@ impl<'l> Lowerer<'l, '_> {
     /// constructor (`<class>#constructor`, upstream's form, `Call`), of the
     /// checker's type of the instance, with the arguments bound to the
     /// constructor's parameters. A generic class's constructor is called
-    /// with its type arguments (INT-036).
+    /// with its type arguments: the `GenericCall` of the constructor.
     fn lower_class_new(
         &mut self,
         node: Node,
@@ -512,40 +505,166 @@ impl<'l> Lowerer<'l, '_> {
             // A defence: the caller passes a class.
             return Err(self.refuse_kind(node));
         };
-        if !generics.is_empty() {
-            let construct = format!("a `new` of the generic class `{}`", shortened(&class.name));
-            return Err(self.refuse(node, &construct));
-        }
-        self.refuse_type_arguments(node)?;
         let facts = self.parameter_facts(constructor);
-        let args = self.bind_arguments(node, constructor, &facts, None)?;
-        let ty = self.recorded_type(node)?;
         let mangled = mangle::extend(&class.mangled_name, "constructor");
+        let callee = Callable {
+            mangled,
+            type_parameters: generics.len(),
+            params: constructor,
+            // The instance: the checker's type of the `new`, which no
+            // slot erases.
+            ret: None,
+        };
+        self.function_call(node, &callee, &facts)
+    }
+
+    /// The call `node` of `callee`, a function of a package or the
+    /// constructor of one of its classes: `Call` of its mangled name; of
+    /// a generic one, `GenericCall` with the call's type arguments, each
+    /// argument's `is_generic` and the `return_cast` of a result that
+    /// sits in the erased slot, as a call of the script's generic
+    /// function is ([`Self::lower_generic_call`]; upstream's
+    /// `infer_generic_call`). The arguments first, then the type
+    /// arguments, as there. A type guard's or an assertion's call carries
+    /// its predicate. The call's type is the checker's, or, of a function
+    /// whose declaration keeps its result otherwise, the declaration's
+    /// (`value_type`).
+    fn function_call(
+        &mut self,
+        node: Node,
+        callee: &Callable<'l>,
+        facts: &ParameterFacts,
+    ) -> Step<(TypedExprKind, Type)> {
+        if callee.type_parameters == 0 {
+            self.refuse_type_arguments(node)?;
+        }
+        let args = self.bind_arguments(node, callee.params, facts, None)?;
+        let signature = self.resolved_signature(node);
+        let type_args = match callee.type_parameters {
+            0 => Vec::new(),
+            count => self.call_type_arguments(node, signature, count)?,
+        };
+        let ty = self.recorded_type(node)?;
+        let ty = match callee.ret {
+            Some(ret) => self.value_type(node, ret, ty)?,
+            None => ty,
+        };
+        let type_predicate = self.call_predicate(node, signature)?;
         self.externals
             .functions
-            .entry(mangled.clone())
+            .entry(callee.mangled.clone())
             .or_default()
-            .insert(facts.arity(constructor));
-        Ok((
-            TypedExprKind::Call {
-                mangled,
+            .insert(facts.arity(
+                callee.params,
+                callee.type_parameters,
+                type_predicate.is_some(),
+            ));
+        if callee.type_parameters == 0 {
+            let call = TypedExprKind::Call {
+                mangled: callee.mangled.clone(),
                 args,
-                type_predicate: None,
-            },
-            ty,
-        ))
+                type_predicate,
+            };
+            return Ok((call, ty));
+        }
+        let args = args
+            .into_iter()
+            .zip(facts.erased.iter().copied())
+            .map(|(expr, is_generic)| GenericArgument { expr, is_generic })
+            .collect();
+        // A result declared as a type parameter, as `unknown` or as a
+        // union that is no primitive's own slot comes back in the erased
+        // slot (upstream's `return_erases_to_object_slot`); one declared
+        // as a refinement is kept as what it refines to, in that type's
+        // slot (`value_type`), so a cast of it would read a slot it is not
+        // in.
+        let erased = callee.ret.is_some_and(result_is_erased);
+        let return_cast = erased.then(|| ty.clone());
+        let call = TypedExprKind::GenericCall {
+            mangled: callee.mangled.clone(),
+            type_args,
+            args,
+            return_cast,
+            type_predicate,
+        };
+        Ok((call, ty))
+    }
+
+    /// The type arguments of the call `node`, which resolved to
+    /// `signature`, one per type parameter of its callee (`count` of
+    /// them), as the check resolved them, inferred or written: read where
+    /// they are kept, each lowered in its turn, so a call refused at one
+    /// has read no other; each with its runtime test, which the callee
+    /// asks for.
+    fn call_type_arguments(
+        &mut self,
+        node: Node,
+        signature: Option<SignatureId>,
+        count: usize,
+    ) -> Step<Vec<Type>> {
+        let type_arguments = signature
+            .and_then(|resolved| self.checker.resolved_type_arguments(resolved))
+            .filter(|resolved| resolved.len() == count);
+        // A defence: a generic call resolves to an instantiated signature
+        // of its callee, which has the callee's type parameters.
+        let Some(type_arguments) = type_arguments else {
+            return Err(self.refuse_kind(node));
+        };
+        let span = self.span(node)?;
+        let mut type_args = Vec::with_capacity(count);
+        for type_argument in type_arguments.iter() {
+            let lowered = self.lower_type_at(*type_argument, node)?;
+            // Tested where the callee asks.
+            self.record_runtime_type_test(&lowered, span)?;
+            type_args.push(lowered);
+        }
+        Ok(type_args)
+    }
+
+    /// The predicate of the call `node`, where `signature`, the signature
+    /// the call reads its callee as, is a type guard's or an assertion's
+    /// of a parameter: the checker's, so the asserted type is at the
+    /// call's type arguments (upstream instantiates the declaration's),
+    /// and a call has one exactly where TypeScript reads one (a
+    /// declaration of a package whose predicate names no parameter is
+    /// rendered, and read, as a plain function). The back end ignores it;
+    /// the reads it narrows are the checker's (`narrowing`).
+    fn call_predicate(
+        &mut self,
+        node: Node,
+        signature: Option<SignatureId>,
+    ) -> Step<Option<Box<TypePredicate>>> {
+        let predicate = signature.map(|signature| self.signature_predicate(signature));
+        let Some(SignaturePredicate::OfParameter {
+            kind,
+            parameter_index,
+            asserted,
+        }) = predicate
+        else {
+            return Ok(None);
+        };
+        let asserted_type = match asserted {
+            Some(asserted) => self.lower_type_at(asserted, node)?,
+            None => Type::Unknown,
+        };
+        Ok(Some(Box::new(TypePredicate {
+            parameter_index,
+            asserted_type,
+            kind,
+        })))
     }
 
     /// The signature the checker resolved the call `node` to.
-    fn resolved_signature(&self, node: Node) -> Option<SignatureId> {
+    pub(super) fn resolved_signature(&self, node: Node) -> Option<SignatureId> {
         self.checker
             .typed_facts()
             .expression(node)
             .and_then(|facts| facts.signature)
     }
 
-    /// A call of the function `value` of a package: `Call` of its mangled
-    /// name. A generic function and a type guard are outside the subset.
+    /// A call of the function `value` of a package ([`Self::function_call`]),
+    /// of the checker's type of the call, or of the declaration's where it
+    /// keeps a value otherwise (`value_type`).
     fn lower_function_call(
         &mut self,
         node: Node,
@@ -555,42 +674,20 @@ impl<'l> Lowerer<'l, '_> {
             generics,
             params,
             ret,
-            type_predicate,
             ..
         } = &value.kind
         else {
             // A defence: the callers pass a function.
             return Err(self.refuse_kind(node));
         };
-        if !generics.is_empty() {
-            let construct = format!(
-                "a call of the generic function `{}`",
-                shortened(&value.name)
-            );
-            return Err(self.refuse(node, &construct));
-        }
-        if type_predicate.is_some() {
-            let construct = format!("a call of the type guard `{}`", shortened(&value.name));
-            return Err(self.refuse(node, &construct));
-        }
-        self.refuse_type_arguments(node)?;
         let facts = self.parameter_facts(params);
-        let args = self.bind_arguments(node, params, &facts, None)?;
-        let ty = self.recorded_type(node)?;
-        let ty = self.value_type(node, ret, ty)?;
-        self.externals
-            .functions
-            .entry(value.mangled_name.clone())
-            .or_default()
-            .insert(facts.arity(params));
-        Ok((
-            TypedExprKind::Call {
-                mangled: value.mangled_name.clone(),
-                args,
-                type_predicate: None,
-            },
-            ty,
-        ))
+        let callee = Callable {
+            mangled: value.mangled_name.clone(),
+            type_parameters: generics.len(),
+            params,
+            ret: Some(ret),
+        };
+        self.function_call(node, &callee, &facts)
     }
 
     /// A call of the method `method` on the value `receiver`: `MethodCall`
@@ -598,91 +695,101 @@ impl<'l> Lowerer<'l, '_> {
     /// the result sits in the back end's erased slot (`unknown`, a union),
     /// it is a `GenericMethodCall` whose flags box those arguments, as the
     /// back end's wrapper takes them (upstream's `infer_method_call`). A
-    /// method with its own type parameters, an optional method and a type
-    /// guard are outside the subset.
+    /// method with type parameters of its own (`xs.map(f)`, a generic
+    /// construct signature, `new Map<K, V>()`) is called so too, boxing
+    /// what its declaration types by a type parameter (upstream's
+    /// `infer_generic_method_call`), and a type guard's or an assertion's
+    /// call carries its predicate. An optional method is called as any:
+    /// TypeScript accepts its call where it knows the method present
+    /// (`o.m!()`, a narrowed `o.m()`; the pin's TS2722 otherwise), and the
+    /// back end throws JavaScript's `TypeError` where it is absent.
     fn lower_method_call(
         &mut self,
         node: Node,
         receiver: Node,
         method: &Method<'l>,
     ) -> Step<(TypedExprKind, Type)> {
-        self.refuse_method(node, method)?;
-        self.refuse_type_arguments(node)?;
+        self.refuse_overloaded_method(node, method)?;
+        if method.sig.generics.is_empty() {
+            self.refuse_type_arguments(node)?;
+        }
         let (receiver, _) = self.lower_receiver(receiver)?;
         let facts = self.parameter_facts(&method.sig.params);
         let args = self.bind_arguments(node, &method.sig.params, &facts, None)?;
+        let signature = self.resolved_signature(node);
+        let type_args = self.method_type_arguments(node, method, signature)?;
         let ty = self.recorded_type(node)?;
-        let call = self.method_call(method, receiver, args, &facts, ty.clone())?;
+        let typed = (type_args, ty.clone());
+        let call = self.method_call(node, method, signature, receiver, args, &facts, typed)?;
         Ok((call, ty))
     }
 
-    /// Refuses the call `node` of `method` where a call of it cannot be
-    /// yet (see [`Self::lower_method_call`]).
-    pub(super) fn refuse_method(&mut self, node: Node, method: &Method<'l>) -> Step<()> {
-        let (owner, sig) = (method.owner, method.sig);
-        // What a call of the method cannot be yet: the adjective of a
-        // method's refusal, as it names a method and a signature.
-        let refusal = if !sig.overloads.is_empty() {
-            // A caller's method of several signatures (the contract keeps
-            // them since the re-pin of INT-017): the call names one
-            // `MethodSig`, the first, whatever signature the checker
-            // resolved (row `overloads`).
-            Some((
-                "overloaded method",
-                "overloaded call signature",
-                "overloaded construct signature",
-            ))
-        } else if !sig.generics.is_empty() {
-            Some((
-                "generic method",
-                "generic call signature",
-                "generic construct signature",
-            ))
-        } else if sig.predicate.is_some() {
-            Some((
-                "type guard",
-                "call signature that is a type guard",
-                "construct signature that is a type guard",
-            ))
-        } else if sig.optional {
-            // A defence: the pin rejects a plain call of a method that may
-            // be absent (TS2722), and `m?.()` is an optional call.
-            Some((
-                "optional method",
-                "optional call signature",
-                "optional construct signature",
-            ))
+    /// The method's own type arguments that the call `node` of `method`
+    /// passes ([`Self::takes_type_arguments`]; none otherwise), of the
+    /// signature the call reads the method as: lowered after the
+    /// arguments and before the call's type, as a function's are.
+    pub(super) fn method_type_arguments(
+        &mut self,
+        node: Node,
+        method: &Method<'l>,
+        signature: Option<SignatureId>,
+    ) -> Step<Vec<Type>> {
+        if self.takes_type_arguments(method) {
+            self.call_type_arguments(node, signature, method.sig.generics.len())
         } else {
-            None
-        };
-        let Some((of_method, of_signature, of_construct)) = refusal else {
+            Ok(Vec::new())
+        }
+    }
+
+    /// Refuses the call `node` of `method` where the method has several
+    /// signatures: a caller's (the contract keeps them since the re-pin of
+    /// INT-017), whose call names one `MethodSig`, the first, whatever
+    /// signature the checker resolved (row `overloads`).
+    pub(super) fn refuse_overloaded_method(&mut self, node: Node, method: &Method<'l>) -> Step<()> {
+        if method.sig.overloads.is_empty() {
             return Ok(());
-        };
-        let owner = shortened(&owner.name);
+        }
+        Err(self.refuse_method(node, method, "overloaded"))
+    }
+
+    /// The refusal of the call `node` of `method`, which is `what`
+    /// ("overloaded", "generic"): a method by its name, a signature as
+    /// what it is.
+    pub(super) fn refuse_method(&mut self, node: Node, method: &Method<'l>, what: &str) -> Stop {
+        let owner = shortened(&method.owner.name);
         let construct = match method.key {
             MemberKey::Named(name) => {
                 format!(
-                    "a call of the {of_method} `{}` of `{owner}`",
+                    "a call of the {what} method `{}` of `{owner}`",
                     shortened(name)
                 )
             }
-            MemberKey::Call => format!("a call of the {of_signature} of `{owner}`"),
-            MemberKey::Construct => format!("a `new` of the {of_construct} of `{owner}`"),
+            MemberKey::Call => format!("a call of the {what} call signature of `{owner}`"),
+            MemberKey::Construct => {
+                format!("a `new` of the {what} construct signature of `{owner}`")
+            }
         };
-        Err(self.refuse(node, &construct))
+        self.refuse(node, &construct)
     }
 
     /// The call of `method` on `receiver` with the bound arguments `args`
-    /// (for the parameters `facts` describes), of the type `ty`:
+    /// (for the parameters `facts` describes), with the type arguments it
+    /// passes ([`Self::method_type_arguments`]) and of the type `ty`:
     /// `MethodCall`, or `GenericMethodCall` where an argument or the
-    /// result sits in the erased slot (see [`Self::lower_method_call`]).
+    /// result sits in the erased slot or the call passes the method's own
+    /// type arguments (see [`Self::lower_method_call`]). `signature` is
+    /// the signature the call reads the method as: the one the call
+    /// `node` resolved to, or, in a dispatch, the method's among the
+    /// values of its group.
     pub(super) fn method_call(
         &mut self,
+        node: Node,
         method: &Method<'l>,
+        signature: Option<SignatureId>,
         receiver: ExprId,
         args: Vec<ExprId>,
         facts: &ParameterFacts,
-        ty: Type,
+        (type_args, ty): (Vec<Type>, Type),
     ) -> Step<TypedExprKind> {
         let (owner, sig) = (method.owner, method.sig);
         let member = match method.key {
@@ -692,29 +799,30 @@ impl<'l> Lowerer<'l, '_> {
             MemberKey::Construct => Member::ConstructSignature(self.span(method.at)?),
         };
         let iface = owner.mangled_name.clone();
+        let type_predicate = self.call_predicate(node, signature)?;
         self.externals
             .methods
             .entry((iface.clone(), MethodKey::from(method.key)))
             .or_default()
-            .insert(facts.arity(&sig.params));
-        // A method of a generic interface boxes what its declaration
-        // types by a type parameter (upstream's
-        // `infer_generic_method_call`); one of an interface of no type
-        // parameter what sits in the erased slot (`infer_method_call`).
-        let of_generic =
-            matches!(&owner.kind, TypeKind::Interface { generics, .. } if !generics.is_empty());
+            .insert(facts.arity(&sig.params, type_args.len(), type_predicate.is_some()));
+        // A method of a generic interface, or one with type parameters of
+        // its own, boxes what its declaration types by a type parameter
+        // (upstream's `infer_generic_method_call`); any other what sits in
+        // the erased slot (`infer_method_call`).
+        let of_generic = !sig.generics.is_empty()
+            || matches!(&owner.kind, TypeKind::Interface { generics, .. } if !generics.is_empty());
         let (boxed, boxes, boxed_result) = if of_generic {
             (&facts.erased, facts.erases, result_is_erased(&sig.ret))
         } else {
             (&facts.boxed, facts.boxes, needs_box(&sig.ret))
         };
-        if !boxed_result && !boxes {
+        if !boxed_result && !boxes && type_args.is_empty() {
             return Ok(TypedExprKind::MethodCall {
                 receiver,
                 iface,
                 member,
                 args,
-                type_predicate: None,
+                type_predicate,
             });
         }
         let args = args
@@ -729,11 +837,28 @@ impl<'l> Lowerer<'l, '_> {
             receiver,
             iface,
             member,
-            type_args: Vec::new(),
+            type_args,
             args,
             return_cast,
-            type_predicate: None,
+            type_predicate,
         })
+    }
+
+    /// Whether a call of `method` passes the method's own type arguments
+    /// (upstream's `infer_generic_method_call`): a generic method of a
+    /// program's or a caller's interface takes them by position, and one
+    /// of an interface of Submilli itself (the prelude, a `submilli:`
+    /// package) only where its package lists it as generic at run time
+    /// (`runtime_generics`: `Response#json<T>`).
+    fn takes_type_arguments(&self, method: &Method<'l>) -> bool {
+        if method.sig.generics.is_empty() {
+            return false;
+        }
+        let iface = &method.owner.mangled_name;
+        if !mangle::is_builtin(iface) {
+            return true;
+        }
+        self.library.is_runtime_generic(&method.key.symbol(iface))
     }
 
     /// `BigInt.fromString(s)` (INT-020): the back end's intrinsic
@@ -825,20 +950,6 @@ impl<'l> Lowerer<'l, '_> {
         if arguments.len() != signature.params.len() {
             return Err(self.refuse_kind(node));
         }
-        // The call's type arguments, one per type parameter of its
-        // callee, as the check resolved them: read where they are kept,
-        // each lowered in its turn, so a call refused at one has read no
-        // other.
-        let type_arguments = self
-            .resolved_signature(node)
-            .and_then(|resolved| self.checker.resolved_type_arguments(resolved))
-            .filter(|resolved| resolved.len() == signature.type_parameters);
-        // A defence: a generic call resolves to an instantiated signature
-        // of its callee, which has the callee's type parameters.
-        let Some(type_arguments) = type_arguments else {
-            return Err(self.refuse_kind(node));
-        };
-        let span = self.span(node)?;
         // The arguments first: one that reads a declaration refused
         // elsewhere is that error's, and the type argument inferred from
         // it no second one.
@@ -850,28 +961,31 @@ impl<'l> Lowerer<'l, '_> {
                 is_generic: param.lowers_to_erased_slot(),
             });
         }
-        let mut type_args = Vec::new();
-        for type_argument in type_arguments.iter() {
-            let lowered = self.lower_type_at(*type_argument, node)?;
-            // Tested where the callee asks.
-            self.record_runtime_type_test(&lowered, span)?;
-            type_args.push(lowered);
-        }
+        let resolved = self.resolved_signature(node);
+        let type_args = self.call_type_arguments(node, resolved, signature.type_parameters)?;
         let ty = self.recorded_type(node)?;
         // A result declared as a type parameter, as `unknown`, as a union
         // or as a refinement of one of them comes back in the erased slot.
         let erased = generic_result_is_erased(&signature.ret);
         let return_cast = if erased { Some(ty.clone()) } else { None };
+        let type_predicate = self.own_call_predicate(node)?;
         Ok((
             TypedExprKind::GenericCall {
                 mangled,
                 type_args,
                 args,
                 return_cast,
-                type_predicate: None,
+                type_predicate,
             },
             ty,
         ))
+    }
+
+    /// The predicate of the call `node` by the signature it resolved to
+    /// ([`Self::call_predicate`]): a call of a function of the script.
+    pub(super) fn own_call_predicate(&mut self, node: Node) -> Step<Option<Box<TypePredicate>>> {
+        let signature = self.resolved_signature(node);
+        self.call_predicate(node, signature)
     }
 
     /// The receiver of a member, `node`, lowered. A value whose type is a
@@ -1292,6 +1406,19 @@ impl<'l> Lowerer<'l, '_> {
         self.leave();
         pushed
     }
+}
+
+/// A function of a package, or the constructor of one of its classes, as
+/// a call names it.
+struct Callable<'d> {
+    mangled: MangledName,
+    /// How many type parameters it has: a generic class's are its
+    /// constructor's.
+    type_parameters: usize,
+    params: &'d [Param],
+    /// The declared result of a function; none for a constructor, whose
+    /// result is the instance.
+    ret: Option<&'d Type>,
 }
 
 /// A method of an interface of the global scope as a call names it.

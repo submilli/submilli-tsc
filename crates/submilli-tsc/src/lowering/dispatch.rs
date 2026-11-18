@@ -1008,7 +1008,7 @@ impl<'l> Lowerer<'l, '_> {
                         sig,
                         at: name_node,
                     };
-                    self.refuse_method(node, &method)?;
+                    self.refuse_overloaded_method(node, &method)?;
                     GroupCall::Method(method)
                 }
                 Reading::Field => GroupCall::Field,
@@ -1026,7 +1026,11 @@ impl<'l> Lowerer<'l, '_> {
         }
         // A defence: the pin rejects type arguments to a callee of no type
         // parameter (TS2558).
-        if !node.type_arguments(ast).is_empty() {
+        let generic = calls.iter().find_map(|call| match call {
+            GroupCall::Method(method) if !method.sig.generics.is_empty() => Some(method),
+            GroupCall::Method(_) | GroupCall::Field => None,
+        });
+        if generic.is_none() && !node.type_arguments(ast).is_empty() {
             return Err(self.refuse_kind(node));
         }
         // One group: its call, the receiver first (a value whose type is
@@ -1040,8 +1044,22 @@ impl<'l> Lowerer<'l, '_> {
                     let (receiver, _) = self.lower_receiver(left)?;
                     let facts = self.parameter_facts(&method.sig.params);
                     let args = self.bind_arguments(node, &method.sig.params, &facts, None)?;
+                    let signature = self.resolved_signature(node);
+                    // (Before the call's type, as `lower_method_call`
+                    // has them. No program tells the order here: the one
+                    // method of such a receiver that passes a type
+                    // argument, `Response#json<T>`, has it as its result.)
+                    let type_args = self.method_type_arguments(node, method, signature)?;
                     let ty = self.recorded_type(node)?;
-                    let call = self.method_call(method, receiver, args, &facts, ty.clone())?;
+                    let call = self.method_call(
+                        node,
+                        method,
+                        signature,
+                        receiver,
+                        args,
+                        &facts,
+                        (type_args, ty.clone()),
+                    )?;
                     Ok((call, ty))
                 }
                 // The field's read, as a property read is lowered (where
@@ -1055,6 +1073,13 @@ impl<'l> Lowerer<'l, '_> {
                     Ok((kind, ty))
                 }
             };
+        }
+        // A generic method among the groups of a dispatch: each group's
+        // call has the type arguments and the result of the method of its
+        // own values, which the checker resolved for the union's signature
+        // only (INT-042).
+        if let Some(method) = generic {
+            return Err(self.refuse_method(node, method, "generic"));
         }
         let ty = self.recorded_type(node)?;
         // A field's function is read before the arguments are evaluated,
@@ -1091,16 +1116,26 @@ impl<'l> Lowerer<'l, '_> {
                     let facts = lowerer.parameter_facts(&method.sig.params);
                     let args =
                         lowerer.bind_arguments(node, &method.sig.params, &facts, Some(&held))?;
+                    // (No method of several groups is generic: none passes
+                    // a type argument.)
+                    let type_args = lowerer.method_type_arguments(node, method, Some(signature))?;
                     let call_ty = lowerer.checker.get_return_type_of_signature(signature);
                     let call_ty = lowerer.lower_type_at(call_ty, node)?;
-                    let call =
-                        lowerer.method_call(method, receiver, args, &facts, call_ty.clone())?;
+                    let call = lowerer.method_call(
+                        node,
+                        method,
+                        Some(signature),
+                        receiver,
+                        args,
+                        &facts,
+                        (type_args, call_ty.clone()),
+                    )?;
                     Ok((call, call_ty))
                 }
                 (GroupCall::Field, None) => {
                     let field_ty = lowerer.group_member_type(node, &group.types, &name.name)?;
                     // A field of no one function type (a union of
-                    // function types) is called as INT-036 calls it.
+                    // function types) is called as INT-042 calls it.
                     let Type::Function { ret, .. } = field_ty.peel() else {
                         return Err(lowerer.refuse_property_call(node, &name.name));
                     };
@@ -1203,7 +1238,7 @@ impl<'l> Lowerer<'l, '_> {
     /// The refusal of the call `node` of the property `name`, whose
     /// function type the lowering does not call yet (optional, rest or type
     /// parameters, or a union of function types): INT-037's, INT-038's
-    /// and INT-036's.
+    /// and INT-042's.
     fn refuse_property_call(&mut self, node: Node, name: &str) -> super::script::Stop {
         let construct = format!(
             "a call of the property `{name}` of type `{}`",

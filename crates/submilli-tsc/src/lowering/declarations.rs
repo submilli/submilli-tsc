@@ -41,7 +41,7 @@ use submilli_front_end::{
 };
 
 use super::script::{Lowerer, Step, Stop, present};
-use super::structures::without_undefined;
+use super::structures::{SignaturePredicate, without_undefined};
 use super::types::{Lowered, NotLowered, Outside, Walk};
 use crate::ast::Ast;
 use crate::prelude::{
@@ -1878,21 +1878,15 @@ impl Lowerer<'_, '_> {
         (signature, member): (SignatureId, &str),
         optional: bool,
     ) -> Step<MethodSig> {
-        let (type_parameters, parameters, has_this) = {
+        // (A `this` parameter is no parameter of the contract's method:
+        // the one a base of the global scope has is `Array#flat`'s, which
+        // the internal file writes for the prelude's method of no such
+        // parameter, `flat<A, D>(depth?: D)`. A script's method with one
+        // is refused where it is declared.)
+        let (type_parameters, parameters) = {
             let data = self.checker.sig(signature);
-            (
-                data.type_parameters.clone(),
-                data.parameters.clone(),
-                data.this_parameter.is_some(),
-            )
+            (data.type_parameters.clone(), data.parameters.clone())
         };
-        if has_this {
-            let construct = format!(
-                "{member} with a `this` parameter that the interface `{}` inherits",
-                script_type.name
-            );
-            return Err(self.refuse(heritage, &construct));
-        }
         // The method's own type parameters: each by its own name where the
         // interface has no type parameter of that name, else by a name no
         // type parameter of the script, no other written name and none of
@@ -1972,12 +1966,23 @@ impl Lowerer<'_, '_> {
             self.synthesized_by_type = synthesized;
         }
         let ((generics, params, ret), predicate) = built?;
-        let predicate = match predicate {
-            Some(predicate) => predicate,
-            // An assertion signature (CD-012) or a guard of `this`.
-            None => {
+        let predicate = match (predicate, self.signature_predicate(signature)) {
+            (Some(predicate), _) => predicate,
+            // The type it asserts is outside the subset.
+            (
+                None,
+                SignaturePredicate::OfParameter {
+                    asserted: Some(asserted),
+                    ..
+                },
+            ) => return Err(self.refuse_type(heritage, asserted)),
+            // One that names no parameter (the pin's error, TS1225): the
+            // base's method is refused where it is declared, the root.
+            (None, SignaturePredicate::Malformed) => return Err(self.refused_elsewhere()),
+            // A predicate of `this` (`isLeaf(): this is Leaf`; INT-039).
+            (None, _) => {
                 let construct = format!(
-                    "the assertion signature of {member} that the interface `{}` inherits",
+                    "the predicate of `this` of {member} that the interface `{}` inherits",
                     script_type.name
                 );
                 return Err(self.refuse(heritage, &construct));
@@ -2099,8 +2104,17 @@ impl Lowerer<'_, '_> {
             .lower_part(|lowerer, walk| lowerer.lower_type_predicate(signature, 1, walk))
         {
             Ok(Some(predicate)) => predicate,
-            // An assertion signature (CD-012) or a guard of `this`.
-            Ok(None) => return Err(self.refuse_kind(member)),
+            // The type it asserts is outside the subset, or it is a
+            // predicate of `this` (INT-039).
+            Ok(None) => {
+                return Err(match self.asserted_type(signature) {
+                    Some(asserted) => {
+                        let at = present(member.type_(ast)).unwrap_or(member);
+                        self.refuse_type(at, asserted)
+                    }
+                    None => self.refuse_kind(member),
+                });
+            }
             Err(limit) => {
                 let span = self.span(member)?;
                 return Err(Stop::Failed(limit.into_failure(Some(span))));

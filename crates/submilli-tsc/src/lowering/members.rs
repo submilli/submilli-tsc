@@ -131,6 +131,51 @@ impl<'l> Lowerer<'l, '_> {
         self.refuse(node, &format!("the reference to `{name}`"))
     }
 
+    /// The member of an interface that the member `member` of the value
+    /// `left` is, where it is one interface's own for every value of the
+    /// receiver (none: a member of the script's own object types); `Err`
+    /// where the value decides it (`dispatch`, INT-030): a member that is
+    /// not one interface's own for every value, but one the receiver's
+    /// interface inherits from a base that is no interface.
+    pub(super) fn member_of_one_interface(
+        &mut self,
+        left: Node,
+        member: SymbolId,
+    ) -> Result<Option<InterfaceMember<'l>>, NotOneInterface> {
+        match self.member_not_of_one_interface(left, member) {
+            None => Ok(self
+                .interface_member(member)
+                .or_else(|| self.receiver_entry_member(left, member))),
+            Some(why) => match self.receiver_entry_member(left, member) {
+                Some(found) => Ok(Some(found)),
+                None => Err(why),
+            },
+        }
+    }
+
+    /// Whether the member read `node` (`a.b`) names a method of one
+    /// interface for every value of its receiver: what a read of it
+    /// refuses ("the method `a.b`", INT-039) and a call of it calls. (A
+    /// member of a namespace or of a package's binding is a value or a
+    /// function, which no interface declares: the lookup finds none.)
+    pub(super) fn names_interface_method(&mut self, node: Node) -> bool {
+        let member = self
+            .checker
+            .typed_facts()
+            .expression(node)
+            .and_then(|facts| facts.symbol);
+        let Some(member) = member else {
+            return false;
+        };
+        matches!(
+            self.member_of_one_interface(node.expression(self.ast), member),
+            Ok(Some(InterfaceMember {
+                kind: MemberKind::Method(..),
+                ..
+            }))
+        )
+    }
+
     /// A read of the member `node` (`a.b`), not called.
     pub(super) fn lower_property_access(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
@@ -177,23 +222,14 @@ impl<'l> Lowerer<'l, '_> {
             };
             return self.lower_value_read(node, name, member, value, declared);
         }
-        // A member that is not one interface's own for every value of the
-        // receiver is decided by the value (`dispatch`, INT-030), but one
-        // the receiver's interface inherits from a base that is no
-        // interface.
-        let found = match self.member_not_of_one_interface(left, member) {
-            None => self
-                .interface_member(member)
-                .or_else(|| self.receiver_entry_member(left, member)),
-            Some(why) => match self.receiver_entry_member(left, member) {
-                Some(found) => Some(found),
-                // Decided by the value (`dispatch`).
-                None => {
-                    return self.lower_narrowable_access(node, |lowerer, ty| {
-                        lowerer.lower_read_by_value(node, why, ty)
-                    });
-                }
-            },
+        let found = match self.member_of_one_interface(left, member) {
+            Ok(found) => found,
+            // Decided by the value (`dispatch`).
+            Err(why) => {
+                return self.lower_narrowable_access(node, |lowerer, ty| {
+                    lowerer.lower_read_by_value(node, why, ty)
+                });
+            }
         };
         match found {
             Some(InterfaceMember {
@@ -578,7 +614,7 @@ impl<'l> Lowerer<'l, '_> {
             // A call of a member of a branded primitive's other part
             // (`x.m()` of a `string & I`), which the primitive value does
             // not have: JavaScript's `TypeError`, a call of `undefined`
-            // (INT-036, I-184; its read is `undefined`, INT-033, I-170).
+            // (INT-042, I-184; its read is `undefined`, INT-033, I-170).
             NotOneInterface::Intersection if self.is_branded_receiver(node) => {
                 "a branded primitive's brand"
             }

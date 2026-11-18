@@ -693,7 +693,25 @@ Codegen "never re-infers". The producer must supply all of the following.
   parameter, `unknown` or a union is a `GenericMethodCall` whose
   `is_generic` flags box those arguments and whose `return_cast` is the
   declared result (`infer_method_call`, `needs_box`); a call of a value
-  with a call signature is its method `@call`.
+  with a call signature is its method `@call`. A method of a generic
+  interface, or one with type parameters of its own (`map<U>`, a generic
+  construct signature), boxes only what its declaration types by a type
+  parameter itself (`Type::lowers_to_erased_slot`) and casts a result
+  that is one, `unknown` or a union (`infer_generic_method_call`); it
+  passes its own type arguments in `type_args` where its interface is a
+  program's or a caller's, or where its package lists it in
+  `runtime_generics` (`Response#json<T>`), and none otherwise. A generic
+  function of a package and a generic class's constructor are a
+  `GenericCall` with every type argument (`infer_generic_call`,
+  `infer_new`). The lowering writes these since INT-036 (D-291).
+- Predicates: a call of a type guard or of an assertion carries the
+  callee's predicate with the asserted type at the call's type arguments
+  (`type_predicate`, which codegen ignores); a function's is
+  `TypedFunction.type_predicate`, with `return_type` `Boolean` for a
+  guard and `Void` for an assertion, and a closure's is in its function
+  type (CD-012's `PredicateKind`). An optional method (`MethodSig.
+  optional`) called by a plain `MethodCall` throws `TypeError: Value is
+  not callable` where it is absent (measured at the pin, INT-036).
 - Template literals lowered to concatenation with `IntrinsicCall(ToString)`.
 - `new` lowered to `Call` of `#constructor`.
 - Destructuring already lowered (by `lower_patterns` on the AST), and
@@ -2603,8 +2621,8 @@ the nearest double in radix 10 only (SUB-2250), and a host function past
 **Effect on this repository** (D-221, D-222). INT-017 mirrors the changed
 files, moves the parity crate (and `submilli-wasm` 0.2.0), the declarations
 and the global scope's renderer, and builds CD-004, CD-005 and CD-013 in
-the lowering; CD-012 is INT-036's to lower (INT-006's until D-227, INT-021's
-until D-280). A caller's overloaded method
+the lowering; CD-012 is lowered since INT-036 (D-291; INT-006's until D-227,
+INT-021's until D-280). A caller's overloaded method
 (`MethodSig::overloads`) renders as TypeScript's overloads, and a call of
 one is a planned refusal (row `overloads`), as the lowering's call names
 one signature.
@@ -2881,8 +2899,8 @@ test (INT-038; INT-021 until D-280); `switch` and its `unmatched` (INT-022); a c
 signature and `new` (INT-030, D-242, row `construct-signatures`); `BigInt.fromString`
 (INT-020); and a call of `Array#flat`, which the prelude declares generic
 since SUB-2203 (`flat<A, D extends number>`), so that a call of it is a
-call of a generic method of the global scope (INT-036), where it lowered as
-a plain method before. No contract row is needed.
+call of a generic method of the global scope (lowered since INT-036, D-291),
+where it lowered as a plain method before. No contract row is needed.
 
 ## 15. Drift, 3f7ba121 to 00c48549 (surveyed 2026-11-18)
 

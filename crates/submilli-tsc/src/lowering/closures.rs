@@ -336,8 +336,8 @@ impl Lowerer<'_, '_> {
     /// type, a plain function type. A form the lowering does not take is
     /// refused at it: `async` (its modifier), a generator (its `*`), type
     /// parameters (INT-038), a parameter that is no required name
-    /// (INT-037; a pattern INT-022, `this` INT-039), a type guard
-    /// (INT-036).
+    /// (INT-037; a pattern INT-022, `this` INT-039), a predicate of
+    /// `this` (INT-039).
     fn closure_header(&mut self, node: Node) -> Step<ClosureHeader> {
         let ast = self.ast;
         let is_declaration = node.kind(ast) == SyntaxKind::FunctionDeclaration;
@@ -384,21 +384,22 @@ impl Lowerer<'_, '_> {
         };
         let ret = self.lower_annotated_type_at(result, node, site)?;
         // The function's own type, which its reads have: a function type
-        // of these parameters and this result and nothing else. One that
-        // is more (a parameter a call may leave out, a type guard, a
-        // property) is refused as a top-level function's is.
+        // of these parameters and this result, with the predicate of a
+        // type guard or an assertion, and nothing else. One that is more
+        // (a parameter a call may leave out, a property, a predicate of
+        // `this`) is refused as a top-level function's is.
         let at = if is_declaration { node.name(ast) } else { node };
         let own = self.closure_type(node);
+        let predicate = self.function_predicate(node, signature, site, (at, own))?;
         let ty = Type::Function {
             generics: GenericParameters::default(),
             params: params.iter().map(|(_, ty)| ty.clone()).collect(),
             optional: 0,
             ret: Box::new(ret.clone()),
-            predicate: None,
+            predicate: predicate.map(Box::new),
             has_rest: false,
         };
-        // (A type guard's type has its predicate, and one with a property
-        // is no function type: neither is this one.)
+        // (One with a property is no function type: this one is.)
         let required = usize::try_from(self.checker.get_min_argument_count(signature)).ok();
         match self.lower_type(own) {
             Ok(Some(lowered)) if required == Some(params.len()) && lowered == ty => {}

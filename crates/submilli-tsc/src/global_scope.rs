@@ -75,7 +75,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};
 use submilli_front_end::mangle::PRELUDE_PACKAGE;
-use submilli_front_end::{ModulePath, PackageDeclaration};
+use submilli_front_end::{MangledName, ModulePath, PackageDeclaration};
 use submilli_tsc_core::options::SubmilliScope;
 
 pub(crate) use entries::{Entries, Entry, Key, Meaning, Symbol, path_of};
@@ -135,6 +135,10 @@ pub(crate) struct GlobalScope<'d> {
     /// The placeholders of the aliases that are circular, each with the
     /// alias's mangled name.
     circular: BTreeMap<String, String>,
+    /// The functions and methods the packages list as generic at run time
+    /// (`PackageDeclaration::runtime_generics`), whose calls pass their
+    /// type arguments.
+    runtime_generics: BTreeSet<&'d MangledName>,
 }
 
 impl<'d> GlobalScope<'d> {
@@ -301,7 +305,18 @@ impl<'d> GlobalScope<'d> {
             test_module_files,
             unsupplied,
             circular,
+            runtime_generics: by_name
+                .values()
+                .chain(type_only.values())
+                .flat_map(|declaration| &declaration.runtime_generics)
+                .collect(),
         })
+    }
+
+    /// Whether a package lists the function or method `symbol` as generic
+    /// at run time (upstream's `is_runtime_generic_host`).
+    pub(crate) fn is_runtime_generic(&self, symbol: &MangledName) -> bool {
+        self.runtime_generics.contains(symbol)
     }
 
     /// The module files of a package test's modules ([`Self::for_owner`]),

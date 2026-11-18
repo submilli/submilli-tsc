@@ -1297,7 +1297,7 @@ const GUARDS: [(&str, &str, &str); 43] = [
     ),
     // The intrinsics: `JSON.stringify` with its replacer and indent.
     ("const s = JSON.stringify(1, null, 2);\n", "", ""),
-    // A value of a type parameter is called through its bound (INT-036):
+    // A value of a type parameter is called through its bound (INT-042):
     // the callee is a name.
     (
         "function first<T extends (n: number) => number>(f: T): number {\n  return f(1);\n}\n",
@@ -1858,13 +1858,17 @@ fn kit() -> PackageDeclaration {
 /// The values of `@acme/kit` with long texts and large or deep types.
 fn kit_extremes() -> Vec<(String, ValueSymbol)> {
     vec![
-        // Long texts and types, which a refusal quotes shortened.
-        function_of(
+        // Long texts and types, which a refusal quotes shortened: a
+        // function of a long name whose parameter of a long name has a
+        // default no call splices (INT-037).
+        function(
             &"g".repeat(300),
-            GenericParameters::unconstrained(vec!["T".to_string()]),
-            Vec::new(),
+            vec![Param::with_default(
+                "p".repeat(300),
+                array_of(Type::Number),
+                DefaultValue::EmptyArray,
+            )],
             Type::Number,
-            None,
         ),
         function(
             "wide",
@@ -2378,26 +2382,6 @@ fn each_declaration_beside_the_lowering_is_refused_at_its_call() {
             "a call that leaves out the argument `xs`",
         ),
         (
-            "const n = kit.first(1);",
-            "kit.first(1)",
-            "a call of the generic function `first`",
-        ),
-        (
-            "const b = kit.isText(1);",
-            "kit.isText(1)",
-            "a call of the type guard `isText`",
-        ),
-        (
-            "const n = kit.tool.pick();",
-            "kit.tool.pick()",
-            "a call of the generic method `pick` of `Tool`",
-        ),
-        (
-            "const b = kit.tool.isText(1);",
-            "kit.tool.isText(1)",
-            "a call of the type guard `isText` of `Tool`",
-        ),
-        (
             "const n = kit.tool.maybe?.();",
             "kit.tool.maybe?.()",
             "an optional call",
@@ -2431,8 +2415,52 @@ fn each_declaration_beside_the_lowering_is_refused_at_its_call() {
             "{statement}"
         );
     }
-    // An optional method that is called plainly is the pin's error, and a
-    // call through `?.` an optional chain: the guard is a defence.
+    // An optional method that is called plainly is the pin's error
+    // (TS2722), and a call through `?.` an optional chain.
+}
+
+#[test]
+fn a_generic_function_and_a_type_guard_of_a_package_are_called_as_their_declarations_say() {
+    // INT-036: a generic function of a package is a `GenericCall` with the
+    // type arguments the check resolved, written or inferred, its
+    // argument and its result in the erased slot; a type guard's call
+    // carries its predicate; a generic method of a caller's interface
+    // takes its own type arguments (upstream's `infer_generic_call`,
+    // `infer_generic_method_call`).
+    let source = format!(
+        "{IMPORT}const v: number = 2;\nconst n = kit.first(v);\nconst s = kit.first<string>(\"a\");\nconst b = kit.isText(v);\nconst p = kit.tool.pick<bigint>();\nconst t = kit.tool.isText(v);\n"
+    );
+    let (typed_ast, diagnostics) = with_kit(&source);
+    assert_eq!(diagnostics, []);
+    assert_eq!(
+        common::described_calls(&typed_ast),
+        [
+            "@acme/kit#first<number>(boxed) as number: number",
+            "@acme/kit#first<string>(boxed) as string: string",
+            "@acme/kit#isText(1) [Guard of 0: string]: boolean",
+            "@acme/kit#Tool.pick<bigint>(): number",
+            "@acme/kit#Tool.isText<>(boxed) [Guard of 0: string]: boolean",
+        ]
+    );
+    // Each type argument has its runtime test, which the callee asks for.
+    for ty in [Type::Number, Type::String, Type::BigInt] {
+        assert!(typed_ast.runtime_type_tests.contains_key(&ty), "{ty}");
+    }
+    // An optional method that TypeScript is told is present is called as
+    // any (`maybe!()`; the pin's TS2722 without the assertion).
+    let source = format!("{IMPORT}const n = kit.tool.maybe!();\nconst m = (kit.tool.maybe)!();\n");
+    let (typed_ast, diagnostics) = with_kit(&source);
+    assert_eq!(diagnostics, []);
+    let calls: Vec<&str> = expressions(&typed_ast)
+        .into_iter()
+        .filter_map(|expr| match &expr.kind {
+            TypedExprKind::MethodCall { iface, member, .. } if *iface == kit_name("Tool") => {
+                Some(member_label(member))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(calls, ["maybe", "maybe"]);
 }
 
 // ---------------------------------------------------------------------
@@ -2548,16 +2576,16 @@ fn a_narrowed_path_of_a_packages_value_is_rooted_at_the_value() {
 #[test]
 fn a_refusal_quotes_a_long_name_or_type_shortened() {
     // A declaration's name is as long as its author made it, and an alias
-    // lets a script name it shortly at every use.
+    // lets a script name it shortly at every use: here a parameter's.
     let long = "g".repeat(300);
     let source =
         format!("import {{ {long} as g }} from \"@acme/kit\";\nconst a = g();\nconst b = g();\n");
     let (_, diagnostics) = with_kit(&source);
-    let quoted = format!("{}…", "g".repeat(80));
+    let quoted = format!("{}…", "p".repeat(80));
     let expected = not_lowered(
         &source,
         "g()",
-        &format!("a call of the generic function `{quoted}`"),
+        &format!("a call that leaves out the argument `{quoted}`"),
     );
     assert_eq!(diagnostics.len(), 2);
     assert_eq!(diagnostics[0], expected);
@@ -3942,7 +3970,7 @@ fn a_member_of_a_union_of_interfaces_is_decided_by_the_value() {
             "an optional chain",
         ),
         // A call of a value of a union of callable types is by the
-        // signature of the type the value has at run time (INT-036).
+        // signature of the type the value has at run time (INT-042).
         (
             "function f(g: StringConstructor | ((s: string) => string)): string {\n  return g(\"x\");\n}\n",
             "a call of a value of the union type `StringConstructor | ((s: string) => string)`",
@@ -4188,19 +4216,51 @@ fn an_overloaded_methods_member_in_an_interfaces_test_is_every_signature() {
 }
 
 #[test]
-fn an_inherited_assertion_signature_is_refused_by_its_methods_name() {
+fn an_inherited_assertion_signature_has_its_predicate() {
     // A script interface inherits a caller's `Check#check`, an assertion
-    // signature: no method of the contract's interfaces holds one until
-    // INT-036 (CD-012), so the base is refused, naming the method.
+    // signature (CD-012, INT-036): its call is the base's method's, with
+    // the predicate of its kind, and the read after it is narrowed.
     let source = format!(
-        "{IMPORT}interface D extends kit.Check {{}}\nfunction f(d: D): D {{\n  return d;\n}}\n"
+        "{IMPORT}interface D extends kit.Check {{}}\nfunction f(d: D, x: unknown): string {{\n  d.check(x);\n  return x;\n}}\n"
     );
-    let (_, messages) = with_package(&source, kit_with_bases());
+    let (typed_ast, messages) = with_package(&source, kit_with_bases());
+    assert_eq!(messages, Vec::<String>::new());
+    let (iface, member, type_predicate) = only(&typed_ast, |expr| match &expr.kind {
+        TypedExprKind::GenericMethodCall {
+            iface,
+            member,
+            type_predicate,
+            ..
+        } => Some((iface, member, type_predicate)),
+        _ => None,
+    });
+    assert_eq!((iface, member_label(member)), (&kit_name("Check"), "check"));
     assert_eq!(
-        messages,
-        [
-            "this compiler cannot lower the assertion signature of the method `check` that the interface `D` inherits to the runtime's typed AST yet"
-        ]
+        type_predicate.as_deref(),
+        Some(&TypePredicate {
+            parameter_index: 0,
+            asserted_type: Type::String,
+            kind: submilli_front_end::PredicateKind::Asserts,
+        })
+    );
+    let narrowed = only(&typed_ast, |expr| match &expr.kind {
+        TypedExprKind::Narrowed { .. } => Some(&expr.ty),
+        _ => None,
+    });
+    assert_eq!(*narrowed, Type::String);
+    // The interface's own entry holds the inherited method with its
+    // predicate: a value of `D` is tested for it by name.
+    let Some(FieldNarrowingTest::Interface(test)) = typed_ast
+        .runtime_type_tests
+        .iter()
+        .find(|(ty, _)| matches!(ty, Type::InterfaceRef { name, .. } if name == "D"))
+        .map(|(_, test)| test)
+    else {
+        panic!("{:#?}", typed_ast.runtime_type_tests);
+    };
+    assert!(
+        test.members.contains_key("check") || test.methods.contains("check"),
+        "{test:#?}"
     );
 }
 
@@ -4397,22 +4457,61 @@ fn a_call_of_flat_is_a_call_of_a_generic_method_since_the_repin() {
     // The prelude declares `flat<A, D extends number>(depth?: D):
     // FlatArray<A, D>[]` since SUB-2203 (INT-029's re-pin, D-240), where it
     // declared `flat(depth?: number): T[]`: a call of it is a call of a
-    // generic method of the global scope, which the lowering does not
-    // write yet (INT-036). It lowered as a plain method before the re-pin.
-    for source in [
-        "function f(xs: readonly number[][]): number[] {\n  return xs.flat();\n}\n",
-        "function f(xs: number[][]): number[] {\n  return xs.flat(1);\n}\n",
+    // generic method of the global scope (INT-036), which boxes the depth
+    // its declaration types by a type parameter (the declaration's
+    // default, `1`, where the call leaves it out), passes no type
+    // argument (the prelude does not list it as generic at run time) and
+    // casts no result (an array is no erased slot). The call's type is
+    // the checker's `FlatArray` of the receiver.
+    for (source, depth, ty) in [
+        (
+            "function f(xs: readonly number[][]): number[] {\n  return xs.flat();\n}\n",
+            TypedExprKind::Number(1.0),
+            array_of(Type::Number),
+        ),
+        (
+            "function f(xs: number[][]): number[] {\n  return xs.flat(1);\n}\n",
+            TypedExprKind::Number(1.0),
+            array_of(Type::Number),
+        ),
+        (
+            "function f(xs: string[][][]): string[] {\n  return xs.flat(2);\n}\n",
+            TypedExprKind::Number(2.0),
+            array_of(Type::String),
+        ),
+        (
+            "function f<T>(xs: T[][]): FlatArray<T[][], 1>[] {\n  return xs.flat<T[][], 1>();\n}\n",
+            TypedExprKind::Number(1.0),
+            array_of(Type::TypeVar("T".to_string())),
+        ),
     ] {
-        let call = &source[source.find("xs.flat").unwrap()..source.find(";\n}").unwrap()];
-        assert_eq!(
-            refused(source),
-            [not_lowered(
-                source,
-                call,
-                "a call of the generic method `flat` of `Array`"
-            )],
-            "{source}"
-        );
+        let typed_ast = lowered(source);
+        let (call, call_ty) = only(&typed_ast, |expr| match &expr.kind {
+            TypedExprKind::GenericMethodCall { .. } => Some((&expr.kind, &expr.ty)),
+            _ => None,
+        });
+        let TypedExprKind::GenericMethodCall {
+            iface,
+            member,
+            type_args,
+            args,
+            return_cast,
+            type_predicate,
+            ..
+        } = call
+        else {
+            panic!("{call:?}");
+        };
+        assert_eq!(*iface, prelude("Array"), "{source}");
+        assert_eq!(member_label(member), "flat", "{source}");
+        assert_eq!((type_args, return_cast), (&Vec::new(), &None), "{source}");
+        assert!(type_predicate.is_none(), "{source}");
+        let [GenericArgument { expr, is_generic }] = args.as_slice() else {
+            panic!("{source}\n{args:?}");
+        };
+        assert!(is_generic, "{source}");
+        assert_eq!(at(&typed_ast, *expr).kind, depth, "{source}");
+        assert_eq!(*call_ty, ty, "{source}");
     }
 }
 

@@ -579,24 +579,54 @@ fn a_function_type_has_its_optional_and_rest_parameters_and_its_guard() {
             has_rest: false,
         }
     );
+    // An assertion signature (CD-012, INT-036): of a type, and of a
+    // truthy value, which asserts no type (the contract's `unknown`).
+    for (annotation, parameter_index, kind, asserted_type) in [
+        (
+            "(a: number, b: unknown) => asserts b is string",
+            1,
+            submilli_front_end::PredicateKind::Asserts,
+            Type::String,
+        ),
+        (
+            "(a: unknown, b: number) => asserts a",
+            0,
+            submilli_front_end::PredicateKind::AssertsTruthy,
+            Type::Unknown,
+        ),
+    ] {
+        let Type::Function {
+            params,
+            ret,
+            predicate,
+            ..
+        } = lowered_type(annotation)
+        else {
+            panic!("{annotation}");
+        };
+        assert_eq!((params.len(), *ret), (2, Type::Void), "{annotation}");
+        assert_eq!(
+            predicate.as_deref(),
+            Some(&TypePredicate {
+                kind,
+                parameter_index,
+                asserted_type,
+            }),
+            "{annotation}"
+        );
+    }
     // A call signature in a type literal is the function type.
     assert_eq!(
         lowered_type("{ (a: number): string }"),
         function(vec![Type::Number], Type::String)
     );
     // The forms the contract has no function type of: a generic closure
-    // (row `generic-closures`), a `this` parameter, an assertion
-    // signature (CD-012, proposed), a
+    // (row `generic-closures`), a `this` parameter, a
     // constructor (row `class-values`), a rest parameter's tuple with a
     // rest element before its end, and an overload set.
     for (annotation, text) in [
         ("<T>(x: T) => T", "<T>(x: T) => T"),
         ("(this: string) => void", "(this: string) => void"),
-        (
-            "(x: unknown) => asserts x is string",
-            "(x: unknown) => asserts x is string",
-        ),
-        ("(x: unknown) => asserts x", "(x: unknown) => asserts x"),
         ("new () => object", "new () => object"),
         (
             "(...rest: [...string[], number]) => void",
