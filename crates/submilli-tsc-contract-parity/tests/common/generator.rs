@@ -24,8 +24,9 @@
 //! three back-end defects are fixed since `3f7ba121`, INT-029, so a later
 //! generator may take them up), and a
 //! primitive held at an object type of members (`{ length: number }`),
-//! which the back end fails at the call (SUB-1832; `Number`, `String`,
-//! `Boolean` and `Object` it takes).
+//! which the back end failed at the call until `00c48549` (SUB-2263 and
+//! SUB-1832, fixed there, INT-041; `Number`, `String`, `Boolean` and
+//! `Object` it took), so a later generator may take it up too.
 //! A script may still not type check (a comparison TypeScript finds has no
 //! overlap after the narrowings around it); the fuzz leaves such a script
 //! out.

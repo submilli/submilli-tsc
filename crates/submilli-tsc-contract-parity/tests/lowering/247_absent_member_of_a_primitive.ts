@@ -2,8 +2,9 @@
 // A property a primitive the receiver may hold has no such property
 // reads `undefined` for the primitive (D-234: a string is a value of
 // `{ foo?: number; length: number }`), the objects' field by name
-// (INT-030, review round 7). The back end at the pin traps where the
-// string enters the place (SUB-2263, row `built-in-object-slot`).
+// (INT-030, review round 7). Until `00c48549` (INT-041's re-pin) the
+// back end trapped where the string entered the place (SUB-2263, row
+// `built-in-object-slot`).
 type W = { foo?: number; length: number };
 function f(w: W): number { const v = w.foo; return v === undefined ? w.length : v; }
 function g(w: W): number { const v = w["foo"]; return v === undefined ? w.length : v; }

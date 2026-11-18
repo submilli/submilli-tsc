@@ -8,11 +8,12 @@ docs/contract-divergences.md. Moving the pin to a newer upstream commit is
 its own change: re-survey, update this file and the `rev`s that
 `scripts/check-contract.py` holds to CONTRACT_PIN, and propose a row for
 anything that cannot follow upstream.
-PIN: 3f7ba121 (upstream main, 2026-11-15, "SUB-2332: Decode Temporal
-arguments through runtime descriptors (#421)"), upstream main at the start
-of INT-029 (D-237, D-240). Section 13 lists every contract change from
-b13b1727 to aa40a204 and is the description of the API (§13.1); section 14
-lists every change from aa40a204 to the pin. Sections 1 to 7 and 9 were
+PIN: 00c48549 (upstream main, 2026-11-18, "SUB-2380: Support forward
+captures in typed trees (#436)"), upstream main at the start of INT-041
+(D-288, D-289). Section 13 lists every contract change from b13b1727 to
+aa40a204 and is the description of the API (§13.1); section 14 lists every
+change from aa40a204 to 3f7ba121, and section 15 every change from 3f7ba121
+to the pin. Sections 1 to 7 and 9 were
 surveyed at b13b1727 (first at e983a4f3, re-surveyed at ecfff0c7 for
 INT-001, moved to 88625380 for INT-012 and to b13b1727 for INT-017, §10 to
 §12) and hold at the pin except where §13 and §14 say otherwise; their
@@ -20,15 +21,16 @@ citations of the contract's files are at b13b1727 (`git show
 b13b1727:<path>`), whose files aa40a204 moved to
 `crates/submilli-front-end/src/` (§13). Section 8 is history.
 -->
-# Submilli compiler/runtime contract (submilli-public, pin 3f7ba121)
+# Submilli compiler/runtime contract (submilli-public, pin 00c48549)
 
-Read-only survey. Repository: `~/git/submilli-public` at the pin `3f7ba121`
-(2026-11-15, "SUB-2332: Decode Temporal arguments through runtime
-descriptors (#421)"). The original survey (2026-10-28) was at
+Read-only survey. Repository: `~/git/submilli-public` at the pin `00c48549`
+(2026-11-18, "SUB-2380: Support forward captures in typed trees
+(#436)"). The original survey (2026-10-28) was at
 `e983a4f3`; sections 1 to 9 were re-surveyed at `ecfff0c7` on 2026-11-07
 for INT-001, moved to `88625380` on 2026-11-09 for INT-012 (§11.10), to
 `b13b1727` on 2026-11-13 for INT-017 (§12.9), their changes to `aa40a204`
-are §13 (INT-018), and those to the pin §14 (INT-029). Paths below are under `crates/interpreter/src/` unless
+are §13 (INT-018), those to `3f7ba121` §14 (INT-029), and those to the
+pin §15 (INT-041). Paths below are under `crates/interpreter/src/` unless
 they name another crate; sections 1 to 7 cite lines at `b13b1727`.
 Signatures are abbreviated (`PD` = `PackageDeclaration`).
 
@@ -2882,3 +2884,97 @@ since SUB-2203 (`flat<A, D extends number>`), so that a call of it is a
 call of a generic method of the global scope (INT-036), where it lowered as
 a plain method before. No contract row is needed.
 
+## 15. Drift, 3f7ba121 to 00c48549 (surveyed 2026-11-18)
+
+`3f7ba121` is an ancestor of `00c48549` (2026-11-18, upstream main at the
+start of INT-041, D-288): 12 commits, no merges, 4bc5a855 ("Release
+v0.6.3") to 00c48549 (SUB-2380). Method as in §14: `git diff 3f7ba121
+00c48549 -- crates/submilli-front-end`, one file (`typed_ast.rs`), 21 lines
+added and none removed, each hunk read; the engine's side read where the
+contract's documentation names it, and the commits' messages. The
+workspace version is 0.6.3 (was 0.6.2; `submilli-wasm` stays 0.2.0),
+`ARTIFACT_SCHEMA_VERSION` is 21 (was 19: "closure property state and
+deletable match-array metadata change Wasm layouts",
+`crates/submilli-build/src/artifact.rs`), and the `FrontEnd` trait, its
+requests and results (`front_end.rs`) are unchanged.
+
+**15.1 `DeleteField`** (0ac0ae4b, SUB-2379, #435; CD-009, approved, D-279).
+`TypedExprKind::DeleteField { receiver: ExprId, name: Ident }`
+(`typed_ast.rs:207`), CD-009's shape as written: `delete receiver.name`, or
+`delete receiver["name"]` by a literal key. A front end writes it only where
+TypeScript accepts the operand and the receiver's type declares `name`
+optional; a dynamic key, an array element and an index signature's key are
+no such node. The receiver is evaluated first, then its own property `name`
+removed: a later read gives `undefined`, `in` is false unless an inherited
+member remains, and `Object.keys`, a spread, `for…in` and `JSON.stringify`
+leave it out. The node is of `Type::Boolean` and gives `true`; a script's
+field is configurable, and a non-configurable built-in property reached
+through an optional view throws `TypeError` (strict-mode JavaScript's).
+The engine's own typechecker still rejects a source `delete`. The runtime's
+side: `runtime/prelude/object/delete.rs` (new), the per-object record of
+absent fields, a function's `length` configurable (`closure.rs`:
+`length_deleted`, `native_length`), and a match array's `index`, `input` and
+`groups` deletable (a flags field of the match box, `regex/mod.rs`). The
+prelude gains the hidden value `ObjectConstructor##deleteField(object:
+unknown, key: string): boolean`, codegen's.
+
+**15.2 Forward captures** (00c48549, SUB-2380, #436; CD-014, approved,
+D-287). No change to `submilli-front-end`: CD-014 is content. `capture`
+binds a block's `Let` and `Const` before it walks the block
+(`predeclare_block_bindings`, `typechecker/capture.rs`), so that a closure
+resolves a name across its whole block, also to a local declared after the
+closure is created, and such a binding is captured by a cell
+(`capture_by_cell`, was `mutable`); the statements of a body's parameter
+prologue (`TypedAst::parameter_default_prologues`) are walked before the
+body's bindings, in a scope of their own. Codegen reserves the cells before
+the closure is created (`function_emitter/binding_cells.rs`), and a read or
+a write before the declaration has run throws `ReferenceError`. A `for`
+loop's bindings get fresh cells before the first iteration too, apart from
+any closure of the initializer (`desugar/for_loop.rs`: the per-iteration
+rebox runs on every pass, only the update is skipped on the first). The
+engine's own typechecker keeps its acceptance rules.
+
+**15.3 Type arguments of a chained method call** (3ec08bf5, SUB-2092, #424).
+`TypedChainPart::MethodCall` gains `type_args: Vec<Type>`
+(`typed_ast.rs:384`): an optional call of a generic method (`r?.json<T>()`)
+carries its type arguments, as `GenericMethodCall` does; empty for a
+non-generic method.
+
+**15.4 The prelude** (the declarations at the pin, regenerated). Two
+values, neither a global of a program (`global_scope::render::global_values`
+takes the prelude's constructor bindings and `PUBLIC_PRELUDE_VALUES` only,
+so `xs.append(1)` and `Object.deleteField(o, "a")` are TS2339 and `append`
+TS2304, as in TypeScript): `Array#append(arr: T[], v: T): void`, which
+codegen calls for an index write at an array's length (fafcedaf, SUB-2339),
+and `ObjectConstructor##deleteField` (15.1). The standard library's
+`submilli:http` changes the documentation of `Response#json` only (a type
+with `fromJson`, such as a direct Temporal type, constructs its value;
+3ec08bf5). The host packages' declarations are unchanged.
+
+**15.5 Back end.** The re-run of the parity crate's ledger (D-190): the
+defects SUB-1832 (a method called through an interface an array carries,
+0aad43af), SUB-2263 (a built-in in an object-typed slot, 6ec3e692),
+SUB-2339 (an index write at the length, fafcedaf), SUB-2341 (a member of a
+union of built-ins read by name, 0ec59ec1), SUB-2359, SUB-2362, SUB-2364 and
+SUB-2375 (0fb03577), SUB-2360 (a match array's field through a type
+parameter), SUB-2361 (an array intersection held in a field) and SUB-2366
+(an array at a refined type parameter) are fixed at the pin; SUB-2114 for a
+constructor at a property or method interface (416ab10d; `console` at a
+method interface stays), and SUB-2357 for a field of a script's interface
+in an intersection with an array (script 267; a write by name onto an
+array, scripts 253 and 334, now throws `TypeError: Cannot set property
+'<name>' of a built-in value`, where it stopped with `cast failure`). A host
+writer at a method interface (SUB-664) throws `TypeError: Cannot read
+property 'close' of this value by name`, where it stopped with `cast
+failure`. No new failure.
+
+**Effect on this repository** (D-289). INT-041 moves the git dependency to
+the pin; the build needs no change (no tree of the lowering holds a
+`TypedChainPart::MethodCall`, INT-023's, and the validator refuses a
+`DeleteField` as a kind the lowering does not produce). What stays
+`not-lowered`: `delete` (INT-035, which lowers it to `DeleteField`), a
+closure's use of a local declared after it (INT-040), and an optional chain
+(INT-023). The lowering writes no parameter prologue: it refuses every
+parameter with an initializer (`parameter_is_lowerable`, INT-037), so
+15.2's predeclaration changes no tree it writes. No contract row is
+needed.

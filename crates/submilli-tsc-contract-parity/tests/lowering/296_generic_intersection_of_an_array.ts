@@ -4,9 +4,10 @@
 // { extra?: number }` with `T extends number[]`, through one view of the
 // value as the part of its base constraint; and of a union with such a
 // member; and of one whose bound is a primitive (`T extends string`),
-// through its view as its constraint. The back end at the pin stops at
-// the call that passes an array at `T & { extra?: number }`, before the
-// read, and at one that passes a string (SUB-2366).
+// through its view as its constraint. Until `00c48549` (INT-041's
+// re-pin) the back end stopped at the call that passes an array at `T &
+// { extra?: number }`, before the read, and at one that passes a string
+// (SUB-2366, row `generic-refinement-array`).
 const L = "length";
 function f<T extends number[]>(x: T & { extra?: number }): number {
   x.push(1);

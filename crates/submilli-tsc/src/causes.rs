@@ -387,6 +387,16 @@ impl<'s, 'a> Scan<'s, 'a> {
         }
     }
 
+    /// The parts of `t` when it is an intersection, else `t` alone.
+    fn intersected(&self, t: TypeId) -> Vec<TypeId> {
+        let ty = self.checker.ty(t);
+        if ty.flags.intersects(TypeFlags::INTERSECTION) {
+            ty.types().to_vec()
+        } else {
+            vec![t]
+        }
+    }
+
     /// The node over `node` and the child of it that holds `node`, past
     /// any parentheses: `(parent, child)`, `None` at the top.
     fn up(&self, node: Node) -> Option<(Node, Node)> {

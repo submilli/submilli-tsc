@@ -271,14 +271,21 @@ impl Scan<'_, '_> {
     /// element type (which would take it): the element type of the source,
     /// which the row's rule makes invariant.
     fn array_at_another_element(&mut self, source: TypeId, target: TypeId) -> Option<String> {
+        // The held value's arrays and tuples, an intersection member's
+        // parts among them (`string[] & { tag?: string }` is a `string[]`).
         let sources: Vec<TypeId> = self
             .constituents(source)
             .into_iter()
+            .flat_map(|member| self.intersected(member))
             .filter(|&member| self.checker.is_array_or_tuple_type(member))
             .collect();
+        // A place's mutable array types: its members', and an intersection
+        // member's array parts (`number[] & { tag?: string }` holds an
+        // array as `number[]`).
         let targets: Vec<TypeId> = self
             .constituents(target)
             .into_iter()
+            .flat_map(|member| self.intersected(member))
             .filter(|&member| {
                 self.checker.is_array_type(member) && !self.checker.is_readonly_array_type(member)
             })

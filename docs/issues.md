@@ -1222,8 +1222,10 @@ fixes an entry removes it in the same change. IDs are never reused.
   `callers/a property of an interface an array carries` and the three
   beside it in the ledger. Since `3f7ba121` (INT-029's re-pin, D-240)
   the property reads run as JavaScript (three of the four left the
-  ledger); `n.at(1)`, a method called through the interface, still
-  traps.
+  ledger), and since `00c48549` (INT-041's re-pin, D-289; SUB-1832's
+  fix, 0aad43af) `n.at(1)`, a method called through the interface, does
+  too: `callers/a method of an interface an array carries` left the
+  ledger.
 - Upstream issues (they existed; none filed): SUB-2114 (an interface
   that holds a constructor: `cast failure` on a member, `TypeError:
   Member is not callable` on a rest-parameter member), SUB-664 (a
@@ -1234,7 +1236,14 @@ fixes an entry removes it in the same change. IDs are never reused.
   run tests over a package of interfaces only, each stating JavaScript's
   result, five of them in the ledger (`callers/…`: the failures above),
   three passing (a function and a constructor at a callable interface, a
-  host object at a property interface).
+  host object at a property interface). Since `00c48549` (INT-041's
+  re-pin, D-289) a constructor at a property or a method interface runs
+  as JavaScript (SUB-2114's fix of 416ab10d; the two cases left the
+  ledger); `console` at `Logger`, directly and through a bound and a
+  parameter, still fails with `TypeError: Member is not callable`
+  (SUB-2114), and the file writer at `Closer` now throws `TypeError:
+  Cannot read property 'close' of this value by name` where it stopped
+  with `cast failure` (SUB-664): three cases in the ledger.
 - A primitive is the same case (INT-005, 2026-11-12, D-200): `const s:
   types.Sized = "abc"; return s.length;` for a caller's `interface Sized {
   length: number }`, `n.at(1)` for `interface Named { at(index: number):
@@ -1248,8 +1257,9 @@ fixes an entry removes it in the same change. IDs are never reused.
   built-in; a method call is the same read). Records: the row's second
   part; parity `tests/callers.rs`
   (`the_types_of_a_callers_package_run_as_javascript`), the two methods
-  in the ledger (`callers/a property of an interface a string carries`
-  runs as JavaScript since `3f7ba121`).
+  in the ledger until INT-030 read a primitive's member by the value
+  (D-248), and `callers/a property of an interface a string carries`
+  runs as JavaScript since `3f7ba121`.
 - An interface of the prelude that a built-in carries is the same case
   (the INT-005 review, round 1): a string is an `Iterable<string>` of the
   runtime's library (its strings have the method `iterator`, which no
@@ -1260,7 +1270,8 @@ fixes an entry removes it in the same change. IDs are never reused.
   (D-248) a member of an interface that a primitive is a value of is
   decided by the value (D-234), the string's through `String`, so the
   script runs as JavaScript and left the ledger; a method called on a
-  built-in object through a vtable interface still traps (`tests/callers.rs`).
+  built-in object through a vtable interface trapped until `00c48549`
+  (SUB-1832, fixed there; INT-041's re-pin, `tests/callers.rs`).
 - A script's own interface is the same case (INT-016, 2026-11-13, D-214):
   `interface Lengthy { readonly length: number }` and `function len(x:
   Lengthy): number { return x.length; }`, called with `"abc"`, with
@@ -1330,70 +1341,6 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Records: row `to-string-not-callable` (§12, D-197); parity script
   `tests/lowering/116_to_string_not_callable.ts`, in the ledger (the
   run's result).
-
-## I-105 — Upstream note: a built-in value in a place of an object type traps
-
-- Program: `function size(of: { length: number }): number { return 3; }
-  function main(): number { return size("abc"); }`; the same with the
-  parameter typed `Pick<String, "length">`, an array at
-  `Pick<string[], "length">`, and a `Map` at `Readonly<Map<string,
-  string>>` (found by INT-005, 2026-11-12, through upstream's back end at
-  `88625380`, when the lowering reached the types of the §2 row
-  `mapped-built-in`). Our tree is the plain lowering: the parameter's type
-  is the object type the annotation resolves to, and the argument is the
-  string.
-- JavaScript: `3`: TypeScript's types are structural, and a string has a
-  `length`.
-- The back end: `cast failure`, with no member read. A value moves into
-  an object-typed slot by a cast to the object's representation
-  (`emit_coerce_to_wasm_slot`, `codegen/function_emitter/cast.rs`), which
-  a string, an array or a host value fails. `Partial<Console>` holding
-  `console` runs while no member is read. Upstream's own front end
-  rejects these programs, so its codegen never sees them.
-- Proposed fix (a runtime change): move a built-in or host value into an
-  object-typed slot without assuming an object's payload, and read its
-  members by the value's own carrier, as SUB-1832 proposes for an
-  interface view.
-- Upstream issue: SUB-2263 (filed 2026-11-12); SUB-1832 (existing) for
-  the member reads.
-- Records: row `built-in-object-slot` (§12, D-200); parity scripts
-  `tests/lowering/129_built_in_in_an_object_type.ts` and (INT-030, a
-  member of such a type read by the value) `229_primitive_at_object_type.ts`,
-  in the ledger (the run's failure); a number or a boolean at such a type
-  (`f(1.25)` for `function f(x: { toFixed: (d: number) => string })`)
-  gives a module that does not load (`type mismatch: expected (ref $type),
-  found (ref $type)`), with or without a member read (found by INT-030's
-  review, round 1; the base has it too): `237_number_at_object_type.ts`, in
-  the ledger; `130_mapped_built_in_types.ts` runs the same types
-  without such a value.
-- The object type of a refinement is one more such place (the INT-005
-  review, round 2): `function withLength<T>(x: T & { length: number }):
-  number { return 2; }` called with an array stops with `cast failure`;
-  JavaScript: `2`. Records: parity script
-  `tests/lowering/135_built_in_in_a_refinement.ts`, in the ledger;
-  SUB-2263.
-- And the result of a utility type over a type parameter inferred from
-  a primitive (the INT-005 review, round 4): `function par<T>(x:
-  Partial<T>): Partial<T> { return x; }` with `String(par(5))` stops
-  with `cast failure` (JavaScript: `5`); the same for `Readonly<T>` and
-  `Required<T>` with a string, a number or a boolean. TypeScript infers
-  `T` as the object type of the primitive's members, and the call casts
-  the result to it. `par<number>(5)` runs. Records: parity script
-  `tests/lowering/140_utility_of_a_primitive.ts`, in the ledger;
-  SUB-2263.
-- And a type parameter's bound view of an object type (the INT-005
-  review, round 10): `function f<T extends Pick<String, "length">>(x: T):
-  number { return x.length; }` with `f("abc")` stopped with `cast
-  failure` at the view's cast (JavaScript: `3`). Since round 10 that
-  member read is refused before the view (the member of an object type
-  is the object's own, INT-030 since D-242), so no test of this issue reaches the
-  site; SUB-2263's fix covers it.
-- A write through a type parameter whose bound is such an object type
-  (`o.length = 5` of a `T extends { length: number }` holding `"abc"`)
-  stops with `cast failure` at the write, where JavaScript (strict) throws
-  a `TypeError` for the read-only `length` (INT-030's review, round 9;
-  script `tests/lowering/251_write_to_a_primitive_at_a_bound.ts`, in the
-  ledger under SUB-2263).
 
 ## I-106 — Upstream note: a `main` that returns a union of number literals does not load
 
@@ -2128,20 +2075,6 @@ fixes an entry removes it in the same change. IDs are never reused.
   it needs no contract proposal; the lowering's refusal is that row's
   until PRF-009 builds its rule, which reports it beside the checker.
 
-## I-150 — Upstream note: an index write at an array's length throws
-
-- Program: `const xs: number[] = []; xs.push(1); xs[1] = 2; return
-  xs.length;` (found by INT-019's review, round 1, 2026-11-16, through
-  upstream's back end at `3f7ba121`).
-- JavaScript: `2`: a write at the length appends.
-- The back end: `RangeError: index 1 is out of range for \`xs\` (length
-  1); use \`xs.push(value)\` to append instead`.
-- Proposed fix (a runtime change): a write at exactly `length` appends, as
-  `push` does; one past it may keep its error (row `array-out-of-range`).
-- Upstream issue: SUB-2339. Records: row `array-index-append` (§12);
-  parity script `tests/lowering/219_array_append_by_index.ts`, in the
-  ledger.
-
 ## I-151 — A spread of an unresolved name types the literal `any`, and reads of it cascade
 
 - Program: `const o = { ...alsoNope }; o.q; o.b = 1;` (found by INT-019's
@@ -2189,44 +2122,6 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Upstream issue: SUB-2340. Records: row `in-inherited-member` (§12);
   parity script `tests/lowering/223_in_inherited_member.ts`, in the
   ledger.
-
-## I-154 — Upstream note: a field read by name on a union of built-in values traps
-
-- Program: `function size(x: string[] | Uint8Array): number { return
-  x.length; }` called with an array and a `Uint8Array` (found by INT-030,
-  2026-11-16, through upstream's back end at `3f7ba121`; our tree reads
-  `length` by name, `FieldAccess` on the union, as upstream's front end
-  reads a member of a union of field-bearing types).
-- JavaScript: the array's and the `Uint8Array`'s lengths.
-- The back end: `cast failure` at the read; passing the values runs.
-- Proposed fix (a runtime change): a `FieldAccess` whose receiver holds a
-  built-in or host value reads the property through the value's own
-  carrier, as SUB-1832 did for an interface view; or a contract test of a
-  value's run-time carrier, so a front end picks the getter.
-- The same trap, with no union: `function g<T extends { length: number
-  }>(t: T): number { return t.length; }` called with `[1, 2]` (JavaScript
-  `2`; INT-030's review, round 5): the type parameter's values are its
-  bound's objects, read by name.
-- The same trap for an element by a literal key: `x[0]` of a `string[] |
-  { 0: string }` or a `Uint8Array | { 0: number }`, read by name (the
-  objects' group, `x["0"]`), traps where the value is the array
-  (JavaScript: its element; INT-030's review, round 9; script 250).
-- Also (INT-034, review round 1): `u.length` of a `number[] | { length:
-  number }` holding an array, read by name, and so its writes in an
-  expression (`u.length -= 1`, `u.length++`), which read it first; with
-  an object value they run.
-- Upstream issue: SUB-2341 (the second and third forms added as comments). Records:
-  row `union-built-in-field` (§12); parity scripts
-  `tests/lowering/230_union_of_built_in_values.ts` and
-  `244_built_in_value_at_a_bound.ts` and `250_built_in_element_by_name_in_a_union.ts`, in the ledger.
-- Also (INT-031, review round 7): `x.length` of a `(number[] & { e?:
-  number }) | string[]`, read by name as objects of two readings are
-  (an intersection's part beside another array), parity
-  `282_union_with_an_intersection_part.ts`, in the ledger.
-- Also (INT-033, review round 2): `t.length` of a `([number] & { e?:
-  number }) | ([number, number] & { f?: number })`, each member's tuple
-  part a view of its own, so read by name; parity
-  `300_union_of_tuple_part_lengths.ts`, in the ledger.
 
 ## I-155 — Upstream note: writing a built-in array's method gives a module that does not load
 
@@ -2350,16 +2245,19 @@ fixes an entry removes it in the same change. IDs are never reused.
   `FieldAccess` by name on the intersection, its object part's property).
 - JavaScript: the read gives `undefined`, the write adds the array's own
   property `tag`, the read after it `"t"`.
-- The back end: the read stops with `cast failure` (SUB-2341's form); the
-  write throws `TypeError: Cannot set property 'tag' of a built-in value`.
+- The back end: the read stopped with `cast failure` (SUB-2341's form)
+  until `00c48549`, which fixes it (INT-041's re-pin, D-289); the write
+  throws `TypeError: Cannot set property 'tag' of a built-in value`.
 - Proposed fix (a runtime change): a by-name read or write on a built-in
   value reads or writes its own expando property, as JavaScript does.
 - Upstream issue: SUB-2357. Records: row `built-in-expando-property`
   (§12); parity scripts `tests/lowering/253_intersection_member_of_a_built_in.ts`
   and, for a field of the script's interface in such an intersection
   (`x.tag` of a `number[] & I`, round 13's fix check),
-  `tests/lowering/267_script_interface_part_of_a_built_in.ts`, both in
-  the ledger.
+  `tests/lowering/267_script_interface_part_of_a_built_in.ts`, a read
+  only, which runs as JavaScript since `00c48549` and left the ledger;
+  `tests/lowering/334_compound_write_of_a_built_in_expando.ts` (INT-034),
+  in the ledger with 253, both at the write.
 
 ## I-162 — Upstream note: a write of a tuple's `length` gives a module that does not load
 
@@ -2389,29 +2287,6 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Owner: INT-025 (the prelude's global scope against the pin's `lib`),
   which decides whether the prelude's primitive interfaces declare
   `Object`'s members or the checker reads them through `Object`.
-
-## I-164 — Upstream note: a property write on a value typed `string` gives a module that does not load
-
-- Program: `function w(s: string): number { s.toString = custom; return 0;
-  }` called with `"abc"` (found by INT-030's review, round 12, 2026-11-16,
-  through upstream's back end at `3f7ba121`; our tree is `AssignField` on
-  the `String`-typed receiver; a branded string and a `T extends string`
-  alike).
-- JavaScript (strict): `TypeError: Cannot create property 'toString' on
-  string 'abc'`.
-- The back end: the module does not load (`type mismatch: expected (ref
-  $type), found (ref $type)`); on a string held at a union the write
-  throws JavaScript's `TypeError`.
-- Proposed fix (a runtime change): an `AssignField` on a primitive-typed
-  receiver compiles to the throw the union form gives.
-- The same for a value typed `number` (`found f64`), `boolean` and `T
-  extends boolean` (`found i32`) (round 13).
-- Upstream issue: SUB-2359 (the number and boolean forms added as a
-  comment). Records: row `primitive-write` (§12); parity scripts
-  `tests/lowering/258_primitive_write_by_name.ts`,
-  `262_number_write_by_name.ts` and `263_boolean_write_by_name.ts`, in the
-  ledger.
-
 
 ## I-165 — Members of an intersection with a built-in part, and keys that are names, refused for INT-031
 
@@ -2573,24 +2448,6 @@ INT-030.
   the same question of the row; no program of the subset makes such a
   value without `as`.)
 
-## I-171 — Upstream note: a regex match array's fields read by name through a type parameter
-
-- Program: `function get<O, K extends keyof O>(o: O, k: K): O[K] { return
-  o[k]; }` with `get(m, "index")` and `get(m, "input")` of `m =
-  "ab".match(new RegExp("b"))` (found by INT-031's review, round 1,
-  2026-11-16, through upstream's back end at `3f7ba121`; our tree is
-  `IndexAccess { receiver: o, index: ToString(k) }` of the type `O[K]`).
-- JavaScript: `1` and `"ab"`.
-- The back end: `undefined` for both, with no failure; `m.index` read
-  directly, `get(m, 0)`, and arrays, strings, a `Uint8Array` and a
-  `RegExp` (`lastIndex`, `source`) read by name agree with JavaScript.
-- Proposed fix (a runtime change): the by-name read of an erased value
-  finds a match array's `index`, `input` and `groups`, as its property
-  reads do.
-- Upstream issue: SUB-2360. Records: row `generic-match-array-field`
-  (§12); parity script `tests/lowering/277_generic_read_of_match_array_fields.ts`,
-  in the ledger.
-
 ## I-172 — A tuple part's own `length` of an intersection
 
 - Programs: `function n(t: [number, string] & { extra?: number }): number
@@ -2625,7 +2482,7 @@ INT-030.
 - Owner: INT-033 (D-265). Pick up there.
 - Done by INT-033 (D-270): through one view of the value's own type as
   the part of its base constraint (parity 296; the back end stops at the
-  call that passes an array, I-182).
+  call that passes an array until `00c48549`, SUB-2366).
 
 ## I-174 — A field of an intersection with a type parameter, an internal failure
 
@@ -2645,44 +2502,6 @@ INT-030.
   extends { a: number }>(t: T): number { const o = { ...t, b: 1 }; return
   o.a + o.b; }` (`o: T & { b: number }`; JavaScript `3` for `f({ a: 2, c:
   3 })`), the same STC0001 (INT-032's review, round 1).
-
-## I-175 — Upstream note: a field typed as an array intersected with an object type
-
-- Program: `function byDot(o: { a: string[] & { e?: number } }): number {
-  return o.a.length; }` with `{ a: ["x", "y"] }`, and the reads `o[K]`
-  (`const K = "a"`) and `o[k]` (`k: "a"`) (found by INT-031's review,
-  round 5, 2026-11-17, through upstream's back end at `3f7ba121`; the
-  base gives the same).
-- JavaScript: `2` each.
-- The back end: `TypeError: type mismatch: expected string[] & { e?:
-  number }, got array`, at the first read.
-- Proposed fix (a runtime change): an array held at an intersection type
-  with an array part is that array; its slot's check admits it.
-- Upstream issue: SUB-2361. Records: row `intersection-array-field`
-  (§12); parity script `tests/lowering/280_object_field_of_an_intersection_by_key.ts`,
-  in the ledger.
-
-## I-176 — Upstream note: an object literal of only a spread of a type parameter's value
-
-- Program: `function clone<T extends object>(t: T): T { return { ...t }; }
-  function main(): number { return clone({ a: 2 }).a; }` (found by
-  INT-032, 2026-11-17, through upstream's back end at `3f7ba121`; the
-  base refused the spread). `T extends { a: number }` and an
-  unconstrained `T` give the same.
-- JavaScript: `2`.
-- The back end: the module does not load, `type mismatch: expected (ref
-  $type), found (ref null $type)`. The tree: an `ObjectLiteral` of type
-  `{}`, no fields, one `Spread { by_name: false }` of the parameter's
-  read (`TypeVar`), the value of a `Cast` with no check to `T`. A literal
-  with a written member too (`{ ...t, x: 1 }`, the computed form) runs.
-- A value of a generic mapped type (`{ ...p }`, `p: Partial<T>`, whose
-  literal is of `Partial<T>`) gives the same (INT-032's review, round 1).
-- Proposed fix (a runtime change): `emit_object_spread` takes a source of
-  an erased generic type through the non-shape test, as other opaque
-  sources, instead of stashing it as an `$ObjectShape`.
-- Upstream issue: SUB-2362. Records: row `generic-spread-alone` (§12);
-  parity script `tests/lowering/287_generic_spread_alone.ts`, in the
-  ledger.
 
 ## I-177 — A read of a literal TypeScript types `any` for a spread of an erroneous value
 
@@ -2728,25 +2547,6 @@ INT-030.
   `tests/lowering/299_and_of_a_number_narrowed_type_parameter.ts`, in the
   ledger.
 
-## I-179 — Upstream note: a spread of a function-typed value
-
-- Program: `function five(): number { return 5; } function main(): number {
-  const f: () => number = five; const o = { ...f, z: 1 }; return
-  Object.keys(o).length; }` (found by INT-032's review, round 1,
-  2026-11-17, through upstream's back end at `3f7ba121`; the base refused
-  the spread). `{ ...five }` gives the same.
-- JavaScript: `1` (a function has no own enumerable field).
-- The back end: the module does not load, `type mismatch: expected (ref
-  $type), found (ref $type)`. The tree: the plain `ObjectLiteral` of `{ z:
-  number }`, a `Spread { by_name: false }` of the value typed `Function`,
-  which gives no field (TypeScript's spread type of a function names
-  none). The value typed `object`, or in a union `P | (() => number)`,
-  runs.
-- Proposed fix (a runtime change): the spread of a function value copies
-  nothing, through the non-shape test of other opaque sources.
-- Upstream issue: SUB-2364. Records: row `function-spread` (§12); parity
-  script `tests/lowering/290_function_spread.ts`, in the ledger.
-
 ## I-180 — Upstream note: a spread of an `Error`
 
 - Program: `function main(): number { const o = { ...new Error("m") };
@@ -2784,33 +2584,6 @@ INT-030.
   refused as `=` of it is (INT-039, D-246). Tests:
   `lowering_member_writes.rs`, `lowering_keys.rs`; parity
   `330_writes_by_key_names.ts`.
-
-## I-182 — Upstream note: an array passed at a type parameter refined by an object type
-
-- Program: `function f<T extends number[]>(x: T & { extra?: number }):
-  number { return x.length; }` with `f([5])`, and `f`'s call alone (found
-  by INT-033, 2026-11-17, through upstream's back end at `3f7ba121`; the
-  base's call stops the same way).
-- JavaScript: `1` (`0` for a body that reads nothing).
-- The back end: `cast failure` at the call, before any read. The
-  parameter is `Refined { original: TypeVar("T"), ty: Object { extra?:
-  number } }`, the tree's form of `T & { … }`; an object type argument
-  runs (parity 298).
-- A primitive passed there stops the same call: `cast failure` for a
-  string at `T & { e?: number }`, `T extends string`, and a module that
-  does not load for a number (`type mismatch: expected (ref $type),
-  found (ref $type)`), which INT-033's reads through the constraint
-  (`x.length`, `x.charAt(1)`) reach.
-- Through a recursive bound (`type RA = number[] & { self?: RA }; f<T
-  extends RA>(x: T & { e?: number })` called with an `RA`) the call stops
-  codegen ("recursive runtime validator pre-allocated during
-  discovery"; INT-033's review, round 3; commented on SUB-2366).
-- Proposed fix (a runtime change): the value at a type parameter's
-  refinement is the type argument's, an array held as that array, a
-  primitive as that primitive.
-- Upstream issue: SUB-2366. Records: row `generic-refinement-array`
-  (§12); parity script `tests/lowering/296_generic_intersection_of_an_array.ts`,
-  in the ledger.
 
 ## I-183 — Upstream note: a regex match array's element through a type parameter's bound
 
@@ -2960,24 +2733,6 @@ INT-030.
   parity script `tests/lowering/315_comparisons_of_other_values.ts`, in the
   ledger.
 
-## I-191 — Upstream note: unary `+` and `-` of a value that is no number
-
-- Programs: `+id(true)`, `-id("3")`, `-id(true)`, and (INT-020's
-  behavior review, round 1) `+id([5])`, `+id({})`, `-id([])`, `-u` of a
-  `string | number`, `-n` of a `number | bigint`, `-a` of an object with
-  an own `valueOf` (round 2) (found by INT-020,
-  2026-11-17, through upstream's back end at `3f7ba121`; the base refused
-  them).
-- JavaScript: `1`, `-3`, `-1`, `5`, `NaN`, `-0`, `-4`, `-3n`, `-1`
-  (ToNumber, ToNumeric of the operand).
-- The back end: the module does not load (`type mismatch: expected f64,
-  found i32`, or `found (ref $type)`). `+` and `~` of a string run.
-- Proposed fix (a runtime change): convert the operand of `+` and `-` as
-  JavaScript does, as `+` and `~` of a string already do.
-- Upstream issue: SUB-2375. Records: row `unary-conversions` (§12);
-  parity script `tests/lowering/316_unary_conversions_of_other_values.ts`,
-  in the ledger.
-
 ## I-192 — Upstream note: a template typed as a template literal type
 
 - Programs: `function f(c: "a" | "", n: number): string { const k = c ||
@@ -3124,8 +2879,8 @@ INT-030.
   its block starts.
 - Upstream issue: SUB-2380 (filed 2026-11-17, the Submilli team's
   `interpreter` project; fixed by submilli-runtime #436, merged
-  2026-11-18 at `00c48549`). Records: CD-014 (`Approved`, D-287; INT-041
-  re-pins, INT-040 lowers), rows
+  2026-11-18 at `00c48549`). Records: CD-014 (`Approved`, D-287; at the
+  pin since INT-041's re-pin, D-289; INT-040 lowers), rows
   `not-lowered` and `nested-function-tdz`. No script is in the ledger:
   the front end refuses what the tree cannot say.
 

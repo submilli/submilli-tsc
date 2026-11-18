@@ -2154,8 +2154,9 @@ fn past_a_held_keys_bound_every_height_is_ours_the_limit() {
 fn a_read_by_name_held_for_its_key_is_ours_at_its_bound() {
     // The read of an intersection's object field by a key that is a name,
     // its receiver held after it is built (the back end's by-name read of
-    // an array's field is SUB-2357's, so the bound is checked on our
-    // side: our tree at the bound, our limit past it; review round 4).
+    // an array's field failed until `00c48549`, SUB-2341's form, so the
+    // bound is checked on our side: our tree at the bound, our limit past
+    // it; review round 4).
     let failures = on_big_stack(|| {
         let mut failures = Vec::new();
         let at = refused(&nested_held_read_receiver(1017));

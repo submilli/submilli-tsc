@@ -1,8 +1,9 @@
 // result: 0
 // An element of a union of a built-in array and an object by a literal
 // key: the objects' group reads it by name, JavaScript's `x["0"]` (INT-030,
-// review round 9). The back end at the pin traps where the value is the
-// built-in (SUB-2341, row `union-built-in-field`).
+// review round 9). Until `00c48549` (INT-041's re-pin) the back end
+// trapped where the value was the built-in (SUB-2341, row
+// `union-built-in-field`).
 function f(x: string[] | { 0: string }): string {
   return x[0];
 }

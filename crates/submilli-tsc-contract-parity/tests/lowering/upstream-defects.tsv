@@ -28,57 +28,29 @@ limits/closure-arity/a later parameter's type	SUB-2254	codegen	closure signature
 107_wide_function_type.ts	SUB-2254	codegen	closure signature has 256 parameter slots; the maximum is 255
 108_json_key_order.ts	SUB-2168	result	0	{"a":[1,2],"b":1}\n
 215_object_literal_key_order.ts	SUB-2168	result	0	{"a":2,"b":1}\n
-219_array_append_by_index.ts	SUB-2339	throws	RangeError: index 1 is out of range for `xs` (length 1); use `xs.push(value)` to append instead	(nothing)
 limits/module-limits/a host function's parameters	SUB-2253	codegen	takes 1001 WebAssembly parameters, more than the 1000 a function may have
 116_to_string_not_callable.ts	SUB-1741	result	[object Object]	(nothing)
 callers/console at a method interface	SUB-2114	throws	TypeError: Member is not callable	(nothing)
-callers/a constructor at a property interface	SUB-2114	throws	cast failure	(nothing)
-callers/a constructor at a method interface	SUB-2114	throws	cast failure	(nothing)
 callers/console through a bound and a parameter	SUB-2114	throws	TypeError: Member is not callable	(nothing)
-callers/a host writer at a method interface	SUB-664	throws	cast failure	(nothing)
-129_built_in_in_an_object_type.ts	SUB-2263	throws	cast failure	(nothing)
-135_built_in_in_a_refinement.ts	SUB-2263	throws	cast failure	(nothing)
+callers/a host writer at a method interface	SUB-664	throws	TypeError: Cannot read property 'close' of this value by name	(nothing)
 137_generic_number_literal_union.ts	SUB-2264	load	type mismatch: expected ref but found f64
 138_json_stringify_map.ts	SUB-2271	result	{"a":"1","b":"2"}	(nothing)
 139_json_stringify_bytes.ts	SUB-2271	result	"AQID"	(nothing)
 limits/validator-steps/a fan of interfaces	SUB-2272	codegen	the runtime check of `F1` exceeds the compiler limit of 32768 steps
 limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too deep: found depth 64, cannot exceed depth 63
-140_utility_of_a_primitive.ts	SUB-2263	throws	cast failure	(nothing)
 141_bound_of_another_type_parameter.ts	SUB-2270	codegen	type descriptor allocated
-callers/a method of an interface an array carries	SUB-1832	throws	cast failure	(nothing)
 167_interface_base_function_alias.ts	SUB-2287	codegen	type nesting exceeds the compiler limit of 512 levels
 223_in_inherited_member.ts	SUB-2340	result	1	(nothing)
-229_primitive_at_object_type.ts	SUB-2263	throws	cast failure	(nothing)
-230_union_of_built_in_values.ts	SUB-2341	throws	cast failure	(nothing)
-244_built_in_value_at_a_bound.ts	SUB-2341	throws	cast failure	(nothing)
 246_in_uint8array.ts	SUB-1834	throws	TypeError: property receiver must be an object	(nothing)
-247_absent_member_of_a_primitive.ts	SUB-2263	throws	cast failure	(nothing)
-249_string_element_and_absent_member.ts	SUB-2263	throws	cast failure	(nothing)
-250_built_in_element_by_name_in_a_union.ts	SUB-2341	throws	cast failure	(nothing)
-251_write_to_a_primitive_at_a_bound.ts	SUB-2263	throws	cast failure	(nothing)
-253_intersection_member_of_a_built_in.ts	SUB-2357	throws	cast failure	(nothing)
+253_intersection_member_of_a_built_in.ts	SUB-2357	throws	TypeError: Cannot set property 'tag' of a built-in value	(nothing)
 256_tuple_length_write.ts	SUB-2358	load	type mismatch: expected (ref $type), found (ref $type)
-258_primitive_write_by_name.ts	SUB-2359	load	type mismatch: expected (ref $type), found (ref $type)
-262_number_write_by_name.ts	SUB-2359	load	type mismatch: expected (ref $type), found f64
-263_boolean_write_by_name.ts	SUB-2359	load	type mismatch: expected (ref $type), found i32
 236_array_method_write.ts	SUB-2342	load	type mismatch: expected (ref $type), found (ref $type)
-237_number_at_object_type.ts	SUB-2263	load	type mismatch: expected (ref $type), found (ref $type)
 241_uint8array_write_out_of_range.ts	SUB-2343	throws	RangeError: index 5 is out of range	(nothing)
-267_script_interface_part_of_a_built_in.ts	SUB-2357	throws	cast failure	(nothing)
-277_generic_read_of_match_array_fields.ts	SUB-2360	result	1	1\n2\n
-280_object_field_of_an_intersection_by_key.ts	SUB-2361	throws	TypeError: type mismatch: expected string[] & { e?: number }, got array	(nothing)
-282_union_with_an_intersection_part.ts	SUB-2341	throws	cast failure	(nothing)
-287_generic_spread_alone.ts	SUB-2362	load	type mismatch: expected (ref $type), found (ref null $type)
 289_and_of_a_narrowed_type_parameter.ts	SUB-2363	load	type mismatch: expected (ref $type), found (ref $type)
-290_function_spread.ts	SUB-2364	load	type mismatch: expected (ref $type), found (ref $type)
 291_error_spread.ts	SUB-2365	result	1	(nothing)
-296_generic_intersection_of_an_array.ts	SUB-2366	throws	cast failure	(nothing)
 297_match_array_element_through_a_bound.ts	SUB-2296	throws	TypeError: type mismatch: expected string, got number	(nothing)
 299_and_of_a_number_narrowed_type_parameter.ts	SUB-2363	codegen	value representation does not fit the recorded slot
-300_union_of_tuple_part_lengths.ts	SUB-2341	throws	cast failure	(nothing)
 315_comparisons_of_other_values.ts	SUB-2374	load	type mismatch: expected f64, found (ref $type)
-316_unary_conversions_of_other_values.ts	SUB-2375	load	type mismatch: expected f64, found i32
 320_plus_of_a_string_and_an_object.ts	SUB-2376	load	type mismatch: expected (ref $type)
 321_template_of_a_template_literal_type.ts	SUB-2378	codegen	typechecker rejects `+` for TemplateLiteral
-333_compound_write_to_a_primitive_at_a_bound.ts	SUB-2263	throws	cast failure	(nothing)
-334_compound_write_of_a_built_in_expando.ts	SUB-2357	throws	cast failure	(nothing)
+334_compound_write_of_a_built_in_expando.ts	SUB-2357	throws	TypeError: Cannot set property 'extra' of a built-in value	(nothing)

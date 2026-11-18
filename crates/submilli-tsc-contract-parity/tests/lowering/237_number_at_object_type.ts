@@ -1,6 +1,8 @@
 // result: 0
 // A number held at an object type its apparent type satisfies (D-234):
-// its member read through `Number` by the value (INT-030).
+// its member read through `Number` by the value (INT-030). Until
+// `00c48549` (SUB-2263, INT-041's re-pin) the back end gave a module that
+// did not load, row `built-in-object-slot`.
 function other(d: number): string {
   return "obj";
 }

@@ -730,6 +730,48 @@
         }
       }
     },
+    "submilli:prelude#Array#append": {
+      "name": "append",
+      "mangled_name": "submilli:prelude#Array#append",
+      "declaration_span": {
+        "file": 4294967295,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "params": [
+            {
+              "name": "arr",
+              "ty": {
+                "Array": {
+                  "TypeVar": "T"
+                }
+              },
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "v",
+              "ty": {
+                "TypeVar": "T"
+              },
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": "Void",
+          "type_predicate": null,
+          "doc": null
+        }
+      }
+    },
     "submilli:prelude#Array#at": {
       "name": "at",
       "mangled_name": "submilli:prelude#Array#at",
@@ -4333,6 +4375,42 @@
             }
           ],
           "ret": "Number",
+          "type_predicate": null,
+          "doc": null
+        }
+      }
+    },
+    "submilli:prelude#ObjectConstructor##deleteField": {
+      "name": "#deleteField",
+      "mangled_name": "submilli:prelude#ObjectConstructor##deleteField",
+      "declaration_span": {
+        "file": 4294967295,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "params": [
+            {
+              "name": "object",
+              "ty": "Unknown",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "key",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": "Boolean",
           "type_predicate": null,
           "doc": null
         }

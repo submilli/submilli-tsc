@@ -1,8 +1,8 @@
 // result: 0
 // Unary `+` and `-` of a value that is no number (INT-020): JavaScript's
 // ToNumber and ToNumeric of the operand. Each failing check is printed.
-// The back end at the pin makes a module that does not load (SUB-2375, in
-// the ledger).
+// Until `00c48549` (INT-041's re-pin) the back end made a module that did
+// not load (SUB-2375, row `unary-conversions`).
 function id<T>(x: T): T { return x; }
 function check(ok: boolean, label: string): number { if (!ok) { console.log(label); return 1; } return 0; }
 function main(): number {

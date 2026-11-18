@@ -4,8 +4,8 @@
 // view of the value as its constraint's indexed part (`T extends
 // number[]`) or as its constraint (`T extends string`), by a number and by
 // a key that may name a member. The calls pass the union's other member:
-// a call that passes an array or a string at `T & { … }` stops at the pin
-// (SUB-2366, parity 296).
+// a call that passes an array or a string at `T & { … }` stopped in the
+// back end until `00c48549` (SUB-2366, parity 296; INT-041's re-pin).
 function a<T extends number[]>(x: (T & { e?: number }) | string, k: "length" | 0): number | string {
   return x[k];
 }

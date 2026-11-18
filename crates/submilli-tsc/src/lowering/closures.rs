@@ -26,9 +26,10 @@
 //!
 //! A closure reads a global declared after it by its name (the back end's
 //! guard throws until the declaration has run). Any other use, from a
-//! closure, of a local whose declaration comes later is refused: the
-//! contract's local is in scope from its declaration on, so the tree
-//! cannot say it (CD-014, `Proposed`; INT-040).
+//! closure, of a local whose declaration comes later is refused until
+//! INT-040 lowers it: the local's scope is its whole block only under
+//! CD-014 (approved, D-287; the back end at the pin builds it since
+//! INT-041, D-289), whose lowering is INT-040's.
 
 use rustc_hash::FxHashMap;
 use submilli_front_end::compiler_error::CompilerFailure;
@@ -772,9 +773,9 @@ impl Lowerer<'_, '_> {
     /// closures are being lowered is one of that block's scope, of its
     /// declared type, and the function waits for its declaration
     /// ([`Hoisting`]). Any other closure's use of a local declared after
-    /// it has no form: the contract's local is in scope from its
-    /// declaration on, so a read before it names nothing, or another
-    /// local of that name (CD-014, `Proposed`; INT-040).
+    /// it is refused until INT-040 lowers it under CD-014 (approved,
+    /// D-287; at the pin since INT-041), the local's scope its whole
+    /// block.
     fn ahead(&mut self, symbol: SymbolId) -> Result<Option<Ahead>, super::types::TypeLimit> {
         let Some(pending) = self.closure_state.pending.get(&symbol).copied() else {
             return Ok(None);

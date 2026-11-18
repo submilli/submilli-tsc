@@ -1,7 +1,9 @@
 // result: 0
 // A member of a union of two built-in objects, or of a type parameter's
 // object and a built-in one (INT-030): `typeof` does not tell them apart,
-// so the value's property is read by name.
+// so the value's property is read by name. Until `00c48549` (SUB-2341,
+// INT-041's re-pin) the back end trapped at the read, row
+// `union-built-in-field`.
 function size(x: string[] | Uint8Array): number {
   return x.length;
 }

@@ -326,9 +326,10 @@ fn a_value_in_a_place_of_a_callers_interface_runs_as_javascript() {
     // have the members of. Each script states JavaScript's result. The
     // pinned back end runs a function and a constructor at a callable
     // interface and a host object of a vtable interface at a property
-    // interface; a value of a
-    // static or direct dispatch (`console`, `Number`, a file writer) it
-    // reads as an object of the interface's shape, which it is not:
+    // interface, and since `00c48549` a constructor at a property or a
+    // method interface too (INT-041); a value of a static or direct
+    // dispatch (`console`, a file writer) it still reads as an object of
+    // the interface's shape, which it is not:
     // upstream's defect (D-190, row `interface-carriers`), each case held
     // to the failure the ledger records.
     let failures = on_big_stack(|| {

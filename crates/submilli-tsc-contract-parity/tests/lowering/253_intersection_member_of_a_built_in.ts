@@ -1,7 +1,8 @@
 // result: 0
 // A property of an intersection's object part, written and read by name
 // on a built-in array value (INT-030, review round 10). The back end at
-// the pin throws at the write (SUB-2357; the read is SUB-2341's form).
+// the pin throws at the write (SUB-2357, row `built-in-expando-property`;
+// the read before it, SUB-2341's form, runs since `00c48549`).
 function f(x: number[] & { tag?: string }): number {
   x.tag = "t";
   return 0;
