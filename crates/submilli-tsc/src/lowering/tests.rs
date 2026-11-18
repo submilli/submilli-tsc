@@ -4867,7 +4867,7 @@ fn a_call_signature_and_a_method_of_its_name_are_two_members() {
 
 #[test]
 fn a_closure_call_with_type_arguments_is_no_tree_of_the_lowering() {
-    // A value of a generic function type is not called yet (INT-021).
+    // A value of a generic function type is not called yet (INT-038).
     let call = |type_args: Vec<Type>| {
         move |t: &mut TypedAst| {
             let callee = expr(
@@ -4900,7 +4900,7 @@ fn a_closure_call_with_type_arguments_is_no_tree_of_the_lowering() {
 #[test]
 fn a_generic_function_type_is_no_type_of_the_lowering() {
     // The lowering writes no function type of its own type parameters yet
-    // (SUB-2137, INT-021): one in a runtime test, a global's type or a
+    // (SUB-2137, INT-038): one in a runtime test, a global's type or a
     // test's call signature is a defect.
     let generic = Type::Function {
         generics: GenericParameters::unconstrained(vec!["U".to_string()]),
@@ -6115,7 +6115,7 @@ fn an_element_steps_key_is_the_key_its_index_reads() {
 
 #[test]
 fn a_field_of_a_function_and_a_refinement_to_what_the_receiver_does_not_hold_are_found() {
-    // A function holds no property by name (`Function`'s, INT-021), even
+    // A function holds no property by name (`Function`'s, INT-039), even
     // one some interface reads as a field (INT-030, review round 4).
     let field_of_function = |t: &mut TypedAst| {
         let receiver = expr(
@@ -7325,5 +7325,459 @@ fn a_narrowed_read_of_a_held_target_reads_its_path_through_the_held_receiver() {
             }
         }),
         "a narrowed read's path is not the reference its source reads"
+    );
+}
+
+/// The ids of the closures of `typed_ast` that `found` picks, given each
+/// closure's id.
+fn closure_ids(typed_ast: &TypedAst, found: impl Fn(&TypedAst, ExprId) -> bool) -> Vec<ExprId> {
+    expression_ids(typed_ast, |e| {
+        matches!(e.kind, TypedExprKind::Closure { .. })
+    })
+    .into_iter()
+    .filter(|id| found(typed_ast, *id))
+    .collect()
+}
+
+/// The first closure of `typed_ast`, changed by `change`.
+fn change_closure(typed_ast: &mut TypedAst, id: ExprId, change: impl FnOnce(&mut TypedExpr)) {
+    change(typed_ast.try_expr_mut(id).unwrap());
+}
+
+#[test]
+fn a_closure_is_valid_and_each_defect_found() {
+    use submilli_front_end::typed_ast::{CapturedVar, ClosureBody};
+    let source = "function f<T>(v: T, xs: number[]): number { const g = (a: number[]): number => a.length + xs.length; return g(xs); }";
+    let first = |t: &TypedAst| closure_ids(t, |_, _| true)[0];
+    // A closure with type parameters of its own, or with captures (the
+    // capture pass's).
+    assert_eq!(
+        defect_after(source, |t| {
+            let id = first(t);
+            change_closure(t, id, |e| {
+                if let TypedExprKind::Closure { generics, .. } = &mut e.kind {
+                    generics.names.push("U".to_string());
+                }
+            });
+        }),
+        "a closure the lowering does not produce"
+    );
+    assert_eq!(
+        defect_after(source, |t| {
+            let id = first(t);
+            change_closure(t, id, |e| {
+                if let TypedExprKind::Closure { captured, .. } = &mut e.kind {
+                    captured.push(CapturedVar {
+                        name: ident("xs"),
+                        ty: Type::Number,
+                        boxed: false,
+                    });
+                }
+            });
+        }),
+        "a closure the lowering does not produce"
+    );
+    // A parameter that is no required name: optional, rest, boxed or
+    // defaulted.
+    for change in [0, 1, 2, 3] {
+        assert_eq!(
+            defect_after(source, |t| {
+                let id = first(t);
+                change_closure(t, id, |e| {
+                    if let TypedExprKind::Closure { params, .. } = &mut e.kind {
+                        let param = &mut params[0];
+                        match change {
+                            0 => param.optional = true,
+                            1 => param.rest = true,
+                            2 => param.boxed = true,
+                            _ => param.default = Some(submilli_front_end::DefaultValue::Null),
+                        }
+                    }
+                });
+            }),
+            "a closure's parameter is no required name",
+            "{change}"
+        );
+    }
+    // A closure whose type is not its signature's: another result,
+    // another parameter, an optional or a rest parameter, a predicate.
+    let guard = || {
+        Some(Box::new(submilli_front_end::types::TypePredicate {
+            parameter_index: 0,
+            asserted_type: Type::Number,
+            kind: submilli_front_end::types::PredicateKind::Guard,
+        }))
+    };
+    for change in [0, 1, 2, 3, 4, 5] {
+        assert_eq!(
+            defect_after(source, |t| {
+                let id = first(t);
+                // The changed type has the runtime test of the closure's.
+                let mut after = t.try_expr(id).unwrap().ty.clone();
+                let test = t.runtime_type_tests.get(&after).cloned();
+                match (&mut after, change) {
+                    (Type::Function { optional, .. }, 2) => *optional = 1,
+                    (Type::Function { has_rest, .. }, 3) => *has_rest = true,
+                    (Type::Function { predicate, .. }, 5) => *predicate = guard(),
+                    _ => {}
+                }
+                t.runtime_type_tests.extend(test.map(|test| (after, test)));
+                change_closure(t, id, |e| match change {
+                    0 => {
+                        if let TypedExprKind::Closure { return_type, .. } = &mut e.kind {
+                            *return_type = Type::String;
+                        }
+                    }
+                    1 => {
+                        if let TypedExprKind::Closure { params, .. } = &mut e.kind {
+                            params[0].ty = Type::Number;
+                        }
+                    }
+                    2 => {
+                        if let Type::Function { optional, .. } = &mut e.ty {
+                            *optional = 1;
+                        }
+                    }
+                    3 => {
+                        if let Type::Function { has_rest, .. } = &mut e.ty {
+                            *has_rest = true;
+                        }
+                    }
+                    5 => {
+                        if let Type::Function { predicate, .. } = &mut e.ty {
+                            *predicate = guard();
+                        }
+                    }
+                    _ => {
+                        if let TypedExprKind::Closure { params, .. } = &mut e.kind {
+                            params.pop();
+                        }
+                    }
+                });
+            }),
+            "a closure is not of the type of its signature",
+            "{change}"
+        );
+    }
+    // The type parameters in scope, each listed.
+    assert_eq!(
+        defect_after(source, |t| {
+            let id = first(t);
+            change_closure(t, id, |e| {
+                if let TypedExprKind::Closure {
+                    runtime_generics, ..
+                } = &mut e.kind
+                {
+                    runtime_generics.clear();
+                }
+            });
+        }),
+        "a closure does not list the type parameters in scope"
+    );
+    assert_eq!(
+        defect_after(
+            "function f(): number { const g = (): number => 1; return g(); }",
+            |t| {
+                let id = first(t);
+                change_closure(t, id, |e| {
+                    if let TypedExprKind::Closure {
+                        runtime_generics, ..
+                    } = &mut e.kind
+                    {
+                        runtime_generics.push("T".to_string());
+                    }
+                });
+            }
+        ),
+        "a closure does not list the type parameters in scope"
+    );
+    // A parameter's type with no shape.
+    assert_eq!(
+        defect_after(
+            "function f(): number { const g = (a: [number, string]): number => 1; return 0; }",
+            |t| {
+                t.shapes
+                    .retain(|shape| !matches!(shape, submilli_front_end::Shape::Tuple { .. }));
+            }
+        ),
+        "a declaration's type has no shape"
+    );
+    // The result's type with no shape.
+    assert_eq!(
+        defect_after(
+            "function f(): number { const g = (): [number, string] => { while (true) { } }; return 0; }",
+            |t| {
+                t.shapes
+                    .retain(|shape| !matches!(shape, submilli_front_end::Shape::Tuple { .. }));
+            }
+        ),
+        "a declaration's type has no shape"
+    );
+    // A body that is an expression made after the closure.
+    assert_eq!(
+        defect_after(
+            "function f(): number { const g = (): number => 1; return g(); }",
+            |t| {
+                let id = closure_ids(t, |_, _| true)[0];
+                let later = number(t);
+                change_closure(t, id, |e| {
+                    if let TypedExprKind::Closure { body, .. } = &mut e.kind {
+                        *body = ClosureBody::Expr(later);
+                    }
+                });
+            }
+        ),
+        "an expression does not come before its parent"
+    );
+    // A body that is no block.
+    assert_eq!(
+        defect_after(
+            "function f(): number { const g = (): number => { return 1; }; return g(); }",
+            |t| {
+                let id = first(t);
+                let returns = statement_ids(t, |s| matches!(s, TypedStmtKind::Return(_)));
+                let one = number(t);
+                let other = stmt(t, TypedStmtKind::Expr(one));
+                let _ = returns;
+                change_closure(t, id, |e| {
+                    if let TypedExprKind::Closure { body, .. } = &mut e.kind {
+                        *body = ClosureBody::Block(other);
+                    }
+                });
+            }
+        ),
+        "a closure's body is no block"
+    );
+    // A closure has its own frame: no loop around it is one of its own.
+    assert_eq!(
+        defect_after(
+            "function f(): number { let i = 0; while (i < 1) { const g = (): void => { i = i + 1; }; g(); } return i; }",
+            |t| {
+                let inner = statement_ids(t, |s| matches!(s, TypedStmtKind::AssignLocal { .. }));
+                t.try_stmt_mut(inner[0]).unwrap().kind = TypedStmtKind::Break;
+            }
+        ),
+        "`break` or `continue` outside a loop"
+    );
+}
+
+#[test]
+fn a_closures_names_and_locals_are_in_scope_and_each_defect_found() {
+    let out_of_scope = "a local is used outside its scope";
+    // A function expression's own name is a local of its body.
+    let named = "function f(): number { const g = function go(n: number): number { return n <= 0 ? 0 : go(n - 1); }; return g(1); }";
+    assert_eq!(
+        defect_after(named, |t| {
+            t.closure_names.clear();
+        }),
+        out_of_scope
+    );
+    // A local is read after its declaration: by a closure too, and by a
+    // statement of its frame.
+    let read_of = |t: &TypedAst, name: &str| {
+        expression_ids(
+            t,
+            |e| matches!(&e.kind, TypedExprKind::LocalRef { ident, .. } if ident.name == name),
+        )
+    };
+    let captured =
+        "function f(): number { const x = 1; const g = (): number => x + 1; return g(); }";
+    assert_eq!(
+        defect_after(captured, |t| {
+            let body = t.functions[0].body;
+            if let TypedStmtKind::Block(statements) = &mut t.try_stmt_mut(body).unwrap().kind {
+                statements.swap(0, 1);
+            }
+        }),
+        out_of_scope
+    );
+    assert_eq!(
+        defect_after(captured, |t| {
+            let read = read_of(t, "x")[0];
+            if let TypedExprKind::LocalRef { ident, .. } = &mut t.try_expr_mut(read).unwrap().kind {
+                ident.name = "y".to_string();
+            }
+        }),
+        out_of_scope
+    );
+    assert_eq!(
+        defect_after(
+            "function f(): number { const a = 1; const b = a; return b; }",
+            |t| {
+                let body = t.functions[0].body;
+                if let TypedStmtKind::Block(statements) = &mut t.try_stmt_mut(body).unwrap().kind {
+                    statements.swap(0, 1);
+                }
+            }
+        ),
+        out_of_scope
+    );
+    // A closure's parameter is no local of the frame after the closure.
+    assert_eq!(
+        defect_after(
+            "function f(): number { const g = (a: number): number => a; const b = 2; return b + g(1); }",
+            |t| {
+                let read = read_of(t, "b")[0];
+                if let TypedExprKind::LocalRef { ident, .. } =
+                    &mut t.try_expr_mut(read).unwrap().kind
+                {
+                    ident.name = "a".to_string();
+                }
+            }
+        ),
+        out_of_scope
+    );
+    // A local of a block at the top level is one; a `let` at the top
+    // level itself is none.
+    let (tree, externals) = lowered_tree("let r = 0;\n{\n  const y = 2;\n  r = y;\n}\n");
+    assert_eq!(defect_with(&tree, &externals), "valid");
+    assert_eq!(
+        defect_after("let r = 0;\n{\n  const y = 2;\n  r = y;\n}\n", |t| {
+            let declared = statement_ids(t, |s| matches!(s, TypedStmtKind::Const { .. }));
+            t.top_level_statements.insert(0, declared[0]);
+            let blocks = statement_ids(t, |s| matches!(s, TypedStmtKind::Block(_)));
+            if let TypedStmtKind::Block(statements) = &mut t.try_stmt_mut(blocks[0]).unwrap().kind {
+                statements.remove(0);
+            }
+        }),
+        "a local declaration outside a function"
+    );
+}
+
+#[test]
+fn the_top_level_after_a_closure_is_no_function() {
+    // A closure's frame ends with it: a `return` at the top level after
+    // one is still outside a function.
+    assert_eq!(
+        defect_after("const f = (): number => 1;\n", |t| {
+            let returned = stmt(t, TypedStmtKind::Return(None));
+            t.top_level_statements.push(returned);
+        }),
+        "`return` outside a function"
+    );
+}
+
+#[test]
+fn a_nested_functions_binding_and_closure_are_valid_and_each_defect_found() {
+    use submilli_front_end::typed_ast::ClosureBody;
+    // `early` is created when the block starts; `late` waits for `base`.
+    // Each one's binding first holds a placeholder that nothing calls.
+    let source = "function f(): number { function late(): number { return base; } const base = 10; function early(): number { return 1; } return late() + early(); }";
+    let placeholder = |t: &TypedAst| *t.placeholder_closures.iter().next().unwrap();
+    let body_of = |t: &TypedAst, closure: ExprId| match &t.try_expr(closure).unwrap().kind {
+        TypedExprKind::Closure {
+            body: ClosureBody::Block(body),
+            ..
+        } => *body,
+        other => panic!("{other:?}"),
+    };
+    let (tree, externals) = lowered_tree(source);
+    assert_eq!(defect_with(&tree, &externals), "valid");
+    assert_eq!(tree.placeholder_closures.len(), 2);
+    // A placeholder with a body.
+    assert_eq!(
+        defect_after(source, |t| {
+            let body = body_of(t, placeholder(t));
+            let one = number(t);
+            let more = stmt(t, TypedStmtKind::Expr(one));
+            if let TypedStmtKind::Block(statements) = &mut t.try_stmt_mut(body).unwrap().kind {
+                statements.push(more);
+            }
+        }),
+        "a placeholder closure has a body"
+    );
+    // A placeholder that a `const` declares, and a closure listed as one
+    // that no `let` declares.
+    assert_eq!(
+        defect_after(source, |t| {
+            let held = placeholder(t);
+            let declared = statement_ids(
+                t,
+                |s| matches!(s, TypedStmtKind::Let { value, .. } if *value == held),
+            );
+            let declaration = t.try_stmt_mut(declared[0]).unwrap();
+            if let TypedStmtKind::Let {
+                name, ty, value, ..
+            } = declaration.kind.clone()
+            {
+                declaration.kind = TypedStmtKind::Const {
+                    name,
+                    ty,
+                    value,
+                    doc: None,
+                };
+            }
+        }),
+        "a placeholder closure is no `let`'s value"
+    );
+    assert_eq!(
+        defect_after(source, |t| {
+            let created = *t.nested_function_names.keys().next().unwrap();
+            t.placeholder_closures.insert(created);
+        }),
+        "a placeholder closure is no `let`'s value"
+    );
+    // A nested function's closure assigned to another name, and a
+    // closure named as a nested function that no assignment gives its
+    // name.
+    assert_eq!(
+        defect_after(source, |t| {
+            let assigned = statement_ids(
+                t,
+                |s| matches!(s, TypedStmtKind::AssignLocal { ident, .. } if ident.name == "early"),
+            );
+            if let TypedStmtKind::AssignLocal { ident, .. } =
+                &mut t.try_stmt_mut(assigned[0]).unwrap().kind
+            {
+                ident.name = "late".to_string();
+            }
+        }),
+        "a nested function's closure is assigned to another name"
+    );
+    assert_eq!(
+        defect_after(source, |t| {
+            let held = placeholder(t);
+            t.nested_function_names.insert(held, ident("early"));
+        }),
+        "a nested function's closure is not assigned to its name"
+    );
+    // A side table that names no closure, and a receiver that is not
+    // `unknown`.
+    assert_eq!(
+        defect_after(source, |t| {
+            let one = expression_ids(t, |e| matches!(e.kind, TypedExprKind::Number(_)))[0];
+            t.closure_this.insert(one, Type::Unknown);
+        }),
+        "a closure's side table names no closure of the tree"
+    );
+    for table in [0, 1, 2] {
+        assert_eq!(
+            defect_after(source, |t| {
+                let one = expression_ids(t, |e| matches!(e.kind, TypedExprKind::Number(_)))[0];
+                match table {
+                    0 => {
+                        t.closure_names.insert(one, ident("n"));
+                    }
+                    1 => {
+                        t.nested_function_names.insert(one, ident("n"));
+                    }
+                    _ => {
+                        t.placeholder_closures.insert(one);
+                    }
+                }
+            }),
+            "a closure's side table names no closure of the tree",
+            "{table}"
+        );
+    }
+    assert_eq!(
+        defect_after(
+            "function f(): number { const g = function (): number { return 1; }; return g(); }",
+            |t| {
+                let closure = *t.closure_this.keys().next().unwrap();
+                t.closure_this.insert(closure, Type::Number);
+            }
+        ),
+        "a function expression has a receiver"
     );
 }

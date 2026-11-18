@@ -245,7 +245,7 @@ fn a_member_of_an_intersections_part_is_read_through_its_view() {
     );
     // A call of a method of a branded primitive's other part, which the
     // primitive does not have (JavaScript's `TypeError`, a call of
-    // `undefined`: INT-021); its field is read as JavaScript reads it
+    // `undefined`: INT-036); its field is read as JavaScript reads it
     // (INT-033, `lowering_member_keys.rs`).
     assert_eq!(
         messages(

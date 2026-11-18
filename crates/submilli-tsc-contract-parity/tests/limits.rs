@@ -1042,6 +1042,63 @@ fn nested_narrowed_compound(k: usize) -> String {
     )
 }
 
+/// A closure called where it is written below `k` additions: the call,
+/// the closure and its body's value, `k + 5` levels (INT-021).
+fn nested_closure_expression(k: usize) -> String {
+    nested_in("function main(): number", k, "(() => 7)()", "7")
+}
+
+/// A closure of a block called below `k` additions: the call, the closure,
+/// its block, the `return` and its value, `k + 7` levels.
+fn nested_closure_block(k: usize) -> String {
+    nested_in("function main(): number", k, "(() => { return 7; })()", "7")
+}
+
+/// `k` closures, each called where it is written and the value of the one
+/// around it: a call and a closure each, `2k + 3` levels with the
+/// innermost's value.
+fn nested_closures(k: usize) -> String {
+    format!(
+        "// result: 7\nfunction main(): number {{\n  return {}7{};\n}}\n",
+        "(() => ".repeat(k),
+        ")()".repeat(k)
+    )
+}
+
+/// A nested function whose `return` holds `k` additions: the function's
+/// body, the assignment of its closure, the closure, its block, the
+/// `return`, the additions and a literal, `k + 6` levels.
+fn nested_function_body(k: usize) -> String {
+    format!(
+        "// result: 7\nfunction main(): number {{\n  function f(): number {{\n    return {}7{};\n  }}\n  return f();\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+/// A nested function that waits for a local, in `k` blocks: the body, the
+/// blocks, then the assignment of the function's closure after the
+/// local's declaration, the closure, its block, the `return` and the
+/// read, `k + 6` levels (the function's `let` and its placeholder are
+/// fewer).
+fn nested_waiting_function(k: usize) -> String {
+    format!(
+        "// result: 7\nfunction main(): number {{\n  let r = 0;\n  {}function f(): number {{ return v; }} const v = 7; r = f();{}\n  return r;\n}}\n",
+        "{ ".repeat(k),
+        " }".repeat(k)
+    )
+}
+
+/// A call of the function an element holds below `k` additions: the call,
+/// the element read, its receiver and index, `k + 5` levels.
+fn nested_element_call(k: usize) -> String {
+    format!(
+        "// result: 7\nfunction main(): number {{\n  const fs = [(): number => 7];\n  return {}fs[0](){};\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
 /// What `source` gives past a bound: ours, each error printed.
 fn refused(source: &str) -> Vec<String> {
     let parsed = TscFrontEnd.parse_script(source.to_string(), contract::FileId(0));
@@ -1076,7 +1133,7 @@ const TYPE_DEPTH: &str = "Limit: type nesting exceeds the compiler limit of 512 
 
 #[test]
 fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
-    let limits: [Limit<'_>; 75] = [
+    let limits: [Limit<'_>; 81] = [
         ("typed height, left-deep", left_chain, 1022, TYPED_HEIGHT),
         (
             "typed height, right-nested",
@@ -1476,6 +1533,42 @@ fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
             "typed height, a narrowed field's compound assignment",
             nested_narrowed_compound,
             1016,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a closure called where it is written",
+            nested_closure_expression,
+            1019,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a closure of a block",
+            nested_closure_block,
+            1017,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, closures in closures",
+            nested_closures,
+            510,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a nested function's body",
+            nested_function_body,
+            1018,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a nested function that waits for a local",
+            nested_waiting_function,
+            1018,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a call of an element's function",
+            nested_element_call,
+            1019,
             TYPED_HEIGHT,
         ),
         ("type nodes, shared", typeof_chain, 9, TYPE_NODES),

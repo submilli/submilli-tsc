@@ -40,6 +40,17 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Owner: SAF-011 (long narrowing chains bounded), with SAF-002's work
   budget charged at the flow walk; the product must end such input within
   its budget, not take minutes.
+- A form INT-021 makes lower (its round-3 rust review, 2026-11-18): n
+  closures that each read a variable, `const cI = (): number => lateI;`
+  with the `let`s before or after: 4,000 0.09 s, 8,000 0.27 s, 16,000
+  0.9 s, 32,000 3.3 to 5.6 s (the closures without the reads: 0.24 s at
+  32,000); the sample is `check_deferred_node`, `check_identifier`,
+  `get_flow_type_of_reference`, `get_type_at_flow_assignment`. Another
+  (its round-4 review): many blocks that each assign one outer `let`,
+  quadratic under `submilli-tsc check` alike (not profiled). A third
+  (round 5): n blocks of `{ function f(): number { return E.A; } enum E
+  { A = i } f(); }`: 16,000 0.56 s, 64,000 7.4 s, 128,000 29.6 s under
+  `submilli-tsc check`; the lowering adds under 1 s.
 
 ## I-009 — A host query can hand `resolve_signature` a decorator
 
@@ -442,7 +453,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   meaning needs a shape the contract lacks, the extension is proposed (a
   `Proposed` row of `docs/contract-divergences.md`) and the construct is
   `not-lowered` until it is approved and built.
-- Owner: INT-021 (D-227; was INT-006) (values read as values, and `import.meta`): propose the
+- Owner: INT-039 (D-280; was INT-021 by D-227, INT-006 before) (values read as values, and `import.meta`): propose the
   extensions. Since INT-014 a namespace read as a value is STC0025, "the
   reference to `<x>`" (row `not-lowered`; its members lower: `Math.PI`,
   `Math.floor(…)`).
@@ -1717,7 +1728,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   path takes any value of the global scope that is no function
   declaration). `const g = kit.fnc; g(1)` lowers and loads.
 - Pin behavior: accepted.
-- Owner: INT-021 (D-227; was INT-006) (a call of a value read from a member: `CallClosure` of
+- Owner: INT-036 (D-280; was INT-021 by D-227, INT-006 before) (a call of a value read from a member: `CallClosure` of
   the `GlobalRef`); a planned refusal until then (row `not-lowered`).
 
 ## I-126 — Settling synthesized aliases is quadratic in their number
@@ -1757,7 +1768,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   that fills it (`addVarForEnumOrModuleDeclaration`), so a `switch` that
   jumps to `case 2` reads `E` in its temporal dead zone: `ReferenceError`.
 - Here: no program reaches it today: a `switch`, a label and a closure
-  are refused (`not-lowered`, INT-021 and INT-022). An enum declared in a `case`
+  were refused (`not-lowered`, INT-021 and INT-022). An enum declared in a `case`
   clause is built with its values (`build_enum` accepts a `case` clause
   as a block), so once INT-022 lowers `switch` the read would be the
   member's value.
@@ -1773,9 +1784,21 @@ fixes an entry removes it in the same change. IDs are never reused.
   g()): number`, `const v = h();` before `enum E`, `g` reading `E.A`),
   `g`'s read would be the member's value where TypeScript reads
   `undefined`. Today a default that is not a literal is refused (a
-  `Parameter`, INT-021). Fix: walk a reached function's parameters'
+  `Parameter`, INT-037 since D-280). Fix: walk a reached function's parameters'
   initializers with its body.
-- Owner: INT-021 and INT-022 (D-227; was INT-006; picked up when they lower `switch`, closures or
+- Closures: done by INT-021 (D-281). A nested function of the enum's block
+  that reads the enum is created after the enum's declaration, as after
+  a local's, and a use of its name before then is `not-lowered` ("a use
+  of `<f>` before `<E>`, which it needs, is declared", INT-040); any
+  other closure created before the declaration of an
+  enum it reads, in a block or at the top level, is refused, "the enum
+  member `<E.A>` read in a closure before the enum is declared", with a
+  note of the repairs (EXT-001 owns the enum's own variable). A closure
+  created after the declaration reads the member's value. Tests:
+  `crates/submilli-tsc/tests/lowering_closures.rs`
+  (`an_enum_read_by_a_closure_created_before_its_declaration`); parity
+  `351_types_declared_in_closures.ts`.
+- Owner of the rest: INT-022 (`switch`) and INT-037 (defaults) (D-227, D-280; was INT-006; picked up when they lower `switch` or
   defaults).
 
 ## I-129 — Upstream note: an interface whose base is an alias of a function type fails in codegen
@@ -1843,7 +1866,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   (SUB-1524) the test carries the call signature as its `call`, which a
   shape satisfies only as a hybrid, and a closure only through the
   `Function(T)` carrier (upstream's `non_shape_interface_carriers`).
-- Owner: INT-021 (D-227; was INT-006) (the interfaces' runtime tests with every value that
+- Owner: INT-039 (D-280; was INT-021 by D-227, INT-006 before) (the interfaces' runtime tests with every value that
   satisfies them), with a parity script that holds a function at such an
   interface.
 
@@ -1974,6 +1997,19 @@ fixes an entry removes it in the same change. IDs are never reused.
   `submilli` mode's row turns them inert with STC0022, after which each
   program has its error. INT-026 refuses only what it cannot build (a
   second global or function of one name, a jump with no loop).
+- Two more members, found by INT-021's review (round 1, 2026-11-17). A
+  write of a function expression's own name under a directive lowers
+  (`const f = function me(): number { // @ts-ignore\n me = f; return 1;
+  };`: the pin's TS2630 is hidden; JavaScript throws `TypeError` in
+  strict code, the tree assigns the closure's own binding). And the
+  typed-facts audit (`test-support` only) fails on a call that matched
+  no signature under a directive whose argument is a closure with a
+  block body (the checker typed the body by the failure's candidate;
+  the base has the same for an expression body). Both end with the
+  directives (PRF-002). (Round 5 of that review: with an expression
+  body the parameter's read is refused, "the narrowing of `<x>`", since
+  it has no declared type recorded; the audit's failure is the block
+  body's.)
 
 ## I-144 — The lowering's search for functions run early re-checks member chains
 
@@ -2050,7 +2086,8 @@ fixes an entry removes it in the same change. IDs are never reused.
   `FlatArray` that stays generic in a script's own types (an `AliasRef` of
   the prelude's utility, as the lowering already writes `flat`'s declared
   result, `lowering::sweep_tests`).
-- Owner: INT-021 (functions as values), which decides both with the
+- Owner: INT-039 for `Function` (a function's own members) and INT-036
+  for `FlatArray` (`Array#flat`) (D-280; was INT-021), which decide them with the
   `absent-globals` row.
 
 
@@ -2268,7 +2305,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   narrowing runs.
 - Not yet traced: whether the tree's recorded type of `a && c` (`T`
   narrowed to `boolean`, `false`-ish with a `number`) is the lowering's
-  or the back end's fault. Owner: INT-021 (values of a type parameter),
+  or the back end's fault. Owner: INT-036 (values of a type parameter; D-280, was INT-021),
   which traces it and, if the tree is right, records it as an upstream
   defect (D-190); the fuzz's gate seed does not meet it.
 
@@ -2301,7 +2338,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   errors gets no error of the lowering's own); `a(1) + missing` gives
   none, so the extra error appears only where the excess argument is
   itself erroneous.
-- Owner: INT-021 (argument binding), which covers the arity defence's
+- Owner: INT-037 (argument binding; D-280, was INT-021), which covers the arity defence's
   place for a call the pin rejects (TS2554): no refusal of its own there.
 
 ## I-161 — Upstream note: a property written by name onto a built-in array throws
@@ -2464,7 +2501,7 @@ INT-030.
   refuses it alike since INT-031's review round 1.
 - Done by INT-033 (D-270): the receiver held, the key by its name, the
   name tested and the member or the element read, on every route by index
-  (parity 292); a key of a method is refused for INT-021; a write by such a
+  (parity 292); a key of a method is refused for INT-039 (D-280); a write by such a
   key is I-181's (INT-034, D-273), a key of no literals beside an index signature
   I-185's (INT-024).
 
@@ -2480,7 +2517,7 @@ INT-030.
   arrays and tuples (`is_array_like_union`) and for a receiver read by
   name (`indexes_by_name`), and `typeof`, its only run-time test of a
   value's type (D-248), gives `"object"` for both values. A test of the
-  value's interface (`Array.isArray`, a type guard INT-021 lowers, or the
+  value's interface (`Array.isArray`, a type guard INT-036 lowers, or the
   run-time test INT-024 proposes, I-067) tells them apart. The same
   refusal covers objects read by index beside objects read by name:
   `x[i]` and `x[0]` of a `string[] | { [k: number]: string }`, `x[i]` of
@@ -2530,7 +2567,7 @@ INT-030.
   decision (§7, `Proposed`; PRF-005 builds the decided rule, D-271), and
   so is such a member named by a key that may name a member (`x[k]`, `k:
   "length" | "__brand"`: "the member `__brand` of `x` read by a key"). A
-  call of the brand's method is I-184's (INT-021). (A type parameter's
+  call of the brand's method is I-184's (INT-036). (A type parameter's
   value of such a bound read by a key goes the generic route, by the
   key's name, typed TypeScript's way, `number | "id"`, the base's tree:
   the same question of the row; no program of the subset makes such a
@@ -2744,7 +2781,7 @@ INT-030.
   store chosen by `if (#key_n === "length") { x.length = v } else {
   x[i] = v }`, `i` the number whose canonical name the key's name is, in
   every position; a method of the script's interface a key names is
-  refused as `=` of it is (INT-021, D-246). Tests:
+  refused as `=` of it is (INT-039, D-246). Tests:
   `lowering_member_writes.rs`, `lowering_keys.rs`; parity
   `330_writes_by_key_names.ts`.
 
@@ -2804,7 +2841,7 @@ INT-030.
 - TypeScript: accepted; JavaScript throws `TypeError` (`x.m` is
   `undefined`, which is called).
 - Ours: STC0025 "the member `x.m` of a branded primitive's brand".
-- Owner: INT-021 (calls of values: a call of `undefined` is its
+- Owner: INT-036 (D-280; was INT-021) (calls of values: a call of `undefined` is its
   `TypeError`).
 
 ## I-185 — A key of no literals where another part reads names through an index signature
@@ -2840,7 +2877,7 @@ INT-030.
   on the group's view, no constraint's) does not have. A read of the
   constraint's field lowers (INT-033, `Reading::ConstraintField`), as do
   the non-generic `M & { e?: number }` and a plain `T extends M`.
-- Owner: INT-021 (calls of the functions fields hold, and of a generic
+- Owner: INT-036 (D-280; was INT-021) (calls of the functions fields hold, and of a generic
   value's members).
 
 ## I-187 — An element of a union whose group holds a generic intersection beside other values
@@ -2985,7 +3022,7 @@ INT-030.
   null $type)`, INT-034's probes), the same class: since INT-034 (D-277)
   it is refused with "the operator `++` on a value of type `T`", as is an
   update of a property's or an element's such value (`o.n++`, `--xs[0]`).
-- Owner: INT-021 (generic functions' bodies and values: the view of a type
+- Owner: INT-036 (D-280; was INT-021) (generic functions' bodies and values: the view of a type
   parameter's value as its bound where an operator takes it).
 
 ## I-194 — Upstream note: a host setter's value that an element read gave
@@ -3037,3 +3074,223 @@ INT-030.
   read's `x!` at run time; a write's target reads nothing for `=`) needs
   its form decided with the assertions and casts: owner INT-023 (optional
   chains, `as` and `!`).
+
+## I-196 — Upstream note: a closure cannot capture a local declared after it
+
+- Program: `function main(): number { const isEven = (n: number): boolean
+  => (n === 0 ? true : isOdd(n - 1)); const isOdd = (n: number): boolean
+  => (n === 0 ? false : isEven(n - 1)); if (!isEven(4)) return 1; const g
+  = (): number => x + 1; const x = 1; if (g() !== 2) return 2; let fib =
+  (n: number): number => (n < 2 ? n : fib(n - 1) + fib(n - 2)); return
+  fib(6) === 8 ? 0 : 3; }` (found by INT-021's probes through the back
+  end at `3f7ba121`, 2026-11-17).
+- TypeScript: accepted. JavaScript: `0`: a closure captures the binding
+  and reads it when it is called.
+- The back end: a tree that reads the local where the closure does stops
+  in `capture` with an internal failure, `missing capture binding
+  \`isOdd\``: `typechecker/capture.rs` binds a `Let` or a `Const` when it
+  walks the statement, so a `LocalRef` in a closure made before it
+  resolves to nothing, or, where an outer local has the name (`const x =
+  1; { const g = () => x; const x = 2; g(); }`), to that one: the run
+  gives `1` for JavaScript's `2`. Upstream's own front end rejects these
+  programs ("cannot access `x` before its initialization").
+- Here (D-281): the contract's local is in scope from its declaration on,
+  so the tree cannot say such a read; it is `not-lowered`, "a use of
+  `<x>` in a closure created before its declaration", until the operator
+  decides CD-014 (`Proposed`: the local's scope is its whole block, with a
+  cell from the block's start) and upstream builds it (INT-040).
+- The same limit in nested functions: a closure captures a local when it
+  is created, so the lowering assigns a nested function's closure after
+  the last local of its block that it needs (upstream's SUB-1241 form),
+  its binding holding an empty placeholder until then. JavaScript's
+  function exists from its block's start: `function pick(late: boolean):
+  number { return late ? value : 0; } const first = pick(false); const
+  value = 5;` gives `0`, `const g = get; const value = 5; g === get` is
+  `true`, and a call on a path that reads the local throws
+  `ReferenceError` (O-119). No tree of the contract holds the function
+  before the local, so a use of its name before then is `not-lowered`,
+  "a use of `<f>` before `<x>`, which it needs, is declared" (review
+  round 1 of INT-021 replaced a placeholder that threw, which was exact
+  on the last of these only).
+- Not affected: a global (read through its guard), and a local `const`
+  initialized with the closure that reads it, whose name the closure
+  binds in its body (`closure_names`).
+- Proposed fix (a runtime change): a cell with an initialization flag
+  for a captured local from the start of its block, as
+  `function_emitter/binding_cells.rs` keeps for parameter bindings;
+  `capture` then resolves the forward `LocalRef` to the later
+  declaration, a read before the declaration has run throws
+  `ReferenceError`, and a nested function's closure can be created when
+  its block starts.
+- Upstream issue: SUB-2380 (filed 2026-11-17, the Submilli team's
+  `interpreter` project). Records: CD-014 (`Proposed`), rows
+  `not-lowered` and `nested-function-tdz`. No script is in the ledger:
+  the front end refuses what the tree cannot say.
+
+## I-197 — A read of an exported variable of a script is a second error
+
+- Program: `export const e = 1; function main(): number { return e; }`
+  (found by INT-021's tests, 2026-11-17; the base gives the same).
+- Ours: two STC0025 errors, "a `VariableStatement`" at the declaration
+  (an exported declaration waits for INT-025) and "the reference to `e`"
+  at the read. D-159 gives a read of a name that a refused declaration
+  declares no error of its own; the read resolves to the export's symbol,
+  and `refuse_declarations` notes the declaration's local one.
+- Fix: note (and bind) by the symbol a reference resolves to, the
+  export's. Owner: INT-025 (modules: `export` in a script).
+
+
+
+## I-198 — Two declarations of one type name that do not merge shared one entry (fixed in INT-021)
+
+- Program: `function make<T>(v: T): T[] { type Box = { items: T[] };
+  type Box = { items: T[] }; const box: Box = { items: [v, v] }; return
+  box.items; }` (the pin's TS2300, twice; found by INT-021's behavior
+  review, round 1, 2026-11-17; the base gives the same in a function's
+  block, and closures made it reachable in a closure and a nested
+  function).
+- Ours before: beside the pin's errors, an internal failure (STC0001),
+  "a type names a declaration of the tree with another count of type
+  arguments than its type parameters". The second alias is a symbol of
+  its own under the first's key, so the lookup by entry took it for no
+  alias that lifts its function's type parameters, and wrote its label
+  with no argument.
+- Fixed in INT-021: a second declaration of a key takes an entry name of
+  its own (`<key>%duplicate%<index>`), so each type names the declaration
+  it means. Test: `lowering_declarations.rs`,
+  `a_second_declaration_of_a_name_that_does_not_merge_has_an_entry_of_its_own`
+  (a function's block, a closure, a nested function, an inner block, the
+  top level, an interface beside an alias).
+
+## I-199 — The outer type parameters of a type declared in nested closures are found again for each
+
+- Program: a generic function whose body nests closures `k` deep, each
+  declaring a type alias (found by INT-021's rust review, round 1,
+  2026-11-17).
+- Ours: `ScriptTypes::find` asks the checker for the outer type
+  parameters of each declaration (`get_outer_type_parameters`), which
+  walks the declaration's ancestors and asks of each enclosing closure
+  whether it is context sensitive (`is_context_sensitive`,
+  `has_context_sensitive_return_expression`), itself a walk down the
+  nesting: the timings fit cubic growth in `k` for a chain. Measured by
+  the round-3 rust review (2026-11-18) on `const f = () => { type T =
+  number; return … }` nested `k` deep: 150 levels 86 ms, 330 0.82 s, 660
+  5.7 s, 1,100 26.4 s (a 38 KB source, then refused by the type-nesting
+  limit); the same nesting with no type declaration takes 68 ms at
+  1,100, and 4,000 nested arrows around one type 0.9 s. It ends, and
+  the depth is bounded by the parser's nesting limit; the pin's checker
+  does the same walk when it checks the alias.
+- No finding until HRD-002 (D-204: work that grows faster than the
+  source but ends). Owner: HRD-002 (a memo of the outer type parameters
+  by enclosing function, if the measurement there calls for it).
+
+## I-200 — A value typed through an implicit `any` adds a lowering error beside the checker's
+
+- Programs (found by INT-021's behavior review, round 2, 2026-11-18;
+  each has the pin's TS7006, "Parameter 'x' implicitly has an 'any'
+  type", and nothing else in TypeScript):
+  `const f = function (x) { return x; }; const o = { f };` (ours adds
+  "the type `{ f: (x: any) => any; }`"); `const o = { f: (x) => x };
+  o.f(1);` (adds "a `PropertyAccessExpression`"); `const f = (x) => x;
+  t = t + f(1);` (adds "the operator `+` on `number` and `any`").
+- Cause: the closure is a placeholder (INT-026), and the variable that
+  holds it is typed `Error`; a type the checker derived from it
+  (`(x: any) => any`, `any`) is refused where it is written, as an
+  authored `any` is. Its help says the program cannot be compiled "even
+  once the program's errors are fixed", which is false here.
+- Fixed in INT-021: a call of the variable itself (`add(1, 2)`), which
+  the error covers. The other forms need the type's origin: a type that
+  holds an `any` the checker gave for an error is covered by that error.
+- Owner: INT-025 (the close of the lowering: its audit of the refusals
+  beside errors).
+
+## I-201 — A time-bound test of wall clock fails under load
+
+- Test: `crates/submilli-tsc/tests/lowering_global_scope.rs`,
+  `a_call_costs_its_arguments_not_its_callees_parameters`, asserts 15 s
+  of wall clock (the base's; found by INT-021's round-4 rust review,
+  2026-11-18: five failures with six test processes running, one logged
+  run 29 s; alone it passes).
+- A second (round 6): `a_generic_call_reads_its_type_arguments_where_the_check_kept_them`
+  in the same file asserts 10 s; with seven test processes running it
+  failed twice (10.35 s); alone the whole target takes 5.7 s.
+- The bound holds a linear cost, so its measure should not be the wall
+  clock of a shared machine. Fix: a ratio of two sizes in one process,
+  or a count of work (as the budgets count), in place of the seconds.
+- Owner: HRD-002 (the lowering's costs and their tests); the same form
+  as I-166's time bounds in a debug build.
+
+## I-202 — A `let` or `const` that is a statement's body was a local of no block (fixed in INT-021)
+
+- Program: `function main(): number { while (true) const late = 2; return
+  late; }` (the pin's TS1156, "'const' declarations can only be declared
+  inside a block"; found by INT-021's round-5 rust review, 2026-11-18).
+- The base: beside the pin's error, an internal failure (STC0001), "a
+  local is used outside its scope": the body that is no block is wrapped
+  in a `Block` of the tree with no scope, the local is bound in the
+  scope around it, and a later read is a `LocalRef` the validator
+  rejects. INT-021's candidate had it in three more forms (a block of
+  the top level, a closure's body, a closure as the local's value).
+- Fixed in INT-021: such a statement is refused with the names it
+  declares (the pin's error covers it, so no error is added), and a
+  `let` or `const` is a local where its parent is a block. A closure or
+  a nested function created before it that reads it is that error's too
+  (round 6: the names are noted as pending and refused, through the
+  bodies of `if`, the loops, a label and `with`; a `var` that is such a
+  body, legal TypeScript, is noted the same way, so its statement's
+  refusal is the one error. A `for`, `for-in` or `for-of` is a scope of
+  its own, `binder.go:2612`: a `let` or `const` that is its body is no
+  name of the block around, a read of it there is the pin's TS2304, and
+  its note has no effect; a `var` there is the function's name). Tests:
+  `lowering_closures.rs`,
+  `a_let_that_is_a_statements_body_is_no_local`,
+  `a_closures_read_before_a_statement_body_declaration_is_that_errors`.
+- Left (the base's: `refuse_declarations` and the read's refusal are
+  as at `13c2aaa48`, read there, not run; no closure in it; found while
+  finishing round 6, 2026-11-18): a read in the declaring frame after a statement the
+  lowering refuses whole, whose body is such a declaration, is still an
+  error of the lowering's own beside the statement's. `function main():
+  number { do const x = 1; while (false); return x; }` gives the pin's
+  TS1156, "a `DoStatement`" and "the reference to `x`"; a label (`here:
+  const x = 1; return x;`, the pin's TS1344) and `with (o) const x = 1;
+  return x;` (the pin's TS1101 and TS2410) give the reference's error
+  beside the pin's. Expected: the statement's error alone (a refused
+  declaration is the one error of its reads). The body of an `if` or a
+  `while` is walked, so its declaration is refused with its names; a
+  statement refused before its body is walked notes none
+  (`refuse_declarations` takes the statement's own name only).
+- Left too, of the same family (found by the fix checks after round 6):
+  a function of the top level that reads a declaration that is the
+  body of a top-level `do` (`do const x = 1; while (c);` and `function
+  main(): number { return x; }`: the reference's error, as the
+  declaring frame's read); and a function declaration that is a
+  statement's body, read by a closure created before it (`const g = ():
+  number => f(); while (false) function f(): number { return 1; }`: no
+  error of the pin, "the reference to `f`" and "a `FunctionDeclaration`"
+  for the one refusal expected).
+- The `var` forms of the same cause (legal TypeScript, so the
+  statement's refusal is the one error expected; unchanged from the
+  base's code): `do var x = 1; while (c); return x;` ("a `DoStatement`"
+  and "the reference to `x`"), `for (const k of [1]) var x = 1; return
+  x;`, and a top-level function's read of such a `var` of the top
+  level. And a `var` that is no statement's body but is inside a
+  statement refused whole, read by a closure created before it: in a
+  `for`'s head (`for (var x = 1;;) ;`) or in a block inside it (`for
+  (;;) { var x = 1; }`); `var` itself is row `var`, PRF-001.
+- Owner: INT-022 (statements: once `do` and a label are lowered their
+  bodies are walked; `with`, which stays refused, needs its body's
+  names noted there too; and a `for`'s own scope, where a closure of
+  the `for`'s head may read a declaration that is its body, is noted
+  with the `for`).
+
+## I-203 — Many statements with an unresolved name are quadratic
+
+- Program: `function main(): number {` and n times `const vI = [1,
+  missingI];`, then `return 1; }`, through `TscFrontEnd` (no closure in
+  it; found by INT-021's round-6 rust review, 2026-11-18; not profiled).
+- Measured: n = 5,000 0.25 s, 10,000 0.85 s, 20,000 3.35 s, 40,000
+  12.6 s; the base `13c2aaa48` 0.42 s, 1.24 s, 5.0 s. Another form of
+  the same review: `const rI = fs[0];` n times, 20,000 in 7.6 s, with or
+  without the call (I-006's family if the flow walk is the cause).
+- Owner: SAF-011 (with I-006), the work budget of SAF-002 at the walk.
+

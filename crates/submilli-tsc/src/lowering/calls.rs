@@ -260,7 +260,7 @@ impl<'l> Lowerer<'l, '_> {
         let ast = self.ast;
         // A value of a union of types is called by the signature of the
         // type it has at run time, where the checker's union signature
-        // carries the first member's declaration (INT-021).
+        // carries the first member's declaration (INT-036).
         let callee_ty = self
             .checker
             .typed_facts()
@@ -310,7 +310,7 @@ impl<'l> Lowerer<'l, '_> {
                 self.lower_method_call(node, callee, &method)
             }
             // A name that holds a value the lowering does not call: one
-            // of a type parameter, called through its bound (INT-021).
+            // of a type parameter, called through its bound (INT-036).
             _ if is_entity_name_expression(ast, callee) => {
                 // A value the checker reads as `never` has no signature.
                 if self.is_never(callee) {
@@ -320,8 +320,67 @@ impl<'l> Lowerer<'l, '_> {
                     format!("a call of a value of type `{}`", self.recorded_text(callee));
                 Err(self.refuse(node, &construct))
             }
-            _ => Err(self.refuse(node, "a call of a callee that is not a name")),
+            // Any other expression (INT-021): called as the function it
+            // holds.
+            _ => self.lower_function_value_call(node, callee),
         }
+    }
+
+    /// The call `node` of the expression `callee`, no name and no member
+    /// (an immediately called function, `f()()`, `fs[0]()`): a
+    /// `CallClosure` of its value, where that is of a plain function
+    /// type; the callee first, then the arguments, as JavaScript runs
+    /// them. (JavaScript passes an element's receiver as `this`, which no
+    /// closure reads until INT-039.) A function type whose calls bind
+    /// arguments (an optional or a rest parameter) is INT-037's.
+    fn lower_function_value_call(
+        &mut self,
+        node: Node,
+        callee: Node,
+    ) -> Step<(TypedExprKind, Type)> {
+        let ast = self.ast;
+        let (value, value_ty) = self.lower_expression(callee)?;
+        // A callee the checker typed through its error recovery (a
+        // placeholder, INT-026) has no value to call.
+        covered_view(&value_ty)?;
+        let arguments = node.arguments(ast);
+        let params = match self.read_type(callee, value_ty)? {
+            Type::Function {
+                generics,
+                params,
+                optional: 0,
+                has_rest: false,
+                ..
+            // (A defence, the type parameters: the lowering writes no
+            // generic function type until INT-038.)
+            } if generics.names.is_empty() && params.len() == arguments.len() => params,
+            // (A call of a value of type `never` is the pin's error,
+            // TS2349.)
+            _ => {
+                let construct =
+                    format!("a call of a value of type `{}`", self.recorded_text(callee));
+                return Err(self.refuse(node, &construct));
+            }
+        };
+        // Type arguments to a function of none are the pin's error
+        // (TS2558); where a suppression directive hides it the call is
+        // refused.
+        if !node.type_arguments(ast).is_empty() {
+            return Err(self.refuse_kind(node));
+        }
+        let mut args = Vec::with_capacity(params.len());
+        for argument in arguments.iter() {
+            args.push(self.lower_expression(argument)?.0);
+        }
+        let ty = self.recorded_type(node)?;
+        Ok((
+            TypedExprKind::CallClosure {
+                callee: value,
+                args,
+                type_args: Vec::new(),
+            },
+            ty,
+        ))
     }
 
     /// `new C(…)` (INT-030): a construction through the construct
@@ -329,9 +388,9 @@ impl<'l> Lowerer<'l, '_> {
     /// is of (`ErrorConstructor`'s `new`): the signature's call on the
     /// value (`Member::ConstructSignature`), as a call signature's is
     /// ([`Self::lower_value_call`]), with what such a call cannot be yet
-    /// refused there (a generic or overloaded signature, INT-021). A class
+    /// refused there (a generic or overloaded signature, INT-036). A class
     /// of the script is INT-024's; a value of a union type is constructed
-    /// by the signature of the type it has at run time (INT-021).
+    /// by the signature of the type it has at run time (INT-036).
     pub(super) fn lower_new(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
         let callee = node.expression(ast);
@@ -438,7 +497,7 @@ impl<'l> Lowerer<'l, '_> {
     /// constructor (`<class>#constructor`, upstream's form, `Call`), of the
     /// checker's type of the instance, with the arguments bound to the
     /// constructor's parameters. A generic class's constructor is called
-    /// with its type arguments (INT-021).
+    /// with its type arguments (INT-036).
     fn lower_class_new(
         &mut self,
         node: Node,
@@ -1167,7 +1226,7 @@ impl<'l> Lowerer<'l, '_> {
     /// own type, or `undefined` for a parameter of no default that is
     /// optional or accepts `void` (`undefined_when_omitted`,
     /// `ParameterFacts`). A default that is an array, an object, an enum
-    /// member or a global is outside the subset (INT-021).
+    /// member or a global is outside the subset (INT-037).
     fn default_argument(
         &mut self,
         node: Node,

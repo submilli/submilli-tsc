@@ -162,7 +162,7 @@ fn a_member_named_twice_by_a_key_is_tested_once() {
 #[test]
 fn a_key_of_a_method_is_refused_for_the_method_read_as_a_value() {
     // `xs[k]`, `k: "length" | "push"`: a method read as a value is
-    // INT-021's; the refusal names it.
+    // INT-039's; the refusal names it.
     assert_eq!(
         messages(
             "function f(xs: number[], k: \"length\" | \"push\"): unknown { return xs[k]; }\nfunction main(): number { return 0; }"
@@ -426,7 +426,7 @@ fn a_generic_intersection_of_a_primitive_or_an_index_signature_reads_through_its
         "{:#?}",
         expressions(&own)
     );
-    // A call of the function a constraint's field holds is INT-021's, as
+    // A call of the function a constraint's field holds is INT-036's, as
     // a call of a property of a type parameter's value is.
     assert_eq!(
         messages(
@@ -480,7 +480,7 @@ fn a_brand_of_a_generic_value_and_a_key_of_a_type_parameter_lower() {
         [not_lowered("the element `x[1]` of a union of types")]
     );
     // A method of a generic intersection's script interface constraint is
-    // INT-021's (I-186).
+    // INT-036's (I-186).
     assert_eq!(
         messages(
             "interface M { m(): number }\nfunction f<T extends M>(x: T & { e?: number }): number { return x.m(); }\nfunction main(): number { return 0; }"

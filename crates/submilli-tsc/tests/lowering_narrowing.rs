@@ -864,7 +864,7 @@ fn a_functions_tree_is_the_same_wherever_the_functions_are_declared() {
     // unfinished loop analysis is the cause, and no program is known
     // whose types TypeScript then keeps the same in every order. The
     // audit of the typed facts and the tests of one order hold the rule.
-    let programs: [&[&str]; 14] = [
+    let programs: [&[&str]; 15] = [
         // Callers before and after their callees; narrowed reads and
         // conditions.
         &[
@@ -978,6 +978,15 @@ fn a_functions_tree_is_the_same_wherever_the_functions_are_declared() {
             "function bump(o: { n: number; m?: number }, xs: number[], i: number) {\n  o.n += 2;\n  o.m ??= xs[i]++;\n  return (xs[i] = o.n++) + --xs[0];\n}\n",
             "function grow(o: { v?: number }, xs: number[], k: \"length\" | 0) {\n  if (o.v !== undefined) {\n    o.v *= 2;\n  }\n  xs[k] = 1;\n  return o.v ?? bump({ n: 1 }, [1], 0);\n}\n",
             "function main(): number {\n  return bump({ n: 0 }, [3, 4], 1) + grow({ v: 2 }, [5], 0);\n}\n",
+        ],
+        // Closures (INT-021): return types inferred from a closure's
+        // call, a nested function, a closure given to a generic function
+        // (typed by the call's inference) and one called where it is
+        // written, read by callers before and after.
+        &[
+            "function apply<T>(v: T, f: (x: T) => T) {\n  return f(v);\n}\n",
+            "function twice(n: number | null) {\n  const add = (x: number) => x + (n ?? 1);\n  function go(k: number) {\n    return k > 0 ? add(k) : 0;\n  }\n  return apply(go(2), (x) => add(x)) + (() => n ?? 0)();\n}\n",
+            "function main(): number {\n  const pick = (s: string | number) => (typeof s === \"string\" ? s.length : twice(s));\n  return twice(null) + pick(\"ab\") + pick(3);\n}\n",
         ],
     ];
     for functions in programs {
@@ -1926,4 +1935,30 @@ fn each_level_a_narrowing_or_a_condition_adds_counts_to_the_trees_height() {
             "{test}"
         );
     }
+}
+
+#[test]
+fn a_closures_parameter_is_a_local_of_the_closures_own_scope() {
+    // The function's parameters are of scope 1 and its body's block of
+    // scope 2; the closure's parameters open a scope of their own, at
+    // the top level too.
+    let source = "function f(s: string | null): number {\n  const t = (x: number | string): number => (typeof x === \"string\" ? x.length : x);\n  return s === null ? t(1) : s.length;\n}\nconst u = (y: number | string): number => (typeof y === \"string\" ? y.length : y);\n";
+    let typed_ast = lowered(source);
+    let mut scopes: Vec<(String, u32)> = narrowed_reads(&typed_ast)
+        .iter()
+        .map(|read| match &read.path.root {
+            BindingId::Local { name, decl_scope } => (name.clone(), decl_scope.0),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    scopes.sort();
+    scopes.dedup();
+    assert_eq!(
+        scopes,
+        [
+            ("s".to_string(), 2),
+            ("x".to_string(), 4),
+            ("y".to_string(), 1)
+        ]
+    );
 }

@@ -426,13 +426,25 @@ impl ScriptTypes {
                     doc: None,
                 },
             };
+            let index = found.types.len();
             let mangled = mangle::package_symbol(package, &key);
+            // A second declaration of a name in its scope takes an entry
+            // name of its own. One that does not merge with the first
+            // (the pin's error, TS2300) is a symbol of its own, and a
+            // type names the declaration it means; ones that merge are
+            // refused, and nothing names the second.
+            let (key, mangled) = if found.by_mangled.contains_key(&mangled) {
+                let key = format!("{key}%duplicate%{index}");
+                let mangled = mangle::package_symbol(package, &key);
+                (key, mangled)
+            } else {
+                (key, mangled)
+            };
             let span = files.span(
                 root,
                 get_token_pos_of_node(ast, name_node, root, false),
                 name_node.end(ast),
             )?;
-            let index = found.types.len();
             let merged = match found.by_symbol.get(&symbol) {
                 Some(first) => {
                     if let Some(first) = found.types.get_mut(*first) {
@@ -729,10 +741,10 @@ fn recursive_nodes(edges: &[Vec<usize>]) -> Vec<usize> {
 /// The type declarations of the script `root`, each with the scope that
 /// declares it (`None` at the top level; a block, or a `switch`'s first
 /// case, whose start upstream's `lower_local_types` keys an arm's types
-/// by), in the order of the source: its top level, and the blocks of its
-/// top-level functions. A function nested in another, a closure and a
-/// class are lowered by no issue yet, and the types they declare are
-/// refused with them.
+/// by), in the order of the source: its top level, the blocks of its
+/// functions, and those of the closures and the nested functions in them
+/// (INT-021). A class and a method are lowered by no issue yet, and the
+/// types they declare are refused with them.
 fn type_declarations(ast: &Ast, root: Node) -> Vec<(Node, Option<Node>)> {
     let mut found = Vec::new();
     // A work list: a block nests as deep as the parser allows.
@@ -750,46 +762,30 @@ fn type_declarations(ast: &Ast, root: Node) -> Vec<(Node, Option<Node>)> {
             pending.push((statement, Some(block)));
         }
     };
-    while let Some((statement, scope)) = pending.pop() {
-        match statement.kind(ast) {
+    while let Some((node, scope)) = pending.pop() {
+        match node.kind(ast) {
             SyntaxKind::InterfaceDeclaration
             | SyntaxKind::TypeAliasDeclaration
-            | SyntaxKind::EnumDeclaration => found.push((statement, scope)),
-            // A function of the top level, not one that is the body of a
-            // statement there (`if (c) function f() {…}`), which the
-            // lowering refuses with the types it declares.
-            SyntaxKind::FunctionDeclaration if statement.parent(ast) == root => {
-                push_block(&mut pending, statement.body(ast));
-            }
-            SyntaxKind::Block => push_block(&mut pending, statement),
-            SyntaxKind::IfStatement => {
-                for branch in [statement.else_statement(ast), statement.then_statement(ast)] {
-                    if branch.is_some() {
-                        pending.push((branch, scope));
-                    }
+            | SyntaxKind::EnumDeclaration => found.push((node, scope)),
+            // A function of the top level or of a block, not one that is
+            // the body of a statement (`if (c) function f() {…}`), which
+            // the lowering refuses with the types it declares.
+            SyntaxKind::FunctionDeclaration => {
+                let parent = node.parent(ast);
+                if parent == root || parent.kind(ast) == SyntaxKind::Block {
+                    push_block(&mut pending, node.body(ast));
                 }
             }
-            SyntaxKind::WhileStatement
-            | SyntaxKind::DoStatement
-            | SyntaxKind::ForStatement
-            | SyntaxKind::ForInStatement
-            | SyntaxKind::ForOfStatement
-            | SyntaxKind::LabeledStatement => {
-                let body = statement.statement(ast);
-                if body.is_some() {
-                    pending.push((body, scope));
-                }
+            // A closure's body: a block, or an arrow function's
+            // expression, which holds its closures' blocks. Its
+            // parameters are left out: a default is refused with the
+            // closure (INT-037).
+            SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression => {
+                pending.push((node.body(ast), scope));
             }
-            SyntaxKind::TryStatement => {
-                push_block(&mut pending, statement.finally_block(ast));
-                let catch = statement.catch_clause(ast);
-                if catch.is_some() {
-                    push_block(&mut pending, catch.block(ast));
-                }
-                push_block(&mut pending, statement.try_block(ast));
-            }
+            SyntaxKind::Block => push_block(&mut pending, node),
             SyntaxKind::SwitchStatement => {
-                let cases = statement.case_block(ast);
+                let cases = node.case_block(ast);
                 if cases.is_some() {
                     let clauses = cases.clauses(ast).nodes(ast);
                     // The arms share one scope, which starts at the first
@@ -801,8 +797,30 @@ fn type_declarations(ast: &Ast, root: Node) -> Vec<(Node, Option<Node>)> {
                         }
                     }
                 }
+                // (A closure in the discriminant or in a case's value is
+                // INT-022's, with the `switch`.)
             }
-            _ => {}
+            // What declares types the lowering refuses with it, and what
+            // holds no statement.
+            SyntaxKind::ClassDeclaration
+            | SyntaxKind::ClassExpression
+            | SyntaxKind::MethodDeclaration
+            | SyntaxKind::GetAccessor
+            | SyntaxKind::SetAccessor
+            | SyntaxKind::ModuleDeclaration => {}
+            _ if crate::prelude::is_type_node(ast, node) => {}
+            // Any other statement or expression: what it holds, in the
+            // order of the source (the first popped first).
+            _ => {
+                let mark = pending.len();
+                node.for_each_child(ast, |child| {
+                    pending.push((child, scope));
+                    false
+                });
+                if let Some(children) = pending.get_mut(mark..) {
+                    children.reverse();
+                }
+            }
         }
     }
     found
@@ -1368,6 +1386,13 @@ impl Lowerer<'_, '_> {
             .library
             .script()
             .is_some_and(|script| script.of_declaration(statement).is_some());
+        // An enum's declaration has run from here on (`closures`). No
+        // other declaration: an interface or an alias and a variable of
+        // one name are one symbol, and the variable is still to come.
+        if statement.kind(self.ast) == SyntaxKind::EnumDeclaration {
+            let symbol = self.checker.get_symbol_of_declaration(statement);
+            self.note_enum_declared(symbol);
+        }
         if found {
             Ok(())
         } else {

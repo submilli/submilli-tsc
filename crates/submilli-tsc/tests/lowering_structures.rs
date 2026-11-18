@@ -882,7 +882,7 @@ fn a_string_key_of_an_element_is_its_number_where_it_names_one() {
         ),
         Vec::<String>::new()
     );
-    // A method read as a value by its name waits with the calls (INT-021).
+    // A method read as a value by its name waits with the calls (INT-039).
     for (source, construct) in [
         (
             "interface I { a: number }\nfunction main(): number { const i: I = { a: 1 }; const f = i[\"toString\"]; return 0; }",
@@ -1182,7 +1182,7 @@ fn a_literal_key_that_names_a_number_is_its_index_in_a_path() {
 fn a_new_of_a_value_of_a_union_type_is_refused() {
     // The checker's union signature carries the first member's
     // declaration; the value's own constructor is the run time's
-    // (INT-021).
+    // (INT-036).
     let messages = messages(
         "function make(c: typeof TextEncoder | typeof TextDecoder): number { const v = new c(); return 0; }\n\
          function main(): number { return make(TextEncoder); }",
@@ -1328,8 +1328,8 @@ fn a_dispatch_reads_the_scripts_interface_by_name_and_calls_its_function_propert
 #[test]
 fn what_int_030_leaves_of_members_is_refused_for_its_owner() {
     // A field's function of an optional or a type parameter binds its
-    // arguments as INT-021 does; a write of the script's interface's
-    // method is INT-021's (D-246).
+    // arguments as INT-037 does; a write of the script's interface's
+    // method is INT-039's (D-246).
     let cases = [
         (
             "function f(o: { g: (n?: number) => number }): number { return o.g(); }\n\
@@ -1651,7 +1651,7 @@ fn a_member_is_read_by_name_only_of_a_value_that_holds_it_by_name() {
     // The plain read and a dispatch's group ask one question
     // (`reads_by_name`, INT-030, review round 4): an object type's, the
     // script's interface's, an intersection's object part's property is
-    // read by name; a function's (`Function`'s, INT-021), a class
+    // read by name; a function's (`Function`'s, INT-039), a class
     // instance's of the global scope (INT-024) and a brand's (row
     // `intersections`, O-50) is refused, named for its owner.
     let typed_ast = lowered(
@@ -1763,7 +1763,7 @@ fn an_element_narrowed_by_a_key_of_a_union_of_literals_is_a_narrowed_read() {
 fn a_field_a_primitive_value_reads_in_no_known_way_is_refused_as_its_union_form() {
     // A number is a value of `HasFixed` (D-234), whose `toFixed` it reads
     // as a method: read as a value, no group knows its reading, so the
-    // read is refused by name as its union form is (INT-021's, a method
+    // read is refused by name as its union form is (INT-039's, a method
     // read as a value), not read as the objects' field (INT-030, review
     // round 6).
     for (source, construct) in [
@@ -1824,7 +1824,7 @@ fn a_primitive_that_has_no_such_property_reads_undefined() {
     // A string is a value of `{ foo?: number; length: number }` (D-234),
     // and has no `foo`: its group gives `undefined`, viewing nothing; the
     // objects' read the field by name (INT-030, review round 7). A union of
-    // function types in a field is called as INT-021 calls it.
+    // function types in a field is called as INT-036 calls it.
     let typed_ast = lowered(
         "type W = { foo?: number; length: number };\n\
          function f(w: W): number { const v = w.foo; return v === undefined ? w.length : v; }\n\
@@ -1985,7 +1985,7 @@ fn a_resolved_member_is_written_by_name_on_any_receiver_but_a_script_interfaces_
     // 12): on a primitive, a branded primitive and a type parameter's
     // value too (a primitive's write throws in strict mode), and on a
     // union that holds one; a method of an interface the script declares
-    // is INT-021's in either order of a union (D-246).
+    // is INT-039's in either order of a union (D-246).
     for source in [
         "function c(): string { return \"c\"; }\nfunction w(s: string): number { s.toString = c; return 0; }\nfunction main(): number { return 0; }",
         "function c(): string { return \"c\"; }\nfunction w(s: string & { __brand: \"id\" }): number { s.toString = c; return 0; }\nfunction main(): number { return 0; }",

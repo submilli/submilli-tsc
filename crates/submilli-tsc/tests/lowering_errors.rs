@@ -693,7 +693,6 @@ const CASES: &[(&str, &str, &[&str])] = &[
 /// The cases with a construct the lowering does not take, whose error
 /// comes beside the checker's: (case, construct).
 const BESIDE: &[(&str, &str)] = &[
-    ("call_failed_with_a_closure", "an `ArrowFunction`"),
     // (The comma, `++n` and `+=` lower since INT-020, beside the
     // checker's errors in their values.)
     ("operators_not_lowered_beside", "the operator `==`"),
@@ -1295,11 +1294,9 @@ const ROUND_1: &[(&str, &[&str])] = &[
         &["Type '{ x: number; }' is not assignable to type 'number'."],
     ),
     (
+        // The closure, which no error is in, lowers (INT-021).
         "function main(): number {\n  missing(() => 1);\n  return 0;\n}\n",
-        &[
-            "Cannot find name 'missing'.",
-            "this compiler cannot lower an `ArrowFunction` to the runtime's typed AST yet",
-        ],
+        &["Cannot find name 'missing'."],
     ),
     (
         "function f(a: number = \"s\"): number {\n  return a;\n}\nfunction main(): number {\n  return 0;\n}\n",

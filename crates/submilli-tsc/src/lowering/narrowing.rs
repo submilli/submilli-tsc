@@ -73,8 +73,9 @@ impl Lowerer<'_, '_> {
     /// when it did: the type it recorded for the read is not the
     /// variable's declared one. (Two types of the checker may be one of
     /// the contract's: [`Self::narrowed_read`] tells.) A read with no
-    /// declared type recorded is refused: a defence, as the check of
-    /// every variable read records it.
+    /// declared type recorded is refused: the check of every variable
+    /// read records it, but for a read the checker typed by a failed
+    /// call's candidate under a suppression directive (I-143).
     pub(super) fn narrowed_to(&mut self, node: Node) -> Step<Option<TypeId>> {
         let Some(facts) = self.checker.typed_facts().expression(node).copied() else {
             return Err(self.refuse_kind(node));
@@ -82,6 +83,20 @@ impl Lowerer<'_, '_> {
         match facts.declared {
             Some(declared) if declared == facts.ty => Ok(None),
             Some(_) => Ok(Some(facts.ty)),
+            // A name of no variable (a nested function, a function
+            // expression's own name, INT-021): the checker narrows a
+            // variable's read only (`checkIdentifier`), so the read is of
+            // the symbol's type.
+            None if facts.symbol.is_some_and(|symbol| {
+                !self
+                    .checker
+                    .sym(symbol)
+                    .flags
+                    .intersects(crate::prelude::SymbolFlags::VARIABLE)
+            }) =>
+            {
+                Ok(None)
+            }
             None => {
                 let name = self.source_text(node);
                 let note = format!("the type checker recorded no declared type for `{name}` here");
@@ -442,12 +457,12 @@ impl Lowerer<'_, '_> {
             .typed_facts()
             .expression(node)
             .and_then(|facts| facts.symbol)?;
-        match self.binding(symbol) {
+        match self.bound(symbol) {
             Some(Binding::Local(_, scope)) => Some(BindingId::Local {
                 name: crate::sources::text_of(node.text(self.ast)),
-                decl_scope: *scope,
+                decl_scope: scope,
             }),
-            Some(Binding::Global(mangled, _)) => Some(BindingId::Global(mangled.clone())),
+            Some(Binding::Global(mangled, _)) => Some(BindingId::Global(mangled)),
             Some(Binding::Function(_)) => None,
             None => self
                 .declared_value(symbol)

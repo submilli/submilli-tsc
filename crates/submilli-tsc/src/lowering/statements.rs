@@ -1,7 +1,10 @@
-//! The statements of the subset (D-154): blocks, function-local `let` and
-//! `const`, expression statements and assignments, `if`, `while`,
+//! The statements of the subset (D-154): blocks, `let` and `const` of a
+//! function's body, of a closure's or of a block at the top level
+//! (locals), expression statements and assignments, `if`, `while`,
 //! `break`, `continue` and `return`. A statement's span is its node's, from
-//! its first token to its end.
+//! its first token to its end. A function a block declares is `closures`'
+//! (INT-021): bound when its block opens, its closure assigned where
+//! `closures` says.
 
 use submilli_front_end::typed_ast::{GlobalKind, TypedStmtKind};
 use submilli_front_end::{ExprId, StmtId};
@@ -9,7 +12,7 @@ use submilli_front_end::{ExprId, StmtId};
 use super::assignments::TargetForm;
 use super::elements::WriteRoute;
 use super::script::{Lowerer, Step, Stop, binding_kind};
-use crate::prelude::{Node, SyntaxKind};
+use crate::prelude::{Node, SymbolId, SyntaxKind};
 
 impl Lowerer<'_, '_> {
     /// The statement `statement`: one, or one per declarator of a `let` or
@@ -26,8 +29,19 @@ impl Lowerer<'_, '_> {
         let one = |id| Ok(vec![id]);
         match statement.kind(ast) {
             SyntaxKind::Block => one(self.lower_block(statement)?),
-            SyntaxKind::VariableStatement if self.in_function => {
+            // A `let` or `const` of a block: a local (of the top level's
+            // frame for a block there, INT-021).
+            SyntaxKind::VariableStatement
+                if statement.parent(ast).kind(ast) == SyntaxKind::Block =>
+            {
                 self.lower_locals(statement)
+            }
+            // One that is a statement's body (`while (c) const x = 1;`,
+            // the pin's error, TS1156) has no block to be a local of: it
+            // is refused, and its names' reads with it.
+            SyntaxKind::VariableStatement => {
+                self.refuse_declarations(statement);
+                Err(self.refuse_syntax_kind(statement))
             }
             SyntaxKind::ExpressionStatement => one(self.lower_expression_statement(statement)?),
             // A type declared in a block runs nothing: it is lifted to the
@@ -38,6 +52,8 @@ impl Lowerer<'_, '_> {
                 self.lower_type_declaration(statement)?;
                 Ok(Vec::new())
             }
+            // `;` runs nothing.
+            SyntaxKind::EmptyStatement => Ok(Vec::new()),
             SyntaxKind::IfStatement => one(self.lower_if(statement)?),
             SyntaxKind::WhileStatement => {
                 // Both lowered: a refusal in one hides none in the other.
@@ -91,6 +107,10 @@ impl Lowerer<'_, '_> {
     /// express is reported, and the block's other statements are still
     /// lowered, so each is reported; its place is a placeholder, as is a
     /// statement an error covers (INT-026).
+    ///
+    /// The functions the block declares are bound from its start, as
+    /// JavaScript's are, and their closures created as `closures` says
+    /// (INT-021): none stands where its declaration is.
     pub(super) fn lower_block(&mut self, block: Node) -> Step<StmtId> {
         self.enter_scope();
         let lowered = self.lower_block_statements(block);
@@ -101,7 +121,12 @@ impl Lowerer<'_, '_> {
     fn lower_block_statements(&mut self, block: Node) -> Step<StmtId> {
         let ast = self.ast;
         let mut statements = Vec::new();
-        for statement in block.statements(ast).iter() {
+        let nested = self.open_block(block, &mut statements)?;
+        for (index, statement) in block.statements(ast).iter().enumerate() {
+            if statement.kind(ast) == SyntaxKind::FunctionDeclaration {
+                statements.extend(nested.in_place_of(index));
+                continue;
+            }
             let mark = self.kept_mark();
             match self.lower_statement(statement) {
                 Ok(lowered) => statements.extend(lowered),
@@ -111,9 +136,14 @@ impl Lowerer<'_, '_> {
                         self.report_unlowered_in(statement)?;
                     }
                     statements.extend(self.statement_placeholder(statement, mark)?);
+                    statements.extend(self.declare_read_ahead(statement)?);
                 }
                 Err(failure) => return Err(failure),
             }
+            // The nested functions that waited for what the statement
+            // declares (a `let` or `const` that lowered released its own,
+            // declarator by declarator).
+            statements.extend(self.release_declared_by(statement));
         }
         let span = self.span(block)?;
         self.push_stmt(TypedStmtKind::Block(statements), span)
@@ -186,28 +216,55 @@ impl Lowerer<'_, '_> {
         self.refuse_documented(statement)?;
         let declarations = list.declarations(ast).nodes(ast);
         let mut lowered = Vec::with_capacity(declarations.len());
+        // The nested functions that waited for a local of the statement:
+        // each one's closure is assigned right after that local's
+        // declaration (`closures`), so a later declarator may call it.
+        let mut released = Vec::new();
         for declaration in declarations.iter() {
-            let (name, symbol, ty, value) = self.lower_declarator(declaration)?;
-            let span = self.span(declaration)?;
-            let local = match kind {
-                GlobalKind::Let => TypedStmtKind::Let {
-                    name,
-                    ty: ty.clone(),
-                    value,
-                    boxed: false,
-                    doc: None,
-                },
-                GlobalKind::Const => TypedStmtKind::Const {
-                    name,
-                    ty: ty.clone(),
-                    value,
-                    doc: None,
-                },
-            };
-            lowered.push(self.push_stmt(local, span)?);
-            self.bind_local(symbol, ty);
+            match self.lower_local(kind, declaration) {
+                Ok((local, symbol)) => {
+                    lowered.push(local);
+                    let waiting = self.release_waiting(symbol);
+                    lowered.extend(waiting.assignments());
+                    released.push(waiting);
+                }
+                Err(stop) => {
+                    // The statement is refused as a whole: the closures
+                    // are assigned after its placeholder.
+                    for waiting in released {
+                        self.assign_after_placeholder(waiting);
+                    }
+                    return Err(stop);
+                }
+            }
         }
         Ok(lowered)
+    }
+
+    /// The declaration of the local the declarator `declaration` of a
+    /// `let` or `const` (`kind`) declares, bound from here on, and the
+    /// local's symbol.
+    fn lower_local(&mut self, kind: GlobalKind, declaration: Node) -> Step<(StmtId, SymbolId)> {
+        let (name, symbol, ty, value) = self.lower_declarator(declaration)?;
+        let span = self.span(declaration)?;
+        let local = match kind {
+            GlobalKind::Let => TypedStmtKind::Let {
+                name,
+                ty: ty.clone(),
+                value,
+                boxed: false,
+                doc: None,
+            },
+            GlobalKind::Const => TypedStmtKind::Const {
+                name,
+                ty: ty.clone(),
+                value,
+                doc: None,
+            },
+        };
+        let local = self.push_stmt(local, span)?;
+        self.bind_local(symbol, ty);
+        Ok((local, symbol))
     }
 
     /// An expression statement: a write of a local or a global
@@ -314,8 +371,12 @@ impl Lowerer<'_, '_> {
                 SyntaxKind::InterfaceDeclaration
                 | SyntaxKind::TypeAliasDeclaration
                 | SyntaxKind::EnumDeclaration
+                | SyntaxKind::EmptyStatement
                 | SyntaxKind::BreakStatement
                 | SyntaxKind::ContinueStatement => {}
+                // A nested function (`closures`): its header, then its
+                // body.
+                SyntaxKind::FunctionDeclaration => self.report_unlowered_in_closure(next)?,
                 kind => self.report_unlowered(next, &super::kind_phrase(kind))?,
             }
         }

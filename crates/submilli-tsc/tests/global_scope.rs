@@ -4005,7 +4005,7 @@ fn a_match_array_is_typescripts_array_of_strings() {
 fn a_new_of_a_packages_class_calls_its_constructor_and_of_a_generic_one_waits() {
     // `new Plain()` of a package's class is a call of its constructor
     // (INT-030); a generic class's constructor takes its type arguments,
-    // which a generic call binds (INT-021).
+    // which a generic call binds (INT-036).
     let mut generic = plain_class(BTreeMap::new(), BTreeMap::new(), Vec::new(), None);
     if let TypeKind::Class { generics, .. } = &mut generic {
         generics.names.push("T".to_string());

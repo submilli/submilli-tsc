@@ -2601,7 +2601,8 @@ the nearest double in radix 10 only (SUB-2250), and a host function past
 **Effect on this repository** (D-221, D-222). INT-017 mirrors the changed
 files, moves the parity crate (and `submilli-wasm` 0.2.0), the declarations
 and the global scope's renderer, and builds CD-004, CD-005 and CD-013 in
-the lowering; CD-012 is INT-021's to lower (INT-006's until D-227). A caller's overloaded method
+the lowering; CD-012 is INT-036's to lower (INT-006's until D-227, INT-021's
+until D-280). A caller's overloaded method
 (`MethodSig::overloads`) renders as TypeScript's overloads, and a call of
 one is a planned refusal (row `overloads`), as the lowering's call names
 one signature.
@@ -2874,10 +2875,10 @@ SUB-2202 declares only where a prelude lacks them and keeps a match array
 TypeScript's `Array<string>`. What stays `not-lowered`: a generic function
 type, a value of one and `InstantiateFunction`, a generic closure, a
 generic method's or a generic call signature's function type in a runtime
-test (INT-021); `switch` and its `unmatched` (INT-022); a construct
+test (INT-038; INT-021 until D-280); `switch` and its `unmatched` (INT-022); a construct
 signature and `new` (INT-030, D-242, row `construct-signatures`); `BigInt.fromString`
 (INT-020); and a call of `Array#flat`, which the prelude declares generic
 since SUB-2203 (`flat<A, D extends number>`), so that a call of it is a
-call of a generic method of the global scope (INT-021), where it lowered as
+call of a generic method of the global scope (INT-036), where it lowered as
 a plain method before. No contract row is needed.
 

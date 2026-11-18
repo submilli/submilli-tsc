@@ -1,7 +1,7 @@
 // result: 0
 // `new` of the global scope's constructors (INT-030): through an
 // interface's construct signature, or a class's constructor. A generic
-// construct signature (`new Map<K, V>()`) is INT-021's.
+// construct signature (`new Map<K, V>()`) is INT-036's.
 function main(): number {
   const u = new Uint8Array(3);
   if (u.length !== 3) return 1;

@@ -21,7 +21,15 @@
 //!   its own; a `typeof` test is a boolean; and a value after an effect
 //!   is the `false` of a `typeof` test no value passes;
 //! - a local is read or assigned only in its scope: a parameter of its
-//!   function, or a `let` or `const` of an enclosing block declared before;
+//!   function or closure, a closure's own name, or a `let` or `const` of
+//!   an enclosing block declared before;
+//! - a closure is of the plain function type of its signature, its
+//!   parameters each a required name, with nothing captured yet; it
+//!   lists the type parameters in scope; its side tables name closures
+//!   of the tree: a function expression's receiver is `unknown`, a
+//!   nested function's closure is assigned to the `let` of its name, and
+//!   that `let` first holds a placeholder of an empty body
+//!   (`placeholder_closures`);
 //! - a global or function reference names a global or function of the
 //!   tree, or a value or function of the global scope the lowering read
 //!   ([`Externals`]), a method call a method and a property read a property
@@ -31,8 +39,9 @@
 //!   expression and declaration that is structural (an object, an array,
 //!   a tuple, a union) its shape;
 //! - a call's authored arguments are expressions of the tree;
-//! - `break` and `continue` are inside a `while`, `return` inside a
-//!   function, and a local declaration inside one.
+//! - `break` and `continue` are inside a `while` of their own function
+//!   or closure, `return` inside a function or a closure, and a local
+//!   declaration inside one or inside a block.
 //!
 //! A tree that fails is an internal failure: a defect of the lowering,
 //! reported once, with nothing published.
@@ -45,9 +54,9 @@ use submilli_front_end::narrowing::{
     BindingId, LiteralValue, PathElem, ReferencePath, cast_info_for,
 };
 use submilli_front_end::typed_ast::{
-    Intrinsic, PostfixTarget, TypedArrayElement, TypedChainPart, TypedExprKind,
+    ClosureBody, Intrinsic, PostfixTarget, TypedArrayElement, TypedChainPart, TypedExprKind,
     TypedInterfaceMember, TypedObjectFieldOrigin, TypedObjectFieldSource, TypedObjectMember,
-    TypedStmtKind, TypedTypeDecl, TypeofTagKind,
+    TypedParam, TypedStmtKind, TypedTypeDecl, TypeofTagKind,
 };
 use submilli_front_end::types::{EnumValue, LiteralF64};
 use submilli_front_end::{
@@ -199,6 +208,9 @@ pub(super) fn validate(
         seen_stmts: vec![false; typed_ast.stmts_len()],
         loops: 0,
         in_function: false,
+        seen_closures: BTreeSet::new(),
+        assigned_closures: BTreeSet::new(),
+        declared_placeholders: BTreeSet::new(),
         depth: 0,
         with_errors,
     };
@@ -241,6 +253,7 @@ pub(super) fn validate(
         validator.in_scope_types.clear();
     }
     declares_what_it_names(typed_ast)?;
+    validator.closure_tables()?;
     // A call's authored arguments are kept under the call's span, by
     // which the back end finds them.
     let mut spans = BTreeSet::new();
@@ -487,7 +500,7 @@ fn declares_what_it_names(typed_ast: &TypedAst) -> Result<(), CompilerFailure> {
         if !seen.insert(ty) {
             continue;
         }
-        // The lowering writes no generic function type yet (INT-021).
+        // The lowering writes no generic function type yet (INT-038).
         if matches!(ty, Type::Function { generics, .. } if !generics.is_empty()) {
             return Err(invalid(
                 "a generic function type, which the lowering does not write",
@@ -744,9 +757,15 @@ struct Validator<'t> {
     /// The nodes the walk reached.
     seen_exprs: Vec<bool>,
     seen_stmts: Vec<bool>,
-    /// The `while` loops around the statement.
+    /// The `while` loops around the statement, of its function or closure.
     loops: u32,
     in_function: bool,
+    /// The closures the walk reached, those an assignment gives the
+    /// local of their nested function's name, and the placeholders a
+    /// `let` declares.
+    seen_closures: BTreeSet<ExprId>,
+    assigned_closures: BTreeSet<ExprId>,
+    declared_placeholders: BTreeSet<ExprId>,
     /// The recursion of the walk; the lowering bounds the tree's height.
     depth: u32,
     /// Whether the tree comes with errors, so that a placeholder may be in
@@ -777,17 +796,11 @@ impl<'t> Validator<'t> {
         match &statement.kind {
             TypedStmtKind::Block(statements) => {
                 self.scopes.push(Vec::new());
-                for child in statements {
-                    self.statement(*child, Some(id))?;
-                }
-                for name in self.scopes.pop().unwrap_or_default() {
-                    if let Some(count) = self.in_scope.get_mut(&name) {
-                        *count = count.saturating_sub(1);
-                        if *count == 0 {
-                            self.in_scope.remove(&name);
-                        }
-                    }
-                }
+                let walked = statements
+                    .iter()
+                    .try_for_each(|child| self.statement(*child, Some(id)));
+                self.leave_scope();
+                walked?;
             }
             TypedStmtKind::Let {
                 name, ty, value, ..
@@ -795,12 +808,22 @@ impl<'t> Validator<'t> {
             | TypedStmtKind::Const {
                 name, ty, value, ..
             } => {
-                if !self.in_function {
+                // A local of a function, a closure or a block at the top
+                // level (a local of the top level's frame).
+                // (A function's and a closure's body has a scope.)
+                if self.scopes.is_empty() {
                     return Err(invalid("a local declaration outside a function"));
                 }
                 self.shaped(ty, "a declaration's type has no shape")?;
                 self.type_parameters_in_scope(ty)?;
+                // A nested function's binding (INT-021): a `let` of a
+                // placeholder closure.
+                let declares_placeholder = matches!(statement.kind, TypedStmtKind::Let { .. })
+                    && self.declares_placeholder(*value)?;
                 self.expression(*value, None)?;
+                if declares_placeholder {
+                    self.declared_placeholders.insert(*value);
+                }
                 self.declare(&name.name)?;
             }
             TypedStmtKind::Expr(value) => self.expression(*value, None)?,
@@ -838,6 +861,16 @@ impl<'t> Validator<'t> {
             TypedStmtKind::AssignLocal { ident, value, .. } => {
                 self.local(&ident.name)?;
                 self.expression(*value, None)?;
+                // A nested function's closure is assigned to the local
+                // of its name.
+                if let Some(name) = self.typed_ast.nested_function_names.get(value) {
+                    if name.name != ident.name {
+                        return Err(invalid(
+                            "a nested function's closure is assigned to another name",
+                        ));
+                    }
+                    self.assigned_closures.insert(*value);
+                }
             }
             TypedStmtKind::AssignGlobal { mangled, value, .. } => {
                 self.global(mangled)?;
@@ -1226,13 +1259,65 @@ impl<'t> Validator<'t> {
                 }
                 self.arguments(id, callee.params, args.iter().map(|arg| arg.expr))?;
             }
+            // A closure (INT-021): of the plain function type of its
+            // signature, each parameter a required name, nothing
+            // captured yet (the capture pass's), listing the type
+            // parameters in scope.
+            TypedExprKind::Closure {
+                generics,
+                runtime_generics,
+                params,
+                return_type,
+                body,
+                captured,
+            } => {
+                if !generics.names.is_empty() || !captured.is_empty() {
+                    return Err(invalid("a closure the lowering does not produce"));
+                }
+                if params.iter().any(|param| {
+                    param.optional || param.rest || param.boxed || param.default.is_some()
+                }) {
+                    return Err(invalid("a closure's parameter is no required name"));
+                }
+                // (A generic function type is rejected where it is
+                // written, `declares_what_it_names`.)
+                let plain = matches!(&expression.ty, Type::Function {
+                    params: types,
+                    optional: 0,
+                    ret,
+                    predicate: None,
+                    has_rest: false,
+                    ..
+                } if **ret == *return_type
+                    && types.iter().eq(params.iter().map(|param| &param.ty)));
+                if !plain {
+                    return Err(invalid("a closure is not of the type of its signature"));
+                }
+                if !runtime_generics
+                    .iter()
+                    .map(String::as_str)
+                    .eq(self.type_parameters.iter().copied())
+                {
+                    return Err(invalid(
+                        "a closure does not list the type parameters in scope",
+                    ));
+                }
+                for ty in params
+                    .iter()
+                    .map(|param| &param.ty)
+                    .chain(std::iter::once(return_type))
+                {
+                    self.shaped(ty, "a declaration's type has no shape")?;
+                }
+                self.closure(id, params, body)?;
+            }
             TypedExprKind::CallClosure {
                 callee,
                 args,
                 type_args,
             } => {
                 // The lowering calls no value of a generic function type
-                // (INT-021).
+                // (INT-038).
                 if !type_args.is_empty() {
                     return Err(invalid("a closure call has type arguments"));
                 }
@@ -1521,14 +1606,7 @@ impl<'t> Validator<'t> {
                 let walked = self
                     .held_values(stmts)
                     .and_then(|()| self.expression(*result, Some(id)));
-                for name in self.scopes.pop().unwrap_or_default() {
-                    if let Some(count) = self.in_scope.get_mut(&name) {
-                        *count = count.saturating_sub(1);
-                        if *count == 0 {
-                            self.in_scope.remove(&name);
-                        }
-                    }
-                }
+                self.leave_scope();
                 walked?;
             }
             TypedExprKind::Ternary { cond, then_, else_ } => {
@@ -1718,6 +1796,47 @@ impl<'t> Validator<'t> {
         Ok(())
     }
 
+    /// The side tables keyed by a closure (INT-021) name closures the
+    /// walk reached: a function expression's receiver is `unknown`, a
+    /// closure's own name is one it binds, a nested function's closure is
+    /// assigned to its name's local, and a placeholder is a `let`'s value.
+    fn closure_tables(&self) -> Result<(), CompilerFailure> {
+        let tree = self.typed_ast;
+        let closures = tree
+            .closure_this
+            .keys()
+            .chain(tree.closure_names.keys())
+            .chain(tree.nested_function_names.keys())
+            .chain(tree.placeholder_closures.iter());
+        for closure in closures {
+            if !self.seen_closures.contains(closure) {
+                return Err(invalid(
+                    "a closure's side table names no closure of the tree",
+                ));
+            }
+        }
+        if tree.closure_this.values().any(|ty| *ty != Type::Unknown) {
+            return Err(invalid("a function expression has a receiver"));
+        }
+        if tree
+            .nested_function_names
+            .keys()
+            .any(|closure| !self.assigned_closures.contains(closure))
+        {
+            return Err(invalid(
+                "a nested function's closure is not assigned to its name",
+            ));
+        }
+        if tree
+            .placeholder_closures
+            .iter()
+            .any(|closure| !self.declared_placeholders.contains(closure))
+        {
+            return Err(invalid("a placeholder closure is no `let`'s value"));
+        }
+        Ok(())
+    }
+
     /// Declares the local `name` in the innermost block.
     fn declare(&mut self, name: &str) -> Result<(), CompilerFailure> {
         let Some(scope) = self.scopes.last_mut() else {
@@ -1735,6 +1854,88 @@ impl<'t> Validator<'t> {
         } else {
             Err(invalid("a local is used outside its scope"))
         }
+    }
+
+    /// Leaves the innermost scope of locals: its names are in scope no
+    /// more.
+    fn leave_scope(&mut self) {
+        for name in self.scopes.pop().unwrap_or_default() {
+            if let Some(count) = self.in_scope.get_mut(&name) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    self.in_scope.remove(&name);
+                }
+            }
+        }
+    }
+
+    /// Whether `value`, which a `let` declares, is a nested function's
+    /// placeholder: a closure of an empty body listed in
+    /// `placeholder_closures`.
+    fn declares_placeholder(&self, value: ExprId) -> Result<bool, CompilerFailure> {
+        let TypedExprKind::Closure {
+            body: ClosureBody::Block(body),
+            ..
+        } = &self.typed_ast.try_expr(value).map_err(arena)?.kind
+        else {
+            return Ok(false);
+        };
+        let TypedStmtKind::Block(statements) = &self.typed_ast.try_stmt(*body).map_err(arena)?.kind
+        else {
+            return Ok(false);
+        };
+        if !self.typed_ast.placeholder_closures.contains(&value) {
+            return Ok(false);
+        }
+        if !statements.is_empty() {
+            return Err(invalid("a placeholder closure has a body"));
+        }
+        Ok(true)
+    }
+
+    /// The closure `id` of the parameters `params` and the body `body`:
+    /// its body in a frame of its own (its own loops and `return`), where
+    /// its own name (`closure_names`) and its parameters are locals.
+    fn closure(
+        &mut self,
+        id: ExprId,
+        params: &'t [TypedParam],
+        body: &'t ClosureBody,
+    ) -> Result<(), CompilerFailure> {
+        self.seen_closures.insert(id);
+        let loops = std::mem::replace(&mut self.loops, 0);
+        let in_function = std::mem::replace(&mut self.in_function, true);
+        self.scopes.push(Vec::new());
+        let walked = self.closure_body(id, params, body);
+        self.leave_scope();
+        self.in_function = in_function;
+        self.loops = loops;
+        walked
+    }
+
+    fn closure_body(
+        &mut self,
+        id: ExprId,
+        params: &'t [TypedParam],
+        body: &'t ClosureBody,
+    ) -> Result<(), CompilerFailure> {
+        if let Some(name) = self.typed_ast.closure_names.get(&id) {
+            self.declare(&name.name)?;
+        }
+        for param in params {
+            self.declare(&param.name.name)?;
+        }
+        let block = match body {
+            ClosureBody::Expr(value) => return self.expression(*value, Some(id)),
+            ClosureBody::Block(block) => *block,
+        };
+        if !matches!(
+            self.typed_ast.try_stmt(block).map_err(arena)?.kind,
+            TypedStmtKind::Block(_)
+        ) {
+            return Err(invalid("a closure's body is no block"));
+        }
+        self.statement(block, None)
     }
 
     fn global(&self, mangled: &MangledName) -> Result<(), CompilerFailure> {
@@ -2251,7 +2452,7 @@ impl<'t> Validator<'t> {
                 Ok(())
             }
             // A function holds no property by name: its members are
-            // `Function`'s (INT-021).
+            // `Function`'s (INT-039).
             Type::Function { .. } => Err(invalid(
                 "a field read names no property of its receiver's type",
             )),

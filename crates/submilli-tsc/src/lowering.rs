@@ -30,7 +30,12 @@
 //! with strings (`strings`), the writes of a name (`assignments`), the
 //! comma, `void`, `typeof` as a value, bigint and regular-expression
 //! literals and the operators left (D-274); INT-034 the writes of a
-//! property or an element in an expression (`member_writes`, D-277).
+//! property or an element in an expression (`member_writes`, D-277);
+//! INT-021 closures (`closures`, D-281): arrow functions, function
+//! expressions and the functions a block declares, a call of any
+//! expression of a function type and a local of a block at the top
+//! level (D-280 leaves the rest of functions as values to INT-036 to
+//! INT-039).
 //! Everything else is a lowering error
 //! at the construct (STC0025, row `not-lowered`, D-157), whose place in
 //! the tree is a placeholder. A program with errors is lowered too
@@ -65,6 +70,7 @@
 
 mod assignments;
 mod calls;
+mod closures;
 mod conditions;
 mod covering;
 mod declarations;

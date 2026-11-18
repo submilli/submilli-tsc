@@ -934,7 +934,7 @@ const GUARDS: [(&str, &str, &str); 52] = [
     (
         "function f(): number {\n  return 1;\n}\nfunction g(): number {\n  return f.length;\n}\n",
         "f.length",
-        // `Function`'s members (INT-021).
+        // `Function`'s members (INT-039).
         "the member `f.length` of a function",
     ),
     (
@@ -963,11 +963,9 @@ const GUARDS: [(&str, &str, &str); 52] = [
         "{} = 1",
         "a `VariableDeclaration`",
     ),
-    (
-        "{\n  let x = 1;\n}\n",
-        "let x = 1;",
-        "a `VariableStatement`",
-    ),
+    // A `let` of a block at the top level is a local of the top level's
+    // frame (INT-021).
+    ("{\n  let x = 1;\n}\n", "", ""),
     (
         "function f(n: number): number {\n  ++n;\n  return n;\n}\n",
         "",
@@ -1005,10 +1003,11 @@ const GUARDS: [(&str, &str, &str); 52] = [
         "<T>(x: number) => number",
         "the type `<T>(x: number) => number`",
     ),
+    // A callee in parentheses is the callee (INT-021).
     (
         "function g(n: number): number {\n  return n;\n}\nfunction f(): number {\n  return (g)(1);\n}\n",
-        "(g)(1)",
-        "a call of a callee that is not a name",
+        "",
+        "",
     ),
     // A bigint literal type lowers (INT-005); a symbol's is behind a flag.
     ("function f(a: 1n): number {\n  return 1;\n}\n", "", ""),

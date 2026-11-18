@@ -325,15 +325,21 @@ struct Profile {
     /// as values, and the parameters' paths written by logical
     /// assignments and by `=` used as a value (with `members`).
     writes: bool,
+    /// INT-021's closures: values computed in an arrow function or a
+    /// function expression called where it is written, nested functions,
+    /// closures that write the accumulator and the locals, a closure
+    /// passed to a method of the global scope, and one that calls itself.
+    closures: bool,
 }
 
 /// The profiles by name, the share of scripts each takes (in percent).
-pub const PROFILES: [(&str, usize); 12] = [
+pub const PROFILES: [(&str, usize); 13] = [
     ("plain", 5),
     ("operators", 5),
     ("writes", 5),
+    ("closures", 5),
     ("opaque", 10),
-    ("boxed", 10),
+    ("boxed", 5),
     ("globals", 10),
     ("locals", 10),
     ("recipe", 10),
@@ -356,8 +362,14 @@ impl Profile {
             members: false,
             operators: false,
             writes: false,
+            closures: false,
         };
         Some(match name {
+            "closures" => Profile {
+                coalescing: true,
+                closures: true,
+                ..none
+            },
             "plain" => Profile {
                 coalescing: true,
                 ..none
@@ -416,6 +428,7 @@ impl Profile {
                 members: true,
                 operators: true,
                 writes: true,
+                closures: true,
             },
             _ => return None,
         })
@@ -464,6 +477,8 @@ struct Script {
     globals: Vec<Name>,
     counters: usize,
     constants: usize,
+    /// How many closures the script names.
+    closures: usize,
     /// The locals' type, when the script has locals.
     local_ty: Option<Ty>,
 }
@@ -529,6 +544,7 @@ pub fn script(seed: u64, index: u64, only: Option<&str>) -> String {
         globals,
         counters: 0,
         constants: 0,
+        closures: 0,
         local_ty,
     };
     script.render(&parameters, generic)
@@ -700,6 +716,9 @@ impl Script {
         if self.profile.operators && depth < 2 && self.rng.chance(15) {
             return self.operator_value(depth);
         }
+        if self.profile.closures && depth < 2 && self.rng.chance(15) {
+            return self.closure_value(depth);
+        }
         if depth >= 2 || self.rng.chance(25) {
             let atom = self.atom();
             if atom.local && self.rng.chance(15) {
@@ -733,6 +752,56 @@ impl Script {
                     }
                     None => atom.text.to_string(),
                 }
+            }
+        }
+    }
+
+    /// A value computed in a closure called where it is written (INT-021):
+    /// an arrow function of an expression or of a block, a function
+    /// expression, or an arrow function that is given the value.
+    fn closure_value(&mut self, depth: usize) -> String {
+        let inner = self.value(depth + 1);
+        match self.rng.below(4) {
+            0 => format!("(() => {inner})()"),
+            1 => format!("(() => {{ return {inner}; }})()"),
+            2 => format!("(function () {{ return {inner}; }})()"),
+            _ => format!("((v: string) => v)(String({inner}))"),
+        }
+    }
+
+    /// Statements of INT-021's closures: a nested function that gives a
+    /// value's text, a closure that writes the accumulator, a closure
+    /// passed to a method of the global scope, a `const` closure that
+    /// calls itself, a function expression of a parameter, and, with
+    /// locals, a closure that assigns one, called at once (a call between
+    /// a test and a read: `narrowing-across-calls`).
+    fn closure_statement(&mut self, indent: &str) -> String {
+        let inner = format!("{indent}  ");
+        let k = self.closures;
+        self.closures += 1;
+        let value = self.value(1);
+        let forms = if self.local_ty.is_some() { 6 } else { 5 };
+        match self.rng.below(forms) {
+            0 => format!(
+                "{indent}function n{k}(): string {{\n{inner}return String({value});\n{indent}}}\n{indent}acc = acc.concat(n{k}(), \",\");\n"
+            ),
+            1 => format!(
+                "{indent}const c{k} = (): void => {{\n{inner}acc = acc.concat(String({value}), \",\");\n{indent}}};\n{indent}c{k}();\n"
+            ),
+            2 => format!(
+                "{indent}[1, 2].forEach((i{k}) => {{\n{inner}acc = acc.concat(String({value}), String(i{k}), \",\");\n{indent}}});\n"
+            ),
+            3 => format!(
+                "{indent}const r{k} = (n: number): number => (n <= 0 ? 0 : 1 + r{k}(n - 1));\n{indent}acc = acc.concat(String(r{k}(3)), \",\");\n"
+            ),
+            4 => format!(
+                "{indent}const e{k} = function (p{k}: string): string {{\n{inner}return p{k}.concat(String({value}));\n{indent}}};\n{indent}acc = acc.concat(e{k}(\"<\"), \",\");\n"
+            ),
+            _ => {
+                let assignment = self.assignment(&inner);
+                format!(
+                    "{indent}const s{k} = (): void => {{\n{assignment}{indent}}};\n{indent}s{k}();\n"
+                )
             }
         }
     }
@@ -800,6 +869,9 @@ impl Script {
         let inner = format!("{indent}  ");
         if self.loop_focus() {
             return self.loop_statement(depth, loops, indent);
+        }
+        if self.profile.closures && self.rng.chance(25) {
+            return self.closure_statement(indent);
         }
         match self.rng.below(100) {
             0..=19 if depth < 3 => {

@@ -103,6 +103,13 @@ enum Kept {
     ),
     AuthoredParameterType((u32, u32, u32), Option<Type>),
     PostfixOperandType((u32, u32, u32), Option<Type>),
+    /// A closure's entries in the side tables keyed by its expression
+    /// (`closures`): its receiver, its own name, the nested function it
+    /// is, or that it is a placeholder.
+    ClosureThis(ExprId),
+    ClosureName(ExprId),
+    NestedFunctionName(ExprId),
+    PlaceholderClosure(ExprId),
 }
 
 /// The state of the walk of one script.
@@ -230,6 +237,8 @@ pub(super) struct Lowerer<'l, 'a> {
     /// being lowered, each with the temporary that holds it, innermost
     /// last (`member_writes`, INT-034).
     pub(super) held_operands: Vec<(Node, super::dispatch::Temporary)>,
+    /// The closures of the walk (`closures`).
+    pub(super) closure_state: super::closures::ClosureState,
     /// The top-level function whose body is being lowered.
     pub(super) current_function: Option<Node>,
     /// The declaration of the script whose entry is being built.
@@ -391,6 +400,7 @@ impl Lowerer<'_, '_> {
         let ast = self.ast;
         self.declare_types()?;
         self.declare_functions()?;
+        self.note_pending_globals()?;
         // The top-level statements but the functions first, in order, so
         // that a function's body, lowered after them, can read every
         // global wherever it is declared (the script's scope is one).
@@ -410,6 +420,9 @@ impl Lowerer<'_, '_> {
                     if let Some(placeholder) = self.statement_placeholder(statement, mark)? {
                         self.typed_ast.top_level_statements.push(placeholder);
                     }
+                    // A global of it that a closure read before is still
+                    // one of the tree (`closures`).
+                    self.go_on(|lowerer| lowerer.declare_globals_read_ahead(statement))?;
                 }
                 Err(Stop::Failed(failure)) => return Err(failure),
             }
@@ -573,6 +586,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             narrowing: super::narrowing::Narrowing::default(),
             dispatch_state: super::dispatch::DispatchState::default(),
             held_operands: Vec::new(),
+            closure_state: super::closures::ClosureState::default(),
             current_function: None,
             building: None,
             left_to_aliases: Vec::new(),
@@ -1383,6 +1397,18 @@ impl Lowerer<'_, '_> {
                         None => table.remove(&key),
                     };
                 }
+                Kept::ClosureThis(closure) => {
+                    self.typed_ast.closure_this.remove(&closure);
+                }
+                Kept::ClosureName(closure) => {
+                    self.typed_ast.closure_names.remove(&closure);
+                }
+                Kept::NestedFunctionName(closure) => {
+                    self.typed_ast.nested_function_names.remove(&closure);
+                }
+                Kept::PlaceholderClosure(closure) => {
+                    self.typed_ast.placeholder_closures.remove(&closure);
+                }
             }
         }
     }
@@ -1398,9 +1424,37 @@ impl Lowerer<'_, '_> {
         self.kept.push(Kept::AuthoredArguments(key, before));
     }
 
+    /// The receiver `ty` of the function expression `closure`
+    /// (`closure_this`), kept by its expression.
+    pub(super) fn keep_closure_this(&mut self, closure: ExprId, ty: Type) {
+        self.typed_ast.closure_this.insert(closure, ty);
+        self.kept.push(Kept::ClosureThis(closure));
+    }
+
+    /// The name `name` that the closure `closure` binds in its body
+    /// (`closure_names`), kept by its expression.
+    pub(super) fn keep_closure_name(&mut self, closure: ExprId, name: Ident) {
+        self.typed_ast.closure_names.insert(closure, name);
+        self.kept.push(Kept::ClosureName(closure));
+    }
+
+    /// The name `name` of the nested function that the closure `closure`
+    /// is (`nested_function_names`), kept by its expression.
+    pub(super) fn keep_nested_function_name(&mut self, closure: ExprId, name: Ident) {
+        self.typed_ast.nested_function_names.insert(closure, name);
+        self.kept.push(Kept::NestedFunctionName(closure));
+    }
+
+    /// Notes that `closure` holds a nested function's binding until its
+    /// closure is created (`placeholder_closures`).
+    pub(super) fn keep_placeholder_closure(&mut self, closure: ExprId) {
+        self.typed_ast.placeholder_closures.insert(closure);
+        self.kept.push(Kept::PlaceholderClosure(closure));
+    }
+
     /// The declared type of the parameter named at `name`, kept by its
     /// span.
-    fn keep_authored_parameter_type(&mut self, name: Span, ty: Type) {
+    pub(super) fn keep_authored_parameter_type(&mut self, name: Span, ty: Type) {
         let key = (name.file.0, name.start, name.end);
         let before = self.typed_ast.authored_parameter_types.insert(key, ty);
         self.kept.push(Kept::AuthoredParameterType(key, before));
@@ -1622,6 +1676,16 @@ impl Lowerer<'_, '_> {
             .span(self.root, self.token_start(name), name.end(self.ast))?;
         self.declared_values.insert(mangled.clone(), span);
         Ok(None)
+    }
+
+    /// Declares the global `mangled`, named at `name`, where the tree
+    /// declares no value of that name yet: whether it did.
+    pub(super) fn declare_global_name(
+        &mut self,
+        mangled: &MangledName,
+        name: Node,
+    ) -> Result<bool, CompilerFailure> {
+        Ok(self.declare_value(mangled, name)?.is_none())
     }
 
     /// The stop of a declaration of a name the tree already declares,
@@ -1902,7 +1966,7 @@ fn skip_hashbang(trivia: &str) -> &str {
 
 /// Where the return type of the function `declaration` is located: its
 /// annotation, or its name when the type is inferred.
-fn return_site(ast: &Ast, declaration: Node) -> Option<Node> {
+pub(super) fn return_site(ast: &Ast, declaration: Node) -> Option<Node> {
     present(declaration.type_(ast)).or_else(|| present(declaration.name(ast)))
 }
 
@@ -1961,7 +2025,7 @@ pub(super) fn present(node: Node) -> Option<Node> {
 
 /// Whether `parameter` is a name and a type: nothing optional, defaulted,
 /// rest, destructured or modified, and no `this`.
-fn parameter_is_lowerable(ast: &Ast, parameter: Node) -> bool {
+pub(super) fn parameter_is_lowerable(ast: &Ast, parameter: Node) -> bool {
     let name = parameter.name(ast);
     name.kind(ast) == SyntaxKind::Identifier
         && parameter.question_token(ast).is_nil()

@@ -421,7 +421,7 @@ impl Lowerer<'_, '_> {
     /// as: one for each element, and the array of the tuple's own rest
     /// element. A signature with type parameters is a generic function
     /// type (`Type::Function`'s `generics`, rows
-    /// `generic-function-expressions` and `generic-closures`: INT-021), and
+    /// `generic-function-expressions` and `generic-closures`: INT-038), and
     /// one with a `this` parameter, an assertion signature (CD-012,
     /// approved, not built) or a rest parameter of a type parameter's type
     /// has no form in the contract.
@@ -579,7 +579,7 @@ impl Lowerer<'_, '_> {
         Ok(Some(TypePredicate {
             parameter_index,
             asserted_type,
-            // An assertion signature (CD-012) is refused above: INT-021's.
+            // An assertion signature (CD-012) is refused above: INT-036's.
             kind: PredicateKind::Guard,
         }))
     }

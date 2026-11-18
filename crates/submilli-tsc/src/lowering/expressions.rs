@@ -13,7 +13,10 @@
 //! `conditions`'. Since INT-020 (D-274): every operator on the operands
 //! TypeScript takes, bigint and regular-expression literals, the comma
 //! and `void` (`EffectThen`); a template and `+` typed `string` are
-//! `strings`', the writes of a name `assignments`'.
+//! `strings`', the writes of a name `assignments`'. Arrow functions and
+//! function expressions are `closures`' (INT-021), and a call of an
+//! expression that is no name and no member calls the function it holds
+//! (`calls`).
 
 use submilli_front_end::narrowing::BindingId;
 use submilli_front_end::typed_ast::TypedExprKind;
@@ -216,24 +219,20 @@ impl Lowerer<'_, '_> {
                     {
                         Some("an optional chain".to_string())
                     } else {
-                        pending.extend(
-                            next.arguments(ast)
-                                .iter()
-                                .rev()
-                                .map(|argument| (argument, true)),
-                        );
+                        self.argument_operands(next, &mut pending)?;
                         pending.push((callee, false));
                         None
                     }
                 }
                 SyntaxKind::NewExpression => {
-                    pending.extend(
-                        next.arguments(ast)
-                            .iter()
-                            .rev()
-                            .map(|argument| (argument, true)),
-                    );
+                    self.argument_operands(next, &mut pending)?;
                     pending.push((next.expression(ast), false));
+                    None
+                }
+                // A closure an error is in, or of a function left out
+                // (`closures`): its header and its body.
+                SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression => {
+                    self.report_unlowered_in_closure(next)?;
                     None
                 }
                 kind => Some(super::kind_phrase(kind)),
@@ -242,6 +241,27 @@ impl Lowerer<'_, '_> {
                 self.report_unlowered(next, &construct)?;
             }
         }
+        Ok(())
+    }
+
+    /// The arguments of the call or `new` `node`, pushed on `pending` in
+    /// reverse, each walked as a value, but a closure that is an argument
+    /// of a call that matched no signature: the checker typed its body by
+    /// the candidate it picked for the failure (its parameters have no
+    /// settled types), so it is searched for its syntax alone. (A call of
+    /// a callee the checker could not resolve has no signature to fail:
+    /// its arguments are checked as written.)
+    fn argument_operands(&mut self, node: Node, pending: &mut Vec<(Node, bool)>) -> Step<()> {
+        let ast = self.ast;
+        let failed =
+            !self.is_error_typed(node.expression(ast)) && self.matched_no_signature(node)?;
+        pending.extend(node.arguments(ast).iter().rev().map(|argument| {
+            let closure = crate::ast::is_function_expression_or_arrow_function(
+                ast,
+                skip_parentheses(ast, argument),
+            );
+            (argument, !(failed && closure))
+        }));
         Ok(())
     }
 
@@ -539,6 +559,11 @@ impl Lowerer<'_, '_> {
             SyntaxKind::ElementAccessExpression => self.lower_element_access(node)?,
             SyntaxKind::ObjectLiteralExpression => self.lower_object_literal(node)?,
             SyntaxKind::ArrayLiteralExpression => self.lower_array_literal(node)?,
+            // A closure's side tables are keyed by its expression
+            // (`closures`).
+            SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression => {
+                return self.lower_closure_expression(node);
+            }
             _ => return Err(self.refuse_syntax_kind(node)),
         };
         let id = self.push_expr(kind, span, ty.clone())?;
@@ -569,11 +594,17 @@ impl Lowerer<'_, '_> {
             return Err(super::script::Stop::Refused);
         }
         let Some(binding) = self.binding(symbol).cloned() else {
+            // A variable a closure reads before its declaration is
+            // lowered (`closures`).
+            if let Some(binding) = self.forward_binding(node, symbol)? {
+                return Ok(binding);
+            }
             // A name of the global scope (INT-014), or a declaration the
             // subset has no binding for.
             let name = crate::sources::text_of(node.text(self.ast));
             return Err(self.refuse(node, &format!("the reference to `{name}`")));
         };
+        self.note_use_of(node, symbol, &binding)?;
         Ok(binding)
     }
 
@@ -644,7 +675,8 @@ impl Lowerer<'_, '_> {
             .typed_facts()
             .expression(node)
             .and_then(|facts| facts.symbol)?;
-        (!self.is_refused(symbol) && self.binding(symbol).is_none()).then_some(symbol)
+        (!self.is_refused(symbol) && self.binding(symbol).is_none() && !self.is_read_ahead(symbol))
+            .then_some(symbol)
     }
 
     /// `-`, `~`, `+` and `!` on a value of any type TypeScript takes
@@ -894,7 +926,9 @@ impl Lowerer<'_, '_> {
     /// (`calls`).
     fn lower_call(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
-        let callee = node.expression(ast);
+        // A callee in parentheses is the callee (`(f)(1)`, `(o.m)(1)`:
+        // JavaScript calls what the parentheses hold, with its receiver).
+        let callee = skip_parentheses(ast, node.expression(ast));
         if node.question_dot_token(ast).is_some() {
             return Err(self.refuse_syntax(node, "an optional call"));
         }
@@ -929,10 +963,16 @@ impl Lowerer<'_, '_> {
             .typed_facts()
             .expression(callee)
             .and_then(|facts| facts.symbol)
-            .and_then(|symbol| match self.binding(symbol) {
-                Some(Binding::Local(ty, _) | Binding::Global(_, ty)) => Some(ty.clone()),
+            .and_then(|symbol| match self.bound(symbol) {
+                Some(Binding::Local(ty, _) | Binding::Global(_, ty)) => Some(ty),
                 Some(Binding::Function(_)) | None => None,
             });
+        // A variable that holds a placeholder (its declaration's value
+        // has the checker's error, INT-026) has no value to call: that
+        // error covers the call.
+        if held == Some(Type::Error) {
+            return Err(Stop::Covered);
+        }
         // A variable holds what the checker reads at this call: its
         // declared type, or the one the checker narrowed it to.
         let held = match held {
@@ -961,7 +1001,7 @@ impl Lowerer<'_, '_> {
         };
         // A call of a function value whose type has an optional or a rest
         // parameter binds its arguments as a call into the global scope
-        // does (omitted ones, the rest's array): INT-021's. The callee's
+        // does (omitted ones, the rest's array): INT-037's. The callee's
         // type is the one TypeScript reads it as (an alias's label is the
         // function type it names).
         let Type::Function {
@@ -999,7 +1039,7 @@ impl Lowerer<'_, '_> {
                 type_predicate: None,
             },
             // A value of a generic function type is not called yet
-            // (INT-021): no type arguments.
+            // (INT-038): no type arguments.
             Callee::Value(callee) => TypedExprKind::CallClosure {
                 callee,
                 args,

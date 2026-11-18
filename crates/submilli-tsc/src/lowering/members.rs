@@ -200,7 +200,7 @@ impl<'l> Lowerer<'l, '_> {
                 owner,
                 kind: MemberKind::Property(_),
             }) => self.lower_interface_property(node, owner),
-            // A method is called, not read (INT-021 lowers a bound method).
+            // A method is called, not read (INT-039 lowers a bound method).
             Some(InterfaceMember {
                 kind: MemberKind::Method(..),
                 ..
@@ -269,6 +269,9 @@ impl<'l> Lowerer<'l, '_> {
             );
             return Err(self.refuse_with_note(node, &construct, note));
         }
+        // A closure's read of an enum of the script declared after it
+        // (`closures`).
+        self.read_enum_ahead(node, enum_symbol, &variant.name)?;
         // A defence: the checker resolved the member of this enum.
         let Some(value) = self.library.enum_value(entry, &variant.name) else {
             return Err(self.refuse_kind(node));
@@ -575,7 +578,7 @@ impl<'l> Lowerer<'l, '_> {
             // A call of a member of a branded primitive's other part
             // (`x.m()` of a `string & I`), which the primitive value does
             // not have: JavaScript's `TypeError`, a call of `undefined`
-            // (INT-021, I-184; its read is `undefined`, INT-033, I-170).
+            // (INT-036, I-184; its read is `undefined`, INT-033, I-170).
             NotOneInterface::Intersection if self.is_branded_receiver(node) => {
                 "a branded primitive's brand"
             }

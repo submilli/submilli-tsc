@@ -1279,17 +1279,10 @@ const GUARDS: [(&str, &str, &str); 43] = [
         "(g(), JSON).parse(\"1\")",
         "a call of a callee that is not a name",
     ),
-    (
-        "const x = (Math.floor)(1.5);\n",
-        "(Math.floor)(1.5)",
-        "a call of a callee that is not a name",
-    ),
-    // A method in parentheses is no value with a call signature.
-    (
-        "const t = (\"a\".trim)();\n",
-        "(\"a\".trim)()",
-        "a call of a callee that is not a name",
-    ),
+    // A callee in parentheses is the callee, called with its receiver
+    // (INT-021).
+    ("const x = (Math.floor)(1.5);\n", "", ""),
+    ("const t = (\"a\".trim)();\n", "", ""),
     // The types INT-005 lowers: an array and a union result, every
     // interface and class of the global scope, with its type arguments.
     ("const parts = \"a,b\".split(\",\");\n", "", ""),
@@ -1304,7 +1297,7 @@ const GUARDS: [(&str, &str, &str); 43] = [
     ),
     // The intrinsics: `JSON.stringify` with its replacer and indent.
     ("const s = JSON.stringify(1, null, 2);\n", "", ""),
-    // A value of a type parameter is called through its bound (INT-021):
+    // A value of a type parameter is called through its bound (INT-036):
     // the callee is a name.
     (
         "function first<T extends (n: number) => number>(f: T): number {\n  return f(1);\n}\n",
@@ -1313,8 +1306,8 @@ const GUARDS: [(&str, &str, &str); 43] = [
     ),
     (
         "function g(): number {\n  return 1;\n}\nconst x = (g)();\n",
-        "(g)()",
-        "a call of a callee that is not a name",
+        "",
+        "",
     ),
     // `?.` but a property read through a type parameter's bound.
     (
@@ -1407,11 +1400,12 @@ const GUARDS: [(&str, &str, &str); 43] = [
         "",
         "",
     ),
-    // A type parameter of a declaration the script does not lower.
+    // A type parameter of a declaration the script does not lower (a
+    // generic closure is INT-038's).
     (
         "function outer(): number {\n  function inner<T>(x: T): T {\n    return x;\n  }\n  return 1;\n}\n",
         "function inner<T>(x: T): T {\n    return x;\n  }",
-        "a `FunctionDeclaration`",
+        "a generic nested function",
     ),
     // A member of an interface read by an element access, as its property
     // access (INT-030; an element of a string lowers since INT-019).
@@ -3948,7 +3942,7 @@ fn a_member_of_a_union_of_interfaces_is_decided_by_the_value() {
             "an optional chain",
         ),
         // A call of a value of a union of callable types is by the
-        // signature of the type the value has at run time (INT-021).
+        // signature of the type the value has at run time (INT-036).
         (
             "function f(g: StringConstructor | ((s: string) => string)): string {\n  return g(\"x\");\n}\n",
             "a call of a value of the union type `StringConstructor | ((s: string) => string)`",
@@ -4197,7 +4191,7 @@ fn an_overloaded_methods_member_in_an_interfaces_test_is_every_signature() {
 fn an_inherited_assertion_signature_is_refused_by_its_methods_name() {
     // A script interface inherits a caller's `Check#check`, an assertion
     // signature: no method of the contract's interfaces holds one until
-    // INT-021 (CD-012), so the base is refused, naming the method.
+    // INT-036 (CD-012), so the base is refused, naming the method.
     let source = format!(
         "{IMPORT}interface D extends kit.Check {{}}\nfunction f(d: D): D {{\n  return d;\n}}\n"
     );
@@ -4337,7 +4331,7 @@ fn a_callers_signatures_are_apart_from_its_methods_of_their_names() {
     // Its runtime test: the call signature as `call`, the methods, and no
     // member for the property of a generic function type, the method that
     // takes one or the index signature of them, which the lowering does not
-    // write yet (INT-021), as a generic method has none.
+    // write yet (INT-038), as a generic method has none.
     let fn_ref = Type::InterfaceRef {
         mangled: submilli_front_end::mangle::package_symbol("@acme/sig", "Fn"),
         package: submilli_front_end::Package("@acme/sig".to_string()),
@@ -4404,7 +4398,7 @@ fn a_call_of_flat_is_a_call_of_a_generic_method_since_the_repin() {
     // FlatArray<A, D>[]` since SUB-2203 (INT-029's re-pin, D-240), where it
     // declared `flat(depth?: number): T[]`: a call of it is a call of a
     // generic method of the global scope, which the lowering does not
-    // write yet (INT-021). It lowered as a plain method before the re-pin.
+    // write yet (INT-036). It lowered as a plain method before the re-pin.
     for source in [
         "function f(xs: readonly number[][]): number[] {\n  return xs.flat();\n}\n",
         "function f(xs: number[][]): number[] {\n  return xs.flat(1);\n}\n",

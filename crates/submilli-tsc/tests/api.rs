@@ -277,13 +277,10 @@ fn syntax_errors_are_the_parses_and_are_reported_once() {
 fn the_message_chain_becomes_help_and_related_information_becomes_notes() {
     let source = "const f: (x: number) => void = (x: string) => {};";
     let checked = typecheck_checked(source, FILE).unwrap();
-    // The arrow function waits for INT-021: its error beside (INT-026).
+    // The arrow function, which no error is in, lowers (INT-021): the
+    // checker's error alone.
     assert_eq!(
-        checked[1].message,
-        "this compiler cannot lower an `ArrowFunction` to the runtime's typed AST yet"
-    );
-    assert_eq!(
-        checked[..1],
+        checked,
         [error(
             span_at(FILE, source, "f:", 1),
             "Type '(x: string) => void' is not assignable to type '(x: number) => void'.",

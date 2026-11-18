@@ -430,7 +430,7 @@ fn a_write_by_a_key_that_may_name_a_member_chooses_the_write_by_the_keys_name() 
 
 #[test]
 fn a_write_by_a_key_that_names_a_method_waits_for_its_row() {
-    // A method of the script's interface written by name is INT-021's
+    // A method of the script's interface written by name is INT-039's
     // (D-246), as `=` of it is; one of the global scope's is written by
     // name, as `=` writes it.
     assert_eq!(
@@ -464,7 +464,7 @@ fn a_write_whose_value_reads_its_own_target_holds_each_receiver_once() {
 
 #[test]
 fn an_update_of_a_type_parameters_value_waits_for_its_row() {
-    // Arithmetic on a type parameter's value is INT-021's (I-193), as
+    // Arithmetic on a type parameter's value is INT-036's (I-193), as
     // `+=` of one is: prefix and postfix of a member, prefix of a name (a
     // name's postfix update is the contract's `PostfixUnary`, INT-020).
     for (update, operator) in [("o.n++", "++"), ("--o.n", "--"), ("++x", "++")] {
@@ -488,7 +488,7 @@ fn an_update_of_a_type_parameters_value_waits_for_its_row() {
         )]
     );
     // A type parameter's value whose bound may be a number or a bigint
-    // (TypeScript types the update `bigint`, `getUnaryResultType`): INT-021's
+    // (TypeScript types the update `bigint`, `getUnaryResultType`): INT-036's
     // too.
     assert_eq!(
         messages("function f<T extends number | bigint>(x: T, o: { v: T }): void { ++x; o.v++; }"),

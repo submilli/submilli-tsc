@@ -754,7 +754,7 @@ fn a_base_the_contract_does_not_hold_is_refused_at_it() {
             "the construct signature that the interface `Made` inherits",
         ),
         // The global scope's `Array#flat` has a `this` parameter (a
-        // function type with one is INT-021's): every interface that
+        // function type with one is INT-036's): every interface that
         // extends `Array<T>` or `ReadonlyArray<T>` is refused until then.
         (
             "interface A2 extends Array<number> {\n  readonly tag?: number;\n}\nfunction f(s: A2): void {}\n",
@@ -947,12 +947,46 @@ fn an_alias_of_an_alias_names_that_alias() {
 }
 
 #[test]
-fn a_type_declared_where_no_lowered_function_reaches_is_refused_with_it() {
-    // A nested function is lowered by no issue yet: the type it declares
-    // is refused with it, and is no internal failure.
-    let source = "function f(): number {\n  function g(): number {\n    type N = number;\n    const n: N = 1;\n    return n;\n  }\n  return 1;\n}\n";
+fn a_type_declared_in_a_closure_is_lifted_and_one_in_a_refused_function_is_refused_with_it() {
+    // A type that a nested function, an arrow function or a function
+    // expression declares is lifted as a block's is (INT-021).
+    let source = "function f(): number {\n  function g(): number {\n    type N = number;\n    const n: N = 1;\n    return n;\n  }\n  const h = (): number => {\n    type M = { m: number };\n    const m: M = { m: 2 };\n    return m.m;\n  };\n  const k = function (): number {\n    enum E {\n      A = 3,\n    }\n    return E.A;\n  };\n  return g() + h() + k();\n}\n";
+    let typed_ast = lowered(source);
+    let lifted: Vec<String> = typed_ast
+        .types
+        .iter()
+        .map(|declaration| match declaration {
+            TypedTypeDecl::Alias(alias) => alias.name.name.clone(),
+            TypedTypeDecl::NumberEnum(declared) => declared.name.name.clone(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    // Each under its block's key (`<Name>%<block start>`).
+    let names: Vec<&str> = lifted
+        .iter()
+        .filter_map(|name| name.split_once('%').map(|(name, _)| name))
+        .collect();
+    assert_eq!(names, ["N", "M", "E"], "{lifted:?}");
+    // A function the lowering refuses (a generic nested function,
+    // INT-038) is the one error: the type it declares is no second.
+    let source = "function f(): number {\n  function g<T>(x: T): number {\n    type N = number;\n    const n: N = 1;\n    return n;\n  }\n  return 1;\n}\n";
     let messages = refused(source);
-    assert_eq!(messages, [not_lowered("a `FunctionDeclaration`")]);
+    assert_eq!(messages, [not_lowered("a generic nested function")]);
+    // A type a class's method declares is refused with the class: no
+    // type of the tree.
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(
+        "class C {\n  m(): number {\n    type N = number;\n    const n: N = 1;\n    return n;\n  }\n}\nfunction f(): number {\n  return 1;\n}\n",
+        FILE,
+    );
+    assert!(!diagnostics.is_empty());
+    assert!(typed_ast.types.is_empty(), "{:#?}", typed_ast.types);
+    // And one that an object literal's method declares, with the method.
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(
+        "function f(): number {\n  const o = {\n    m(): number {\n      type N = number;\n      const n: N = 1;\n      return n;\n    },\n  };\n  return 1;\n}\n",
+        FILE,
+    );
+    assert!(!diagnostics.is_empty());
+    assert!(typed_ast.types.is_empty(), "{:#?}", typed_ast.types);
 }
 
 #[test]
@@ -2284,7 +2318,7 @@ fn an_interfaces_string_signature_reads_numbers_too_wherever_it_comes_from() {
 fn a_generic_call_signature_has_no_function_type_in_the_interfaces_test() {
     // A plain call signature is the test's `call` (SUB-1524), from the
     // checker's instance; a generic one has none, as a generic method has
-    // no member, until INT-021 writes generic function types (SUB-2137).
+    // no member, until INT-038 writes generic function types (SUB-2137).
     let source = "interface P {\n  (x: number): string;\n  n: number;\n}\ninterface G {\n  <T>(x: T): T;\n  n: number;\n}\nfunction f(p: P): P {\n  return p;\n}\nfunction h(g: G): G {\n  return g;\n}\n";
     let typed_ast = lowered(source);
     let p = interface_test(&typed_ast, &interface("P", Vec::new()));
@@ -2304,4 +2338,165 @@ fn a_generic_call_signature_has_no_function_type_in_the_interfaces_test() {
         panic!("{:#?}", interface_declaration(&typed_ast, "G"));
     };
     assert_eq!(generics.names, ["T"]);
+}
+
+#[test]
+fn a_second_declaration_of_a_name_that_does_not_merge_has_an_entry_of_its_own() {
+    // Two aliases of one name in one scope are two symbols (the pin's
+    // error, TS2300): each is a declaration of the tree under its own
+    // name, and a type names the one it means, with that one's type
+    // arguments. In a generic function, a closure, a nested function, an
+    // inner block and at the top level; an interface and an alias too.
+    for (source, keys) in [
+        (
+            "function make<T>(v: T): T[] {\n  type Box = { items: T[] };\n  type Box = { items: T[] };\n  const box: Box = { items: [v, v] };\n  return box.items;\n}\nfunction main(): number { return make(1).length; }",
+            2,
+        ),
+        (
+            "function make<T>(v: T): () => T[] {\n  return () => {\n    type Box = { items: T[] };\n    type Box = { items: T[] };\n    const box: Box = { items: [v, v] };\n    return box.items;\n  };\n}\nfunction main(): number { return make(1)().length; }",
+            2,
+        ),
+        (
+            "function make<T>(v: T): T[] {\n  function inner(): T[] {\n    type Box = { items: T[] };\n    type Box = { items: T[] };\n    const box: Box = { items: [v, v] };\n    return box.items;\n  }\n  return inner();\n}\nfunction main(): number { return make(1).length; }",
+            2,
+        ),
+        (
+            "function make<T>(v: T): T[] {\n  {\n    type Box = { items: T[] };\n    type Box = { items: T[] };\n    const box: Box = { items: [v, v] };\n    return box.items;\n  }\n}\nfunction main(): number { return make(1).length; }",
+            2,
+        ),
+        (
+            "function make<T>(v: T): T[] {\n  interface Box { items: T[] }\n  type Box = { items: T[] };\n  const box: Box = { items: [v, v] };\n  return box.items;\n}\nfunction main(): number { return make(1).length; }",
+            2,
+        ),
+        (
+            "type A = { x: number };\ntype A = { y: string };\nfunction main(): number { const a: A = { x: 1 }; return a.x; }",
+            2,
+        ),
+    ] {
+        let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
+        let found: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
+        assert_eq!(
+            found,
+            ["Duplicate identifier 'Box'.", "Duplicate identifier 'Box'."].map(|message| {
+                if source.starts_with("type A") {
+                    "Duplicate identifier 'A'."
+                } else {
+                    message
+                }
+            }),
+            "{source}"
+        );
+        let names: BTreeSet<&str> = typed_ast.types.iter().map(declaration_name).collect();
+        assert_eq!(names.len(), keys, "{source}\n{names:?}");
+        assert_eq!(typed_ast.types.len(), keys, "{source}");
+        assert!(
+            names.iter().any(|name| name.contains("%duplicate%")),
+            "{names:?}"
+        );
+    }
+    // Three of one name: each after the first has a name of its own.
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(
+        "function make<T>(v: T): T[] {\n  type Box = { items: T[] };\n  type Box = { items: T[] };\n  type Box = { items: T[] };\n  const box: Box = { items: [v, v] };\n  return box.items;\n}\nfunction main(): number { return make(1).length; }",
+        FILE,
+    );
+    let found: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(found, ["Duplicate identifier 'Box'."; 3]);
+    let names: BTreeSet<&str> = typed_ast.types.iter().map(declaration_name).collect();
+    assert_eq!(names.len(), 3, "{names:?}");
+    // Declarations that merge stay one name (and are refused as before,
+    // each where it is).
+    assert_eq!(
+        refused(
+            "interface I { a: number }\ninterface I { b: number }\nfunction main(): number { return 0; }"
+        ),
+        [
+            not_lowered("the merged declarations of `I`"),
+            not_lowered("the merged declarations of `I`")
+        ]
+    );
+}
+
+#[test]
+fn the_types_of_branches_and_of_closures_are_found_in_source_order() {
+    // The tree's types are in the order of their declarations: the
+    // `if`'s before the `else`'s, and a statement's first closure's
+    // before its second's.
+    let typed_ast = lowered(
+        "function main(): number { if (true) { interface A { a: number } const x: A = { a: 1 }; return x.a; } else { interface B { b: number } const y: B = { b: 2 }; return y.b; } }",
+    );
+    let names: Vec<&str> = typed_ast.types.iter().map(declaration_name).collect();
+    assert_eq!(names.len(), 2);
+    assert!(
+        names[0].starts_with("A%") && names[1].starts_with("B%"),
+        "{names:?}"
+    );
+    let typed_ast = lowered(
+        "function main(): number { const fs = [(): number => { interface A { a: number } const x: A = { a: 1 }; return x.a; }, (): number => { interface B { b: number } const y: B = { b: 2 }; return y.b; }]; return fs[0]() + fs[1](); }",
+    );
+    let names: Vec<&str> = typed_ast.types.iter().map(declaration_name).collect();
+    assert_eq!(names.len(), 2);
+    assert!(
+        names[0].starts_with("A%") && names[1].starts_with("B%"),
+        "{names:?}"
+    );
+}
+
+#[test]
+fn the_types_a_closure_declares_are_found_where_the_lowering_walks() {
+    // In a closure that is another's expression body, and in one called
+    // where it is written.
+    lowered(
+        "function main(): number { const f = (): (() => number) => (): number => { type T = number; const t: T = 1; return t; }; const g = (): number => ((): number => { interface I { a: number } const i: I = { a: 2 }; return i.a; })(); return f()() + g(); }",
+    );
+    // Not in a parameter's default, which the lowering refuses with the
+    // closure (INT-037): the tree declares no type of it.
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(
+        "function main(): number { const f = (x = () => { type T = number; const t: T = 1; return t; }) => 1; return 0; }",
+        FILE,
+    );
+    assert!(!diagnostics.is_empty());
+    assert!(typed_ast.types.is_empty(), "{:#?}", typed_ast.types);
+    // Not in a class, refused with what it declares (INT-024): the top
+    // level's types of the same names are the tree's.
+    let (typed_ast, _) = typecheck_to_typed_ast(
+        "class C { static { type T = number; } f = () => { type U = number; return 1; }; }\ntype T = string; type U = string;\nfunction main(): number { return 0; }",
+        FILE,
+    );
+    let names: Vec<&str> = typed_ast.types.iter().map(declaration_name).collect();
+    assert_eq!(names, ["T", "U"]);
+    // Not in a class expression or an accessor, refused with what they
+    // declare.
+    for source in [
+        "function main(): number { const c = class { p = (): number => { enum E { A = 1 } return E.A; }; }; return 0; }",
+        "const o = { get a(): number { enum E { A = 1 } return E.A; } };\nfunction main(): number { return 0; }",
+        "const o = { set a(v: number) { enum E { A = 1 } } };\nfunction main(): number { return 0; }",
+    ] {
+        let (typed_ast, _) = typecheck_to_typed_ast(source, FILE);
+        assert!(
+            typed_ast.types.is_empty(),
+            "{source}\n{:#?}",
+            typed_ast.types
+        );
+    }
+    // Not in a function expression's parameter's default, and not in a
+    // type (a computed name of a type literal, the pin's TS1170).
+    for source in [
+        "function main(): number { const f = function (g = (): number => { type T = number; const t: T = 1; return t; }): number { return g(); }; return 0; }",
+        "function main(): number { const x: { [(() => { enum E { A } return \"a\"; })()]: number } = {}; return 0; }",
+    ] {
+        let (typed_ast, _) = typecheck_to_typed_ast(source, FILE);
+        assert!(
+            typed_ast.types.is_empty(),
+            "{source}\n{:#?}",
+            typed_ast.types
+        );
+    }
+    // Not in a namespace: the top level's types keep their names.
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(
+        "namespace N { export type T = number; export interface I { a: number } }\ntype T = string;\ninterface I { b: string }\nconst a: T = \"a\";\nconst b: I = { b: \"b\" };\nfunction main(): number { return a.length + b.b.length; }",
+        FILE,
+    );
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+    let names: Vec<&str> = typed_ast.types.iter().map(declaration_name).collect();
+    assert_eq!(names, ["T", "I"]);
 }

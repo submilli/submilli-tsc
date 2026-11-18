@@ -327,7 +327,7 @@ impl<'l> Lowerer<'l, '_> {
         instance: Option<TypeId>,
     ) -> Result<(Option<IndexSignature>, Vec<IndexSignature>), TypeLimit> {
         // A signature whose key or values hold a generic function type has
-        // none in the test, as a generic method has none (INT-021).
+        // none in the test, as a generic method has none (INT-038).
         let declared: Vec<&IndexSignature> =
             submilli_front_end::stored_index_signatures(index, more_indexes)
                 .filter(|signature| {
@@ -435,7 +435,7 @@ impl<'l> Lowerer<'l, '_> {
             // A generic method has no function type in the test (any of
             // its signatures generic, as upstream's `interface_full_form`
             // left it out before SUB-2137, which writes a generic function
-            // type: INT-021).
+            // type: INT-038).
             if !is_plain_method(sig) {
                 continue;
             }
@@ -455,7 +455,7 @@ impl<'l> Lowerer<'l, '_> {
         }
         for (name, property) in properties {
             // A property of a generic function type has none in the test
-            // either, as a generic method has none (INT-021).
+            // either, as a generic method has none (INT-038).
             if holds_generic_function(&property.ty) {
                 continue;
             }
@@ -475,7 +475,7 @@ impl<'l> Lowerer<'l, '_> {
             );
         }
         // A generic call signature has no function type in the test, as a
-        // generic method has none (INT-021 writes both).
+        // generic method has none (INT-038 writes both).
         let call = match call.as_ref().filter(|sig| is_plain_method(sig)) {
             Some(sig) => match instance_call.map(without_undefined) {
                 Some(function @ Type::Function { .. }) => Some(function),
@@ -1311,7 +1311,7 @@ fn is_plain_method(sig: &MethodSig) -> bool {
 
 /// Whether `ty` holds a function type of its own type parameters (SUB-2137),
 /// which the lowering does not write yet (rows `generic-function-expressions`
-/// and `generic-closures`, INT-021). Iterative.
+/// and `generic-closures`, INT-038). Iterative.
 fn holds_generic_function(ty: &Type) -> bool {
     submilli_front_end::type_size::any_node(
         ty,

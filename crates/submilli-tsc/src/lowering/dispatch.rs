@@ -635,7 +635,7 @@ impl<'l> Lowerer<'l, '_> {
             // object type's, the script's interface's), read as the plain
             // read reads it (`reads_by_name`); a type parameter's values
             // are its bound's. A function's or a class instance's member
-            // is no field (INT-021, INT-024).
+            // is no field (INT-039, INT-024).
             (None, _) if tag == Tag::Object => {
                 let holder = if self
                     .checker
@@ -1100,7 +1100,7 @@ impl<'l> Lowerer<'l, '_> {
                 (GroupCall::Field, None) => {
                     let field_ty = lowerer.group_member_type(node, &group.types, &name.name)?;
                     // A field of no one function type (a union of
-                    // function types) is called as INT-021 calls it.
+                    // function types) is called as INT-036 calls it.
                     let Type::Function { ret, .. } = field_ty.peel() else {
                         return Err(lowerer.refuse_property_call(node, &name.name));
                     };
@@ -1149,10 +1149,10 @@ impl<'l> Lowerer<'l, '_> {
     /// arguments (or their temporaries, `held`): `CallClosure`. JavaScript
     /// calls it with the receiver as `this`, which no function the
     /// lowering builds reads (`this` outside a class is refused; an object
-    /// literal's method is INT-021's, which passes it where it does). A
+    /// literal's method is INT-039's, which passes it where it does). A
     /// function type with an optional or a rest parameter binds its
-    /// arguments as INT-021 does; a generic one is called with its type
-    /// arguments (INT-021).
+    /// arguments as INT-037 does; a generic one is called with its type
+    /// arguments (INT-038).
     fn closure_call(
         &mut self,
         node: Node,
@@ -1202,7 +1202,8 @@ impl<'l> Lowerer<'l, '_> {
 
     /// The refusal of the call `node` of the property `name`, whose
     /// function type the lowering does not call yet (optional, rest or type
-    /// parameters, or a union of function types): INT-021's.
+    /// parameters, or a union of function types): INT-037's, INT-038's
+    /// and INT-036's.
     fn refuse_property_call(&mut self, node: Node, name: &str) -> super::script::Stop {
         let construct = format!(
             "a call of the property `{name}` of type `{}`",

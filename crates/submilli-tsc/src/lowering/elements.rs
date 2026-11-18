@@ -464,7 +464,7 @@ impl Lowerer<'_, '_> {
     /// receiver may hold reads in no way the lowering knows
     /// (`FieldRead::Unread`): a branded primitive's brand (`b.__brand`,
     /// which no value has at run time; row `intersections`), or, as the
-    /// union form, the member of an object type (INT-021, a method read as
+    /// union form, the member of an object type (INT-039, a method read as
     /// a value).
     pub(super) fn refuse_unread_field(&mut self, node: Node) -> super::script::Stop {
         let receiver = super::expressions::skip_parentheses(self.ast, node.expression(self.ast));
@@ -1067,7 +1067,7 @@ impl Lowerer<'_, '_> {
     /// mode, as JavaScript's). The checker has decided that the property
     /// is the receiver's and writable. A method of an interface the script
     /// declares, in any declaration of the property (a union's too), is
-    /// INT-021's, which writes it with its closures (D-246).
+    /// INT-039's, which writes it with its closures (D-246).
     pub(super) fn is_written_by_name(&mut self, member: SymbolId) -> bool {
         let declarations = self.checker.sym(member).declarations.clone();
         !declarations.iter().any(|declaration| {
@@ -1151,7 +1151,7 @@ impl Lowerer<'_, '_> {
             (Type::Intersection(_), peeled) if !matches!(peeled, Type::Intersection(_)) => {
                 "a branded primitive's brand"
             }
-            // `Function`'s members (INT-021, row `absent-globals`).
+            // `Function`'s members (INT-039, row `absent-globals`).
             (_, Type::Function { .. }) => "a function",
             // A class's instance of the global scope (INT-024).
             (_, Type::ClassRef { .. }) => "an instance of a class",

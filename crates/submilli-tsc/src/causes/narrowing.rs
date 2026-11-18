@@ -59,10 +59,12 @@ impl Scan<'_, '_> {
     /// control flow container (the script's top level for a read there);
     /// an assignment at the top level is no function's.
     ///
-    /// `narrowing-across-own-calls` (`Proposed`): such a read of a `let` of
-    /// the script's top level that only the reading function assigns,
+    /// `narrowing-across-own-calls` (`Proposed`): such a read of a `let`
+    /// that outlives a call of the reading function (one of the script's
+    /// top level, or, since INT-021, a local of a function around a
+    /// closure that reads it) that only the reading function assigns,
     /// where the reading function may call itself, directly, through the
-    /// script's functions or through a function value
+    /// script's functions and closures or through a function value
     /// (`calls_between_functions`): its own call may assign the variable between the
     /// test and the read, which O-127's rule, "a function other than the
     /// reading one", leaves out.
@@ -98,7 +100,7 @@ impl Scan<'_, '_> {
                     node,
                     format!("`{name}` is narrowed here and another function assigns it"),
                 )?;
-            } else if self.is_top_level(symbol) && reaches_itself(&calls, reading) {
+            } else if self.outlives_a_call_of(symbol, reading) && reaches_itself(&calls, reading) {
                 self.found(
                     Cause::NarrowingAcrossOwnCalls,
                     node,
@@ -112,14 +114,22 @@ impl Scan<'_, '_> {
     }
 
     /// The calls between the script's functions: for each function (or the
-    /// top level), the function declarations of the script its own calls
-    /// may run. A call of a name that resolves to such a declaration runs
-    /// it; a call of a value of the script (a parameter, a variable) may
-    /// run any function the script uses as a value; a call of the global
-    /// scope may run the script's functions passed to it (a callback).
+    /// top level), the function declarations and the closures (arrow
+    /// functions and function expressions, INT-021) of the script its own
+    /// calls may run. A call of a name that resolves to a declaration
+    /// runs it, and a call of a closure where it is written runs that
+    /// closure; a call of any other value of the script (a parameter, a
+    /// variable, an element, a call's result) may run any function the
+    /// script uses as a value, which every closure is; a call of the
+    /// global scope may run the script's functions passed to it (a
+    /// callback).
     fn calls_between_functions(&mut self) -> FxHashMap<Node, FxHashSet<Node>> {
         let in_script: FxHashSet<Node> = self.nodes.iter().copied().collect();
-        let mut used_as_values: FxHashSet<Node> = FxHashSet::default();
+        let mut used_as_values: FxHashSet<Node> = self
+            .of_kind(SyntaxKind::ArrowFunction)
+            .into_iter()
+            .chain(self.of_kind(SyntaxKind::FunctionExpression))
+            .collect();
         for node in self.of_kind(SyntaxKind::Identifier) {
             let Some(function) = self.function_named_by(node, &in_script) else {
                 continue;
@@ -135,7 +145,7 @@ impl Scan<'_, '_> {
         let mut calls: FxHashMap<Node, FxHashSet<Node>> = FxHashMap::default();
         for call in self.of_kind(SyntaxKind::CallExpression) {
             let caller = self.checker.get_control_flow_container(call);
-            let callee = call.expression(self.ast);
+            let callee = crate::ast::skip_parentheses(self.ast, call.expression(self.ast));
             let declaration = self
                 .recorded_symbol(callee)
                 .map(|symbol| self.checker.sym(symbol).value_declaration)
@@ -150,15 +160,29 @@ impl Scan<'_, '_> {
                 Some(declaration) if in_script.contains(&declaration) => {
                     used_as_values.iter().copied().collect()
                 }
-                _ => {
+                // A closure called where it is written.
+                None if crate::ast::is_function_expression_or_arrow_function(self.ast, callee) => {
+                    vec![callee]
+                }
+                // A value no declaration stands behind (an element, a
+                // call's result, a member an index signature gives).
+                None => used_as_values.iter().copied().collect(),
+                // A function or a method of the global scope.
+                Some(_) => {
                     // A callback: a function declaration passed by its name
-                    // runs that one; a value of the script passed (a
-                    // variable, a parameter) may run any function the
-                    // script uses as a value.
+                    // or a closure written as the argument runs that one;
+                    // a value of the script passed (a variable, a
+                    // parameter) may run any function the script uses as
+                    // a value.
                     let mut runs = Vec::new();
                     for argument in call.arguments(self.ast).iter() {
+                        let argument = crate::ast::skip_parentheses(self.ast, argument);
                         if let Some(function) = self.function_named_by(argument, &in_script) {
                             runs.push(function);
+                        } else if crate::ast::is_function_expression_or_arrow_function(
+                            self.ast, argument,
+                        ) {
+                            runs.push(argument);
                         } else if self.names_a_value_of_the_script(argument, &in_script) {
                             runs.extend(used_as_values.iter().copied());
                         }
@@ -196,15 +220,12 @@ impl Scan<'_, '_> {
             .then_some(declaration)
     }
 
-    /// Whether `symbol` is declared at the script's top level.
-    fn is_top_level(&mut self, symbol: SymbolId) -> bool {
+    /// Whether the variable `symbol` outlives a call of the function
+    /// `reading` that reads it: it is declared outside that function (at
+    /// the script's top level, or in a function around a closure).
+    fn outlives_a_call_of(&mut self, symbol: SymbolId, reading: Node) -> bool {
         let declaration = self.checker.sym(symbol).value_declaration;
-        declaration.is_some()
-            && self
-                .checker
-                .get_control_flow_container(declaration)
-                .kind(self.ast)
-                == SyntaxKind::SourceFile
+        declaration.is_some() && self.checker.get_control_flow_container(declaration) != reading
     }
 
     /// `coalesce-condition-narrowing` (O-128): a read the checker narrowed,

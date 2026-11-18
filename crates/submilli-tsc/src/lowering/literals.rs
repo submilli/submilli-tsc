@@ -36,7 +36,7 @@
 //! `Spread` element; of a tuple type it is a `TupleLiteral` of its
 //! elements' types, or with a spread of a tuple an `ArrayLiteral` whose
 //! element type is `unknown`, of the tuple type (upstream's form). A
-//! method or an accessor of an object literal is INT-021's and PRF-001's
+//! method or an accessor of an object literal is INT-039's and PRF-001's
 //! (row `object-literal-accessors`); a hole in an array literal is row
 //! `array-holes` (PRF-001).
 
@@ -315,7 +315,7 @@ impl Lowerer<'_, '_> {
 
     /// Runs `step` `levels` levels of the tree below where the walk is,
     /// each entered at `node`.
-    fn below<T>(
+    pub(super) fn below<T>(
         &mut self,
         node: Node,
         levels: u32,
