@@ -1301,8 +1301,8 @@ const GUARDS: [(&str, &str, &str); 43] = [
     // the callee is a name.
     (
         "function first<T extends (n: number) => number>(f: T): number {\n  return f(1);\n}\n",
-        "f(1)",
-        "a call of a value of type `T`",
+        "",
+        "",
     ),
     (
         "function g(): number {\n  return 1;\n}\nconst x = (g)();\n",
@@ -3969,12 +3969,8 @@ fn a_member_of_a_union_of_interfaces_is_decided_by_the_value() {
             "function f<T extends string | undefined>(x: T): number | undefined {\n  return x?.length;\n}\n",
             "an optional chain",
         ),
-        // A call of a value of a union of callable types is by the
-        // signature of the type the value has at run time (INT-042).
-        (
-            "function f(g: StringConstructor | ((s: string) => string)): string {\n  return g(\"x\");\n}\n",
-            "a call of a value of the union type `StringConstructor | ((s: string) => string)`",
-        ),
+        // (A call of a value of a union of callable types lowers since
+        // INT-042: `lowering_value_calls.rs`.)
     ] {
         let (tree, diagnostics) = SyntaxTree::parse(source, FILE).unwrap();
         assert_eq!(diagnostics, []);

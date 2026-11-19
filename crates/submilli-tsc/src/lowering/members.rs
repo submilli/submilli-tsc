@@ -611,10 +611,11 @@ impl<'l> Lowerer<'l, '_> {
     ) -> super::script::Stop {
         let of = match why {
             NotOneInterface::Union => "a union of types",
-            // A call of a member of a branded primitive's other part
-            // (`x.m()` of a `string & I`), which the primitive value does
-            // not have: JavaScript's `TypeError`, a call of `undefined`
-            // (INT-042, I-184; its read is `undefined`, INT-033, I-170).
+            // A member of a branded primitive's other part that the
+            // primitive value does not have, which no group reads (a
+            // required brand's read, row `brand-member`, D-271; a call of
+            // one is a call of `undefined`, INT-042, I-184, and its read
+            // where its type holds `undefined` is that, INT-033, I-170).
             NotOneInterface::Intersection if self.is_branded_receiver(node) => {
                 "a branded primitive's brand"
             }

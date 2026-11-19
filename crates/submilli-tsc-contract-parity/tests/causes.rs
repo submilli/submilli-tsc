@@ -71,7 +71,17 @@ const NAMED: &[(&str, &[&str])] = &[
     // (Its guards `defined` and `isPoint` are not the tests TypeScript
     // infers from their bodies; each tells the truth for the values the
     // script passes: it runs as JavaScript.)
-    ("guard-false-branch", &["356_type_guards.ts"]),
+    // (So is `isI` of the two scripts of a brand's method (INT-042), the
+    // only way the subset makes a branded value without `as`; it runs as
+    // JavaScript, its `TypeError`.)
+    (
+        "guard-false-branch",
+        &[
+            "356_type_guards.ts",
+            "371_call_of_a_brands_method.ts",
+            "372_call_of_a_brands_method_in_a_union.ts",
+        ],
+    ),
     // (Its `bounded<A extends unknown[]>(a: A)` flattens a receiver of a
     // type parameter's type, which a caller may give elements that hold
     // arrays at no array type; the script gives it `number[][]`: it runs

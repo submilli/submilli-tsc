@@ -463,33 +463,43 @@ fn a_write_whose_value_reads_its_own_target_holds_each_receiver_once() {
 }
 
 #[test]
-fn an_update_of_a_type_parameters_value_waits_for_its_row() {
-    // Arithmetic on a type parameter's value is INT-042's (I-193), as
-    // `+=` of one is: prefix and postfix of a member, prefix of a name (a
-    // name's postfix update is the contract's `PostfixUnary`, INT-020).
-    for (update, operator) in [("o.n++", "++"), ("--o.n", "--"), ("++x", "++")] {
-        assert_eq!(
-            messages(&format!(
-                "function f<T extends number>(o: {{ n: T }}, x: T): void {{ {update}; }}"
+fn an_update_of_a_type_parameters_value_reads_it_through_its_bound() {
+    // Arithmetic on a type parameter's value reads it through its bound
+    // (INT-042, I-193), as `+=` of one does: prefix and postfix of a
+    // member, prefix of a name (a name's postfix update is the contract's
+    // `PostfixUnary`, INT-020).
+    for update in ["o.n++", "--o.n", "++x"] {
+        let typed_ast = lowered(&format!(
+            "function f<T extends number>(o: {{ n: T }}, x: T): void {{ {update}; }}"
+        ));
+        assert!(
+            expressions(&typed_ast).iter().any(|e| matches!(
+                &e.kind,
+                TypedExprKind::Cast {
+                    target_ty: Type::Refined { .. },
+                    check: None,
+                    ..
+                }
             )),
-            [not_lowered(&format!(
-                "the operator `{operator}` on a value of type `T`"
-            ))],
             "{update}"
         );
     }
     lowered("function f<T extends number>(x: T): number { x++; return x; }");
-    // A value of a `bigint`, a `number` and a type parameter: the view of
-    // its numbers would hold the type parameter's value.
-    assert_eq!(
-        messages("function f<T extends number>(x: bigint | number | T): void { x++; }"),
-        [not_lowered(
-            "the operator `++` on a value of type `number | bigint | T`"
-        )]
-    );
+    // A value of a `bigint`, a `number` and a type parameter: its numbers'
+    // view reads the type parameter's value through its bound, `number`
+    // (I-193).
+    let typed_ast = lowered("function f<T extends number>(x: bigint | number | T): void { x++; }");
+    assert!(expressions(&typed_ast).iter().any(|e| matches!(
+        &e.kind,
+        TypedExprKind::Cast {
+            target_ty: Type::Number,
+            check: None,
+            ..
+        }
+    )));
     // A type parameter's value whose bound may be a number or a bigint
-    // (TypeScript types the update `bigint`, `getUnaryResultType`): INT-042's
-    // too.
+    // (TypeScript types the update `number`, `getUnaryResultType`, though
+    // the value may be a bigint): row `generic-update-kind`, `Proposed`.
     assert_eq!(
         messages("function f<T extends number | bigint>(x: T, o: { v: T }): void { ++x; o.v++; }"),
         [

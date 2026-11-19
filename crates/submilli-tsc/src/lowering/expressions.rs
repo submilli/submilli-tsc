@@ -23,7 +23,7 @@ use submilli_front_end::typed_ast::TypedExprKind;
 use submilli_front_end::{BinOp, ExprId, Ident, MangledName, Type, UnOp};
 
 use super::script::{Binding, Lowerer, Step, Stop};
-use crate::prelude::{LiteralValue, Node, SymbolId, SyntaxKind, TypeData};
+use crate::prelude::{LiteralValue, Node, SymbolId, SyntaxKind, TypeData, TypeFlags};
 use crate::scanner_util::token_to_string;
 use crate::sources::literal_text;
 
@@ -857,10 +857,26 @@ impl Lowerer<'_, '_> {
             return Err(self.refuse_syntax(node, &construct));
         };
         let (left, right) = (node.left(ast), node.right(ast));
-        let (lhs, left_ty) = self.lower_expression(left)?;
-        let (rhs, right_ty) = self.lower_expression(right)?;
-        let left_ty = self.read_type(left, left_ty)?;
-        let right_ty = self.read_type(right, right_ty)?;
+        // A relational comparison reads a type parameter's value through
+        // its bound too (`t < 2` of a `T extends number`, I-193).
+        let relational = matches!(op, BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge);
+        let ((lhs, left_ty), (rhs, right_ty)) = match operands {
+            Operands::Any if relational => (
+                self.lower_viewed_operand(left)?,
+                self.lower_viewed_operand(right)?,
+            ),
+            Operands::Numbers => (
+                self.lower_viewed_operand(left)?,
+                self.lower_viewed_operand(right)?,
+            ),
+            Operands::Any => {
+                let left = self.lower_expression(left)?;
+                let left_ty = self.read_type(node.left(ast), left.1)?;
+                let right = self.lower_expression(right)?;
+                let right_ty = self.read_type(node.right(ast), right.1)?;
+                ((left.0, left_ty), (right.0, right_ty))
+            }
+        };
         let both = |base: &Type| is_operand_of(&left_ty, base) && is_operand_of(&right_ty, base);
         let admitted = match operands {
             // A `+` the checker did not type `string` with a string operand
@@ -889,6 +905,87 @@ impl Lowerer<'_, '_> {
         }
         let ty = self.recorded_type(node)?;
         Ok((TypedExprKind::Binary { op, lhs, rhs }, ty))
+    }
+
+    /// An operand `node` of an arithmetic, bitwise or relational operator
+    /// or of a concatenation, lowered, with the type the operator reads it
+    /// as: a value of a type parameter
+    /// (or of a generic intersection whose values are a primitive's) is
+    /// viewed through its bound, as TypeScript reads such an operand by
+    /// its constraint (`checkBinaryLikeExpression`; I-193, INT-042), and
+    /// read as the bound; any other is read as its type.
+    pub(super) fn lower_viewed_operand(&mut self, node: Node) -> Step<(ExprId, Type)> {
+        // (The checker records the parentheses' type as their operand's,
+        // and `lower_receiver` skips them.)
+        if self.generic_operand(node).is_some() {
+            // (Read as the bound: `operand_reading` peels the refinement.)
+            let (viewed, viewed_ty) = self.lower_receiver(node)?;
+            return Ok((viewed, self.read_type(node, viewed_ty)?));
+        }
+        let (value, ty) = self.lower_expression(node)?;
+        Ok((value, self.read_type(node, ty)?))
+    }
+
+    /// The read of `temporary`, which holds the value of `node`, as an
+    /// operand of an arithmetic operator ([`Self::lower_viewed_operand`]):
+    /// viewed through its bound where `node` is a type parameter's value
+    /// (the view a level above the read), with the type the operator reads
+    /// it as.
+    pub(super) fn read_viewed_temporary(
+        &mut self,
+        node: Node,
+        temporary: &super::dispatch::Temporary,
+        span: submilli_front_end::Span,
+    ) -> Step<(ExprId, Type)> {
+        let operand = skip_parentheses(self.ast, node);
+        let Some(parameter) = self.generic_operand(operand) else {
+            let read = self.read_temporary(span, temporary)?;
+            return Ok((read, self.read_type(operand, temporary.ty.clone())?));
+        };
+        self.enter(operand)?;
+        let read = self.read_temporary(span, temporary);
+        self.leave();
+        let refined = self.refined_by_bound(operand, parameter, temporary.ty.clone())?;
+        let cast = self.push_expr(
+            TypedExprKind::Cast {
+                value: read?,
+                target_ty: refined.clone(),
+                check: None,
+            },
+            span,
+            refined.clone(),
+        )?;
+        Ok((cast, self.read_type(operand, refined)?))
+    }
+
+    /// The checker's type of `operand` where it is a type parameter's
+    /// value, or a generic intersection's whose values are a primitive's,
+    /// with a bound that is no type parameter: what an operator reads
+    /// through its bound. (A value of no bound has nothing to read: the
+    /// pin rejects the operator on it, TS2362, and the lowering refuses it
+    /// by the operator.)
+    fn generic_operand(&mut self, operand: Node) -> Option<crate::prelude::TypeId> {
+        let recorded = self
+            .checker
+            .typed_facts()
+            .expression(operand)
+            .map(|facts| facts.ty)?;
+        let parameter = self
+            .checker
+            .ty(recorded)
+            .flags
+            .intersects(TypeFlags::TYPE_PARAMETER);
+        if !parameter && !self.is_primitive_generic_intersection(operand) {
+            return None;
+        }
+        let bound = self.checker.get_base_constraint_of_type(recorded);
+        let bounded = !bound.is_nil()
+            && !self
+                .checker
+                .ty(bound)
+                .flags
+                .intersects(TypeFlags::TYPE_PARAMETER);
+        bounded.then_some(recorded)
     }
 
     /// `k in o` (INT-030): whether the value `o` has the property the key
@@ -937,18 +1034,29 @@ impl Lowerer<'_, '_> {
         match callee.kind(ast) {
             SyntaxKind::Identifier => {}
             SyntaxKind::PropertyAccessExpression => return self.lower_member_call(node, callee),
+            // A member named by a literal key is called as its property
+            // access is (`s["toUpperCase"]()`, INT-042).
+            SyntaxKind::ElementAccessExpression if self.names_member_by_key(callee) => {
+                return self.lower_member_call(node, callee);
+            }
             // A method under non-null assertions is the method (`o.m!()`,
             // an optional method TypeScript is told is present):
             // JavaScript calls it with its receiver, and the call of an
             // absent one throws the `TypeError` the assertion would
-            // (O-42). Any other value under one is called as it is read.
+            // (O-42). So are the methods a receiver's values decide, each
+            // of which its values have (`v.toString!()` of a `string |
+            // number`, INT-042). Any other value under one is called as it
+            // is read.
             SyntaxKind::NonNullExpression => {
                 let mut member = callee;
                 while member.kind(ast) == SyntaxKind::NonNullExpression {
                     member = skip_parentheses(ast, member.expression(ast));
                 }
-                if member.kind(ast) == SyntaxKind::PropertyAccessExpression
-                    && self.names_interface_method(member)
+                let named = member.kind(ast) == SyntaxKind::PropertyAccessExpression
+                    || (member.kind(ast) == SyntaxKind::ElementAccessExpression
+                        && self.names_member_by_key(member));
+                if named
+                    && (self.names_interface_method(member) || self.groups_call_methods(member))
                 {
                     return self.lower_member_call(node, member);
                 }

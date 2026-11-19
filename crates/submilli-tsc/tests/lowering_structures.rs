@@ -1180,16 +1180,15 @@ fn a_literal_key_that_names_a_number_is_its_index_in_a_path() {
 
 #[test]
 fn a_new_of_a_value_of_a_union_type_is_refused() {
-    // The checker's union signature carries the first member's
-    // declaration; the value's own constructor is the run time's
-    // (INT-042).
+    // The value's own constructor is the run time's, which no node of the
+    // contract constructs by (CD-015, INT-043; `lowering_value_calls.rs`).
     let messages = messages(
         "function make(c: typeof TextEncoder | typeof TextDecoder): number { const v = new c(); return 0; }\n\
          function main(): number { return make(TextEncoder); }",
     );
     assert_eq!(messages.len(), 1, "{messages:?}");
     assert!(
-        messages[0].contains("a `new` of a value of type"),
+        messages[0].contains("a `new` of a value of the union type"),
         "{messages:?}"
     );
 }
@@ -1852,13 +1851,10 @@ fn a_primitive_that_has_no_such_property_reads_undefined() {
         .filter(|k| matches!(k, TypedExprKind::Cast { check: None, .. }))
         .count();
     assert_eq!(views, 3);
-    assert_eq!(
-        messages(
-            "type O = { toUpperCase: (() => string) | (() => number) };\nfunction f(x: string | O): string | number { return x.toUpperCase(); }\nfunction main(): number { return 0; }"
-        ),
-        [not_lowered(
-            "a call of the property `toUpperCase` of type `(() => string) | (() => string) | (() => number)`"
-        )]
+    // The objects' union of function types is called through its union
+    // signature (INT-042, `lowering_value_calls.rs`).
+    lowered(
+        "type O = { toUpperCase: (() => string) | (() => number) };\nfunction f(x: string | O): string | number { return x.toUpperCase(); }\nfunction main(): number { return 0; }",
     );
 }
 

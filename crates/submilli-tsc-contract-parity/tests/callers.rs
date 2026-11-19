@@ -128,6 +128,21 @@ fn kit() -> contract::PackageDeclaration {
             "sizeOf",
             function(vec![contract::Param::new("s", reference("Sized"))]),
         ),
+        // A constant of a function type (I-122).
+        value(
+            "fnc",
+            contract::ValueKind::Const {
+                ty: contract::Type::Function {
+                    generics: contract::GenericParameters::default(),
+                    params: vec![contract::Type::Number],
+                    optional: 0,
+                    ret: Box::new(contract::Type::Number),
+                    predicate: None,
+                    has_rest: false,
+                },
+                doc: None,
+            },
+        ),
     ] {
         declaration.values.insert(symbol.name.clone(), symbol);
     }
@@ -155,6 +170,10 @@ fn a_value_moves_to_a_place_of_an_interface_it_has_the_members_of() {
             "function id<T>(x: T): T {\n  return x;\n}\nconst l = id<kit.Leveled>(kit.tool);",
             "function widen<U, T extends U>(x: T): U {\n  return x;\n}\nconst l = widen<kit.Leveled, kit.Tool>(kit.tool);",
             "function level<T extends kit.Leveled>(x: T): number {\n  return x.level;\n}\nconst n = level(kit.tool);",
+            // A constant of a function type, called through the namespace's
+            // member (I-122) and through its name, and read as a value.
+            "const n = kit.fnc(1);",
+            "const g = kit.fnc;\nconst n = g(2);",
         ] {
             let source = format!(
                 "import * as kit from \"@acme/kit\";\n{statements}\nfunction main(): number {{\n  return 0;\n}}\n"

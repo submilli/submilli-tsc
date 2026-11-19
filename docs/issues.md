@@ -1630,20 +1630,6 @@ fixes an entry removes it in the same change. IDs are never reused.
   symbol's alias instantiation cache), so that `Q<T[]>` inside `Q<T>` is
   the back-edge `AliasRef Q [T[]]`, as for an alias the checker keeps.
 
-## I-122 — A call of a package's constant of a function type through its member is refused
-
-- Repro: a caller's package with `const fnc: (arg0: number) => number`,
-  and `import * as kit from "@acme/kit"; const n = kit.fnc(1);` (found
-  by the INT-005 review, round 8, 2026-11-12).
-- Observed: STC0025 "a call of a value of type `(arg0: number) => number`"
-  (`calls.rs`, `lower_value_call`, the base's since INT-014: its comment
-  names a value of a type parameter called through its bound, and the
-  path takes any value of the global scope that is no function
-  declaration). `const g = kit.fnc; g(1)` lowers and loads.
-- Pin behavior: accepted.
-- Owner: INT-042 (D-290; INT-036 by D-280, INT-021 by D-227, INT-006 before) (a call of a value read from a member: `CallClosure` of
-  the `GlobalRef`); a planned refusal until then (row `not-lowered`).
-
 ## I-126 — Settling synthesized aliases is quadratic in their number
 
 - Program: a script of `n` aliases `type Ti = { a: Partial<Ti> | null;
@@ -2166,15 +2152,22 @@ fixes an entry removes it in the same change. IDs are never reused.
   ```
 - JavaScript: `true`. The pin: no error.
 - Observed: the lowering gives a tree its validator accepts; upstream's
-  back end at `3f7ba121` refuses it in codegen ("value representation
+  back end at `00c48549` refuses it in codegen ("value representation
   does not fit the recorded slot"). `String((a ?? c))` under the same
   narrowing runs.
-- Not yet traced: whether the tree's recorded type of `a && c` (`T`
-  narrowed to `boolean`, `false`-ish with a `number`) is the lowering's
-  or the back end's fault. Owner: INT-042 (values of a type parameter; D-290, was INT-036 by D-280 and INT-021),
-  which traces it and, if the tree is right, records it as an upstream
-  defect (D-190); the fuzz's gate seed does not meet it.
-
+- Traced by INT-042 (2026-11-19): the tree is TypeScript's. The pin, and
+  `tsc` 6.0, type `a && c` as `number`: `a` is `(T & false) | (T & true)`,
+  and `getDefinitelyFalsyPartOfType` gives `never` for an intersection, so
+  `a`'s `false` is left out of the result, which JavaScript gives where `a`
+  is false. This is row `and-falsy-operand`'s cause (an intersection with a
+  primitive on the left of `&&`), decided by the operator as O-129 (D-232):
+  such an `&&` has the union of both operands' types, which PRF-003 builds
+  as an intervention. The back end's refusal is no upstream defect: the
+  tree states a `number` where the value may be `false`. (No `tests/causes/`
+  program holds it: a script the back end rejects is never a cause's.)
+- Owner: PRF-003 (row `and-falsy-operand`, O-129), whose typing gives `a &&
+  c` the union `number | (T & false) | (T & true)`; if the back end then
+  fails on the tree, that is an upstream defect (D-190).
 ## I-159 — Upstream note: `in` on a `Uint8Array` throws
 
 - Program: `const u = new Uint8Array(2); 1 in u` (also `"length" in u`,
@@ -2424,7 +2417,8 @@ INT-030.
   decision (§7, `Proposed`; PRF-005 builds the decided rule, D-271), and
   so is such a member named by a key that may name a member (`x[k]`, `k:
   "length" | "__brand"`: "the member `__brand` of `x` read by a key"). A
-  call of the brand's method is I-184's (INT-042). (A type parameter's
+  call of the brand's method lowers since INT-042: JavaScript's call of
+  `undefined`, its `TypeError`. (A type parameter's
   value of such a bound read by a key goes the generic route, by the
   key's name, typed TypeScript's way, `number | "id"`, the base's tree:
   the same question of the row; no program of the subset makes such a
@@ -2588,17 +2582,6 @@ INT-030.
   `tests/lowering/297_match_array_element_through_a_bound.ts`, in the
   ledger.
 
-## I-184 — A call of a branded primitive's brand's method
-
-- Program: `interface I { m(): number } function f(x: string & I): number
-  { return x.m(); }` (found by INT-030's review, round 4; INT-033 lowers
-  the brand's read).
-- TypeScript: accepted; JavaScript throws `TypeError` (`x.m` is
-  `undefined`, which is called).
-- Ours: STC0025 "the member `x.m` of a branded primitive's brand".
-- Owner: INT-042 (D-290; was INT-036 by D-280, INT-021) (calls of values: a call of `undefined` is its
-  `TypeError`).
-
 ## I-185 — A key of no literals where another part reads names through an index signature
 
 - Program: `function at(x: number[] & { [k: string]: number }, k:
@@ -2619,22 +2602,6 @@ INT-030.
   test of a value's interface), with a `Proposed` row for the method's
   type if its lowering reads one.
 
-## I-186 — A method call through a generic intersection's interface constraint
-
-- Program: `interface M { m(): number } function f<T extends M>(x: T & {
-  e?: number }): number { return x.m(); }` (found by INT-033's behavior
-  review, round 1, 2026-11-17; the base refuses it the same way).
-- TypeScript: accepted; JavaScript calls the object's method.
-- Ours: STC0025 "the member `x.m` of an intersection of types". The
-  constraint `M & { e?: number }` lowers to one object type (O-50), whose
-  method is a field: the call needs the field's function read through the
-  value's view as its constraint, which the dispatch's held callee (read
-  on the group's view, no constraint's) does not have. A read of the
-  constraint's field lowers (INT-033, `Reading::ConstraintField`), as do
-  the non-generic `M & { e?: number }` and a plain `T extends M`.
-- Owner: INT-042 (D-290; was INT-036 by D-280, INT-021) (calls of the functions fields hold, and of a generic
-  value's members).
-
 ## I-187 — An element of a union whose group holds a generic intersection beside other values
 
 - Program: `function u<T extends number[]>(x: (T & { e?: number }) |
@@ -2649,6 +2616,11 @@ INT-030.
   values of the group the one view of the group would refine a type
   parameter's refinement and an array together, which no view the
   validator admits says.
+- The call form (found by INT-042, 2026-11-19), `x.m()` of a `(T & { e?:
+  number }) | { m: () => number }` (`T extends M`, `M`'s method `m`),
+  lowers since INT-042's review round 3: the objects read the function the
+  field holds two ways (through the constraint's view, and by name), which
+  a call merges to by name, as a read does.
 - Owner: INT-024 (the run-time test of a value's interface, by which a
   group's values are told apart and each viewed as its own), or a view of
   such a group the validator admits.
@@ -2735,32 +2707,6 @@ INT-030.
   (§12); parity script `tests/lowering/321_template_of_a_template_literal_type.ts`,
   in the ledger. The fuzz generator's templates sit in `String(…)`, where
   they have no literal context.
-
-## I-193 — Arithmetic on a type parameter's value
-
-- Programs: `function f<T extends number>(t: T): number { return t * 2; }`,
-  `function b<T extends bigint>(t: T): bigint { return t + 1n; }`,
-  `function c<T extends number>(t: T): number { let n = 1; n += t; return
-  n; }` (found by INT-020's behavior review, round 2, 2026-11-17; the base
-  refuses the first the same way).
-- TypeScript: accepted, of type `number` (`bigint`), the operands read
-  through their constraints (`checkBinaryLikeExpression`); JavaScript `6`,
-  `3n`, `2`.
-- Ours: STC0025 "the operator `*` on `T` and `2`" (and `+`, `+=`). A
-  lowering by the checker's result type (`Binary` of the value as it is)
-  was tried in review: the back end loads only a shift of such a value
-  (`t << 2`); the others need the value viewed through its bound, as a
-  member read through a bound is (`refined_by_bound`), which the
-  validator admits for a receiver only. A name's postfix `++`/`--` of
-  such a value (the contract's `PostfixUnary`) and unary `-` lower and
-  run; a name's prefix update of one, which INT-020 lowered as `x = x +
-  1`, gives a module the back end does not load (`++x;` and `const y =
-  ++x;` of a `T extends number`: `type mismatch: expected f64, found (ref
-  null $type)`, INT-034's probes), the same class: since INT-034 (D-277)
-  it is refused with "the operator `++` on a value of type `T`", as is an
-  update of a property's or an element's such value (`o.n++`, `--xs[0]`).
-- Owner: INT-042 (D-290; was INT-036 by D-280, INT-021) (generic functions' bodies and values: the view of a type
-  parameter's value as its bound where an operator takes it).
 
 ## I-194 — Upstream note: a host setter's value that an element read gave
 
@@ -3137,21 +3083,6 @@ INT-030.
 - Owner: INT-024 (the elements an interface's values read in two ways,
   with I-168); its plan row names it.
 
-## I-208 — An optional method under `!` on an optional chain is refused by the union call's phrase
-
-- Program: `interface Shape { area?(): number } function c(s: Shape |
-  undefined): number { return s?.area!() ?? 0; }` (found by INT-036's
-  review, round 2, 2026-11-18).
-- TypeScript: accepts it; JavaScript calls `area` where `s` is an object.
-- Ours: STC0025 "a call of a value of the union type `(() => number) |
-  undefined`" (INT-042's phrase), where the same call of a receiver that
-  is no optional chain is the method's call and `s?.area()` is "an
-  optional chain" (INT-023). The base takes the same route (the callee
-  under `!` is called as its value is read, `lower_value_call`): not
-  INT-036's change.
-- Owner: INT-023 (optional chains: a method call inside one, with `!`
-  around its callee).
-
 ## I-209 — TypeScript's `FlatArray<A, -1>` is the array, not its element
 
 - Program: `const xs: number[][] = [[1, 2], [3]]; const ys: number[][][] =
@@ -3190,3 +3121,137 @@ INT-030.
 - Records: row `flat-static-type` (§7, `Proposed`, D-293, D-294), its
   detector and programs.
 - Owner: PRF-007, once the operator decides the row.
+
+## I-211 — A method under `!` whose values read it as a method and as an optional field is refused
+
+- Program: `function f(x: number | { toFixed?: (n: number) => string }):
+  string { return x.toFixed!(1); }` (found by INT-042, 2026-11-19).
+- TypeScript: accepted (the assertion takes `undefined` out of the
+  member's type); JavaScript calls `Number#toFixed` for a number and the
+  object's function for an object, and throws `TypeError` for an object
+  without one (O-42 throws at the assertion, before the arguments).
+- Ours: STC0025 "the member `x.toFixed` of a union of types": the
+  assertion is around the member, which is read as a value (a method's
+  read is INT-039's), as the base read it. A method under `!` whose groups
+  all call methods lowers since INT-042 (`v.toString!()`); this one would
+  hold the objects' field asserted present in the dispatch's held callee,
+  before the arguments, and the number's method in its branch.
+- Owner: INT-039 (methods, receivers and callables read as values), with
+  the dispatch's held callee asserted where `!` asserts it.
+
+
+## I-212 — A failed generic call with a closure argument gives records of two checks
+
+- Program (the pin's `compiler/typeArgInferenceWithNull.ts`, found by
+  INT-042's sweep of the pin's single-file cases through `TscFrontEnd`,
+  2026-11-19; the base `a8c1fc748` gives the same):
+  ```ts
+  function fn6<T extends { x: string }>(n: T, fun: (x: T) => void, n2: T) { }
+  fn6({ x: null }, y => { }, { x: "" });
+  ```
+- The pin: one error, "Type 'null' is not assignable to type 'string'".
+- Ours: that error and an internal failure, "lowering: the record of the
+  expression at 75..113 is of another check than its operand's at
+  92..101": the checker recorded the call and its closure argument in two
+  checks (the failed resolution checks the arguments again), which the
+  records' audit (D-230) refuses to mix. The same call with no closure, or
+  with a closure and an argument of another type (`g<number>("a", (y) => {
+  })`), lowers with the checker's error alone.
+- Owner: INT-038 (generic function values: a closure typed by a generic
+  call's inference), which lowers such a call's closure; the record of a
+  failed call's closure is a placeholder's (INT-026) until then.
+
+## I-213 — A call of a value of `NonNullable<F>` is refused
+
+- Program: `function f<F extends ((x: number) => number) | undefined>(g:
+  F): number { return g!(3); }` (found by INT-042's review, round 1,
+  2026-11-19; the base refuses it the same way).
+- TypeScript: accepted (`g!` is `NonNullable<F>`, `F & {}`); JavaScript
+  `6` for `f((x) => x * 2)`.
+- Ours: STC0025 "a call of a value of type `NonNullable<F>`": the callee is
+  an intersection over a type parameter, neither a union nor a type
+  parameter, which `callees` reads through a bound; `lower_receiver` views
+  only a type parameter and a generic intersection whose values are a
+  primitive's.
+- The same class (review round 2): a callee of a generic intersection
+  (`g(1)` of a `F & { tag?: 1 }`, `F extends (x: number) => number`,
+  JavaScript `21` for a `g` of `x * 21`) is "a call of a value of type `F &
+  { tag?: 1 | undefined; }`"; and an operand of `NonNullable<T>` (`t! + 1`,
+  `n += t!` of a `T extends number | undefined`) is refused by the
+  operator (as the base refused it; INT-042's first candidate gave an
+  internal failure there, fixed), while `t! < 3` is lowered with the value
+  as it is, which the back end does not load (`type mismatch: expected
+  f64`), as at the base: `NonNullable<T>` lowers to its alias, which no
+  view through a bound refines (`is_generic_value`).
+- Owner: INT-038 (values of generic types called and operated on: a value
+  of a type built from a type parameter, viewed through its base
+  constraint).
+
+## I-214 — An arithmetic operator on two values of a type parameter whose bound holds numbers and bigints
+
+- Program: `function f<T extends number | bigint>(a: T, b: T) { return a *
+  b; }` (found by INT-042's review, round 1, 2026-11-19).
+- TypeScript (`tsc` 6.0): accepted; JavaScript multiplies two numbers or
+  two bigints, and throws `TypeError` for one of each.
+- Ours: STC0025 "the operator `*` on `T` and `T`": the view through the
+  bound is `number | bigint`, which no one kind of the operator takes; the
+  operation needs each operand's kind decided at run time (as an update's
+  is, I-189's `typeof` test) and JavaScript's `TypeError` where they differ.
+- Owner: INT-025 (the close of the full lowering: an operator whose
+  operands' kind the run decides).
+
+## I-215 — A dispatch's field of a type parameter's bounded function type is refused
+
+- Program: `function f<F extends () => string>(x: string | { trim: F }):
+  string { return x.trim(); }` (found by INT-042's review, round 2,
+  2026-11-19).
+- TypeScript: accepted; JavaScript calls `String#trim` or the object's
+  function.
+- Ours: STC0025 "a call of the property `trim` of type `F | (() =>
+  string)`": the objects' held callee is a type parameter's value, which the
+  branch's call does not view through its bound. One group's field of such a
+  type lowers since INT-042 (`o.g(3)` of a `{ g: F }`, through
+  `lower_receiver`).
+- Owner: INT-038 (values of generic types called).
+
+## I-216 — An operand of a union holding a type parameter's value is refused
+
+- Programs, with `T extends number`: `x * 2` of an `x: number | T`, `n +=
+  t` of a `t: number | T`, and `x += 1` of a `let x: number | T` (found by
+  INT-042's review, round 2, 2026-11-19; the base refuses them the same
+  way).
+- TypeScript: accepted; JavaScript `6`, `4`, `3` for the values `3`, `3`,
+  `2`.
+- Ours: STC0025 "the operator `*` on `number | T` and `2`" (and `+=`):
+  the operand's view through a bound is of a type parameter's value only;
+  a union's members would each be viewed by their bound (as an update's
+  `step_views` does since INT-042), a view the validator would admit too.
+- Owner: INT-025 (the close of the full lowering: operators on values a
+  type parameter's bound decides), with I-214.
+
+## I-217 — A concatenation of a generic intersection's value does not load
+
+- Programs: `function f<T extends string>(t: T & { b?: 1 }): string {
+  return t + "!"; }`, the same through an alias `B<T> = T & { b?: 1 }`, and
+  `t! + "x"` of a `T extends string | undefined` (found by INT-042's
+  review, round 2, 2026-11-19; the base gives the same).
+- TypeScript: accepted; JavaScript `"a!"`.
+- Ours: the tree's `+` holds the value as it is, which upstream's back end
+  does not load (`type mismatch: expected (ref $type), found (ref
+  $type)`); a template or a `<` of the same values runs. A view of such a
+  value through its constraint (an intersection's part, its alias) is the
+  view the receiver's path writes for a primitive generic intersection only.
+- Owner: INT-025 (operators on values a type parameter's bound decides),
+  with I-216.
+
+## I-218 — A namespace's member called by a literal key is refused by the namespace's name
+
+- Program: `import * as kit from "@acme/kit"; const n = kit["fnc"](1);`
+  with `@acme/kit`'s `const fnc: (arg0: number) => number` (found by
+  INT-042's review, round 2, 2026-11-19).
+- TypeScript: accepted; JavaScript calls the namespace's function.
+- Ours: STC0025 "the reference to `kit`": the literal key's call takes the
+  member route, where a namespace named through an element access is a
+  value, which a namespace binding has none of. `kit.fnc(1)` lowers.
+- Owner: INT-039 (members named through a value, with I-041's
+  `(g(), Math).floor(1.5)`).

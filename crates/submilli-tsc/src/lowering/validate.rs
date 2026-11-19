@@ -60,8 +60,8 @@ use submilli_front_end::typed_ast::{
 };
 use submilli_front_end::types::{EnumValue, LiteralF64};
 use submilli_front_end::{
-    ExprId, MangledName, Member, MemberKey, PredicateKind, Shape, StmtId, Type, TypePredicate,
-    TypedAst, mangle,
+    BinOp, ExprId, MangledName, Member, MemberKey, PredicateKind, Shape, StmtId, Type,
+    TypePredicate, TypedAst, mangle,
 };
 
 use super::elements::unlabeled;
@@ -133,6 +133,14 @@ enum Place {
     /// The receiver of a member read or of a method call: where a value
     /// is viewed through its type parameter's bound (`Cast`).
     Receiver,
+    /// An operand of an arithmetic, bitwise or relational operator: where a value of a
+    /// type parameter is viewed through its bound (`expressions`' numeric
+    /// operand, I-193, INT-042).
+    Operand,
+    /// The callee of a `CallClosure`: where a value of a type parameter is
+    /// viewed through its bound, and a value of a union of function types
+    /// as the function type of the call's signature (`callees`, INT-042).
+    Callee,
     /// The `inner` of a `Narrowed`: the read of its binding.
     NarrowedRead,
     /// The index of an element read or write: where a key that names a
@@ -1248,8 +1256,13 @@ impl<'t> Validator<'t> {
                 {
                     return Err(invalid("an `in` names no property by a string"));
                 }
-                self.expression(*lhs, Some(id))?;
-                self.expression(*rhs, Some(id))?;
+                let place = if is_numeric_operator(*op) {
+                    Place::Operand
+                } else {
+                    Place::Other
+                };
+                self.expression_at(*lhs, Some(id), place)?;
+                self.expression_at(*rhs, Some(id), place)?;
             }
             TypedExprKind::Call {
                 mangled,
@@ -1381,7 +1394,7 @@ impl<'t> Validator<'t> {
                 if !type_args.is_empty() {
                     return Err(invalid("a closure call has type arguments"));
                 }
-                self.expression(*callee, Some(id))?;
+                self.expression_at(*callee, Some(id), Place::Callee)?;
                 let callee = self.typed_ast.try_expr(*callee).map_err(arena)?;
                 // A callee typed by an alias's label is the function type
                 // it names. (A script's binding has the checker's type, so
@@ -1531,6 +1544,7 @@ impl<'t> Validator<'t> {
                 check,
             } => {
                 let viewed = self.typed_ast.try_expr(*value).map_err(arena)?;
+                let mut value_place = Place::Other;
                 // An object literal of no object type, built by name as
                 // `{}` (`literals`, INT-032): viewed as its own type, with
                 // no check, wherever it is.
@@ -1546,6 +1560,15 @@ impl<'t> Validator<'t> {
                         || !spreads
                     {
                         return Err(invalid("a cast that is no view of a literal built by name"));
+                    }
+                } else if place == Place::Operand && is_generic_value(&viewed.ty) {
+                    // An operand's view through its bound (an update's held
+                    // read among them): the refinement of the value's own
+                    // type, a type parameter's or a generic intersection's,
+                    // by its bound.
+                    let of_viewed = matches!(target_ty, Type::Refined { original, .. } if **original == viewed.ty);
+                    if check.is_some() || !of_viewed || *target_ty != expression.ty {
+                        return Err(invalid("a cast that is no operand's view through a bound"));
                     }
                 } else if let TypedExprKind::LocalRef { ident, .. } = &viewed.kind
                     && is_role(&ident.name, super::assignments::UPDATED_TEMPORARY)
@@ -1569,6 +1592,31 @@ impl<'t> Validator<'t> {
                         || !admitted
                     {
                         return Err(invalid("a cast that is no view of an update's read"));
+                    }
+                } else if place == Place::Callee && is_union_of_functions(&viewed.ty) {
+                    // The view of a value of a union of function types as
+                    // the function type of the call's signature (`callees`,
+                    // INT-042): with no check, as upstream casts it. Its
+                    // value is the callee's: a type parameter's is its view
+                    // through its bound.
+                    if check.is_some()
+                        || *target_ty != expression.ty
+                        || !matches!(target_ty, Type::Function { .. })
+                    {
+                        return Err(invalid("a cast that is no view of a union callee"));
+                    }
+                    value_place = Place::Callee;
+                } else if place == Place::Callee {
+                    // A callee's view through its bound (`callees`): the
+                    // refinement of a type parameter's or a generic
+                    // intersection's own type, with no check.
+                    let of_viewed = matches!(target_ty, Type::Refined { original, .. } if **original == viewed.ty);
+                    if check.is_some()
+                        || !of_viewed
+                        || !is_generic_value(&viewed.ty)
+                        || *target_ty != expression.ty
+                    {
+                        return Err(invalid("a cast that is no callee's view"));
                     }
                 } else if place != Place::Receiver {
                     return Err(invalid("a cast that is no receiver's view"));
@@ -1610,7 +1658,7 @@ impl<'t> Validator<'t> {
                         return Err(invalid("a cast that is no view through a bound"));
                     }
                 }
-                self.expression(*value, Some(id))?;
+                self.expression_at(*value, Some(id), value_place)?;
             }
             // A property read through a type parameter's bound: the view
             // through the bound, then the property, which never
@@ -2807,13 +2855,47 @@ fn views_part(whole: &Type, target: &Type) -> bool {
         && matches!(intersection, Type::Intersection(parts) if parts.contains(&**ty))
 }
 
+/// Whether `op` is an arithmetic, a bitwise or a relational operator,
+/// whose operands are numbers, bigints (or strings, for `+` and the
+/// relations).
+fn is_numeric_operator(op: BinOp) -> bool {
+    matches!(
+        op,
+        BinOp::Add
+            | BinOp::Sub
+            | BinOp::Mul
+            | BinOp::Div
+            | BinOp::Rem
+            | BinOp::Pow
+            | BinOp::BitAnd
+            | BinOp::BitOr
+            | BinOp::BitXor
+            | BinOp::Shl
+            | BinOp::Shr
+            | BinOp::UnsignedShr
+            | BinOp::Lt
+            | BinOp::Gt
+            | BinOp::Le
+            | BinOp::Ge
+    )
+}
+
+/// Whether a value of `ty` is a union's every member of which is a
+/// function type (aliases' labels and a type parameter's refinement by
+/// its bound aside). (The lowering's own test, `callees`, is kept apart:
+/// the validator checks the tree on its own.)
+fn is_union_of_functions(ty: &Type) -> bool {
+    matches!(ty.peel(), Type::Union(members)
+        if members.iter().all(|member| matches!(member.peel(), Type::Function { .. })))
+}
+
 /// Whether a value of `ty` is a type parameter's or a generic
 /// intersection's (`T & { extra?: number }`, which the tree holds as the
 /// type parameter's refinement by the object type, or an intersection
 /// with a type parameter part), without its aliases' labels: its members
 /// are read through a view by its bound, a type the validator does not
 /// know.
-fn is_generic_value(ty: &Type) -> bool {
+pub(super) fn is_generic_value(ty: &Type) -> bool {
     match unlabeled(ty) {
         Type::TypeVar(_) => true,
         Type::Refined { original, .. } => matches!(unlabeled(original), Type::TypeVar(_)),

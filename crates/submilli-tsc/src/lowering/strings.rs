@@ -75,11 +75,14 @@ impl Lowerer<'_, '_> {
     }
 
     /// The operand `node` of a concatenation, a level below the current
-    /// one: as it is where TypeScript reads it as a string, else converted
-    /// by JavaScript's ToString (a level above it).
+    /// one: as it is where TypeScript reads it as a string (a type
+    /// parameter's value viewed through its bound), else converted by
+    /// JavaScript's ToString (a level above it).
     pub(super) fn lower_string_operand(&mut self, node: Node) -> Step<ExprId> {
+        // A type parameter's value through its bound, as the operator reads
+        // it (`t + u` of a `T extends string`, I-193, INT-042).
         if self.is_string_like(node) {
-            return Ok(self.lower_expression(node)?.0);
+            return Ok(self.lower_viewed_operand(node)?.0);
         }
         let span = self.span(node)?;
         self.enter(node)?;

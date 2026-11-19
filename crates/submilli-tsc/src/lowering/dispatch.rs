@@ -260,7 +260,8 @@ impl<'l> Lowerer<'l, '_> {
             {
                 return None;
             }
-            if matches!(reading, Reading::Absent) && primitive.is_some() {
+            // (A call of an absent member gives no value: it throws.)
+            if matches!(reading, Reading::Absent) && primitive.is_some() && used == Use::Read {
                 let member = self.member_type_of(value, name);
                 if !self.admits_undefined(member) {
                     return None;
@@ -289,8 +290,15 @@ impl<'l> Lowerer<'l, '_> {
                     if !group.reading.same(&reading) {
                         // Objects of two readings are read by name, as
                         // a field of whatever object the value is; a
-                        // call names one method.
-                        if tag != Tag::Object || used == Use::Call {
+                        // call names one method, or calls the function
+                        // a field holds, read so too (by name, or through
+                        // a generic intersection's constraint, I-186).
+                        let fields = |reading: &Reading<'l>| {
+                            matches!(reading, Reading::Field | Reading::ConstraintField { .. })
+                        };
+                        let by_name =
+                            used != Use::Call || (fields(&group.reading) && fields(&reading));
+                        if tag != Tag::Object || !by_name {
                             return None;
                         }
                         group.reading = Reading::Field;
@@ -358,7 +366,7 @@ impl<'l> Lowerer<'l, '_> {
     /// hold a primitive that calls it through its own interface (D-234):
     /// its values' groups are not the one group of objects.
     pub(super) fn holds_primitive_values(&mut self, left: Node, callee: Node) -> bool {
-        let name = crate::sources::text_of(callee.name(self.ast).text(self.ast));
+        let name = crate::sources::text_of(self.member_name(callee).text(self.ast));
         self.member_groups(left, &name, Use::Call)
             .is_some_and(|groups| groups.iter().any(|group| group.tag != Tag::Object))
     }
@@ -442,7 +450,13 @@ impl<'l> Lowerer<'l, '_> {
         else {
             return false;
         };
-        self.is_generic_intersection(ty) && self.tag_of(ty) != Tag::Object
+        // (Its view refines the value's lowered type, a type parameter's
+        // refinement or an intersection with one: `NonNullable<T>`, which
+        // lowers to its alias, has none to refine, as the validator says,
+        // `is_generic_value`.)
+        self.is_generic_intersection(ty)
+            && self.tag_of(ty) != Tag::Object
+            && matches!(self.lower_type(ty), Ok(Some(lowered)) if super::validate::is_generic_value(&lowered))
     }
 
     /// How a value of `ty`, of the tag `tag`, reads the member `name` for
@@ -542,8 +556,9 @@ impl<'l> Lowerer<'l, '_> {
             // Of a generic intersection that holds its object part as the
             // type parameter's refinement (`T & { extra?: number }`, `T
             // extends I`), through its view as its base constraint, which
-            // holds the field (I-174).
-            if used == Use::Read
+            // holds the field (I-174), for a read and for a call of the
+            // function it holds (I-186; review round 3).
+            if used != Use::Callee
                 && let Some(constraint) = self.generic_constraint(ty)
                 && matches!(self.checker.ty(ty).data, TypeData::Intersection(_))
                 && matches!(self.lower_type(ty), Ok(Some(lowered))
@@ -657,7 +672,11 @@ impl<'l> Lowerer<'l, '_> {
                     // (`a` of a `T & { extra?: number }`, `T extends { a:
                     // number }`): through the value's view as the
                     // constraint (I-174).
-                    Ok(Some(_)) if used == Use::Read => self.constraint_field(ty, name),
+                    // So is a call of the function such a field holds (a
+                    // method of the constraint's interface, a field of its
+                    // object type: `x.m()` of a `T & { e?: number }`, `T
+                    // extends M`, I-186, INT-042).
+                    Ok(Some(_)) if used != Use::Callee => self.constraint_field(ty, name),
                     Ok(Some(_)) => None,
                     // A type with no lowering is the read's to refuse,
                     // where it lowers its receiver (a refused
@@ -771,8 +790,9 @@ impl<'l> Lowerer<'l, '_> {
     /// string's at an array index as its element; and a primitive that has
     /// neither reads `undefined` (JavaScript reads `"abc".foo`, and
     /// `"abc"["1.5"]`, as `undefined`). An object's is read, or called as
-    /// the function its field holds, by name; a primitive's call names
-    /// what it does not have (TS2722).
+    /// the function its field holds, by name; a primitive's call of what it
+    /// does not have is a call of `undefined` (a branded primitive's
+    /// brand's method, I-184): `Reading::Absent` too.
     fn reading_without_property(
         &mut self,
         apparent: TypeId,
@@ -786,13 +806,17 @@ impl<'l> Lowerer<'l, '_> {
                 .get_applicable_index_info_for_name(apparent, name);
             return (!index.is_nil()).then_some(Reading::Field);
         }
-        if used != Use::Read {
-            return None;
+        match used {
+            Use::Read => Some(match (tag, super::elements::array_index(name)) {
+                (Tag::String, Some(index)) => Reading::Element(index),
+                _ => Reading::Absent,
+            }),
+            // A call of a member a primitive has not (a branded primitive's
+            // brand's method, `x.m()` of a `string & I`): JavaScript reads
+            // `undefined` and its call throws `TypeError` (INT-042, I-184).
+            Use::Call => Some(Reading::Absent),
+            Use::Callee => None,
         }
-        Some(match (tag, super::elements::array_index(name)) {
-            (Tag::String, Some(index)) => Reading::Element(index),
-            _ => Reading::Absent,
-        })
     }
 
     /// The read `node` (`x.m`) of a member that is not one interface's
@@ -979,7 +1003,7 @@ impl<'l> Lowerer<'l, '_> {
     ) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
         let left = callee.expression(ast);
-        let name_node = callee.name(ast);
+        let name_node = self.member_name(callee);
         let name = self.ident(name_node)?;
         let Some(groups) = self.member_groups(left, &name.name, Use::Call) else {
             return Err(match why {
@@ -1011,13 +1035,14 @@ impl<'l> Lowerer<'l, '_> {
                     self.refuse_overloaded_method(node, &method)?;
                     GroupCall::Method(method)
                 }
-                Reading::Field => GroupCall::Field,
-                // A defence: a call's groups read methods or fields (a
-                // reading of none is a read's, `reading_of`).
+                // A field's function, read by name or through the value's
+                // view as its constraint (I-186), as the read reads it.
+                Reading::Field | Reading::ConstraintField { .. } => GroupCall::Field,
+                Reading::Absent => GroupCall::Absent,
+                // A defence: a call's groups read methods or fields, or
+                // none (`reading_of`).
                 Reading::Interface(_)
                 | Reading::Part { .. }
-                | Reading::ConstraintField { .. }
-                | Reading::Absent
                 | Reading::Element(_)
                 | Reading::Indexed(_) => {
                     return Err(self.refuse_kind(node));
@@ -1028,14 +1053,18 @@ impl<'l> Lowerer<'l, '_> {
         // parameter (TS2558).
         let generic = calls.iter().find_map(|call| match call {
             GroupCall::Method(method) if !method.sig.generics.is_empty() => Some(method),
-            GroupCall::Method(_) | GroupCall::Field => None,
+            GroupCall::Method(_) | GroupCall::Field | GroupCall::Absent => None,
         });
         if generic.is_none() && !node.type_arguments(ast).is_empty() {
             return Err(self.refuse_kind(node));
         }
         // One group: its call, the receiver first (a value whose type is
-        // a declaration refused elsewhere is that error's).
-        if let ([group], [call]) = (groups.as_slice(), calls.as_slice()) {
+        // a declaration refused elsewhere is that error's). A group that
+        // has no such member is dispatched, as its read is: the receiver
+        // and the arguments held, then its branch.
+        if let ([group], [call]) = (groups.as_slice(), calls.as_slice())
+            && !matches!(call, GroupCall::Absent)
+        {
             return match call {
                 GroupCall::Method(method) => {
                     if let Reading::Part { part, .. } = group.reading {
@@ -1062,11 +1091,25 @@ impl<'l> Lowerer<'l, '_> {
                     )?;
                     Ok((call, ty))
                 }
+                // A defence: dispatched below.
+                GroupCall::Absent => Err(self.refuse_kind(node)),
                 // The field's read, as a property read is lowered (where
                 // the checker narrowed it, at the narrowed function type),
                 // then its call.
                 GroupCall::Field => {
-                    let (callee_read, callee_ty) = self.lower_expression(callee)?;
+                    // (A field of a type parameter's type, viewed through its
+                    // bound, as `lower_receiver` views such a value.)
+                    let ((callee_read, callee_ty), reached) =
+                        self.reach(|lowerer| lowerer.lower_receiver(callee))?;
+                    // A union of function types is called through the
+                    // call's signature (`callees`, INT-042).
+                    let signature = self.resolved_signature(node);
+                    let (callee_read, callee_ty) = self.view_as_signature(
+                        node,
+                        callee,
+                        (callee_read, callee_ty, reached),
+                        signature,
+                    )?;
                     let kind =
                         self.closure_call(node, callee_read, &callee_ty, &name.name, None)?;
                     let ty = self.recorded_type(node)?;
@@ -1075,18 +1118,23 @@ impl<'l> Lowerer<'l, '_> {
             };
         }
         // A generic method among the groups of a dispatch: each group's
-        // call has the type arguments and the result of the method of its
-        // own values, which the checker resolved for the union's signature
-        // only (INT-042).
-        if let Some(method) = generic {
-            return Err(self.refuse_method(node, method, "generic"));
-        }
+        // call has the type arguments of the call, and the result of the
+        // method of its own values at them (`group_signature`, INT-042).
+        let type_arguments = match generic {
+            Some(_) => Some(self.union_call_type_arguments(node)?),
+            None => None,
+        };
         let ty = self.recorded_type(node)?;
         // A field's function is read before the arguments are evaluated,
         // as JavaScript reads a callee (`EvaluateCall`): held first.
         let callee_field = groups
             .iter()
-            .any(|group| matches!(group.reading, Reading::Field))
+            .any(|group| {
+                matches!(
+                    group.reading,
+                    Reading::Field | Reading::ConstraintField { .. }
+                )
+            })
             .then(|| name.clone());
         let site = Site {
             node,
@@ -1096,6 +1144,7 @@ impl<'l> Lowerer<'l, '_> {
             ty,
             callee: callee_field,
         };
+        let callee_node = callee;
         self.dispatch(&site, &groups, &mut |lowerer, group, receiver| {
             let found = groups
                 .iter()
@@ -1108,7 +1157,12 @@ impl<'l> Lowerer<'l, '_> {
             let held = lowerer.dispatch_state.held.clone();
             match (call, receiver) {
                 (GroupCall::Method(method), Some(receiver)) => {
-                    let signature = lowerer.group_signature(node, &group.types, &name.name)?;
+                    let signature = lowerer.group_signature(
+                        node,
+                        &group.types,
+                        &name.name,
+                        type_arguments.as_deref(),
+                    )?;
                     let held = HeldArguments {
                         temps: &held,
                         signature,
@@ -1116,8 +1170,6 @@ impl<'l> Lowerer<'l, '_> {
                     let facts = lowerer.parameter_facts(&method.sig.params);
                     let args =
                         lowerer.bind_arguments(node, &method.sig.params, &facts, Some(&held))?;
-                    // (No method of several groups is generic: none passes
-                    // a type argument.)
                     let type_args = lowerer.method_type_arguments(node, method, Some(signature))?;
                     let call_ty = lowerer.checker.get_return_type_of_signature(signature);
                     let call_ty = lowerer.lower_type_at(call_ty, node)?;
@@ -1133,23 +1185,172 @@ impl<'l> Lowerer<'l, '_> {
                     Ok((call, call_ty))
                 }
                 (GroupCall::Field, None) => {
-                    let field_ty = lowerer.group_member_type(node, &group.types, &name.name)?;
-                    // A field of no one function type (a union of
-                    // function types) is called as INT-042 calls it.
-                    let Type::Function { ret, .. } = field_ty.peel() else {
+                    let member =
+                        lowerer.group_member_checker_type(node, &group.types, &name.name)?;
+                    let field_ty = lowerer.lower_type_at(member, node)?;
+                    let (callee, reached) =
+                        lowerer.reach(|lowerer| lowerer.held_callee(node, &field_ty))?;
+                    // A union of function types is called through the
+                    // signature of the group's member (`callees`, INT-042).
+                    let signature = lowerer.only_call_signature(member);
+                    let (callee, callee_ty) = lowerer.view_as_signature(
+                        node,
+                        callee_node,
+                        (callee, field_ty, reached),
+                        signature,
+                    )?;
+                    let Type::Function { ret, .. } = callee_ty.peel() else {
                         return Err(lowerer.refuse_property_call(node, &name.name));
                     };
                     let call_ty = (**ret).clone();
-                    let callee = lowerer.held_callee(node, &field_ty)?;
                     let kind =
-                        lowerer.closure_call(node, callee, &field_ty, &name.name, Some(&held))?;
+                        lowerer.closure_call(node, callee, &callee_ty, &name.name, Some(&held))?;
                     Ok((kind, call_ty))
+                }
+                (GroupCall::Absent, None) => {
+                    lowerer.absent_call(node, left, group.tag, &name, &held)
                 }
                 // A defence: a method's branch has its view, a field's call
                 // its held callee.
                 _ => Err(lowerer.refuse_kind(node)),
             }
         })
+    }
+
+    /// Whether every value of the receiver of the member `callee` (`x.m`)
+    /// calls it as a method of an interface (or of a part of its
+    /// intersection), by the groups a call of it is dispatched over: a
+    /// method its values all have, which a non-null assertion around it
+    /// does not change (`v.toString!()` of a `string | number`, INT-042).
+    pub(super) fn groups_call_methods(&mut self, callee: Node) -> bool {
+        let ast = self.ast;
+        // (A private name is a class's, whose body is refused, INT-024: no
+        // group reads one.)
+        let name = crate::sources::text_of(self.member_name(callee).text(ast));
+        let Some(groups) = self.member_groups(callee.expression(ast), &name, Use::Call) else {
+            return false;
+        };
+        groups.iter().all(|group| {
+            matches!(
+                group.reading,
+                Reading::Interface(InterfaceMember {
+                    kind: MemberKind::Method(..),
+                    ..
+                }) | Reading::Part {
+                    member: InterfaceMember {
+                        kind: MemberKind::Method(..),
+                        ..
+                    },
+                    ..
+                }
+            )
+        })
+    }
+
+    /// The branch of the call `node` of the member `name` for the values
+    /// of `left` of the tag `tag`, which have no such member (a branded
+    /// primitive's brand's method, I-184): JavaScript reads `undefined`
+    /// and its call throws `TypeError`, after the receiver and the
+    /// arguments (`held`), which the dispatch holds first. The tree says
+    /// so: `undefined` held at the member's type or `undefined`, and the
+    /// call of it asserted present, which throws JavaScript's `TypeError`
+    /// (O-42), a level below the branch.
+    fn absent_call(
+        &mut self,
+        node: Node,
+        left: Node,
+        tag: Tag,
+        name: &Ident,
+        held: &[Temporary],
+    ) -> Step<(TypedExprKind, Type)> {
+        let member = self.absent_member_type(node, left, tag, &name.name)?;
+        let callee_ty = self.lower_type_at(member, node)?;
+        let Type::Function { ret, .. } = callee_ty.peel() else {
+            return Err(self.refuse_property_call(node, &name.name));
+        };
+        let call_ty = (**ret).clone();
+        let span = self.span(node)?;
+        let held_ty = Type::union(vec![callee_ty.clone(), Type::Undefined]);
+        self.enter(node)?;
+        let built = self.absent_call_in(node, span, name, held, (&callee_ty, held_ty));
+        self.leave();
+        let (stmt, call) = built?;
+        let call = self.push_expr(call, span, call_ty.clone())?;
+        Ok((
+            TypedExprKind::Sequence {
+                stmts: vec![stmt],
+                result: call,
+            },
+            call_ty,
+        ))
+    }
+
+    /// The held `undefined` and the call of it of [`Self::absent_call`], a
+    /// level below its branch.
+    fn absent_call_in(
+        &mut self,
+        node: Node,
+        span: Span,
+        name: &Ident,
+        held: &[Temporary],
+        (callee_ty, held_ty): (&Type, Type),
+    ) -> Step<(StmtId, TypedExprKind)> {
+        self.enter(node)?;
+        let undefined = self.push_expr(TypedExprKind::Undefined, span, Type::Undefined);
+        self.leave();
+        let temp = self.temporary(CALLEE_TEMPORARY, span);
+        let stmt = self.push_stmt(
+            TypedStmtKind::Const {
+                name: temp.clone(),
+                ty: held_ty.clone(),
+                value: undefined?,
+                doc: None,
+            },
+            span,
+        )?;
+        let temporary = Temporary {
+            name: temp,
+            ty: held_ty,
+        };
+        self.enter(node)?;
+        let asserted = self.enter(node).and_then(|()| {
+            let read = self.read_temporary(span, &temporary);
+            self.leave();
+            read
+        });
+        let asserted = asserted.and_then(|value| {
+            self.push_expr(
+                TypedExprKind::NonNullAssert { value },
+                span,
+                callee_ty.clone(),
+            )
+        });
+        self.leave();
+        let call = self.closure_call(node, asserted?, callee_ty, &name.name, Some(held))?;
+        Ok((stmt, call))
+    }
+
+    /// The checker's type of the member `name` of the values of `left`
+    /// of the tag `tag` that have it by their type and not at run time
+    /// (a branded primitive's brand: `m` of a `string & I`).
+    fn absent_member_type(&mut self, node: Node, left: Node, tag: Tag, name: &str) -> Step<TypeId> {
+        let values = self.receiver_values(left).unwrap_or_default();
+        let mut members = Vec::new();
+        for (value, value_tag) in values {
+            if value_tag != tag {
+                continue;
+            }
+            let member = self.member_type_of(value, name);
+            if !member.is_nil() {
+                members.push(member);
+            }
+        }
+        // A defence: TypeScript lets a call name a member its values have
+        // by their type.
+        if members.is_empty() {
+            return Err(self.refuse_kind(node));
+        }
+        Ok(self.checker.get_union_type(&members))
     }
 
     /// The held callee of a dispatched call (`#callee_n`, of the field's
@@ -1237,8 +1438,8 @@ impl<'l> Lowerer<'l, '_> {
 
     /// The refusal of the call `node` of the property `name`, whose
     /// function type the lowering does not call yet (optional, rest or type
-    /// parameters, or a union of function types): INT-037's, INT-038's
-    /// and INT-042's.
+    /// parameters): INT-037's and INT-038's. (A union of function types is
+    /// called through its signature, `callees`.)
     fn refuse_property_call(&mut self, node: Node, name: &str) -> super::script::Stop {
         let construct = format!(
             "a call of the property `{name}` of type `{}`",
@@ -1254,6 +1455,18 @@ impl<'l> Lowerer<'l, '_> {
         types: &[TypeId],
         name: &str,
     ) -> Step<Type> {
+        let member = self.group_member_checker_type(node, types, name)?;
+        self.lower_type_at(member, node)
+    }
+
+    /// The checker's type of the member `name` of the values of `types`,
+    /// unlowered ([`Self::group_member_type`]).
+    fn group_member_checker_type(
+        &mut self,
+        node: Node,
+        types: &[TypeId],
+        name: &str,
+    ) -> Step<TypeId> {
         let mut members = Vec::with_capacity(types.len());
         for ty in types {
             let member = self.member_type_of(*ty, name);
@@ -1264,8 +1477,7 @@ impl<'l> Lowerer<'l, '_> {
             }
             members.push(member);
         }
-        let member = self.checker.get_union_type(&members);
-        self.lower_type_at(member, node)
+        Ok(self.checker.get_union_type(&members))
     }
 
     /// Whether a value of `ty` may be `undefined` by its type: `undefined`,
@@ -1316,9 +1528,16 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// The signature of the method `name` of the values of `types`, which
-    /// a method of one interface has one of (a generic or overloaded
-    /// method is refused before).
-    fn group_signature(&mut self, node: Node, types: &[TypeId], name: &str) -> Step<SignatureId> {
+    /// a method of one interface has one of (an overloaded method is
+    /// refused before); a generic one's at `type_arguments`, the call's
+    /// (the checker's instantiation, `getSignatureInstantiation`).
+    fn group_signature(
+        &mut self,
+        node: Node,
+        types: &[TypeId],
+        name: &str,
+        type_arguments: Option<&[TypeId]>,
+    ) -> Step<SignatureId> {
         let group = self.checker.get_union_type(types);
         let member = self
             .checker
@@ -1326,10 +1545,43 @@ impl<'l> Lowerer<'l, '_> {
         let signatures = self
             .checker
             .get_signatures_of_type_exported(member, SignatureKind::CALL);
-        match signatures.as_slice() {
-            [signature] => Ok(*signature),
+        let [signature] = signatures.as_slice() else {
             // A defence: one method of one interface has one signature.
+            return Err(self.refuse_kind(node));
+        };
+        let type_parameters = self.checker.sig(*signature).type_parameters.len();
+        if type_parameters == 0 {
+            return Ok(*signature);
+        }
+        // A defence: TypeScript calls a union's generic methods through one
+        // signature only where their type parameter lists are identical
+        // (`getUnionSignatures`: identical signatures, or, combined, the
+        // other members' type parameters mapped to the first's by position,
+        // `compareTypeParametersIdentical`,
+        // `combineUnionOrIntersectionMemberSignatures`), so every group's
+        // method takes the call's type arguments by position.
+        match type_arguments {
+            Some(type_arguments) if type_arguments.len() == type_parameters => Ok(self
+                .checker
+                .get_signature_instantiation(*signature, type_arguments, &[], 0)),
             _ => Err(self.refuse_kind(node)),
+        }
+    }
+
+    /// The type arguments the checker resolved for the call `node` of a
+    /// union's generic method, through the union's signature (TypeScript's
+    /// signature of members of identical type parameter lists,
+    /// `getUnionSignatures`), which each group's own method takes by
+    /// position.
+    fn union_call_type_arguments(&mut self, node: Node) -> Step<Vec<TypeId>> {
+        let resolved = self
+            .resolved_signature(node)
+            .and_then(|signature| self.checker.resolved_type_arguments(signature));
+        match resolved {
+            Some(type_arguments) => Ok(type_arguments.iter().copied().collect()),
+            // A defence: a call of a generic signature resolves to an
+            // instantiation of it.
+            None => Err(self.refuse_kind(node)),
         }
     }
 
@@ -1482,7 +1734,12 @@ impl<'l> Lowerer<'l, '_> {
         let node = site.node;
         let field_groups: Vec<&Group<'l>> = groups
             .iter()
-            .filter(|group| matches!(group.reading, Reading::Field))
+            .filter(|group| {
+                matches!(
+                    group.reading,
+                    Reading::Field | Reading::ConstraintField { .. }
+                )
+            })
             .collect();
         let [field_group] = field_groups.as_slice() else {
             // A defence: only the objects' group reads a field.
@@ -1507,7 +1764,7 @@ impl<'l> Lowerer<'l, '_> {
             groups,
             &mut |lowerer, group, viewed| {
                 match (group.reading, viewed) {
-                    (Reading::Field, Some(viewed)) => {
+                    (Reading::Field | Reading::ConstraintField { .. }, Some(viewed)) => {
                         let read_ty = lowerer.group_member_type(node, &group.types, &name.name)?;
                         lowerer.externals.fields.insert(name.name.clone());
                         Ok((
@@ -1748,13 +2005,20 @@ impl<'l> Lowerer<'l, '_> {
         let node = site.node;
         let span = self.span(node)?;
         // A read views every group; a call, all but the objects that call
-        // a held field function; the callee's read, only those objects.
-        let field = matches!(group.reading, Reading::Field);
+        // a held field function (by name, or through their constraint's
+        // view, I-186) and the primitives that have no such member (whose
+        // call is of `undefined`, I-184); the callee's read, only those
+        // objects.
+        let field = matches!(
+            group.reading,
+            Reading::Field | Reading::ConstraintField { .. }
+        );
+        let absent = matches!(group.reading, Reading::Absent);
         let needs_view = match site.used {
             // A primitive that has no such property gives `undefined` and
             // views nothing.
-            Use::Read => !matches!(group.reading, Reading::Absent),
-            Use::Call => !field,
+            Use::Read => !absent,
+            Use::Call => !field && !absent,
             Use::Callee => field,
         };
         let viewed = if needs_view {
@@ -2051,6 +2315,9 @@ enum GroupCall<'l> {
     Method(Method<'l>),
     /// The function a field holds.
     Field,
+    /// None: a primitive that has not the member its type has (a branded
+    /// primitive's brand's method), whose call throws `TypeError`.
+    Absent,
 }
 
 /// The groups of a receiver's values for a member, in tag order.

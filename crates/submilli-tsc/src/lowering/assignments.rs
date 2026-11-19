@@ -368,10 +368,12 @@ impl Lowerer<'_, '_> {
                 Ok(TypedExprKind::Binary { op, lhs, rhs })
             }
             WriteKind::Compound { value, .. } => {
+                // The value, of a type parameter, through its bound (I-193).
+                // (A target of one takes no number: the pin rejects the
+                // write, TS2322, whose statement is a placeholder.)
                 let (lhs, target_ty) = self.lower_expression(target)?;
-                let (rhs, value_ty) = self.lower_expression(value)?;
                 let target_ty = self.read_type(target, target_ty)?;
-                let value_ty = self.read_type(value, value_ty)?;
+                let (rhs, value_ty) = self.lower_viewed_operand(value)?;
                 // A defence: the pin rejects the operator on other
                 // operands (TS2362, TS2363, TS2365).
                 let numbers = is_operand_of(&target_ty, &Type::Number)
@@ -412,8 +414,9 @@ impl Lowerer<'_, '_> {
                 Ok(TypedExprKind::Sequence { stmts, result })
             }
             WriteKind::Step { .. } => {
-                let (lhs, target_ty) = self.lower_expression(target)?;
-                self.refuse_step_of(node, target, target_ty)?;
+                // A type parameter's value through its bound (I-193).
+                let (lhs, target_ty) = self.lower_viewed_operand(target)?;
+                self.refuse_step_of(node, target, target_ty, ty)?;
                 let rhs = self.step_one(node, ty)?;
                 Ok(TypedExprKind::Binary { op, lhs, rhs })
             }
@@ -423,12 +426,26 @@ impl Lowerer<'_, '_> {
     }
 
     /// Refuses the update `node` of `target`, read as a value of `ty` in
-    /// the tree, where the read is no number's or bigint's: a type
-    /// parameter's value, which an operator reads through its bound's view
-    /// (INT-042's, I-193, as `+=` of one is).
-    pub(super) fn refuse_step_of(&mut self, node: Node, target: Node, ty: Type) -> Step<()> {
+    /// the tree (a type parameter's through its bound, I-193), where the
+    /// read is no number's or bigint's, or is not of the kind of `result`,
+    /// TypeScript's type of the update, which the one it adds is of
+    /// (`step_one`): TypeScript types an update of a type parameter's value
+    /// by the type parameter itself, `number` for a bound of bigints too
+    /// (row `generic-update-kind`, `Proposed`).
+    pub(super) fn refuse_step_of(
+        &mut self,
+        node: Node,
+        target: Node,
+        ty: Type,
+        result: &Type,
+    ) -> Step<()> {
         let read = self.read_type(target, ty)?;
-        if is_operand_of(&read, &Type::Number) || is_operand_of(&read, &Type::BigInt) {
+        let of_its_kind = match StepKind::of(result) {
+            Some(StepKind::Number) => is_operand_of(&read, &Type::Number),
+            Some(StepKind::BigInt) => is_operand_of(&read, &Type::BigInt),
+            None => false,
+        };
+        if of_its_kind {
             return Ok(());
         }
         let construct = format!(
@@ -509,8 +526,8 @@ impl Lowerer<'_, '_> {
 
     /// The views of the update `node`'s read of `target` as its bigints and
     /// as its numbers: the members of the checker's type of the read of
-    /// each kind, lowered. A read of another type (a type parameter's
-    /// value, I-193's) is refused.
+    /// each kind (a type parameter's through its bound), lowered. A read
+    /// of another type is refused.
     fn step_views(&mut self, node: Node, target: Node) -> Step<(Type, Type)> {
         let recorded = self
             .checker
@@ -524,6 +541,13 @@ impl Lowerer<'_, '_> {
             },
             None => Vec::new(),
         };
+        // A type parameter's value is read through its bound, as an
+        // operator reads it (`x++` of a `bigint | number | T`, `T extends
+        // number`: its numbers' view is `number`; I-193, INT-042).
+        let members: Vec<TypeId> = members
+            .into_iter()
+            .map(|member| self.bound_of_type_parameter(member))
+            .collect();
         // TypeScript's own test of each member's kind (`maybeTypeOfKind`,
         // which `getUnaryResultType` asks): a branded bigint or number
         // (`bigint & { __b?: 1 }`) is of its primitive's kind.
@@ -549,6 +573,27 @@ impl Lowerer<'_, '_> {
             self.lower_type_at(bigints, target)?,
             self.lower_type_at(numbers, target)?,
         ))
+    }
+
+    /// The base constraint of `ty` where it is a type parameter that has
+    /// one; `ty` otherwise.
+    fn bound_of_type_parameter(&mut self, ty: TypeId) -> TypeId {
+        if !self
+            .checker
+            .ty(ty)
+            .flags
+            .intersects(TypeFlags::TYPE_PARAMETER)
+        {
+            return ty;
+        }
+        // The base constraint resolves a bound that is a type parameter;
+        // where there is none (a circular constraint, TS2313) the value
+        // keeps its own type, and no nil type reaches the checker.
+        let bound = self.checker.get_base_constraint_of_type(ty);
+        if bound.is_nil() {
+            return ty;
+        }
+        bound
     }
 
     /// `typeof #updated_n === "bigint"` at the current level, the read one

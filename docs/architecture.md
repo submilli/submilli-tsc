@@ -115,7 +115,14 @@ for several, the receiver and arguments held in temporaries and a
 `Ternary` chain on the tag; a member of an intersection's part through
 the part's view, a part of a type parameter's or a generic
 intersection's base constraint through one view of the value, and a
-branded primitive's brand as `undefined`; INT-030, D-248, D-262, D-270),
+branded primitive's brand as `undefined`, and a call of one as a call of
+`undefined`, JavaScript's `TypeError`; a generic method of several groups
+at the call's type arguments; INT-030, D-248, D-262, D-270, D-301),
+`callees` (calls a value's type decides: a value of a union of function
+types cast to the checker's union signature, a value of a type
+parameter viewed through its bound, then a `CallClosure`; a union with an
+interface's call signature through `Object`'s call signature on the
+value; INT-042, D-301),
 `keyed` (elements by keys and receivers only the run time decides: a key
 of a string type by the number its name is, an element of a union by the
 way its values read one (a group's intersection through its indexed

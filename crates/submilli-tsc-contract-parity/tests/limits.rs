@@ -1099,6 +1099,102 @@ fn nested_element_call(k: usize) -> String {
     )
 }
 
+/// A call of a value of a union of function types below `k` additions:
+/// the conversion, the call, the cast to the union's signature and the
+/// callee's read (INT-042).
+fn nested_union_call(k: usize) -> String {
+    nested_after(
+        "function f(g: ((x: number) => number) | ((x: number) => string)): number",
+        "",
+        k,
+        "Number(g(7))",
+        "f((x: number) => x)",
+        "7",
+    )
+}
+
+/// A call of a value of a type parameter through its bound below `k`
+/// additions: the call, the view and the callee's read (INT-042).
+fn nested_bounded_call(k: usize) -> String {
+    nested_after(
+        "function f<F extends (x: number) => number>(g: F): number",
+        "",
+        k,
+        "g(7)",
+        "f((x: number) => x)",
+        "7",
+    )
+}
+
+/// A call of a field that holds a union of function types below `k`
+/// additions: the conversion, the call, the cast, the field's read and its
+/// receiver (INT-042).
+fn nested_union_field_call(k: usize) -> String {
+    nested_after(
+        "function f(h: { g: ((x: number) => number) | ((x: number) => string) }): number",
+        "",
+        k,
+        "Number(h.g(7))",
+        "f({ g: (x: number) => x })",
+        "7",
+    )
+}
+
+/// The same field of a dispatch's objects below `k` additions: the
+/// `Sequence`, its chain, the call, the cast, the assertion and the held
+/// callee's read (INT-042).
+fn nested_dispatched_union_field_call(k: usize) -> String {
+    nested_after(
+        "function f(x: string | { toUpperCase: (() => string) | (() => number) }): number",
+        "",
+        k,
+        "String(x.toUpperCase()).length",
+        "f(\"abcdefg\")",
+        "7",
+    )
+}
+
+/// An operand of a type parameter's value viewed through its bound below
+/// `k` additions: the operator, the view and the read (INT-042, I-193).
+fn nested_operand_view(k: usize) -> String {
+    nested_after(
+        "function f<T extends number>(t: T): number",
+        "",
+        k,
+        "t * 1",
+        "f(7)",
+        "7",
+    )
+}
+
+/// A call of a union with an interface's call signature below `k`
+/// additions: `Object`'s call signature on the value (INT-042).
+fn nested_object_call(k: usize) -> String {
+    nested_after(
+        "function f(g: StringConstructor | ((s: string) => string)): number",
+        "",
+        k,
+        "g(\"abcdefg\").length",
+        "f(String)",
+        "7",
+    )
+}
+
+/// A call of a branded primitive's brand's method below `k` additions, in
+/// a function nothing calls (its run throws `TypeError`): the dispatch's
+/// `Sequence`, the branch's held `undefined` and the call of it, the
+/// assertion and the read (INT-042, I-184).
+fn nested_brand_call(k: usize) -> String {
+    nested_after(
+        "interface I {\n  m(): number;\n}\nfunction f(x: string & I): number",
+        "",
+        k,
+        "x.m()",
+        "7",
+        "7",
+    )
+}
+
 /// What `source` gives past a bound: ours, each error printed.
 fn refused(source: &str) -> Vec<String> {
     let parsed = TscFrontEnd.parse_script(source.to_string(), contract::FileId(0));
@@ -1133,7 +1229,7 @@ const TYPE_DEPTH: &str = "Limit: type nesting exceeds the compiler limit of 512 
 
 #[test]
 fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
-    let limits: [Limit<'_>; 81] = [
+    let limits: [Limit<'_>; 88] = [
         ("typed height, left-deep", left_chain, 1022, TYPED_HEIGHT),
         (
             "typed height, right-nested",
@@ -1569,6 +1665,48 @@ fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
             "typed height, a call of an element's function",
             nested_element_call,
             1019,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a call of a union's value",
+            nested_union_call,
+            1018,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a call through a bound",
+            nested_bounded_call,
+            1019,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a call of a field's union",
+            nested_union_field_call,
+            1017,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a dispatched call of a field's union",
+            nested_dispatched_union_field_call,
+            1014,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, an operand through a bound",
+            nested_operand_view,
+            1019,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a call through `Object`'s signature",
+            nested_object_call,
+            1019,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a call of a brand's method",
+            nested_brand_call,
+            1017,
             TYPED_HEIGHT,
         ),
         ("type nodes, shared", typeof_chain, 9, TYPE_NODES),

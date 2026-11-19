@@ -777,6 +777,55 @@ const CASES: &[(&str, &str, &[&str])] = &[
         "function main(): number {\n  const isTwo = (x: number) => x === missing;\n  const g = (x: unknown): x is string => nope;\n  return [1, 2].filter(isTwo).length;\n}\n",
         &["missing", "nope"],
     ),
+    // The calls a value's type decides (INT-042), each with an error in an
+    // argument, an argument too few, or a value the checker rejects.
+    (
+        "union_callee_with_error",
+        "function main(f: ((x: number) => number) | ((x: number) => string), g: StringConstructor | ((s: string) => string)): number {\n  const a = f(missing);\n  const b: number = f(1);\n  const c = g(nope);\n  return 0;\n}\n",
+        &["missing", "nope"],
+    ),
+    (
+        "bounded_callee_with_error",
+        "function main<F extends (x: number) => number>(f: F): number {\n  const a = f(missing);\n  const b: string = f(1);\n  return f();\n}\n",
+        &["missing"],
+    ),
+    (
+        "union_new_with_error",
+        "function main(c: typeof TextEncoder | typeof TextDecoder): number {\n  const a: string = new c();\n  const b = new c(missing, 1, 2);\n  return 0;\n}\n",
+        &[],
+    ),
+    (
+        "element_call_with_error",
+        "function main(s: string, v: string | number): number {\n  const a = s[\"charAt\"](missing);\n  const b: number = v[\"toString\"]();\n  return s[\"nope\"]();\n}\n",
+        &["missing"],
+    ),
+    (
+        "asserted_dispatch_with_error",
+        "function main(v: string | number): number {\n  const a = v.toString!(missing);\n  const b: number = v.toString!();\n  return 0;\n}\n",
+        &[],
+    ),
+    (
+        "brand_call_with_error",
+        "interface I {\n  m(n: number): number;\n}\nfunction main(x: string & I): number {\n  const a = x.m(missing);\n  const b: string = x.m(1);\n  return 0;\n}\n",
+        &["missing"],
+    ),
+    (
+        "constraint_call_with_error",
+        "interface M {\n  m(n: number): number;\n}\nfunction main<T extends M>(x: T & { e?: number }): number {\n  const a = x.m(missing);\n  const b: string = x.m(1);\n  return 0;\n}\n",
+        &["missing"],
+    ),
+    (
+        // A callee that is a call matching no signature is a placeholder,
+        // whose error covers the call of it (fuzz profile `callees`).
+        "callee_by_type_that_failed",
+        "function pick(c: boolean): ((v: number) => string) | ((v: number) => number) {\n  return (v: number) => v;\n}\nfunction mixed(c: boolean): StringConstructor | ((v: unknown) => string) {\n  return String;\n}\nfunction mk(c: boolean): typeof TextEncoder | typeof TextDecoder {\n  return TextEncoder;\n}\nfunction main<F extends (v: number) => number>(g: (c: boolean) => F, c: boolean | null): number {\n  const a = pick(c)(1);\n  const b = mixed(c)(\"x\");\n  const d = new (mk(c))();\n  return g(c)(1);\n}\n",
+        &["pick(c)(1)", "mixed(c)(\"x\")", "new (mk(c))()", "g(c)(1)"],
+    ),
+    (
+        "generic_operator_with_error",
+        "function main<T extends number>(t: T, o: { n: T }): number {\n  const a = t * missing;\n  const b: string = t + 1;\n  let n = 1;\n  n += nope;\n  o.n++;\n  return t < oops ? 1 : 0;\n}\n",
+        &["t * missing", "t + 1", "n += nope;", "oops"],
+    ),
 ];
 
 /// The cases with a construct the lowering does not take, whose error
@@ -792,6 +841,11 @@ const BESIDE: &[(&str, &str)] = &[
     ("proto_searched", "a `__proto__` property"),
     // (A method read as a value is INT-039's.)
     ("non_null_method_value_with_error", "the method `xs.map`"),
+    // (A `new` of a union waits for CD-015, INT-043.)
+    (
+        "union_new_with_error",
+        "a `new` of a value of the union type `TextDecoderConstructor | TextEncoderConstructor`",
+    ),
     // (`other.x = 1` lowers since INT-019: its unresolved receiver is the
     // error's placeholder; `o.a += 1` since INT-034.)
 ];
@@ -1400,10 +1454,9 @@ const ROUND_1: &[(&str, &[&str])] = &[
     ),
     (
         "function g(f: ((x: number) => number) | ((x: number, y?: string) => number)): number {\n  return f(missing);\n}\nfunction main(): number {\n  return 0;\n}\n",
-        &[
-            "Cannot find name 'missing'.",
-            "this compiler cannot lower a call of a value of the union type `((x: number) => number) | ((x: number, y?: string | undefined) => number)` to the runtime's typed AST yet",
-        ],
+        // The union's signature is its first member's, which the other
+        // accepts the arguments of (INT-042): the call lowers.
+        &["Cannot find name 'missing'."],
     ),
     (
         "function id<T>(x: T): T {\n  return x;\n}\nfunction main(): number {\n  return id<number, string>(1);\n}\n",

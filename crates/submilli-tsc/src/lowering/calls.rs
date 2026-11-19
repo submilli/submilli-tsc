@@ -40,6 +40,7 @@ use submilli_front_end::{
     TypePredicate, TypeSymbol, ValueKind, ValueSymbol, mangle,
 };
 
+use super::callees::ByType;
 use super::declared::{
     InterfaceMember, MemberKind, ParameterFacts, RestParameter, TypeDeclaration,
     generic_result_is_erased, needs_box, result_is_erased,
@@ -162,7 +163,7 @@ impl<'l> Lowerer<'l, '_> {
                     owner,
                     key,
                     sig,
-                    at: callee.name(ast),
+                    at: self.member_name(callee),
                 };
                 self.lower_method_call(node, left, &method)
             }
@@ -170,6 +171,43 @@ impl<'l> Lowerer<'l, '_> {
             // member of the script's own types.
             _ => self.lower_call_by_value(node, callee, None),
         }
+    }
+
+    /// The node that names the member the callee `callee` reads: a
+    /// property access's name, or an element access's literal key
+    /// (`s["toUpperCase"]`, INT-042; [`Self::names_member_by_key`]).
+    pub(super) fn member_name(&self, callee: Node) -> Node {
+        let ast = self.ast;
+        if callee.kind(ast) == SyntaxKind::ElementAccessExpression {
+            super::expressions::skip_parentheses(ast, callee.argument_expression(ast))
+        } else {
+            callee.name(ast)
+        }
+    }
+
+    /// Whether the callee `callee` is an element access whose key is a
+    /// string literal that names a property the checker resolved
+    /// (`s["toUpperCase"]()`): called as its property access is, the key
+    /// having no effect (INT-042, D-248). A key of a number, or a string
+    /// that is an array index, names an element, and one that is no literal
+    /// is evaluated (D-260): each is called as its value is read.
+    pub(super) fn names_member_by_key(&self, callee: Node) -> bool {
+        let ast = self.ast;
+        let key = super::expressions::skip_parentheses(ast, callee.argument_expression(ast));
+        let literal = matches!(
+            key.kind(ast),
+            SyntaxKind::StringLiteral | SyntaxKind::NoSubstitutionTemplateLiteral
+        );
+        // A key that is an array index names an element (a tuple's `"0"`,
+        // which the checker resolves to a property), as the element read
+        // takes it.
+        literal
+            && super::elements::array_index(&text_of(key.text(ast))).is_none()
+            && self
+                .checker
+                .typed_facts()
+                .expression(callee)
+                .is_some_and(|facts| facts.symbol.is_some())
     }
 
     /// Whether the checker recorded `never` for `node`.
@@ -258,16 +296,9 @@ impl<'l> Lowerer<'l, '_> {
             .typed_facts()
             .expression(callee)
             .map(|facts| facts.ty);
-        let callee_is_union = callee_ty.is_some_and(|ty| {
-            let apparent = self.checker.get_apparent_type_exported(ty);
-            self.checker.ty(apparent).flags.intersects(TypeFlags::UNION)
-        });
-        if callee_is_union {
-            let construct = format!(
-                "a call of a value of the union type `{}`",
-                self.recorded_text(callee)
-            );
-            return Err(self.refuse(node, &construct));
+        let by_type = callee_ty.and_then(|ty| self.call_by_type(ty));
+        if by_type == Some(ByType::Union) {
+            return self.lower_call_by_type(node, callee);
         }
         let declaration = self
             .resolved_signature(node)
@@ -301,19 +332,19 @@ impl<'l> Lowerer<'l, '_> {
                 };
                 self.lower_method_call(node, callee, &method)
             }
-            // A name that holds a value the lowering does not call: one
-            // of a type parameter, called through its bound (INT-042).
-            _ if is_entity_name_expression(ast, callee) => {
-                // A value the checker reads as `never` has no signature.
-                if self.is_never(callee) {
-                    return Err(self.refuse_of_never(node, callee, "a call"));
-                }
-                let construct =
-                    format!("a call of a value of type `{}`", self.recorded_text(callee));
-                Err(self.refuse(node, &construct))
+            // A value of a type parameter whose bound is a function type,
+            // called through its bound (INT-042); one whose bound is an
+            // interface with a call signature is called through that,
+            // above.
+            _ if by_type == Some(ByType::Bound) => self.lower_call_by_type(node, callee),
+            // A value the checker reads as `never` has no signature.
+            _ if is_entity_name_expression(ast, callee) && self.is_never(callee) => {
+                Err(self.refuse_of_never(node, callee, "a call"))
             }
-            // Any other expression (INT-021): called as the function it
-            // holds.
+            // Any other value (INT-021), a constant of a package's
+            // function type among them, by its name or its namespace's
+            // member (`kit.fnc(1)`, I-122, INT-042): called as the function
+            // it holds.
             _ => self.lower_function_value_call(node, callee),
         }
     }
@@ -382,8 +413,8 @@ impl<'l> Lowerer<'l, '_> {
     /// ([`Self::lower_value_call`]), a generic signature's with what it
     /// boxes (`new Map<K, V>()`), with what such a call cannot be yet
     /// refused there (an overloaded signature). A class
-    /// of the script is INT-024's; a value of a union type is constructed
-    /// by the signature of the type it has at run time (INT-042).
+    /// of the script is INT-024's; a value of a union type waits for CD-015
+    /// (INT-043).
     pub(super) fn lower_new(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
         let callee = node.expression(ast);
@@ -395,20 +426,18 @@ impl<'l> Lowerer<'l, '_> {
             .typed_facts()
             .expression(callee)
             .map(|facts| facts.ty);
-        let callee_is_union = callee_ty.is_some_and(|ty| {
-            let apparent = self.checker.get_apparent_type_exported(ty);
-            self.checker.ty(apparent).flags.intersects(TypeFlags::UNION)
-        });
+        // A value of a union of types is constructed by whatever constructor
+        // it holds, which no node of the contract says (CD-015, INT-043).
+        if callee_ty.and_then(|ty| self.call_by_type(ty)) == Some(ByType::Union) {
+            return Err(self.refuse_union_new(node, callee));
+        }
         let declaration = self
             .resolved_signature(node)
             .map(|signature| self.checker.sig(signature).declaration)
             .filter(|declaration| {
                 declaration.is_some() && declaration.kind(ast) == SyntaxKind::ConstructSignature
             });
-        let member = match declaration {
-            Some(declaration) if !callee_is_union => self.declared_member(declaration),
-            _ => None,
-        };
+        let member = declaration.and_then(|declaration| self.declared_member(declaration));
         let Some(InterfaceMember {
             owner,
             kind: MemberKind::Method(key, sig),
@@ -1444,7 +1473,7 @@ pub(super) struct HeldArguments<'h> {
 /// placeholder, INT-026: a call that matched no signature) has no value to
 /// view: the error covers the read (`Stop::Covered`), as a dispatch's held
 /// receiver's does.
-fn covered_view(value_ty: &Type) -> Step<()> {
+pub(super) fn covered_view(value_ty: &Type) -> Step<()> {
     if *value_ty == Type::Error {
         return Err(Stop::Covered);
     }

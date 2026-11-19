@@ -426,14 +426,17 @@ fn a_generic_intersection_of_a_primitive_or_an_index_signature_reads_through_its
         "{:#?}",
         expressions(&own)
     );
-    // A call of the function a constraint's field holds is INT-042's, as
-    // a call of a property of a type parameter's value is.
-    assert_eq!(
-        messages(
-            "function f<T extends { a: () => number }>(x: T & { e?: number }): number { return x.a(); }\nfunction main(): number { return 0; }"
-        ),
-        [not_lowered("a call of a callee that is not a name")]
+    // A call of the function a constraint's field holds reads the field
+    // through the value's view as its constraint, then calls it (INT-042,
+    // `lowering_value_calls.rs`).
+    let typed_ast = lowered(
+        "function f<T extends { a: () => number }>(x: T & { e?: number }): number { return x.a(); }\nfunction main(): number { return 0; }",
     );
+    assert!(expressions(&typed_ast).iter().any(|e| matches!(
+        &e.kind,
+        TypedExprKind::CallClosure { callee, .. }
+            if matches!(&expr(&typed_ast, *callee).kind, TypedExprKind::FieldAccess { name, .. } if name.name == "a")
+    )));
 }
 
 #[test]
@@ -480,12 +483,10 @@ fn a_brand_of_a_generic_value_and_a_key_of_a_type_parameter_lower() {
         [not_lowered("the element `x[1]` of a union of types")]
     );
     // A method of a generic intersection's script interface constraint is
-    // INT-042's (I-186).
-    assert_eq!(
-        messages(
-            "interface M { m(): number }\nfunction f<T extends M>(x: T & { e?: number }): number { return x.m(); }\nfunction main(): number { return 0; }"
-        ),
-        [not_lowered("the member `x.m` of an intersection of types")]
+    // its field's function through the same view (INT-042, I-186,
+    // `lowering_value_calls.rs`).
+    lowered(
+        "interface M { m(): number }\nfunction f<T extends M>(x: T & { e?: number }): number { return x.m(); }\nfunction main(): number { return 0; }",
     );
 }
 

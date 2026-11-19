@@ -8116,3 +8116,274 @@ fn a_nested_functions_binding_and_closure_are_valid_and_each_defect_found() {
         "a function expression has a receiver"
     );
 }
+
+/// A function type of one `number` parameter that returns `ret`.
+fn unary_function(ret: Type) -> Type {
+    Type::Function {
+        generics: GenericParameters::default(),
+        params: vec![Type::Number],
+        optional: 0,
+        ret: Box::new(ret),
+        predicate: None,
+        has_rest: false,
+    }
+}
+
+/// `p`, the parameter of the generic tree, read as a value of `ty`.
+fn parameter_of(t: &mut TypedAst, ty: Type) -> ExprId {
+    expr(
+        t,
+        TypedExprKind::LocalRef {
+            ident: ident("p"),
+            boxed: false,
+        },
+        ty,
+    )
+}
+
+#[test]
+fn a_callee_is_viewed_through_its_bound_or_as_its_unions_signature() {
+    // (INT-042) The call of `cast(value)`, of one argument.
+    let called = |t: &mut TypedAst, callee: ExprId| {
+        let argument = number(t);
+        expr(
+            t,
+            TypedExprKind::CallClosure {
+                callee,
+                args: vec![argument],
+                type_args: Vec::new(),
+            },
+            Type::Number,
+        )
+    };
+    let cast =
+        |t: &mut TypedAst, value: ExprId, target_ty: Type, check: Option<Box<Type>>, ty: Type| {
+            expr(
+                t,
+                TypedExprKind::Cast {
+                    value,
+                    target_ty,
+                    check,
+                },
+                ty,
+            )
+        };
+    let bound = || Type::Refined {
+        original: Box::new(Type::TypeVar("T".to_string())),
+        ty: Box::new(unary_function(Type::Number)),
+    };
+    // A type parameter's value through its bound.
+    assert_eq!(
+        defect_of(|t| {
+            let value = generic_value(t);
+            let viewed = cast(t, value, bound(), None, bound());
+            called(t, viewed)
+        }),
+        "valid"
+    );
+    assert_eq!(
+        defect_of(|t| {
+            let value = generic_value(t);
+            let viewed = cast(t, value, bound(), Some(Box::new(Type::Number)), bound());
+            called(t, viewed)
+        }),
+        "a cast that is no callee's view"
+    );
+    // A union of function types as the function type of its signature:
+    // no check, of its target's type, to a function type.
+    let union = || {
+        Type::union(vec![
+            unary_function(Type::Number),
+            unary_function(Type::String),
+        ])
+    };
+    let signature = || unary_function(Type::union(vec![Type::Number, Type::String]));
+    assert_eq!(
+        defect_of(|t| {
+            let value = parameter_of(t, union());
+            let viewed = cast(t, value, signature(), None, signature());
+            called(t, viewed)
+        }),
+        "valid"
+    );
+    for (target, check, ty) in [
+        (signature(), Some(Box::new(Type::Number)), signature()),
+        (signature(), None, unary_function(Type::Number)),
+        (Type::Number, None, Type::Number),
+    ] {
+        assert_eq!(
+            defect_of(|t| {
+                let value = parameter_of(t, union());
+                let viewed = cast(t, value, target, check, ty);
+                called(t, viewed)
+            }),
+            "a cast that is no view of a union callee"
+        );
+    }
+    // A union with a member that is no function type is no union callee.
+    assert_eq!(
+        defect_of(|t| {
+            let value = parameter_of(
+                t,
+                Type::union(vec![unary_function(Type::Number), Type::Number]),
+            );
+            let viewed = cast(t, value, signature(), None, signature());
+            called(t, viewed)
+        }),
+        "a cast that is no callee's view"
+    );
+    // A union cast's value may be the callee's view through its bound (a
+    // callee that is no reference of a union-bounded type parameter).
+    let bound_union = || Type::Refined {
+        original: Box::new(Type::TypeVar("T".to_string())),
+        ty: Box::new(union()),
+    };
+    assert_eq!(
+        defect_of(|t| {
+            let value = generic_value(t);
+            let viewed = cast(t, value, bound_union(), None, bound_union());
+            let cast_again = cast(t, viewed, signature(), None, signature());
+            called(t, cast_again)
+        }),
+        "valid"
+    );
+    // A callee's view refines the value's own type, and is of its target's
+    // type.
+    let other = || Type::Refined {
+        original: Box::new(unary_function(Type::String)),
+        ty: Box::new(unary_function(Type::Number)),
+    };
+    assert_eq!(
+        defect_of(|t| {
+            let value = generic_value(t);
+            let viewed = cast(t, value, other(), None, other());
+            called(t, viewed)
+        }),
+        "a cast that is no callee's view"
+    );
+    assert_eq!(
+        defect_of(|t| {
+            let value = generic_value(t);
+            let viewed = cast(t, value, bound(), None, unary_function(Type::Number));
+            called(t, viewed)
+        }),
+        "a cast that is no callee's view"
+    );
+    // A callee's view is its bound's or its union's only: a refinement of
+    // no type parameter's value is none.
+    let of_function = || Type::Refined {
+        original: Box::new(unary_function(Type::Number)),
+        ty: Box::new(unary_function(Type::Number)),
+    };
+    assert_eq!(
+        defect_of(|t| {
+            let value = parameter_of(t, unary_function(Type::Number));
+            let viewed = cast(t, value, of_function(), None, of_function());
+            called(t, viewed)
+        }),
+        "a cast that is no callee's view"
+    );
+    // Such a view is a callee's only: as an argument it is none.
+    assert_eq!(
+        defect_of(|t| {
+            let value = parameter_of(t, union());
+            cast(t, value, signature(), None, signature())
+        }),
+        "a cast that is no receiver's view"
+    );
+}
+
+#[test]
+fn an_operand_is_viewed_through_its_bound_only() {
+    use submilli_front_end::BinOp;
+    // (INT-042, I-193) `p * 1` of a type parameter's value.
+    let bound = || Type::Refined {
+        original: Box::new(Type::TypeVar("T".to_string())),
+        ty: Box::new(Type::Number),
+    };
+    let operation =
+        |t: &mut TypedAst, op: BinOp, target_ty: Type, check: Option<Box<Type>>, ty: Type| {
+            let value = generic_value(t);
+            let lhs = expr(
+                t,
+                TypedExprKind::Cast {
+                    value,
+                    target_ty,
+                    check,
+                },
+                ty,
+            );
+            let rhs = number(t);
+            expr(t, TypedExprKind::Binary { op, lhs, rhs }, Type::Number)
+        };
+    for op in [
+        BinOp::Add,
+        BinOp::Sub,
+        BinOp::Mul,
+        BinOp::Div,
+        BinOp::Rem,
+        BinOp::Pow,
+        BinOp::BitAnd,
+        BinOp::BitOr,
+        BinOp::BitXor,
+        BinOp::Shl,
+        BinOp::Shr,
+        BinOp::UnsignedShr,
+        BinOp::Lt,
+        BinOp::Gt,
+        BinOp::Le,
+        BinOp::Ge,
+    ] {
+        assert_eq!(
+            defect_of(|t| operation(t, op, bound(), None, bound())),
+            "valid"
+        );
+    }
+    for (target, check, ty) in [
+        (bound(), Some(Box::new(Type::Number)), bound()),
+        (bound(), None, Type::Number),
+        (Type::Number, None, Type::Number),
+    ] {
+        assert_eq!(
+            defect_of(|t| operation(t, BinOp::Mul, target, check, ty)),
+            "a cast that is no operand's view through a bound"
+        );
+    }
+    // An equality or a logical operator takes its operands as they are.
+    for op in [BinOp::Eq, BinOp::And] {
+        assert_eq!(
+            defect_of(|t| operation(t, op, bound(), None, bound())),
+            "a cast that is no receiver's view"
+        );
+    }
+    // The view is of a type parameter's value.
+    assert_eq!(
+        defect_of(|t| {
+            let value = number(t);
+            let of_number = Type::Refined {
+                original: Box::new(Type::Number),
+                ty: Box::new(Type::Number),
+            };
+            let lhs = expr(
+                t,
+                TypedExprKind::Cast {
+                    value,
+                    target_ty: of_number.clone(),
+                    check: None,
+                },
+                of_number,
+            );
+            let rhs = number(t);
+            expr(
+                t,
+                TypedExprKind::Binary {
+                    op: BinOp::Add,
+                    lhs,
+                    rhs,
+                },
+                Type::Number,
+            )
+        }),
+        "a cast that is no receiver's view"
+    );
+}

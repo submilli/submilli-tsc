@@ -906,8 +906,8 @@ fn an_optional_method_under_a_non_null_assertion_is_called_as_the_method() {
     assert_eq!(checks, 2);
     // What is no method of one interface under the assertion is read as
     // before: a function of a namespace or of a package and an intrinsic
-    // are named, not read; a member by an element access is INT-042's; a
-    // member an index signature reads is called as its value is read.
+    // are named, not read; a member an index signature reads is called as
+    // its value is read.
     assert_eq!(
         messages("function f(): number {\n  return Math.floor!(1.5);\n}\n"),
         [not_lowered("the reference to `Math.floor`")]
@@ -921,9 +921,13 @@ fn an_optional_method_under_a_non_null_assertion_is_called_as_the_method() {
             not_lowered("the reference to `session.get`")
         ]
     );
+    // A method named by a literal key under the assertion is its call too
+    // (INT-042).
     assert_eq!(
-        messages("function f(s: string): string {\n  return s[\"trim\"]!();\n}\n"),
-        [not_lowered("the member `s[\"trim\"]` of an object type")]
+        described_calls(&lowered(
+            "function f(s: string): string {\n  return s[\"trim\"]!();\n}\n"
+        )),
+        ["submilli:prelude#String.trim(0): string"]
     );
     let typed_ast = lowered(
         "function f(r: Record<string, (() => number) | undefined>): number {\n  return r.k!();\n}\n",
@@ -951,18 +955,17 @@ fn an_optional_method_under_a_non_null_assertion_is_called_as_the_method() {
         ),
         [not_lowered("an optional call")]
     );
-    // A method under `!` whose receiver's values decide it is called as
-    // its value is read, a value of a union of function types (INT-042),
-    // never as the dispatch the same call without `!` is.
+    // A method under `!` whose receiver's values decide it is the
+    // dispatch the same call without `!` is: each value has its method
+    // (INT-042).
     let source = "function f(v: string | number): string {\n  return v.toString!();\n}\n";
+    assert_eq!(located(source), []);
     assert_eq!(
-        located(source),
-        [(
-            "v.toString!()".to_string(),
-            not_lowered(
-                "a call of a value of the union type `((radix?: number | undefined) => string) | (() => string)`"
-            )
-        )]
+        described_calls(&lowered(source)),
+        [
+            "submilli:prelude#String.toString(0): string",
+            "submilli:prelude#Number.toString(1): string",
+        ]
     );
 }
 
@@ -1391,13 +1394,11 @@ fn prelude_with_methods_on_primitives() -> PackageDeclaration {
 }
 
 #[test]
-fn a_dispatch_calls_a_type_guard_by_its_groups_signature_and_refuses_a_generic_method() {
+fn a_dispatch_calls_a_type_guard_and_a_generic_method_by_its_groups_signature() {
     // A method that a string and a number each reach through their own
     // interface is called by the value's `typeof` (`dispatch`, INT-030).
     // A type guard among the groups carries the predicate of its own
-    // group's method, not the union's signature's; a generic method has
-    // the type arguments of the union's signature only, so its call
-    // waits (INT-042).
+    // group's method, not the union's signature's.
     let prelude = prelude_with_methods_on_primitives();
     let source = "function f(v: string | number, u: unknown): boolean {\n  return v.isIt(u);\n}\n";
     let (typed_ast, diagnostics) = inferred_with(source, std::slice::from_ref(&prelude), &[]);
@@ -1409,14 +1410,30 @@ fn a_dispatch_calls_a_type_guard_by_its_groups_signature_and_refuses_a_generic_m
             "submilli:prelude#Number.isIt<>(boxed) [Guard of 0: number]: boolean",
         ]
     );
+    // A generic method among the groups: each group's own method at the
+    // call's type arguments, which TypeScript resolved through the union's
+    // signature, that of identical members (INT-042); the group whose
+    // method its package lists as generic at run time passes them.
     let source = "function f(v: string | number): number {\n  return v.conv(1);\n}\n";
-    let (_, diagnostics) = inferred_with(source, std::slice::from_ref(&prelude), &[]);
+    let (typed_ast, diagnostics) = inferred_with(source, std::slice::from_ref(&prelude), &[]);
+    assert_eq!(diagnostics, []);
     assert_eq!(
-        at_texts(source, &diagnostics),
-        [(
-            "v.conv(1)".to_string(),
-            not_lowered("a call of the generic method `conv` of `String`")
-        )]
+        described_calls(&typed_ast),
+        [
+            "submilli:prelude#String.conv<>(boxed) as 1: 1",
+            "submilli:prelude#Number.conv<>(boxed) as 1: 1",
+        ]
+    );
+    let source =
+        "function f(v: string | number[], s: string): string {\n  return v.conv<string>(s);\n}\n";
+    let (typed_ast, diagnostics) = inferred_with(source, std::slice::from_ref(&prelude), &[]);
+    assert_eq!(diagnostics, []);
+    assert_eq!(
+        described_calls(&typed_ast),
+        [
+            "submilli:prelude#String.conv<>(boxed) as string: string",
+            "submilli:prelude#Array.conv<string>(boxed) as string: string",
+        ]
     );
     // One group's generic method is its call, and type arguments to a
     // dispatched method of none are the pin's error (a defence, under a
@@ -1655,4 +1672,74 @@ fn a_generic_or_guard_call_costs_its_arguments_and_its_type_arguments() {
             .all(|function| function.type_predicate.is_some())
     );
     assert!(elapsed < limit, "{elapsed:?}");
+}
+
+// ---------------------------------------------------------------------
+// A package's values called by their type (INT-042)
+// ---------------------------------------------------------------------
+
+#[test]
+fn a_packages_value_is_called_by_its_type() {
+    // A constant of a function type, through its namespace's member
+    // (I-122) and by its name: the call of the value it holds.
+    let function_type =
+        |params: Vec<Type>, ret: Type, generics: GenericParameters| Type::Function {
+            generics,
+            params,
+            optional: 0,
+            ret: Box::new(ret),
+            predicate: None,
+            has_rest: false,
+        };
+    let mut dep = PackageDeclaration::with_package(DEP);
+    dep.values.extend([constant(
+        DEP,
+        "fnc",
+        function_type(
+            vec![Type::Number],
+            Type::Number,
+            GenericParameters::default(),
+        ),
+    )]);
+    let source = "import * as dep from \"@acme/dep\";\nimport { fnc } from \"@acme/dep\";\nconst a = dep.fnc(1);\nconst b = fnc(2);\n";
+    let (typed_ast, diagnostics) = inferred_with(source, std::slice::from_ref(&dep), &[]);
+    assert_eq!(diagnostics, []);
+    let callees: Vec<&TypedExprKind> = expressions(&typed_ast)
+        .into_iter()
+        .filter_map(|expr| match &expr.kind {
+            TypedExprKind::CallClosure { callee, .. } => {
+                Some(&typed_ast.try_expr(*callee).unwrap().kind)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(callees.len(), 2);
+    assert!(
+        callees.iter().all(
+            |callee| matches!(callee, TypedExprKind::GlobalRef { name, .. } if name.name == "fnc")
+        ),
+        "{callees:?}"
+    );
+    // A union of generic function types: the call resolves to an
+    // instantiation of a member's signature, which lowers, and the value's
+    // type, a generic function's, is refused where the callee is read
+    // (INT-038).
+    let mut dep = PackageDeclaration::with_package(DEP);
+    dep.values.extend([constant(
+        DEP,
+        "pick",
+        Type::union(vec![
+            function_type(vec![var()], var(), one_type_parameter()),
+            function_type(vec![var(), Type::Number], var(), one_type_parameter()),
+        ]),
+    )]);
+    let source = "import * as dep from \"@acme/dep\";\nconst a = dep.pick(1, 2);\n";
+    let (_, diagnostics) = inferred_with(source, std::slice::from_ref(&dep), &[]);
+    assert_eq!(
+        at_texts(source, &diagnostics),
+        [(
+            "dep.pick".to_string(),
+            not_lowered("the type `(<T>(arg0: T) => T) | (<T>(arg0: T, arg1: number) => T)`")
+        )]
+    );
 }

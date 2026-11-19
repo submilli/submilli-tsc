@@ -36,8 +36,12 @@
 //! expression of a function type and a local of a block at the top
 //! level (D-280 leaves the rest of functions as values to INT-036 to
 //! INT-039); INT-036 the generic and type-guard members of packages,
-//! the script's own type guards and assertion signatures (D-291; the
-//! calls a value's type decides are INT-042's, D-290).
+//! the script's own type guards and assertion signatures (D-291);
+//! INT-042 the calls a value's type decides (`callees`, D-301): a value
+//! of a union of function types or of a type parameter, a `new` of a
+//! union, a member called by a literal key, a brand's method, a method
+//! through a generic intersection's constraint and an operator on a type
+//! parameter's value.
 //! Everything else is a lowering error
 //! at the construct (STC0025, row `not-lowered`, D-157), whose place in
 //! the tree is a placeholder. A program with errors is lowered too
@@ -71,6 +75,7 @@
 )]
 
 mod assignments;
+mod callees;
 mod calls;
 mod closures;
 mod conditions;

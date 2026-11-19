@@ -1,0 +1,939 @@
+//! The calls a value's type decides, through the API (INT-042): a call of
+//! a value of a union of function types (through TypeScript's union
+//! signature), of a value of a type parameter whose bound is a function
+//! type (through its bound), of a union with an interface's call signature
+//! and a `new` of a union (through `Object`'s signatures on the value), a
+//! field that holds a union of function types, a member called by an
+//! element access with a literal key, a branded primitive's brand's method
+//! (JavaScript's call of `undefined`), a method through a generic
+//! intersection's constraint, and an arithmetic, bitwise or relational
+//! operator on a type parameter's value (through its bound). The parity
+//! crate runs such trees through upstream's back end
+//! (`submilli-tsc-contract-parity/tests/lowering/367_*.ts` to `374_*.ts`,
+//! `tests/callers.rs`); these tests hold the tree's form.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+
+mod common;
+
+use common::typecheck_to_typed_ast;
+use submilli_front_end::typed_ast::{TypedExprKind, TypedStmtKind};
+use submilli_front_end::{Diagnostic, ExprId, FileId, Member, StmtId, TypedAst};
+
+const FILE: FileId = FileId(4);
+
+/// The typed AST of `source`, which must lower.
+fn lowered(source: &str) -> TypedAst {
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    assert!(diagnostics.is_empty(), "{source}\n{diagnostics:#?}");
+    typed_ast
+}
+
+/// The diagnostics of `source`, each with the source text it is at.
+fn located(source: &str) -> Vec<(String, String)> {
+    let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    at_texts(source, &diagnostics)
+}
+
+fn at_texts(source: &str, diagnostics: &[Diagnostic]) -> Vec<(String, String)> {
+    diagnostics
+        .iter()
+        .map(|diagnostic| {
+            let (start, end) = (
+                usize::try_from(diagnostic.span.start).unwrap(),
+                usize::try_from(diagnostic.span.end).unwrap(),
+            );
+            (source[start..end].to_string(), diagnostic.message.clone())
+        })
+        .collect()
+}
+
+fn not_lowered(construct: &str) -> String {
+    format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
+}
+
+fn expr(typed_ast: &TypedAst, id: ExprId) -> &submilli_front_end::typed_ast::TypedExpr {
+    typed_ast.try_expr(id).unwrap()
+}
+
+fn ids(typed_ast: &TypedAst) -> Vec<ExprId> {
+    (0..typed_ast.exprs_len())
+        .map(|index| ExprId(u32::try_from(index).unwrap()))
+        .collect()
+}
+
+/// The text of `source` at the span of the expression `id`.
+fn text_of<'s>(source: &'s str, typed_ast: &TypedAst, id: ExprId) -> &'s str {
+    let span = expr(typed_ast, id).span;
+    &source[usize::try_from(span.start).unwrap()..usize::try_from(span.end).unwrap()]
+}
+
+/// The expression `id` of `typed_ast` as a text of its form: each node's
+/// kind with what tells it apart, its children inside, and, of a view or a
+/// call, its type.
+fn render(typed_ast: &TypedAst, id: ExprId) -> String {
+    let typed = expr(typed_ast, id);
+    let child = |id: ExprId| render(typed_ast, id);
+    let list = |ids: &[ExprId]| {
+        ids.iter()
+            .map(|id| child(*id))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    match &typed.kind {
+        TypedExprKind::LocalRef { ident, .. } => ident.name.clone(),
+        TypedExprKind::GlobalRef { name, .. } => name.name.clone(),
+        TypedExprKind::Number(value) => value.to_string(),
+        TypedExprKind::BigInt(value) => format!("{value}n"),
+        TypedExprKind::String(value) => format!("{value:?}"),
+        TypedExprKind::Undefined => "undefined".to_string(),
+        TypedExprKind::Cast {
+            value, target_ty, ..
+        } => format!("({} as {target_ty})", child(*value)),
+        TypedExprKind::NonNullAssert { value } => format!("{}!: {}", child(*value), typed.ty),
+        TypedExprKind::FieldAccess { receiver, name } => {
+            format!("{}.{}", child(*receiver), name.name)
+        }
+        TypedExprKind::CallClosure { callee, args, .. } => {
+            format!("call {}({}): {}", child(*callee), list(args), typed.ty)
+        }
+        TypedExprKind::MethodCall {
+            receiver,
+            iface,
+            member,
+            args,
+            ..
+        } => {
+            let member = match member {
+                Member::Named(name) => name.name.clone(),
+                Member::CallSignature(_) => "<call>".to_string(),
+                Member::ConstructSignature(_) => "<new>".to_string(),
+            };
+            format!(
+                "{}.{iface}#{member}({}): {}",
+                child(*receiver),
+                list(args),
+                typed.ty
+            )
+        }
+        TypedExprKind::GenericMethodCall {
+            receiver,
+            iface,
+            member: Member::Named(name),
+            args,
+            ..
+        } => {
+            let args: Vec<ExprId> = args.iter().map(|arg| arg.expr).collect();
+            format!(
+                "{}.{iface}#{}({}) generic: {}",
+                child(*receiver),
+                name.name,
+                list(&args),
+                typed.ty
+            )
+        }
+        TypedExprKind::Binary { op, lhs, rhs } => {
+            format!("{} {op:?} {}: {}", child(*lhs), child(*rhs), typed.ty)
+        }
+        TypedExprKind::Sequence { stmts, result } => {
+            let stmts = stmts
+                .iter()
+                .map(|stmt| statement(typed_ast, *stmt))
+                .collect::<Vec<_>>()
+                .join("; ");
+            format!("{{ {stmts}; }} {}", child(*result))
+        }
+        TypedExprKind::Ternary { cond, then_, else_ } => {
+            format!("{} ? {} : {}", child(*cond), child(*then_), child(*else_))
+        }
+        TypedExprKind::TypeofTag { value, tag } => format!("typeof {} == {tag:?}", child(*value)),
+        other => format!(
+            "<{}>",
+            format!("{other:?}").split([' ', '(', '{']).next().unwrap()
+        ),
+    }
+}
+
+fn statement(typed_ast: &TypedAst, id: StmtId) -> String {
+    match &typed_ast.try_stmt(id).unwrap().kind {
+        TypedStmtKind::Const {
+            name, ty, value, ..
+        } => {
+            format!("const {}: {ty} = {}", name.name, render(typed_ast, *value))
+        }
+        TypedStmtKind::Expr(value) => render(typed_ast, *value),
+        other => format!(
+            "<{}>",
+            format!("{other:?}").split([' ', '(', '{']).next().unwrap()
+        ),
+    }
+}
+
+/// The forms of the expressions of `source` (which must lower) whose text
+/// is `at`, outermost first.
+fn forms_at(source: &str, at: &str) -> Vec<String> {
+    let typed_ast = lowered(source);
+    let mut found: Vec<(u32, String)> = ids(&typed_ast)
+        .into_iter()
+        .filter(|id| text_of(source, &typed_ast, *id) == at)
+        .map(|id| (id.0, render(&typed_ast, id)))
+        .collect();
+    // A parent comes after its children.
+    found.sort_by_key(|(id, _)| std::cmp::Reverse(*id));
+    found.into_iter().map(|(_, form)| form).collect()
+}
+
+/// The form of the outermost expression of `source` at `at`.
+fn form_at(source: &str, at: &str) -> String {
+    forms_at(source, at)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| panic!("no expression at `{at}` in {source}"))
+}
+
+// ---------------------------------------------------------------------
+// A value of a union of function types
+// ---------------------------------------------------------------------
+
+#[test]
+fn a_union_of_function_types_is_called_through_its_union_signature() {
+    // The checker's union signature: each parameter what every member's
+    // takes, the union of the results; the callee cast to it with no
+    // check, as upstream casts it (`cast_up_to_union_signature`).
+    let source = "function g(f: ((x: number) => number) | ((x: number) => string)): string {\n  return String(f(3));\n}\n";
+    assert_eq!(
+        form_at(source, "f(3)"),
+        "call (f as (arg0: number) => number | string)(3): number | string"
+    );
+    // A member whose parameters the other accepts is the signature
+    // (TypeScript's `getUnionSignatures`): the call passes one argument.
+    let source =
+        "function g(f: ((x: number) => number) | (() => number)): number {\n  return f(5);\n}\n";
+    assert_eq!(
+        form_at(source, "f(5)"),
+        "call (f as (arg0: number) => number)(5): number"
+    );
+    // The callee first, then the arguments; an element and a narrowed
+    // read are called as any value of the union.
+    let source = "function g(fs: (((x: number) => number) | ((x: number) => string))[], h: ((x: number) => number) | string): string {\n  if (typeof h === \"string\") {\n    return h;\n  }\n  return String(fs[0](1)) + String(h(2));\n}\n";
+    let typed_ast = lowered(source);
+    let calls: Vec<String> = ids(&typed_ast)
+        .into_iter()
+        .filter(|id| {
+            matches!(
+                expr(&typed_ast, *id).kind,
+                TypedExprKind::CallClosure { .. }
+            )
+        })
+        .map(|id| text_of(source, &typed_ast, id).to_string())
+        .collect();
+    assert_eq!(calls, ["fs[0](1)", "h(2)"]);
+    assert!(form_at(source, "fs[0](1)").starts_with("call (<IndexAccess> as (arg0: number) =>"));
+    // `h` narrowed to its function type is no union: called as it is read.
+    assert!(form_at(source, "h(2)").starts_with("call <Narrowed>(2)"));
+}
+
+#[test]
+fn a_union_the_contract_does_not_tell_apart_is_called_as_its_function() {
+    // Two function types that differ by their parameters' names only are
+    // one function type in the contract: its value is called as it is,
+    // with no cast (and never through `Object`'s call signature).
+    let source = "function h(fs: (((x: number) => number) | ((y: number) => number))[]): number {\n  return fs[0](1);\n}\n";
+    assert_eq!(form_at(source, "fs[0](1)"), "call <IndexAccess>(1): number");
+    // Type arguments to such a call are the pin's error (TS2558): under a
+    // directive the call is refused.
+    let source = "function g(f: ((x: number) => number) | ((x: number) => string)): string {\n  // @ts-ignore\n  return String(f<number>(1));\n}\n";
+    assert_eq!(
+        located(source),
+        [(
+            "f<number>(1)".to_string(),
+            not_lowered("a `CallExpression`")
+        )]
+    );
+}
+
+#[test]
+fn a_union_under_a_non_null_assertion_is_called_through_its_signature() {
+    let source = "function g(f: ((x: number) => number) | ((x: number) => string) | undefined): string {\n  return String(f!(2));\n}\n";
+    assert_eq!(
+        form_at(source, "f!(2)"),
+        "call (f!: ((arg0: number) => number) | ((arg0: number) => string) as (arg0: number) => number | string)(2): number | string"
+    );
+}
+
+#[test]
+fn a_union_with_an_interfaces_call_signature_is_called_through_objects() {
+    // `StringConstructor` is no function: whatever object the value is,
+    // its own call signature (upstream's `union_has_interface_member`).
+    let source = "function f(g: StringConstructor | ((s: string) => string)): string {\n  return g(\"x\");\n}\n";
+    assert_eq!(
+        form_at(source, "g(\"x\")"),
+        "g.submilli:prelude#Object#<call>(\"x\"): string"
+    );
+    let source = "function f(g: StringConstructor | NumberConstructor): string {\n  return String(g(\"1\"));\n}\n";
+    assert_eq!(
+        form_at(source, "g(\"1\")"),
+        "g.submilli:prelude#Object#<call>(\"1\"): number | string"
+    );
+}
+
+#[test]
+fn a_new_of_a_union_waits_for_its_contract_row() {
+    // Whatever constructor the value holds constructs it in JavaScript;
+    // no node of the contract says so (a construct signature's call is
+    // the interface's own): refused, CD-015, INT-043.
+    let source = "function make(c: typeof TextEncoder | typeof TextDecoder): number {\n  const v = new c();\n  return 1;\n}\n";
+    assert_eq!(
+        located(source),
+        [(
+            "new c()".to_string(),
+            not_lowered(
+                "a `new` of a value of the union type `TextDecoderConstructor | TextEncoderConstructor`"
+            )
+        )]
+    );
+}
+
+#[test]
+fn a_field_of_a_union_of_function_types_is_called_through_its_signature() {
+    // One group: the field's read, then the cast.
+    let source = "interface H {\n  f: ((x: number) => number) | ((x: number) => string);\n}\nfunction k(h: H): string {\n  return String(h.f(5));\n}\n";
+    assert_eq!(
+        form_at(source, "h.f(5)"),
+        "call (h.f as (arg0: number) => number | string)(5): number | string"
+    );
+    // A dispatch: the objects' held callee, asserted present, then cast to
+    // the signature of their member.
+    let source = "type O = { toUpperCase: (() => string) | (() => number) };\nfunction f(x: string | O): string | number {\n  return x.toUpperCase();\n}\n";
+    let form = form_at(source, "x.toUpperCase()");
+    assert!(
+        form.contains(
+            "call (#callee_1!: (() => number) | (() => string) as () => number | string)(): number | string"
+        ),
+        "{form}"
+    );
+}
+
+#[test]
+fn a_union_whose_signature_binds_arguments_or_is_generic_is_refused() {
+    // An optional parameter left out is INT-037's, as a function value's.
+    let source = "function g(f: ((x?: number) => number) | ((x?: number) => string)): number | string {\n  return f();\n}\n";
+    assert_eq!(
+        located(source),
+        [(
+            "f()".to_string(),
+            not_lowered(
+                "a call of a value of type `((x?: number | undefined) => number) | ((x?: number | undefined) => string)`"
+            )
+        )]
+    );
+    // So through `Object`'s call signature: `String`'s optional value left
+    // out.
+    let source =
+        "function g(f: StringConstructor | ((s?: string) => string)): string {\n  return f();\n}\n";
+    assert_eq!(
+        located(source),
+        [(
+            "f()".to_string(),
+            not_lowered(
+                "a call of a value of type `StringConstructor | ((s?: string | undefined) => string)`"
+            )
+        )]
+    );
+    // A rest parameter is bound as INT-037 binds it.
+    let source = "function g(f: ((...xs: number[]) => number) | ((...xs: number[]) => string)): string {\n  return String(f(1));\n}\n";
+    assert_eq!(
+        located(source),
+        [(
+            "f(1)".to_string(),
+            not_lowered(
+                "a call of a value of type `((...xs: number[]) => number) | ((...xs: number[]) => string)`"
+            )
+        )]
+    );
+    // A union of generic functions has a generic signature: refused at its
+    // type, as any generic function type is (INT-038); a package's value
+    // of one is refused at its call (`lowering_generic_calls.rs`).
+    let source =
+        "function g(f: (<T>(x: T) => T) | (<T>(x: T) => T)): number {\n  return f(1);\n}\n";
+    assert_eq!(
+        located(source),
+        [(
+            "(<T>(x: T) => T) | (<T>(x: T) => T)".to_string(),
+            not_lowered("the type `(<T>(x: T) => T) | (<T>(x: T) => T)`")
+        )]
+    );
+}
+
+// ---------------------------------------------------------------------
+// A value of a type parameter whose bound is a function type
+// ---------------------------------------------------------------------
+
+#[test]
+fn a_value_of_a_type_parameter_is_called_through_its_bound() {
+    let source = "function apply<F extends (x: number) => number>(f: F, n: number): number {\n  return f(n);\n}\n";
+    assert_eq!(
+        form_at(source, "f(n)"),
+        "call (f as F & (arg0: number) => number)(n): number"
+    );
+    // A bound that is a union: TypeScript reads the value as its bound
+    // where it is called (`getNarrowableTypeForReference`), then the
+    // union's signature.
+    let source = "function either<F extends ((x: number) => number) | ((x: number) => string)>(f: F): string {\n  return String(f(4));\n}\n";
+    assert_eq!(
+        form_at(source, "f(4)"),
+        "call (<Narrowed> as (arg0: number) => number | string)(4): number | string"
+    );
+}
+
+// ---------------------------------------------------------------------
+// A member called by an element access with a literal key
+// ---------------------------------------------------------------------
+
+#[test]
+fn a_member_named_by_a_literal_key_is_called_as_its_property_access() {
+    let source = "function up(s: string): string {\n  return s[\"toUpperCase\"]();\n}\n";
+    let typed_ast = lowered(source);
+    let call = ids(&typed_ast)
+        .into_iter()
+        .find(|id| matches!(expr(&typed_ast, *id).kind, TypedExprKind::MethodCall { .. }))
+        .unwrap();
+    assert_eq!(
+        render(&typed_ast, call),
+        "s.submilli:prelude#String#toUpperCase(): string"
+    );
+    // The member's name is the key's text, at the key.
+    let TypedExprKind::MethodCall {
+        member: Member::Named(name),
+        ..
+    } = &expr(&typed_ast, call).kind
+    else {
+        panic!("a method call");
+    };
+    let at =
+        &source[usize::try_from(name.span.start).unwrap()..usize::try_from(name.span.end).unwrap()];
+    assert_eq!(at, "\"toUpperCase\"");
+    // A no-substitution template and a key in parentheses name it too; a
+    // field's function is called as its read.
+    assert_eq!(
+        form_at(
+            "function f(xs: number[]): number {\n  return xs[`indexOf`](3);\n}\n",
+            "xs[`indexOf`](3)"
+        ),
+        "xs.submilli:prelude#Array#indexOf(3, 0) generic: number"
+    );
+    assert_eq!(
+        form_at(
+            "function f(s: string): string {\n  return s[(\"trim\")]();\n}\n",
+            "s[(\"trim\")]()"
+        ),
+        "s.submilli:prelude#String#trim(): string"
+    );
+    assert_eq!(
+        form_at(
+            "type O = { g: (x: number) => number };\nfunction f(o: O): number {\n  return o[\"g\"](4);\n}\n",
+            "o[\"g\"](4)"
+        ),
+        "call o.g(4): number"
+    );
+    // A union's values decide it, as the property access's.
+    let form = form_at(
+        "function f(v: string | number): string {\n  return v[\"toString\"]();\n}\n",
+        "v[\"toString\"]()",
+    );
+    assert!(form.contains("typeof #member_0 == String"), "{form}");
+    // A key that names no property (the pin's error, under a directive)
+    // is read as its value is, `any`, which the subset has no type for.
+    let source = "function f(o: { a: () => number }): number {\n  // @ts-ignore\n  return o[\"nope\"]();\n}\n";
+    assert_eq!(
+        located(source)
+            .into_iter()
+            .map(|(_, message)| message)
+            .collect::<Vec<_>>(),
+        [not_lowered("the type `any`")]
+    );
+    // A key of a number names an element: called as its value is read.
+    assert_eq!(
+        form_at(
+            "function f(t: [(x: number) => number]): number {\n  return t[0](2);\n}\n",
+            "t[0](2)"
+        ),
+        "call <IndexAccess>(2): number"
+    );
+}
+
+// ---------------------------------------------------------------------
+// A branded primitive's brand's method
+// ---------------------------------------------------------------------
+
+#[test]
+fn a_call_of_a_brands_method_is_a_call_of_undefined() {
+    // The primitive has no such method: JavaScript reads `undefined` and
+    // its call throws `TypeError`, after the receiver and the arguments,
+    // which the dispatch holds first.
+    let source = "interface I {\n  m(n: number): number;\n}\nfunction f(x: string & I, k: number): number {\n  return x.m(k);\n}\n";
+    assert_eq!(
+        form_at(source, "x.m(k)"),
+        "{ const #member_0: string & I = x; const #argument_1: number = k; } { const #callee_2: ((arg0: number) => number) | undefined = undefined; } call #callee_2!: (arg0: number) => number(#argument_1): number"
+    );
+    // Beside objects that have it: the objects' method, the string's
+    // `undefined`.
+    let source = "interface I {\n  m(): number;\n}\nfunction f(x: (string & I) | I): number {\n  return x.m();\n}\n";
+    let form = form_at(source, "x.m()");
+    assert!(form.contains("typeof #member_0 == String ? { const #callee_1: (() => number) | undefined = undefined; } call #callee_1!: () => number(): number : (#member_0 as I).main#I#m(): number"), "{form}");
+    // The string's branch has the type of its own values' member, a
+    // string's `I`, not the objects' `J`.
+    let source = "interface I {\n  m(): string;\n}\ninterface J {\n  m(): number;\n}\nfunction f(x: (string & I) | J): string | number {\n  return x.m();\n}\n";
+    let form = form_at(source, "x.m()");
+    assert!(
+        form.contains("{ const #callee_1: (() => string) | undefined = undefined; } call #callee_1!: () => string(): string : (#member_0 as J).main#J#m(): number"),
+        "{form}"
+    );
+}
+
+// ---------------------------------------------------------------------
+// A method through a generic intersection's constraint
+// ---------------------------------------------------------------------
+
+#[test]
+fn a_dispatch_calls_a_generic_intersections_field_through_its_constraint() {
+    // Its objects' function held through their view as their constraint,
+    // a number's method in its branch (I-186).
+    let source = "function cf<T extends { toFixed(): string }>(x: (T & { e?: number }) | number): string {\n  return x.toFixed();\n}\n";
+    let form = form_at(source, "x.toFixed()");
+    assert!(
+        form.contains("const #callee_1: (() => string) | undefined = typeof #member_0 == Number ? undefined : (#member_0 as T & { e?: number } & { e?: number; toFixed: () => string }).toFixed;"),
+        "{form}"
+    );
+    assert!(
+        form.contains("call #callee_1!: () => string(): string"),
+        "{form}"
+    );
+}
+
+#[test]
+fn a_method_of_a_generic_intersections_constraint_is_its_fields_function() {
+    let source = "interface M {\n  m(n: number): number;\n}\nfunction f<T extends M>(x: T & { e?: number }): number {\n  return x.m(4);\n}\n";
+    assert_eq!(
+        form_at(source, "x.m(4)"),
+        "call (x as T & { e?: number } & { e?: number; m: (arg0: number) => number }).m(4): number"
+    );
+}
+
+// ---------------------------------------------------------------------
+// An operator on a type parameter's value
+// ---------------------------------------------------------------------
+
+#[test]
+fn an_operator_reads_a_type_parameters_value_through_its_bound() {
+    let source = "function f<T extends number>(t: T): number {\n  return t * 2;\n}\n";
+    assert_eq!(form_at(source, "t * 2"), "(t as T & number) Mul 2: number");
+    let source = "function f<T extends bigint>(t: T): bigint {\n  return t - 1n;\n}\n";
+    assert_eq!(
+        form_at(source, "t - 1n"),
+        "(t as T & bigint) Sub 1n: bigint"
+    );
+    // A relational comparison too; an equality takes its operands as they
+    // are.
+    let source = "function f<T extends number>(t: T): boolean {\n  return t < 2 && t === 1;\n}\n";
+    assert_eq!(form_at(source, "t < 2"), "(t as T & number) Lt 2: boolean");
+    // Each relation (review round 2).
+    let relations =
+        "function f<T extends number>(t: T): boolean {\n  return t > 2 || t <= 1 || t >= 5;\n}\n";
+    assert_eq!(
+        form_at(relations, "t > 2"),
+        "(t as T & number) Gt 2: boolean"
+    );
+    assert_eq!(
+        form_at(relations, "t <= 1"),
+        "(t as T & number) Le 1: boolean"
+    );
+    assert_eq!(
+        form_at(relations, "t >= 5"),
+        "(t as T & number) Ge 5: boolean"
+    );
+    assert_eq!(form_at(source, "t === 1"), "t Eq 1: boolean");
+    // A value narrowed to a primitive by `typeof` (a generic
+    // intersection), through its constraint.
+    let source = "function f<T>(t: T): number {\n  if (typeof t === \"number\") {\n    return t * 2;\n  }\n  return 0;\n}\n";
+    assert!(form_at(source, "t * 2").starts_with("(<Narrowed> as T & number & number) Mul 2"));
+}
+
+#[test]
+fn an_assignment_or_an_update_reads_a_type_parameters_value_through_its_bound() {
+    let source =
+        "function f<T extends number>(t: T): number {\n  let n = 1;\n  n += t;\n  return n;\n}\n";
+    let typed_ast = lowered(source);
+    assert!(
+        ids(&typed_ast)
+            .into_iter()
+            .any(|id| render(&typed_ast, id) == "n Add (t as T & number): number")
+    );
+    let source = "function f<T extends number>(x: T): number {\n  ++x;\n  return x;\n}\n";
+    let typed_ast = lowered(source);
+    assert!(
+        ids(&typed_ast)
+            .into_iter()
+            .any(|id| render(&typed_ast, id) == "(x as T & number) Add 1: number")
+    );
+    // A property's postfix update: the held read viewed in the step.
+    let source = "function f<T extends number>(o: { n: T }): number {\n  return o.n++;\n}\n";
+    let form = form_at(source, "o.n++");
+    assert!(
+        form.contains("(#updated_1 as T & number) Add 1: number"),
+        "{form}"
+    );
+    // A bound of bigints: TypeScript types the update `number` (by the
+    // type parameter, `getUnaryResultType`), where the run adds `1n`:
+    // refused for row `generic-update-kind` (review round 2), as the base
+    // refused it; of a name, a property and an element.
+    for update in ["++x", "o.n++", "xs[0]--"] {
+        let source = format!(
+            "function f<T extends bigint>(x: T, o: {{ n: T }}, xs: T[]): void {{\n  {update};\n}}\n"
+        );
+        let operator = if update.contains("++") { "++" } else { "--" };
+        assert_eq!(
+            located(&source),
+            [(
+                update.to_string(),
+                not_lowered(&format!("the operator `{operator}` on a value of type `T`"))
+            )],
+            "{update}"
+        );
+    }
+    // A bound of numbers and bigints is no one kind: refused.
+    let source = "function f<T extends number | bigint>(x: T): void {\n  ++x;\n}\n";
+    assert_eq!(
+        located(source),
+        [(
+            "++x".to_string(),
+            not_lowered("the operator `++` on a value of type `T`")
+        )]
+    );
+}
+
+#[test]
+fn an_operator_on_a_bound_it_does_not_take_is_refused() {
+    // `T extends unknown` has no number to read: the pin rejects the
+    // operator (TS2362); under a directive the lowering refuses it.
+    let source = "function f<T>(t: T): number {\n  // @ts-ignore\n  return t * 2;\n}\n";
+    assert_eq!(
+        located(source),
+        [(
+            "t * 2".to_string(),
+            not_lowered("the operator `*` on `T` and `2`")
+        )]
+    );
+}
+
+#[test]
+fn a_call_by_type_keeps_a_types_limit_at_its_call() {
+    // A union signature whose result is a type deeper than the contract's
+    // limit fails at the call, as any type does.
+    let mut nested = String::from("number");
+    for _ in 0..600 {
+        nested = format!("{{ a: {nested} }}");
+    }
+    let source = format!(
+        "function g(f: ((x: number) => {nested}) | ((x: number) => string)): number {{\n  f(1);\n  return 0;\n}}\n"
+    );
+    let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("limit")),
+        "{diagnostics:#?}"
+    );
+}
+
+// ---------------------------------------------------------------------
+// The tree's height
+// ---------------------------------------------------------------------
+
+/// The fewest blocks around the statement `statement` of a function of
+/// the parameters `parameters` at which the lowering reports the tree's
+/// height limit, scanning the counts near it: below it the script lowers,
+/// and at no count is the tree invalid (the validator's internal failure
+/// would say a view's level was not counted).
+fn height_threshold(parameters: &str, statement: &str) -> usize {
+    let height = "lowered expression nesting exceeds the compiler limit";
+    let mut first = None;
+    for count in 1_000..1_024 {
+        let source = format!(
+            "function main{parameters}: number {{{}{statement}{} return 1; }}",
+            "{".repeat(count),
+            "}".repeat(count)
+        );
+        let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+        let messages: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
+        assert!(
+            messages.iter().all(|message| !message.contains("internal")),
+            "{count}: {messages:?}"
+        );
+        if messages.iter().any(|message| message.contains(height)) {
+            first.get_or_insert(count);
+        } else {
+            assert!(messages.is_empty(), "{count}: {messages:?}");
+            assert!(first.is_none(), "{count} lowers after {first:?} did not");
+        }
+    }
+    first.expect("a count that meets the limit")
+}
+
+#[test]
+fn each_view_of_a_call_by_type_is_a_level_of_the_tree() {
+    // A call of a plain function value; the cast of a union to its
+    // signature is a level more, and so is a type parameter's view through
+    // its bound.
+    let plain = height_threshold("(p: (x: number) => number)", " const v = p(1); ");
+    let union = height_threshold(
+        "(p: ((x: number) => number) | ((x: number) => string))",
+        " const v = p(1); ",
+    );
+    assert_eq!(union, plain - 1);
+    let bound = height_threshold(
+        "<F extends (x: number) => number>(p: F)",
+        " const v = p(1); ",
+    );
+    assert_eq!(bound, plain - 1);
+    // A field's union: its read, then the cast.
+    let field = height_threshold("(h: { f: (x: number) => number })", " const v = h.f(1); ");
+    let field_union = height_threshold(
+        "(h: { f: ((x: number) => number) | ((x: number) => string) })",
+        " const v = h.f(1); ",
+    );
+    assert_eq!(field_union, field - 1);
+    // A dispatch's objects' field: the held callee asserted, then the
+    // cast, in the branch, which is no deeper than the chain that holds
+    // the callee: the same bound (upstream's back end takes it there,
+    // `limits.rs`), and no level left uncounted.
+    let dispatched = height_threshold(
+        "(x: string | { toUpperCase: () => string })",
+        " const v = x.toUpperCase(); ",
+    );
+    let dispatched_union = height_threshold(
+        "(x: string | { toUpperCase: (() => string) | (() => number) })",
+        " const v = x.toUpperCase(); ",
+    );
+    assert_eq!(dispatched_union, dispatched);
+    // A brand's call of `undefined`, one group: the dispatch's chain a
+    // level below it, the branch's held `undefined` and its call a level
+    // below that, the assertion and the read below them: the read four
+    // levels below the call, where a plain field's call has its receiver
+    // two below (upstream's back end takes it at its bound,
+    // `submilli-tsc-contract-parity/tests/limits.rs`).
+    let field_call = height_threshold("(x: { m: () => number })", " const v = x.m(); ");
+    let brand = height_threshold("(x: string & { m(): number })", " const v = x.m(); ");
+    assert_eq!(brand, field_call - 2);
+    // Beside objects that have it: no level of it is left uncounted.
+    height_threshold(
+        "(x: (string & { m(): number }) | { m(): number })",
+        " const v = x.m(); ",
+    );
+    // An update's held read viewed through its bound in its step.
+    let postfix = height_threshold("(o: { n: number })", " const v = o.n++; ");
+    let generic_postfix = height_threshold("<T extends number>(o: { n: T })", " const v = o.n++; ");
+    assert_eq!(generic_postfix, postfix - 1);
+    // An operand's view through its bound.
+    let number = height_threshold("(t: number)", " const v = t * 2; ");
+    let generic = height_threshold("<T extends number>(t: T)", " const v = t * 2; ");
+    assert_eq!(generic, number - 1);
+}
+
+#[test]
+fn many_calls_by_type_and_a_wide_union_are_linear() {
+    use std::fmt::Write as _;
+    use std::time::{Duration, Instant};
+    // 4,000 functions, each with a union callee, a bounded callee, a
+    // literal key's call, a method under `!` of a union and arithmetic on
+    // a type parameter's value; and a call of a union of 300 function
+    // types.
+    let mut source = String::new();
+    for i in 0..4_000 {
+        let _ = writeln!(
+            source,
+            "function f{i}<T extends number, F extends (x: number) => number>(u: ((x: number) => number) | ((x: number) => string), b: F, v: string | number, t: T): string {{ return String(u(1)) + b(2) + v[\"toString\"]() + v.toString!() + (t * 2); }}"
+        );
+    }
+    let members: Vec<String> = (0..300).map(|i| format!("((x: number) => {i})")).collect();
+    let _ = writeln!(
+        source,
+        "function wide(u: {}): number {{ return u(1); }}",
+        members.join(" | ")
+    );
+    let started = Instant::now();
+    lowered(&source);
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn the_tables_are_the_same_in_any_order_of_calls_by_type() {
+    // A union's signature, a bound's view, a brand's held `undefined` and
+    // an operand's view each have their runtime tests and shapes, built
+    // from the set of the script's types when it is lowered: the order of
+    // the calls decides no test.
+    let statements = [
+        "function u(f: ((x: number[]) => bigint) | ((x: number[]) => string)): string {\n  return String(f([1]));\n}\n",
+        "function b<F extends (x: { k: bigint[] }) => number>(f: F): number {\n  return f({ k: [1n] });\n}\n",
+        "interface I {\n  m(n: number[]): bigint;\n}\nfunction r(x: string & I): bigint {\n  return x.m([2]);\n}\n",
+        "function o<T extends bigint>(t: T): bigint {\n  return t * 2n;\n}\n",
+        "function n(c: StringConstructor | ((s: string) => string)): string {\n  return c(\"x\");\n}\n",
+    ];
+    let tables = |order: &[usize]| {
+        let body: String = order.iter().map(|index| statements[*index]).collect();
+        let typed_ast = lowered(&body);
+        (typed_ast.runtime_type_tests, typed_ast.shapes.len())
+    };
+    let first = tables(&[0, 1, 2, 3, 4]);
+    for order in [[4, 3, 2, 1, 0], [1, 0, 3, 2, 4], [2, 4, 0, 1, 3]] {
+        assert_eq!(tables(&order), first, "{order:?}");
+    }
+}
+
+#[test]
+fn a_callee_that_is_no_reference_is_read_as_its_type_parameter() {
+    // `g()` of a `() => F` is recorded as `F`, not narrowed to its bound
+    // (TypeScript narrows a reference only): its view through its bound,
+    // then the cast to the union's signature (review round 1).
+    let source = "function h<F extends ((s: string) => number) | ((s: string) => string)>(g: () => F): string {\n  return String(g()(\"x\"));\n}\n";
+    let form = form_at(source, "g()(\"x\")");
+    assert!(
+        form.starts_with("call ((call g(): F as F & (((arg0: string) => number) | ((arg0: string) => string))) as (arg0: string) => number | string)(\"x\")"),
+        "{form}"
+    );
+    // A bound with an interface's call signature: `Object`'s, on the view.
+    let source = "function m<F extends StringConstructor | ((s: string) => string)>(g: () => F): string {\n  return g()(\"y\");\n}\n";
+    let form = form_at(source, "g()(\"y\")");
+    assert!(
+        form.contains("submilli:prelude#Object#<call>(\"y\")"),
+        "{form}"
+    );
+    // A `new` of one waits for CD-015.
+    let source = "function n<C extends typeof TextEncoder | typeof TextDecoder>(g: () => C): number {\n  const v = new (g())();\n  return 0;\n}\n";
+    assert_eq!(
+        located(source),
+        [(
+            "new (g())()".to_string(),
+            not_lowered("a `new` of a value of the union type `C`")
+        )]
+    );
+}
+
+#[test]
+fn a_field_of_a_type_parameters_type_is_called_through_its_bound() {
+    // (Review round 2.)
+    let source =
+        "function f<F extends (x: number) => number>(o: { g: F }): number {\n  return o.g(3);\n}\n";
+    assert_eq!(
+        form_at(source, "o.g(3)"),
+        "call (o.g as F & (arg0: number) => number)(3): number"
+    );
+}
+
+#[test]
+fn a_string_key_that_is_an_array_index_names_an_element() {
+    // A tuple's `"0"`, which the checker resolves to a property, is its
+    // element, called as its value is read (review round 1).
+    assert_eq!(
+        form_at(
+            "function f(t: [() => number]): number {\n  return t[\"0\"]();\n}\n",
+            "t[\"0\"]()"
+        ),
+        "call <IndexAccess>(): number"
+    );
+    assert_eq!(
+        form_at(
+            "function f(t: [number, () => number]): number {\n  return t[`1`]();\n}\n",
+            "t[`1`]()"
+        ),
+        "call <IndexAccess>(): number"
+    );
+}
+
+#[test]
+fn a_concatenation_reads_a_type_parameters_value_through_its_bound() {
+    let source = "function f<T extends string>(t: T, u: T): string {\n  return t + u;\n}\n";
+    assert_eq!(
+        form_at(source, "t + u"),
+        "(t as T & string) Add (u as T & string): string"
+    );
+}
+
+#[test]
+fn a_parts_method_and_a_fields_union_are_dispatched_by_their_groups() {
+    // A part's method under `!` is the dispatch (`groups_call_methods`'
+    // parts), and the objects' union of function types is called through
+    // the one signature of their member (review round 1).
+    let source = "function p(x: (string[] & { tag?: 1 }) | string): number {\n  return x.indexOf!(\"a\");\n}\n";
+    let form = form_at(source, "x.indexOf!(\"a\")");
+    assert!(form.contains("submilli:prelude#Array#indexOf"), "{form}");
+    assert!(form.contains("submilli:prelude#String#indexOf"), "{form}");
+    let source = "function q(x: string | { indexOf: ((s: string) => number) | ((s: string) => boolean) }): string {\n  return String(x.indexOf(\"a\"));\n}\n";
+    let form = form_at(source, "x.indexOf(\"a\")");
+    assert!(
+        form.contains("as (arg0: string) => number | boolean)(#argument_2): number | boolean"),
+        "{form}"
+    );
+}
+
+#[test]
+fn a_value_of_non_nullable_t_is_read_as_it_is() {
+    // `NonNullable<T>` lowers to its alias, which no view through a bound
+    // refines: an operator on it is refused, as at the base, and a member
+    // of it read as it is (an internal failure at the base; review round
+    // 2, I-213).
+    let source = "function f<T extends number | undefined>(t: T): number {\n  return t! + 1;\n}\n";
+    assert_eq!(
+        located(source),
+        [(
+            "t! + 1".to_string(),
+            not_lowered("the operator `+` on `NonNullable<T>` and `1`")
+        )]
+    );
+    lowered(
+        "function g<T extends number | undefined>(t: T): string {\n  return t!.toFixed();\n}\n",
+    );
+}
+
+#[test]
+fn a_dispatch_calls_a_script_interfaces_field_through_a_constraint() {
+    // A field of the constraint's interface (`toFixed: () => string`) beside
+    // a number: the objects' function held through their constraint's view
+    // (review round 3); beside an object that holds it by name, the objects
+    // read it by name (two readings of a field's function), and so the
+    // method beside it (I-187's call form).
+    let source = "interface M {\n  toFixed: () => string;\n}\nfunction f<T extends M>(x: (T & { e?: number }) | number): string {\n  return x.toFixed();\n}\n";
+    let form = form_at(source, "x.toFixed()");
+    assert!(
+        form.contains(
+            "(#member_0 as T & { e?: number } & { e?: number; toFixed: () => string }).toFixed"
+        ),
+        "{form}"
+    );
+    let source = "interface M {\n  toFixed: () => string;\n}\nfunction h<T extends M>(x: (T & { e?: number }) | { toFixed: () => string } | number): string {\n  return x.toFixed();\n}\n";
+    lowered(source);
+    let source = "interface M {\n  m(): number;\n}\nfunction f<T extends M>(x: (T & { e?: number }) | { m: () => number }): number {\n  return x.m();\n}\n";
+    lowered(source);
+    // A field's function beside an interface's method, in either order of
+    // the union's members (TypeScript's, by the types' creation), is no one
+    // reading of the objects: refused, as at the base (INT-024).
+    for declarations in [
+        "type O = { m: () => number };\ninterface I {\n  m(): number;\n}\nconst o: O = { m: () => 1 };\n",
+        "interface I {\n  m(): number;\n}\nconst i: I = { m: () => 1 };\ntype O = { m: () => number };\n",
+    ] {
+        let source =
+            format!("{declarations}function f(x: O | I): number {{\n  return x.m();\n}}\n");
+        assert_eq!(
+            located(&source),
+            [(
+                "x.m".to_string(),
+                not_lowered("the member `x.m` of a union of types")
+            )],
+            "{source}"
+        );
+    }
+}

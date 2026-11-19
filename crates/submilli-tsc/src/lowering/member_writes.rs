@@ -130,8 +130,7 @@ impl Lowerer<'_, '_> {
                 let step = if is_mixed_update(&ty) {
                     self.mixed_step(node, write.target, &updated, op, &ty)
                 } else {
-                    self.refuse_step_of(node, write.target, updated.ty.clone())
-                        .and_then(|()| self.held_step(node, &updated, op, &ty))
+                    self.held_step(node, write.target, &updated, op, &ty)
                 };
                 self.leave();
                 let assigned = self.declare_assigned(step?, ty.clone(), span, &mut stmts)?;
@@ -203,13 +202,23 @@ impl Lowerer<'_, '_> {
     }
 
     /// `#updated_n op 1` of the kind of `ty` (TypeScript's type of the
-    /// update), at the current level, its operands a level below it.
-    fn held_step(&mut self, node: Node, updated: &Temporary, op: BinOp, ty: &Type) -> Step<ExprId> {
+    /// update), at the current level, its operands a level below it: the
+    /// held read of `target`, viewed through its bound where it is a type
+    /// parameter's value, as the operator reads it (I-193, INT-042).
+    fn held_step(
+        &mut self,
+        node: Node,
+        target: Node,
+        updated: &Temporary,
+        op: BinOp,
+        ty: &Type,
+    ) -> Step<ExprId> {
         let span = self.span(node)?;
         self.enter(node)?;
-        let lhs = self.read_temporary(span, updated);
+        let lhs = self.read_viewed_temporary(target, updated, span);
         self.leave();
-        let lhs = lhs?;
+        let (lhs, lhs_ty) = lhs?;
+        self.refuse_step_of(node, target, lhs_ty, ty)?;
         let rhs = self.step_one(node, ty)?;
         self.push_expr(TypedExprKind::Binary { op, lhs, rhs }, span, ty.clone())
     }

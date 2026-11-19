@@ -704,6 +704,19 @@ Codegen "never re-infers". The producer must supply all of the following.
   function of a package and a generic class's constructor are a
   `GenericCall` with every type argument (`infer_generic_call`,
   `infer_new`). The lowering writes these since INT-036 (D-291).
+- Calls a value's type decides (upstream's `infer_call`): a value of a
+  type parameter is viewed through its bound (`constraint_receiver`: a
+  `Cast` to the refinement, no check); a value of a union of function
+  types is cast with no check to the function type of the union's
+  signature (`cast_up_to_union_signature`), then called by
+  `CallClosure`; a union with an interface member is a `MethodCall` of
+  `submilli:prelude#Object`'s `Member::CallSignature` on the value. The
+  lowering writes these since INT-042 (D-301), the signature the
+  checker's (`getUnionSignatures`). A `new` of a union has no node: a
+  construct signature's `MethodCall` constructs through the interface's
+  own (the run time's `construct_token`, `runtime/prelude/member.rs`);
+  CD-015 (`Proposed`, INT-043) proposes `Object`'s construct signature on
+  a dynamic receiver.
 - Predicates: a call of a type guard or of an assertion carries the
   callee's predicate with the asserted type at the call's type arguments
   (`type_predicate`, which codegen ignores); a function's is

@@ -16,7 +16,12 @@
 //! and tested and read by their paths (`h.a`, profile `members`); since
 //! INT-036, a value may pass through a generic method or a generic
 //! construct signature of the global scope, and be tested by a type guard
-//! of the script, written or inferred (profile `generics`).
+//! of the script, written or inferred (profile `generics`); since INT-042,
+//! a value may pass through a call a value's type decides: of a union of
+//! function types, of a union with `StringConstructor`, of a type
+//! parameter's value through its bound, by an element access, a method
+//! under `!` of a union, and arithmetic on a type parameter's value
+//! (profile `callees`).
 //!
 //! What it stays away from, as no cause of §7 and no defect to find here:
 //! a value node and the back end print differently (no fractions, no
@@ -340,15 +345,20 @@ struct Profile {
     /// written or inferred by TypeScript (each tells the truth: a guard
     /// that does not is row `user-predicates`).
     generics: bool,
+    /// INT-042's calls by the value's type: a union callee, a union with an
+    /// interface's call signature, a bounded callee, a member called by a
+    /// literal key, a method under `!` of a union, and arithmetic on a
+    /// type parameter's value, each through a helper the script declares.
+    callees: bool,
 }
 
 /// The profiles by name, the share of scripts each takes (in percent).
-pub const PROFILES: [(&str, usize); 14] = [
+pub const PROFILES: [(&str, usize); 15] = [
     ("plain", 5),
     ("operators", 5),
     ("writes", 5),
     ("closures", 5),
-    ("opaque", 10),
+    ("opaque", 5),
     ("boxed", 5),
     ("globals", 10),
     ("locals", 10),
@@ -357,6 +367,7 @@ pub const PROFILES: [(&str, usize); 14] = [
     ("structures", 10),
     ("members", 10),
     ("generics", 5),
+    ("callees", 5),
     ("mixed", 5),
 ];
 
@@ -375,11 +386,17 @@ impl Profile {
             writes: false,
             closures: false,
             generics: false,
+            callees: false,
         };
         Some(match name {
             "generics" => Profile {
                 coalescing: true,
                 generics: true,
+                ..none
+            },
+            "callees" => Profile {
+                coalescing: true,
+                callees: true,
                 ..none
             },
             "closures" => Profile {
@@ -447,6 +464,7 @@ impl Profile {
                 writes: true,
                 closures: true,
                 generics: true,
+                callees: true,
             },
             _ => return None,
         })
@@ -500,6 +518,11 @@ struct Script {
     /// The locals' type, when the script has locals.
     local_ty: Option<Ty>,
 }
+
+/// The helpers of profile `callees` (INT-042): a union of function types,
+/// a union with `StringConstructor`, a bounded callee, a value of a
+/// `string | number` and arithmetic on a type parameter's value.
+const CALLEE_HELPERS: &str = "function vcPick(c: boolean): ((v: unknown) => string) | ((v: unknown) => number) {\n  return c ? (v: unknown) => \"p\" + String(v) : (v: unknown) => 7;\n}\nfunction vcMixed(c: boolean): StringConstructor | ((v: unknown) => string) {\n  return c ? String : (v: unknown) => \"m\" + String(v);\n}\nfunction vcApply<F extends (v: unknown) => string>(f: F, v: unknown): string {\n  return f(v);\n}\nfunction vcSN(c: boolean): string | number {\n  return c ? \"s\" : 3;\n}\nfunction vcTwice<T extends number>(t: T): number {\n  return t * 2 + (t < 3 ? 1 : 0);\n}\n";
 
 const PARAMETERS: [&str; 3] = ["a", "b", "c"];
 const LOCAL_NAMES: [&str; 3] = ["x", "y", "z"];
@@ -573,6 +596,9 @@ impl Script {
         let mut out = String::from(
             "enum E {\n  A = 1,\n  B,\n}\nfunction keep<T>(v: T): T {\n  return v;\n}\n",
         );
+        if self.profile.callees {
+            out.push_str(CALLEE_HELPERS);
+        }
         for (index, global) in self.globals.clone().iter().enumerate() {
             let initial = self.value_of(global.ty);
             let assigned = self.value_of(global.ty);
@@ -740,6 +766,9 @@ impl Script {
         if self.profile.generics && depth < 2 && self.rng.chance(15) {
             return self.generic_value(depth);
         }
+        if self.profile.callees && depth < 2 && self.rng.chance(15) {
+            return self.callee_value(depth);
+        }
         if depth >= 2 || self.rng.chance(25) {
             let atom = self.atom();
             if atom.local && self.rng.chance(15) {
@@ -805,6 +834,21 @@ impl Script {
             3 => format!("new Map([[\"k\", String({inner})]]).get(\"k\")"),
             4 => format!("(Array.isArray([{inner}]) ? 1 : 0)"),
             _ => format!("Array.of({inner}).length"),
+        }
+    }
+
+    /// A value through a call its callee's type decides (INT-042), of the
+    /// helpers `CALLEE_HELPERS` declares.
+    fn callee_value(&mut self, depth: usize) -> String {
+        let inner = self.value(depth + 1);
+        let condition = format!("!!({})", self.condition(depth + 1));
+        match self.rng.below(6) {
+            0 => format!("String(vcPick({condition})({inner}))"),
+            1 => format!("vcMixed({condition})({inner})"),
+            2 => format!("vcApply((v: unknown) => \"a\" + String(v), {inner})"),
+            3 => format!("String({inner})[\"concat\"](\"!\")"),
+            4 => format!("vcSN({condition}).toString!()"),
+            _ => format!("String(vcTwice(String({inner}).length))"),
         }
     }
 
