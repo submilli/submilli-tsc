@@ -335,13 +335,11 @@ its second full round, a behavior finding starts no new full round:
   exception to "do not shrink acceptance" for such findings.
 
 The rust perspective has no cap: after a rust major, one more full round with
-a fresh `rust.md` reviewer. From its fourth full round on, a surviving
-mutant at code that is correct (the tree and the run result are right, with
-no panic, internal failure, unsound or wrong acceptance) is minor: it gets
-its deciding test, the fix check confirms it, and it starts no new full
-round (the operator, D-286). A mutant whose absence gives a wrong tree, a
-wrong result, an internal failure, a panic or a wrong acceptance stays
-major in every round. If findings
+a fresh `rust.md` reviewer. There is no mutation testing, by the
+implementer or a reviewer (the operator, D-307, superseding D-286): tests
+are positive and negative tests of behavior, and reviewers find missing
+tests and defects by reading the code and by writing adversarial programs
+that probe its edges. If findings
 recur, re-audit the cause before another round. After three full rounds on
 one issue, decide again (continue, split, redesign) and record it; that is a
 decision, not a stop. A disputed finding goes back to its reviewer with

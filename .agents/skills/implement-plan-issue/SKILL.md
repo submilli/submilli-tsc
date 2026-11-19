@@ -150,13 +150,12 @@ the results and counts in the work item.
 Before-review checklist (D-241), for the classes of major finding that
 recur:
 
-1. Mutation-test every production hunk of the diff from a green baseline,
-   as the rust reviewer does (the operator, D-286): every condition,
-   restore, discard, sort, reversal, early return, span, reported node,
-   order and side-table write, not a hand-picked set of guards. Each
-   survivor gets a test that decides it, or a written and checked reason
-   that no program reaches the line; a line is never removed only because
-   its mutant survives (D-284).
+1. Tests of behavior for every new rule, guard and refusal: a positive
+   test (the program it accepts, lowers or runs) and a negative test (the
+   program it rejects or refuses, with the diagnostic), including the
+   program of each edge the code distinguishes. A line no program reaches
+   is removed only with that reason written down and checked (D-284). No
+   mutation testing, by anyone, at any step (the operator, D-307).
 2. Every new walk or lookup over source input has a time-bound test on a
    large generated input.
 3. Run the crash-corpus sweep and a long fuzz seed.
@@ -215,12 +214,10 @@ at most two full rounds per issue. From then on:
 
 A `not-lowered` refusal whose owner is missing or wrong is minor (D-259).
 
-Mutation survivors (the operator, D-286): from the fourth full round on, a
-surviving mutant at code that is correct (the tree and the run result are
-right, with no panic, internal failure, unsound or wrong acceptance) is
-minor. It gets its deciding test, the fix check confirms it, and it starts
-no new full round. A mutant whose absence gives a wrong tree, a wrong
-result, an internal failure, a panic or a wrong acceptance stays major.
+No mutation testing (the operator, D-307, superseding D-286): reviewers
+do not build mutants or report survivors. A missing test is found by
+reading the code and by writing adversarial programs that probe its
+edges; it is a finding only with the program the tests miss.
 
 The rust perspective has no round cap. Recurring findings mean the cause was not found: re-audit
 before the next round. After three full rounds on one issue, decide again
