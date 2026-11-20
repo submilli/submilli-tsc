@@ -137,7 +137,11 @@ def check_approvals_unchanged(base, problems):
         old_status, old_approval = before.get(cd, (0, "", ""))[1:]
         if status in ("Approved", "Rejected") and status != old_status:
             problems.append(f"{CONTRACT}:{number}: {cd} became {status} since {base}; only the operator approves or rejects")
-        if approval != old_approval:
+        # A note appended after the operator's words (a build or pin note, as a
+        # re-pin or the row that implements it writes) keeps the approval: the
+        # operator's text must stay, unchanged, at the start of the cell (D-311).
+        appended = bool(old_approval) and approval.startswith(old_approval)
+        if approval != old_approval and not appended:
             problems.append(f"{CONTRACT}:{number}: {cd} approval changed since {base}; only the operator writes it")
         if status == "Implemented" and old_status not in ("Approved", "Implemented"):
             problems.append(f"{CONTRACT}:{number}: {cd} marked Implemented but was {old_status or 'absent'} at {base}")
