@@ -21,7 +21,9 @@
 //! function types, of a union with `StringConstructor`, of a type
 //! parameter's value through its bound, by an element access, a method
 //! under `!` of a union, and arithmetic on a type parameter's value
-//! (profile `callees`).
+//! (profile `callees`); since INT-046, closures with a parameter declared
+//! with a type beside one that is not, held at a contextual signature
+//! (profile `parameters`).
 //!
 //! What it stays away from, as no cause of §7 and no defect to find here:
 //! a value node and the back end print differently (no fractions, no
@@ -998,6 +1000,39 @@ impl Script {
         }
     }
 
+    /// Statements of INT-046's context-sensitive closures: a closure with a
+    /// parameter declared with a type beside one that is not (or that has
+    /// a default), held at a variable's function type or passed to
+    /// `forEach`, `map`, `filter` or `reduce`: an arrow function and a
+    /// function expression, with a read of the declared parameter that is
+    /// narrowed and one that is not.
+    fn annotated_closure_statement(&mut self, indent: &str) -> String {
+        let inner = format!("{indent}  ");
+        let k = self.closures;
+        self.closures += 1;
+        let value = self.value(1);
+        match self.rng.below(6) {
+            0 => format!(
+                "{indent}const ac{k}: (p: string, q?: number) => string = (p: string, q = 1) => p.concat(String(q));\n{indent}acc = acc.concat(ac{k}(String({value})), ac{k}(\"<\", 2), \",\");\n"
+            ),
+            1 => format!(
+                "{indent}[1, 2].forEach((i{k}, j{k}: number) => {{\n{inner}acc = acc.concat(String({value}), String(i{k} + j{k}), \",\");\n{indent}}});\n"
+            ),
+            2 => format!(
+                "{indent}acc = acc.concat([{value}].map((m{k}: unknown, j{k}) => (typeof m{k} === \"string\" ? m{k} : String(m{k}).concat(String(j{k})))).join(\"\"), \",\");\n"
+            ),
+            3 => format!(
+                "{indent}acc = acc.concat(String([3, 1, 2].filter((x{k}: number, j{k} = 0) => x{k} > j{k}).length), String({value}), \",\");\n"
+            ),
+            4 => format!(
+                "{indent}const af{k}: (p: number, q?: string) => string = function (p: number, q = \"d\") {{\n{inner}return String(p + 1).concat(q, String({value}));\n{indent}}};\n{indent}acc = acc.concat(af{k}(1), af{k}(2, \"e\"), \",\");\n"
+            ),
+            _ => format!(
+                "{indent}const an{k}: (p: string | number, q?: number) => string = (p: string | number, q = 0) => (typeof p === \"number\" ? String(p + q) : p);\n{indent}acc = acc.concat(an{k}(String({value})), an{k}(1, 2), String([4, 5].reduce((s{k}: number, v{k}, n{k}) => s{k} + v{k} * n{k}, 0)), \",\");\n"
+            ),
+        }
+    }
+
     /// Statements of INT-040's forward captures (CD-014): each a closure
     /// or a nested function that uses a local declared after it, called
     /// once the local is declared, but for a nested function's call before
@@ -1104,6 +1139,9 @@ impl Script {
         }
         if self.profile.deletes && self.rng.chance(35) {
             return self.delete_statement(depth, loops, indent);
+        }
+        if self.profile.defaults && self.rng.chance(25) {
+            return self.annotated_closure_statement(indent);
         }
         match self.rng.below(100) {
             0..=19 if depth < 3 => {

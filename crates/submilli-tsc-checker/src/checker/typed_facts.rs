@@ -214,9 +214,12 @@ struct Frame {
     outermost: usize,
     /// What it got from the node's operands so far (the audit's).
     operands: Operands,
-    /// For a property or element access, the type of what it reads
-    /// before the flow walk ([`Checker::note_access_declared`]).
-    access_declared: Option<TypeId>,
+    /// The type of what it reads before the flow walk: for a property or
+    /// element access, of the member or element
+    /// ([`Checker::note_access_declared`]); for an identifier, of the
+    /// variable or parameter it names
+    /// ([`Checker::note_reference_declared`]).
+    declared: Option<TypeId>,
     /// For an element access, whether the flow walk narrowed the property
     /// its key names ([`Checker::note_access_narrowed`]).
     access_narrowed: bool,
@@ -280,7 +283,7 @@ impl TypedFacts {
             pinned,
             outermost: self.pending.len(),
             operands: Operands::default(),
-            access_declared: None,
+            declared: None,
             access_narrowed: false,
         });
         depth
@@ -548,7 +551,7 @@ impl Checker<'_> {
         }
         self.typed_facts.saw(&frame, ty);
         let facts = (!check_mode.intersects(PROVISIONAL_MODES))
-            .then(|| self.expression_facts(node, ty, frame.access_declared, frame.access_narrowed));
+            .then(|| self.expression_facts(node, ty, frame.declared, frame.access_narrowed));
         self.typed_facts.record(frame, facts);
     }
 
@@ -563,13 +566,37 @@ impl Checker<'_> {
     /// ended); in `pin` mode nothing is kept.
     #[inline]
     pub(crate) fn note_access_declared(&mut self, node: Node, declared: TypeId) {
+        self.note_declared(node, declared);
+    }
+
+    // SUBMILLI INTERVENTION (D-313): new; called where the check of an
+    // identifier reads the type of the symbol it names, before narrowing
+    // it; Go: checker/checker.go:getNarrowedTypeOfSymbol
+    /// The check of the identifier `node` read `declared`, the type of the
+    /// symbol it names (`getTypeOfSymbol`), before narrowing it. The links
+    /// of a parameter of a context-sensitive function keep no type, as its
+    /// contextual type may fix another one later
+    /// (`getTypeOfVariableOrParameterOrProperty`), and the contextual type
+    /// fixes none of one declared with a type
+    /// (`assignContextualParameterTypes`): such a parameter's type is in
+    /// no links, and its record gives the type its check read (INT-046;
+    /// [`Self::recorded_reference`] says where). Kept by the check in
+    /// progress, the node's own; in `pin` mode nothing is kept.
+    #[inline]
+    pub(crate) fn note_reference_declared(&mut self, node: Node, declared: TypeId) {
+        self.note_declared(node, declared);
+    }
+
+    /// Keeps `declared` in the check in progress, where that check is of
+    /// `node`; nothing in `pin` mode.
+    fn note_declared(&mut self, node: Node, declared: TypeId) {
         if !self.typed_facts.recording {
             return;
         }
         if let Some(frame) = self.typed_facts.frames.last_mut()
             && frame.node == node
         {
-            frame.access_declared = Some(declared);
+            frame.declared = Some(declared);
         }
     }
 
@@ -620,7 +647,7 @@ impl Checker<'_> {
         &mut self,
         node: Node,
         ty: TypeId,
-        access_declared: Option<TypeId>,
+        declared: Option<TypeId>,
         narrowed_inside: bool,
     ) -> ExpressionFacts {
         // `checkExpressionWithContextualType` pushes the node's contextual
@@ -633,9 +660,9 @@ impl Checker<'_> {
             .filter(|info| info.node == node && !info.is_cache && info.t.is_some())
             .map(|info| info.t);
         let (symbol, declared) = match node.kind(self.ast) {
-            SyntaxKind::Identifier => self.recorded_reference(node),
-            SyntaxKind::PropertyAccessExpression => (self.recorded_member(node), access_declared),
-            SyntaxKind::ElementAccessExpression => (self.recorded_member(node), access_declared),
+            SyntaxKind::Identifier => self.recorded_reference(node, declared),
+            SyntaxKind::PropertyAccessExpression => (self.recorded_member(node), declared),
+            SyntaxKind::ElementAccessExpression => (self.recorded_member(node), declared),
             _ => (None, None),
         };
         let signature = if is_call_like_expression(self.ast, node) {
@@ -719,9 +746,20 @@ impl Checker<'_> {
 
     /// The symbol the identifier `node` resolved to, and the declared type
     /// of the variable or parameter it names, as `check_identifier` left
-    /// them in the links (no lookup runs here: an identifier whose check
-    /// resolved nothing records none).
-    fn recorded_reference(&self, node: Node) -> (Option<SymbolId>, Option<TypeId>) {
+    /// them in the links. No lookup runs here: an identifier whose check
+    /// resolved nothing records none. Where the links hold no type of a
+    /// parameter declared with one (a parameter of a context-sensitive
+    /// function, INT-046), the declared type is the one its check read,
+    /// `noted` ([`Self::note_reference_declared`]), which is its type at
+    /// every check. Not of one declared with none, which the links hold
+    /// once its contextual type is fixed: a check before then read
+    /// another type (a failed call's candidate, I-143), and its record
+    /// has no declared type.
+    fn recorded_reference(
+        &self,
+        node: Node,
+        noted: Option<TypeId>,
+    ) -> (Option<SymbolId>, Option<TypeId>) {
         let Some(symbol) = self
             .symbol_node_links
             .try_get(node)
@@ -742,10 +780,25 @@ impl Checker<'_> {
                 .try_get_without_id(local_or_export)
                 .map(|links| links.resolved_type)
                 .filter(|declared| declared.is_some())
+                .or_else(|| noted.filter(|_| self.is_declared_with_a_type(local_or_export)))
         } else {
             None
         };
         (Some(symbol), declared)
+    }
+
+    /// Whether the variable `symbol` is a parameter declared with a type,
+    /// or an element of a binding pattern of one, the declarations
+    /// `assignContextualParameterTypes` gives no type.
+    fn is_declared_with_a_type(&self, symbol: SymbolId) -> bool {
+        let mut declaration = self.sym(symbol).value_declaration;
+        if declaration.is_nil() {
+            return false;
+        }
+        if is_binding_element(self.ast, declaration) {
+            declaration = walk_up_binding_elements_and_patterns(self.ast, declaration);
+        }
+        is_parameter_declaration(self.ast, declaration) && declaration.type_(self.ast).is_some()
     }
 }
 

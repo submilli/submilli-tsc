@@ -1907,7 +1907,19 @@ fixes an entry removes it in the same change. IDs are never reused.
   directives (PRF-002). (Round 5 of that review: with an expression
   body the parameter's read is refused, "the narrowing of `<x>`", since
   it has no declared type recorded; the audit's failure is the block
-  body's.)
+  body's.) Since INT-046 (D-313) a parameter declared with a type has
+  its declared type recorded in a context-sensitive closure, so with one
+  the expression body reaches the audit's failure too, as the block body
+  did at the base: `function g<T>(a: T, b: T, c: (t: T, i: number) =>
+  T): T { return a; }` and, under `// @ts-ignore`, `g("", 3, (x: number,
+  i) => x);` (likewise `(x, i: number) => i`): "the record of the
+  expression at <the call> is of another check than its operand's at
+  <the closure>", the call's record of the closure's type being of
+  another check than the closure's own. A parameter declared with no
+  type keeps the refusal where the program has another error (the
+  test's `return nope;`); with none, `(x) => x` and `(x, i: number) =>
+  x` reach the audit's failure too, at the base as now (INT-046's
+  review, round 1).
 
 ## I-144 — The lowering's search for functions run early re-checks member chains
 
@@ -3222,32 +3234,6 @@ INT-030.
   `tests/lowering/382_fixed_function_at_a_rest_type.ts` and
   `386_fixed_function_in_a_dispatched_rest_field.ts`, in the ledger.
 
-## I-220 — A read of an annotated parameter of a context-sensitive closure has no declared type recorded
-
-- Program: `const f: (x: number, i?: number) => number = (x: number, i = 5):
-  number => x + i;` (found by INT-037's probes and its behavior review,
-  round 1, 2026-11-19); so too `apply((x: number, i = 5): number => x +
-  i)` to a script function `apply(f: (x: number, i?: number) => number)`,
-  `xs.forEach((x, i: number) => { … i … })`, `xs.filter((x: number, i =
-  0): boolean => x > i)`: a closure checked against a contextual
-  signature with an annotated parameter beside one that is not (a
-  context-sensitive closure; a default makes one so).
-- TypeScript: accepted; JavaScript runs it (`f(1)` is `6`).
-- Ours: STC0025 "the narrowing of `x`", with the note "the type checker
-  recorded no declared type for `x` here": the read's record is taken
-  while the annotated parameter's links hold no resolved type yet
-  (`typed_facts::recorded_reference` finds the links, `resolved_type`
-  nil; a debug of the copy, 2026-11-19). The base has it with no
-  construct of INT-037's (`(x, i: number) => …`). A closure whose
-  parameters are all annotated, or that has no contextual signature,
-  lowers.
-- Fix: find which check of the closure's body records the read before the
-  parameter's type is resolved (the context-sensitive pass of the
-  contextual signature) and record the declared type there: a recording
-  point, an intervention of D-230's kind, in the checker.
-- Owner: INT-046 (new, after INT-037: a checker recording point the
-  lowering's closures need, D-305).
-
 ## I-221 — Upstream note: a call through a function type passes `undefined` for an omitted argument
 
 - Program: `function g(f: (v?: string) => number): number { return f(); }
@@ -3341,3 +3327,28 @@ INT-030.
   the issue's id (D-219): `tests/lowering/<n>_delete_of_an_arrays_element_through_an_object_view.ts`
   with the program above, `// result: true,3,false,undefined,-2-3`, and
   its ledger entry `<issue>	result	true,3,true,1,1-2-3	(nothing)`.
+
+## I-226 — Upstream note: the back end's call stack is far shallower than JavaScript's
+
+- Program (found by INT-046's review, round 1, 2026-11-20, through
+  upstream's back end at `fe70ef28`): `function main(): number { const r
+  = (n: number): number => (n <= 0 ? 0 : 1 + r(n - 1)); return r(2000);
+  }`; and through a method of the global scope, `const r = (n: number):
+  number => (n <= 0 ? 0 : [n].map((m: number) => r(m - 1))[0] + 1);
+  return r(100);`, or 120 `map` closures nested in one another.
+- JavaScript: `2000` and `100` (node runs some ten thousand frames).
+- The back end: `call stack exhausted: wasm backtrace: …`. A closure
+  that calls itself runs at depth 1,000 and fails at 2,000; a script
+  function still runs at 4,000; through `map` (a host frame between
+  each two closures) it runs at 90 and fails at 100. No program of the
+  lowered subset is refused for it (D-190).
+- Proposed fix (a runtime change): a call stack, for closures and for
+  re-entry through the host's methods, at least as deep as JavaScript
+  engines give (V8's default, about 10,000 frames of such a function),
+  or a `RangeError` (JavaScript's "Maximum call stack size exceeded") at
+  the limit, which a program can catch.
+- Upstream issue: to file (INT-046's session had no Linear access).
+  Records: row `call-depth` (§12). The parity script waits for the
+  issue's id (D-219): `tests/lowering/<n>_deep_recursion_of_a_closure.ts`
+  with the first program, `// result: 2000`, and its ledger entry
+  `<issue>	throws	call stack exhausted	(nothing)`.

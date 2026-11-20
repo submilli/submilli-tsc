@@ -75,7 +75,9 @@ recording point, `Checker::record_expression` at the end of
 `checkExpression`, fills the checker-owned `TypedFacts`
 (`checker/typed_facts.rs`, D-156) with each expression's type, the
 contextual type it was checked against, a reference's symbol and declared
-type, and a call's signature; `pin` mode records nothing. A node's record
+type (the one its links hold, or, for a parameter declared with a type
+whose links hold none, a context-sensitive function's, the one its check
+read, D-313), and a call's signature; `pin` mode records nothing. A node's record
 and its operands' are of one check, though the pin checks an expression
 more than once: the table follows the checks in progress, a check under
 its parent's is part of it and its records reach the table together, and

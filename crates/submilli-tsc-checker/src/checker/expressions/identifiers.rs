@@ -391,6 +391,12 @@ impl<'a> Checker<'a> {
     // Go: checker/checker.go:13991 getNarrowedTypeOfSymbol
     pub fn get_narrowed_type_of_symbol(&mut self, symbol: SymbolId, location: Node) -> TypeId {
         let mut t = self.get_type_of_symbol(symbol);
+        // SUBMILLI INTERVENTION (D-313): the check of the read `location`
+        // keeps the symbol's type as its declared type, which the links of
+        // a parameter of a context-sensitive function do not hold (INT-046);
+        // nothing in `pin` mode, and the type is unchanged; Go:
+        // checker/checker.go:getNarrowedTypeOfSymbol
+        self.note_reference_declared(location, t);
         let declaration = self.sym(symbol).value_declaration;
         if declaration.is_some() {
             // If we have a non-rest binding element with no initializer declared as a const variable or a const-like

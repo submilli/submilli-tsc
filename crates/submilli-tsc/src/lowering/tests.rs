@@ -322,6 +322,56 @@ fn a_narrowed_read_records_a_type_other_than_its_declared_one() {
     );
 }
 
+#[test]
+fn a_read_of_a_parameter_declared_with_a_type_of_a_context_sensitive_closure_records_that_type() {
+    // The checker's links keep no type of such a parameter (D-313): its
+    // read records the type its check read, of a plain parameter and of
+    // an element of a destructured one, which `checker` prints as the
+    // declared type.
+    let declared = |source: &str, text: &str, options| {
+        let (recorded, _, diagnostics) = recorded(
+            source,
+            options,
+            SyntaxKind::Identifier,
+            text,
+            |checker, facts| {
+                (
+                    facts
+                        .declared
+                        .map(|declared| checker.type_to_string(declared)),
+                    checker.type_to_string(facts.ty),
+                )
+            },
+        );
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        recorded.into_iter().flatten().collect::<Vec<_>>()
+    };
+    let plain = "const f: (x: number | string, i?: number) => number = (x: number | string, i = 1) => typeof x === \"string\" ? i : x;\n";
+    let union = Some("string | number".to_string());
+    assert_eq!(
+        declared(plain, "x", submilli_options()),
+        [
+            (union.clone(), "string | number".to_string()),
+            (union, "number".to_string())
+        ]
+    );
+    let pattern = "const g: (o: { a: { v: number } }, i?: number) => number = ({ a: { v } }: { a: { v: number } }, i = 1) => v + i;\n";
+    assert_eq!(
+        declared(pattern, "v", submilli_options()),
+        [(Some("number".to_string()), "number".to_string())]
+    );
+    assert_eq!(declared(plain, "x", pin_options()), []);
+    // One declared with no type has its type in the links once its
+    // contextual type is fixed; a read checked before that, by a failed
+    // call's candidate under a suppression directive (I-143, whose type
+    // is the candidate's `""`), records none.
+    let failed = "function g<T>(a: T, b: T, c: (t: T) => T): T {\n  return a;\n}\n// @ts-ignore\ng(\"\", 3, (y) => y);\n";
+    assert_eq!(
+        declared(failed, "y", submilli_options()),
+        [(None, "\"\"".to_string())]
+    );
+}
+
 /// A function whose local `x` is narrowed in a loop that assigns it, so
 /// that the pin's first read of `x!` in `branch` is of the unfinished
 /// analysis and a later one is not (row `loop-incomplete-narrowing`).

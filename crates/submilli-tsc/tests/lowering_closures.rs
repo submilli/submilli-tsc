@@ -1033,6 +1033,173 @@ fn a_narrowed_path_of_a_local_a_nested_function_reads_ahead_has_that_local_as_it
     assert_eq!(scopes, [2]);
 }
 
+/// The types of the reads of the local `name` of the source, not the
+/// reads of an argument that initialize a parameter
+/// (`parameter_inputs`).
+fn source_uses(typed_ast: &TypedAst, name: &str) -> Vec<Type> {
+    expressions(typed_ast)
+        .into_iter()
+        .filter(|(id, e)| {
+            !typed_ast.parameter_inputs.contains(id)
+                && matches!(&e.kind, TypedExprKind::LocalRef { ident, .. } if ident.name == name)
+        })
+        .map(|(_, e)| e.ty.clone())
+        .collect()
+}
+
+/// The types of the reads of the local `name` that are narrowed, the
+/// `Narrowed` of a path rooted at it.
+fn narrowed_uses(typed_ast: &TypedAst, name: &str) -> Vec<Type> {
+    expressions(typed_ast)
+        .into_iter()
+        .filter(|(_, e)| matches!(
+            &e.kind,
+            TypedExprKind::Narrowed { path, .. }
+                if matches!(&path.root, submilli_front_end::narrowing::BindingId::Local { name: root, .. } if root == name)
+        ))
+        .map(|(_, e)| e.ty.clone())
+        .collect()
+}
+
+#[test]
+fn a_parameter_declared_with_a_type_beside_one_that_is_not_is_read_as_declared() {
+    // A closure checked against a contextual signature with a parameter
+    // declared with a type beside one that is not (a default or a
+    // parameter with no type makes the closure context-sensitive): the
+    // checker's links keep no type of the declared one, and its read is
+    // of the type it is declared with, no narrowing (INT-046, D-313). At a
+    // variable's type, as an argument of a script function, of a generic
+    // one that infers from the declared parameter, and of `forEach`,
+    // `filter` and `map`, of an arrow function and a function expression,
+    // with an expression body and a block, a rest parameter, and a read
+    // from a closure inside, which captures the parameter.
+    for (source, name, ty) in [
+        (
+            "const f: (x: number, i?: number) => number = (x: number, i = 5): number => x + i;",
+            "x",
+            Type::Number,
+        ),
+        (
+            "const f: (x: number, i?: number) => number = (x: number, i = 5) => x + i;",
+            "x",
+            Type::Number,
+        ),
+        (
+            "function apply(f: (x: number, i?: number) => number): number { return f(1); }\nconst r = apply((x: number, i = 5): number => x * i);",
+            "x",
+            Type::Number,
+        ),
+        (
+            "function app<T>(f: (x: T, i?: number) => T, v: T): T { return f(v); }\nconst r = app((x: number, i = 1) => x + i, 2);",
+            "x",
+            Type::Number,
+        ),
+        (
+            "const xs = [1, 2]; let s = 0; xs.forEach((x, i: number) => { s = s + i; });",
+            "i",
+            Type::Number,
+        ),
+        (
+            "const xs = [1, 2]; const ys = xs.filter((x: number, i = 0): boolean => x > i);",
+            "x",
+            Type::Number,
+        ),
+        (
+            "const xs = [\"a\"]; const ys = xs.map((s: string, i) => s + i);",
+            "s",
+            Type::String,
+        ),
+        (
+            "const g: (x: number, i?: number) => number = function (x: number, i = 2): number { return x - i; };",
+            "x",
+            Type::Number,
+        ),
+        (
+            "const f: (x: number, i?: number) => number = (x: number, i = 1) => { const g = (): number => x * 2; return g() + i; };",
+            "x",
+            Type::Number,
+        ),
+        (
+            "const f: (x: number, ...r: number[]) => number = (x, ...r: number[]) => x + r.length;",
+            "r",
+            Type::Array(Box::new(Type::Number)),
+        ),
+    ] {
+        let typed_ast = lowered(source);
+        assert_eq!(source_uses(&typed_ast, name), [ty], "{source}");
+        assert_eq!(narrowed_uses(&typed_ast, name), [], "{source}");
+    }
+}
+
+#[test]
+fn a_parameter_declared_with_a_type_in_a_context_sensitive_closure_is_narrowed_from_it() {
+    // The declared type is the parameter's (a union), and the reads the
+    // checker narrowed from it are narrowed: by `typeof`, by `!==
+    // undefined` of a parameter declared optional, and after a write in a
+    // loop (INT-046).
+    for (source, name, narrowed) in [
+        (
+            "const n: (x: number | string, i?: number) => number = (x: number | string, i = 1) => typeof x === \"string\" ? x.length + i : x * i;",
+            "x",
+            vec![Type::String, Type::Number],
+        ),
+        (
+            "const h: (x?: number, i?: number) => number = (x?: number, i = 1) => (x === undefined ? 10 : x) + i;",
+            "x",
+            vec![Type::Number],
+        ),
+        (
+            "const f: (x: number | string, i?: number) => number = (x: number | string, i = 0) => { while (typeof x === \"string\") { x = x.length; } return x + i; };",
+            "x",
+            vec![Type::String, Type::Number],
+        ),
+    ] {
+        let typed_ast = lowered(source);
+        assert_eq!(narrowed_uses(&typed_ast, name), narrowed, "{source}");
+    }
+}
+
+#[test]
+fn many_reads_of_a_parameter_declared_with_a_type_in_a_context_sensitive_closure_in_linear_work() {
+    // Each read's record takes the type its check read (D-313), after a
+    // walk up the binding pattern the parameter's element is in: a read
+    // of a plain parameter, which lowers, and of an element of a
+    // destructured one 30 patterns deep, whose pattern the lowering
+    // refuses after the check recorded every read.
+    let time = |count: usize| {
+        let reads = |name: &str| "t = t + ".to_string() + name + "; ";
+        let plain = format!(
+            "const f: (x: number, i?: number) => number = (x: number, i = 1) => {{ let t = i; {}return t; }};",
+            reads("x").repeat(count)
+        );
+        let depth = 30;
+        let ty = (0..depth).fold("{ v: number }".to_string(), |inner, _| {
+            format!("{{ a: {inner} }}")
+        });
+        let pattern = (0..depth).fold("{ v }".to_string(), |inner, _| format!("{{ a: {inner} }}"));
+        let deep = format!(
+            "const g: (o: {ty}, i?: number) => number = ({pattern}: {ty}, i = 1) => {{ let t = i; {}return t; }};",
+            reads("v").repeat(count)
+        );
+        let started = std::time::Instant::now();
+        let typed_ast = lowered(&plain);
+        assert_eq!(source_uses(&typed_ast, "x").len(), count);
+        assert_eq!(
+            messages(&deep),
+            [not_lowered("a `Parameter`")],
+            "the pattern's refusal"
+        );
+        started.elapsed()
+    };
+    let small = time(500);
+    let large = time(2_000);
+    // Four times the input in well under sixteen times the time.
+    assert!(
+        large < small * 10 + std::time::Duration::from_millis(200),
+        "{small:?} -> {large:?}"
+    );
+}
+
 #[test]
 fn a_closure_has_its_own_frame() {
     // A `return` at the top level is the pin's error, and one in a
