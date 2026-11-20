@@ -1957,6 +1957,11 @@ fixes an entry removes it in the same change. IDs are never reused.
   warm-up, past the bound of 16384 KiB". Two reruns of the stage at once
   passed (a rise of 96 KiB and of 1,328 KiB); every other gate run of the
   issue passed it.
+- Seen again on 2026-11-20, in the loop's verification after INT-037's
+  commit: the soak stage in 38 s, "resident memory rose 40752 KiB after
+  the warm-up, past the bound of 16384 KiB" (a jump from about 230 MB to
+  630 MB at configuration 525, back to 280 MB by 700). Two reruns of the
+  stage at once passed (112 to 115 s, a rise of 0 and 368 KiB).
 - macOS keeps freed pages and reports the heap's high-water mark
   (`docs/architecture.md`), so a warm-up that ends before the largest
   configuration lets a later one raise the mark. A fix: a warm-up that
