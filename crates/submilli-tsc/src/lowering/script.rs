@@ -163,6 +163,11 @@ pub(super) struct Lowerer<'l, 'a> {
     /// calls bind by and its value's type has (INT-044, D-315, D-316): the
     /// rest parameter as its declaration writes it.
     tuple_rest_functions: FxHashMap<SymbolId, Rc<GenericSignature>>,
+    /// The signature of each of the script's functions of no type
+    /// parameter whose parameter or result is of a generic function type
+    /// (INT-038), which its calls bind by: its own type holds that type
+    /// inside it, which the subset does not write (INT-049).
+    generic_valued_functions: FxHashMap<SymbolId, Rc<GenericSignature>>,
     /// What the tree names outside itself, for the validator.
     pub(super) externals: Externals,
     /// The mangled names of the tree's globals and functions so far, which
@@ -203,6 +208,14 @@ pub(super) struct Lowerer<'l, 'a> {
     unread: Vec<Span>,
     /// Each checker type lowered so far (`None`: outside the subset).
     pub(super) lowered_types: FxHashMap<TypeId, Result<Type, super::types::Outside>>,
+    /// The checker types of one call signature with type parameters met
+    /// so far (`structures`), which are generic function types where they
+    /// are the whole type of a value, and outside the subset elsewhere
+    /// (INT-038).
+    pub(super) generic_function_types: FxHashSet<TypeId>,
+    /// Each of them lowered so far as the whole type of a value, apart
+    /// from `lowered_types`, which holds no lowering of one.
+    pub(super) lowered_generic_functions: FxHashMap<TypeId, Result<Type, super::types::Outside>>,
     /// The aliases that each kept lowering writes out with their bodies
     /// (`Type::Alias`), for the kept types that write any (`types`).
     pub(super) lowered_labels: FxHashMap<TypeId, Vec<SymbolId>>,
@@ -590,6 +603,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             defaulted_parameters: FxHashSet::default(),
             generic_functions: FxHashMap::default(),
             tuple_rest_functions: FxHashMap::default(),
+            generic_valued_functions: FxHashMap::default(),
             externals: Externals::default(),
             declared_values: FxHashMap::default(),
             left_out_main: false,
@@ -604,6 +618,8 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             search_walks: true,
             unread: Vec::new(),
             lowered_types: FxHashMap::default(),
+            generic_function_types: FxHashSet::default(),
+            lowered_generic_functions: FxHashMap::default(),
             lowered_labels: FxHashMap::default(),
             tested_types: std::collections::BTreeMap::new(),
             unfollowed_tests: std::collections::BTreeSet::new(),
@@ -714,7 +730,9 @@ impl Lowerer<'_, '_> {
             let tuple_rest = params
                 .last()
                 .is_some_and(|rest| matches!(rest.peel(), Type::Tuple(_)));
-            if !type_parameters.is_empty() || tuple_rest {
+            let generic_valued =
+                ret.is_generic_function() || params.iter().any(Type::is_generic_function);
+            if !type_parameters.is_empty() || tuple_rest || generic_valued {
                 let forms: Vec<super::parameters::Form> = statement
                     .parameters(ast)
                     .iter()
@@ -730,8 +748,10 @@ impl Lowerer<'_, '_> {
                 });
                 if !type_parameters.is_empty() {
                     self.generic_functions.insert(symbol, signature);
-                } else if has_rest {
+                } else if tuple_rest && has_rest {
                     self.tuple_rest_functions.insert(symbol, signature);
+                } else if generic_valued {
+                    self.generic_valued_functions.insert(symbol, signature);
                 }
             }
             // The function's own type, which its reads have, outside the
@@ -783,7 +803,7 @@ impl Lowerer<'_, '_> {
             let last = index.saturating_add(1) == count;
             let symbol = self.checker.get_symbol_of_declaration(parameter);
             let declared = self.checker.get_type_of_symbol(symbol);
-            match self.signature_type(declared, parameter, present(parameter.type_(ast)))? {
+            match self.signature_value_type(declared, parameter, present(parameter.type_(ast)))? {
                 // Its slot (`parameters`): with `undefined` where a call
                 // may leave it out. A rest parameter whose type is no array
                 // the callee sees is refused where the function is lowered
@@ -807,7 +827,8 @@ impl Lowerer<'_, '_> {
         }
         let signature = self.checker.get_signature_from_declaration(declaration);
         let return_type = self.checker.get_return_type_of_signature(signature);
-        let ret = self.signature_type(return_type, declaration, return_site(ast, declaration))?;
+        let ret =
+            self.signature_value_type(return_type, declaration, return_site(ast, declaration))?;
         // The type a guard or an assertion asserts, as `function_predicate`
         // lowers it.
         match self.signature_predicate(signature) {
@@ -894,7 +915,30 @@ impl Lowerer<'_, '_> {
         node: Node,
         annotation: Option<Node>,
     ) -> Result<Option<Type>, CompilerFailure> {
-        match self.lower_type(t) {
+        let lowered = self.lower_type(t);
+        self.signature_type_located(lowered, node, annotation)
+    }
+
+    /// [`signature_type`](Self::signature_type) of the type of a
+    /// parameter or a result, the whole type of a value (INT-038).
+    fn signature_value_type(
+        &mut self,
+        t: TypeId,
+        node: Node,
+        annotation: Option<Node>,
+    ) -> Result<Option<Type>, CompilerFailure> {
+        let lowered = self.lower_value_type(t);
+        self.signature_type_located(lowered, node, annotation)
+    }
+
+    /// `lowered`, with its type limit failing at `annotation` of `node`.
+    fn signature_type_located(
+        &mut self,
+        lowered: Result<Option<Type>, super::types::TypeLimit>,
+        node: Node,
+        annotation: Option<Node>,
+    ) -> Result<Option<Type>, CompilerFailure> {
+        match lowered {
             Ok(lowered) => Ok(lowered),
             Err(exceeded) => {
                 let at = annotation.unwrap_or(node);
@@ -1037,8 +1081,11 @@ impl Lowerer<'_, '_> {
         }
         let params = self.bind_parameters(&headers)?;
         let return_type = self.checker.get_return_type_of_signature(signature);
-        let return_type =
-            self.lower_annotated_type_at(return_type, declaration, return_site(ast, declaration))?;
+        let return_type = self.lower_annotated_value_type_at(
+            return_type,
+            declaration,
+            return_site(ast, declaration),
+        )?;
         self.collect_shapes(&return_type);
         let symbol = self.checker.get_symbol_of_declaration(declaration);
         let own = self.checker.get_type_of_symbol(symbol);
@@ -1204,7 +1251,8 @@ impl Lowerer<'_, '_> {
         };
         let (ty, value) = match present(declaration.type_(ast)) {
             Some(annotation) => {
-                let ty = self.lower_annotated_type_at(declared, declaration, Some(annotation))?;
+                let ty =
+                    self.lower_annotated_value_type_at(declared, declaration, Some(annotation))?;
                 (ty, lower_value(self)?.0)
             }
             None => {
@@ -1214,7 +1262,7 @@ impl Lowerer<'_, '_> {
                 // candidate): where it has no lowering it is `Error`, no
                 // refusal of its own (INT-026).
                 let ty = if value_ty == Type::Error {
-                    match self.lower_type(declared) {
+                    match self.lower_value_type(declared) {
                         Ok(Some(ty)) => ty,
                         Ok(None) => Type::Error,
                         Err(exceeded) => {
@@ -1223,7 +1271,7 @@ impl Lowerer<'_, '_> {
                         }
                     }
                 } else {
-                    self.lower_annotated_type_at(declared, declaration, Some(initializer))?
+                    self.lower_annotated_value_type_at(declared, declaration, Some(initializer))?
                 };
                 (ty, value)
             }
@@ -1272,6 +1320,22 @@ impl Lowerer<'_, '_> {
     /// parameter whose rest parameter is of a tuple's type.
     pub(super) fn tuple_rest_function(&self, symbol: SymbolId) -> Option<Rc<GenericSignature>> {
         self.tuple_rest_functions.get(&symbol).cloned()
+    }
+
+    /// The declaration's signature of the script's function `symbol` of
+    /// no type parameter, where its calls bind by it: one whose rest
+    /// parameter is of a tuple's type ([`Self::tuple_rest_function`]), or
+    /// one whose parameter or result is of a generic function type, whose
+    /// own type holds that type inside it and so has no lowering
+    /// (INT-038; INT-049).
+    pub(super) fn declared_signature_function(
+        &self,
+        symbol: SymbolId,
+    ) -> Option<Rc<GenericSignature>> {
+        self.tuple_rest_functions
+            .get(&symbol)
+            .or_else(|| self.generic_valued_functions.get(&symbol))
+            .cloned()
     }
 
     /// Adds the shapes of `ty`, the type of an expression or of a

@@ -1,0 +1,597 @@
+//! Generic function values, through the API (INT-038, D-322, D-323): a
+//! value of a generic function type as `Type::Function` with its
+//! `generics` where that type is the whole type of the value, a generic
+//! closure's own `generics`, a call of a generic value with the call's
+//! `CallClosure.type_args`, and its conversion to the plain function type
+//! its contextual type is as `InstantiateFunction`, at the type arguments
+//! the checker instantiates it at. The parity crate runs such trees
+//! through upstream's back end (`submilli-tsc-contract-parity/tests/
+//! lowering/425_*.ts` to `430_*.ts`); these tests hold the tree's form
+//! and the refusals of what the row leaves to INT-048 and INT-049.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+
+mod common;
+
+use std::fmt::Write as _;
+
+use common::typecheck_to_typed_ast;
+use submilli_front_end::typed_ast::{TypedExpr, TypedExprKind};
+use submilli_front_end::{ExprId, FileId, Type, TypedAst};
+
+const FILE: FileId = FileId(4);
+
+/// The typed AST of `source`, which must lower.
+fn lowered(source: &str) -> TypedAst {
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    assert!(diagnostics.is_empty(), "{source}\n{diagnostics:#?}");
+    typed_ast
+}
+
+/// The messages of the diagnostics of `source`.
+fn messages(source: &str) -> Vec<String> {
+    let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    diagnostics
+        .into_iter()
+        .map(|diagnostic| diagnostic.message)
+        .collect()
+}
+
+fn not_lowered(construct: &str) -> String {
+    format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
+}
+
+fn expressions(typed_ast: &TypedAst) -> Vec<(ExprId, &TypedExpr)> {
+    (0..typed_ast.exprs_len())
+        .map(|index| ExprId(u32::try_from(index).unwrap()))
+        .map(|id| (id, typed_ast.try_expr(id).unwrap()))
+        .collect()
+}
+
+fn expr(typed_ast: &TypedAst, id: ExprId) -> &TypedExpr {
+    typed_ast.try_expr(id).unwrap()
+}
+
+/// The type arguments of each call of a function value, in order.
+fn closure_call_type_args(typed_ast: &TypedAst) -> Vec<Vec<Type>> {
+    expressions(typed_ast)
+        .into_iter()
+        .filter_map(|(_, e)| match &e.kind {
+            TypedExprKind::CallClosure { type_args, .. } => Some(type_args.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Each `InstantiateFunction`: its type arguments, its value's type and
+/// its own.
+fn instantiations(typed_ast: &TypedAst) -> Vec<(Vec<Type>, Type, Type)> {
+    expressions(typed_ast)
+        .into_iter()
+        .filter_map(|(_, e)| match &e.kind {
+            TypedExprKind::InstantiateFunction { value, type_args } => Some((
+                type_args.clone(),
+                expr(typed_ast, *value).ty.clone(),
+                e.ty.clone(),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Each closure's own type parameters' names and its `runtime_generics`,
+/// in the order the closures were made.
+fn closure_generics(typed_ast: &TypedAst) -> Vec<(Vec<String>, Vec<String>)> {
+    expressions(typed_ast)
+        .into_iter()
+        .filter_map(|(_, e)| match &e.kind {
+            TypedExprKind::Closure {
+                generics,
+                runtime_generics,
+                ..
+            } => Some((generics.names.clone(), runtime_generics.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn literal(value: f64) -> Type {
+    Type::NumberLiteral(submilli_front_end::types::LiteralF64(value))
+}
+
+fn plain(params: Vec<Type>, ret: Type) -> Type {
+    Type::Function {
+        generics: submilli_front_end::GenericParameters::default(),
+        params,
+        optional: 0,
+        ret: Box::new(ret),
+        predicate: None,
+        has_rest: false,
+    }
+}
+
+const ID: &str = "function id<T>(x: T): T {\n  return x;\n}\n";
+
+#[test]
+fn a_generic_function_read_as_a_value_is_of_its_generic_type_and_called_at_its_type_arguments() {
+    // A script's generic function read as a value (`FunctionRef`), held by
+    // a local and a global, and called through them at the call's type
+    // arguments, inferred and written.
+    let source = format!(
+        "{ID}const held = id;\nfunction main(): number {{\n  const f = id;\n  const s: string = f<string>(\"a\");\n  return f(3) + held(4) + s.length;\n}}\n"
+    );
+    let typed_ast = lowered(&source);
+    let reads: Vec<&Type> = expressions(&typed_ast)
+        .into_iter()
+        .filter(|(_, e)| matches!(e.kind, TypedExprKind::FunctionRef { .. }))
+        .map(|(_, e)| &e.ty)
+        .collect();
+    assert_eq!(reads.len(), 2);
+    for read in reads {
+        let Type::Function {
+            generics,
+            params,
+            ret,
+            ..
+        } = read
+        else {
+            panic!("{read:?}");
+        };
+        assert_eq!(generics.names.len(), 1, "{read:?}");
+        let own = Type::TypeVar(generics.names[0].clone());
+        assert_eq!((params.as_slice(), &**ret), (&[own.clone()][..], &own));
+        // Named as no type parameter of the script is.
+        assert_ne!(generics.names[0], "T");
+    }
+    // (TypeScript infers the literal's type for `T`.)
+    assert_eq!(
+        closure_call_type_args(&typed_ast),
+        [vec![Type::String], vec![literal(3.0)], vec![literal(4.0)]]
+    );
+}
+
+#[test]
+fn a_generic_closure_has_its_own_type_parameters_and_lists_those_around_it() {
+    // A generic arrow function, function expression and nested function,
+    // and one inside a generic function and inside a generic closure: its
+    // own type parameters by fresh names, positional to its type, and the
+    // ones in scope around it in `runtime_generics`.
+    let typed_ast = lowered(
+        "function outer<T>(x: T): T {\n  const keep = <U>(u: U, t: T): T => t;\n  return keep(1, x);\n}\nfunction main(): number {\n  const arrow = <T>(x: T): T => x;\n  const expr = function <T>(x: T): T {\n    return x;\n  };\n  function nested<T>(x: T): T[] {\n    return [x];\n  }\n  const two = <A>(a: A) => {\n    const inner = <B>(b: B): [A, B] => [a, b];\n    return inner(6)[1];\n  };\n  return arrow(1) + expr(2) + nested(3).length + two(\"a\");\n}\n",
+    );
+    let found = closure_generics(&typed_ast);
+    // `keep`; at `main`'s start `nested` (its placeholder and its
+    // closure); `arrow`, `expr`, `inner` (in `two`'s body) and `two`, in
+    // the order they were made.
+    assert_eq!(found.len(), 7, "{found:?}");
+    let [keep, placeholder, nested, arrow, expr, inner, two] = found.as_slice() else {
+        panic!("{found:?}");
+    };
+    assert_eq!(keep.0.len(), 1);
+    assert_eq!(keep.1, ["T"]);
+    for own in [placeholder, nested, arrow, expr, two] {
+        assert_eq!(own.0.len(), 1, "{own:?}");
+        assert!(own.1.is_empty(), "{own:?}");
+    }
+    assert_eq!(placeholder, nested);
+    // The closure inside `two` lists `two`'s own type parameter.
+    assert_eq!(inner.1, two.0);
+    assert_ne!(inner.0, two.0);
+    // Each closure's own names differ from every other's.
+    let mut names: Vec<&String> = [keep, nested, arrow, expr, inner, two]
+        .iter()
+        .map(|own| &own.0[0])
+        .collect();
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len(), 6, "{names:?}");
+    // Each call of a closure is at its type arguments: `keep`'s, `inner`'s
+    // (in `two`'s body), then `arrow`'s, `expr`'s, `nested`'s and `two`'s.
+    assert_eq!(
+        closure_call_type_args(&typed_ast),
+        [
+            vec![Type::Number],
+            vec![Type::Number],
+            vec![literal(1.0)],
+            vec![literal(2.0)],
+            vec![Type::Number],
+            vec![Type::String],
+        ]
+    );
+}
+
+#[test]
+fn a_shadowing_type_parameter_is_written_by_a_name_of_its_own() {
+    // A generic closure whose type parameter has the name of the generic
+    // function's around it: two names, so neither captures the other.
+    let typed_ast = lowered(
+        "function outer<T>(x: T): T {\n  const inner = <T>(y: T): T => y;\n  return inner(x);\n}\nfunction main(): number {\n  return outer(4);\n}\n",
+    );
+    let found = closure_generics(&typed_ast);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].1, ["T"]);
+    assert_eq!(found[0].0.len(), 1);
+    assert_ne!(found[0].0[0], "T");
+    // The call passes the function's own type parameter.
+    assert_eq!(
+        closure_call_type_args(&typed_ast),
+        [vec![Type::TypeVar("T".to_string())]]
+    );
+}
+
+#[test]
+fn an_unannotated_function_literal_at_a_generic_type_takes_its_type_parameters() {
+    // TypeScript gives a context-sensitive function literal the type
+    // parameters of its generic contextual signature
+    // (`assignContextualParameterTypes`): a generic closure, at a
+    // binding's type and at a parameter's.
+    let typed_ast = lowered(
+        "const g: <T>(x: T) => T = (x) => x;\nfunction use(f: <T>(x: T) => T): number {\n  return f(2);\n}\nfunction main(): number {\n  return g(1) + use((y) => y);\n}\n",
+    );
+    let found = closure_generics(&typed_ast);
+    assert_eq!(found.len(), 2, "{found:?}");
+    for (own, around) in &found {
+        assert_eq!(own.len(), 1);
+        assert!(around.is_empty());
+    }
+    // Passed at a generic type of the same type parameters: no
+    // instantiation.
+    assert!(instantiations(&typed_ast).is_empty());
+    assert_eq!(
+        closure_call_type_args(&typed_ast),
+        [vec![literal(2.0)], vec![literal(1.0)]]
+    );
+}
+
+#[test]
+fn a_generic_value_converted_to_a_plain_function_type_is_instantiated_where_it_flows() {
+    // Where the value flows to a plain function type, its contextual type
+    // (an argument of a call that infers or of a plain parameter, an
+    // annotated initializer, an assignment, a return and a default), an
+    // `InstantiateFunction` at the type arguments the checker instantiates
+    // it at, typed as that target.
+    let number_fn = plain(vec![Type::Number], Type::Number);
+    for (body, type_arg, target) in [
+        (
+            "  return [1, 2].map(id).length;\n",
+            Type::Number,
+            plain(
+                vec![
+                    Type::Number,
+                    Type::Number,
+                    Type::Array(Box::new(Type::Number)),
+                ],
+                Type::Number,
+            ),
+        ),
+        ("  return apply(id, 4);\n", Type::Number, number_fn.clone()),
+        (
+            "  const f: (x: number) => number = id;\n  return f(3);\n",
+            Type::Number,
+            number_fn.clone(),
+        ),
+        (
+            "  let f: (x: string) => string = (s) => s;\n  f = id;\n  return f(\"a\").length;\n",
+            Type::String,
+            plain(vec![Type::String], Type::String),
+        ),
+        (
+            "  const mk = (): ((x: number) => number) => id;\n  return mk()(5);\n",
+            Type::Number,
+            number_fn.clone(),
+        ),
+        ("  return withDefault();\n", Type::Number, number_fn),
+    ] {
+        let source = format!(
+            "{ID}function apply(g: (x: number) => number, v: number): number {{\n  return g(v);\n}}\nfunction withDefault(g: (x: number) => number = id): number {{\n  return g(8);\n}}\nfunction main(): number {{\n{body}}}\n"
+        );
+        let typed_ast = lowered(&source);
+        let found = instantiations(&typed_ast);
+        // (The default's instantiation is in `withDefault`, one in each
+        // program.)
+        let of_body: Vec<_> = found.iter().filter(|(_, _, ty)| *ty == target).collect();
+        assert!(!of_body.is_empty(), "{body}\n{found:?}");
+        for (type_args, value_ty, _) in of_body {
+            assert_eq!(type_args, std::slice::from_ref(&type_arg), "{body}");
+            assert!(value_ty.is_generic_function(), "{body}");
+        }
+    }
+}
+
+#[test]
+fn a_value_made_of_parts_is_converted_once_as_a_whole() {
+    // A conditional's branches, a non-null assertion's operand, `??`'s
+    // and parentheses' are parts of a value TypeScript relates to the
+    // target as a whole: the whole is instantiated, once.
+    for value in ["c ? id : id2", "id!", "held ?? id2", "((id))"] {
+        let source = format!(
+            "{ID}function id2<T>(x: T): T {{\n  return x;\n}}\nfunction main(): number {{\n  const c = Math.random() < 2;\n  const held: <T>(x: T) => T = id;\n  const f: (x: number) => number = {value};\n  return f(3);\n}}\n"
+        );
+        let typed_ast = lowered(&source);
+        let found = instantiations(&typed_ast);
+        assert_eq!(found.len(), 1, "{value}\n{found:?}");
+        assert_eq!(found[0].0, [Type::Number], "{value}");
+    }
+}
+
+#[test]
+fn a_generic_value_at_a_generic_type_of_its_type_parameters_by_position_is_passed_as_it_is() {
+    // The relation instantiates the value at the target's own type
+    // parameters, in order, with the same bounds: no instantiation, by
+    // another name or by `typeof`.
+    for (target, value) in [
+        ("<U>(x: U) => U", "id"),
+        ("typeof id", "id"),
+        ("<U extends string>(x: U) => U", "bounded"),
+    ] {
+        let source = format!(
+            "{ID}function bounded<T extends string>(x: T): T {{\n  return x;\n}}\nfunction main(): number {{\n  const g: {target} = {value};\n  return 0;\n}}\n"
+        );
+        let typed_ast = lowered(&source);
+        assert!(instantiations(&typed_ast).is_empty(), "{target}");
+    }
+    // A plain closure at a generic type (`() => []` at `<T>() => T[]`),
+    // which TypeScript relates to it as it is.
+    let typed_ast = lowered(
+        "function main(): number {\n  const g: <T>() => T[] = () => [];\n  return g<number>().length;\n}\n",
+    );
+    assert!(instantiations(&typed_ast).is_empty());
+    assert_eq!(closure_call_type_args(&typed_ast), [vec![Type::Number]]);
+}
+
+#[test]
+fn a_function_of_a_generic_parameter_or_result_is_called_by_its_declaration() {
+    // A script function whose parameter or result is of a generic function
+    // type, which its own type holds inside it (INT-049): its calls bind
+    // by its declaration; its result called at the call's type arguments.
+    let typed_ast = lowered(&format!(
+        "{ID}function useId(f: <T>(x: T) => T): number {{\n  return f(2);\n}}\nfunction make(): <T>(x: T) => T {{\n  return id;\n}}\nfunction main(): number {{\n  return useId(id) + make()(5);\n}}\n"
+    ));
+    assert_eq!(
+        closure_call_type_args(&typed_ast),
+        [vec![literal(2.0)], vec![literal(5.0)]]
+    );
+    // Read as a value, its type is refused.
+    let found = messages(&format!(
+        "{ID}function useId(f: <T>(x: T) => T): number {{\n  return f(2);\n}}\nconst u = useId;\n"
+    ));
+    assert_eq!(
+        found,
+        [not_lowered("the type `(f: <T>(x: T) => T) => number`")]
+    );
+}
+
+#[test]
+fn each_other_flow_of_a_generic_value_is_refused_with_its_owner() {
+    // INT-048: a conversion to a generic type of other type parameters
+    // (count, bounds, order), to a union of function types or to an
+    // interface's call signature; INT-049: a
+    // generic function type inside another type (an object, an array, a
+    // union with `undefined`) or as a type argument.
+    let header = format!(
+        "{ID}function pick<A, B>(a: A, b: B): A {{\n  return a;\n}}\nfunction size<T extends {{ size: number }}>(x: T): number {{\n  return x.size;\n}}\ninterface Fn {{\n  (x: number): number;\n}}\n"
+    );
+    for (statement, construct) in [
+        (
+            "const f: <X>(a: X, b: X) => X = pick;",
+            "a conversion of a value of the generic function type `<A, B>(a: A, b: B) => A` to the type `<X>(a: X, b: X) => X`",
+        ),
+        (
+            "const f: <U extends { size: number; n: 1 }>(x: U) => number = size;",
+            "a conversion of a value of the generic function type `<T extends { size: number; }>(x: T) => number` to the type `<U extends { size: number; n: 1; }>(x: U) => number`",
+        ),
+        (
+            "const f: <X, Y>(a: Y, b: X) => Y = pick;",
+            "a conversion of a value of the generic function type `<A, B>(a: A, b: B) => A` to the type `<X, Y>(a: Y, b: X) => Y`",
+        ),
+        (
+            "const f: ((x: number) => number) | ((x: string) => string) = id;",
+            "a conversion of a value of the generic function type `<T>(x: T) => T` to the type `((x: number) => number) | ((x: string) => string)`",
+        ),
+        (
+            "const f: Fn = id;",
+            "a conversion of a value of the generic function type `<T>(x: T) => T` to the type `Fn`",
+        ),
+        ("const o = { f: id };", "the type `{ f: <T>(x: T) => T; }`"),
+        ("const a = [id];", "the type `(<T>(x: T) => T)[]`"),
+        (
+            "let u: (<T>(x: T) => T) | undefined = id;",
+            "the type `(<T>(x: T) => T) | undefined`",
+        ),
+        ("const k = id(id);", "the type `<T>(x: T) => T`"),
+    ] {
+        let source =
+            format!("{header}function main(): number {{\n  {statement}\n  return 0;\n}}\n");
+        assert_eq!(messages(&source), [not_lowered(construct)], "{statement}");
+    }
+}
+
+#[test]
+fn generic_values_lower_in_programs_with_errors_with_the_checkers_diagnostics_alone() {
+    // INT-026: a generic closure, a generic value's call and a conversion
+    // in a program with an error: the checker's error, none of the
+    // lowering's.
+    for (source, error) in [
+        (
+            "function main(): number {\n  const g = <T>(x: T): T => x;\n  const s: string = g(3);\n  return 0;\n}\n",
+            "Type 'number' is not assignable to type 'string'.",
+        ),
+        (
+            "function id<T>(x: T): T {\n  return x;\n}\nfunction main(): number {\n  const f: (x: number) => string = id;\n  const g: (x: number) => number = id;\n  return g(1);\n}\n",
+            "Type '<T>(x: T) => T' is not assignable to type '(x: number) => string'.",
+        ),
+        (
+            "function id<T>(x: T): T {\n  return x;\n}\nfunction main(): number {\n  const f = id;\n  return f<string>(1);\n}\n",
+            "Argument of type 'number' is not assignable to parameter of type 'string'.",
+        ),
+    ] {
+        let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
+        let found: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
+        assert!(found.contains(&error), "{source}\n{found:#?}");
+        assert!(
+            !found.iter().any(|m| m.starts_with("this compiler")),
+            "{source}\n{found:#?}"
+        );
+        assert!(typed_ast.exprs_len() > 0, "{source}");
+    }
+}
+
+#[test]
+fn many_generic_values_lower_in_linear_work() {
+    // Each generic closure names its type parameters once and each
+    // conversion asks the checker once: a script of many of them, and of
+    // a deep conditional of generic values, lowers in time linear in it.
+    let time = |count: usize| {
+        let mut closures = String::new();
+        for i in 0..count {
+            write!(
+                closures,
+                "  const g{i} = <T>(x: T): T => x;\n  const r{i} = apply(g{i}, {i});\n"
+            )
+            .unwrap();
+        }
+        let mut conditional = "id".to_string();
+        for _ in 0..count.min(200) {
+            conditional = format!("(c ? {conditional} : id)");
+        }
+        let source = format!(
+            "{ID}function apply(g: (x: number) => number, v: number): number {{\n  return g(v);\n}}\nfunction main(): number {{\n  let total = 0;\n  const c = total === 0;\n{closures}  const f: (x: number) => number = {conditional};\n  return total + f(1);\n}}\n"
+        );
+        let started = std::time::Instant::now();
+        let typed_ast = lowered(&source);
+        let elapsed = started.elapsed();
+        assert_eq!(instantiations(&typed_ast).len(), count + 1);
+        elapsed
+    };
+    let small = time(250);
+    let large = time(1_000);
+    // Four times the input in well under sixteen times the time.
+    assert!(
+        large < small * 10 + std::time::Duration::from_millis(200),
+        "{small:?} -> {large:?}"
+    );
+}
+
+const LOADS: &str = "function load<T>(key: string): T | undefined {\n  return undefined;\n}\nfunction loadNum(key: string): number | undefined {\n  return -100;\n}\n";
+
+#[test]
+fn a_generic_value_inside_a_value_reduced_to_a_plain_type_is_instantiated_at_it() {
+    // TypeScript reduces `c ? load : loadNum` (and an array's elements, an
+    // inferred result) to the plain type the generic `load` is a subtype
+    // of: the generic part is instantiated at that type, where it is
+    // (`InstantiateFunction`, `T = number`), with or without a contextual
+    // type; the parent is no generic value to convert.
+    let plain_load = plain(
+        vec![Type::String],
+        Type::union(vec![Type::Number, Type::Undefined]),
+    );
+    for body in [
+        "  const f = c ? load : loadNum;\n  return f(\"n\") ?? 0;\n",
+        "  const f: (key: string) => number | undefined = c ? load : loadNum;\n  return f(\"n\") ?? 0;\n",
+        "  const none = c ? undefined : loadNum;\n  const f = none ?? load;\n  return f(\"n\") ?? 0;\n",
+        "  const fs = [load, loadNum];\n  return fs[0](\"n\") ?? 0;\n",
+        "  const o = { g: c ? load : loadNum };\n  return o.g(\"n\") ?? 0;\n",
+        "  return pick(c)(\"n\") ?? 0;\n",
+    ] {
+        // (`pick`'s `return load;` is the instantiation of the last.)
+        let pick = if body.contains("pick") {
+            "function pick(c: boolean) {\n  if (c) {\n    return load;\n  }\n  return loadNum;\n}\n"
+        } else {
+            ""
+        };
+        let source = format!(
+            "{LOADS}{pick}function main(): number {{\n  const c = Math.random() < 2;\n{body}}}\n"
+        );
+        let typed_ast = lowered(&source);
+        let found = instantiations(&typed_ast);
+        assert_eq!(found.len(), 1, "{body}\n{found:?}");
+        assert_eq!(found[0].0, [Type::Number], "{body}");
+        assert_eq!(found[0].2, plain_load, "{body}");
+    }
+}
+
+#[test]
+fn an_assignment_of_a_converted_generic_value_whose_value_is_read_is_refused() {
+    // The value of `a = id` is `id` itself, the instance only what `a`
+    // holds: one tree value is not both (INT-048). As a statement it lowers.
+    let source = format!(
+        "{ID}function main(): number {{\n  let a: (x: number) => number = (x) => 0;\n  const g = (a = id);\n  return 0;\n}}\n"
+    );
+    assert_eq!(
+        messages(&source),
+        [not_lowered(
+            "a conversion of a value of the generic function type `<T>(x: T) => T` to the type `(x: number) => number`"
+        )]
+    );
+    let typed_ast = lowered(&format!(
+        "{ID}function main(): number {{\n  let a: (x: number) => number = (x) => 0;\n  a = id;\n  return a(1);\n}}\n"
+    ));
+    assert_eq!(instantiations(&typed_ast).len(), 1);
+}
+
+#[test]
+fn a_local_of_a_generic_function_type_read_before_its_declaration_lowers() {
+    // A closure or a nested function of the block reads it by its name
+    // (CD-014): its binding is of the generic function type.
+    for source in [
+        "function main(): number {\n  const h = (n: number): number => g(n);\n  const g = <T>(x: T): T => x;\n  return h(4);\n}\n",
+        "function main(): number {\n  const f = <T>(x: T): T => x;\n  function g(u: number): number {\n    return f(u);\n  }\n  return g(6);\n}\n",
+        "function id<T>(x: T): T {\n  return x;\n}\nfunction main(): number {\n  const f = id;\n  function g<U>(u: U): U {\n    return f(u);\n  }\n  return g(6);\n}\n",
+    ] {
+        let typed_ast = lowered(source);
+        assert!(!closure_call_type_args(&typed_ast).is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn a_call_at_another_generic_functions_type_parameters_is_refused() {
+    // Higher-order inference passes `id`'s own type parameter to `pipe`
+    // (`pipe(id)` is `<T>(a: T) => T`), which no tree names outside `id`
+    // (INT-049).
+    let source = format!(
+        "{ID}function pipe<A, B>(f: (a: A) => B): (a: A) => B {{\n  return f;\n}}\nfunction main(): number {{\n  const h = pipe(id);\n  return h(3);\n}}\n"
+    );
+    // (The argument's conversion at `pipe`'s parameter names `id`'s `T`
+    // first.)
+    assert_eq!(messages(&source), [not_lowered("the type `T`")]);
+}
+
+#[test]
+fn a_part_of_another_generic_type_than_the_wholes_is_related_to_it() {
+    // TypeScript reduces `c ? k1 : k2` to `k1`'s type where each is a
+    // subtype of the other: `k2`, of its type parameters in another
+    // order, is held at `k1`'s type, which the relation reads by other
+    // positions (INT-048); a part of the whole's own type is converted with
+    // it.
+    let source = "function k1<A, B>(a: A, b: B): A {\n  return a;\n}\nfunction k2<B, A>(a: A, b: B): A {\n  return a;\n}\nfunction main(): number {\n  const c = Math.random() > 2;\n  const f = c ? k1 : k2;\n  return f(1, \"s\");\n}\n";
+    assert_eq!(
+        messages(source),
+        [not_lowered(
+            "a conversion of a value of the generic function type `<B, A>(a: A, b: B) => A` to the type `<A, B>(a: A, b: B) => A`"
+        )]
+    );
+}
+
+#[test]
+fn an_assignment_on_the_left_of_a_comma_is_no_value_read() {
+    let typed_ast = lowered(&format!(
+        "{ID}function main(): number {{\n  let a: (x: number) => number = (x) => 0;\n  let n = 0;\n  a = id, n = 1;\n  return a(4) + n;\n}}\n"
+    ));
+    assert_eq!(instantiations(&typed_ast).len(), 1);
+}
+
+#[test]
+fn a_call_whose_result_typescript_infers_generic_is_refused_in_a_generic_function_too() {
+    // Higher-order inference inside a generic function of a type parameter
+    // of the same name as the argument's (`T` of `outer` and of `id`): the
+    // call is refused, not given `outer`'s `T` (INT-049).
+    let source = format!(
+        "{ID}function pipe<A, B>(f: (a: A) => B): (a: A) => B {{\n  return f;\n}}\nfunction outer<T>(v: T): number {{\n  const g = pipe(id);\n  return g<string>(\"s\") === \"s\" ? 1 : 0;\n}}\nfunction main(): number {{\n  return outer(5);\n}}\n"
+    );
+    assert_eq!(
+        messages(&source),
+        [not_lowered(
+            "a call whose generic result TypeScript infers from a generic argument"
+        )]
+    );
+}

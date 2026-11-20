@@ -790,12 +790,19 @@ fn every_expression_has_the_type_the_checker_gave_it() {
 /// One program per refusal guard, each of which type checks: the source,
 /// the refused construct's text and its phrase (an empty needle: the
 /// program lowers).
-const GUARDS: [(&str, &str, &str); 55] = [
-    // An inferred return type is located at the function's name.
+const GUARDS: [(&str, &str, &str); 57] = [
+    // An inferred return type is located at the function's name: one that
+    // holds a generic function type inside it (INT-049); one that is one
+    // lowers (INT-038).
+    (
+        "function h<T>(x: T): T {\n  return x;\n}\nfunction g() {\n  return [h];\n}\n",
+        "g",
+        "the type `(<T>(x: T) => T)[]`",
+    ),
     (
         "function h<T>(x: T): T {\n  return x;\n}\nfunction g() {\n  return h;\n}\n",
-        "g",
-        "the type `<T>(x: T) => T`",
+        "",
+        "",
     ),
     // `%` and `%=` lower: the runtime's remainder (row
     // `remainder-operator`, D-172); the other compound operators, and an
@@ -891,7 +898,7 @@ const GUARDS: [(&str, &str, &str); 55] = [
         "",
     ),
     // A rest parameter of a type parameter's type holds the arguments the
-    // call's type argument says (INT-038).
+    // call's type argument says (INT-049, D-322).
     (
         "function f<T extends unknown[]>(...a: T): number {\n  return 1;\n}\n",
         "...a: T",
@@ -1014,10 +1021,17 @@ const GUARDS: [(&str, &str, &str); 55] = [
         "",
         "",
     ),
+    // A parameter of a generic function type lowers (INT-038); one of a
+    // type that holds one inside it is refused (INT-049).
     (
         "function f(g: <T>(x: number) => number): number {\n  return 1;\n}\n",
-        "<T>(x: number) => number",
-        "the type `<T>(x: number) => number`",
+        "",
+        "",
+    ),
+    (
+        "function f(g: (<T>(x: number) => number)[]): number {\n  return 1;\n}\n",
+        "(<T>(x: number) => number)[]",
+        "the type `(<T>(x: number) => number)[]`",
     ),
     // A callee in parentheses is the callee (INT-021).
     (

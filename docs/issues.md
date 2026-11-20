@@ -3114,9 +3114,10 @@ INT-030.
   records' audit (D-230) refuses to mix. The same call with no closure, or
   with a closure and an argument of another type (`g<number>("a", (y) => {
   })`), lowers with the checker's error alone.
-- Owner: INT-038 (generic function values: a closure typed by a generic
-  call's inference), which lowers such a call's closure; the record of a
-  failed call's closure is a placeholder's (INT-026) until then.
+- Owner: INT-049 (D-322 moved it from INT-038: the calls of values of
+  types built from a type parameter), which lowers such a call's closure;
+  the record of a failed call's closure is a placeholder's (INT-026)
+  until then.
 
 ## I-213 — A call of a value of `NonNullable<F>` is refused
 
@@ -3140,9 +3141,9 @@ INT-030.
   as it is, which the back end does not load (`type mismatch: expected
   f64`), as at the base: `NonNullable<T>` lowers to its alias, which no
   view through a bound refines (`is_generic_value`).
-- Owner: INT-038 (values of generic types called and operated on: a value
-  of a type built from a type parameter, viewed through its base
-  constraint).
+- Owner: INT-049 (D-322 moved it from INT-038: values of generic types
+  called and operated on, a value of a type built from a type parameter,
+  viewed through its base constraint).
 
 ## I-214 — An arithmetic operator on two values of a type parameter whose bound holds numbers and bigints
 
@@ -3169,7 +3170,8 @@ INT-030.
   branch's call does not view through its bound. One group's field of such a
   type lowers since INT-042 (`o.g(3)` of a `{ g: F }`, through
   `lower_receiver`).
-- Owner: INT-038 (values of generic types called).
+- Owner: INT-049 (values of generic types called; D-322 moved it from
+  INT-038).
 
 ## I-216 — An operand of a union holding a type parameter's value is refused
 
@@ -3251,13 +3253,19 @@ INT-030.
   [number, number]) => number, got function`. The base's union of `(x,
   y?) => number` and `(x, ...r: number[]) => number` fails so holding
   either member, not only the first.
+- Also (INT-038's review, round 2, 2026-11-20): a generic function of
+  fixed parameters converted to such a type, `InstantiateFunction` of
+  `function id<T>(x: T): T` at `T = number` held at `(...xs: number[]) =>
+  number` and called `f(5, 6)`: JavaScript `5`, the back end `[5,6]`; at a
+  tuple's rest (`pair<A, B>(a, b)` at `(...xs: [number, string]) =>
+  number`), `cast failure`. The same adapter fixes them.
 - Upstream issue: SUB-1828 (Backlog), which names the adapter. Records:
   row `fixed-function-at-rest-type` (§12); parity scripts
   `tests/lowering/382_fixed_function_at_a_rest_type.ts`,
   `386_fixed_function_in_a_dispatched_rest_field.ts`,
-  `423_fixed_closure_at_a_tuple_rest_type.ts` and
-  `424_fixed_function_in_a_dispatched_tuple_rest_field.ts`, in the
-  ledger.
+  `423_fixed_closure_at_a_tuple_rest_type.ts`,
+  `424_fixed_function_in_a_dispatched_tuple_rest_field.ts` and
+  `432_generic_function_at_a_rest_type.ts`, in the ledger.
 
 ## I-221 — Upstream note: a call through a function type passes `undefined` for an omitted argument
 
@@ -3436,3 +3444,75 @@ INT-030.
   `tests/lowering/<n>_rest_function_at_as_many_parameters.ts` with the
   first program (`// result: 101`) and its ledger entry `<issue>	throws
   TypeError: type mismatch: expected unknown[], got number	(nothing)`.
+
+## I-229 — Upstream note: a closure of an object-typed parameter given an array fails reading its `length`
+
+- Programs (found by INT-038, 2026-11-20, through upstream's back end at
+  `fe70ef28`; the base `def931fa5` gives the same for the plain closure):
+  `function main(): number { const f = (x: { length: number }): number =>
+  x.length; return f([1, 2]); }`, and the generic closure `const g = <T
+  extends { length: number }>(x: T): number => x.length; g([3, 4])`.
+- JavaScript: `2` for each.
+- The back end: `TypeError: type mismatch: expected { length: number },
+  got array` (`… expected T_1 & { length: number } …` for the generic
+  one). Our tree reads `x.length` by its value's tag (a `typeof` test for
+  a string's `String#length`, a field of the object type otherwise,
+  INT-030), the same tree as the function `function g(x: { length:
+  number }): number { return x.length; }` at the top level, which runs
+  (`2`): only the closure fails, so the back end treats a closure's
+  object-typed parameter holding an array unlike a function's.
+- Proposed fix (a runtime change): give a closure's parameter the
+  representation a function's parameter of the same type has (no cast of
+  an array to the object's struct at the closure's boundary), or read
+  the field of an array through its `length`.
+- Upstream issue: to file (INT-038's session had no Linear access).
+  Records: row `closure-object-parameter-array` (§12). The parity script
+  waits for the issue's id (D-219):
+  `tests/lowering/<n>_closure_of_an_object_type_given_an_array.ts` with
+  the two programs (`// result: 2`) and its ledger entry `<issue>	throws
+  TypeError: type mismatch: expected { length: number }, got array
+  (nothing)`.
+
+## I-230 — Upstream note: an instantiated generic function is no longer `===` to itself
+
+- Program (found by INT-038's review, round 2, 2026-11-20, through
+  upstream's back end at `fe70ef28`): `function id<T>(x: T): T { return
+  x; } const g: (x: number) => number = id; const h: (x: number) => number
+  = id;` then `g === id`, `g === h`; and a generic closure `f` held at
+  `const k: (x: number) => number = f`, then `k === f`.
+- JavaScript: each `true` (a conversion is no new value).
+- The back end: each `false`. Our tree is upstream's form, an
+  `InstantiateFunction` of the value at its type arguments (§14.2), which
+  the back end builds as a copy of the closure with the descriptors bound
+  (`codegen::generic_binding::emit_instantiation`), a new reference.
+- Proposed fix (a runtime change): compare a function value by the closure
+  it was instantiated from (the copy keeps its source, and `===` of two
+  functions compares their sources), or bind the descriptors without a
+  copy where identity is read.
+- Upstream issue: to file (INT-038's session had no Linear access).
+  Records: row `instantiated-function-identity` (§12). The parity script
+  waits for the issue's id (D-219):
+  `tests/lowering/<n>_instantiated_function_identity.ts` with the program
+  (`// result: 1111`, of `r += 1`, `10`, `100`, `1000` for `g === id`, `g
+  === h`, `f === id` and `k === f`) and its ledger entry `<issue>	result
+  100	(nothing)`.
+
+## I-231 — Two contextual generic closures share their type parameters
+
+- Program (found by INT-038's review, round 3, 2026-11-20): `function
+  id<T>(x: T): T { return x; } function main(): number { const a: typeof
+  id = (x) => { const b: typeof id = (y) => x; const s: string = b("s");
+  return s.length === undefined ? x : x; }; return a(3); }`.
+- TypeScript (`tsc --strict`): no error; JavaScript: `3`. A
+  context-sensitive literal takes its generic contextual signature's type
+  parameters themselves (`assignContextualParameterTypes`), so `a`'s and
+  `b`'s `T` are one checker type, and `b` may return `a`'s `x` as its own
+  `T`: `s` is typed `string` and holds `3` (an unsoundness of TypeScript).
+- Ours: each closure is written by its own names (`T_2`, `T_4`, D-323),
+  `b`'s result of `T_4` holds a value of `T_2`, and the back end throws
+  `TypeError: Member is not callable`. The tree is TypeScript's typing,
+  which no value of the program's types meets.
+- Record: row `shared-contextual-type-parameters` (`Proposed`, rule 4):
+  reject such a read in `submilli` mode; until the operator decides,
+  TypeScript's acceptance stays.
+- Owner: the operator's decision on the row, then PRF-003.

@@ -36,7 +36,7 @@
 //!
 //! A parameter that is no name (a pattern, INT-022), `this` (INT-039), or
 //! a rest parameter of a type that is neither an array nor a tuple (a type
-//! parameter's, INT-038) is refused where it is.
+//! parameter's, INT-049) is refused where it is.
 
 use submilli_front_end::typed_ast::{TypedExprKind, TypedParam, TypedStmtKind};
 use submilli_front_end::{BinOp, DefaultValue, ExprId, Ident, StmtId, Type};
@@ -184,13 +184,18 @@ impl Lowerer<'_, '_> {
         }
         let symbol = self.checker.get_symbol_of_declaration(parameter);
         let declared_id = self.checker.get_type_of_symbol(symbol);
-        let declared =
-            self.lower_annotated_type_at(declared_id, parameter, present(parameter.type_(ast)))?;
+        // (A parameter's type is the whole type of a value: a generic
+        // function type is written there, INT-038.)
+        let declared = self.lower_annotated_value_type_at(
+            declared_id,
+            parameter,
+            present(parameter.type_(ast)),
+        )?;
         // The callee of a rest parameter sees what a call packs: an array
         // (through an alias too, INT-044), or the tuple of a tuple's type,
         // which holds the written arguments as JavaScript passes them
         // (D-315). One of a type parameter's holds the arguments the
-        // call's type argument says (INT-038).
+        // call's type argument says (INT-049).
         if form == Form::Rest && super::calls::rest_packing_of(&declared).is_none() {
             let text = self.type_text(declared_id);
             let construct = format!("a rest parameter of the type `{text}`");

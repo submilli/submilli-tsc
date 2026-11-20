@@ -4082,7 +4082,7 @@ fn a_refusal_prints_a_type_once() {
     // once per type, not at each refused use.
     let source = format!(
         "function id<T>(x: T): T {{\n  return x;\n}}\n{}",
-        "id;\n".repeat(200)
+        "[id];\n".repeat(200)
     );
     let (lowered, work) = lowered_with_externals(&source, &[]);
     let refusals = lowered.unwrap().unwrap_err();
@@ -4090,7 +4090,7 @@ fn a_refusal_prints_a_type_once() {
     assert!(
         refusals
             .iter()
-            .all(|refusal| refusal.message.contains("the type `<T>(x: T) => T`"))
+            .all(|refusal| refusal.message.contains("the type `(<T>(x: T) => T)[]`"))
     );
     assert_eq!(work.printed_types, 1);
 }
@@ -5340,10 +5340,25 @@ fn a_call_signature_and_a_method_of_its_name_are_two_members() {
     }
 }
 
+/// `<U>(x: U) => U`, a generic function type of one type parameter named
+/// `name`.
+fn generic_identity(name: &str) -> Type {
+    Type::Function {
+        generics: GenericParameters::unconstrained(vec![name.to_string()]),
+        params: vec![Type::TypeVar(name.to_string())],
+        optional: 0,
+        ret: Box::new(Type::TypeVar(name.to_string())),
+        predicate: None,
+        has_rest: false,
+    }
+}
+
 #[test]
-fn a_closure_call_with_type_arguments_is_no_tree_of_the_lowering() {
-    // A value of a generic function type is not called yet (INT-038).
-    let call = |type_args: Vec<Type>| {
+fn a_closure_calls_type_arguments_are_one_per_type_parameter_of_its_callee() {
+    // A value of a plain function type is called with no type arguments,
+    // one of a generic function type with one per type parameter, in
+    // scope (INT-038).
+    let call = |callee_ty: Type, type_args: Vec<Type>| {
         move |t: &mut TypedAst| {
             let callee = expr(
                 t,
@@ -5351,7 +5366,7 @@ fn a_closure_call_with_type_arguments_is_no_tree_of_the_lowering() {
                     mangled: name("f"),
                     name: ident("f"),
                 },
-                function_type(1),
+                callee_ty,
             );
             let argument = number(t);
             expr(
@@ -5365,29 +5380,134 @@ fn a_closure_call_with_type_arguments_is_no_tree_of_the_lowering() {
             )
         }
     };
-    assert_eq!(defect_of_value(call(Vec::new())), "valid");
+    let count =
+        "a closure call has another count of type arguments than its callee's type parameters";
+    assert_eq!(defect_of_value(call(function_type(1), Vec::new())), "valid");
     assert_eq!(
-        defect_of_value(call(vec![Type::Number])),
-        "a closure call has type arguments"
+        defect_of_value(call(function_type(1), vec![Type::Number])),
+        count
+    );
+    assert_eq!(
+        defect_of_value(call(generic_identity("U"), vec![Type::Number])),
+        "valid"
+    );
+    assert_eq!(
+        defect_of_value(call(generic_identity("U"), Vec::new())),
+        count
+    );
+    assert_eq!(
+        defect_of_value(call(
+            generic_identity("U"),
+            vec![Type::Number, Type::String]
+        )),
+        count
+    );
+    assert_eq!(
+        defect_of_value(call(
+            generic_identity("U"),
+            vec![Type::TypeVar("U".to_string())]
+        )),
+        "a type names a type parameter outside its scope"
     );
 }
 
 #[test]
-fn a_generic_function_type_is_no_type_of_the_lowering() {
-    // The lowering writes no function type of its own type parameters yet
-    // (SUB-2137, INT-038): one in a runtime test, a global's type or a
-    // test's call signature is a defect.
-    let generic = Type::Function {
+fn an_instantiation_is_of_a_generic_function_to_a_plain_function_type() {
+    // `InstantiateFunction` (INT-038): of a value of a generic function
+    // type, at one type argument per type parameter, typed as a plain
+    // function type.
+    let instantiate = |value_ty: Type, type_args: Vec<Type>, ty: Type| {
+        move |t: &mut TypedAst| {
+            let value = expr(
+                t,
+                TypedExprKind::FunctionRef {
+                    mangled: name("f"),
+                    name: ident("f"),
+                },
+                value_ty,
+            );
+            expr(
+                t,
+                TypedExprKind::InstantiateFunction { value, type_args },
+                ty,
+            )
+        }
+    };
+    let message = "an instantiation is not of a generic function to a plain function type";
+    assert_eq!(
+        defect_of_value(instantiate(
+            generic_identity("U"),
+            vec![Type::Number],
+            function_type(1)
+        )),
+        "valid"
+    );
+    for (value_ty, type_args, ty) in [
+        (function_type(1), Vec::new(), function_type(1)),
+        (generic_identity("U"), Vec::new(), function_type(1)),
+        (
+            generic_identity("U"),
+            vec![Type::Number, Type::Number],
+            function_type(1),
+        ),
+        (
+            generic_identity("U"),
+            vec![Type::Number],
+            generic_identity("V"),
+        ),
+        (generic_identity("U"), vec![Type::Number], Type::Number),
+    ] {
+        assert_eq!(
+            defect_of_value(instantiate(value_ty, type_args, ty)),
+            message
+        );
+    }
+    assert_eq!(
+        defect_of_value(|t| {
+            let value = number(t);
+            expr(
+                t,
+                TypedExprKind::InstantiateFunction {
+                    value,
+                    type_args: vec![Type::Number],
+                },
+                function_type(1),
+            )
+        }),
+        "an instantiation's value is no function"
+    );
+}
+
+#[test]
+fn a_generic_function_type_is_the_whole_type_of_a_value_only() {
+    // The lowering writes a function type of its own type parameters
+    // (SUB-2137) as the whole type of a value only (INT-038): a global's,
+    // an expression's; one inside another type (a runtime test's array
+    // element, a test's call signature) is a defect (INT-049), and a type
+    // that names its type parameter outside it.
+    let generic = generic_identity("U");
+    let message = "a generic function type inside another type, which the lowering does not write";
+    let mut typed_ast = tree(|_| Vec::new());
+    assert_eq!(defect(&typed_ast), "valid");
+    let mut of_value = typed_ast.clone();
+    of_value.globals[0].ty = generic.clone();
+    of_value
+        .runtime_type_tests
+        .insert(generic.clone(), FieldNarrowingTest::Shape(generic.clone()));
+    assert_eq!(defect(&of_value), "valid");
+    let mut outside = typed_ast.clone();
+    outside.globals[0].ty = Type::Function {
         generics: GenericParameters::unconstrained(vec!["U".to_string()]),
         params: vec![Type::TypeVar("U".to_string())],
         optional: 0,
-        ret: Box::new(Type::TypeVar("U".to_string())),
+        ret: Box::new(Type::TypeVar("V".to_string())),
         predicate: None,
         has_rest: false,
     };
-    let message = "a generic function type, which the lowering does not write";
-    let mut typed_ast = tree(|_| Vec::new());
-    assert_eq!(defect(&typed_ast), "valid");
+    assert_eq!(
+        defect(&outside),
+        "a type names a type parameter outside its scope"
+    );
     typed_ast.runtime_type_tests.insert(
         Type::Array(Box::new(generic.clone())),
         FieldNarrowingTest::Shape(Type::Array(Box::new(generic.clone()))),
@@ -7824,8 +7944,8 @@ fn a_closure_is_valid_and_each_defect_found() {
     use submilli_front_end::typed_ast::{CapturedVar, ClosureBody};
     let source = "function f<T>(v: T, xs: number[]): number { const g = (a: number[]): number => a.length + xs.length; return g(xs); }";
     let first = |t: &TypedAst| closure_ids(t, |_, _| true)[0];
-    // A closure with type parameters of its own, or with captures (the
-    // capture pass's).
+    // A closure with type parameters its type has not (INT-038), or with
+    // captures (the capture pass's).
     assert_eq!(
         defect_after(source, |t| {
             let id = first(t);
@@ -7835,7 +7955,7 @@ fn a_closure_is_valid_and_each_defect_found() {
                 }
             });
         }),
-        "a closure the lowering does not produce"
+        "a closure is not of the type of its signature"
     );
     assert_eq!(
         defect_after(source, |t| {
@@ -9403,5 +9523,245 @@ fn the_rest_parameters_of_tuples_and_aliases_are_valid_and_each_defect_found() {
             }
         }),
         "a generic call's rest argument is no array of its callee's declared elements"
+    );
+}
+
+#[test]
+fn a_generic_closure_is_valid_and_each_defect_found() {
+    // A generic closure (INT-038): its own type parameters are its type's
+    // by position, named as none in scope is, in scope in its signature
+    // and body and nowhere else; a closure inside it lists them.
+    let source = "function f<T>(v: T): number { const g = <U>(u: U, t: T): number => { const inner = (w: U): U => w; const kept: U = inner(u); return kept === u ? 1 : 0; }; return g(1, v); }";
+    let closures = |t: &TypedAst| closure_ids(t, |_, _| true);
+    let generic = |t: &TypedAst| {
+        closure_ids(
+            t,
+            |t, id| matches!(&t.try_expr(id).unwrap().kind, TypedExprKind::Closure { generics, .. } if !generics.is_empty()),
+        )[0]
+    };
+    assert_eq!(defect_after(source, |_| {}), "valid");
+    // Its own type parameter named as the function's, its type and
+    // signature with it: a name in scope.
+    assert_eq!(
+        defect_after(source, |t| {
+            let id = generic(t);
+            change_closure(t, id, |e| {
+                let TypedExprKind::Closure {
+                    generics,
+                    params,
+                    return_type,
+                    ..
+                } = &mut e.kind
+                else {
+                    panic!("no closure");
+                };
+                let own = generics.names[0].clone();
+                let rename = |ty: &Type| {
+                    submilli_front_end::type_size::substitute_type_vars(ty, &|name| {
+                        (name == own).then(|| Type::TypeVar("T".to_string()))
+                    })
+                };
+                generics.names[0] = "T".to_string();
+                for param in params.iter_mut() {
+                    param.ty = rename(&param.ty);
+                }
+                *return_type = rename(return_type);
+                if let Type::Function {
+                    generics, params, ..
+                } = &mut e.ty
+                {
+                    generics.names[0] = "T".to_string();
+                    for param in params.iter_mut() {
+                        *param = rename(param);
+                    }
+                }
+            });
+            // The renamed type has its runtime test.
+            let ty = t.try_expr(id).unwrap().ty.clone();
+            t.runtime_type_tests
+                .insert(ty.clone(), FieldNarrowingTest::Shape(ty));
+        }),
+        "a closure's type parameter is named as one in scope"
+    );
+    // Its own type parameter renamed alone: no longer its type's.
+    assert_eq!(
+        defect_after(source, |t| {
+            let id = generic(t);
+            change_closure(t, id, |e| {
+                if let TypedExprKind::Closure { generics, .. } = &mut e.kind {
+                    generics.names[0] = "V".to_string();
+                }
+            });
+        }),
+        "a closure is not of the type of its signature"
+    );
+    // Two type parameters where its type has one.
+    assert_eq!(
+        defect_after(source, |t| {
+            let id = generic(t);
+            change_closure(t, id, |e| {
+                if let TypedExprKind::Closure { generics, .. } = &mut e.kind {
+                    generics.names.push("V".to_string());
+                }
+            });
+        }),
+        "a closure is not of the type of its signature"
+    );
+    // The closure inside it lists the type parameters in scope, its own
+    // among them; one that leaves them out is a defect.
+    assert_eq!(
+        defect_after(source, |t| {
+            let inner = closures(t)
+                .into_iter()
+                .find(|id| {
+                    matches!(&t.try_expr(*id).unwrap().kind, TypedExprKind::Closure { runtime_generics, .. } if runtime_generics.len() == 2)
+                })
+                .unwrap();
+            change_closure(t, inner, |e| {
+                if let TypedExprKind::Closure {
+                    runtime_generics, ..
+                } = &mut e.kind
+                {
+                    runtime_generics.retain(|name| name == "T");
+                }
+            });
+        }),
+        "a closure does not list the type parameters in scope"
+    );
+    // A type that names its own type parameter outside it.
+    assert_eq!(
+        defect_after(source, |t| {
+            let id = generic(t);
+            let own = match &t.try_expr(id).unwrap().kind {
+                TypedExprKind::Closure { generics, .. } => generics.names[0].clone(),
+                other => panic!("no closure: {other:?}"),
+            };
+            let call = expression_ids(t, |e| {
+                matches!(e.kind, TypedExprKind::CallClosure { .. }) && e.ty == Type::Number
+            });
+            let last = *call.last().unwrap();
+            t.try_expr_mut(last).unwrap().ty = Type::TypeVar(own.clone());
+            t.runtime_type_tests
+                .insert(Type::TypeVar(own), FieldNarrowingTest::Representation);
+        }),
+        "a type names a type parameter outside its scope"
+    );
+}
+
+#[test]
+fn a_generic_value_held_at_a_plain_function_type_unconverted_is_a_defect() {
+    // A value of a generic function type reaches a plain function type
+    // only through `InstantiateFunction` (INT-038): a local's, a branch's,
+    // an element's.
+    let message = "a value of a generic function type is held at a plain function type";
+    // Each `InstantiateFunction` of the tree replaced, where its parent
+    // holds it, by the value it converts.
+    let unconverted = |t: &mut TypedAst| {
+        let pairs: Vec<(ExprId, ExprId)> = expression_ids(t, |e| {
+            matches!(e.kind, TypedExprKind::InstantiateFunction { .. })
+        })
+        .into_iter()
+        .filter_map(|id| match &t.try_expr(id).unwrap().kind {
+            TypedExprKind::InstantiateFunction { value, .. } => Some((id, *value)),
+            _ => None,
+        })
+        .collect();
+        let swap = |id: &mut ExprId| {
+            if let Some((_, value)) = pairs.iter().find(|(converted, _)| converted == id) {
+                *id = *value;
+            }
+        };
+        for index in 0..t.exprs_len() {
+            let expr_id = ExprId(u32::try_from(index).unwrap());
+            match &mut t.try_expr_mut(expr_id).unwrap().kind {
+                TypedExprKind::Ternary { then_, else_, .. } => {
+                    swap(then_);
+                    swap(else_);
+                }
+                TypedExprKind::ArrayLiteral { elements, .. } => {
+                    for element in elements.iter_mut() {
+                        if let TypedArrayElement::Value(value) = element {
+                            swap(value);
+                        }
+                    }
+                }
+                TypedExprKind::Call { args, .. } | TypedExprKind::CallClosure { args, .. } => {
+                    for arg in args.iter_mut() {
+                        swap(arg);
+                    }
+                }
+                TypedExprKind::Closure {
+                    body: submilli_front_end::typed_ast::ClosureBody::Expr(value),
+                    ..
+                } => swap(value),
+                _ => {}
+            }
+        }
+        for index in 0..t.stmts_len() {
+            let stmt_id = StmtId(u32::try_from(index).unwrap());
+            match &mut t.try_stmt_mut(stmt_id).unwrap().kind {
+                TypedStmtKind::Const { value, .. }
+                | TypedStmtKind::Let { value, .. }
+                | TypedStmtKind::AssignLocal { value, .. }
+                | TypedStmtKind::Return(Some(value)) => swap(value),
+                _ => {}
+            }
+        }
+    };
+    let prelude = "function id<T>(x: T): T { return x; }\nfunction inc(x: number): number { return x + 1; }\nfunction apply(g: (x: number) => number): number { return g(1); }\nfunction give(): (x: number) => number { return id; }\n";
+    for body in [
+        "return apply(id);",
+        "let later: (x: number) => number = inc; later = id; return later(1);",
+        "return give()(1);",
+        "const h = (f: (x: number) => number): number => f(1); return h(id);",
+        "const mk = (): ((x: number) => number) => id; return mk()(1);",
+        "const f: (x: number) => number = id; return f(1);",
+        "const c = Math.random() < 2; const f = c ? id : inc; return f(1);",
+        "const fs = [id, inc]; return fs[0](1);",
+    ] {
+        let source = format!("{prelude}function main(): number {{ {body} }}");
+        assert_eq!(defect_after(&source, unconverted), message, "{body}");
+    }
+}
+
+#[test]
+fn a_generic_value_held_at_a_generic_type_of_other_type_parameters_is_a_defect() {
+    // A branch of a generic function type at a ternary of another count or
+    // other bounds of type parameters (INT-038); of the same by position,
+    // under other names, valid.
+    let pair = Type::Function {
+        generics: GenericParameters::unconstrained(vec!["A".to_string(), "B".to_string()]),
+        params: vec![Type::TypeVar("A".to_string())],
+        optional: 0,
+        ret: Box::new(Type::TypeVar("A".to_string())),
+        predicate: None,
+        has_rest: false,
+    };
+    let ternary = |branch: Type| {
+        move |t: &mut TypedAst| {
+            let cond = expr(t, TypedExprKind::Boolean(true), Type::Boolean);
+            let reference = |t: &mut TypedAst, ty: Type| {
+                expr(
+                    t,
+                    TypedExprKind::FunctionRef {
+                        mangled: name("f"),
+                        name: ident("f"),
+                    },
+                    ty,
+                )
+            };
+            let then_ = reference(t, generic_identity("U"));
+            let else_ = reference(t, branch);
+            expr(
+                t,
+                TypedExprKind::Ternary { cond, then_, else_ },
+                generic_identity("U"),
+            )
+        }
+    };
+    assert_eq!(defect_of_value(ternary(generic_identity("V"))), "valid");
+    assert_eq!(
+        defect_of_value(ternary(pair)),
+        "a value of a generic function type is held at a generic function type of other type parameters"
     );
 }

@@ -2926,7 +2926,11 @@ SUB-2202 declares only where a prelude lacks them and keeps a match array
 TypeScript's `Array<string>`. What stays `not-lowered`: a generic function
 type, a value of one and `InstantiateFunction`, a generic closure, a
 generic method's or a generic call signature's function type in a runtime
-test (INT-038; INT-021 until D-280); `switch` and its `unmatched` (INT-022); a construct
+test (INT-038 since D-280 and INT-049 since D-322, which split the row:
+INT-038 lowers a generic function type as the whole type of a value, a
+value of one, `InstantiateFunction`, a generic closure and a call with
+`CallClosure.type_args`, D-323; INT-049 the generic function types
+inside other types and the runtime test's); `switch` and its `unmatched` (INT-022); a construct
 signature and `new` (INT-030, D-242, row `construct-signatures`); `BigInt.fromString`
 (INT-020); and a call of `Array#flat`, which the prelude declares generic
 since SUB-2203 (`flat<A, D extends number>`), so that a call of it is a

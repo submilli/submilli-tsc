@@ -347,7 +347,16 @@ impl Lowerer<'_, '_> {
         match &*calls {
             [] => self.lower_object_members(&properties, &indexes, depth, walk),
             [signature] if properties.is_empty() && indexes.is_empty() => {
-                self.lower_function_type(*signature, depth, walk)
+                if self.checker.sig(*signature).type_parameters.is_empty() {
+                    return self.lower_function_type(*signature, depth, walk);
+                }
+                // A generic function type: written only as the whole type
+                // of a value (INT-038), kept apart (`types`).
+                self.generic_function_types.insert(t);
+                if !walk.is_value_root(depth) {
+                    return Err(Outside::Unexpressed.into());
+                }
+                self.lower_generic_function_type(*signature, depth, walk)
             }
             _ => Err(Outside::Unexpressed.into()),
         }
@@ -443,20 +452,33 @@ impl Lowerer<'_, '_> {
     /// what a call passes (INT-044, D-316); one of a tuple that ends in a
     /// rest element, the parameters TypeScript reads it as: one for each
     /// element, and the array of the tuple's own rest element. A
-    /// signature with type parameters is a generic function type
-    /// (`Type::Function`'s `generics`, rows `generic-function-expressions`
-    /// and `generic-closures`: INT-038), and one with a `this` parameter,
-    /// an assertion signature (CD-012, approved, not built) or a rest
-    /// parameter of a type parameter's type has no form in the contract.
+    /// signature with type parameters has a generic function type
+    /// (`Type::Function`'s `generics`) as the whole type of a value only
+    /// (`generic_values`, INT-038); here it is outside the subset, as one
+    /// with a `this` parameter (INT-039) or a rest parameter of a type
+    /// parameter's type (INT-049) is.
     pub(super) fn lower_function_type(
         &mut self,
         signature: SignatureId,
         depth: u32,
         walk: &mut Walk,
     ) -> Lowered {
+        self.lower_function_type_with(signature, GenericParameters::default(), depth, walk)
+    }
+
+    /// [`lower_function_type`](Self::lower_function_type) of `signature`
+    /// with `generics`, its own type parameters, named and bounded: none,
+    /// or one for each of the signature's.
+    pub(super) fn lower_function_type_with(
+        &mut self,
+        signature: SignatureId,
+        generics: GenericParameters,
+        depth: u32,
+        walk: &mut Walk,
+    ) -> Lowered {
         let parameters = {
             let data = self.checker.sig(signature);
-            if !data.type_parameters.is_empty() || data.this_parameter.is_some() {
+            if data.type_parameters.len() != generics.names.len() || data.this_parameter.is_some() {
                 return Err(Outside::Unexpressed.into());
             }
             data.parameters.clone()
@@ -556,7 +578,7 @@ impl Lowerer<'_, '_> {
         let ret = self.lower_type_within(ret, below, walk)?;
         let predicate = self.lower_type_predicate(signature, below, walk)?;
         Ok(Type::Function {
-            generics: GenericParameters::default(),
+            generics,
             params,
             optional,
             ret: Box::new(ret),

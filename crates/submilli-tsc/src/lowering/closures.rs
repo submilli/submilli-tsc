@@ -75,6 +75,10 @@ pub(super) struct ClosureState {
     /// The names the closures being lowered bind in their bodies beside
     /// their parameters, each with whether its body read it.
     own_names: FxHashMap<SymbolId, bool>,
+    /// The names of the type parameters of the generic closures whose
+    /// bodies are being lowered (INT-038), which a closure created inside
+    /// one lists among the type parameters in scope.
+    generic_names: Vec<String>,
 }
 
 /// What the syntax and the signature of a closure give before its body is
@@ -84,6 +88,20 @@ struct ClosureHeader {
     ret: Type,
     /// The closure's own type.
     ty: Type,
+    /// Its own type parameters (a generic closure's, INT-038): the
+    /// checker's, and their names and bounds as its type writes them.
+    own: OwnTypeParameters,
+}
+
+/// The type parameters of a generic closure: the checker's type
+/// parameters of its signature, declared by it or taken from its
+/// contextual signature (`assignContextualParameterTypes`), and the
+/// names and bounds its own type writes them by (`generic_values`). None
+/// for a plain closure.
+#[derive(Clone, Default)]
+struct OwnTypeParameters {
+    parameters: Vec<TypeId>,
+    generics: GenericParameters,
 }
 
 /// A variable or an enum whose declaration is not lowered yet.
@@ -149,6 +167,7 @@ struct Hoisted {
     params: Vec<Parameter>,
     ret: Type,
     ty: Type,
+    own: OwnTypeParameters,
     closure: HoistedClosure,
     last: Option<Wait>,
     names: Vec<SymbolId>,
@@ -304,17 +323,18 @@ impl Lowerer<'_, '_> {
     /// TypeScript reads it: an alias's label is the type it names.
     fn is_declared_as(&mut self, symbol: SymbolId, ty: &Type) -> bool {
         let declared = self.checker.get_type_of_symbol(symbol);
-        matches!(self.lower_type(declared), Ok(Some(lowered)) if lowered.without_aliases() == ty)
+        matches!(self.lower_value_type(declared), Ok(Some(lowered)) if lowered.without_aliases() == ty)
     }
 
     /// What the function `node` (an arrow function, a function expression
     /// or a nested function) is before its body: its parameters, each a
     /// required name, with their types, its result's type and its own
-    /// type, a plain function type. A form the lowering does not take is
-    /// refused at it: `async` (its modifier), a generator (its `*`), type
-    /// parameters (INT-038), a parameter that is no required name
-    /// (INT-037; a pattern INT-022, `this` INT-039), a predicate of
-    /// `this` (INT-039).
+    /// type, a function type, generic where its signature has type
+    /// parameters of its own (declared, or taken from its contextual
+    /// signature: INT-038). A form the lowering does not take is refused
+    /// at it: `async` (its modifier), a generator (its `*`), a parameter
+    /// that is no required name (INT-037; a pattern INT-022, `this`
+    /// INT-039), a predicate of `this` (INT-039).
     fn closure_header(&mut self, node: Node) -> Step<ClosureHeader> {
         let ast = self.ast;
         let is_declaration = node.kind(ast) == SyntaxKind::FunctionDeclaration;
@@ -323,14 +343,6 @@ impl Lowerer<'_, '_> {
         }
         if let Some(asterisk) = present(node.asterisk_token(ast)) {
             return Err(self.refuse_syntax_kind(asterisk));
-        }
-        if !node.type_parameters(ast).is_empty() {
-            let construct = if is_declaration {
-                "a generic nested function"
-            } else {
-                "a generic function expression"
-            };
-            return Err(self.refuse_syntax(node, construct));
         }
         // A nested function with no body is an overload's signature. (A
         // defence, the name: a function declaration of a block that has
@@ -341,6 +353,62 @@ impl Lowerer<'_, '_> {
         if is_declaration {
             self.refuse_documented(node)?;
         }
+        let signature = self.checker.get_signature_from_declaration(node);
+        let parameters: Vec<TypeId> = self
+            .checker
+            .sig(signature)
+            .type_parameters
+            .iter()
+            .copied()
+            .collect();
+        if parameters.is_empty() {
+            return self.closure_header_parts(node, None, OwnTypeParameters::default());
+        }
+        // A generic closure: its own type first, which names its type
+        // parameters; the rest of the header is written by those names.
+        let at = if is_declaration { node.name(ast) } else { node };
+        let own_id = self.closure_type(node);
+        let ty = self.lower_closure_own_type(at, own_id)?;
+        let Type::Function { generics, .. } = ty.peel() else {
+            return Err(self.refuse_type(at, own_id));
+        };
+        let own = OwnTypeParameters {
+            parameters,
+            generics: generics.clone(),
+        };
+        let names = own.generics.names.clone();
+        let type_parameters = own.parameters.clone();
+        self.with_named_type_parameters(&type_parameters, &names, |lowerer| {
+            lowerer.closure_header_parts(node, Some(ty), own)
+        })
+    }
+
+    /// The closure's own type, `own` (the checker's), lowered: refused at
+    /// `at` where it is outside the subset.
+    fn lower_closure_own_type(&mut self, at: Node, own: TypeId) -> Step<Type> {
+        match self.lower_value_type(own) {
+            // (A type with a property has no function type in the subset:
+            // `lower_type` gives none for it.)
+            Ok(Some(lowered)) => Ok(lowered),
+            Ok(_) => Err(self.refuse_type(at, own)),
+            Err(exceeded) => {
+                let span = self.span(at)?;
+                Err(Stop::Failed(exceeded.into_failure(Some(span))))
+            }
+        }
+    }
+
+    /// [`Self::closure_header`] past its syntax: the parameters, the
+    /// result and the own type `ty` of the closure `node` (lowered here
+    /// where it is not given), with its own type parameters `own`.
+    fn closure_header_parts(
+        &mut self,
+        node: Node,
+        ty: Option<Type>,
+        own: OwnTypeParameters,
+    ) -> Step<ClosureHeader> {
+        let ast = self.ast;
+        let is_declaration = node.kind(ast) == SyntaxKind::FunctionDeclaration;
         let parameters = node.parameters(ast);
         let count = parameters.len();
         let mut params = Vec::with_capacity(count);
@@ -355,7 +423,7 @@ impl Lowerer<'_, '_> {
         } else {
             present(node.type_(ast))
         };
-        let ret = self.lower_annotated_type_at(result, node, site)?;
+        let ret = self.lower_annotated_value_type_at(result, node, site)?;
         // The function's own type, which its reads have: the checker's, a
         // function type of these parameters' slots (`parameters`) and this
         // result, with the predicate of a type guard or an assertion, and
@@ -363,20 +431,19 @@ impl Lowerer<'_, '_> {
         // is more (a property, a predicate of `this`) is refused as a
         // top-level function's is.
         let at = if is_declaration { node.name(ast) } else { node };
-        let own = self.closure_type(node);
-        self.function_predicate(node, signature, site, (at, own))?;
-        let ty = match self.lower_type(own) {
-            // (A type with a property has no function type in the subset:
-            // `lower_type` gives none for it.)
-            Ok(Some(lowered)) => lowered,
-            Ok(_) => return Err(self.refuse_type(at, own)),
-            Err(exceeded) => {
-                let span = self.span(at)?;
-                return Err(Stop::Failed(exceeded.into_failure(Some(span))));
-            }
+        let own_id = self.closure_type(node);
+        self.function_predicate(node, signature, site, (at, own_id))?;
+        let ty = match ty {
+            Some(ty) => ty,
+            None => self.lower_closure_own_type(at, own_id)?,
         };
         let ty = own_rest_type(&params, ty);
-        Ok(ClosureHeader { params, ret, ty })
+        Ok(ClosureHeader {
+            params,
+            ret,
+            ty,
+            own,
+        })
     }
 
     /// The checker's type of the function `node`: its symbol's, which is
@@ -412,7 +479,23 @@ impl Lowerer<'_, '_> {
             self.closure_state.own_names.insert(symbol, false);
             self.bind_local(symbol, header.ty.clone());
         }
-        let lowered = self.lower_closure_parts(node, &header);
+        // A generic closure's body is written by its type parameters'
+        // names, which closures inside it list among those in scope.
+        let generic_names = header.own.generics.names.clone();
+        let type_parameters = header.own.parameters.clone();
+        let enclosing = self.closure_state.generic_names.len();
+        self.closure_state
+            .generic_names
+            .extend(generic_names.iter().cloned());
+        // (A plain closure's types are the memos' as anywhere.)
+        let lowered = if type_parameters.is_empty() {
+            self.lower_closure_parts(node, &header)
+        } else {
+            self.with_named_type_parameters(&type_parameters, &generic_names, |lowerer| {
+                lowerer.lower_closure_parts(node, &header)
+            })
+        };
+        self.closure_state.generic_names.truncate(enclosing);
         let name_used = own
             .and_then(|symbol| self.closure_state.own_names.remove(&symbol))
             .unwrap_or(false);
@@ -423,7 +506,7 @@ impl Lowerer<'_, '_> {
         self.leave_scope();
         let (params, body) = lowered?;
         let closure = TypedExprKind::Closure {
-            generics: GenericParameters::default(),
+            generics: header.own.generics,
             runtime_generics: self.enclosing_type_parameters(),
             params,
             return_type: header.ret,
@@ -473,9 +556,10 @@ impl Lowerer<'_, '_> {
     }
 
     /// The type parameters a closure created here may use: those of the
-    /// top-level function whose body holds it (`runtime_generics`, as
-    /// upstream lists every one in scope), by name.
-    fn enclosing_type_parameters(&self) -> Vec<String> {
+    /// top-level function whose body holds it and of the generic closures
+    /// around it (`runtime_generics`, as upstream lists every one in
+    /// scope but the closure's own), by name.
+    pub(super) fn enclosing_type_parameters(&self) -> Vec<String> {
         let ast = self.ast;
         let mut names: Vec<String> = self
             .current_function
@@ -487,6 +571,7 @@ impl Lowerer<'_, '_> {
                     .collect()
             })
             .unwrap_or_default();
+        names.extend(self.closure_state.generic_names.iter().cloned());
         names.sort();
         names.dedup();
         names
@@ -679,7 +764,9 @@ impl Lowerer<'_, '_> {
             return Ok(Some(Ahead::Refused));
         }
         let declared = self.checker.get_type_of_symbol(symbol);
-        let Some(ty) = self.lower_type(declared)? else {
+        // (The whole type of a value: a generic function type is written
+        // there, INT-038.)
+        let Some(ty) = self.lower_value_type(declared)? else {
             return Ok(Some(Ahead::Refused));
         };
         let binding = match pending.place {
@@ -1165,7 +1252,12 @@ impl Lowerer<'_, '_> {
         symbol: SymbolId,
         header: ClosureHeader,
     ) -> Step<Hoisted> {
-        let (params, ret, ty) = (header.params.clone(), header.ret.clone(), header.ty.clone());
+        let (params, ret, ty, own) = (
+            header.params.clone(),
+            header.ret.clone(),
+            header.ty.clone(),
+            header.own.clone(),
+        );
         self.closure_state.hoisting.push(Hoisting {
             scope: self.current_scope(),
             last: None,
@@ -1194,6 +1286,7 @@ impl Lowerer<'_, '_> {
             params,
             ret,
             ty,
+            own,
             closure,
             last,
             names,
@@ -1246,7 +1339,7 @@ impl Lowerer<'_, '_> {
             lowerer.push_stmt(TypedStmtKind::Block(Vec::new()), span)
         })?;
         let closure = TypedExprKind::Closure {
-            generics: GenericParameters::default(),
+            generics: function.own.generics.clone(),
             runtime_generics: self.enclosing_type_parameters(),
             params,
             return_type: function.ret.clone(),

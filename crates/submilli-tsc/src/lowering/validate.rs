@@ -63,8 +63,8 @@ use submilli_front_end::typed_ast::{
 };
 use submilli_front_end::types::{EnumValue, LiteralF64};
 use submilli_front_end::{
-    BinOp, ExprId, MangledName, Member, MemberKey, PredicateKind, Shape, StmtId, Type,
-    TypePredicate, TypedAst, mangle,
+    BinOp, ExprId, GenericParameters, MangledName, Member, MemberKey, PredicateKind, Shape, StmtId,
+    Type, TypePredicate, TypedAst, mangle,
 };
 
 use super::elements::unlabeled;
@@ -235,6 +235,12 @@ pub(super) fn validate(
         in_scope_types: BTreeSet::new(),
         globals,
         functions,
+        function_params: typed_ast
+            .functions
+            .iter()
+            .map(|function| (&function.mangled_name, function.params.as_slice()))
+            .collect(),
+        result_type: None,
         generic_rest,
         externals,
         shapes: typed_ast.shapes.iter().collect(),
@@ -319,6 +325,7 @@ pub(super) fn validate(
             return Err(invalid("a defaulted parameter's function runs no prologue"));
         }
         validator.body_of = Some(&function.params);
+        validator.result_type = Some(&function.return_type);
         validator.statement(function.body, None)?;
         validator.in_function = false;
         validator.type_parameters.clear();
@@ -466,10 +473,15 @@ fn declares_what_it_names(typed_ast: &TypedAst) -> Result<(), CompilerFailure> {
         })
         .collect();
     declarations_name_their_own_parameters(typed_ast)?;
+    // The types of values (an expression's, a binding's, a parameter's, a
+    // function's result, and the runtime tests of those), where a generic
+    // function type may be the whole type (INT-038); `pending` holds the
+    // others, where none may be.
+    let mut values: Vec<&Type> = Vec::new();
     let mut pending: Vec<&Type> = Vec::new();
     for id in typed_ast.expr_ids().map_err(arena)? {
         let expression = typed_ast.try_expr(id).map_err(arena)?;
-        pending.push(&expression.ty);
+        values.push(&expression.ty);
         match &expression.kind {
             TypedExprKind::GenericCall {
                 type_args,
@@ -482,7 +494,19 @@ fn declares_what_it_names(typed_ast: &TypedAst) -> Result<(), CompilerFailure> {
                 ..
             } => {
                 pending.extend(type_args);
-                pending.extend(return_cast);
+                values.extend(return_cast);
+            }
+            TypedExprKind::CallClosure { type_args, .. }
+            | TypedExprKind::InstantiateFunction { type_args, .. } => pending.extend(type_args),
+            TypedExprKind::Closure {
+                generics,
+                params,
+                return_type,
+                ..
+            } => {
+                pending.extend(generics.constraints.values());
+                values.extend(params.iter().map(|param| &param.ty));
+                values.push(return_type);
             }
             _ => {}
         }
@@ -491,19 +515,19 @@ fn declares_what_it_names(typed_ast: &TypedAst) -> Result<(), CompilerFailure> {
         if let TypedStmtKind::Let { ty, .. } | TypedStmtKind::Const { ty, .. } =
             &typed_ast.try_stmt(id).map_err(arena)?.kind
         {
-            pending.push(ty);
+            values.push(ty);
         }
     }
-    pending.extend(typed_ast.globals.iter().map(|global| &global.ty));
+    values.extend(typed_ast.globals.iter().map(|global| &global.ty));
     for function in &typed_ast.functions {
-        pending.extend(function.params.iter().map(|param| &param.ty));
-        pending.push(&function.return_type);
+        values.extend(function.params.iter().map(|param| &param.ty));
+        values.push(&function.return_type);
         pending.extend(function.generics.constraints.values());
     }
     for (key, test) in &typed_ast.runtime_type_tests {
-        pending.push(key);
+        values.push(key);
         match test {
-            FieldNarrowingTest::Shape(shape) => pending.push(shape),
+            FieldNarrowingTest::Shape(shape) => values.push(shape),
             FieldNarrowingTest::Interface(interface) => {
                 pending.extend(interface.members.values().map(|member| &member.ty));
                 pending.extend(&interface.call);
@@ -569,15 +593,25 @@ fn declares_what_it_names(typed_ast: &TypedAst) -> Result<(), CompilerFailure> {
             | TypedTypeDecl::Class(_) => {}
         }
     }
+    // A generic function type that is the whole type of a value is
+    // walked from its parts.
+    for ty in values {
+        if ty.is_generic_function() {
+            submilli_front_end::type_size::for_each_child(ty.peel(), |child| pending.push(child));
+        } else {
+            pending.push(ty);
+        }
+    }
     let mut seen: BTreeSet<&Type> = BTreeSet::new();
     while let Some(ty) = pending.pop() {
         if !seen.insert(ty) {
             continue;
         }
-        // The lowering writes no generic function type yet (INT-038).
+        // The lowering writes a generic function type as the whole type of
+        // a value only (INT-038; inside another type INT-049).
         if matches!(ty, Type::Function { generics, .. } if !generics.is_empty()) {
             return Err(invalid(
-                "a generic function type, which the lowering does not write",
+                "a generic function type inside another type, which the lowering does not write",
             ));
         }
         if let Type::InterfaceRef {
@@ -697,6 +731,60 @@ fn declarations_name_their_own_parameters(typed_ast: &TypedAst) -> Result<(), Co
     Ok(())
 }
 
+/// Whether `ty`, a closure's type, is the function type of its signature:
+/// the generic function type of its own type parameters `generics` by
+/// position (a plain one where it has none), of its parameters' slots,
+/// its result and a predicate that fits them.
+fn closure_is_of_its_type(
+    ty: &Type,
+    generics: &GenericParameters,
+    params: &[TypedParam],
+    return_type: &Type,
+) -> bool {
+    let signature = Type::Function {
+        generics: generics.clone(),
+        params: params.iter().map(|param| param.ty.clone()).collect(),
+        optional: omittable_count(params),
+        ret: Box::new(return_type.clone()),
+        predicate: None,
+        has_rest: params.last().is_some_and(|param| param.rest),
+    };
+    let Type::Function {
+        predicate,
+        generics: own,
+        ..
+    } = ty
+    else {
+        return false;
+    };
+    if own.names.len() != generics.names.len() {
+        return false;
+    }
+    let without_predicate = match ty.clone() {
+        Type::Function {
+            generics,
+            params,
+            optional,
+            ret,
+            has_rest,
+            ..
+        } => Type::Function {
+            generics,
+            params,
+            optional,
+            ret,
+            predicate: None,
+            has_rest,
+        },
+        other => other,
+    };
+    without_predicate.with_positional_type_parameters()
+        == signature.with_positional_type_parameters()
+        && predicate
+            .as_deref()
+            .is_none_or(|predicate| predicate_fits(predicate, params.len(), return_type))
+}
+
 /// Whether `types` name no type parameter but those of `allowed`.
 /// Iterative: a type nests as deep as its limits allow.
 fn names_only(types: Vec<&Type>, allowed: &BTreeSet<&str>) -> Result<(), CompilerFailure> {
@@ -787,6 +875,14 @@ impl<'t> Binders<'t> {
                 pending.push((extends, inner));
                 pending.push((true_ty, inner));
             }
+            // A generic function type binds its own type parameters in its
+            // bounds, parameters, result and predicate (INT-038).
+            Type::Function { generics, .. } if !generics.is_empty() => {
+                let inner = self.enter(scope, &generics.names);
+                submilli_front_end::type_size::for_each_child(ty, |child| {
+                    pending.push((child, inner));
+                });
+            }
             _ => submilli_front_end::type_size::for_each_child(ty, |child| {
                 pending.push((child, scope));
             }),
@@ -805,6 +901,10 @@ struct Validator<'t> {
     in_scope_types: BTreeSet<&'t Type>,
     globals: BTreeSet<&'t MangledName>,
     functions: BTreeMap<&'t MangledName, Callee>,
+    /// The parameters of each function of the tree, by its mangled name.
+    function_params: BTreeMap<&'t MangledName, &'t [TypedParam]>,
+    /// The result's type of the function or closure whose body is walked.
+    result_type: Option<&'t Type>,
     /// The rest parameters' slots of every function of the tree that has
     /// one: a generic call of it packs its declared elements.
     generic_rest: BTreeMap<&'t MangledName, &'t Type>,
@@ -938,6 +1038,7 @@ impl<'t> Validator<'t> {
                 }
                 self.shaped(ty, "a declaration's type has no shape")?;
                 self.type_parameters_in_scope(ty)?;
+                self.converted_into(ty, [*value])?;
                 // A nested function's binding (INT-021): a `let` of a
                 // placeholder closure.
                 let declares_placeholder = matches!(statement.kind, TypedStmtKind::Let { .. })
@@ -977,10 +1078,19 @@ impl<'t> Validator<'t> {
                     return Err(invalid("`return` outside a function"));
                 }
                 if let Some(value) = value {
+                    if let Some(result) = self.result_type {
+                        self.converted_into(result, [*value])?;
+                    }
                     self.expression(*value, None)?;
                 }
             }
-            TypedStmtKind::AssignLocal { ident, value, .. } => {
+            TypedStmtKind::AssignLocal {
+                ident,
+                value,
+                target_ty,
+                ..
+            } => {
+                self.converted_into(target_ty, [*value])?;
                 self.local(&ident.name)?;
                 self.expression(*value, None)?;
                 // A nested function's closure is assigned to the local
@@ -1378,6 +1488,11 @@ impl<'t> Validator<'t> {
                     // A generic function is called by a `GenericCall`.
                     Some(callee) if callee.type_parameters == 0 => {
                         own_predicate(*callee, predicate)?;
+                        if let Some(params) = self.function_params.get(mangled).copied() {
+                            for (param, arg) in params.iter().zip(args) {
+                                self.converted_into(&param.ty, [*arg])?;
+                            }
+                        }
                         self.arguments(id, callee.params, args.iter().copied())?;
                     }
                     Some(_) => return Err(invalid("a plain call of a generic function")),
@@ -1416,7 +1531,10 @@ impl<'t> Validator<'t> {
                         own_predicate(*callee, predicate)?;
                         let callee = *callee;
                         match self.generic_rest.get(mangled).copied() {
-                            Some(rest) => self.generic_arguments(id, callee.params, args, rest)?,
+                            Some(rest) => {
+                                let args: Vec<ExprId> = args.iter().map(|arg| arg.expr).collect();
+                                self.generic_arguments(id, callee.params, &args, rest)?;
+                            }
                             None => {
                                 self.arguments(id, callee.params, args.iter().map(|arg| arg.expr))?;
                             }
@@ -1439,10 +1557,12 @@ impl<'t> Validator<'t> {
                     }
                 }
             }
-            // A closure (INT-021): of the plain function type of its
-            // signature, each parameter a required name, nothing
-            // captured yet (the capture pass's), listing the type
-            // parameters in scope.
+            // A closure (INT-021): of the function type of its signature,
+            // each parameter a required name, nothing captured yet (the
+            // capture pass's), listing the type parameters in scope. A
+            // generic closure's own (INT-038) are its type's by position,
+            // named as no type parameter in scope is, and in scope in its
+            // signature and body.
             TypedExprKind::Closure {
                 generics,
                 runtime_generics,
@@ -1451,27 +1571,11 @@ impl<'t> Validator<'t> {
                 body,
                 captured,
             } => {
-                if !generics.names.is_empty() || !captured.is_empty() {
+                if !captured.is_empty() {
                     return Err(invalid("a closure the lowering does not produce"));
                 }
                 parameters(params)?;
-                // (A generic function type is rejected where it is
-                // written, `declares_what_it_names`.)
-                let plain = matches!(&expression.ty, Type::Function {
-                    params: types,
-                    optional,
-                    ret,
-                    predicate,
-                    has_rest,
-                    ..
-                } if **ret == *return_type
-                    && types.iter().eq(params.iter().map(|param| &param.ty))
-                    && *optional == omittable_count(params)
-                    && *has_rest == params.last().is_some_and(|param| param.rest)
-                    && predicate.as_deref().is_none_or(|predicate| {
-                        predicate_fits(predicate, params.len(), return_type)
-                    }));
-                if !plain {
+                if !closure_is_of_its_type(&expression.ty, generics, params, return_type) {
                     return Err(invalid("a closure is not of the type of its signature"));
                 }
                 if !runtime_generics
@@ -1483,34 +1587,85 @@ impl<'t> Validator<'t> {
                         "a closure does not list the type parameters in scope",
                     ));
                 }
-                for ty in params
-                    .iter()
-                    .map(|param| &param.ty)
-                    .chain(std::iter::once(return_type))
-                {
-                    self.shaped(ty, "a declaration's type has no shape")?;
+                let own: Vec<&'t str> = generics.names.iter().map(String::as_str).collect();
+                if own.iter().any(|name| self.type_parameters.contains(name)) {
+                    return Err(invalid(
+                        "a closure's type parameter is named as one in scope",
+                    ));
                 }
-                self.closure(id, params, body)?;
+                self.type_parameters.extend(own.iter().copied());
+                let walked = self.generic_closure(id, (generics, params, return_type), body);
+                for name in &own {
+                    self.type_parameters.remove(name);
+                }
+                // What was found in scope there may name the closure's own.
+                if !own.is_empty() {
+                    self.in_scope_types.clear();
+                }
+                walked?;
             }
+            // A call of a function value: of a generic function type, at
+            // one type argument per type parameter (INT-038).
             TypedExprKind::CallClosure {
                 callee,
                 args,
                 type_args,
             } => {
-                // The lowering calls no value of a generic function type
-                // (INT-038).
-                if !type_args.is_empty() {
-                    return Err(invalid("a closure call has type arguments"));
-                }
                 self.expression_at(*callee, Some(id), Place::Callee)?;
                 let callee = self.typed_ast.try_expr(*callee).map_err(arena)?;
                 // A callee typed by an alias's label is the function type
                 // it names. (A script's binding has the checker's type, so
                 // a callee is never kept as an alias reference.)
-                let Type::Function { params, .. } = callee.ty.peel() else {
+                let Type::Function {
+                    generics,
+                    params,
+                    has_rest,
+                    ..
+                } = callee.ty.peel()
+                else {
                     return Err(invalid("a closure call's callee is no function"));
                 };
-                self.arguments(id, params.len(), args.iter().copied())?;
+                if type_args.len() != generics.names.len() {
+                    return Err(invalid(
+                        "a closure call has another count of type arguments than its callee's type parameters",
+                    ));
+                }
+                for type_arg in type_args {
+                    self.type_parameters_in_scope(type_arg)?;
+                }
+                for (param, arg) in params.iter().zip(args) {
+                    self.converted_into(param, [*arg])?;
+                }
+                // A generic callee's rest arguments are packed into the
+                // array of its declared elements, as a generic function's
+                // are (upstream's `pack_rest_tail`).
+                match params.last() {
+                    Some(rest) if *has_rest && !generics.is_empty() => {
+                        self.generic_arguments(id, params.len(), args, rest)?;
+                    }
+                    _ => self.arguments(id, params.len(), args.iter().copied())?,
+                }
+            }
+            // A value of a generic function type converted to a plain
+            // function type, at one type argument per type parameter
+            // (INT-038).
+            TypedExprKind::InstantiateFunction { value, type_args } => {
+                let converted = self.typed_ast.try_expr(*value).map_err(arena)?;
+                let Type::Function { generics, .. } = converted.ty.peel() else {
+                    return Err(invalid("an instantiation's value is no function"));
+                };
+                if generics.is_empty()
+                    || type_args.len() != generics.names.len()
+                    || !matches!(expression.ty.peel(), Type::Function { generics, .. } if generics.is_empty())
+                {
+                    return Err(invalid(
+                        "an instantiation is not of a generic function to a plain function type",
+                    ));
+                }
+                for type_arg in type_args {
+                    self.type_parameters_in_scope(type_arg)?;
+                }
+                self.expression(*value, Some(id))?;
             }
             // The rest parameter's elements of the array of a call's
             // arguments (`spreads`): `slice` from its position on.
@@ -1668,6 +1823,13 @@ impl<'t> Validator<'t> {
                         "an array literal is no array of its elements' type",
                     ));
                 }
+                self.converted_into(
+                    element_ty,
+                    elements.iter().filter_map(|element| match element {
+                        TypedArrayElement::Value(value) => Some(*value),
+                        TypedArrayElement::Spread(_) => None,
+                    }),
+                )?;
                 // A spread into a rest parameter's array is of a source
                 // the tree lists (`call_spread_values`, INT-044).
                 for element in elements {
@@ -1894,6 +2056,7 @@ impl<'t> Validator<'t> {
                 walked?;
             }
             TypedExprKind::Ternary { cond, then_, else_ } => {
+                self.converted_into(&expression.ty, [*then_, *else_])?;
                 self.expression(*cond, Some(id))?;
                 // A dispatch's branch on a held receiver's tag (`dispatch`):
                 // its `then` holds the tested values, its `else` the others
@@ -1916,6 +2079,7 @@ impl<'t> Validator<'t> {
                 }
             }
             TypedExprKind::NullishCoalesce { lhs, rhs } => {
+                self.converted_into(&expression.ty, [*lhs, *rhs])?;
                 self.expression(*lhs, Some(id))?;
                 self.expression(*rhs, Some(id))?;
             }
@@ -1994,6 +2158,53 @@ impl<'t> Validator<'t> {
             }
         }
         self.depth = self.depth.saturating_sub(1);
+        Ok(())
+    }
+
+    /// Whether each of `values` that is of a generic function type, held
+    /// at `slot`, is converted there where `slot` is a plain function
+    /// type: a value of one reaches a plain slot only through an
+    /// `InstantiateFunction` (INT-038), else a call reaches it with no
+    /// type arguments.
+    fn converted_into(
+        &self,
+        slot: &Type,
+        values: impl IntoIterator<Item = ExprId>,
+    ) -> Result<(), CompilerFailure> {
+        let Type::Function { generics, .. } = slot.peel() else {
+            return Ok(());
+        };
+        if !generics.is_empty() {
+            // A generic value at a generic slot has its type parameters,
+            // by position (count and bounds).
+            let positional = |ty: &Type| match ty.peel().with_positional_type_parameters() {
+                Type::Function { generics, .. } => Some(generics),
+                _ => None,
+            };
+            let slot_generics = positional(slot);
+            for value in values {
+                let held = &self.typed_ast.try_expr(value).map_err(arena)?.ty;
+                if held.is_generic_function() && positional(held) != slot_generics {
+                    return Err(invalid(
+                        "a value of a generic function type is held at a generic function type of other type parameters",
+                    ));
+                }
+            }
+            return Ok(());
+        }
+        for value in values {
+            if self
+                .typed_ast
+                .try_expr(value)
+                .map_err(arena)?
+                .ty
+                .is_generic_function()
+            {
+                return Err(invalid(
+                    "a value of a generic function type is held at a plain function type",
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -2225,7 +2436,7 @@ impl<'t> Validator<'t> {
         &mut self,
         call: ExprId,
         params: usize,
-        args: &'t [submilli_front_end::typed_ast::GenericArgument],
+        args: &[ExprId],
         rest: &'t Type,
     ) -> Result<(), CompilerFailure> {
         let Some((packed, fixed)) = args.split_last() else {
@@ -2235,9 +2446,9 @@ impl<'t> Validator<'t> {
             return Err(invalid("a call's arguments do not match its parameters"));
         }
         for arg in fixed {
-            self.expression(arg.expr, Some(call))?;
+            self.expression(*arg, Some(call))?;
         }
-        let packed = packed.expr;
+        let packed = *packed;
         let array = self.typed_ast.try_expr(packed).map_err(arena)?;
         // The rest parameter's elements of the array of a call's arguments
         // bound by position (`spreads`), of the caller's type of the rest
@@ -2721,6 +2932,29 @@ impl<'t> Validator<'t> {
         Ok(true)
     }
 
+    /// The closure `id` of the signature `params` and `return_type` (its
+    /// own type parameters, `generics`, in scope): its types and its body.
+    fn generic_closure(
+        &mut self,
+        id: ExprId,
+        (generics, params, return_type): (&'t GenericParameters, &'t [TypedParam], &'t Type),
+        body: &'t ClosureBody,
+    ) -> Result<(), CompilerFailure> {
+        for ty in params
+            .iter()
+            .map(|param| &param.ty)
+            .chain(std::iter::once(return_type))
+            .chain(generics.constraints.values())
+        {
+            self.shaped(ty, "a declaration's type has no shape")?;
+            self.type_parameters_in_scope(ty)?;
+        }
+        let result = self.result_type.replace(return_type);
+        let walked = self.closure(id, params, body);
+        self.result_type = result;
+        walked
+    }
+
     /// The closure `id` of the parameters `params` and the body `body`:
     /// its body in a frame of its own (its own loops and `return`), where
     /// its own name (`closure_names`) and its parameters are locals.
@@ -2764,7 +2998,12 @@ impl<'t> Validator<'t> {
             ClosureBody::Expr(_) if defaulted => {
                 return Err(invalid("a defaulted parameter's function runs no prologue"));
             }
-            ClosureBody::Expr(value) => return self.expression(*value, Some(id)),
+            ClosureBody::Expr(value) => {
+                if let Some(result) = self.result_type {
+                    self.converted_into(result, [*value])?;
+                }
+                return self.expression(*value, Some(id));
+            }
             ClosureBody::Block(block) => *block,
         };
         if defaulted

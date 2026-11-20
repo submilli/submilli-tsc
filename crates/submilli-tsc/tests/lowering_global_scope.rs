@@ -1365,11 +1365,12 @@ const GUARDS: [(&str, &str, &str); 43] = [
         "",
     ),
     // A generic function's type, type parameters and type arguments
-    // outside the subset.
+    // outside the subset: its type inside another type (INT-049; as the
+    // whole type of a value it lowers, INT-038).
     (
-        "function id<T>(x: T): T {\n  return x;\n}\nconst g = id;\n",
-        "id|;",
-        "the type `<T>(x: T) => T`",
+        "function id<T>(x: T): T {\n  return x;\n}\nconst g = [id];\n",
+        "[id]",
+        "the type `(<T>(x: T) => T)[]`",
     ),
     // A union type argument, a bound that is an object type, and a
     // member through a bound that is itself a type parameter (INT-005).
@@ -1400,12 +1401,12 @@ const GUARDS: [(&str, &str, &str); 43] = [
         "",
         "",
     ),
-    // A type parameter of a declaration the script does not lower (a
-    // generic closure is INT-038's).
+    // A type parameter of a generic nested function, which lowers since
+    // INT-038.
     (
         "function outer(): number {\n  function inner<T>(x: T): T {\n    return x;\n  }\n  return 1;\n}\n",
-        "function inner<T>(x: T): T {\n    return x;\n  }",
-        "a generic nested function",
+        "",
+        "",
     ),
     // A member of an interface read by an element access, as its property
     // access (INT-030; an element of a string lowers since INT-019).

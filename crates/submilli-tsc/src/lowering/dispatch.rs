@@ -1388,8 +1388,9 @@ impl<'l> Lowerer<'l, '_> {
     /// calls it with the receiver as `this`, which no function the
     /// lowering builds reads (`this` outside a class is refused; an object
     /// literal's method is INT-039's, which passes it where it does). Its
-    /// parameters bind the arguments (INT-037); a generic one is called
-    /// with its type arguments (INT-038).
+    /// parameters bind the arguments (INT-037); a property of a generic
+    /// function type is held inside another type, which the subset does
+    /// not write (INT-049).
     fn closure_call(
         &mut self,
         node: Node,
@@ -1424,8 +1425,8 @@ impl<'l> Lowerer<'l, '_> {
 
     /// The refusal of the call `node` of the property `name`, whose
     /// function type the lowering does not call yet (type parameters):
-    /// INT-038's. (A union of function types is called through its
-    /// signature, `callees`.)
+    /// INT-049's (D-322). (A union of function types is called through
+    /// its signature, `callees`.)
     fn refuse_property_call(&mut self, node: Node, name: &str) -> super::script::Stop {
         let construct = format!(
             "a call of the property `{name}` of type `{}`",

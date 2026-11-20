@@ -958,11 +958,12 @@ fn a_type_declared_in_a_closure_is_lifted_and_one_in_a_refused_function_is_refus
         .filter_map(|name| name.split_once('%').map(|(name, _)| name))
         .collect();
     assert_eq!(names, ["N", "M", "E"], "{lifted:?}");
-    // A function the lowering refuses (a generic nested function,
-    // INT-038) is the one error: the type it declares is no second.
-    let source = "function f(): number {\n  function g<T>(x: T): number {\n    type N = number;\n    const n: N = 1;\n    return n;\n  }\n  return 1;\n}\n";
+    // A function the lowering refuses (a nested function of a parameter of
+    // a type outside the subset) is the one error: the type it declares is
+    // no second.
+    let source = "function f(): number {\n  function g(x: number, s?: symbol): number {\n    type N = number;\n    const n: N = 1;\n    return n;\n  }\n  return 1;\n}\n";
     let messages = refused(source);
-    assert_eq!(messages, [not_lowered("a generic nested function")]);
+    assert_eq!(messages, [not_lowered("the type `symbol | undefined`")]);
     // A type a class's method declares is refused with the class: no
     // type of the tree.
     let (typed_ast, diagnostics) = typecheck_to_typed_ast(

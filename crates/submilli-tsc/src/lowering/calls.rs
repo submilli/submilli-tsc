@@ -353,10 +353,12 @@ impl<'l> Lowerer<'l, '_> {
 
     /// The call `node` of the expression `callee`, no name and no member
     /// (an immediately called function, `f()()`, `fs[0]()`): a
-    /// `CallClosure` of its value, where that is of a plain function
-    /// type; the callee first, then the arguments, as JavaScript runs
-    /// them, bound to its parameters (INT-037). (JavaScript passes an
-    /// element's receiver as `this`, which no closure reads until INT-039.)
+    /// `CallClosure` of its value, where that is of a function type, at
+    /// the type arguments the checker resolved the call at where it is a
+    /// generic one (INT-038); the callee first, then the arguments, as
+    /// JavaScript runs them, bound to its parameters (INT-037).
+    /// (JavaScript passes an element's receiver as `this`, which no
+    /// closure reads until INT-039.)
     fn lower_function_value_call(
         &mut self,
         node: Node,
@@ -367,16 +369,14 @@ impl<'l> Lowerer<'l, '_> {
         // A callee the checker typed through its error recovery (a
         // placeholder, INT-026) has no value to call.
         covered_view(&value_ty)?;
-        let (params, optional, has_rest) = match self.read_type(callee, value_ty)? {
+        let (generics, params, optional, has_rest) = match self.read_type(callee, value_ty)? {
             Type::Function {
                 generics,
                 params,
                 optional,
                 has_rest,
                 ..
-            // (A defence, the type parameters: the lowering writes no
-            // generic function type until INT-038.)
-            } if generics.names.is_empty() => (params, optional, has_rest),
+            } => (generics, params, optional, has_rest),
             // (A call of a value of type `never` is the pin's error,
             // TS2349.)
             _ => {
@@ -388,16 +388,17 @@ impl<'l> Lowerer<'l, '_> {
         // Type arguments to a function of none are the pin's error
         // (TS2558); where a suppression directive hides it the call is
         // refused.
-        if !node.type_arguments(ast).is_empty() {
+        if generics.is_empty() && !node.type_arguments(ast).is_empty() {
             return Err(self.refuse_kind(node));
         }
         let args = self.bind_by_function_type(node, &params, optional, has_rest, None)?;
         let ty = self.recorded_type(node)?;
+        let type_args = self.value_call_type_arguments(node, &generics)?;
         Ok((
             TypedExprKind::CallClosure {
                 callee: value,
                 args,
-                type_args: Vec::new(),
+                type_args,
             },
             ty,
         ))
@@ -623,12 +624,20 @@ impl<'l> Lowerer<'l, '_> {
     /// they are kept, each lowered in its turn, so a call refused at one
     /// has read no other; each with its runtime test, which the callee
     /// asks for.
-    fn call_type_arguments(
+    pub(super) fn call_type_arguments(
         &mut self,
         node: Node,
         signature: Option<SignatureId>,
         count: usize,
     ) -> Step<Vec<Type>> {
+        if let Some(resolved) = signature
+            && self.infers_a_generic_result(resolved)
+        {
+            return Err(self.refuse(
+                node,
+                "a call whose generic result TypeScript infers from a generic argument",
+            ));
+        }
         let type_arguments = signature
             .and_then(|resolved| self.checker.resolved_type_arguments(resolved))
             .filter(|resolved| resolved.len() == count);
@@ -641,6 +650,7 @@ impl<'l> Lowerer<'l, '_> {
         let mut type_args = Vec::with_capacity(count);
         for type_argument in type_arguments.iter() {
             let lowered = self.lower_type_at(*type_argument, node)?;
+            self.type_argument_in_scope(node, *type_argument, &lowered)?;
             // Tested where the callee asks.
             self.record_runtime_type_test(&lowered, span)?;
             type_args.push(lowered);
@@ -1420,8 +1430,8 @@ impl<'l> Lowerer<'l, '_> {
             }
             // A rest parameter of a type parameter's type (`(...xs: T) =>
             // number`), whose arguments are what the call's type argument
-            // says: INT-038's, as a function's own rest parameter of that
-            // type is.
+            // says: INT-049's (D-322), as a function's own rest parameter
+            // of that type is.
             RestParameter::Unpacked => {
                 let rest = declared
                     .last()
@@ -1548,7 +1558,7 @@ impl<'l> Lowerer<'l, '_> {
     /// the global scope that the default names, at its declared type.
     /// `None` where the declaration's default does not fit its parameter
     /// (upstream checks it where it builds the declaration), or names a
-    /// type parameter, which no caller's tree names (INT-038).
+    /// type parameter, which no caller's tree names (INT-049, D-322).
     fn declared_default(
         &mut self,
         node: Node,

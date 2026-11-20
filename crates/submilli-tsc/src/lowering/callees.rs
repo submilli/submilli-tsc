@@ -67,20 +67,14 @@ impl Lowerer<'_, '_> {
     /// The call `node` of the value `callee`, which its type decides (see
     /// the module documentation): the callee first, then the
     /// arguments, as JavaScript evaluates them, bound to the signature's
-    /// parameters (INT-037); a call of a generic signature is INT-038's, as
-    /// a function value's call is.
+    /// parameters (INT-037); a value of a generic function type is called
+    /// at the call's type arguments (INT-038), and a union's signature or
+    /// a bound with type parameters has no lowering (INT-048, INT-049).
     pub(super) fn lower_call_by_type(
         &mut self,
         node: Node,
         callee: Node,
     ) -> Step<(TypedExprKind, Type)> {
-        let ast = self.ast;
-        // A defence: the pin rejects type arguments to a function of none
-        // (TS2558), and the lowering writes no generic function type until
-        // INT-038.
-        if !node.type_arguments(ast).is_empty() {
-            return Err(self.refuse_kind(node));
-        }
         let resolved = self.resolved_signature(node);
         // A union with a member that is no function type (an interface with
         // a call signature, `StringConstructor`) is called through the call
@@ -111,30 +105,37 @@ impl Lowerer<'_, '_> {
         let ((value, value_ty), reached) = self.reach(|lowerer| lowerer.lower_receiver(callee))?;
         let (value, value_ty) =
             self.view_as_signature(node, callee, (value, value_ty, reached), resolved)?;
-        let (params, optional, has_rest) = match value_ty.peel() {
-            // (The lowering writes no generic function type until INT-038:
-            // a union's signature and a bound with type parameters have no
-            // lowering, `lower_function_type`.)
+        let (generics, params, optional, has_rest) = match value_ty.peel() {
+            // (A generic function type is written as the whole type of a
+            // value only: a union's signature and a bound with type
+            // parameters have no lowering, `lower_function_type`.)
             Type::Function {
+                generics,
                 params,
                 optional,
                 has_rest,
                 ..
-            } => (params.clone(), *optional, *has_rest),
+            } => (generics.clone(), params.clone(), *optional, *has_rest),
             _ => {
                 let construct =
                     format!("a call of a value of type `{}`", self.recorded_text(callee));
                 return Err(self.refuse(node, &construct));
             }
         };
+        // A defence: the pin rejects type arguments to a function of none
+        // (TS2558).
+        if generics.is_empty() && !node.type_arguments(self.ast).is_empty() {
+            return Err(self.refuse_kind(node));
+        }
         // Its parameters bind the arguments (INT-037).
         let args = self.bind_by_function_type(node, &params, optional, has_rest, None)?;
         let ty = self.recorded_type(node)?;
+        let type_args = self.value_call_type_arguments(node, &generics)?;
         Ok((
             TypedExprKind::CallClosure {
                 callee: value,
                 args,
-                type_args: Vec::new(),
+                type_args,
             },
             ty,
         ))

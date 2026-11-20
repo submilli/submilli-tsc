@@ -20,7 +20,7 @@
 
 use submilli_front_end::narrowing::BindingId;
 use submilli_front_end::typed_ast::TypedExprKind;
-use submilli_front_end::{BinOp, ExprId, Ident, MangledName, Type, UnOp};
+use submilli_front_end::{BinOp, ExprId, GenericParameters, Ident, MangledName, Type, UnOp};
 
 use super::script::{Binding, Lowerer, Step, Stop};
 use crate::prelude::{LiteralValue, Node, SymbolId, SyntaxKind, TypeData, TypeFlags};
@@ -52,7 +52,9 @@ impl Lowerer<'_, '_> {
         // node's span (a call's authored arguments) names the node there
         // is. The tree has no level for such an operator, and the walk
         // counts none: a chain of them is as long as its author made it,
-        // and each turn goes one operator down it.
+        // and each turn goes one operator down it. (Where the value flows
+        // is the operator's: `converted`.)
+        let converted = node;
         while let Some(left) = self.sole_left_operand(node) {
             reported_around = reported_around
                 || self.is_reported_at(node)?
@@ -65,9 +67,12 @@ impl Lowerer<'_, '_> {
             return self.unwalked_placeholder(node);
         }
         let mark = self.kept_mark();
-        self.enter(node)?;
-        let lowered = self.lower_expression_kind(node);
-        self.leave();
+        let lowered = self.reach(|lowerer| {
+            lowerer.enter(node)?;
+            let lowered = lowerer.lower_expression_kind(node);
+            lowerer.leave();
+            lowered
+        });
         match lowered {
             // A refusal for its facts inside an expression an error covers
             // is no error: the expression is a placeholder, and what its
@@ -76,7 +81,13 @@ impl Lowerer<'_, '_> {
                 self.discard_since(mark);
                 self.unwalked_placeholder(node)
             }
-            lowered => lowered,
+            // A value of a generic function type is converted where it
+            // flows (`generic_values`, INT-038).
+            Ok((lowered, reached)) if lowered.1.is_generic_function() => {
+                self.convert_generic_value(converted, lowered, reached)
+            }
+            Ok((lowered, _)) => Ok(lowered),
+            Err(stop) => Err(stop),
         }
     }
 
@@ -1175,44 +1186,54 @@ impl Lowerer<'_, '_> {
         // The callee first: a function whose declaration was refused is
         // that error's, and its call no second one (I-113).
         let binding = self.reference(callee)?;
-        // A defence: the pin rejects type arguments to a function of none
-        // (TS2558), and a generic callee is lowered above.
-        if !node.type_arguments(ast).is_empty() {
-            return Err(self.refuse_kind(node));
-        }
-        let callee_ty = match (&binding, held) {
-            (Binding::Local(..) | Binding::Global(..), Some(held)) => held,
-            _ => self.recorded_type(callee)?,
-        };
-        // The callee's type is the one TypeScript reads it as (an alias's
-        // label is the function type it names); its parameters bind the
-        // arguments (INT-037: an omitted one `undefined`, the rest's
-        // packed into its array).
-        let Type::Function {
-            params,
-            optional,
-            has_rest,
-            ..
-        } = self.read_type(callee, callee_ty)?
-        else {
-            return Err(self.refuse_kind(node));
-        };
         // A function whose rest parameter is of a tuple's type takes the
         // tuple (INT-044, D-315), where its type reads the tuple's
-        // elements as parameters.
+        // elements as parameters; one whose parameter or result is of a
+        // generic function type (INT-038) has no own type in the subset
+        // (INT-049). Each is called by its declaration's signature.
         let own = match &binding {
             Binding::Function(_) => self
                 .checker
                 .typed_facts()
                 .expression(callee)
                 .and_then(|facts| facts.symbol)
-                .and_then(|symbol| self.tuple_rest_function(symbol)),
+                .and_then(|symbol| self.declared_signature_function(symbol)),
             _ => None,
         };
-        let (params, optional, has_rest) = match own {
-            Some(own) => (own.params.clone(), own.optional, own.has_rest),
-            None => (params, optional, has_rest),
+        let (generics, params, optional, has_rest) = match own {
+            Some(own) => (
+                GenericParameters::default(),
+                own.params.clone(),
+                own.optional,
+                own.has_rest,
+            ),
+            None => {
+                let callee_ty = match (&binding, held) {
+                    (Binding::Local(..) | Binding::Global(..), Some(held)) => held,
+                    _ => self.recorded_type(callee)?,
+                };
+                // The callee's type is the one TypeScript reads it as (an
+                // alias's label is the function type it names); its
+                // parameters bind the arguments (INT-037: an omitted one
+                // `undefined`, the rest's packed into its array).
+                let Type::Function {
+                    generics,
+                    params,
+                    optional,
+                    has_rest,
+                    ..
+                } = self.read_type(callee, callee_ty)?
+                else {
+                    return Err(self.refuse_kind(node));
+                };
+                (generics, params, optional, has_rest)
+            }
         };
+        // A defence: the pin rejects type arguments to a function of none
+        // (TS2558), and a generic function of the script is lowered above.
+        if generics.is_empty() && !node.type_arguments(ast).is_empty() {
+            return Err(self.refuse_kind(node));
+        }
         // A value's read is the callee of a `CallClosure`; a function is
         // named by the `Call`.
         let callee = match binding {
@@ -1230,12 +1251,12 @@ impl Lowerer<'_, '_> {
                 args,
                 type_predicate: self.own_call_predicate(node)?,
             },
-            // A value of a generic function type is not called yet
-            // (INT-038): no type arguments.
+            // A value of a generic function type is called at the type
+            // arguments the checker resolved the call at (INT-038).
             Callee::Value(callee) => TypedExprKind::CallClosure {
                 callee,
                 args,
-                type_args: Vec::new(),
+                type_args: self.value_call_type_arguments(node, &generics)?,
             },
         };
         Ok((kind, result_ty))
@@ -1285,12 +1306,13 @@ impl Lowerer<'_, '_> {
         }
     }
 
-    /// The lowered type the checker recorded for `node`.
+    /// The lowered type the checker recorded for `node`, the whole type
+    /// of a value (a generic function type is written there, INT-038).
     pub(super) fn recorded_type(&mut self, node: Node) -> Step<Type> {
         let Some(facts) = self.checker.typed_facts().expression(node).copied() else {
             return Err(self.refuse_kind(node));
         };
-        self.lower_type_at(facts.ty, node)
+        self.lower_value_type_at(facts.ty, node)
     }
 
     /// The value of the numeric literal `node`, from the literal type the

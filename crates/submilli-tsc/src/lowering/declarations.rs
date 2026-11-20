@@ -158,9 +158,10 @@ impl ScriptType {
         self.lifted.len()
     }
 
-    /// The lifted parameters it renames (one its own shadows), with their
-    /// new names.
-    fn renamed_lifted(&self) -> FxHashMap<TypeId, String> {
+    /// The lifted parameters it renames (one its own shadows, and each one
+    /// `named` says the lowering writes by another name where it is
+    /// declared: a generic closure's, INT-038), with their names in it.
+    fn renamed_lifted(&self, named: impl Fn(TypeId) -> bool) -> FxHashMap<TypeId, String> {
         let names = match &self.stub.kind {
             TypeKind::Interface { generics, .. } | TypeKind::Alias { generics, .. } => {
                 generics.names.as_slice()
@@ -173,7 +174,7 @@ impl ScriptType {
             .iter()
             .zip(names)
             .zip(&self.lifted_names)
-            .filter(|((_, new), old)| new != old)
+            .filter(|((parameter, new), old)| new != old || named(**parameter))
             .map(|((parameter, new), _)| (*parameter, new.clone()))
             .collect()
     }
@@ -1432,7 +1433,11 @@ impl Lowerer<'_, '_> {
         &mut self,
         script_type: &ScriptType,
     ) -> Step<(TypeSymbol, TypedTypeDecl)> {
-        let renames = script_type.renamed_lifted();
+        // A generic closure's type parameter is written by a name of its
+        // own where the closure is (`generic_values`), and by the
+        // declaration's in it.
+        let renames = script_type
+            .renamed_lifted(|parameter| !self.is_top_level_function_type_parameter(parameter));
         if renames.is_empty() {
             return self.build_type_in_order(script_type);
         }

@@ -85,6 +85,21 @@ impl Scan<'_, '_> {
             .get_signatures_of_type(target, SignatureKind::CALL);
         if let ([held_call], [place_call]) = (held_calls.as_ref(), place_calls.as_ref()) {
             let (held_call, place_call) = (*held_call, *place_call);
+            // A generic function held there is held as the relation reads
+            // it: instantiated in the context of the place's signature, its
+            // canonical one where that is generic too
+            // (`compareSignaturesRelated`; INT-038).
+            let held_call = if self.checker.sig(held_call).type_parameters.is_empty() {
+                held_call
+            } else {
+                let context = self.checker.get_canonical_signature(place_call);
+                self.checker.instantiate_signature_in_context_of(
+                    held_call,
+                    context,
+                    crate::prelude::InferenceContextId::NIL,
+                    None,
+                )
+            };
             held.push(Held {
                 source: self.checker.get_return_type_of_signature(held_call),
                 target: self.checker.get_return_type_of_signature(place_call),

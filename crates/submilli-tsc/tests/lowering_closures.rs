@@ -1242,22 +1242,11 @@ fn each_form_of_closure_the_lowering_does_not_take_is_refused_at_it() {
         );
     }
     for (source, expected) in [
-        // A generic closure (INT-038).
-        (
-            "function main(): number { const id = <T,>(x: T): T => x; return id(1); }",
-            vec![not_lowered("a generic function expression")],
-        ),
-        (
-            "function main(): number { const id = function <T>(x: T): T { return x; }; return id(1); }",
-            vec![not_lowered("a generic function expression")],
-        ),
-        (
-            "function main(): number { function id<T>(x: T): T { return x; } return id(1); }",
-            vec![not_lowered("a generic nested function")],
-        ),
+        // (A generic closure lowers since INT-038,
+        // `tests/lowering_generic_values.rs`.)
         // A parameter that is no name (a pattern INT-022, `this` INT-039),
         // each one of a function; a rest parameter of a type parameter's
-        // type (INT-038). (Optional, defaulted and rest parameters lower
+        // type (INT-049). (Optional, defaulted and rest parameters lower
         // since INT-037, `tests/lowering_parameters.rs`, a rest parameter
         // of a tuple's type since INT-044, `tests/lowering_spread_arguments.rs`.)
         (
@@ -1325,11 +1314,11 @@ fn a_refused_nested_function_is_one_error_and_its_reads_none() {
     // A refusal of its header: no binding, and its reads are that
     // error's.
     let (typed_ast, diagnostics) = typecheck_to_typed_ast(
-        "function main(): number { function inner<T>(x: T): T { return x; } const a = inner(1); return a + inner(2); }",
+        "function main(): number { function inner(x: number, s?: symbol): number { return x; } const a = inner(1); return a + inner(2); }",
         FILE,
     );
     let found: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
-    assert_eq!(found, [not_lowered("a generic nested function")]);
+    assert_eq!(found, [not_lowered("the type `symbol | undefined`")]);
     assert_eq!(
         shapes(&typed_ast, "main"),
         ["expression", "expression", "expression"]

@@ -129,6 +129,10 @@ pub(super) struct Walk {
     /// in the order written: what a kept type writes out is what was
     /// written since it was entered.
     pub(super) labels: Vec<SymbolId>,
+    /// Whether the type built is the whole type of a value
+    /// ([`Lowerer::lower_value_type`]): only there is a generic function
+    /// type written (INT-038).
+    value_root: bool,
     /// The aliases no declaration of the contract holds (the internal
     /// file's, `TypeDeclaration::Unrendered`) whose bodies are being
     /// lowered around this place: one met again inside itself has no
@@ -140,6 +144,22 @@ pub(super) struct Walk {
 impl Walk {
     fn new() -> Self {
         Self::default()
+    }
+
+    /// A walk that builds the whole type of a value.
+    fn of_value() -> Self {
+        Self {
+            value_root: true,
+            ..Self::default()
+        }
+    }
+
+    /// Whether the type at `depth` of this walk is the whole type of a
+    /// value (the root of a walk of one, [`Self::of_value`]), where a
+    /// generic function type is written. (At the root the walk holds no
+    /// type around it, or the one being lowered.)
+    pub(super) fn is_value_root(&self, depth: u32) -> bool {
+        self.value_root && depth == 1 && self.active.len() <= 1
     }
 
     /// Whether the checker's type `t` is being lowered around this place.
@@ -247,10 +267,50 @@ impl Lowerer<'_, '_> {
     /// type outside the subset
     /// ([`outside`](Self::outside) says which way).
     pub(super) fn lower_type(&mut self, t: TypeId) -> Result<Option<Type>, TypeLimit> {
+        self.lower_root_type(t, Walk::new())
+    }
+
+    /// [`lower_type`](Self::lower_type) of `t`, the whole type of a value
+    /// (an expression's, a binding's, a parameter's, a function's result,
+    /// a closure's own): a generic function type there is written with its
+    /// type parameters (INT-038, `structures`). Anywhere else, inside
+    /// another type or in a type that is no value's (a declaration's
+    /// member, a type argument, a runtime test), one is outside the
+    /// subset (INT-049).
+    pub(super) fn lower_value_type(&mut self, t: TypeId) -> Result<Option<Type>, TypeLimit> {
+        self.lower_root_type(t, Walk::of_value())
+    }
+
+    /// [`lower_type_at`](Self::lower_type_at) of the whole type of a value
+    /// ([`lower_value_type`](Self::lower_value_type)).
+    pub(super) fn lower_value_type_at(&mut self, t: TypeId, node: Node) -> Step<Type> {
+        self.lower_annotated_value_type_at(t, node, None)
+    }
+
+    /// [`lower_annotated_type_at`](Self::lower_annotated_type_at) of the
+    /// whole type of a value ([`lower_value_type`](Self::lower_value_type)).
+    pub(super) fn lower_annotated_value_type_at(
+        &mut self,
+        t: TypeId,
+        node: Node,
+        annotation: Option<Node>,
+    ) -> Step<Type> {
+        let at = annotation.unwrap_or(node);
+        match self.lower_value_type(t) {
+            Ok(Some(lowered)) => Ok(lowered),
+            Ok(None) => Err(self.refuse_type(at, t)),
+            Err(exceeded) => {
+                let span = self.span(at)?;
+                Err(Stop::Failed(exceeded.into_failure(Some(span))))
+            }
+        }
+    }
+
+    /// `t` lowered as the root of `walk`.
+    fn lower_root_type(&mut self, t: TypeId, mut walk: Walk) -> Result<Option<Type>, TypeLimit> {
         // What the lowering asks of the checker for a type (its members,
         // its type arguments) is a question of its own.
         self.checker.begin_query();
-        let mut walk = Walk::new();
         match self.lower_type_within(t, 1, &mut walk) {
             Ok(lowered) => Ok(Some(lowered)),
             Err(NotLowered::Outside(_)) => Ok(None),
@@ -293,7 +353,11 @@ impl Lowerer<'_, '_> {
     ///
     /// [`lower_type_within`]: Self::lower_type_within
     pub(super) fn outside(&mut self, t: TypeId) -> Outside {
-        let outside = match self.lowered_types.get(&t) {
+        let kept = self
+            .lowered_types
+            .get(&t)
+            .or_else(|| self.lowered_generic_functions.get(&t));
+        let outside = match kept {
             Some(Err(outside)) => *outside,
             // A failure left to an alias of the script, not kept
             // (`lower_type_within`); a defence otherwise: a type with no
@@ -331,7 +395,19 @@ impl Lowerer<'_, '_> {
         // is a back-edge. The type is lowered again, so that its form
         // does not depend on what was lowered first.
         let kept_elsewhere = self.kept_writes_out_an_alias_around(t, walk);
-        let memo = match self.lowered_types.get(&t) {
+        // A generic function type is written only as the whole type of a
+        // value, and kept apart: a lowering of it elsewhere is refused, and
+        // one at a value's root is copied (`structures`).
+        let generic = self.generic_function_types.contains(&t);
+        if generic && !walk.is_value_root(depth) {
+            return Err(Outside::Unexpressed.into());
+        }
+        let memos = if generic {
+            &self.lowered_generic_functions
+        } else {
+            &self.lowered_types
+        };
+        let memo = match memos.get(&t) {
             Some(Err(outside)) => {
                 let outside = *outside;
                 return Err(self.leave_to_alias(t, outside).into());
@@ -349,7 +425,12 @@ impl Lowerer<'_, '_> {
             if let Some(labels) = self.lowered_labels.get(&t) {
                 walk.labels.extend(labels.iter().copied());
             }
-            return match self.lowered_types.get(&t).cloned() {
+            let memos = if generic {
+                &self.lowered_generic_functions
+            } else {
+                &self.lowered_types
+            };
+            return match memos.get(&t).cloned() {
                 Some(Ok(copy)) => Ok(copy),
                 // A defence: the memo held the type a moment ago.
                 Some(Err(outside)) => Err(outside.into()),
@@ -381,6 +462,11 @@ impl Lowerer<'_, '_> {
         let left_before = self.left_to_aliases.len();
         let lowered = self.lower_type_kind(t, depth, walk);
         walk.active.pop();
+        // (Whether `t` is a generic function type is known once it is
+        // lowered, `structures`; a refusal of one inside another type is
+        // that place's, not the type's.)
+        let generic = self.generic_function_types.contains(&t);
+        let kept_generic = generic && walk.is_value_root(depth);
         let own_back_edge = walk.outermost_back_edge;
         walk.outermost_back_edge = match (back_edge_around, own_back_edge) {
             (Some(around), Some(own)) => Some(around.min(own)),
@@ -391,6 +477,7 @@ impl Lowerer<'_, '_> {
             // place's: elsewhere the alias is written out. It is built
             // again wherever it is met, and not kept.
             Ok(_) if own_back_edge.is_some_and(|index| index < aliases_around) => {}
+            Ok(_) | Err(NotLowered::Outside(_)) if generic && !kept_generic => {}
             Ok(lowered) => {
                 // The memo keeps a copy, and the aliases it writes out
                 // (no more of them than the copy has nodes).
@@ -401,7 +488,12 @@ impl Lowerer<'_, '_> {
                     .iter()
                     .copied()
                     .collect();
-                self.lowered_types.insert(t, Ok(lowered.clone()));
+                if generic {
+                    self.lowered_generic_functions
+                        .insert(t, Ok(lowered.clone()));
+                } else {
+                    self.lowered_types.insert(t, Ok(lowered.clone()));
+                }
                 if !labels.is_empty() {
                     self.lowered_labels.insert(t, labels.into_iter().collect());
                 }
@@ -410,6 +502,9 @@ impl Lowerer<'_, '_> {
             // reading (`leave_to_alias`), not the type's.
             Err(NotLowered::Outside(outside)) if self.left_to_aliases.len() > left_before => {
                 self.unkept_outside.insert(t, *outside);
+            }
+            Err(NotLowered::Outside(outside)) if generic => {
+                self.lowered_generic_functions.insert(t, Err(*outside));
             }
             Err(NotLowered::Outside(outside)) => {
                 self.lowered_types.insert(t, Err(*outside));
@@ -636,10 +731,11 @@ impl Lowerer<'_, '_> {
         }
         let owner = declaration.parent(ast);
         // A defence: no other type parameter reaches a type of the subset.
-        // A generic function type and a declaration the script does not
-        // lower are refused before their type parameters are met.
-        let of_script_function =
-            owner.kind(ast) == SyntaxKind::FunctionDeclaration && owner.parent(ast) == self.root;
+        // A generic function type and a generic closure name theirs
+        // (`renamed_type_parameters`, `generic_values`), and a declaration
+        // the script does not lower is refused before its type parameters
+        // are met.
+        let of_script_function = self.is_top_level_function_type_parameter(t);
         // A type parameter of a type the script declares, or of a method
         // or the call signature of one of its interfaces (`declarations`).
         let of_script_type = self.library.script().is_some_and(|script| {
@@ -652,6 +748,32 @@ impl Lowerer<'_, '_> {
         (declaration.kind(ast) == SyntaxKind::TypeParameter
             && (of_script_function || of_script_type))
             .then(|| Type::TypeVar(crate::sources::text_of(declaration.name(ast).text(ast))))
+    }
+
+    /// Whether `t` is a type parameter that a function of the script's top
+    /// level declares, which its body and signature write by its own name:
+    /// the declaration's own, not a copy the checker makes of it (an
+    /// instantiation's, higher-order inference's `pipe(id)`), which keeps
+    /// its symbol.
+    pub(super) fn is_top_level_function_type_parameter(&self, t: TypeId) -> bool {
+        let ast = self.ast;
+        let data = self.checker.ty(t);
+        // (A copy is the checker's `cloneTypeParameter`, of a target.)
+        let copied = match &data.data {
+            TypeData::TypeParameter(parameter) => parameter.target.is_some(),
+            _ => true,
+        };
+        if data.symbol.is_nil() || copied {
+            return false;
+        }
+        let symbol = data.symbol;
+        let Some(declaration) = self.checker.sym(symbol).declarations.first().copied() else {
+            return false;
+        };
+        let owner = declaration.parent(ast);
+        declaration.kind(ast) == SyntaxKind::TypeParameter
+            && owner.kind(ast) == SyntaxKind::FunctionDeclaration
+            && owner.parent(ast) == self.root
     }
 
     /// A number, string, boolean or bigint literal type.
