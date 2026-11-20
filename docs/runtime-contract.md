@@ -3013,7 +3013,12 @@ the pin; the build needs no change (no tree of the lowering holds a
 `DeleteField` as a kind the lowering does not produce; INT-035 lowers
 `delete` to it since, D-310). What stayed `not-lowered`: `delete` (INT-035), a
 closure's use of a local declared after it (INT-040), and an optional chain
-(INT-023). The lowering wrote no parameter prologue then (it refused every
+(INT-023). INT-040 (D-312) lowers the second: a closure's `LocalRef`,
+`AssignLocal` or `PostfixTarget::Local` names a local of a block around it
+declared after it, which 15.2's predeclaration resolves, and a nested
+function's closure is assigned when its block starts; only a nested
+function that reads an enum of its block declared after it still waits for
+the enum (the contract has no variable of an enum, EXT-001). The lowering wrote no parameter prologue then (it refused every
 parameter with an initializer), so 15.2's predeclaration changed no tree
 it wrote. No contract row is needed. Since INT-037 (D-305) it writes the
 prologue as upstream does, and a closure of an earlier default that reads

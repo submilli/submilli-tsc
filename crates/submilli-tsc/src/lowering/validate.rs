@@ -24,7 +24,8 @@
 //!   where it is of one;
 //! - a local is read or assigned only in its scope: a parameter of its
 //!   function or closure, a closure's own name, or a `let` or `const` of
-//!   an enclosing block declared before;
+//!   an enclosing block declared before, or, from a closure, declared
+//!   anywhere in a block around the closure (CD-014, INT-040);
 //! - a closure is of the plain function type of its signature, its
 //!   parameters each a required name, with nothing captured yet; it
 //!   lists the type parameters in scope; its side tables name closures
@@ -239,6 +240,8 @@ pub(super) fn validate(
         shapes: typed_ast.shapes.iter().collect(),
         scopes: Vec::new(),
         in_scope: BTreeMap::new(),
+        ahead: BTreeMap::new(),
+        closures: 0,
         temporaries: BTreeMap::new(),
         held_operands: BTreeMap::new(),
         proven_tags: Vec::new(),
@@ -293,6 +296,7 @@ pub(super) fn validate(
         parameters(&function.params)?;
         validator.scopes.clear();
         validator.in_scope.clear();
+        validator.ahead.clear();
         validator.scopes.push(Vec::new());
         for param in &function.params {
             validator.declare(&param.name.name)?;
@@ -806,6 +810,13 @@ struct Validator<'t> {
     scopes: Vec<Vec<String>>,
     /// How many of the enclosing blocks declare each name.
     in_scope: BTreeMap<String, u32>,
+    /// For each name a `Let` or a `Const` of an enclosing block declares,
+    /// how many closures the walk was in at each such block, innermost
+    /// last: a closure there may use it before its declaration, whose
+    /// scope is its whole block (CD-014, INT-040).
+    ahead: BTreeMap<&'t str, Vec<u32>>,
+    /// How many closures the walk is in.
+    closures: u32,
     /// The bindings of the narrowed reads met.
     narrow_bindings: BTreeSet<&'t str>,
     /// The type each dispatch's temporary is declared at (`held_values`;
@@ -886,6 +897,9 @@ impl<'t> Validator<'t> {
                     }
                     None => None,
                 };
+                // (A parameter prologue's statements declare no local:
+                // each is an initialization, `prologue_block`.)
+                let ahead = self.declare_ahead(statements)?;
                 self.scopes.push(Vec::new());
                 let walked = match prologue {
                     Some((params, count)) => self.prologue_block(id, statements, params, count),
@@ -894,6 +908,7 @@ impl<'t> Validator<'t> {
                         .try_for_each(|child| self.statement(*child, Some(id))),
                 };
                 self.leave_scope();
+                self.leave_ahead(&ahead);
                 walked?;
             }
             TypedStmtKind::Let {
@@ -2303,11 +2318,55 @@ impl<'t> Validator<'t> {
         Ok(())
     }
 
+    /// Checks a use of the local `name`: declared in a block around the
+    /// use before it, or, from a closure, in a block around the closure
+    /// at all (CD-014: a local's scope is its whole block; a use before
+    /// the declaration has run throws `ReferenceError`). A use in the
+    /// frame of the block before the declaration is no tree the lowering
+    /// writes (the pin's TS2448).
     fn local(&self, name: &str) -> Result<(), CompilerFailure> {
-        if self.in_scope.contains_key(name) {
+        let ahead = || {
+            self.ahead
+                .get(name)
+                .and_then(|closures| closures.last())
+                .is_some_and(|closures| *closures < self.closures)
+        };
+        if self.in_scope.contains_key(name) || ahead() {
             Ok(())
         } else {
             Err(invalid("a local is used outside its scope"))
+        }
+    }
+
+    /// Notes the names the `Let` and `Const` statements among
+    /// `statements`, a block's, declare, for the closures in the block
+    /// ([`Self::local`]): the names, which [`Self::leave_ahead`] takes
+    /// back when the block is left.
+    fn declare_ahead(&mut self, statements: &'t [StmtId]) -> Result<Vec<&'t str>, CompilerFailure> {
+        let mut names = Vec::new();
+        for statement in statements {
+            let (TypedStmtKind::Let { name, .. } | TypedStmtKind::Const { name, .. }) =
+                &self.typed_ast.try_stmt(*statement).map_err(arena)?.kind
+            else {
+                continue;
+            };
+            let name = name.name.as_str();
+            self.ahead.entry(name).or_default().push(self.closures);
+            names.push(name);
+        }
+        Ok(names)
+    }
+
+    /// Takes back the names [`Self::declare_ahead`] noted for a block
+    /// being left.
+    fn leave_ahead(&mut self, names: &[&'t str]) {
+        for name in names {
+            if let Some(closures) = self.ahead.get_mut(name) {
+                closures.pop();
+                if closures.is_empty() {
+                    self.ahead.remove(name);
+                }
+            }
         }
     }
 
@@ -2360,9 +2419,11 @@ impl<'t> Validator<'t> {
         self.seen_closures.insert(id);
         let loops = std::mem::replace(&mut self.loops, 0);
         let in_function = std::mem::replace(&mut self.in_function, true);
+        self.closures = self.closures.saturating_add(1);
         self.scopes.push(Vec::new());
         let walked = self.closure_body(id, params, body);
         self.leave_scope();
+        self.closures = self.closures.saturating_sub(1);
         self.in_function = in_function;
         self.loops = loops;
         walked

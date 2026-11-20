@@ -1686,7 +1686,9 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Closures: done by INT-021 (D-281). A nested function of the enum's block
   that reads the enum is created after the enum's declaration, as after
   a local's, and a use of its name before then is `not-lowered` ("a use
-  of `<f>` before `<E>`, which it needs, is declared", INT-040); any
+  of `<f>` before `<E>`, which it needs, is declared", EXT-001 since
+  INT-040, D-312: a nested function waits for no local any more, CD-014,
+  but the contract has no variable of an enum); any
   other closure created before the declaration of an
   enum it reads, in a block or at the top level, is refused, "the enum
   member `<E.A>` read in a closure before the enum is declared", with a
@@ -2737,9 +2739,15 @@ INT-030.
 - Upstream issue: SUB-2380 (filed 2026-11-17, the Submilli team's
   `interpreter` project; fixed by submilli-runtime #436, merged
   2026-11-18 at `00c48549`). Records: CD-014 (`Approved`, D-287; at the
-  pin since INT-041's re-pin, D-289; INT-040 lowers), rows
+  pin since INT-041's re-pin, D-289; `Implemented` by INT-040), rows
   `not-lowered` and `nested-function-tdz`. No script is in the ledger:
-  the front end refuses what the tree cannot say.
+  the front end refused what the tree could not say.
+- Done by INT-040 (D-312): the program above and the forms of the
+  note lower and run as JavaScript through the back end at the pin
+  (parity `397_forward_captures_in_closures.ts` to
+  `406_typeof_of_a_later_let_in_a_closure.ts`); a nested function's
+  closure is assigned when its block starts; the ledger holds no script
+  of SUB-2380.
 
 ## I-197 — A read of an exported variable of a script is a second error
 

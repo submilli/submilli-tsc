@@ -8047,8 +8047,9 @@ fn a_closures_names_and_locals_are_in_scope_and_each_defect_found() {
         }),
         out_of_scope
     );
-    // A local is read after its declaration: by a closure too, and by a
-    // statement of its frame.
+    // A local is read after its declaration by a statement of its frame;
+    // a closure may read it before (its scope is its whole block, CD-014,
+    // INT-040), but not a local no block around it declares.
     let read_of = |t: &TypedAst, name: &str| {
         expression_ids(
             t,
@@ -8064,7 +8065,7 @@ fn a_closures_names_and_locals_are_in_scope_and_each_defect_found() {
                 statements.swap(0, 1);
             }
         }),
-        out_of_scope
+        "valid"
     );
     assert_eq!(
         defect_after(captured, |t| {
@@ -9044,4 +9045,79 @@ fn a_generic_calls_packed_rest_is_of_its_callees_declared_elements() {
         }),
         "an expression's type has no runtime test"
     );
+}
+
+/// The defect of `source`'s tree after its one `1` is made a read of the
+/// local `name`.
+fn defect_reading_at_one(source: &str, name: &str) -> String {
+    defect_after(source, |typed_ast| {
+        let ones = expression_ids(
+            typed_ast,
+            |e| matches!(e.kind, TypedExprKind::Number(value) if value == 1.0),
+        );
+        assert_eq!(ones.len(), 1, "{source}");
+        typed_ast.try_expr_mut(ones[0]).unwrap().kind = TypedExprKind::LocalRef {
+            ident: ident(name),
+            boxed: false,
+        };
+    })
+}
+
+#[test]
+fn a_closure_may_use_a_local_of_a_block_around_it_declared_after_it() {
+    // CD-014 (INT-040): a local's scope is its whole block for the
+    // closures in it, the closure's own block or one around it, from a
+    // nested function and from a closure in a closure.
+    for source in [
+        "function main(): number { const g = (): number => x; const x = 2; return g(); }",
+        "function main(): number { function g(): number { return x; } let x = 2; x++; return g(); }",
+        "function main(): number { const set = (v: number): void => { x = v; }; let x = 2; set(3); return x; }",
+        "function main(): number { let r = (): number => 0; { r = (): number => x; } const x = 2; return r(); }",
+        "function main(): number { const g = (): (() => number) => () => x; const x = 2; return g()(); }",
+    ] {
+        assert_eq!(defect_after(source, |_| {}), "valid", "{source}");
+    }
+    assert_eq!(
+        defect_reading_at_one(
+            "function main(): number { const g = (): number => 1; const y = 2; return g() + y; }",
+            "y"
+        ),
+        "valid"
+    );
+    assert_eq!(
+        defect_reading_at_one(
+            "function main(): number { const g = (): number => { const h = (): number => 1; const w = 3; return h() + w; }; return g(); }",
+            "w"
+        ),
+        "valid"
+    );
+    // Not a use in the frame before the declaration (the pin's TS2448), a
+    // closure's use of a local of a block that is not around it, before
+    // or after the closure, nor a parameter's default's use of a local of
+    // its function's body.
+    let out_of_scope = "a local is used outside its scope";
+    for (source, name) in [
+        (
+            "function main(): number { const a = 1; const x = 2; return a + x; }",
+            "x",
+        ),
+        (
+            "function main(): number { const g = (): number => 1; { const y = 2; } return g(); }",
+            "y",
+        ),
+        (
+            "function main(): number { { const y = 2; } const g = (): number => 1; return g(); }",
+            "y",
+        ),
+        (
+            "function f(a: () => number = (): number => 1): number { const z = 2; return a() + z; }\nfunction main(): number { return f(); }",
+            "z",
+        ),
+    ] {
+        assert_eq!(
+            defect_reading_at_one(source, name),
+            out_of_scope,
+            "{source}"
+        );
+    }
 }

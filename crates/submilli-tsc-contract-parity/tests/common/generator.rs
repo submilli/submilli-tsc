@@ -359,17 +359,24 @@ struct Profile {
     /// through an alias, as a statement and as a value, written again,
     /// tested and read back (its value, `in`, its keys' count, a spread's).
     deletes: bool,
+    /// INT-040's forward captures: a closure over a later `const`, two
+    /// closures that call each other, a `let` closure that calls itself, a
+    /// nested function called before a local it reads on a path that does
+    /// not read it and after on one that does, a write of a later `let`,
+    /// and a closure that narrows a later local (CD-014).
+    forward: bool,
 }
 
 /// The profiles by name, the share of scripts each takes (in percent).
-pub const PROFILES: [(&str, usize); 17] = [
+pub const PROFILES: [(&str, usize); 18] = [
     ("plain", 5),
     ("operators", 5),
     ("writes", 5),
     ("closures", 5),
+    ("forward", 5),
     ("opaque", 5),
     ("boxed", 5),
-    ("globals", 10),
+    ("globals", 5),
     ("locals", 10),
     ("recipe", 5),
     ("holds", 5),
@@ -400,6 +407,7 @@ impl Profile {
             callees: false,
             defaults: false,
             deletes: false,
+            forward: false,
         };
         Some(match name {
             "generics" => Profile {
@@ -425,6 +433,11 @@ impl Profile {
             "closures" => Profile {
                 coalescing: true,
                 closures: true,
+                ..none
+            },
+            "forward" => Profile {
+                coalescing: true,
+                forward: true,
                 ..none
             },
             "plain" => Profile {
@@ -490,6 +503,7 @@ impl Profile {
                 callees: true,
                 defaults: true,
                 deletes: true,
+                forward: true,
             },
             _ => return None,
         })
@@ -984,6 +998,37 @@ impl Script {
         }
     }
 
+    /// Statements of INT-040's forward captures (CD-014): each a closure
+    /// or a nested function that uses a local declared after it, called
+    /// once the local is declared, but for a nested function's call before
+    /// on a path that does not read it.
+    fn forward_statement(&mut self, indent: &str) -> String {
+        let inner = format!("{indent}  ");
+        let k = self.closures;
+        self.closures += 1;
+        let value = self.value(1);
+        match self.rng.below(6) {
+            0 => format!(
+                "{indent}const fa{k} = (): string => String(fv{k});\n{indent}const fv{k} = {value};\n{indent}acc = acc.concat(fa{k}(), \",\");\n"
+            ),
+            1 => format!(
+                "{indent}const ev{k} = (n: number): boolean => (n <= 0 ? !!({value}) : od{k}(n - 1));\n{indent}const od{k} = (n: number): boolean => (n <= 0 ? !({value}) : ev{k}(n - 1));\n{indent}acc = acc.concat(String(ev{k}(3)), \",\");\n"
+            ),
+            2 => format!(
+                "{indent}let lr{k} = (n: number): string => (n <= 0 ? String({value}) : \"<\".concat(lr{k}(n - 1)));\n{indent}acc = acc.concat(lr{k}(2), \",\");\n"
+            ),
+            3 => format!(
+                "{indent}const pe{k} = np{k}(false);\n{indent}function np{k}(r: boolean): string {{\n{inner}return r ? String(nv{k}) : \"-\";\n{indent}}}\n{indent}const nv{k} = {value};\n{indent}acc = acc.concat(pe{k}, np{k}(true), \",\");\n"
+            ),
+            4 => format!(
+                "{indent}const wf{k} = (v: string): void => {{\n{inner}wv{k} = wv{k}.concat(v);\n{indent}}};\n{indent}let wv{k} = String({value});\n{indent}wf{k}(\"!\");\n{indent}acc = acc.concat(wv{k}, \",\");\n"
+            ),
+            _ => format!(
+                "{indent}const nr{k} = (): string => (typeof nt{k} === \"string\" ? nt{k} : String(nt{k}));\n{indent}const nt{k} = {value};\n{indent}acc = acc.concat(nr{k}(), \",\");\n"
+            ),
+        }
+    }
+
     /// A value of INT-020's forms: a template, `+` with a string, `typeof`
     /// as a value, the comma after a call, or `void` of a value.
     fn operator_value(&mut self, depth: usize) -> String {
@@ -1050,6 +1095,9 @@ impl Script {
         }
         if self.profile.closures && self.rng.chance(25) {
             return self.closure_statement(indent);
+        }
+        if self.profile.forward && self.rng.chance(30) {
+            return self.forward_statement(indent);
         }
         if self.profile.generics && self.rng.chance(25) {
             return self.generic_statement(indent);

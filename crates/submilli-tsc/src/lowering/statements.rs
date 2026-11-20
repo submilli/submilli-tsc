@@ -140,9 +140,8 @@ impl Lowerer<'_, '_> {
                 }
                 Err(failure) => return Err(failure),
             }
-            // The nested functions that waited for what the statement
-            // declares (a `let` or `const` that lowered released its own,
-            // declarator by declarator).
+            // The nested functions that waited for the enum the statement
+            // declares.
             statements.extend(self.release_declared_by(statement));
         }
         let span = self.span(block)?;
@@ -216,35 +215,15 @@ impl Lowerer<'_, '_> {
         self.refuse_documented(statement)?;
         let declarations = list.declarations(ast).nodes(ast);
         let mut lowered = Vec::with_capacity(declarations.len());
-        // The nested functions that waited for a local of the statement:
-        // each one's closure is assigned right after that local's
-        // declaration (`closures`), so a later declarator may call it.
-        let mut released = Vec::new();
         for declaration in declarations.iter() {
-            match self.lower_local(kind, declaration) {
-                Ok((local, symbol)) => {
-                    lowered.push(local);
-                    let waiting = self.release_waiting(symbol);
-                    lowered.extend(waiting.assignments());
-                    released.push(waiting);
-                }
-                Err(stop) => {
-                    // The statement is refused as a whole: the closures
-                    // are assigned after its placeholder.
-                    for waiting in released {
-                        self.assign_after_placeholder(waiting);
-                    }
-                    return Err(stop);
-                }
-            }
+            lowered.push(self.lower_local(kind, declaration)?);
         }
         Ok(lowered)
     }
 
     /// The declaration of the local the declarator `declaration` of a
-    /// `let` or `const` (`kind`) declares, bound from here on, and the
-    /// local's symbol.
-    fn lower_local(&mut self, kind: GlobalKind, declaration: Node) -> Step<(StmtId, SymbolId)> {
+    /// `let` or `const` (`kind`) declares, bound from here on.
+    fn lower_local(&mut self, kind: GlobalKind, declaration: Node) -> Step<StmtId> {
         let (name, symbol, ty, value) = self.lower_declarator(declaration)?;
         let span = self.span(declaration)?;
         let local = match kind {
@@ -264,7 +243,7 @@ impl Lowerer<'_, '_> {
         };
         let local = self.push_stmt(local, span)?;
         self.bind_local(symbol, ty);
-        Ok((local, symbol))
+        Ok(local)
     }
 
     /// An expression statement: a write of a local or a global

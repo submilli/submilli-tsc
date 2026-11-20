@@ -12,24 +12,27 @@
 //! runs, the `const` holds that closure, which is what the name means
 //! there.
 //!
+//! A closure uses a variable declared after it is created by its name: a
+//! global (the back end's guard throws until its declaration has run), or
+//! a local of a block around the closure, whose scope is its whole block,
+//! with a cell from the block's start (CD-014, approved by D-287, built
+//! upstream since INT-041; INT-040, D-312). A read or a write of the
+//! local before its declaration has run throws `ReferenceError`, as in
+//! JavaScript.
+//!
 //! JavaScript creates a nested function when its block starts. Here its
 //! binding is a `let` that opens the block, holding an empty placeholder
 //! that nothing calls (`placeholder_closures`), and its closure is
-//! assigned to it as soon as every local and enum of the block that the
-//! function needs is declared: a closure of the contract captures a local
-//! when it is created. It needs what it reads, and what the functions of
-//! the block that it names need. The closures of a block's nested
-//! functions are lowered before its statements, so a read of a local of
+//! assigned to it right after the block's bindings, before any other
+//! statement of the block runs: it may use any local of the block
+//! (CD-014). The one thing it waits for is an enum of its block that it
+//! reads, or that a function of the block it names reads: the contract
+//! has no variable for an enum (EXT-001), so the function is created once
+//! the enum's declaration has run. The closures of a block's nested
+//! functions are lowered before its statements, so a read of an enum of
 //! the block from one says what it waits for ([`Hoisting`]). Until its
-//! closure is assigned, a use of the function's name is refused: the
-//! binding does not hold the function yet (CD-014, INT-040).
-//!
-//! A closure reads a global declared after it by its name (the back end's
-//! guard throws until the declaration has run). Any other use, from a
-//! closure, of a local whose declaration comes later is refused until
-//! INT-040 lowers it: the local's scope is its whole block only under
-//! CD-014 (approved, D-287; the back end at the pin builds it since
-//! INT-041, D-289), whose lowering is INT-040's.
+//! closure is assigned, a use of a waiting function's name is refused:
+//! the binding does not hold the function yet.
 
 use rustc_hash::FxHashMap;
 use submilli_front_end::compiler_error::CompilerFailure;
@@ -60,13 +63,13 @@ pub(super) struct ClosureState {
     /// its block starts, innermost last.
     hoisting: Vec<Hoisting>,
     /// The nested functions whose closure is not assigned yet, each with
-    /// the name of the local or enum it waits for, where that is declared.
+    /// the name of the enum it waits for, where that is declared.
     waiting: FxHashMap<SymbolId, Node>,
-    /// For each local or enum a nested function waits for, the functions
-    /// and the assignments of their closures, in the order of the
-    /// functions' declarations.
+    /// For each enum a nested function waits for, the functions and the
+    /// assignments of their closures, in the order of the functions'
+    /// declarations.
     assigned_after: FxHashMap<SymbolId, Vec<(SymbolId, StmtId)>>,
-    /// The variables a closure read before their declaration was lowered,
+    /// The variables a closure used before their declaration was lowered,
     /// each with the type it was read at.
     read_ahead: FxHashMap<SymbolId, Type>,
     /// The names the closures being lowered bind in their bodies beside
@@ -97,16 +100,11 @@ struct Pending {
 
 #[derive(Clone, Copy)]
 enum PendingPlace {
-    /// Declared in the block of the scope `scope`, at `order` among its
-    /// declarations.
-    Local { scope: ScopeId, order: Order },
+    /// Declared in the block of the scope.
+    Local(ScopeId),
     /// Declared at the top level.
     Global,
 }
-
-/// The place of a declaration among its block's: its statement's among
-/// the block's, then its declarator's among the statement's.
-type Order = (usize, usize);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PendingForm {
@@ -115,34 +113,32 @@ enum PendingForm {
     /// it is declared, and a read of it is no error of its own.
     Variable { lowerable: bool },
     /// An enum that is no `const` one, which JavaScript initializes where
-    /// it is declared.
-    Enum,
+    /// it is declared, the statement `statement` of its block.
+    Enum { statement: usize },
 }
 
 /// What a variable is to a closure that uses it before its declaration
 /// is lowered.
 enum Ahead {
-    /// A global, or a local the closure's assignment waits for.
+    /// A global, or a local of a block around the closure (CD-014).
     Bound(Binding),
     /// A variable whose declaration the lowering refuses.
     Refused,
-    /// A local declared after the closure is created.
-    LocalDeclaredLater(Pending),
 }
 
 /// A nested function whose closure is being lowered when its block starts.
 struct Hoisting {
     /// The block's scope.
     scope: ScopeId,
-    /// The last of the block's locals and enums that the closure reads.
+    /// The last of the block's enums that the closure reads.
     last: Option<Wait>,
     /// The nested functions of the block that the closure names.
     names: Vec<SymbolId>,
 }
 
-/// What a nested function waits for: the place of a local or an enum
-/// among its block's declarations, and its symbol.
-type Wait = (Order, SymbolId);
+/// What a nested function waits for: the place of an enum among its
+/// block's statements, and its symbol.
+type Wait = (usize, SymbolId);
 
 /// A nested function of a block being opened, its closure lowered.
 struct Hoisted {
@@ -191,28 +187,9 @@ impl OpenBlock {
     }
 }
 
-/// The nested functions that stop waiting when a local or an enum is
-/// declared, with the assignments of their closures
-/// ([`Lowerer::release_waiting`]).
-pub(super) struct Released {
-    declared: SymbolId,
-    /// Each function with the assignment of its closure. (Two
-    /// declarations of one function, the pin's error, are two closures
-    /// of one symbol.)
-    functions: Vec<(SymbolId, StmtId)>,
-}
-
-impl Released {
-    /// The assignments of the closures, in the order of the functions'
-    /// declarations.
-    pub(super) fn assignments(&self) -> impl Iterator<Item = StmtId> + '_ {
-        self.functions.iter().map(|(_, assignment)| *assignment)
-    }
-}
-
 /// What each of `functions`, the nested functions of one block, waits
-/// for: the last local or enum of the block that it reads, or that a
-/// function of the block it names waits for. Each function and each name
+/// for: the last enum of the block that it reads, or that a function of
+/// the block it names waits for. Each function and each name
 /// is visited once: the functions that read the last declarations first,
 /// each handing what it waits for to the functions that name it.
 fn settle_waits(functions: &[Hoisted]) -> Vec<Option<Wait>> {
@@ -523,7 +500,7 @@ impl Lowerer<'_, '_> {
     /// later.
     fn note_pending_locals(&mut self, block: Node) -> Result<(), CompilerFailure> {
         let scope = self.current_scope();
-        self.note_pending(block, |order| PendingPlace::Local { scope, order })
+        self.note_pending(block, PendingPlace::Local(scope))
     }
 
     /// Notes the globals and enums the script declares, before any
@@ -531,20 +508,15 @@ impl Lowerer<'_, '_> {
     /// that is declared later (a function's body is lowered after every
     /// global).
     pub(super) fn note_pending_globals(&mut self) -> Result<(), CompilerFailure> {
-        self.note_pending(self.root, |_| PendingPlace::Global)
+        self.note_pending(self.root, PendingPlace::Global)
     }
 
     /// Notes the variables that the `let` and `const` statements of
-    /// `holder` (a block, or the script) declare, and its enums, each at
-    /// the place `place` gives its order among the declarations. A
-    /// `const enum` has no variable: its members are read anywhere. (A
-    /// symbol is its declaration's alone, so one noted is never read once
-    /// its block is left.)
-    fn note_pending(
-        &mut self,
-        holder: Node,
-        place: impl Fn(Order) -> PendingPlace,
-    ) -> Result<(), CompilerFailure> {
+    /// `holder` (a block, or the script) declare, and its enums, each
+    /// declared at `place`. A `const enum` has no variable: its members
+    /// are read anywhere. (A symbol is its declaration's alone, so one
+    /// noted is never read once its block is left.)
+    fn note_pending(&mut self, holder: Node, place: PendingPlace) -> Result<(), CompilerFailure> {
         let ast = self.ast;
         let closures = self.closure_state.depth;
         for (statement, node) in holder.statements(ast).iter().enumerate() {
@@ -555,9 +527,9 @@ impl Lowerer<'_, '_> {
                         self.closure_state.pending.insert(
                             symbol,
                             Pending {
-                                place: place((statement, 0)),
+                                place,
                                 closures,
-                                form: PendingForm::Enum,
+                                form: PendingForm::Enum { statement },
                                 name: node.name(ast),
                             },
                         );
@@ -565,9 +537,7 @@ impl Lowerer<'_, '_> {
                 }
                 SyntaxKind::VariableStatement => {
                     let lowerable = self.variables_are_lowerable(node)?;
-                    self.note_variables(node, closures, lowerable, |declarator| {
-                        place((statement, declarator))
-                    });
+                    self.note_variables(node, closures, lowerable, place);
                 }
                 // A `let`, `const` or `var` that is a statement's body is
                 // refused where it is, or with its statement, with its
@@ -594,12 +564,8 @@ impl Lowerer<'_, '_> {
                             | SyntaxKind::ForOfStatement
                             | SyntaxKind::LabeledStatement
                             | SyntaxKind::WithStatement => bodies.push(next.statement(ast)),
-                            // (The place decides nothing: `ahead` reads
-                            // it for a declaration the lowering takes.)
                             SyntaxKind::VariableStatement => {
-                                self.note_variables(next, closures, false, |_| {
-                                    place((statement, 0))
-                                });
+                                self.note_variables(next, closures, false, place);
                             }
                             _ => {}
                         }
@@ -611,20 +577,19 @@ impl Lowerer<'_, '_> {
     }
 
     /// Notes the names the `let` or `const` statement `statement`
-    /// declares as pending, declared where the walk is in `closures`
-    /// closures, each at the place `place` gives its declarator;
-    /// `lowerable` is whether the lowering takes the statement by its
-    /// syntax.
+    /// declares as pending, declared at `place` where the walk is in
+    /// `closures` closures; `lowerable` is whether the lowering takes the
+    /// statement by its syntax.
     fn note_variables(
         &mut self,
         statement: Node,
         closures: u32,
         lowerable: bool,
-        place: impl Fn(usize) -> PendingPlace,
+        place: PendingPlace,
     ) {
         let ast = self.ast;
         let declarators = statement.declaration_list(ast).declarations(ast).nodes(ast);
-        for (declarator, declaration) in declarators.iter().enumerate() {
+        for declaration in declarators.iter() {
             // A work list: a pattern nests as deep as the parser allows.
             let mut pending = vec![declaration];
             while let Some(declaration) = pending.pop() {
@@ -647,7 +612,7 @@ impl Lowerer<'_, '_> {
                 self.closure_state.pending.insert(
                     symbol,
                     Pending {
-                        place: place(declarator),
+                        place,
                         closures,
                         form: PendingForm::Variable { lowerable },
                         name,
@@ -670,10 +635,9 @@ impl Lowerer<'_, '_> {
 
     /// The binding of the variable `symbol`, used at `node` before its
     /// declaration is lowered, when a closure uses it there ([`Ahead`]);
-    /// what has no binding is refused, a closure's use of a local declared
-    /// after it with a note of the repair that fits the use. A use in the
-    /// frame that declares the variable is the pin's error (TS2448), no
-    /// closure's.
+    /// a variable whose declaration the lowering refuses is that
+    /// refusal's. A use in the frame that declares the variable is the
+    /// pin's error (TS2448), no closure's.
     pub(super) fn forward_binding(
         &mut self,
         node: Node,
@@ -684,13 +648,6 @@ impl Lowerer<'_, '_> {
             Ok(Some(Ahead::Bound(binding))) => Ok(Some(binding)),
             // The declaration's own error is the root.
             Ok(Some(Ahead::Refused)) => Err(self.refused_elsewhere()),
-            Ok(Some(Ahead::LocalDeclaredLater(pending))) => {
-                let name = text_of(node.text(self.ast));
-                let construct =
-                    format!("a use of `{name}` in a closure created before its declaration");
-                let note = self.declared_later_note(node, &name, pending.name);
-                Err(self.refuse_with_note(node, &construct, note))
-            }
             Err(exceeded) => {
                 let span = self.span(node)?;
                 Err(Stop::Failed(exceeded.into_failure(Some(span))))
@@ -698,77 +655,13 @@ impl Lowerer<'_, '_> {
         }
     }
 
-    /// The note of a closure's use `node` of the local `name`, declared
-    /// at `declared` after the closure is created: the repair that fits
-    /// where the use and the declaration are.
-    fn declared_later_note(&self, node: Node, name: &str, declared: Node) -> String {
-        let ast = self.ast;
-        let is_closure = |node: Node| is_function_expression_or_arrow_function(ast, node);
-        let initializer = Self::initializer_declaring(ast, declared);
-        // The use is in the local's own initializer (a use after it is
-        // none of a local declared later).
-        if let Some(initializer) = initializer
-            && initializer.pos(ast) <= node.pos(ast)
-        {
-            let own = (initializer.kind(ast) == SyntaxKind::FunctionExpression)
-                .then(|| present(initializer.name(ast)))
-                .flatten();
-            let repair = match own {
-                Some(own) => format!(
-                    "call the function by its own name, `{}`",
-                    text_of(own.text(ast))
-                ),
-                // A `let` may be assigned again, which a function
-                // declaration cannot be.
-                None if is_closure(initializer) && self.is_let(declared) => format!(
-                    "if `{name}` is never assigned again, write it as a function declaration, which can use its own name; otherwise declare `{name}` with a first value before this statement, and assign this closure to it after"
-                ),
-                None if is_closure(initializer) => {
-                    format!("write `{name}` as a function declaration, which can use its own name")
-                }
-                None => format!(
-                    "declare `{name}` with `let` and a first value before this statement, and assign it here"
-                ),
-            };
-            return format!(
-                "`{name}` is declared by the statement that creates this closure, and a closure can use only what is declared before it is created; {repair}"
-            );
-        }
-        // The function the use is in: a function declaration (of a block
-        // inside the local's), or a closure written as an expression. (A
-        // defence, both tests of a node: a use read ahead is in one.)
-        let mut around = node.parent(ast);
-        while around.is_some()
-            && !is_closure(around)
-            && around.kind(ast) != SyntaxKind::FunctionDeclaration
-        {
-            around = around.parent(ast);
-        }
-        if around.is_some() && around.kind(ast) == SyntaxKind::FunctionDeclaration {
-            return format!(
-                "`{name}` is declared after the block that declares this function starts; declare `{name}` before that block"
-            );
-        }
-        if initializer.is_some_and(is_closure) {
-            return format!(
-                "`{name}` is declared after this closure is created; write both as function declarations, which can use each other"
-            );
-        }
-        format!(
-            "`{name}` is declared after this closure is created; declare `{name}` before the closure, or write the closure as a function declaration, which is created once `{name}` is declared"
-        )
-    }
-
     /// What the variable `symbol` is to a closure that uses it before its
     /// declaration is lowered; `None` for any other symbol or place. A
     /// global is read by its name: the back end's guard throws until its
-    /// declaration has run. A local of the block whose nested functions'
-    /// closures are being lowered is one of that block's scope, of its
-    /// declared type, and the function waits for its declaration
-    /// ([`Hoisting`]). Any other closure's use of a local declared after
-    /// it is refused until INT-040 lowers it under CD-014 (approved,
-    /// D-287; at the pin since INT-041), the local's scope its whole
-    /// block.
+    /// declaration has run. A local is one of the scope of the block that
+    /// declares it, of its declared type: its scope is its whole block,
+    /// with a cell from the block's start, and a use before its
+    /// declaration has run throws `ReferenceError` (CD-014).
     fn ahead(&mut self, symbol: SymbolId) -> Result<Option<Ahead>, super::types::TypeLimit> {
         let Some(pending) = self.closure_state.pending.get(&symbol).copied() else {
             return Ok(None);
@@ -789,10 +682,7 @@ impl Lowerer<'_, '_> {
             return Ok(Some(Ahead::Refused));
         };
         let binding = match pending.place {
-            PendingPlace::Local { scope, order } if self.wait_for(scope, (order, symbol)) => {
-                Binding::Local(ty.clone(), scope)
-            }
-            PendingPlace::Local { .. } => return Ok(Some(Ahead::LocalDeclaredLater(pending))),
+            PendingPlace::Local(scope) => Binding::Local(ty.clone(), scope),
             PendingPlace::Global => {
                 let name = text_of(pending.name.text(self.ast));
                 Binding::Global(
@@ -829,8 +719,8 @@ impl Lowerer<'_, '_> {
     }
 
     /// Makes the nested function whose closure is being lowered when the
-    /// block of the scope `scope` starts, if one is, wait for `wait`, a
-    /// local or an enum of that block: whether one does.
+    /// block of the scope `scope` starts, if one is, wait for `wait`, an
+    /// enum of that block: whether one does.
     fn wait_for(&mut self, scope: ScopeId, wait: Wait) -> bool {
         let hoisting = &mut self.closure_state.hoisting;
         // (One function is being lowered per scope.)
@@ -853,12 +743,12 @@ impl Lowerer<'_, '_> {
     /// from a closure created before the enum's declaration has
     /// run (I-127). JavaScript's enum is a variable that its declaration
     /// initializes, so a call of the closure before then fails, and the
-    /// member's value alone does not say what the program does there. A
-    /// nested function of the enum's block waits for the enum's
-    /// declaration, as for a local's ([`Hoisting`]); any other closure's
-    /// read is refused. A read in the frame that declares the enum is not
-    /// a closure's (the pin reports it, TS2450), and a `const enum` is
-    /// never pending.
+    /// member's value alone does not say what the program does there; the
+    /// contract has no variable of the enum to say it (EXT-001). A nested
+    /// function of the enum's block waits for the enum's declaration
+    /// ([`Hoisting`]); any other closure's read is refused. A read in the
+    /// frame that declares the enum is not a closure's (the pin reports
+    /// it, TS2450), and a `const enum` is never pending.
     pub(super) fn read_enum_ahead(
         &mut self,
         node: Node,
@@ -871,8 +761,9 @@ impl Lowerer<'_, '_> {
         if self.closure_state.depth <= pending.closures {
             return Ok(());
         }
-        if let PendingPlace::Local { scope, order } = pending.place
-            && self.wait_for(scope, (order, symbol))
+        if let (PendingPlace::Local(scope), PendingForm::Enum { statement }) =
+            (pending.place, pending.form)
+            && self.wait_for(scope, (statement, symbol))
         {
             return Ok(());
         }
@@ -891,8 +782,8 @@ impl Lowerer<'_, '_> {
     /// closure's own name); of a nested function of a block being opened
     /// (the function whose closure is being lowered waits with it); or of
     /// a nested function whose closure is not assigned yet, which is
-    /// refused: its binding holds the function only once every local it
-    /// needs is declared (CD-014, INT-040).
+    /// refused: its binding holds the function only once the enum it
+    /// needs is declared (EXT-001).
     pub(super) fn note_use_of(
         &mut self,
         node: Node,
@@ -919,113 +810,40 @@ impl Lowerer<'_, '_> {
         };
         let ast = self.ast;
         let name = text_of(node.text(ast));
-        let local = text_of(declared.text(ast));
-        let construct = format!("a use of `{name}` before `{local}`, which it needs, is declared");
-        // The repair that fits where the use is: in the local's own
-        // initializer (a closure that is its value, or any other value),
-        // or before its statement.
-        let initializer = Self::initializer_declaring(ast, declared)
-            .filter(|initializer| initializer.pos(ast) <= node.pos(ast));
-        let repair = match initializer {
-            // A `let` may be assigned again, which a function declaration
-            // cannot be.
-            Some(initializer)
-                if is_function_expression_or_arrow_function(ast, initializer)
-                    && self.is_let(declared) =>
-            {
-                format!(
-                    "this closure is the value of `{local}`; if `{local}` is never assigned again, write it as a function declaration, which is created with `{name}`; otherwise declare `{local}` with a first value, and assign this closure to it in a statement after"
-                )
-            }
-            Some(initializer) if is_function_expression_or_arrow_function(ast, initializer) => {
-                format!(
-                    "this closure is the value of `{local}`; write `{local}` as a function declaration, which is created with `{name}`"
-                )
-            }
-            Some(_) => format!("this statement declares `{local}`; use `{name}` after it"),
-            None => format!(
-                "use `{name}` after the declaration of `{local}`, or declare `{local}` first"
-            ),
-        };
+        let enum_name = text_of(declared.text(ast));
+        let construct =
+            format!("a use of `{name}` before `{enum_name}`, which it needs, is declared");
         let note = format!(
-            "the function `{name}` reads `{local}`, itself or through a function it names, so it is created once `{local}` is declared; {repair}"
+            "the function `{name}` reads the enum `{enum_name}`, itself or through a function it names, so it is created once `{enum_name}` is declared; use `{name}` after the declaration of `{enum_name}`, or declare `{enum_name}` first"
         );
         Err(self.refuse_with_note(node, &construct, note))
     }
 
-    /// Whether the name `declared` is a `let`'s.
-    fn is_let(&self, declared: Node) -> bool {
-        let ast = self.ast;
-        binding_kind(ast, declared.parent(ast).parent(ast)) == Some(GlobalKind::Let)
-    }
-
-    /// The initializer, without its parentheses, of the variable declared
-    /// at the name `declared`; none for an enum's name, or a variable of
-    /// no value.
-    fn initializer_declaring(ast: &crate::ast::Ast, declared: Node) -> Option<Node> {
-        let declaration = declared.parent(ast);
-        // (A defence, the kind: no field of an enum's declaration is
-        // read that it does not have.)
-        (declaration.kind(ast) == SyntaxKind::VariableDeclaration)
-            .then(|| present(declaration.initializer(ast)))
-            .flatten()
-            .map(|initializer| super::expressions::skip_parentheses(ast, initializer))
-    }
-
-    /// The nested functions that waited for the local or enum `declared`,
-    /// which is declared now: each is no longer waiting, and the
-    /// assignment of its closure stands here.
-    pub(super) fn release_waiting(&mut self, declared: SymbolId) -> Released {
-        let state = &mut self.closure_state;
-        let functions = state.assigned_after.remove(&declared).unwrap_or_default();
-        for (function, _) in &functions {
-            state.waiting.remove(function);
-        }
-        Released {
-            declared,
-            functions,
-        }
-    }
-
-    /// The statement that declares the local of `released` is refused
-    /// after all: the assignments stand after its placeholder instead
-    /// ([`Self::release_declared_by`]). (The functions' names stay as
-    /// they are: nothing is lowered before then.)
-    pub(super) fn assign_after_placeholder(&mut self, released: Released) {
-        self.closure_state
-            .assigned_after
-            .insert(released.declared, released.functions);
-    }
-
-    /// The assignments of the closures of the nested functions that
-    /// still wait for what the statement `statement` declares, lowered or
-    /// refused: each local of a `let` or `const`, or an enum.
+    /// The assignments of the closures of the nested functions that wait
+    /// for the enum the statement `statement` declares, if it declares
+    /// one, lowered or refused: each function is no longer waiting, and
+    /// the assignments stand here, in the order of the functions'
+    /// declarations. (Two declarations of one function, the pin's error,
+    /// are two closures of one symbol.)
     pub(super) fn release_declared_by(&mut self, statement: Node) -> Vec<StmtId> {
-        let ast = self.ast;
-        let mut assignments = Vec::new();
-        match statement.kind(ast) {
-            SyntaxKind::EnumDeclaration => {
-                let symbol = self.checker.get_symbol_of_declaration(statement);
-                assignments.extend(self.release_waiting(symbol).assignments());
-            }
-            SyntaxKind::VariableStatement => {
-                let declarations = statement.declaration_list(ast).declarations(ast);
-                // (Nothing waits for a pattern's names: each is refused
-                // where it is read.)
-                for declaration in declarations.nodes(ast).iter() {
-                    let symbol = self.checker.get_symbol_of_declaration(declaration);
-                    assignments.extend(self.release_waiting(symbol).assignments());
-                }
-            }
-            _ => {}
+        if statement.kind(self.ast) != SyntaxKind::EnumDeclaration {
+            return Vec::new();
+        }
+        let symbol = self.checker.get_symbol_of_declaration(statement);
+        let state = &mut self.closure_state;
+        let functions = state.assigned_after.remove(&symbol).unwrap_or_default();
+        let mut assignments = Vec::with_capacity(functions.len());
+        for (function, assignment) in functions {
+            state.waiting.remove(&function);
+            assignments.push(assignment);
         }
         assignments
     }
 
     /// The declarations that take the place of the refused or covered
     /// `let` or `const` statement `statement` beside its placeholder: of
-    /// each local of it that a nested function of the block reads (its
-    /// closure, lowered before, is assigned after this statement), the
+    /// each local of it that a closure created before it reads (a nested
+    /// function's, created when the block starts, or any other), the
     /// local, holding a placeholder, so that the closure's read names a
     /// local of the tree.
     pub(super) fn declare_read_ahead(&mut self, statement: Node) -> Step<Vec<StmtId>> {
@@ -1229,10 +1047,10 @@ impl Lowerer<'_, '_> {
 
     /// Opens the block `block`: notes its locals and enums, and lowers the
     /// functions it declares. Each one's binding, holding a placeholder,
-    /// and the closures that wait for nothing go to `statements`, the
-    /// block's first; the others are assigned where what they wait for is
-    /// declared ([`Self::release_waiting`]), and their names are refused
-    /// until then.
+    /// and the closures that wait for no enum go to `statements`, the
+    /// block's first; the others are assigned where the enum they wait
+    /// for is declared ([`Self::release_declared_by`]), and their names
+    /// are refused until then.
     pub(super) fn open_block(
         &mut self,
         block: Node,
@@ -1337,8 +1155,8 @@ impl Lowerer<'_, '_> {
 
     /// The nested function `declaration` (`symbol`, declared by the
     /// statement `statement` of its block) with its closure lowered, the
-    /// last local or enum of the block that the closure reads and the
-    /// functions of the block that it names.
+    /// last enum of the block that the closure reads and the functions of
+    /// the block that it names.
     fn hoist_nested_function(
         &mut self,
         statement: usize,

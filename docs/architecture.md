@@ -157,14 +157,14 @@ expressions and the functions a block declares, each a `Closure` of the
 checker's type of the function with a frame of its own; a function
 expression's receiver and name and a recursive local `const`'s name in
 their side tables; a nested function's binding a `let` that opens its
-block, its closure assigned as soon as the locals of the block that it
-needs are declared (those it reads, which the closure's own lowering,
-done before the block's statements, tells, and those the functions of
-the block that it names wait for); a global a closure reads before its
-declaration, read by its name; a closure's use of a local declared
-after it, and a use of a nested function's name before its closure is
-assigned, refused until INT-040 (CD-014); the walk's state in
-`ClosureState`; INT-021, D-281), the types (below), `runtime_tests` (the table of
+block, its closure assigned right after the block's bindings, but for one
+that reads an enum of the block declared after it, itself or through a
+function of the block it names (which the closure's own lowering, done
+before the block's statements, tells), assigned once the enum is declared
+and its name refused before then (EXT-001); a variable a closure uses
+before its declaration, a global or a local of a block around it, used by
+its name (CD-014, INT-040, D-312); the walk's state in `ClosureState`;
+INT-021, D-281), the types (below), `runtime_tests` (the table of
 runtime type tests), and `validate`, which every produced tree passes.
 Every read has the type the checker gives it: where TypeScript's
 narrowing does not hold at run time, the case is a `Proposed` row for the

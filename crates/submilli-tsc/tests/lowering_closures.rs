@@ -2,7 +2,8 @@
 //! expressions and nested functions as the contract's `Closure`, their
 //! side tables (`closure_this`, `closure_names`, `nested_function_names`,
 //! `placeholder_closures`, `runtime_generics`), where a nested function's
-//! closure is created, a local or a global read before its declaration,
+//! closure is created, a local (CD-014, INT-040) or a global used before
+//! its declaration,
 //! a call of any expression of a plain function type, and a local of a
 //! block at the top level. The parity crate runs such trees through
 //! upstream's back end (`submilli-tsc-contract-parity/tests/lowering/
@@ -127,6 +128,55 @@ fn shapes(typed_ast: &TypedAst, name: &str) -> Vec<String> {
         .collect()
 }
 
+/// The types of the reads of the local `name` anywhere in the tree.
+fn local_uses(typed_ast: &TypedAst, name: &str) -> Vec<Type> {
+    expressions(typed_ast)
+        .into_iter()
+        .filter(
+            |(_, e)| matches!(&e.kind, TypedExprKind::LocalRef { ident, .. } if ident.name == name),
+        )
+        .map(|(_, e)| e.ty.clone())
+        .collect()
+}
+
+/// The statements of the tree.
+fn statements(typed_ast: &TypedAst) -> Vec<&TypedStmtKind> {
+    (0..typed_ast.stmts_len())
+        .map(|index| stmt(typed_ast, StmtId(u32::try_from(index).unwrap())))
+        .collect()
+}
+
+/// The type the local `name` is declared with (its first declaration).
+fn declared_type(typed_ast: &TypedAst, name: &str) -> Type {
+    statements(typed_ast)
+        .into_iter()
+        .find_map(|statement| match statement {
+            TypedStmtKind::Let {
+                name: local, ty, ..
+            }
+            | TypedStmtKind::Const {
+                name: local, ty, ..
+            } if local.name == name => Some(ty.clone()),
+            _ => None,
+        })
+        .unwrap()
+}
+
+/// Whether every nested function's closure of a block of `shapes` is
+/// assigned right after the bindings that open it, before any other
+/// statement.
+fn assigned_at_start(shapes: &[String]) -> bool {
+    let is_assignment = |shape: &String| {
+        !shape.starts_with("let ") && !shape.starts_with("const ") && shape.ends_with("= body")
+    };
+    let rest: Vec<&String> = shapes
+        .iter()
+        .skip_while(|shape| shape.starts_with("let ") && shape.ends_with("= empty"))
+        .collect();
+    let leading = rest.iter().take_while(|shape| is_assignment(shape)).count();
+    leading > 0 && leading == rest.iter().filter(|shape| is_assignment(shape)).count()
+}
+
 #[test]
 fn an_arrow_function_is_a_closure_of_its_signature() {
     let typed_ast = lowered(
@@ -246,17 +296,32 @@ fn a_local_const_that_its_closure_reads_is_the_closures_own_name() {
     // Nor for a `let` (which may hold another closure by then), for a
     // `const` declared with another type than the closure's own (read at
     // that type), or for a function expression with a name of its own:
-    // each reads a local declared after the closure (INT-040).
-    for source in [
-        "function main(): number { let f = (n: number): number => (n === 0 ? 0 : f(n - 1)); return f(1); }",
-        "function main(): number { const f: (n: number, m: number) => number = (n) => (n === 0 ? 0 : f(n - 1, 0)); return f(1, 0); }",
-        "function main(): number { const f = function g(n: number): number { return n === 0 ? 0 : f(n - 1) + g(0); }; return f(1); }",
+    // each reads the local, declared after the closure is created, by its
+    // name (CD-014, INT-040).
+    for (source, own) in [
+        (
+            "function main(): number { let f = (n: number): number => (n === 0 ? 0 : f(n - 1)); return f(1); }",
+            None,
+        ),
+        (
+            "function main(): number { const f: (n: number, m: number) => number = (n) => (n === 0 ? 0 : f(n - 1, 0)); return f(1, 0); }",
+            None,
+        ),
+        (
+            "function main(): number { const f = function g(n: number): number { return n === 0 ? 0 : f(n - 1) + g(0); }; return f(1); }",
+            Some("g"),
+        ),
     ] {
+        let typed_ast = lowered(source);
+        let names: Vec<&str> = typed_ast
+            .closure_names
+            .values()
+            .map(|name| name.name.as_str())
+            .collect();
+        assert_eq!(names, own.into_iter().collect::<Vec<_>>(), "{source}");
         assert_eq!(
-            messages(source),
-            [not_lowered(
-                "a use of `f` in a closure created before its declaration"
-            )],
+            local_uses(&typed_ast, "f"),
+            vec![declared_type(&typed_ast, "f"); 2],
             "{source}"
         );
     }
@@ -270,11 +335,12 @@ fn a_local_const_that_its_closure_reads_is_the_closures_own_name() {
 }
 
 #[test]
-fn a_nested_function_is_bound_from_its_blocks_start_and_created_when_its_locals_are() {
-    // `early` reads no local of the block: created when the block starts.
-    // `late` reads `base`, declared by the block's second statement:
-    // created right after it, whatever its own place. Each binding first
-    // holds a placeholder that nothing calls.
+fn a_nested_function_is_bound_and_created_when_its_block_starts() {
+    // `late` reads `base`, declared by the block's second statement, and
+    // `early` reads no local: each is created when the block starts,
+    // whatever its own place, and may use any local of the block, whose
+    // scope is the whole block (CD-014, INT-040). Each binding first holds
+    // a placeholder that nothing calls.
     let typed_ast = lowered(
         "function main(): number { function late(x: number): number { return x + base; } const a = early(); const base = 10; const b = 2; return late(a) + b; function early(): number { return 1; } }",
     );
@@ -283,13 +349,18 @@ fn a_nested_function_is_bound_from_its_blocks_start_and_created_when_its_locals_
         [
             "let late = empty",
             "let early = empty",
+            "late = body",
             "early = body",
             "const a = value",
             "const base = value",
-            "late = body",
             "const b = value",
             "return",
         ]
+    );
+    // `late` reads `base` by its name, at the type it is declared with.
+    assert_eq!(
+        local_uses(&typed_ast, "base"),
+        [declared_type(&typed_ast, "base")]
     );
     // The closures are named as the functions they are, and each
     // binding's placeholder is listed as one, of its function's type.
@@ -313,7 +384,8 @@ fn a_nested_function_is_bound_from_its_blocks_start_and_created_when_its_locals_
             function_type(vec![Type::Number], Type::Number)
         ]
     );
-    // Nothing throws: a use of `late` before `base` is refused instead.
+    // Nothing in the tree throws: a call of `late` before `base` is
+    // declared throws the back end's `ReferenceError` (parity 400).
     assert!(
         (0..typed_ast.stmts_len())
             .map(|index| StmtId(u32::try_from(index).unwrap()))
@@ -322,9 +394,9 @@ fn a_nested_function_is_bound_from_its_blocks_start_and_created_when_its_locals_
 }
 
 #[test]
-fn a_nested_function_waits_for_one_declarator_not_its_whole_statement() {
-    // `f` reads `a`: it is created right after `a`, so the next
-    // declarator of the same statement calls it.
+fn a_nested_function_is_created_before_the_declarators_it_reads() {
+    // `f` reads `a`: it is created when the block starts, so any
+    // declarator may call it.
     let typed_ast = lowered(
         "function main(): number { function f(): number { return a; } let a = 1, b = f(); return a + b; }",
     );
@@ -332,15 +404,15 @@ fn a_nested_function_waits_for_one_declarator_not_its_whole_statement() {
         shapes(&typed_ast, "main"),
         [
             "let f = empty",
-            "let a = value",
             "f = body",
+            "let a = value",
             "let b = value",
             "return"
         ]
     );
     // A later declarator the lowering refuses refuses the statement: the
-    // function is created after the statement's placeholder and the
-    // local's (INT-026), once.
+    // local `f` reads is declared after the statement's placeholder,
+    // holding one (INT-026), once.
     let (typed_ast, diagnostics) = typecheck_to_typed_ast(
         "function main(): number { function f(): number { return a; } const a = 1, b = 2 as number; return f(); }",
         FILE,
@@ -351,23 +423,9 @@ fn a_nested_function_waits_for_one_declarator_not_its_whole_statement() {
         shapes(&typed_ast, "main"),
         [
             "let f = empty",
+            "f = body",
             "expression",
             "const a = value",
-            "f = body",
-            "return"
-        ]
-    );
-    // One that waits for the second declarator is created after it.
-    let typed_ast = lowered(
-        "function main(): number { function f(): number { return b; } const a = 1, b = 2; return f() + a; }",
-    );
-    assert_eq!(
-        shapes(&typed_ast, "main"),
-        [
-            "let f = empty",
-            "const a = value",
-            "const b = value",
-            "f = body",
             "return"
         ]
     );
@@ -375,15 +433,16 @@ fn a_nested_function_waits_for_one_declarator_not_its_whole_statement() {
 
 #[test]
 fn two_declarations_of_one_nested_function_that_wait_are_both_assigned() {
-    // The pin's error (TS2393): the tree is whole, each closure assigned
-    // after the local, whether its statement lowers or is refused.
+    // The pin's error (TS2393): the tree is whole, each closure of the one
+    // symbol assigned after the enum both read, whether a statement
+    // between lowers or is refused.
     for (source, errors) in [
         (
-            "function main(): number { function f(): number { return x; } function f(): number { return x + 1; } const x = 1; return f(); }",
+            "function main(): number { function f(): number { return E.A; } function f(): number { return E.A + 1; } const a = 1; enum E { A = 1 } return f() + a; }",
             2,
         ),
         (
-            "function main(): number { function f(): number { return x; } function f(): number { return x + 1; } const x = 1, bad = 2 as number; return f(); }",
+            "function main(): number { function f(): number { return E.A; } function f(): number { return E.A + 1; } const a = 1, bad = 2 as number; enum E { A = 1 } return f(); }",
             3,
         ),
     ] {
@@ -395,21 +454,42 @@ fn two_declarations_of_one_nested_function_that_wait_are_both_assigned() {
             ["Duplicate function implementation."; 2],
             "{source}"
         );
-        let assigned = shapes(&typed_ast, "main")
+        let shapes = shapes(&typed_ast, "main");
+        let tail: Vec<&str> = shapes
             .iter()
-            .filter(|shape| *shape == "f = body")
-            .count();
-        assert_eq!(assigned, 2, "{source}");
+            .rev()
+            .take(3)
+            .rev()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(tail, ["f = body", "f = body", "return"], "{source}");
         assert_eq!(typed_ast.nested_function_names.len(), 2);
     }
+    // Two that read a local alone are both assigned when the block starts.
+    let (typed_ast, _) = typecheck_to_typed_ast(
+        "function main(): number { function f(): number { return x; } function f(): number { return x + 1; } const x = 1; return f(); }",
+        FILE,
+    );
+    assert_eq!(
+        shapes(&typed_ast, "main"),
+        [
+            "let f = empty",
+            "let f = empty",
+            "f = body",
+            "f = body",
+            "const x = value",
+            "return"
+        ]
+    );
 }
 
 #[test]
 fn a_nested_function_waits_with_the_functions_of_its_block_that_it_names() {
-    // `a` names `b`, which reads `x`: both are created after `x`, in the
-    // order of their declarations; `c` names neither.
+    // `a` names `b`, which reads the enum `E`: both are created after the
+    // enum's declaration, in the order of their declarations; `c` names
+    // neither. (The contract has no variable of an enum, EXT-001.)
     let typed_ast = lowered(
-        "function main(): number { function a(): number { return b(); } function b(): number { return x; } function c(): number { return 1; } const x = 1; return a() + c(); }",
+        "function main(): number { function a(): number { return b(); } function b(): number { return E.A; } function c(): number { return 1; } const x = 1; enum E { A = 1 } return a() + c() + x; }",
     );
     assert_eq!(
         shapes(&typed_ast, "main"),
@@ -424,10 +504,10 @@ fn a_nested_function_waits_with_the_functions_of_its_block_that_it_names() {
             "return"
         ]
     );
-    // Two that name each other wait for the last local either reads,
-    // and one that only names them through a third waits too.
+    // Two that name each other wait for the last enum either reads, and
+    // one that only names them through a third waits too.
     let typed_ast = lowered(
-        "function main(): number { function even(n: number): boolean { return n === 0 ? true : odd(n - 1) && lo < 1; } const lo = 0; function odd(n: number): boolean { return n === 0 ? false : even(n - 1) || hi < 1; } const mid = 1; function start(): boolean { return go(); } function go(): boolean { return even(2); } const hi = 2; return start() && mid > 0 ? 1 : 0; }",
+        "function main(): number { function even(n: number): boolean { return n === 0 ? true : odd(n - 1) && Lo.A < 1; } enum Lo { A = 0 } const lo = 0; function odd(n: number): boolean { return n === 0 ? false : even(n - 1) || Hi.A < 1; } const mid = 1; function start(): boolean { return go(); } function go(): boolean { return even(2); } enum Hi { A = 2 } const hi = 2; return start() && mid > lo ? hi : 0; }",
     );
     assert_eq!(
         shapes(&typed_ast, "main"),
@@ -438,18 +518,40 @@ fn a_nested_function_waits_with_the_functions_of_its_block_that_it_names() {
             "let go = empty",
             "const lo = value",
             "const mid = value",
-            "const hi = value",
             "even = body",
             "odd = body",
             "start = body",
             "go = body",
+            "const hi = value",
+            "return"
+        ]
+    );
+    // Locals make none of them wait: each reads its locals by their names
+    // (CD-014).
+    let typed_ast = lowered(
+        "function main(): number { function even(n: number): boolean { return n === 0 ? true : odd(n - 1) && lo < 1; } const lo = 0; function odd(n: number): boolean { return n === 0 ? false : even(n - 1) || hi < 1; } const mid = 1; function start(): boolean { return go(); } function go(): boolean { return even(2); } const hi = 2; return start() && mid > 0 ? 1 : 0; }",
+    );
+    assert_eq!(
+        shapes(&typed_ast, "main"),
+        [
+            "let even = empty",
+            "let odd = empty",
+            "let start = empty",
+            "let go = empty",
+            "even = body",
+            "odd = body",
+            "start = body",
+            "go = body",
+            "const lo = value",
+            "const mid = value",
+            "const hi = value",
             "return"
         ]
     );
     // A function of a block inside one of them that names a function of
     // the block around: the function around waits.
     let typed_ast = lowered(
-        "function main(): number { function a(): number { { function inner(): number { return b(); } return inner(); } } function b(): number { return x; } const x = 1; return a(); }",
+        "function main(): number { function a(): number { { function inner(): number { return b(); } return inner(); } } function b(): number { return E.A; } const x = 1; enum E { A = 1 } return a() + x; }",
     );
     assert_eq!(
         shapes(&typed_ast, "main"),
@@ -465,58 +567,78 @@ fn a_nested_function_waits_with_the_functions_of_its_block_that_it_names() {
 }
 
 #[test]
-fn a_use_of_a_nested_function_before_the_locals_it_needs_is_refused() {
-    // The function's binding holds it only once `value` is declared
-    // (CD-014, INT-040): a call, a read as a value, a use from a closure
-    // created before then, one in the local's own initializer, and one
-    // through a function of the block that names it.
-    let before = |name: &str| {
-        format!("use `{name}` after the declaration of `value`, or declare `value` first")
-    };
-    for (source, name, repair) in [
+fn a_use_of_a_nested_function_before_the_locals_it_reads_is_of_the_function() {
+    // The function's binding holds it from its block's start (CD-014,
+    // INT-040): a call, a read as a value, a use from a closure created
+    // before the local, one through a function of the block that names
+    // it, one from an inner block's function, one in the local's own
+    // initializer, and one in the closure that is the local's value (of a
+    // `const` and of a `let`). Parity 398 and 400 run such programs.
+    for (source, name) in [
         (
             "function main(): number { function get(): number { return value; } const early = get(); const value = 5; return early; }",
             "get",
-            before("get"),
         ),
         (
             "function main(): number { function get(): number { return value; } const g = get; const value = 5; return g === get ? 1 : 0; }",
             "get",
-            before("get"),
         ),
         (
             "function main(): number { function get(): number { return value; } const later = (): number => get(); const value = 5; return later(); }",
             "get",
-            before("get"),
         ),
         (
             "function main(): number { function outer(): number { return get(); } function get(): number { return value; } const f = outer; const value = 5; return f(); }",
             "outer",
-            before("outer"),
         ),
         (
             "function main(): number { function get(): number { return value; } { function inner(): number { return get(); } inner(); } const value = 5; return get(); }",
             "get",
-            before("get"),
         ),
-        // A use in the local's own initializer: no statement comes
-        // between, and the local cannot be declared first.
         (
             "function main(): number { function get(): number { return value; } const value: number = [get].length; return value; }",
             "get",
-            "this statement declares `value`; use `get` after it".to_string(),
         ),
-        // The local's value is the closure that uses the function.
         (
             "function main(): number { const value = (n: number): number => (n <= 1 ? 1 : n * get(n - 1)); function get(n: number): number { return value(n); } return value(3); }",
             "get",
-            "this closure is the value of `value`; write `value` as a function declaration, which is created with `get`".to_string(),
         ),
-        // The same of a `let`, which may be assigned again.
         (
             "function main(): number { let value = (n: number): number => (n <= 0 ? 0 : get(n - 1)); function get(n: number): number { return value(n); } const first = value; value = (n) => 7; return first(2); }",
             "get",
-            "this closure is the value of `value`; if `value` is never assigned again, write it as a function declaration, which is created with `get`; otherwise declare `value` with a first value, and assign this closure to it in a statement after".to_string(),
+        ),
+    ] {
+        let typed_ast = lowered(source);
+        assert!(!local_uses(&typed_ast, name).is_empty(), "{source}");
+        assert!(
+            assigned_at_start(&shapes(&typed_ast, "main")),
+            "{source}\n{:#?}",
+            shapes(&typed_ast, "main")
+        );
+    }
+    // An enum the function reads makes it wait for the enum's declaration,
+    // as the contract has no variable of an enum (EXT-001): a use of its
+    // name before then is refused, in each form, with the repair.
+    for (source, name) in [
+        (
+            "function main(): number { function read(): number { return E.A; } const early = read(); enum E { A = 1 } return early; }",
+            "read",
+        ),
+        (
+            "function main(): number { function read(): number { return E.A; } const g = read; enum E { A = 1 } return g(); }",
+            "read",
+        ),
+        (
+            "function main(): number { function read(): number { return E.A; } const later = (): number => read(); enum E { A = 1 } return later(); }",
+            "read",
+        ),
+        (
+            "function main(): number { function outer(): number { return read(); } function read(): number { return E.A; } const f = outer; enum E { A = 1 } return f(); }",
+            "outer",
+        ),
+        (
+            "function main(): number { function read(): number { return E.A; } { function inner(): number { return read(); } inner(); } enum E { A = 1 } return read(); }",
+            "read",
         ),
     ] {
         let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
@@ -524,47 +646,31 @@ fn a_use_of_a_nested_function_before_the_locals_it_needs_is_refused() {
         assert_eq!(
             found,
             [not_lowered(&format!(
-                "a use of `{name}` before `value`, which it needs, is declared"
+                "a use of `{name}` before `E`, which it needs, is declared"
             ))],
             "{source}"
         );
         assert_eq!(
             diagnostics[0].notes[0].1,
             format!(
-                "the function `{name}` reads `value`, itself or through a function it names, so it is created once `value` is declared; {repair}"
+                "the function `{name}` reads the enum `E`, itself or through a function it names, so it is created once `E` is declared; use `{name}` after the declaration of `E`, or declare `E` first"
             ),
             "{source}"
         );
     }
-    // The repairs of the last two lower.
-    lowered(
-        "function main(): number { function value(n: number): number { return n <= 1 ? 1 : n * get(n - 1); } function get(n: number): number { return value(n); } return value(3); }",
-    );
-    lowered(
-        "function main(): number { let value: (n: number) => number = (n: number): number => n; function get(n: number): number { return value(n); } value = (n: number): number => (n <= 0 ? 0 : get(n - 1)); const first = value; value = (n: number): number => 7; return first(2); }",
-    );
     // After the declaration, each use is the function's.
     lowered(
-        "function main(): number { function get(): number { return value; } const value = 5; const g = get; const later = (): number => get(); return g === get ? later() : 0; }",
-    );
-    // An enum the function reads, likewise.
-    assert_eq!(
-        messages(
-            "function main(): number { function read(): number { return E.A; } const early = read(); enum E { A = 1 } return early; }"
-        ),
-        [not_lowered(
-            "a use of `read` before `E`, which it needs, is declared"
-        )]
+        "function main(): number { function read(): number { return E.A; } enum E { A = 1 } const g = read; const later = (): number => read(); return g === read ? later() : 0; }",
     );
 }
 
 #[test]
-fn a_nested_function_waits_for_the_last_local_it_or_a_closure_in_it_reads() {
-    // The last of two locals; one a closure inside the function reads;
+fn a_nested_function_waits_for_the_last_enum_it_or_a_closure_in_it_reads() {
+    // The last of two enums; one a closure inside the function reads;
     // none for a sibling function, whose binding opens the block, or for
-    // a local of a block around.
+    // a local (CD-014) or an enum of a block around.
     let typed_ast = lowered(
-        "function main(): number { const p = 1; function f(): number { const g = (): number => q + p; return g() + h(); } const q = 2; const r = 3; function h(): number { return 0; } return f() + r; }",
+        "function main(): number { const p = 1; function f(): number { const g = (): number => Two.A + p; return g() + h() + One.A + q; } enum One { A = 1 } const q = 2; enum Two { A = 2 } const r = 3; function h(): number { return 0; } return f() + r; }",
     );
     assert_eq!(
         shapes(&typed_ast, "main"),
@@ -587,6 +693,16 @@ fn a_nested_function_waits_for_the_last_local_it_or_a_closure_in_it_reads() {
         .filter(|(id, _)| typed_ast.placeholder_closures.contains(id))
         .count();
     assert_eq!(block, 1, "a local of a block around is declared already");
+    // An enum of a block around is read by a function created before its
+    // declaration, which is refused as any closure's read is (I-127).
+    assert_eq!(
+        messages(
+            "function main(): number { let r = 0; { function f(): number { return E.A; } r = f(); } enum E { A = 1 } return r; }"
+        ),
+        [not_lowered(
+            "the enum member `E.A` read in a closure before the enum is declared"
+        )]
+    );
 }
 
 #[test]
@@ -616,8 +732,8 @@ fn a_nested_function_in_a_block_of_any_statement_and_at_the_top_level() {
         block,
         [
             "let add = empty",
-            "const step = value",
             "add = body",
+            "const step = value",
             "expression"
         ]
     );
@@ -626,7 +742,7 @@ fn a_nested_function_in_a_block_of_any_statement_and_at_the_top_level() {
 }
 
 #[test]
-fn a_closure_reads_a_global_declared_after_it_and_no_local() {
+fn a_closure_reads_a_variable_declared_after_it_by_its_name() {
     // A global: read as a global, with its declared type (the back end's
     // guard throws until its declaration has run).
     let typed_ast = lowered(
@@ -636,111 +752,70 @@ fn a_closure_reads_a_global_declared_after_it_and_no_local() {
         |(_, e)| matches!(&e.kind, TypedExprKind::GlobalRef { name, .. } if name.name == "late")
             && e.ty == Type::Number
     ));
-    // A local: the contract's local is in scope from its declaration on,
-    // so a closure's read or write before it is refused (CD-014,
-    // INT-040), with the repairs.
-    let declare_before = |name: &str| {
-        format!(
-            "`{name}` is declared after this closure is created; declare `{name}` before the closure, or write the closure as a function declaration, which is created once `{name}` is declared"
-        )
-    };
-    let own_statement = |name: &str, repair: &str| {
-        format!(
-            "`{name}` is declared by the statement that creates this closure, and a closure can use only what is declared before it is created; {repair}"
-        )
-    };
-    for (source, name, note) in [
+    // A local: by its name too, at the type it is declared with. Its scope
+    // is its whole block, with a cell from the block's start, so a read or
+    // a write before its declaration has run throws `ReferenceError`
+    // (CD-014, INT-040; parity 397 and 399 to 403 run such programs): a
+    // read, a write, one of a later local that shadows an outer one, two
+    // closures that call each other, a `let` closure that calls itself, a
+    // `const` one of another declared type than its own, a closure in its
+    // local's own initializer, a function expression's call of its local,
+    // and a function declaration of a block inside the local's.
+    for (source, name) in [
         (
             "function main(): number { const g = (): number => x + 1; const x = 1; return g(); }",
             "x",
-            declare_before("x"),
         ),
         (
             "function main(): number { const set = (v: number): void => { y = v; }; let y = 0; set(2); return y; }",
             "y",
-            declare_before("y"),
         ),
-        // One an outer local of the same name does not stand for.
         (
             "function main(): number { const x = 1; { const g = (): number => x; const x = 2; return g(); } }",
             "x",
-            declare_before("x"),
         ),
-        // Two local closures that call each other: the repair is two
-        // function declarations (declaring `odd` first only turns the
-        // error around).
         (
             "function main(): number { const even = (n: number): boolean => (n === 0 ? true : odd(n - 1)); const odd = (n: number): boolean => (n === 0 ? false : even(n - 1)); return even(2) ? 1 : 0; }",
             "odd",
-            "`odd` is declared after this closure is created; write both as function declarations, which can use each other".to_string(),
         ),
-        // A `let` closure that calls itself, a `const` one inside its
-        // own initializer, and a function expression that has a name of
-        // its own to call.
         (
             "function main(): number { let fib = (n: number): number => (n < 2 ? n : fib(n - 1) + fib(n - 2)); return fib(3); }",
             "fib",
-            own_statement("fib", "if `fib` is never assigned again, write it as a function declaration, which can use its own name; otherwise declare `fib` with a first value before this statement, and assign this closure to it after"),
         ),
-        // A `const` of another declared type than the closure's own.
         (
             "function main(): number { const count: (n: number) => number | undefined = (n: number): number => (n < 1 ? 0 : (count(n - 1) ?? 0)); return count(2) ?? 0; }",
             "count",
-            own_statement("count", "write `count` as a function declaration, which can use its own name"),
         ),
         (
             "function main(): number { const table = [(n: number): number => (n < 1 ? 0 : table[0](n - 1))]; return table[0](2); }",
             "table",
-            own_statement("table", "declare `table` with `let` and a first value before this statement, and assign it here"),
         ),
         (
             "function main(): number { let n: number = [(): number => n].length; return n; }",
             "n",
-            own_statement("n", "declare `n` with `let` and a first value before this statement, and assign it here"),
         ),
         (
             "function main(): number { let walk = function step(n: number): number { return n < 1 ? 0 : walk(n - 1); }; return walk(2); }",
             "walk",
-            own_statement("walk", "call the function by its own name, `step`"),
         ),
-        // A function declaration of a block inside the local's.
         (
             "function main(): number { let r = 0; { function f(): number { return late; } r = 1; } const late = 2; return r + late; }",
             "late",
-            "`late` is declared after the block that declares this function starts; declare `late` before that block".to_string(),
         ),
     ] {
-        let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
-        let found: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
-        assert_eq!(
-            found,
-            [not_lowered(&format!(
-                "a use of `{name}` in a closure created before its declaration"
-            ))],
-            "{source}"
+        let typed_ast = lowered(source);
+        let written = statements(&typed_ast).into_iter().any(
+            |statement| matches!(statement, TypedStmtKind::AssignLocal { ident, .. } if ident.name == name),
         );
-        assert_eq!(diagnostics[0].notes[0].1, note, "{source}");
+        let declared = declared_type(&typed_ast, name);
+        let read = local_uses(&typed_ast, name);
+        assert!(written || !read.is_empty(), "{source}");
+        // (The shadowed `x` is read at the inner one's type.)
+        assert!(
+            read.iter().all(|ty| *ty == declared || name == "x"),
+            "{source}\n{read:#?}"
+        );
     }
-    // The repairs the notes give lower.
-    lowered(
-        "function main(): number { function even(n: number): boolean { return n === 0 ? true : odd(n - 1); } function odd(n: number): boolean { return n === 0 ? false : even(n - 1); } return even(2) ? 1 : 0; }",
-    );
-    lowered(
-        "function main(): number { function fib(n: number): number { return n < 2 ? n : fib(n - 1) + fib(n - 2); } return fib(3); }",
-    );
-    lowered(
-        "function main(): number { let walk = function step(n: number): number { return n < 1 ? 0 : step(n - 1); }; return walk(2); }",
-    );
-    lowered(
-        "function main(): number { let table: ((n: number) => number)[] = []; table = [(n: number): number => (n < 1 ? 0 : table[0](n - 1))]; return table[0](2); }",
-    );
-    // A `let` closure that calls itself and is assigned again.
-    lowered(
-        "function main(): number { let f: (n: number) => number = (n: number): number => n; f = (n: number): number => (n === 0 ? 0 : f(n - 1)); const g = f; f = (n: number): number => 100; return g(3); }",
-    );
-    lowered(
-        "function main(): number { let r = 0; const late = 2; { function f(): number { return late; } r = f(); } return r + late; }",
-    );
 }
 
 #[test]
@@ -759,9 +834,25 @@ fn a_local_read_ahead_whose_declaration_is_refused_is_still_a_local_of_the_tree(
         declared,
         [
             "let g = empty",
+            "g = body",
             "expression",
             "const x = value",
-            "g = body",
+            "return"
+        ]
+    );
+    // A closure's read, likewise.
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(
+        "function main(): number { const g = (): number => x; const x = 1 as number; return g(); }",
+        FILE,
+    );
+    let found: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(found, [not_lowered("an `AsExpression`")]);
+    assert_eq!(
+        shapes(&typed_ast, "main"),
+        [
+            "const g = expression",
+            "expression",
+            "const x = value",
             "return"
         ]
     );
@@ -1331,9 +1422,9 @@ fn a_variable_read_ahead_whose_declaration_the_lowering_refuses_is_one_error() {
         shapes(&typed_ast, "main"),
         [
             "let g = empty",
+            "g = body",
             "expression",
             "let x = value",
-            "g = body",
             "return"
         ]
     );
@@ -1383,18 +1474,30 @@ fn a_read_before_the_declaration_in_its_own_frame_is_no_closures() {
 }
 
 #[test]
-fn a_nested_function_waits_for_no_local_of_a_block_around_its_own() {
+fn a_nested_function_reads_a_later_local_of_a_block_around_its_own() {
     // `f`, of the inner block, reads `late`, which the block around
-    // declares after it: `f` is created when its own block starts, so its
-    // read is a closure's use of a local declared after it, refused; it
-    // does not wait for a statement of its own block.
+    // declares after it: `f` is created when its own block starts, and
+    // reads `late` by its name (CD-014, INT-040).
+    let typed_ast = lowered(
+        "function main(): number { let r = 0; { function f(): number { return late; } const pad = 1; r = pad; } const late = 2; return r + late; }",
+    );
+    assert_eq!(local_uses(&typed_ast, "late").len(), 2);
+    let inner = body_of(&typed_ast, "main")
+        .iter()
+        .find_map(|id| match stmt(&typed_ast, *id) {
+            TypedStmtKind::Block(statements) => Some(statements.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let inner: Vec<String> = inner.iter().map(|id| shape(&typed_ast, *id)).collect();
     assert_eq!(
-        messages(
-            "function main(): number { let r = 0; { function f(): number { return late; } const pad = 1; r = pad; } const late = 2; return r + late; }"
-        ),
-        [not_lowered(
-            "a use of `late` in a closure created before its declaration"
-        )]
+        inner,
+        [
+            "let f = empty",
+            "f = body",
+            "const pad = value",
+            "r = value"
+        ]
     );
 }
 
@@ -1565,10 +1668,10 @@ fn a_nested_function_an_error_covers_is_searched_header_and_body() {
 }
 
 #[test]
-fn one_statement_of_many_locals_that_many_functions_wait_for_is_linear() {
-    // A `let` of many declarators, each waited for by a function of its
-    // own, and a chain of functions that each name the next, the last
-    // reading the last local.
+fn many_functions_that_read_later_locals_and_enums_are_linear() {
+    // A `let` of many declarators, each read by a function of its own,
+    // and a chain of functions that each name the next, the last reading
+    // the last local: each is created when the block starts.
     let count = 16_000;
     let mut source = String::from("function main(): number {\n");
     for index in 0..count {
@@ -1605,9 +1708,48 @@ fn one_statement_of_many_locals_that_many_functions_wait_for_is_linear() {
         started.elapsed()
     );
     assert_eq!(typed_ast.nested_function_names.len(), 2 * count + 1);
-    // The chain is created after the last local, in declaration order.
     let body = shapes(&typed_ast, "main");
     assert_eq!(body.len(), 2 * (2 * count + 1) + count + 1);
+    assert!(assigned_at_start(&body));
+    // Many enums, each read by a function of its own, and a chain of
+    // functions that each name the next, the last reading the last enum:
+    // the chain is created after the last enum, in declaration order.
+    let count = 2_000;
+    let mut source = String::from("function main(): number {\n");
+    for index in 0..count {
+        writeln!(
+            source,
+            "  function n{index}(): number {{ return E{index}.A; }}"
+        )
+        .unwrap();
+    }
+    for index in 0..count {
+        writeln!(
+            source,
+            "  function c{index}(): number {{ return c{}(); }}",
+            index + 1
+        )
+        .unwrap();
+    }
+    writeln!(
+        source,
+        "  function c{count}(): number {{ return E{}.A; }}",
+        count - 1
+    )
+    .unwrap();
+    for index in 0..count {
+        writeln!(source, "  enum E{index} {{ A = {index} }}").unwrap();
+    }
+    source.push_str("  return n0() + c0();\n}\n");
+    let started = std::time::Instant::now();
+    let typed_ast = lowered(&source);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
+    let body = shapes(&typed_ast, "main");
+    assert_eq!(body.len(), 2 * (2 * count + 1) + 1);
     assert_eq!(body[body.len() - 2], format!("c{count} = body"));
     assert_eq!(body[body.len() - 3], format!("c{} = body", count - 1));
 }
@@ -1883,14 +2025,14 @@ fn a_pattern_with_a_hole_and_a_statement_that_declares_nothing_are_no_failure() 
 
 #[test]
 fn a_nested_function_waits_for_the_last_of_what_it_needs_by_its_place() {
-    // `h` names `f` and `g`: it waits for `b`, the later declarator, so
-    // its use in `b`'s own initializer is refused.
+    // `h` names `f` and `g`: it waits for `Two`, the later enum, so its
+    // use between the two is refused.
     assert_eq!(
         messages(
-            "function main(): number { function f(): number { return a; } function g(): number { return b; } function h(): number { return f() + g(); } const a = 1, b: number = h(); return b; }"
+            "function main(): number { function f(): number { return One.A; } function g(): number { return Two.A; } function h(): number { return f() + g(); } enum One { A = 1 } const b: number = h(); enum Two { A = 2 } return b; }"
         ),
         [not_lowered(
-            "a use of `h` before `b`, which it needs, is declared"
+            "a use of `h` before `Two`, which it needs, is declared"
         )]
     );
     // `f` reads `x` and, after it, the enum `E`: it waits for `E`.
@@ -1901,6 +2043,21 @@ fn a_nested_function_waits_for_the_last_of_what_it_needs_by_its_place() {
         [not_lowered(
             "a use of `f` before `E`, which it needs, is declared"
         )]
+    );
+    // `f` reads `E` and a local declared after it: it waits for `E`
+    // alone, and reads the local by its name.
+    let typed_ast = lowered(
+        "function main(): number { function f(): number { return E.A + x; } enum E { A = 2 } const r = f(); const x = 1; return r + x; }",
+    );
+    assert_eq!(
+        shapes(&typed_ast, "main"),
+        [
+            "let f = empty",
+            "f = body",
+            "const r = value",
+            "const x = value",
+            "return"
+        ]
     );
 }
 
@@ -1929,20 +2086,22 @@ fn a_refusal_of_a_closures_type_is_at_the_part_that_has_it() {
 }
 
 #[test]
-fn the_notes_read_an_initializer_through_its_parentheses() {
-    let note = |source: &str| {
-        let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
-        assert_eq!(diagnostics.len(), 1, "{source}\n{diagnostics:#?}");
-        diagnostics[0].notes[0].1.clone()
-    };
-    assert!(
-        note("function main(): number { let k = ((n: number): number => n ? k(n - 1) : 0); return k(2); }")
-            .ends_with("if `k` is never assigned again, write it as a function declaration, which can use its own name; otherwise declare `k` with a first value before this statement, and assign this closure to it after")
-    );
-    assert!(
-        note("function main(): number { function f(): number { return v(); } const v = ((): number => f()); return f(); }")
-            .ends_with("this closure is the value of `v`; write `v` as a function declaration, which is created with `f`")
-    );
+fn a_closure_in_parentheses_reads_a_later_local_by_its_name() {
+    // A `let` closure that calls itself and a `const` closure that calls a
+    // nested function, each in parentheses (CD-014).
+    for (source, name) in [
+        (
+            "function main(): number { let k = ((n: number): number => n ? k(n - 1) : 0); return k(2); }",
+            "k",
+        ),
+        (
+            "function main(): number { function f(): number { return v(); } const v = ((): number => f()); return f(); }",
+            "v",
+        ),
+    ] {
+        let typed_ast = lowered(source);
+        assert!(!local_uses(&typed_ast, name).is_empty(), "{source}");
+    }
 }
 
 #[test]
@@ -2122,8 +2281,8 @@ fn at_text(source: &str) -> Vec<(String, String)> {
 fn a_type_and_a_variable_of_one_name_keep_the_variable_pending() {
     // An interface or an alias and a `let` or `const` of one name are one
     // symbol: the type's declaration does not declare the variable, which
-    // a closure before it still reads by its name (a global) or is
-    // refused for (a local, INT-040).
+    // a closure before it still reads by its name, a global or a local
+    // (CD-014).
     for source in [
         "interface Config { n: number }\nconst read = (): number => Config.n;\nconst Config = { n: 1 };\nfunction main(): number { return read(); }",
         "type Status = \"on\" | \"off\";\nconst first = (): Status => Status.initial;\nconst Status: { initial: Status } = { initial: \"on\" };\nfunction main(): string { return first(); }",
@@ -2131,14 +2290,10 @@ fn a_type_and_a_variable_of_one_name_keep_the_variable_pending() {
     ] {
         lowered(source);
     }
-    assert_eq!(
-        messages(
-            "function main(): number { interface Box { n: number } const get = (): number => Box.n; const Box = { n: 4 }; return get(); }"
-        ),
-        [not_lowered(
-            "a use of `Box` in a closure created before its declaration"
-        )]
+    let typed_ast = lowered(
+        "function main(): number { interface Box { n: number } const get = (): number => Box.n; const Box = { n: 4 }; return get(); }",
     );
+    assert_eq!(local_uses(&typed_ast, "Box").len(), 1);
 }
 
 #[test]
@@ -2197,18 +2352,15 @@ fn an_enum_read_in_the_frame_of_a_closure_that_declares_it_is_no_closures() {
 }
 
 #[test]
-fn a_waiting_functions_use_in_the_value_of_a_let_that_is_no_closure() {
-    let (_, diagnostics) = typecheck_to_typed_ast(
+fn a_functions_use_in_the_value_of_a_local_it_reads_is_of_the_function() {
+    // The call runs before `x` is declared: the back end's `ReferenceError`
+    // (parity 400), no refusal.
+    let typed_ast = lowered(
         "function main(): number { function f(): number { return x; } let x: number = f(); return x; }",
-        FILE,
     );
-    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
-    assert!(
-        diagnostics[0].notes[0]
-            .1
-            .ends_with("this statement declares `x`; use `f` after it"),
-        "{:#?}",
-        diagnostics[0].notes
+    assert_eq!(
+        shapes(&typed_ast, "main"),
+        ["let f = empty", "f = body", "let x = value", "return"]
     );
 }
 
@@ -2238,12 +2390,6 @@ fn each_refusal_of_closures_is_at_the_construct_it_names() {
         )
     };
     for (source, text, construct) in [
-        // A closure's use of a local declared after it: at the use.
-        (
-            "function main(): number { const g = (): number => x + 1; const x = 1; return g(); }".to_string(),
-            "x",
-            "a use of `x` in a closure created before its declaration",
-        ),
         // An enum's member read in a closure before the enum: the read.
         (
             "const f = (): number => E.A; enum E { A = 1 } function main(): number { return f(); }".to_string(),
@@ -2252,9 +2398,9 @@ fn each_refusal_of_closures_is_at_the_construct_it_names() {
         ),
         // A waiting function's name: at the name.
         (
-            "function main(): number { function f(): number { return x; } const y = f() + 1; const x = 1; return y; }".to_string(),
+            "function main(): number { function f(): number { return E.A; } const y = f() + 1; enum E { A = 1 } return y; }".to_string(),
             "f",
-            "a use of `f` before `x`, which it needs, is declared",
+            "a use of `f` before `E`, which it needs, is declared",
         ),
         // A spread argument of a call of a value: the spread (INT-044).
         (
@@ -2357,7 +2503,8 @@ fn closures_and_variables_read_ahead_stand_in_the_order_of_their_declarations() 
             "return"
         ]
     );
-    // The closures a refused statement's declarators release.
+    // The closures of functions that read a refused statement's
+    // declarators.
     let (typed_ast, _) = typecheck_to_typed_ast(
         "function main(): number { function f(): number { return a; } function g(): number { return b; } let a = 1, b = 2, c = ({ x }: { x: number }): number => 1; return f() + g(); }",
         FILE,
@@ -2466,10 +2613,10 @@ fn a_limit_a_closure_meets_is_reported_where_it_is_met() {
 
 #[test]
 fn a_function_of_an_inner_block_waits_with_the_functions_of_its_own_block() {
-    // `b` names `d`, both of `a`'s block: `b` waits for `y` with `d`,
-    // while `a`, of the block around, is being lowered.
+    // `b` names `d`, both of `a`'s block: `b` waits for the enum `Y` with
+    // `d`, while `a`, of the block around, is being lowered.
     let typed_ast = lowered(
-        "function main(): number { function a(): number { function b(): number { return d(); } function d(): number { return y; } const y = 1; return b(); } return a(); }",
+        "function main(): number { function a(): number { function b(): number { return d(); } function d(): number { return Y.A; } const y = 1; enum Y { A = 1 } return b() + y; } return a(); }",
     );
     let inner = body_of(&typed_ast, "main")
         .iter()
@@ -2505,15 +2652,14 @@ fn a_function_of_an_inner_block_waits_with_the_functions_of_its_own_block() {
 
 #[test]
 fn a_closure_argument_of_a_call_that_matched_is_walked() {
-    // The call matched its signature (the errors are its operands'): the
-    // closure's use of a local declared after it is still reported.
+    // The call matched its signature (the errors are its operands'): what
+    // the walk of the closure refuses is still reported, a read of a name
+    // of the global scope the lowering does not take.
     let found = messages(
-        "function apply2(n: number, f: () => number): number { return f() + n; }\nfunction main(): number {\n  const v: number = wrong2 + apply2(wrong, (): number => later);\n  const later = 1;\n  return v;\n}",
+        "function apply2(n: number, f: () => number): number { return f() + n; }\nfunction main(): number {\n  const v: number = wrong2 + apply2(wrong, (): number => [parseInt].length);\n  return v;\n}",
     );
     assert!(
-        found.contains(&not_lowered(
-            "a use of `later` in a closure created before its declaration"
-        )),
+        found.contains(&not_lowered("the reference to `parseInt`")),
         "{found:#?}"
     );
 }
@@ -2613,5 +2759,50 @@ fn a_closures_read_before_a_statement_body_declaration_is_that_errors() {
             [not_lowered(refused)],
             "{statement}"
         );
+    }
+}
+
+#[test]
+fn the_tables_are_the_same_in_any_order_of_forward_captures() {
+    // The locals read ahead each have their runtime tests and shapes,
+    // built from the set of the script's types: the order of the
+    // functions that read them decides none (CD-014, INT-040).
+    let statements = [
+        "function a(): number {\n  const g = (): number => xs.length;\n  const xs: number[] = [1];\n  return g();\n}\n",
+        "function b(): string {\n  const g = (): string => (typeof u === \"string\" ? u : String(u));\n  const u: string | bigint = 1n;\n  return g();\n}\n",
+        "function c(): number {\n  function h(): number {\n    return t[0];\n  }\n  const t: [number, string] = [1, \"a\"];\n  return h();\n}\n",
+        "function d(): number {\n  const g = (): number => o.v;\n  const o: { v: number; w: boolean[] } = { v: 1, w: [] };\n  return g();\n}\n",
+        "function e(): boolean {\n  let f = (n: number): boolean => (n <= 0 ? typeof s === \"number\" : f(n - 1));\n  const s: number | string[] = [\"a\"];\n  return f(1);\n}\n",
+    ];
+    let tables = |order: &[usize]| {
+        let body: String = order.iter().map(|index| statements[*index]).collect();
+        let typed_ast = lowered(&body);
+        (typed_ast.runtime_type_tests, typed_ast.shapes.len())
+    };
+    let first = tables(&[0, 1, 2, 3, 4]);
+    for order in [[4, 3, 2, 1, 0], [1, 0, 4, 3, 2], [2, 4, 0, 3, 1]] {
+        assert_eq!(tables(&order), first, "{order:?}");
+    }
+}
+
+#[test]
+fn a_forward_capture_in_a_program_with_errors_adds_no_error_of_the_lowerings() {
+    // The checker's errors alone (INT-026): in the local's value, in the
+    // closure, and in a nested function that reads the local.
+    for (source, error) in [
+        (
+            "function main(): number { const g = (): number => x; const x: number = \"s\"; return g(); }",
+            "Type 'string' is not assignable to type 'number'.",
+        ),
+        (
+            "function main(): number { const g = (): number => x + missing; const x = 1; return g(); }",
+            "Cannot find name 'missing'.",
+        ),
+        (
+            "function main(): number { function f(): number { return x.nope; } const x = { a: 1 }; return f(); }",
+            "Property 'nope' does not exist on type '{ a: number; }'.",
+        ),
+    ] {
+        assert_eq!(messages(source), [error], "{source}");
     }
 }
