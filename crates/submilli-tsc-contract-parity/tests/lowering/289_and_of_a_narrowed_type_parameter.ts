@@ -1,8 +1,9 @@
 // result: 0
 // The `&&` of a value of a type parameter that `typeof` narrowed to
-// `boolean`, and a string (found by INT-032's differential fuzz): of
-// TypeScript's type `(T & false) | string`, the left operand when it is
-// falsy, else the right one.
+// `boolean`, and a string (found by INT-032's differential fuzz): the left
+// operand when it is falsy, else the right one. The pin types it `string`,
+// leaving `T & false` out (row `and-falsy-operand`); `String(…)` reads the
+// value. The back end's module did not load until `fe70ef28` (SUB-2363).
 function f<T>(a: T, b: string): string {
   if (typeof a === "boolean") {
     const v = a && b;

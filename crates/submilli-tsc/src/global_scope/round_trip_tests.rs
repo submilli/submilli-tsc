@@ -19,6 +19,7 @@ use submilli_front_end::types::LiteralF64;
 use submilli_front_end::{
     ClassExtends, GenericParameters, IndexSignature, MangledName, MethodSig, ObjectField, Package,
     PackageDeclaration, Param, PropertySig, TupleType, Type, TypeKind, TypePredicate, ValueKind,
+    Visibility,
 };
 
 use super::{Entry, GlobalScope, RuntimeDeclarations, Symbol, path_of};
@@ -655,6 +656,18 @@ fn has_readonly(ast: &Ast, node: Node) -> bool {
     has_modifier(ast, node, SyntaxKind::ReadonlyKeyword)
 }
 
+/// The visibility a class member's modifiers write (`private`,
+/// `protected`, or neither).
+fn modifier_visibility(ast: &Ast, node: Node) -> Visibility {
+    if has_modifier(ast, node, SyntaxKind::PrivateKeyword) {
+        Visibility::Private
+    } else if has_modifier(ast, node, SyntaxKind::ProtectedKeyword) {
+        Visibility::Protected
+    } else {
+        Visibility::Public
+    }
+}
+
 fn has_modifier(ast: &Ast, node: Node, kind: SyntaxKind) -> bool {
     node.modifiers(ast)
         .nodes(ast)
@@ -865,6 +878,12 @@ impl<A: Normalize, B: Normalize, C: Normalize, D: Normalize> Normalize for (A, B
 }
 
 impl Normalize for bool {
+    fn normalize(&self) -> Self {
+        *self
+    }
+}
+
+impl Normalize for Visibility {
     fn normalize(&self) -> Self {
         *self
     }
@@ -1197,21 +1216,21 @@ fn round_trip_entry(
                 let mut lowered_static_fields = BTreeMap::new();
                 let mut lowered_methods = BTreeMap::new();
                 let mut lowered_constructor = None;
-                let mut lowered_accessors: Vec<(String, &str, Type, bool)> = Vec::new();
+                let mut lowered_accessors: Vec<(String, &str, Type, Visibility)> = Vec::new();
                 for member in declaration.members(ast).iter() {
                     let name = || text_of_name(ast, member);
-                    let private = has_modifier(ast, member, SyntaxKind::PrivateKeyword);
+                    let visibility = modifier_visibility(ast, member);
                     let is_static = has_modifier(ast, member, SyntaxKind::StaticKeyword);
                     match member.kind(ast) {
                         SyntaxKind::Constructor => {
                             let (_, params, _, _) = lowerer.signature(member);
-                            lowered_constructor = Some((params, private));
+                            lowered_constructor = Some((params, visibility));
                         }
                         SyntaxKind::PropertyDeclaration => {
                             let ty = lowerer.type_of_node(member.type_(ast));
                             let field = (
                                 ty,
-                                private,
+                                visibility,
                                 has_readonly(ast, member),
                                 member.question_token(ast).is_some(),
                             );
@@ -1226,32 +1245,33 @@ fn round_trip_entry(
                             if !is_static && member.question_token(ast).is_some() =>
                         {
                             let ty = lowerer.function_type(member);
-                            lowered_fields.insert(name(), (ty, private, false, true));
+                            lowered_fields.insert(name(), (ty, visibility, false, true));
                         }
+                        // An overloaded method's first signature is its
+                        // `MethodSig`'s own (the overloads follow it).
                         SyntaxKind::MethodDeclaration => {
                             let sig = lowerer.signature(member);
-                            if is_static {
-                                lowered_statics.insert(name(), (private, sig));
+                            let table = if is_static {
+                                &mut lowered_statics
                             } else {
-                                lowered_methods.insert(name(), (private, sig));
-                            }
+                                &mut lowered_methods
+                            };
+                            table.entry(name()).or_insert((visibility, sig));
                         }
                         SyntaxKind::GetAccessor => {
                             let ty = lowerer.type_of_node(member.type_(ast));
-                            lowered_accessors.push((name(), "get", ty, private));
+                            lowered_accessors.push((name(), "get", ty, visibility));
                         }
                         SyntaxKind::SetAccessor => {
                             let parameter = member.parameters(ast).iter().next().expect("a value");
                             let ty = lowerer.type_of_node(parameter.type_(ast));
-                            lowered_accessors.push((name(), "set", ty, private));
+                            lowered_accessors.push((name(), "set", ty, visibility));
                         }
                         other => problems.push(format!("{label}: unexpected member {other:?}")),
                     }
                 }
-                let expected_constructor = Some((
-                    expected_params(constructor),
-                    !constructor_visibility.is_public(),
-                ));
+                let expected_constructor =
+                    Some((expected_params(constructor), *constructor_visibility));
                 compare(
                     problems,
                     label,
@@ -1259,29 +1279,22 @@ fn round_trip_entry(
                     &lowered_constructor,
                     &expected_constructor,
                 );
-                let expected_fields: BTreeMap<String, (Type, bool, bool, bool)> = fields
+                let expected_fields: BTreeMap<String, (Type, Visibility, bool, bool)> = fields
                     .iter()
                     .filter(|(name, _)| !accessor_names.contains(&name.as_str()))
                     .map(|(name, sig)| {
                         (
                             name.clone(),
-                            (
-                                sig.ty.clone(),
-                                !sig.visibility.is_public(),
-                                sig.readonly,
-                                sig.optional,
-                            ),
+                            (sig.ty.clone(), sig.visibility, sig.readonly, sig.optional),
                         )
                     })
                     .collect();
                 compare(problems, label, "fields", &lowered_fields, &expected_fields);
                 let visibility = |table: &BTreeMap<String, submilli_front_end::Visibility>,
                                   name: &str| {
-                    table
-                        .get(name)
-                        .is_some_and(|visibility| !visibility.is_public())
+                    table.get(name).copied().unwrap_or_default()
                 };
-                let expected_methods: BTreeMap<String, (bool, Lowered)> = methods
+                let expected_methods: BTreeMap<String, (Visibility, Lowered)> = methods
                     .iter()
                     .map(|(name, sig)| {
                         (
@@ -1297,7 +1310,7 @@ fn round_trip_entry(
                     &lowered_methods,
                     &expected_methods,
                 );
-                let expected_statics: BTreeMap<String, (bool, Lowered)> = statics
+                let expected_statics: BTreeMap<String, (Visibility, Lowered)> = statics
                     .iter()
                     .map(|(name, sig)| {
                         (
@@ -1313,18 +1326,13 @@ fn round_trip_entry(
                     &lowered_statics,
                     &expected_statics,
                 );
-                let expected_static_fields: BTreeMap<String, (Type, bool, bool, bool)> =
+                let expected_static_fields: BTreeMap<String, (Type, Visibility, bool, bool)> =
                     static_fields
                         .iter()
                         .map(|(name, sig)| {
                             (
                                 name.clone(),
-                                (
-                                    sig.ty.clone(),
-                                    !sig.visibility.is_public(),
-                                    sig.readonly,
-                                    sig.optional,
-                                ),
+                                (sig.ty.clone(), sig.visibility, sig.readonly, sig.optional),
                             )
                         })
                         .collect();
@@ -1352,7 +1360,7 @@ fn round_trip_entry(
                     });
                 compare(problems, label, "extends", &lowered_extends, extends);
                 // An accessor's visibility is its property's.
-                let mut expected_accessors: Vec<(String, &str, Type, bool)> = accessors
+                let mut expected_accessors: Vec<(String, &str, Type, Visibility)> = accessors
                     .iter()
                     .map(|accessor| {
                         let (name, kind, ty) = match accessor {
@@ -1363,21 +1371,22 @@ fn round_trip_entry(
                                 (name, "set", param.ty.clone())
                             }
                         };
-                        let private = fields
+                        let visibility = fields
                             .get(name)
-                            .is_some_and(|field| !field.visibility.is_public());
-                        (name.clone(), kind, ty, private)
+                            .map_or(Visibility::Public, |field| field.visibility);
+                        (name.clone(), kind, ty, visibility)
                     })
                     .collect();
                 expected_accessors.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
                 lowered_accessors.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
-                let summary = |list: &[(String, &str, Type, bool)]| -> Vec<(String, Type, bool)> {
-                    list.iter()
-                        .map(|(name, kind, ty, private)| {
-                            (format!("{kind} {name}"), ty.clone(), *private)
-                        })
-                        .collect()
-                };
+                let summary =
+                    |list: &[(String, &str, Type, Visibility)]| -> Vec<(String, Type, Visibility)> {
+                        list.iter()
+                            .map(|(name, kind, ty, visibility)| {
+                                (format!("{kind} {name}"), ty.clone(), *visibility)
+                            })
+                            .collect()
+                    };
                 compare(
                     problems,
                     label,
@@ -1519,8 +1528,9 @@ fn round_trip_with(
 /// `b13b1727` none, `aa40a204` the module `submilli:cost` (SUB-2205), and
 /// `3f7ba121` the utility alias `FlatArray` (SUB-2203) and the prelude's
 /// `Function` and `JSON` (SUB-2202), which the global scope holds hidden
-/// (the internal file declares the global ones).
-const RUNTIME_ENTRIES: usize = 283;
+/// (the internal file declares the global ones); `00c48549` none, and
+/// `fe70ef28` the interface `submilli:llm#Prompt`.
+const RUNTIME_ENTRIES: usize = 284;
 
 /// The entries of the alias namespaces the kitchen package's aliases add
 /// (`Keys`, bounded, among them).
@@ -1549,14 +1559,13 @@ fn every_prelude_and_stdlib_declaration_round_trips_through_the_checker() {
 /// literal, literal types, `never` and `object`, optional and read-only
 /// tuples, a function type with a predicate and a rest parameter, objects
 /// with a method field and with mapped and signature indexes, a class with
-/// a transitive parent, private, static, optional-method and accessor
-/// members, a type of another module, a value named by a reserved word, a
+/// a transitive parent, private, protected (CD-006), static,
+/// optional-method and accessor members, a type of another module, a value named by a reserved word, a
 /// namespace, and a type that shadows a global it also names.
 fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
     use submilli_front_end::types::EnumMember;
     use submilli_front_end::{
         AccessorSig, Dispatch, FieldSig, FileId, NamespaceSymbol, Span, TypeSymbol, ValueSymbol,
-        Visibility,
     };
     const KITCHEN: &str = "@acme/kitchen";
     const BASE: &str = "@acme/base";
@@ -2032,17 +2041,34 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
                         "label".to_string(),
                         field(Type::String, Visibility::Private, false, false, false),
                     ),
+                    (
+                        "shared".to_string(),
+                        field(Type::Number, Visibility::Protected, false, false, false),
+                    ),
+                    (
+                        "size".to_string(),
+                        field(Type::Number, Visibility::Protected, false, false, false),
+                    ),
                 ]),
                 narrowing_checks: BTreeMap::new(),
-                methods: BTreeMap::from([(
-                    "run".to_string(),
-                    method(
-                        Vec::new(),
-                        vec![optional("times", Type::Number)],
-                        Type::Void,
+                methods: BTreeMap::from([
+                    (
+                        "run".to_string(),
+                        method(
+                            Vec::new(),
+                            vec![optional("times", Type::Number)],
+                            Type::Void,
+                        ),
                     ),
-                )]),
-                method_visibility: BTreeMap::from([("run".to_string(), Visibility::Private)]),
+                    (
+                        "reset".to_string(),
+                        method(Vec::new(), Vec::new(), Type::Void),
+                    ),
+                ]),
+                method_visibility: BTreeMap::from([
+                    ("run".to_string(), Visibility::Private),
+                    ("reset".to_string(), Visibility::Protected),
+                ]),
                 accessors: vec![
                     AccessorSig::Getter {
                         name: "label".to_string(),
@@ -2051,6 +2077,10 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
                     AccessorSig::Setter {
                         name: "label".to_string(),
                         param: Param::new("label", Type::String),
+                    },
+                    AccessorSig::Getter {
+                        name: "size".to_string(),
+                        ret_ty: Type::Number,
                     },
                 ],
                 constructor: vec![Param::new("value", widget_t)],
@@ -2064,11 +2094,50 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
                     ),
                 )]),
                 static_visibility: BTreeMap::new(),
-                static_fields: BTreeMap::from([(
-                    "count".to_string(),
-                    field(Type::Number, Visibility::Public, true, false, false),
-                )]),
+                static_fields: BTreeMap::from([
+                    (
+                        "count".to_string(),
+                        field(Type::Number, Visibility::Public, true, false, false),
+                    ),
+                    (
+                        "made".to_string(),
+                        field(Type::Number, Visibility::Protected, false, false, false),
+                    ),
+                ]),
                 extends: Some(ClassExtends::plain(mangled(BASE, "Base"))),
+                implements: Vec::new(),
+                doc: None,
+            },
+        },
+    );
+    // A protected constructor, and a protected static method with an
+    // overload, each signature of it `protected static` (CD-006).
+    let mut unit = method(Vec::new(), Vec::new(), Type::Number);
+    unit.overloads.push(submilli_front_end::MethodOverload {
+        generics: GenericParameters::default(),
+        params: vec![Param::new("scale", Type::Number)],
+        ret: Type::Number,
+        predicate: None,
+    });
+    kitchen.types.insert(
+        "Guarded".to_string(),
+        TypeSymbol {
+            name: "Guarded".to_string(),
+            mangled_name: mangled(KITCHEN, "Guarded"),
+            declaration_span: span,
+            kind: TypeKind::Class {
+                generics: GenericParameters::default(),
+                fields: BTreeMap::new(),
+                narrowing_checks: BTreeMap::new(),
+                methods: BTreeMap::new(),
+                method_visibility: BTreeMap::new(),
+                accessors: Vec::new(),
+                constructor: vec![Param::new("size", Type::Number)],
+                constructor_visibility: Visibility::Protected,
+                statics: BTreeMap::from([("unit".to_string(), unit)]),
+                static_visibility: BTreeMap::from([("unit".to_string(), Visibility::Protected)]),
+                static_fields: BTreeMap::new(),
+                extends: None,
                 implements: Vec::new(),
                 doc: None,
             },
@@ -2238,8 +2307,8 @@ fn every_form_of_a_callers_declaration_round_trips_through_the_checker() {
     let mut packages = runtime.packages();
     packages.push(&kitchen);
     let (count, problems) = round_trip_with(&packages, &[&base]);
-    // 18, and `pick`, `Keys` and `Ranked` (INT-012).
-    let kitchen_entries = 21;
+    // 18, `pick`, `Keys` and `Ranked` (INT-012), and `Guarded` (CD-006).
+    let kitchen_entries = 22;
     assert_eq!(
         count,
         RUNTIME_ENTRIES + kitchen_entries + ALIAS_NAMESPACE_ENTRIES,

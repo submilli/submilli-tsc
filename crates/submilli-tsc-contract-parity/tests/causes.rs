@@ -87,6 +87,18 @@ const NAMED: &[(&str, &[&str])] = &[
     // arrays at no array type; the script gives it `number[][]`: it runs
     // as JavaScript.)
     ("flat-static-type", &["355_array_flat.ts"]),
+    // (Their `a && b` of a type parameter's value that `typeof` narrowed
+    // to `boolean`, `number`, leaves `T & false`'s and `T & number`'s
+    // falsy values out of its type (the pin types it `string`, `boolean`);
+    // each converts it with `String(…)`, which reads the value: they run
+    // as JavaScript since the back end's fix at `fe70ef28`, SUB-2363.)
+    (
+        "and-falsy-operand",
+        &[
+            "289_and_of_a_narrowed_type_parameter.ts",
+            "299_and_of_a_number_narrowed_type_parameter.ts",
+        ],
+    ),
 ];
 
 fn name_of(path: &Path) -> String {

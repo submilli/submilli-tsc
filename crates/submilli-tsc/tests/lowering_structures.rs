@@ -1179,18 +1179,14 @@ fn a_literal_key_that_names_a_number_is_its_index_in_a_path() {
 }
 
 #[test]
-fn a_new_of_a_value_of_a_union_type_is_refused() {
-    // The value's own constructor is the run time's, which no node of the
-    // contract constructs by (CD-015, INT-043; `lowering_value_calls.rs`).
+fn a_new_of_a_value_of_a_union_type_lowers() {
+    // The value's own constructor constructs it, through `Object`'s
+    // construct signature (CD-015, INT-043; `lowering_value_calls.rs`).
     let messages = messages(
         "function make(c: typeof TextEncoder | typeof TextDecoder): number { const v = new c(); return 0; }\n\
          function main(): number { return make(TextEncoder); }",
     );
-    assert_eq!(messages.len(), 1, "{messages:?}");
-    assert!(
-        messages[0].contains("a `new` of a value of the union type"),
-        "{messages:?}"
-    );
+    assert!(messages.is_empty(), "{messages:?}");
 }
 
 #[test]

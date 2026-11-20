@@ -1219,9 +1219,7 @@ impl<'d> Renderer<'d> {
                     self.extends_clause(out, &extends.parent, &extends.args, ctx)?;
                 }
                 out.push_str(" {\n");
-                if !constructor_visibility.is_public() {
-                    out.push_str("private ");
-                }
+                visibility(out, *constructor_visibility);
                 out.push_str("constructor");
                 self.parameters(out, constructor, ctx)?;
                 out.push_str(";\n");
@@ -1273,9 +1271,13 @@ impl<'d> Renderer<'d> {
                         }
                     }
                 }
+                // Each signature of an overloaded method carries the
+                // modifiers (TS2385 where they differ).
                 for (method, sig) in methods {
-                    visibility(out, visibility_of(method_visibility, method));
-                    self.member(out, &class_member_name(method), sig, ctx)?;
+                    let mut written = String::new();
+                    visibility(&mut written, visibility_of(method_visibility, method));
+                    written.push_str(&class_member_name(method));
+                    self.member(out, &written, sig, ctx)?;
                 }
                 // A static member has no instance, so no class type
                 // parameter: one it names is unbound (`unknown`). The names
@@ -1307,10 +1309,14 @@ impl<'d> Renderer<'d> {
             let member = class_member_name(field);
             self.property(out, &member, sig.readonly, sig.optional, &sig.ty, ctx)?;
         }
+        // Each signature of an overloaded static method is `static` (and
+        // carries its visibility).
         for (method, sig) in statics {
-            visibility(out, visibility_of(static_visibility, method));
-            out.push_str("static ");
-            self.member(out, &class_member_name(method), sig, ctx)?;
+            let mut written = String::new();
+            visibility(&mut written, visibility_of(static_visibility, method));
+            written.push_str("static ");
+            written.push_str(&class_member_name(method));
+            self.member(out, &written, sig, ctx)?;
         }
         Ok(())
     }
@@ -3626,10 +3632,15 @@ fn generic_names(out: &mut String, generics: &[String]) {
     }
 }
 
+/// A class member's modifier, TypeScript's for its visibility: a
+/// `protected` member (CD-006, at the pin since `fe70ef28`) stays reachable
+/// from a subclass, a `private` one only inside its class.
 fn visibility(out: &mut String, visibility: Visibility) {
-    if !visibility.is_public() {
-        out.push_str("private ");
-    }
+    out.push_str(match visibility {
+        Visibility::Public => "",
+        Visibility::Private => "private ",
+        Visibility::Protected => "protected ",
+    });
 }
 
 fn visibility_of(table: &BTreeMap<String, Visibility>, name: &str) -> Visibility {

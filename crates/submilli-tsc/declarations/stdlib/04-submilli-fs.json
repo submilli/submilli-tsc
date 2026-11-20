@@ -789,7 +789,7 @@
             "span": {
               "file": 4294967294,
               "start": 0,
-              "end": 288
+              "end": 297
             },
             "summary": "Returns `true` when the directory at `path` has no entries, or the file at `path` has zero bytes. Throws when `path` does not exist — call `exists(path)` first if it may not.",
             "params": [
@@ -850,13 +850,12 @@
                       "end": 282
                     },
                     "kind": {
-                      "Parameter": {
-                        "param": "recursive",
-                        "path": [],
+                      "Type": {
+                        "name": "boolean",
                         "span": {
                           "file": 4294967294,
-                          "start": 273,
-                          "end": 282
+                          "start": 284,
+                          "end": 291
                         }
                       }
                     }
@@ -1042,7 +1041,7 @@
             "span": {
               "file": 4294967294,
               "start": 0,
-              "end": 1250
+              "end": 1259
             },
             "summary": "List the children of the directory at `path` as a constant-memory iterator of `DirEntry`. `options.recursive=true` walks descendants as well; `options.recursive=false` yields only direct children. Order: a directory is always yielded before its contents, and a directory's whole subtree is yielded as one consecutive run — no entry from outside a subtree is interleaved into it. Down to 32 levels of nesting that is exactly depth-first (matching `find` / `os.walk`); deeper than that the walk runs out of directory handles and a subdirectory's contents follow the rest of its parent's entries instead of coming directly after it, so don't depend on strict depth-first order past that depth. Siblings come in whatever order the filesystem reports — not sorted. Symlinks surface as `kind=\"symlink\"` and are not followed. A recursive walk is best-effort: a subdirectory it cannot read — or, past a fixed ceiling on how many postponed descents one walk holds, cannot afford to remember — is skipped and the walk continues, so a listing is not proof that a path is absent.",
             "params": [
@@ -1117,13 +1116,12 @@
                       "end": 1244
                     },
                     "kind": {
-                      "Parameter": {
-                        "param": "recursive",
-                        "path": [],
+                      "Type": {
+                        "name": "boolean",
                         "span": {
                           "file": 4294967294,
-                          "start": 1235,
-                          "end": 1244
+                          "start": 1246,
+                          "end": 1253
                         }
                       }
                     }
@@ -1224,7 +1222,7 @@
             "span": {
               "file": 4294967294,
               "start": 0,
-              "end": 429
+              "end": 438
             },
             "summary": "Create the directory at `path`. `options.recursive=true` creates intermediate directories (like `mkdir -p`); `options.recursive=false` throws when the parent is missing or the target already exists. Pass `{ recursive: true }` to recurse; omitted options default to false.",
             "params": [
@@ -1299,13 +1297,12 @@
                       "end": 423
                     },
                     "kind": {
-                      "Parameter": {
-                        "param": "recursive",
-                        "path": [],
+                      "Type": {
+                        "name": "boolean",
                         "span": {
                           "file": 4294967294,
-                          "start": 414,
-                          "end": 423
+                          "start": 425,
+                          "end": 432
                         }
                       }
                     }
@@ -1954,7 +1951,7 @@
             "span": {
               "file": 4294967294,
               "start": 0,
-              "end": 338
+              "end": 347
             },
             "summary": "Remove the entry at `path`. Files unconditionally; directories require `options.recursive=true` (matches `rm -rf`). Without the flag, a non-empty directory throws.",
             "params": [
@@ -2029,13 +2026,12 @@
                       "end": 332
                     },
                     "kind": {
-                      "Parameter": {
-                        "param": "recursive",
-                        "path": [],
+                      "Type": {
+                        "name": "boolean",
                         "span": {
                           "file": 4294967294,
-                          "start": 323,
-                          "end": 332
+                          "start": 334,
+                          "end": 341
                         }
                       }
                     }
@@ -2279,7 +2275,7 @@
             "span": {
               "file": 4294967294,
               "start": 0,
-              "end": 616
+              "end": 625
             },
             "summary": "Describe `path` in a few lines of text, for a program that needs to see what is there before deciding what to read. A directory lists its direct children — directories first, then by name — each with its kind, size and modification time, under a count line; an empty directory says `empty directory`. A file reports its size and modification time, and a missing path says `does not exist` rather than throwing. Shows at most 100 entries and counts the rest; iterate `list(path)` to visit all of them.",
             "params": [
@@ -2340,13 +2336,12 @@
                       "end": 610
                     },
                     "kind": {
-                      "Parameter": {
-                        "param": "recursive",
-                        "path": [],
+                      "Type": {
+                        "name": "boolean",
                         "span": {
                           "file": 4294967294,
-                          "start": 601,
-                          "end": 610
+                          "start": 612,
+                          "end": 619
                         }
                       }
                     }

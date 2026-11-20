@@ -2082,7 +2082,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   parity script `tests/lowering/223_in_inherited_member.ts`, in the
   ledger.
 
-## I-155 — Upstream note: writing a built-in array's method gives a module that does not load
+## I-155 — Upstream note: writing a built-in array's method is rejected (until `fe70ef28`, a module that does not load)
 
 - Program: `const xs = [1, 2]; xs.push = fake; return xs.push(3);` with
   `function fake(n: number): number { return 99; }` (found by INT-030's
@@ -2091,15 +2091,22 @@ fixes an entry removes it in the same change. IDs are never reused.
   `Array#push` after it, `MethodCall`).
 - JavaScript: `99`: the write gives `xs` an own property, which the call
   reads first.
-- The back end: the module does not load (`type mismatch: expected (ref
-  $type), found (ref $type)`); the write alone fails; `xs.toString = f`
-  too.
+- The back end: until `fe70ef28` the module did not load (`type mismatch:
+  expected (ref $type), found (ref $type)`); the write alone failed;
+  `xs.toString = f` too. Since `fe70ef28` (upstream #440, which names
+  SUB-2342) the engine's rules reject the write of any name but `length`
+  on an array or a tuple ("cannot assign to named property `push` on an
+  array", `typechecker/rules/array_writes.rs`): the second fix proposed
+  below, which still refuses a program TypeScript accepts and JavaScript
+  runs (INT-043's re-pin, D-309).
 - Proposed fix (a runtime change): an `AssignField` of a method's name on
   a built-in value stores an own property, which a `MethodCall` on such a
-  value calls where it has one; or a diagnostic instead of a module that
-  does not load.
-- Upstream issue: SUB-2342. Records: row `array-method-write` (§12); parity
-  script `tests/lowering/236_array_method_write.ts`, in the ledger.
+  value calls where it has one.
+- Upstream issue: SUB-2342 (to reopen if #440 closed it with the
+  rejection; INT-043's session had no Linear access to check). Records: row
+  `array-method-write` (§12); parity script
+  `tests/lowering/236_array_method_write.ts`, in the ledger with the
+  rejection.
 - A `Uint8Array`'s method written (`u.toString = f`) gives the same
   module that does not load (INT-030's review, round 6).
 
@@ -2220,22 +2227,6 @@ fixes an entry removes it in the same change. IDs are never reused.
   Upstream issue: SUB-2391 (filed 2026-11-18, related to SUB-2357).
   Records: the row above; parity script
   `tests/lowering/366_object_assign_onto_an_array.ts`, in the ledger.
-
-## I-162 — Upstream note: a write of a tuple's `length` gives a module that does not load
-
-- Program: `const t: [number, number?] = [5, 6]; t.length = 1; return
-  t.length;` (found by INT-030's review, round 11, 2026-11-16, through
-  upstream's back end at `3f7ba121`; our tree is `AssignField` of
-  `length` on the `Tuple` receiver, as an array's).
-- JavaScript: `1`.
-- The back end: the module does not load (`type mismatch: expected (ref
-  $type), found (ref $type)`); `emit_assign_field` takes `Array`'s host
-  setter only where `host_property_iface` names an interface, which maps
-  `Type::Array` but not `Type::Tuple`.
-- Proposed fix (a runtime change): `host_property_iface` maps a tuple
-  receiver to `Array`, as the read does (`Array#length`).
-- Upstream issue: SUB-2358. Records: row `tuple-length-write` (§12);
-  parity script `tests/lowering/256_tuple_length_write.ts`, in the ledger.
 
 ## I-163 — `Object`'s members of a primitive are TS2339 in `submilli` mode
 
@@ -2482,34 +2473,6 @@ INT-030.
   when it tells a recovery `any` from a written one, the lowering covers
   the reads of a recovery `any`. Pick up there.
 
-## I-178 — Upstream note: `&&` of a type parameter's value narrowed to `boolean`
-
-- Program: `function f<T>(a: T, b: string): string { if (typeof a ===
-  "boolean") { const v = a && b; return String(v); } return "none"; }`
-  with `f(false, "a")` (found by INT-032's differential fuzz, seed 4132,
-  2026-11-17, through upstream's back end at `3f7ba121`; the construct is
-  older than INT-032, which the fuzz's new structures form only moved the
-  seed onto).
-- JavaScript: `"false"` (and `"a"` for `f(true, "a")`).
-- The back end: the module does not load, `type mismatch: expected (ref
-  $type), found (ref $type)`. The tree: `Binary { op: And }` of TypeScript's
-  type `(T & false) | string`, its left operand the narrowed read of `a`
-  at `T & boolean`. A plain `boolean`, or a value narrowed to `number`
-  with a `number` right operand, runs.
-- Proposed fix (a runtime change): the `&&` of such operands boxes both
-  arms into the result's representation.
-- Upstream issue: SUB-2363. Records: row `and-narrowed-type-parameter`
-  (§12); parity script `tests/lowering/289_and_of_a_narrowed_type_parameter.ts`,
-  in the ledger.
-- Another form (INT-033's long fuzz run, seed 4133, 2026-11-17; the base
-  gives the same): a value narrowed to `number` with a `boolean` right
-  operand (`const k = a && (c === 3)`, TypeScript's `(T & number) |
-  boolean`) stops codegen with "value representation does not fit the
-  recorded slot"; JavaScript gives `"0"` for `f(0, 3)`. Commented on
-  SUB-2363; parity script
-  `tests/lowering/299_and_of_a_number_narrowed_type_parameter.ts`, in the
-  ledger.
-
 ## I-180 — Upstream note: a spread of an `Error`
 
 - Program: `function main(): number { const o = { ...new Error("m") };
@@ -2673,27 +2636,6 @@ INT-030.
 - Upstream issue: SUB-2374. Records: row `mixed-comparisons` (§12);
   parity script `tests/lowering/315_comparisons_of_other_values.ts`, in the
   ledger.
-
-## I-192 — Upstream note: a template typed as a template literal type
-
-- Programs: `function f(c: "a" | "", n: number): string { const k = c ||
-  `<${n}>`; return k; }`, and `const t: `k${number}` = `k${id(3)}``
-  (found by INT-020's differential fuzz, 2026-11-17, through upstream's
-  back end at `3f7ba121`; the base refused templates).
-- JavaScript: `<2>`, `k3`.
-- The tree: the template's concatenation (`Binary { Add }`) of TypeScript's
-  type of the template, the template literal type `` `<${number}>`
-  `` in a place of a literal union or of a template literal type.
-- The back end: codegen fails, "typechecker rejects `+` for TemplateLiteral
-  { … }": it takes `+` of a number's, a string's or a bigint's type only
-  (a string literal type, `` `k${3}` ``, widens to `string` and runs).
-- Proposed fix (a runtime change): codegen takes `+` of a string-shaped
-  type (a template literal type, a string mapping) as a string
-  concatenation.
-- Upstream issue: SUB-2378. Records: row `template-literal-concatenation`
-  (§12); parity script `tests/lowering/321_template_of_a_template_literal_type.ts`,
-  in the ledger. The fuzz generator's templates sit in `String(…)`, where
-  they have no literal context.
 
 ## I-194 — Upstream note: a host setter's value that an element read gave
 
@@ -3325,22 +3267,38 @@ INT-030.
   `tests/lowering/383_omitted_argument_through_a_function_type.ts` and
   `385_rest_closure_at_an_optional_type.ts`, in the ledger.
 
-## I-222 — Upstream note: a nested function's narrowed parameter read in an inner closure gives a module that does not load
+## I-223 — Upstream note: `String` of a host object gives `[object Object]`, not its tag
 
-- Program: `function main(): number { function union(x: number | string):
-  number { const h = (): number => (typeof x === "string" ? 6 : x); return
-  h(); } return union("a"); }`, and a nested function's defaulted or
-  optional parameter read so (found by INT-037's behavior review, round 1,
-  2026-11-19, through upstream's back end at `00c48549`; the base form,
-  the union, is INT-021's).
-- JavaScript: `6`.
-- The back end: `type mismatch: expected (ref null $type), found (ref
-  $type)`; the same body as a top-level function, as a `const` arrow
-  function, or reading a local copy runs.
-- Proposed fix (a runtime change): a narrowed read of a nested function's
-  parameter captured by an inner closure compiles as one of a `const`
-  arrow function's parameter does.
-- Upstream issue: SUB-2396 (filed 2026-11-19). Records: row
-  `nested-function-narrowed-capture` (§12); parity script
-  `tests/lowering/384_nested_function_parameter_in_a_closure.ts`, in the
-  ledger.
+- Program (found by INT-043 probing its parity script, 2026-11-20,
+  through upstream's back end at `fe70ef28`): `function main(): string {
+  return String(new TextEncoder()) + "|" + String(new TextDecoder()); }`,
+  and the same of a `new` of a `typeof TextEncoder | typeof TextDecoder`.
+- JavaScript: `[object TextEncoder]|[object TextDecoder]`:
+  `Object.prototype.toString` reads the object's `Symbol.toStringTag`.
+- The back end: `[object Object]|[object Object]`.
+- Proposed fix (a runtime change): the run time's string conversion of a
+  host object gives `[object <tag>]` with its interface's name, as a
+  static constructor binding prints by its tag (`static_value_tag`).
+- Upstream issue: to file (INT-043's session had no Linear access).
+  Records: row `host-object-tag` (§12). The parity script waits for the
+  issue's id (D-219): `tests/lowering/<n>_host_object_tag.ts` with the
+  program above, `// result: [object TextEncoder]|[object TextDecoder]`,
+  and its ledger entry `<issue>	result	[object Object]|[object Object]	(nothing)`.
+
+## I-224 — Upstream note: a `RegExp`'s `source` does not escape `/`
+
+- Program (found by INT-043's review, round 1, 2026-11-20, through
+  upstream's back end at `fe70ef28`): `function main(): string { return
+  String(new RegExp("/y/")) + "|" + new RegExp("a/b").source; }`, and the
+  same through a `new` of a `typeof RegExp | typeof TextEncoder`.
+- JavaScript: `/\/y\//|a\/b`: `source` escapes each `/` of the pattern
+  (`EscapeRegExpPattern`), and the string is `/` + `source` + `/` + flags.
+- The back end: `//y//|a/b`.
+- Proposed fix (a runtime change): the run time's `RegExp#source` (and so
+  its string) escapes a `/` that the pattern does not already escape, as
+  ECMAScript's `EscapeRegExpPattern` does.
+- Upstream issue: to file (INT-043's session had no Linear access).
+  Records: row `regexp-source-escape` (§12). The parity script waits for
+  the issue's id (D-219): `tests/lowering/<n>_regexp_source_escape.ts`
+  with the program above, `// result: /\/y\//|a\/b`, and its ledger
+  entry `<issue>	result	//y//|a/b	(nothing)`.

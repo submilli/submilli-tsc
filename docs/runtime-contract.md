@@ -8,12 +8,12 @@ docs/contract-divergences.md. Moving the pin to a newer upstream commit is
 its own change: re-survey, update this file and the `rev`s that
 `scripts/check-contract.py` holds to CONTRACT_PIN, and propose a row for
 anything that cannot follow upstream.
-PIN: 00c48549 (upstream main, 2026-11-18, "SUB-2380: Support forward
-captures in typed trees (#436)"), upstream main at the start of INT-041
-(D-288, D-289). Section 13 lists every contract change from b13b1727 to
+PIN: fe70ef28 (upstream main, 2026-11-19, "Fix Wasm lowering for
+alternate TypeScript front ends (#440)"), upstream main at the start of
+INT-043 (D-308, D-309). Section 13 lists every contract change from b13b1727 to
 aa40a204 and is the description of the API (§13.1); section 14 lists every
-change from aa40a204 to 3f7ba121, and section 15 every change from 3f7ba121
-to the pin. Sections 1 to 7 and 9 were
+change from aa40a204 to 3f7ba121, section 15 every change from 3f7ba121
+to 00c48549, and section 16 every change from 00c48549 to the pin. Sections 1 to 7 and 9 were
 surveyed at b13b1727 (first at e983a4f3, re-surveyed at ecfff0c7 for
 INT-001, moved to 88625380 for INT-012 and to b13b1727 for INT-017, §10 to
 §12) and hold at the pin except where §13 and §14 say otherwise; their
@@ -21,16 +21,16 @@ citations of the contract's files are at b13b1727 (`git show
 b13b1727:<path>`), whose files aa40a204 moved to
 `crates/submilli-front-end/src/` (§13). Section 8 is history.
 -->
-# Submilli compiler/runtime contract (submilli-public, pin 00c48549)
+# Submilli compiler/runtime contract (submilli-public, pin fe70ef28)
 
-Read-only survey. Repository: `~/git/submilli-public` at the pin `00c48549`
-(2026-11-18, "SUB-2380: Support forward captures in typed trees
-(#436)"). The original survey (2026-10-28) was at
+Read-only survey. Repository: `~/git/submilli-public` at the pin `fe70ef28`
+(2026-11-19, "Fix Wasm lowering for alternate TypeScript front ends
+(#440)"). The original survey (2026-10-28) was at
 `e983a4f3`; sections 1 to 9 were re-surveyed at `ecfff0c7` on 2026-11-07
 for INT-001, moved to `88625380` on 2026-11-09 for INT-012 (§11.10), to
 `b13b1727` on 2026-11-13 for INT-017 (§12.9), their changes to `aa40a204`
-are §13 (INT-018), those to `3f7ba121` §14 (INT-029), and those to the
-pin §15 (INT-041). Paths below are under `crates/interpreter/src/` unless
+are §13 (INT-018), those to `3f7ba121` §14 (INT-029), those to `00c48549`
+§15 (INT-041), and those to the pin §16 (INT-043). Paths below are under `crates/interpreter/src/` unless
 they name another crate; sections 1 to 7 cite lines at `b13b1727`.
 Signatures are abbreviated (`PD` = `PackageDeclaration`).
 
@@ -712,11 +712,10 @@ Codegen "never re-infers". The producer must supply all of the following.
   `CallClosure`; a union with an interface member is a `MethodCall` of
   `submilli:prelude#Object`'s `Member::CallSignature` on the value. The
   lowering writes these since INT-042 (D-301), the signature the
-  checker's (`getUnionSignatures`). A `new` of a union has no node: a
-  construct signature's `MethodCall` constructs through the interface's
-  own (the run time's `construct_token`, `runtime/prelude/member.rs`);
-  CD-015 (`Proposed`, INT-043) proposes `Object`'s construct signature on
-  a dynamic receiver.
+  checker's (`getUnionSignatures`). A `new` of a union is a `MethodCall`
+  of `Object`'s `Member::ConstructSignature` on the value, which the run
+  time constructs through the value's own constructor since `5014b100`
+  (CD-015, SUB-2394, §16.2); the lowering writes it since INT-043 (D-309).
 - Predicates: a call of a type guard or of an assertion carries the
   callee's predicate with the asserted type at the call's type arguments
   (`type_predicate`, which codegen ignores); a function's is
@@ -3011,3 +3010,101 @@ it wrote. No contract row is needed. Since INT-037 (D-305) it writes the
 prologue as upstream does, and a closure of an earlier default that reads
 a later parameter before its initialization throws the back end's
 `ReferenceError` (parity `380_parameter_read_before_initialization.ts`).
+
+## 16. Drift, 00c48549 to fe70ef28 (surveyed 2026-11-20)
+
+`00c48549` is an ancestor of `fe70ef28` (2026-11-19, upstream main at the
+start of INT-043, D-308): 8 commits, no merges, e79816e1 (`submilli:llm`
+files) to fe70ef28 (#440). Method as in §15: `git diff 00c48549 fe70ef28
+-- crates/submilli-front-end`, three files (`README.md`, `syntax.rs`,
+`package_declaration.rs`), 22 lines added and 2 removed, each hunk read;
+the engine's side read where the commits touch codegen, the run time, the
+capability graph and the rules, and the commits' messages. The workspace
+version is 0.6.4 (was 0.6.3), `ARTIFACT_SCHEMA_VERSION` is 22 (was 21,
+`crates/submilli-build/src/artifact.rs`), and the `FrontEnd` trait, its
+requests and results (`front_end.rs`) and `typed_ast.rs` are unchanged.
+
+**16.1 `Visibility::Protected`** (91b15f41, SUB-2392, #437; CD-006,
+approved, D-299). `Visibility` (`syntax.rs:83`) gains `Protected`: TypeScript's
+`protected` for a front end, which enforces the access rules inside the
+class and its subclasses, other packages' too; the same storage, dispatch
+and enumeration as `Public` in the engine. It reaches `PackageDeclaration`'s
+field `visibility`, `method_visibility`, `static_visibility` and
+`constructor_visibility` (whose documentation adds: a `protected`
+constructor may be called within the class and its subclasses, and the
+class extended across packages), and the `TypedAst`'s class members. The
+engine renders it `protected` in a package's `.d.ts` and docs (a `private`
+constructor renders as `protected constructor()` there, as before), and its
+own front end still rejects `protected` in source. `TypeKind::Class.
+constructor`'s documentation now reads "Effective constructor parameter
+signature, including inherited parameters": no shape change.
+
+**16.2 Construction through a live value** (5014b100, SUB-2394, #439;
+CD-015, approved, D-303). No change to `submilli-front-end`: CD-015 is
+content. A `MethodCall` of `submilli:prelude#Object`'s
+`Member::ConstructSignature` on a receiver that is no static value binding
+constructs through the receiver's own construct signature: the run time's
+`construct_token` (`runtime/prelude/member.rs`) takes the interface the
+value's constructor tag names (`live_constructor_interface`), and a value
+with none (a closure, `null`, an instance) keeps `Object`, whose missing
+construct signature throws `TypeError` after the arguments are evaluated.
+The capability graph takes such a call as an unresolved edge ("dynamic
+constructor target", `authority.rs`, `member_call`), the twin of
+`call_signature_call`. Codegen fails internally on `Object`'s construct
+signature on a static binding read (`emit_method_call_at`: "a static
+constructor binding requires its declared construct interface"): a front
+end writes the binding's own interface there. A call of no arguments
+through a signature with no function of its own no longer evaluates its
+`authored_arguments` apart (`emit_method_call_with_receiver_on_stack`):
+the live call evaluates them. A static value's tag keeps
+its namespace path (`static_value_tag`: `Temporal.Duration` prints as
+`function Duration() { [native code] }`).
+
+**16.3 The back end for alternate front ends** (fe70ef28, #440, naming
+SUB-2342, SUB-2358, SUB-2363, SUB-2378 and SUB-2396). A tuple's `length`
+written through `Array`'s setter (`host_property_iface` takes a tuple, the
+value coerced to the setter's slot); `a && b` whose type is `b`'s, with a
+left operand of a type parameter's intersection with a primitive that may
+be falsy (`T & false`, `T & number`), kept in wide storage
+(`seed_logical_storage`, `codegen/runtime_values/flow.rs`); a concatenation
+of a template literal type concatenated as a string (`is_string_shaped`);
+a placeholder closure's parameters left out of the flow
+(`connect_closures`). For SUB-2342 a new rule of the engine's
+(`typechecker/rules/array_writes.rs`, run on every tree, and the engine's
+own inference) rejects a write of any name but `length` on an array, a
+tuple or a union of arrays: "cannot assign to named property `<name>` on
+an array" (help "use a separate object to store named properties"), where
+TypeScript accepts the write of a method (`xs.push = f`) and JavaScript
+stores an own property (row `array-method-write`, I-155: still upstream's
+defect, D-190).
+
+**16.4 The declarations** (regenerated at the pin). The prelude and the
+host packages are unchanged. The standard library: `submilli:llm` gains
+the interface `Prompt { readonly prompt: string; readonly files?:
+string[] }` (e79816e1); `call` and `text` take `files?: string[]` third
+(`text`'s third parameter was `schema?: string`), and `texts` and `batch`
+take `(string | Prompt)[]` (`texts` no longer takes `schema`);
+`submilli:git`'s `Repository#log` options gain `path?` and `ref?`, and
+`Repository#ls(ref, path = "")` is new (eb426cc6, SUB-2399); `submilli:fs`
+changes the documentation of five functions only (a capability binding of
+`recursive` now names its type). A program sees these as TypeScript sees
+the rendered declarations; the global scope's entries are 284 (was 283:
+`Prompt`).
+
+**16.5 Back end, the ledger** (D-190). The re-run of the parity crate's
+ledger: SUB-2358 (script 256), SUB-2363 (289, 299), SUB-2378 (321) and
+SUB-2396 (384) are fixed at the pin; SUB-2342 (236) now fails in the
+engine's rules (16.3) where its module did not load. 289 and 299, out of
+the ledger, are programs of row `and-falsy-operand` (O-129: the pin types
+the `&&` without the left operand's falsy value) that run as JavaScript,
+named so in the parity crate's `causes` test. No new failure.
+
+**Effect on this repository** (D-309). INT-043 moves the git dependency to
+the pin; the build needs no change. The `.d.ts` renderer writes a
+`protected` member of a caller's class as `protected` (it wrote every
+member that is not public as `private`, which would have kept a subclass
+of the script from a protected member). The lowering writes a `new` of a
+value of a union of constructor types as 16.2's `MethodCall` (CD-015
+`Implemented`), and each signature of a caller's overloaded method with
+its modifiers (`static`, the visibility: a base defect found by the
+review, round 1). No contract row is needed.

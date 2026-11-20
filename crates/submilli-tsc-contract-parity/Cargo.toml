@@ -17,8 +17,8 @@ publish = false
 # Upstream at the contract pin (D-081, D-224). Keep both `rev`s equal to
 # `CONTRACT_PIN` of scripts/fetch-references.sh (the `contract` stage checks
 # them): the engine's `submilli-front-end` is then the facade's.
-submilli-engine = { git = "https://github.com/submilli/submilli-runtime", rev = "00c48549b1288033293c74046d2c4828fe8f9430" }
-submilli-front-end = { git = "https://github.com/submilli/submilli-runtime", rev = "00c48549b1288033293c74046d2c4828fe8f9430" }
+submilli-engine = { git = "https://github.com/submilli/submilli-runtime", rev = "fe70ef28c20a341da577d08be30e952ec3e44f22" }
+submilli-front-end = { git = "https://github.com/submilli/submilli-runtime", rev = "fe70ef28c20a341da577d08be30e952ec3e44f22" }
 serde = "=1.0.228"
 serde_json = "=1.0.150"
 

@@ -820,8 +820,8 @@ const CASES: &[(&str, &str, &[&str])] = &[
     ),
     (
         "union_new_with_error",
-        "function main(c: typeof TextEncoder | typeof TextDecoder): number {\n  const a: string = new c();\n  const b = new c(missing, 1, 2);\n  return 0;\n}\n",
-        &[],
+        "function main(c: typeof TextEncoder | typeof TextDecoder, r: typeof RegExp | typeof TextEncoder): number {\n  const a: string = new c();\n  const b = new c(missing, 1, 2);\n  const d = new r(nope);\n  return 0;\n}\n",
+        &["new c()", "new c(missing, 1, 2)", "nope"],
     ),
     (
         "element_call_with_error",
@@ -870,11 +870,7 @@ const BESIDE: &[(&str, &str)] = &[
     ("proto_searched", "a `__proto__` property"),
     // (A method read as a value is INT-039's.)
     ("non_null_method_value_with_error", "the method `xs.map`"),
-    // (A `new` of a union waits for CD-015, INT-043.)
-    (
-        "union_new_with_error",
-        "a `new` of a value of the union type `TextDecoderConstructor | TextEncoderConstructor`",
-    ),
+    // (A `new` of a union lowers since INT-043, CD-015.)
     // (`other.x = 1` lowers since INT-019: its unresolved receiver is the
     // error's placeholder; `o.a += 1` since INT-034.)
 ];

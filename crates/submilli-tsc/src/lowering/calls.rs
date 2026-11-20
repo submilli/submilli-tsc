@@ -409,8 +409,9 @@ impl<'l> Lowerer<'l, '_> {
     /// ([`Self::lower_value_call`]), a generic signature's with what it
     /// boxes (`new Map<K, V>()`), with what such a call cannot be yet
     /// refused there (an overloaded signature). A class
-    /// of the script is INT-024's; a value of a union type waits for CD-015
-    /// (INT-043).
+    /// of the script is INT-024's; a value of a union type is constructed
+    /// through `Object`'s construct signature ([`Self::lower_union_new`],
+    /// CD-015).
     pub(super) fn lower_new(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
         let callee = node.expression(ast);
@@ -423,9 +424,9 @@ impl<'l> Lowerer<'l, '_> {
             .expression(callee)
             .map(|facts| facts.ty);
         // A value of a union of types is constructed by whatever constructor
-        // it holds, which no node of the contract says (CD-015, INT-043).
+        // it holds (CD-015, INT-043).
         if callee_ty.and_then(|ty| self.call_by_type(ty)) == Some(ByType::Union) {
-            return Err(self.refuse_union_new(node, callee));
+            return self.lower_union_new(node, callee);
         }
         let declaration = self
             .resolved_signature(node)

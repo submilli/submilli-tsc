@@ -209,7 +209,9 @@ fn method(params: Vec<contract::Param>, ret: contract::Type) -> contract::Method
 /// a module that uses them imports nothing of the package and can run:
 /// `Logger` (`log(...rest: unknown[]): void`), `HasMax` (`MAX_VALUE`),
 /// `Parser` (`parseFloat(s: string): number`), `Closer` (`close(): void`),
-/// `Callable` (a call signature) and `Dated` (`modifiedAt`).
+/// `Callable` (a call signature), `Dated` (`modifiedAt`), and two with a
+/// construct signature (INT-043): `Encoders` (`new (): TextEncoder`) and
+/// `Patterns` (`new (source: string): RegExp`).
 fn shapes() -> contract::PackageDeclaration {
     let symbol = |name: &str,
                   methods: Vec<(&str, contract::MethodSig)>,
@@ -257,6 +259,22 @@ fn shapes() -> contract::PackageDeclaration {
         }
         symbol
     };
+    // The interface `symbol` with a construct signature of `params`,
+    // giving the prelude's interface `instance`.
+    let constructs = |mut symbol: contract::TypeSymbol, params, instance: &str| {
+        if let contract::TypeKind::Interface { construct, .. } = &mut symbol.kind {
+            *construct = Some(method(
+                params,
+                contract::Type::InterfaceRef {
+                    mangled: contract::mangle::prelude(instance),
+                    package: contract::Package(contract::mangle::PRELUDE_PACKAGE.to_string()),
+                    name: instance.to_string(),
+                    args: Vec::new(),
+                },
+            ));
+        }
+        symbol
+    };
     let rest = contract::Param::rest(
         "rest",
         contract::Type::Array(Box::new(contract::Type::Unknown)),
@@ -295,6 +313,16 @@ fn shapes() -> contract::PackageDeclaration {
             Vec::new(),
             vec![("modifiedAt", contract::Type::Number)],
         ),
+        constructs(
+            symbol("Encoders", Vec::new(), Vec::new()),
+            Vec::new(),
+            "TextEncoder",
+        ),
+        constructs(
+            symbol("Patterns", Vec::new(), Vec::new()),
+            vec![contract::Param::new("source", contract::Type::String)],
+            "RegExp",
+        ),
     ] {
         declaration.types.insert(symbol.name.clone(), symbol);
     }
@@ -303,7 +331,7 @@ fn shapes() -> contract::PackageDeclaration {
 
 /// The run tests over `@acme/shapes`: a name (the ledger's, as
 /// `callers/<name>`) and a script, which states JavaScript's result.
-const RUNS: [(&str, &str); 8] = [
+const RUNS: [(&str, &str); 9] = [
     (
         "a function at a callable interface",
         "// result: 8\nimport * as shapes from \"@acme/shapes\";\nfunction twice(n: number): number {\n  return n * 2;\n}\nconst c: shapes.Callable = twice;\nfunction main(): number {\n  return c(4);\n}\n",
@@ -331,6 +359,11 @@ const RUNS: [(&str, &str); 8] = [
     (
         "console through a bound and a parameter",
         "// result: 3\n// console: g\n// console: p\nimport * as shapes from \"@acme/shapes\";\nfunction bound<T extends shapes.Logger>(l: T): number {\n  l.log(\"g\");\n  return 1;\n}\nfunction parameter(l: shapes.Logger): number {\n  l.log(\"p\");\n  return 2;\n}\nfunction main(): number {\n  return bound(console) + parameter(console);\n}\n",
+    ),
+    (
+        // INT-043 (CD-015): whatever constructor the value holds.
+        "a new of a union of constructor interfaces",
+        "// result: 0\nimport * as shapes from \"@acme/shapes\";\nfunction make(c: shapes.Encoders | shapes.Patterns): string {\n  return String(new c(\"x\"));\n}\nfunction bound<C extends shapes.Encoders | shapes.Patterns>(c: C): string {\n  return String(new c(\"y\"));\n}\nfunction main(): number {\n  if (make(RegExp) !== \"/x/\") return 1;\n  if (make(TextEncoder) === \"/x/\") return 2;\n  if (bound(RegExp) !== \"/y/\") return 3;\n  if (bound(TextEncoder) === \"/y/\") return 4;\n  return 0;\n}\n",
     ),
     (
         "a host writer at a method interface",

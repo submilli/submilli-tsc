@@ -286,20 +286,99 @@ fn a_union_with_an_interfaces_call_signature_is_called_through_objects() {
 }
 
 #[test]
-fn a_new_of_a_union_waits_for_its_contract_row() {
-    // Whatever constructor the value holds constructs it in JavaScript;
-    // no node of the contract says so (a construct signature's call is
-    // the interface's own): refused, CD-015, INT-043.
-    let source = "function make(c: typeof TextEncoder | typeof TextDecoder): number {\n  const v = new c();\n  return 1;\n}\n";
-    assert_eq!(
-        located(source),
-        [(
-            "new c()".to_string(),
-            not_lowered(
-                "a `new` of a value of the union type `TextDecoderConstructor | TextEncoderConstructor`"
-            )
-        )]
-    );
+fn a_new_of_a_union_constructs_through_objects() {
+    // Whatever constructor the value holds constructs it in JavaScript:
+    // `Object`'s construct signature on the value (CD-015), through the
+    // checker's union construct signature (an omitted optional parameter
+    // is `undefined`, INT-037), of the union of the instances; a type
+    // parameter's value viewed through its bound; a value that is no
+    // binding; a value asserted present.
+    for (source, new, form) in [
+        (
+            "function make(c: typeof TextEncoder | typeof TextDecoder): number {\n  const v = new c();\n  return 1;\n}\n",
+            "new c()",
+            "c.submilli:prelude#Object#<new>(): TextDecoder | TextEncoder",
+        ),
+        (
+            "function make(c: typeof RegExp | typeof TextEncoder): string {\n  return String(new c(\"x\"));\n}\n",
+            "new c(\"x\")",
+            "c.submilli:prelude#Object#<new>(\"x\", undefined): RegExp | TextEncoder",
+        ),
+        (
+            "function make<C extends typeof TextEncoder | typeof TextDecoder>(c: C): number {\n  const v = new c();\n  return 1;\n}\n",
+            "new c()",
+            "<Narrowed>.submilli:prelude#Object#<new>(): TextDecoder | TextEncoder",
+        ),
+        (
+            "function make(b: boolean): number {\n  const v = new (b ? TextEncoder : TextDecoder)();\n  return 1;\n}\n",
+            "new (b ? TextEncoder : TextDecoder)()",
+            "b ? TextEncoder : TextDecoder.submilli:prelude#Object#<new>(): TextDecoder | TextEncoder",
+        ),
+        (
+            "function make(c: typeof RegExp | typeof TextEncoder): string {\n  return String(new c(\"x\", \"g\"));\n}\n",
+            "new c(\"x\", \"g\")",
+            "c.submilli:prelude#Object#<new>(\"x\", \"g\"): RegExp | TextEncoder",
+        ),
+        (
+            "function make(c: (typeof TextEncoder | typeof TextDecoder) | undefined): number {\n  const v = new c!();\n  return 1;\n}\n",
+            "new c!()",
+            "c!: TextDecoderConstructor | TextEncoderConstructor.submilli:prelude#Object#<new>(): TextDecoder | TextEncoder",
+        ),
+    ] {
+        assert_eq!(form_at(source, new), form, "{source}");
+    }
+}
+
+#[test]
+fn a_new_of_a_union_the_pin_rejects_is_refused() {
+    // A member with no construct signature (TS2351), and a union of call
+    // signatures returning `void`, which TypeScript constructs as `any`
+    // (TS7009), each under `@ts-ignore`: no signature to construct
+    // through (until PRF-002 makes a suppression suppress nothing, row
+    // `suppression-directives`, and the checker's error covers it).
+    for (source, union) in [
+        (
+            "function make(c: typeof TextEncoder | (() => number)): number {\n  // @ts-ignore\n  const v = new c();\n  return 1;\n}\n",
+            "TextEncoderConstructor | (() => number)",
+        ),
+        (
+            "function make(f: ((x: number) => void) | ((x: string) => void)): number {\n  // @ts-ignore\n  const v = new f(1);\n  return 1;\n}\n",
+            "((x: number) => void) | ((x: string) => void)",
+        ),
+    ] {
+        let new =
+            &source[source.find("new ").unwrap_or(0)..source.find(";\n  return").unwrap_or(0)];
+        assert_eq!(
+            located(source),
+            [(
+                new.to_string(),
+                not_lowered(&format!("a `new` of a value of the union type `{union}`"))
+            )],
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn a_new_of_a_union_with_type_arguments_is_its_instantiated_signature() {
+    // TypeScript's union signature takes a generic member's type arguments
+    // (`Map`'s), which JavaScript does not see: the signature the checker
+    // instantiated (INT-043's review, round 1). Type arguments the pin
+    // rejects (TS2558, suppressed) are not seen either.
+    for (source, new, form) in [
+        (
+            "function make(c: typeof Map | typeof TextEncoder): number {\n  const v = new c<string, number>();\n  return 1;\n}\n",
+            "new c<string, number>()",
+            "c.submilli:prelude#Object#<new>(undefined): Map<string, number> | TextEncoder",
+        ),
+        (
+            "function make(c: typeof TextEncoder | typeof TextDecoder): number {\n  // @ts-ignore\n  const v = new c<number>();\n  return 1;\n}\n",
+            "new c<number>()",
+            "c.submilli:prelude#Object#<new>(): TextDecoder | TextEncoder",
+        ),
+    ] {
+        assert_eq!(form_at(source, new), form, "{source}");
+    }
 }
 
 #[test]
@@ -730,6 +809,20 @@ fn each_view_of_a_call_by_type_is_a_level_of_the_tree() {
     let postfix = height_threshold("(o: { n: number })", " const v = o.n++; ");
     let generic_postfix = height_threshold("<T extends number>(o: { n: T })", " const v = o.n++; ");
     assert_eq!(generic_postfix, postfix - 1);
+    // A `new` of a union's value is `Object`'s construct signature on the
+    // value, as one constructor's is its own (INT-043); through a bound,
+    // the receiver's view a level more.
+    let one = height_threshold("(c: typeof RegExp)", " const v = new c(\"x\"); ");
+    let union_new = height_threshold(
+        "(c: typeof RegExp | typeof TextEncoder)",
+        " const v = new c(\"x\"); ",
+    );
+    assert_eq!(union_new, one);
+    let bounded_new = height_threshold(
+        "<C extends typeof RegExp | typeof TextEncoder>(c: C)",
+        " const v = new c(\"x\"); ",
+    );
+    assert_eq!(bounded_new, one - 1);
     // An operand's view through its bound.
     let number = height_threshold("(t: number)", " const v = t * 2; ");
     let generic = height_threshold("<T extends number>(t: T)", " const v = t * 2; ");
@@ -741,14 +834,14 @@ fn many_calls_by_type_and_a_wide_union_are_linear() {
     use std::fmt::Write as _;
     use std::time::{Duration, Instant};
     // 4,000 functions, each with a union callee, a bounded callee, a
-    // literal key's call, a method under `!` of a union and arithmetic on
-    // a type parameter's value; and a call of a union of 300 function
-    // types.
+    // literal key's call, a method under `!` of a union, arithmetic on
+    // a type parameter's value and a `new` of a union's value (INT-043);
+    // and a call of a union of 300 function types.
     let mut source = String::new();
     for i in 0..4_000 {
         let _ = writeln!(
             source,
-            "function f{i}<T extends number, F extends (x: number) => number>(u: ((x: number) => number) | ((x: number) => string), b: F, v: string | number, t: T): string {{ return String(u(1)) + b(2) + v[\"toString\"]() + v.toString!() + (t * 2); }}"
+            "function f{i}<T extends number, F extends (x: number) => number>(u: ((x: number) => number) | ((x: number) => string), b: F, v: string | number, t: T, w: typeof RegExp | typeof TextEncoder): string {{ return String(u(1)) + b(2) + v[\"toString\"]() + v.toString!() + (t * 2) + String(new w(\"x\")); }}"
         );
     }
     let members: Vec<String> = (0..300).map(|i| format!("((x: number) => {i})")).collect();
@@ -768,24 +861,25 @@ fn many_calls_by_type_and_a_wide_union_are_linear() {
 
 #[test]
 fn the_tables_are_the_same_in_any_order_of_calls_by_type() {
-    // A union's signature, a bound's view, a brand's held `undefined` and
-    // an operand's view each have their runtime tests and shapes, built
-    // from the set of the script's types when it is lowered: the order of
-    // the calls decides no test.
+    // A union's signature, a bound's view, a brand's held `undefined`, an
+    // operand's view and a `new` of a union's value (INT-043) each have
+    // their runtime tests and shapes, built from the set of the script's
+    // types when it is lowered: the order of the calls decides no test.
     let statements = [
         "function u(f: ((x: number[]) => bigint) | ((x: number[]) => string)): string {\n  return String(f([1]));\n}\n",
         "function b<F extends (x: { k: bigint[] }) => number>(f: F): number {\n  return f({ k: [1n] });\n}\n",
         "interface I {\n  m(n: number[]): bigint;\n}\nfunction r(x: string & I): bigint {\n  return x.m([2]);\n}\n",
         "function o<T extends bigint>(t: T): bigint {\n  return t * 2n;\n}\n",
         "function n(c: StringConstructor | ((s: string) => string)): string {\n  return c(\"x\");\n}\n",
+        "function w<C extends typeof RegExp | typeof TextEncoder>(c: C, d: typeof RegExp | typeof TextEncoder): string {\n  return String(new c(\"x\")) + String(new d(\"y\"));\n}\n",
     ];
     let tables = |order: &[usize]| {
         let body: String = order.iter().map(|index| statements[*index]).collect();
         let typed_ast = lowered(&body);
         (typed_ast.runtime_type_tests, typed_ast.shapes.len())
     };
-    let first = tables(&[0, 1, 2, 3, 4]);
-    for order in [[4, 3, 2, 1, 0], [1, 0, 3, 2, 4], [2, 4, 0, 1, 3]] {
+    let first = tables(&[0, 1, 2, 3, 4, 5]);
+    for order in [[5, 4, 3, 2, 1, 0], [1, 0, 5, 3, 2, 4], [2, 4, 0, 5, 1, 3]] {
         assert_eq!(tables(&order), first, "{order:?}");
     }
 }
@@ -808,14 +902,11 @@ fn a_callee_that_is_no_reference_is_read_as_its_type_parameter() {
         form.contains("submilli:prelude#Object#<call>(\"y\")"),
         "{form}"
     );
-    // A `new` of one waits for CD-015.
+    // A `new` of one: `Object`'s construct signature on the view (CD-015).
     let source = "function n<C extends typeof TextEncoder | typeof TextDecoder>(g: () => C): number {\n  const v = new (g())();\n  return 0;\n}\n";
     assert_eq!(
-        located(source),
-        [(
-            "new (g())()".to_string(),
-            not_lowered("a `new` of a value of the union type `C`")
-        )]
+        form_at(source, "new (g())()"),
+        "(call g(): C as C & (TextDecoderConstructor | TextEncoderConstructor)).submilli:prelude#Object#<new>(): TextDecoder | TextEncoder"
     );
 }
 

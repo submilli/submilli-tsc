@@ -28,7 +28,19 @@
             {
               "name": "prompts",
               "ty": {
-                "Array": "String"
+                "Array": {
+                  "Union": [
+                    "String",
+                    {
+                      "InterfaceRef": {
+                        "mangled": "submilli:llm#Prompt",
+                        "package": "submilli:llm",
+                        "name": "Prompt",
+                        "args": []
+                      }
+                    }
+                  ]
+                }
               },
               "default": null,
               "optional": false,
@@ -54,7 +66,7 @@
             "span": {
               "file": 4294967277,
               "start": 0,
-              "end": 1325
+              "end": 1873
             },
             "summary": "Send every prompt to `model` and return one `Completion` each, positionally: `result[i]` is the outcome of `prompts[i]`, including when that element failed. An empty `prompts` returns `[]`. Fan-out happens host-side at a bounded concurrency, so this is not sugar for a loop — a sequential version would misrepresent its own cost. One failing element never discards the ones that succeeded: each element carries its own `ok`, `reason` and token counts. A type argument names the shape of *one* response: `batch<Verdict>(model, prompts)` returns `Completion<Verdict>[]`, each element parsed and checked on its own, so a response that is not JSON or does not match `Verdict` is `ok: false` with `reason: \"invalid-output\"` for that element only. `T` is required; for the completion text of each prompt call `texts(model, prompts)` instead. The whole slice is checked against the prompt-count and prompt-size bounds, and its tokens reserved, before any bytes leave the process — so an oversized batch is refused without partially dispatching.",
             "params": [
@@ -84,7 +96,7 @@
                   "start": 1155,
                   "end": 1162
                 },
-                "description": "The prompts, in the order the results come back. Bounded in count, and each in bytes."
+                "description": "The prompts, in the order the results come back. Bounded in count, and each in bytes. A prompt is its text, or a `Prompt` whose `files` are paths in this program's filesystem sent to the model with that prompt only: PDFs, images (PNG, JPEG, GIF, WebP) and UTF-8 text, told apart by their leading bytes. Each is gated and read as `fs.read` reads it, once however many prompts send it. Too large a file, or too many bytes of files with one prompt, is a `RangeError`; any other file is a `TypeError`; and a runtime whose model provider does not accept files throws a catchable error. To send one file with every prompt, name it in each."
               }
             ],
             "returns": null,
@@ -92,22 +104,22 @@
               {
                 "tag_span": {
                   "file": 4294967277,
-                  "start": 1252,
-                  "end": 1263
+                  "start": 1800,
+                  "end": 1811
                 },
                 "capability": "llm.call",
                 "capability_span": {
                   "file": 4294967277,
-                  "start": 1264,
-                  "end": 1272
+                  "start": 1812,
+                  "end": 1820
                 },
                 "bindings": [
                   {
                     "field": "model",
                     "field_span": {
                       "file": 4294967277,
-                      "start": 1275,
-                      "end": 1280
+                      "start": 1823,
+                      "end": 1828
                     },
                     "kind": {
                       "Parameter": {
@@ -115,8 +127,8 @@
                         "path": [],
                         "span": {
                           "file": 4294967277,
-                          "start": 1282,
-                          "end": 1288
+                          "start": 1830,
+                          "end": 1836
                         }
                       }
                     }
@@ -125,8 +137,8 @@
                     "field": "prompt_count",
                     "field_span": {
                       "file": 4294967277,
-                      "start": 1290,
-                      "end": 1302
+                      "start": 1838,
+                      "end": 1850
                     },
                     "kind": {
                       "Parameter": {
@@ -136,8 +148,8 @@
                         ],
                         "span": {
                           "file": 4294967277,
-                          "start": 1304,
-                          "end": 1319
+                          "start": 1852,
+                          "end": 1867
                         }
                       }
                     }
@@ -185,6 +197,20 @@
               "default": null,
               "optional": false,
               "rest": false
+            },
+            {
+              "name": "files",
+              "ty": {
+                "Union": [
+                  {
+                    "Array": "String"
+                  },
+                  "Undefined"
+                ]
+              },
+              "default": "Undefined",
+              "optional": true,
+              "rest": false
             }
           ],
           "ret": {
@@ -204,7 +230,7 @@
             "span": {
               "file": 4294967277,
               "start": 0,
-              "end": 1878
+              "end": 2339
             },
             "summary": "Send one prompt to `model` and return its answer checked as a `T`: `{ ok: true, value }` or `{ ok: false, reason, message }`. Check `ok` before reading `value`; the compiler will not let you read it otherwise. `call<Verdict>(model, prompt)` emits a JSON Schema for `Verdict` at compile time and sends it to the provider; the response is parsed as JSON and checked field by field, and `value` is the checked `Verdict`. `T` is required: write it, or let the expected type supply it. For the completion text call `text(model, prompt)` instead. A response that is not JSON, or that does not match, is `ok: false` with `reason: \"invalid-output\"` and a `message` naming the expected type; nothing is coerced, and no error ever quotes the prompt or the completion. `T` must be a type the schema can carry: no functions, no `bigint`, no `Uint8Array`, no `unknown`, and no recursive type — each is rejected at compile time, naming the offending field. A generic may pass its own type parameter (`call<T>` inside `function f<T>`): the caller's type is asked for and checked, and one with no JSON Schema throws a catchable `TypeError` when the call runs. `ok: false` means the model did not produce a clean completion; branch on `reason`, which is a closed set, not on `message`. A completion cut off at the output cap is `reason: \"truncated\"` and carries no text: a typed `value` could never hold it. Throws a `QuotaExceededError` when the execution or server token budget cannot cover the call, a `RangeError` for prompt bounds, and a catchable error naming the model when no provider is configured.",
             "params": [
@@ -235,6 +261,20 @@
                   "end": 1745
                 },
                 "description": "The prompt text. Bounded in bytes independently of the token ceiling."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967277,
+                  "start": 1819,
+                  "end": 1825
+                },
+                "name": "files",
+                "name_span": {
+                  "file": 4294967277,
+                  "start": 1826,
+                  "end": 1831
+                },
+                "description": "Paths of files in this program's filesystem, sent to the model with the prompt: PDFs, images (PNG, JPEG, GIF, WebP) and UTF-8 text, told apart by their leading bytes. Each is gated and read as `fs.read` reads it, once however many prompts send it. Too large a file, or too many bytes of files with one prompt, is a `RangeError`; any other file is a `TypeError`; and a runtime whose model provider does not accept files throws a catchable error."
               }
             ],
             "returns": null,
@@ -242,22 +282,22 @@
               {
                 "tag_span": {
                   "file": 4294967277,
-                  "start": 1819,
-                  "end": 1830
+                  "start": 2280,
+                  "end": 2291
                 },
                 "capability": "llm.call",
                 "capability_span": {
                   "file": 4294967277,
-                  "start": 1831,
-                  "end": 1839
+                  "start": 2292,
+                  "end": 2300
                 },
                 "bindings": [
                   {
                     "field": "model",
                     "field_span": {
                       "file": 4294967277,
-                      "start": 1842,
-                      "end": 1847
+                      "start": 2303,
+                      "end": 2308
                     },
                     "kind": {
                       "Parameter": {
@@ -265,8 +305,8 @@
                         "path": [],
                         "span": {
                           "file": 4294967277,
-                          "start": 1849,
-                          "end": 1855
+                          "start": 2310,
+                          "end": 2316
                         }
                       }
                     }
@@ -275,8 +315,8 @@
                     "field": "prompt_count",
                     "field_span": {
                       "file": 4294967277,
-                      "start": 1857,
-                      "end": 1869
+                      "start": 2318,
+                      "end": 2330
                     },
                     "kind": {
                       "Literal": {
@@ -285,8 +325,8 @@
                         },
                         "span": {
                           "file": 4294967277,
-                          "start": 1871,
-                          "end": 1872
+                          "start": 2332,
+                          "end": 2333
                         }
                       }
                     }
@@ -416,10 +456,12 @@
               "rest": false
             },
             {
-              "name": "schema",
+              "name": "files",
               "ty": {
                 "Union": [
-                  "String",
+                  {
+                    "Array": "String"
+                  },
                   "Undefined"
                 ]
               },
@@ -443,51 +485,51 @@
             "span": {
               "file": 4294967277,
               "start": 0,
-              "end": 1467
+              "end": 1625
             },
-            "summary": "Send one prompt to `model` and return its completion text as a `Completion<string>`: `{ ok: true, value }` or `{ ok: false, reason, message }`. Check `ok` before reading `value`; the compiler will not let you read it otherwise. `schema`, when given, is a JSON Schema sent to the provider as written, to constrain the output. It must be a JSON object, else a catchable `TypeError`, and it is held to the same byte bound as a prompt. The answer is not parsed or checked against it: `value` is the text, and a program that wants a checked value calls `call<T>` instead, whose schema the compiler emits from `T`. `ok: false` means the model did not produce a clean completion; branch on `reason`, which is a closed set, not on `message`. A completion cut off at the output cap is `reason: \"truncated\"` and still carries the partial `text`, so a loop that only reads `ok` elements discards usable output. Throws a `QuotaExceededError` when the execution or server token budget cannot cover the call, a `RangeError` for prompt bounds, and a catchable error naming the model when no provider is configured.",
+            "summary": "Send one prompt to `model` and return its completion text as a `Completion<string>`: `{ ok: true, value }` or `{ ok: false, reason, message }`. Check `ok` before reading `value`; the compiler will not let you read it otherwise. `value` is the text. A program that wants structured output calls `call<T>` instead, whose schema the compiler emits from `T` and whose answer is checked against it. `ok: false` means the model did not produce a clean completion; branch on `reason`, which is a closed set, not on `message`. A completion cut off at the output cap is `reason: \"truncated\"` and still carries the partial `text`, so a loop that only reads `ok` elements discards usable output. Throws a `QuotaExceededError` when the execution or server token budget cannot cover the call, a `RangeError` for prompt bounds, and a catchable error naming the model when no provider is configured.",
             "params": [
               {
                 "tag_span": {
                   "file": 4294967277,
-                  "start": 1128,
-                  "end": 1134
+                  "start": 913,
+                  "end": 919
                 },
                 "name": "model",
                 "name_span": {
                   "file": 4294967277,
-                  "start": 1135,
-                  "end": 1140
+                  "start": 920,
+                  "end": 925
                 },
                 "description": "Model name. Call `models()` for the ones this runtime serves; an undeclared name throws."
               },
               {
                 "tag_span": {
                   "file": 4294967277,
-                  "start": 1233,
-                  "end": 1239
+                  "start": 1018,
+                  "end": 1024
                 },
                 "name": "prompt",
                 "name_span": {
                   "file": 4294967277,
-                  "start": 1240,
-                  "end": 1246
+                  "start": 1025,
+                  "end": 1031
                 },
                 "description": "The prompt text. Bounded in bytes independently of the token ceiling."
               },
               {
                 "tag_span": {
                   "file": 4294967277,
-                  "start": 1320,
-                  "end": 1326
+                  "start": 1105,
+                  "end": 1111
                 },
-                "name": "schema",
+                "name": "files",
                 "name_span": {
                   "file": 4294967277,
-                  "start": 1327,
-                  "end": 1333
+                  "start": 1112,
+                  "end": 1117
                 },
-                "description": "A JSON Schema for the provider, sent unchanged; the result stays text."
+                "description": "Paths of files in this program's filesystem, sent to the model with the prompt: PDFs, images (PNG, JPEG, GIF, WebP) and UTF-8 text, told apart by their leading bytes. Each is gated and read as `fs.read` reads it, once however many prompts send it. Too large a file, or too many bytes of files with one prompt, is a `RangeError`; any other file is a `TypeError`; and a runtime whose model provider does not accept files throws a catchable error."
               }
             ],
             "returns": null,
@@ -495,22 +537,22 @@
               {
                 "tag_span": {
                   "file": 4294967277,
-                  "start": 1408,
-                  "end": 1419
+                  "start": 1566,
+                  "end": 1577
                 },
                 "capability": "llm.call",
                 "capability_span": {
                   "file": 4294967277,
-                  "start": 1420,
-                  "end": 1428
+                  "start": 1578,
+                  "end": 1586
                 },
                 "bindings": [
                   {
                     "field": "model",
                     "field_span": {
                       "file": 4294967277,
-                      "start": 1431,
-                      "end": 1436
+                      "start": 1589,
+                      "end": 1594
                     },
                     "kind": {
                       "Parameter": {
@@ -518,8 +560,8 @@
                         "path": [],
                         "span": {
                           "file": 4294967277,
-                          "start": 1438,
-                          "end": 1444
+                          "start": 1596,
+                          "end": 1602
                         }
                       }
                     }
@@ -528,8 +570,8 @@
                     "field": "prompt_count",
                     "field_span": {
                       "file": 4294967277,
-                      "start": 1446,
-                      "end": 1458
+                      "start": 1604,
+                      "end": 1616
                     },
                     "kind": {
                       "Literal": {
@@ -538,8 +580,8 @@
                         },
                         "span": {
                           "file": 4294967277,
-                          "start": 1460,
-                          "end": 1461
+                          "start": 1618,
+                          "end": 1619
                         }
                       }
                     }
@@ -582,22 +624,22 @@
             {
               "name": "prompts",
               "ty": {
-                "Array": "String"
+                "Array": {
+                  "Union": [
+                    "String",
+                    {
+                      "InterfaceRef": {
+                        "mangled": "submilli:llm#Prompt",
+                        "package": "submilli:llm",
+                        "name": "Prompt",
+                        "args": []
+                      }
+                    }
+                  ]
+                }
               },
               "default": null,
               "optional": false,
-              "rest": false
-            },
-            {
-              "name": "schema",
-              "ty": {
-                "Union": [
-                  "String",
-                  "Undefined"
-                ]
-              },
-              "default": "Undefined",
-              "optional": true,
               "rest": false
             }
           ],
@@ -618,51 +660,37 @@
             "span": {
               "file": 4294967277,
               "start": 0,
-              "end": 1108
+              "end": 1408
             },
-            "summary": "Send every prompt to `model` and return one `Completion<string>` each, positionally: `result[i]` is the text outcome of `prompts[i]`, including when that element failed. An empty `prompts` returns `[]`. Fan-out happens host-side at a bounded concurrency, so this is not sugar for a loop. One failing element never discards the ones that succeeded: each element carries its own `ok`, `reason` and token counts. `schema`, when given, goes to the provider with every prompt and never checks an answer; it must be a JSON object, and it is held to the per-prompt byte bound. For checked values call `batch<T>`. The whole slice is checked against the prompt-count and prompt-size bounds, and its tokens reserved, before any bytes leave the process.",
+            "summary": "Send every prompt to `model` and return one `Completion<string>` each, positionally: `result[i]` is the text outcome of `prompts[i]`, including when that element failed. An empty `prompts` returns `[]`. Fan-out happens host-side at a bounded concurrency, so this is not sugar for a loop. One failing element never discards the ones that succeeded: each element carries its own `ok`, `reason` and token counts. For checked values call `batch<T>`. The whole slice is checked against the prompt-count and prompt-size bounds, and its tokens reserved, before any bytes leave the process.",
             "params": [
               {
                 "tag_span": {
                   "file": 4294967277,
-                  "start": 765,
-                  "end": 771
+                  "start": 605,
+                  "end": 611
                 },
                 "name": "model",
                 "name_span": {
                   "file": 4294967277,
-                  "start": 772,
-                  "end": 777
+                  "start": 612,
+                  "end": 617
                 },
                 "description": "Model name. Call `models()` for the ones this runtime serves."
               },
               {
                 "tag_span": {
                   "file": 4294967277,
-                  "start": 843,
-                  "end": 849
+                  "start": 683,
+                  "end": 689
                 },
                 "name": "prompts",
                 "name_span": {
                   "file": 4294967277,
-                  "start": 850,
-                  "end": 857
+                  "start": 690,
+                  "end": 697
                 },
-                "description": "The prompts, in the order the results come back. Bounded in count, and each in bytes."
-              },
-              {
-                "tag_span": {
-                  "file": 4294967277,
-                  "start": 947,
-                  "end": 953
-                },
-                "name": "schema",
-                "name_span": {
-                  "file": 4294967277,
-                  "start": 954,
-                  "end": 960
-                },
-                "description": "A JSON Schema for the provider, sent unchanged; the results stay text."
+                "description": "The prompts, in the order the results come back. Bounded in count, and each in bytes. A prompt is its text, or a `Prompt` whose `files` are paths in this program's filesystem sent to the model with that prompt only: PDFs, images (PNG, JPEG, GIF, WebP) and UTF-8 text, told apart by their leading bytes. Each is gated and read as `fs.read` reads it, once however many prompts send it. Too large a file, or too many bytes of files with one prompt, is a `RangeError`; any other file is a `TypeError`; and a runtime whose model provider does not accept files throws a catchable error. To send one file with every prompt, name it in each."
               }
             ],
             "returns": null,
@@ -670,22 +698,22 @@
               {
                 "tag_span": {
                   "file": 4294967277,
-                  "start": 1035,
-                  "end": 1046
+                  "start": 1335,
+                  "end": 1346
                 },
                 "capability": "llm.call",
                 "capability_span": {
                   "file": 4294967277,
-                  "start": 1047,
-                  "end": 1055
+                  "start": 1347,
+                  "end": 1355
                 },
                 "bindings": [
                   {
                     "field": "model",
                     "field_span": {
                       "file": 4294967277,
-                      "start": 1058,
-                      "end": 1063
+                      "start": 1358,
+                      "end": 1363
                     },
                     "kind": {
                       "Parameter": {
@@ -693,8 +721,8 @@
                         "path": [],
                         "span": {
                           "file": 4294967277,
-                          "start": 1065,
-                          "end": 1071
+                          "start": 1365,
+                          "end": 1371
                         }
                       }
                     }
@@ -703,8 +731,8 @@
                     "field": "prompt_count",
                     "field_span": {
                       "file": 4294967277,
-                      "start": 1073,
-                      "end": 1085
+                      "start": 1373,
+                      "end": 1385
                     },
                     "kind": {
                       "Parameter": {
@@ -714,8 +742,8 @@
                         ],
                         "span": {
                           "file": 4294967277,
-                          "start": 1087,
-                          "end": 1102
+                          "start": 1387,
+                          "end": 1402
                         }
                       }
                     }
@@ -1140,6 +1168,87 @@
               "end": 192
             },
             "summary": "One model this caller may call. Constructed only by `models()`, and the list carries nothing — no index, no position, no count — derived from the candidates the policy filtered out.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "Prompt": {
+      "name": "Prompt",
+      "mangled_name": "submilli:llm#Prompt",
+      "declaration_span": {
+        "file": 4294967277,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Interface": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "methods": {},
+          "properties": {
+            "files": {
+              "ty": {
+                "Array": "String"
+              },
+              "readonly": true,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967277,
+                  "start": 0,
+                  "end": 109
+                },
+                "summary": "Paths of files in this program's filesystem, sent to the model with this prompt only, before its text.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "prompt": {
+              "ty": "String",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967277,
+                  "start": 0,
+                  "end": 57
+                },
+                "summary": "The prompt text. Bounded in bytes like any prompt.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            }
+          },
+          "index": null,
+          "dispatch": "VTable",
+          "doc": {
+            "span": {
+              "file": 4294967277,
+              "start": 0,
+              "end": 174
+            },
+            "summary": "One prompt of `texts` or `batch` with the files sent with it: `{ prompt: \"Summarize.\", files: [\"/attachments/report.pdf\"] }`. A plain string is a prompt without files.",
             "params": [],
             "returns": null,
             "capabilities": [],

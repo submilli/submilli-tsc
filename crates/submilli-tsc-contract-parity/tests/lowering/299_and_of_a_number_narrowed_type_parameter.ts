@@ -2,7 +2,7 @@
 // The `&&` of a value of a type parameter that `typeof` narrowed to
 // `number`, and a boolean (found by INT-033's differential fuzz, older
 // than it): the left operand when it is falsy, else the right one. The
-// back end at the pin stops codegen (SUB-2363).
+// back end stopped codegen until `fe70ef28` (SUB-2363).
 function f<T>(a: T, c: string | number): string {
   if (typeof a === "number") {
     const k = a && (c === 3);

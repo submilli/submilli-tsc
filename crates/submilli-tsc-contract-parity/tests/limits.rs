@@ -1248,6 +1248,32 @@ fn nested_object_call(k: usize) -> String {
     )
 }
 
+/// A `new` of a value of a union of constructors below `k` additions:
+/// `Object`'s construct signature on the value (INT-043, CD-015).
+fn nested_union_new(k: usize) -> String {
+    nested_after(
+        "function f(c: typeof RegExp | typeof TextEncoder): number",
+        "",
+        k,
+        "String(new c(\"abcdefg\")).length",
+        "f(RegExp)",
+        "9",
+    )
+}
+
+/// The same `new` of a type parameter's value, viewed through its bound
+/// (INT-043).
+fn nested_bounded_union_new(k: usize) -> String {
+    nested_after(
+        "function f<C extends typeof RegExp | typeof TextEncoder>(c: C): number",
+        "",
+        k,
+        "String(new c(\"abcdefg\")).length",
+        "f(RegExp)",
+        "9",
+    )
+}
+
 /// A call of a branded primitive's brand's method below `k` additions, in
 /// a function nothing calls (its run throws `TypeError`): the dispatch's
 /// `Sequence`, the branch's held `undefined` and the call of it, the
@@ -1297,7 +1323,7 @@ const TYPE_DEPTH: &str = "Limit: type nesting exceeds the compiler limit of 512 
 
 #[test]
 fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
-    let limits: [Limit<'_>; 94] = [
+    let limits: [Limit<'_>; 96] = [
         ("typed height, left-deep", left_chain, 1022, TYPED_HEIGHT),
         (
             "typed height, right-nested",
@@ -1810,6 +1836,18 @@ fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
         (
             "typed height, a call of a brand's method",
             nested_brand_call,
+            1017,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a `new` of a union's value",
+            nested_union_new,
+            1018,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a `new` through a bound",
+            nested_bounded_union_new,
             1017,
             TYPED_HEIGHT,
         ),

@@ -1,6 +1,8 @@
 // result: 0
 // A write of a built-in array's method (INT-030): the array's own
-// property, which a later call calls in JavaScript.
+// property, which a later call calls in JavaScript. The back end gave a
+// module that did not load until `fe70ef28`; since then the engine's rules
+// reject the write (SUB-2342, in the ledger).
 function fake(n: number): number {
   return 99;
 }

@@ -1584,6 +1584,107 @@ fn a_private_accessor_is_private() {
 }
 
 #[test]
+fn a_protected_member_is_protected() {
+    // CD-006 (`Visibility::Protected`, at the pin since `fe70ef28`): a
+    // subclass reaches a caller's protected members, a value of the class
+    // does not, and a protected constructor lets the class be extended but
+    // not constructed (TypeScript's TS2445, TS2674).
+    let protected = submilli_front_end::Visibility::Protected;
+    let field = submilli_front_end::FieldSig {
+        ty: Type::Number,
+        visibility: protected,
+        readonly: false,
+        optional: false,
+        method: false,
+        doc: None,
+    };
+    let mut kind = plain_class(
+        BTreeMap::from([("x".to_string(), field)]),
+        BTreeMap::from([(
+            "m".to_string(),
+            MethodSig {
+                overloads: Vec::new(),
+                optional: false,
+                generics: GenericParameters::default(),
+                params: Vec::new(),
+                ret: Type::Number,
+                predicate: None,
+                doc: None,
+            },
+        )]),
+        Vec::new(),
+        None,
+    );
+    if let TypeKind::Class {
+        method_visibility,
+        constructor_visibility,
+        ..
+    } = &mut kind
+    {
+        method_visibility.insert("m".to_string(), protected);
+        *constructor_visibility = protected;
+    }
+    let mut dep = PackageDeclaration::with_package("dep");
+    dep.types
+        .insert("C".to_string(), class_symbol("dep", "C", kind));
+    let found = infer_with(
+        "import { C } from \"dep\";\nclass D extends C {\n  constructor() { super(); }\n  get(): number { return this.x + this.m(); }\n}\nconst d = new D();\nconst a: number = d.x;\nconst b: number = d.m();\nconst c = new C();\n",
+        vec![dep],
+        &[],
+    )
+    .unwrap();
+    let protected_access = "is protected and only accessible within class 'C' and its subclasses";
+    assert!(has(&found, protected_access, "x"), "{found:?}");
+    assert!(has(&found, protected_access, "m"), "{found:?}");
+    assert!(
+        has(
+            &found,
+            "Constructor of class 'C' is protected and only accessible within the class declaration",
+            "new C()"
+        ),
+        "{found:?}"
+    );
+    // Inside the subclass (`super()` too), and `new D()` of its own public
+    // constructor, nothing is reported.
+    assert_eq!(found.len(), 3, "{found:?}");
+}
+
+#[test]
+fn each_overload_of_a_static_method_is_static() {
+    // A caller's static method with an overload: both signatures are
+    // `static`, so the overload is called on the class (INT-043's review,
+    // round 1: only the first was, and `C.s("x")` was TS2345).
+    let overloaded = MethodSig {
+        overloads: vec![submilli_front_end::MethodOverload {
+            generics: GenericParameters::default(),
+            params: vec![Param::new("b", Type::String)],
+            ret: Type::String,
+            predicate: None,
+        }],
+        optional: false,
+        generics: GenericParameters::default(),
+        params: vec![Param::new("a", Type::Number)],
+        ret: Type::Number,
+        predicate: None,
+        doc: None,
+    };
+    let mut kind = plain_class(BTreeMap::new(), BTreeMap::new(), Vec::new(), None);
+    if let TypeKind::Class { statics, .. } = &mut kind {
+        statics.insert("s".to_string(), overloaded);
+    }
+    let mut dep = PackageDeclaration::with_package("dep");
+    dep.types
+        .insert("C".to_string(), class_symbol("dep", "C", kind));
+    let found = infer_with(
+        "import { C } from \"dep\";\nconst a: string = C.s(\"x\");\nconst b: number = C.s(1);\n",
+        vec![dep],
+        &[],
+    )
+    .unwrap();
+    assert!(found.is_empty(), "{found:?}");
+}
+
+#[test]
 fn a_reference_that_would_not_resolve_is_an_unknown_type() {
     // Arguments its declaration does not take; an enum member no enum has.
     let mut dep = package_of(

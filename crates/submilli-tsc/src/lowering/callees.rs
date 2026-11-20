@@ -13,6 +13,13 @@
 //! call's signature where it is a union's (`cast_up_to_union_signature`),
 //! then a `CallClosure` of it. Nothing is inferred here: the signature is
 //! the checker's, lowered as any function type.
+//!
+//! A `new` of a value of a union of constructor types (INT-043, CD-015)
+//! constructs by whatever constructor the value holds, through the
+//! checker's union construct signature: a `MethodCall` of `Object`'s
+//! construct signature on the value, which the back end constructs
+//! through the receiver's own construct signature (upstream's SUB-2394),
+//! as `Object`'s call signature calls a union with an interface member.
 
 use submilli_front_end::typed_ast::TypedExprKind;
 use submilli_front_end::{ExprId, Member, Span, Type};
@@ -31,6 +38,15 @@ pub(super) enum ByType {
     /// A value of a type parameter whose bound is one function type:
     /// through the bound.
     Bound,
+}
+
+/// Which signature of `Object` a call of a union's value goes through.
+#[derive(Clone, Copy)]
+enum ObjectSignature {
+    /// A call: the value's call signature.
+    Call,
+    /// A `new`: the value's construct signature (CD-015).
+    Construct,
 }
 
 impl Lowerer<'_, '_> {
@@ -85,7 +101,7 @@ impl Lowerer<'_, '_> {
             let Some(signature) = lowered else {
                 return Err(self.refuse_union_call(node, callee));
             };
-            return self.lower_object_call(node, callee, &signature);
+            return self.lower_object_call(node, callee, &signature, ObjectSignature::Call);
         }
         // The callee (a type parameter's viewed through its bound, a level
         // above it, `lower_receiver`), cast to the union's signature a level
@@ -206,13 +222,58 @@ impl Lowerer<'_, '_> {
         self.lower_type(ty).ok().flatten()
     }
 
-    /// `new C(…)` of a value `callee` of a union type: whatever constructor
-    /// the value holds constructs it in JavaScript, and the contract has no
-    /// `new` its value decides (a `MethodCall` of a construct signature
-    /// constructs through the interface's own, the run time's
-    /// `construct_token`):
-    /// refused until the operator decides CD-015 (`Proposed`; INT-043).
-    pub(super) fn refuse_union_new(&mut self, node: Node, callee: Node) -> super::script::Stop {
+    /// `new C(…)` of a value `callee` of a union of constructor types (or
+    /// of a type parameter whose bound is one): whatever constructor the
+    /// value holds constructs it in JavaScript. Its type is the checker's:
+    /// the construct signature the `new` resolved to, TypeScript's union
+    /// signature (`resolveNewExpression`, `getUnionSignatures`), instantiated
+    /// at the type arguments written or inferred (which JavaScript does not
+    /// see), whose parameters bind the arguments; the tree is `Object`'s
+    /// construct signature on the value (CD-015), the value first, then
+    /// the arguments. A union with no construct signature (TS2351, or a
+    /// union of call signatures returning `void` that TypeScript constructs
+    /// as `any`, TS7009, each under a suppression) is refused, and so is
+    /// a signature with no function type in the contract.
+    pub(super) fn lower_union_new(
+        &mut self,
+        node: Node,
+        callee: Node,
+    ) -> Step<(TypedExprKind, Type)> {
+        if !self.constructs(callee) {
+            return Err(self.refuse_union_new(node, callee));
+        }
+        let lowered = match self.resolved_signature(node) {
+            Some(signature) => self.lower_signature_type(signature, node)?,
+            None => None,
+        };
+        let Some(signature) = lowered else {
+            return Err(self.refuse_union_new(node, callee));
+        };
+        self.lower_object_call(node, callee, &signature, ObjectSignature::Construct)
+    }
+
+    /// Whether the checker's apparent type of the value `callee` has a
+    /// construct signature (`getSignaturesOfType`; for a union, its union
+    /// signatures).
+    fn constructs(&mut self, callee: Node) -> bool {
+        let Some(ty) = self
+            .checker
+            .typed_facts()
+            .expression(callee)
+            .map(|facts| facts.ty)
+        else {
+            return false;
+        };
+        let apparent = self.checker.get_apparent_type_exported(ty);
+        !self
+            .checker
+            .get_signatures_of_type_exported(apparent, SignatureKind::CONSTRUCT)
+            .is_empty()
+    }
+
+    /// The refusal of `new C(…)` of a value `callee` of a union type whose
+    /// construct signature has no function type in the contract.
+    fn refuse_union_new(&mut self, node: Node, callee: Node) -> super::script::Stop {
         let construct = format!(
             "a `new` of a value of the union type `{}`",
             self.recorded_text(callee)
@@ -224,12 +285,14 @@ impl Lowerer<'_, '_> {
     /// is no function type, through `signature`, the function type of the
     /// call's signature: a `MethodCall` of `Object`'s call signature on the
     /// value (upstream's `union_has_interface_member`), the callee first,
-    /// then the arguments.
+    /// then the arguments; for a `new` of a union of constructor types,
+    /// of `Object`'s construct signature (CD-015).
     fn lower_object_call(
         &mut self,
         node: Node,
         callee: Node,
         signature: &Type,
+        kind: ObjectSignature,
     ) -> Step<(TypedExprKind, Type)> {
         // (A defence: the signature is a function type, `lower_function_type`.)
         let Type::Function {
@@ -239,7 +302,10 @@ impl Lowerer<'_, '_> {
             ..
         } = signature.peel()
         else {
-            return Err(self.refuse_union_call(node, callee));
+            return Err(match kind {
+                ObjectSignature::Call => self.refuse_union_call(node, callee),
+                ObjectSignature::Construct => self.refuse_union_new(node, callee),
+            });
         };
         let span = self.span(callee)?;
         let (receiver, receiver_ty) = self.lower_receiver(callee)?;
@@ -247,9 +313,13 @@ impl Lowerer<'_, '_> {
         // Its parameters bind the arguments (INT-037).
         let args = self.bind_by_function_type(node, params, *optional, *has_rest, None)?;
         let iface = submilli_front_end::mangle::prelude("Object");
+        let (key, member) = match kind {
+            ObjectSignature::Call => (MethodKey::Call, Member::CallSignature(span)),
+            ObjectSignature::Construct => (MethodKey::Construct, Member::ConstructSignature(span)),
+        };
         self.externals
             .methods
-            .entry((iface.clone(), MethodKey::Call))
+            .entry((iface.clone(), key))
             .or_default()
             .insert(Arity {
                 params: params.len(),
@@ -263,7 +333,7 @@ impl Lowerer<'_, '_> {
             TypedExprKind::MethodCall {
                 receiver,
                 iface,
-                member: Member::CallSignature(span),
+                member,
                 args,
                 type_predicate: None,
             },

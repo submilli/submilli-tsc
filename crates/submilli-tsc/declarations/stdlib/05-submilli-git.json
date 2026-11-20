@@ -538,6 +538,18 @@
                               "optional": true,
                               "readonly": false,
                               "method": false
+                            },
+                            "path": {
+                              "ty": "String",
+                              "optional": true,
+                              "readonly": false,
+                              "method": false
+                            },
+                            "ref": {
+                              "ty": "String",
+                              "optional": true,
+                              "readonly": false,
+                              "method": false
                             }
                           },
                           "index": null
@@ -606,9 +618,71 @@
                 "span": {
                   "file": 4294967276,
                   "start": 0,
-                  "end": 114
+                  "end": 197
                 },
-                "summary": "Read history, default 50 commits; limit 1..1000, nonnegative integer offset. Traversal is resource-bounded.",
+                "summary": "Read history, default 50 commits from HEAD; limit 1..1000, nonnegative integer offset; path keeps commits that changed that file and ref starts at that commit. Traversal is resource-bounded.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "ls": {
+              "optional": false,
+              "generics": {
+                "names": [],
+                "constraints": {}
+              },
+              "params": [
+                {
+                  "name": "ref",
+                  "ty": "String",
+                  "default": null,
+                  "optional": false,
+                  "rest": false
+                },
+                {
+                  "name": "path",
+                  "ty": "String",
+                  "default": {
+                    "String": ""
+                  },
+                  "optional": true,
+                  "rest": false
+                }
+              ],
+              "ret": {
+                "Array": {
+                  "Object": {
+                    "fields": {
+                      "kind": {
+                        "ty": "String",
+                        "optional": false,
+                        "readonly": false,
+                        "method": false
+                      },
+                      "path": {
+                        "ty": "String",
+                        "optional": false,
+                        "readonly": false,
+                        "method": false
+                      }
+                    },
+                    "index": null
+                  }
+                }
+              },
+              "predicate": null,
+              "doc": {
+                "span": {
+                  "file": 4294967276,
+                  "start": 0,
+                  "end": 217
+                },
+                "summary": "List files and directories in a repository-relative directory at a commit. Omit path for the root. kind is file or directory; a file path can be passed to show. Working-tree and staged changes are not included.",
                 "params": [],
                 "returns": null,
                 "capabilities": [],
