@@ -1720,10 +1720,9 @@ fn a_packages_value_is_called_by_its_type() {
         ),
         "{callees:?}"
     );
-    // A union of generic function types: the call resolves to an
-    // instantiation of a member's signature, which lowers, and the value's
-    // type, a generic function's, is refused where the callee is read
-    // (INT-038).
+    // A union of generic function types: the call of a value of it is
+    // rejected (STC0036, row `generic-value-conversions`, INT-048), and
+    // nothing of the lowering's is reported inside it.
     let mut dep = PackageDeclaration::with_package(DEP);
     dep.values.extend([constant(
         DEP,
@@ -1738,8 +1737,8 @@ fn a_packages_value_is_called_by_its_type() {
     assert_eq!(
         at_texts(source, &diagnostics),
         [(
-            "dep.pick".to_string(),
-            not_lowered("the type `(<T>(arg0: T) => T) | (<T>(arg0: T, arg1: number) => T)`")
+            "dep.pick(1, 2)".to_string(),
+            "a call of a value of the union type `(<T>(arg0: T) => T) | (<T>(arg0: T, arg1: number) => T)`, which has the generic member `<T>(arg0: T) => T`".to_string()
         )]
     );
 }

@@ -22,27 +22,31 @@
 //!   type the checker reads the expression against, its contextual type,
 //!   `getContextualType`, or where it has none the type of what holds the
 //!   value, which TypeScript may have reduced to a plain one:
-//!   [`Lowerer::slot_type`]), the relation instantiates its signature in
-//!   the context of the target's (`compareSignaturesRelated`'s
+//!   `generic_conversions::slot_type`, which the rule of row
+//!   `generic-value-conversions` reads too), the relation instantiates its
+//!   signature in the context of the target's (`compareSignaturesRelated`'s
 //!   `instantiateSignatureInContextOf`): the tree's
-//!   `InstantiateFunction`, at those type arguments, of the target's type.
-//!   At a generic function type whose type parameters the relation maps
-//!   the value's to by position, with the same bounds, the value is
-//!   passed as it is (`<T>(x: T) => T` at `<U>(x: U) => U`). Any other
-//!   conversion to a function type (to one of several signatures, to a
-//!   union of function types, to a generic type of other type parameters)
-//!   is refused, INT-048's, as is a value that holds a generic function
-//!   inside its type (INT-049).
+//!   `InstantiateFunction`, at those type arguments, of the target's type
+//!   (of the signature's function type at an interface of one call
+//!   signature; at the member the relation relates the value to in a union
+//!   of function types, INT-048). At a generic function type whose type
+//!   parameters are the value's by position, with the same bounds, the
+//!   value is passed as it is (`<T>(x: T) => T` at `<U>(x: U) => U`). A
+//!   branch of a conditional callee is instantiated at the call's type
+//!   arguments, a cast is its operand's conversion, and the right operand
+//!   of an `=` whose value is read is converted where it is written
+//!   (`assignments`), INT-048. The forms of row `generic-value-conversions`
+//!   (another generic type, several signatures) are the rule's (STC0036),
+//!   and a value that holds a generic function inside its type is refused
+//!   (INT-049).
 
 use rustc_hash::FxHashMap;
 use submilli_front_end::{ExprId, GenericParameters, Type};
 
 use super::script::{Lowerer, Step};
 use super::types::{Lowered, Outside, Walk};
-use crate::prelude::{
-    ContextFlags, Node, SignatureId, SignatureKind, SyntaxKind, TypeData, TypeId,
-    get_containing_function, is_assignment_operator,
-};
+use crate::generic_conversions::RootConversion;
+use crate::prelude::{Node, SignatureId, SignatureKind, TypeFlags, TypeId};
 use crate::sources::text_of;
 
 /// The memos and names put aside while the type parameters of a generic
@@ -68,7 +72,15 @@ enum Conversion {
     /// To a generic function type of the same type parameters by
     /// position: the value is passed as it is.
     Same,
-    /// To any other function type, the slot's type: refused (INT-048).
+    /// To a function type the value is not assignable to, in a program
+    /// whose error the tree is unfit to run with: a placeholder.
+    Placeholder,
+    /// To a union of function types the value fits more than once:
+    /// refused (INT-047).
+    Ambiguous(TypeId),
+    /// To a function type that has no lowering, or a form of row
+    /// `generic-value-conversions` (which its rule reports first): refused,
+    /// a defence.
     Refused(TypeId),
 }
 
@@ -196,6 +208,15 @@ impl Lowerer<'_, '_> {
                 )?;
                 Ok((id, target))
             }
+            Conversion::Placeholder => self.expression_placeholder(node),
+            Conversion::Ambiguous(slot) => {
+                let construct = format!(
+                    "a conversion of a value of the generic function type `{}` to the union type `{}`, more than one member of which it fits",
+                    self.recorded_text(node),
+                    self.type_text(slot),
+                );
+                Err(self.refuse(node, &construct))
+            }
             Conversion::Refused(slot) => {
                 let construct = format!(
                     "a conversion of a value of the generic function type `{}` to the type `{}`",
@@ -208,220 +229,170 @@ impl Lowerer<'_, '_> {
     }
 
     /// Where the expression `node`, of the generic function type `ty`,
-    /// flows ([`Self::slot_type`]): its value is related to that slot's
-    /// type, the relation's target. Its one call signature (a member of a
-    /// union of others that have none, `F | undefined`, as the relation
-    /// relates the value to that member) is the target's. A slot of the
-    /// value's own type takes it as it is.
+    /// flows, as the rule of row `generic-value-conversions` reads it too
+    /// (`generic_conversions::root_conversion`): a branch of a conditional
+    /// callee at the call's type arguments ([`Self::instance_at_call`]),
+    /// the right operand of an `=` whose value is read where its write
+    /// converts it (`assignments`), and any other value where the relation
+    /// relates it to its slot.
     fn conversion_of(&mut self, node: Node, ty: &Type) -> Step<Conversion> {
-        self.checker.begin_query();
-        let Some(slot) = self.slot_type(node) else {
+        if let Some((type_args, instance)) = self.callee_instances.get(&node).cloned() {
+            return self.instance_at_call(node, &type_args, instance);
+        }
+        if self.deferred_conversions.contains(&node) {
             return Ok(Conversion::None);
-        };
-        let own = self
+        }
+        match crate::generic_conversions::root_conversion(self.checker, self.ast, node) {
+            RootConversion::None => Ok(Conversion::None),
+            RootConversion::Instantiate { member, signature } => {
+                let Some(source) = self.sole_call_signature(node) else {
+                    return Ok(Conversion::Refused(member));
+                };
+                self.instantiation(node, source, (member, signature))
+            }
+            RootConversion::Same { member } => self.same_bounds(node, ty, member),
+            // The rule reports the form at the node (STC0036), which the
+            // lowering makes a placeholder before it gets here: a defence.
+            RootConversion::Rejected(rejection) => Ok(Conversion::Refused(rejection.slot())),
+            // A flow the checker rejected (its error, reported or hidden by
+            // a suppression directive): no conversion the tree could hold.
+            // (Where the error is reported, the value is a placeholder of
+            // the tree unfit to run, and no error of the lowering's, INT-026.)
+            RootConversion::Unrelated { slot } => Ok(if self.covering().has_errors() {
+                Conversion::Placeholder
+            } else {
+                Conversion::Refused(slot)
+            }),
+            // A union of function types the value fits more than once: no
+            // one instance is what the program means (INT-047, which runs a
+            // generic value as an erased instance).
+            RootConversion::Ambiguous { slot } => Ok(Conversion::Ambiguous(slot)),
+        }
+    }
+
+    /// The cast `node` (`x as F`, `<F>x`) of a value of a generic function
+    /// type to a function type it converts to (INT-048): the value
+    /// converted there, as at any other conversion (the cast's operand
+    /// flows to the cast's type, its contextual type, `getContextualType`;
+    /// upstream's front end lowers it so too): `InstantiateFunction` at
+    /// the type arguments the relation instantiates it at, or the value
+    /// itself at a generic type of its type parameters by position. A cast
+    /// whose instance is not of the cast's type (a cast to a function type
+    /// the value does not fit, which TypeScript's comparability admits),
+    /// and any other cast, is refused for its kind (INT-023, `Cast.check`).
+    pub(super) fn lower_generic_value_cast(&mut self, node: Node) -> Step<(ExprId, Type)> {
+        let ast = self.ast;
+        let written = node.expression(ast);
+        let operand = super::expressions::skip_parentheses(ast, written);
+        let cast = self
             .checker
             .typed_facts()
             .expression(node)
             .map(|facts| facts.ty);
-        if own == Some(slot) {
-            return Ok(Conversion::None);
-        }
-        let members: Vec<TypeId> = match &self.checker.ty(slot).data {
-            TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
-            _ => vec![slot],
+        let Some(cast) = cast.filter(|_| self.is_generic_value(operand)) else {
+            return Err(self.refuse_syntax_kind(node));
         };
-        if own.is_some_and(|own| members.contains(&own)) {
-            return Ok(Conversion::None);
-        }
-        let mut callable = Vec::new();
-        for member in members {
-            let apparent = self.checker.get_apparent_type(member);
-            let signatures = self
-                .checker
-                .get_signatures_of_type(apparent, SignatureKind::CALL);
-            if !signatures.is_empty() {
-                callable.push((member, signatures));
+        let fits = match crate::generic_conversions::root_conversion(self.checker, ast, operand) {
+            RootConversion::Instantiate { member, signature } if member == cast => {
+                match self.sole_call_signature(operand) {
+                    Some(source) => {
+                        let instance = self.checker.instantiate_signature_in_context_of(
+                            source,
+                            signature,
+                            crate::prelude::InferenceContextId::NIL,
+                            None,
+                        );
+                        let instance = self.checker.get_or_create_type_from_signature(instance);
+                        self.checker.is_type_assignable_to(instance, cast)
+                    }
+                    None => false,
+                }
             }
+            RootConversion::Same { member } => member == cast,
+            // The rule's form (STC0036 at the operand): the operand's own
+            // lowering is covered, and the cast reports nothing beside it.
+            // Any other (a cast to a type the value is not assignable to,
+            // which comparability admits, or to a union it fits more than
+            // once) is INT-023's, for its kind.
+            RootConversion::Rejected(_) => return self.lower_expression(written),
+            RootConversion::None
+            | RootConversion::Instantiate { .. }
+            | RootConversion::Unrelated { .. }
+            | RootConversion::Ambiguous { .. } => false,
+        };
+        if !fits {
+            return Err(self.refuse_syntax_kind(node));
         }
-        let [(member, signatures)] = callable.as_slice() else {
-            return Ok(if callable.is_empty() {
-                Conversion::None
-            } else {
-                Conversion::Refused(slot)
-            });
-        };
-        let [target_signature] = signatures.as_ref() else {
-            return Ok(Conversion::Refused(slot));
-        };
-        let (member, target_signature) = (*member, *target_signature);
-        let Some(source_signature) = self.sole_call_signature(node) else {
-            return Ok(Conversion::Refused(slot));
-        };
-        let converted = if self
-            .checker
-            .sig(target_signature)
-            .type_parameters
-            .is_empty()
-        {
-            // The value of an assignment is its right operand's, the
-            // generic value itself (TypeScript types `(a = id)` as `id`'s
-            // type), while what the target holds is the instance: one tree
-            // value cannot be both, so such an assignment whose value is
-            // used is refused (INT-048).
-            if self.is_assignment_whose_value_is_used(node) {
-                return Ok(Conversion::Refused(slot));
-            }
-            self.instantiation(node, source_signature, (member, target_signature))?
-        } else {
-            self.same_type_parameters(node, ty, source_signature, (member, target_signature))?
-        };
-        Ok(match converted {
-            Conversion::Refused(_) => Conversion::Refused(slot),
-            converted => converted,
+        self.lower_expression(written)
+    }
+
+    /// Whether the checker's type of the expression `node` (in parentheses
+    /// or not) is a generic function type.
+    pub(super) fn is_generic_value(&mut self, node: Node) -> bool {
+        let node = super::expressions::skip_parentheses(self.ast, node);
+        self.checker
+            .typed_facts()
+            .expression(node)
+            .map(|facts| facts.ty)
+            .is_some_and(|ty| self.is_generic_function_type(ty))
+    }
+
+    /// The conversion of a branch `node` of a conditional callee, of a
+    /// generic function type, at the type arguments `type_args` of the
+    /// call (`callees::conditional_callee`): `InstantiateFunction` of the
+    /// checker's instance `instance` of its signature at them.
+    fn instance_at_call(
+        &mut self,
+        node: Node,
+        type_args: &[TypeId],
+        instance: TypeId,
+    ) -> Step<Conversion> {
+        let target = self.lower_type_at(instance, node)?;
+        if !matches!(target.peel(), Type::Function { generics, .. } if generics.is_empty()) {
+            return Ok(Conversion::Refused(instance));
+        }
+        let span = self.span(node)?;
+        let mut lowered_args = Vec::with_capacity(type_args.len());
+        for argument in type_args {
+            let lowered = self.lower_type_at(*argument, node)?;
+            self.type_argument_in_scope(node, *argument, &lowered)?;
+            self.record_runtime_type_test(&lowered, span)?;
+            lowered_args.push(lowered);
+        }
+        Ok(Conversion::Instantiate {
+            type_args: lowered_args,
+            target,
         })
     }
 
-    /// The type of the place the expression `node`'s value flows to, as
-    /// TypeScript relates it there: its contextual type (an argument's
-    /// parameter, an annotated initializer, an assignment's target, a
-    /// return of a function of a declared or contextual result, a
-    /// default); where it has none, the type of what holds it, which
-    /// TypeScript wrote from the value's type and may have reduced to
-    /// another (`c ? load : loadNum` of a plain `loadNum` a generic `load`
-    /// is a subtype of, by the relation): an array literal's element, an
-    /// object literal's property, the result of a function whose result
-    /// TypeScript infers, an unannotated variable. A part of a value of
-    /// its own (a branch of a conditional, an operand of `&&`, `||`,
-    /// `??`, `!` or the last of a comma, in parentheses or not) flows to
-    /// its parent's type: where that is a generic function type, the
-    /// parent is the value converted, once (`None` here); otherwise to the
-    /// part's contextual type, or the parent's type. `None` where the
-    /// value flows nowhere (a callee, an operand, a statement).
-    fn slot_type(&mut self, node: Node) -> Option<TypeId> {
-        let ast = self.ast;
-        let mut child = node;
-        let mut parent = node.parent(ast);
-        while parent.kind(ast) == SyntaxKind::ParenthesizedExpression {
-            child = parent;
-            parent = parent.parent(ast);
-        }
-        let contextual = self.checker.get_contextual_type(node, ContextFlags::NONE);
-        if is_part_of(ast, parent, child) {
-            let whole = self.checker.typed_facts().expression(parent)?.ty;
-            let own = self.checker.typed_facts().expression(node)?.ty;
-            // A part of the whole's own generic type: the whole is
-            // converted. One of another (TypeScript reduced the whole to
-            // one of its parts by the subtype relation, `c ? k1 : k2`) is
-            // related to the whole's, as any value at a generic slot.
-            if self.is_generic_function_type(whole) {
-                return (own != whole).then_some(whole);
-            }
-            return Some(if contextual.is_some() {
-                contextual
-            } else {
-                whole
-            });
-        }
-        if contextual.is_some() {
-            return Some(contextual);
-        }
-        match parent.kind(ast) {
-            SyntaxKind::ArrayLiteralExpression => {
-                let array = self.checker.typed_facts().expression(parent)?.ty;
-                if self.checker.is_tuple_type(array) {
-                    let position = parent
-                        .elements(ast)
-                        .iter()
-                        .position(|element| element == child)?;
-                    return self
-                        .checker
-                        .get_type_arguments(array)
-                        .get(position)
-                        .copied();
-                }
-                if self.checker.is_array_type(array) {
-                    return Some(self.checker.get_element_type_of_array_type(array));
-                }
-                None
-            }
-            SyntaxKind::PropertyAssignment if parent.initializer(ast) == child => {
-                let symbol = self.checker.get_symbol_of_declaration(parent);
-                Some(self.checker.get_type_of_symbol(symbol))
-            }
-            SyntaxKind::VariableDeclaration if parent.initializer(ast) == child => {
-                let symbol = self.checker.get_symbol_of_declaration(parent);
-                Some(self.checker.get_type_of_symbol(symbol))
-            }
-            SyntaxKind::ReturnStatement => {
-                self.result_type_of(get_containing_function(ast, parent))
-            }
-            SyntaxKind::ArrowFunction if parent.body(ast) == child => self.result_type_of(parent),
-            _ => None,
-        }
-    }
-
-    /// Whether `node` is the right operand of an assignment (`=` or a
-    /// compound or logical one) that is no statement of its own: one
-    /// whose value is read.
-    fn is_assignment_whose_value_is_used(&self, node: Node) -> bool {
-        let ast = self.ast;
-        let mut child = node;
-        let mut parent = node.parent(ast);
-        while parent.kind(ast) == SyntaxKind::ParenthesizedExpression {
-            child = parent;
-            parent = parent.parent(ast);
-        }
-        if parent.kind(ast) != SyntaxKind::BinaryExpression
-            || parent.right(ast) != child
-            || !is_assignment_operator(parent.operator_token(ast).kind(ast))
-        {
-            return false;
-        }
-        let mut assignment = parent;
-        let mut statement = parent.parent(ast);
-        while statement.kind(ast) == SyntaxKind::ParenthesizedExpression {
-            assignment = statement;
-            statement = statement.parent(ast);
-        }
-        // (The left operand of a comma is no value read either.)
-        let unread_comma_operand = statement.kind(ast) == SyntaxKind::BinaryExpression
-            && statement.operator_token(ast).kind(ast) == SyntaxKind::CommaToken
-            && statement.left(ast) == assignment;
-        !unread_comma_operand && statement.kind(ast) != SyntaxKind::ExpressionStatement
-    }
-
-    /// The result's type of the function `function`, as the checker reads
-    /// its signature (inferred from its returns where it declares none).
-    fn result_type_of(&mut self, function: Node) -> Option<TypeId> {
-        if function.is_nil() {
-            return None;
-        }
-        let signature = self.checker.get_signature_from_declaration(function);
-        Some(self.checker.get_return_type_of_signature(signature))
-    }
-
     /// Whether the checker's type `t` is a generic function type: of one
-    /// call signature with type parameters, and nothing else (`structures`).
+    /// call signature with type parameters, and nothing else (`structures`,
+    /// `generic_conversions::is_generic_function_type`).
     fn is_generic_function_type(&mut self, t: TypeId) -> bool {
-        if self.generic_function_types.contains(&t) {
-            return true;
-        }
-        if !self
-            .checker
-            .get_signatures_of_type(t, SignatureKind::CONSTRUCT)
-            .is_empty()
-            || !self.checker.get_properties_of_type(t).is_empty()
-        {
-            return false;
-        }
-        match self
-            .checker
-            .get_signatures_of_type(t, SignatureKind::CALL)
-            .as_ref()
-        {
-            [signature] => !self.checker.sig(*signature).type_parameters.is_empty(),
-            _ => false,
-        }
+        self.generic_function_types.contains(&t)
+            || crate::generic_conversions::is_generic_function_type(self.checker, t)
+    }
+
+    /// Whether the checker's type `t` is an object type of one call
+    /// signature and no construct signature that the lowering writes as no
+    /// function type: an interface's (`interface NumFn { (x: number):
+    /// number }`, with optional members or not), which holds a function of
+    /// that signature as a closure's value is held there.
+    fn is_call_signature_interface(&mut self, t: TypeId) -> bool {
+        let apparent = self.checker.get_apparent_type(t);
+        self.checker
+            .ty(apparent)
+            .flags
+            .intersects(TypeFlags::OBJECT)
+            && self
+                .checker
+                .get_signatures_of_type(apparent, SignatureKind::CALL)
+                .len()
+                == 1
+            && self
+                .checker
+                .get_signatures_of_type(apparent, SignatureKind::CONSTRUCT)
+                .is_empty()
     }
 
     /// The refusal at `node` of the type argument `argument` (lowered to
@@ -529,10 +500,30 @@ impl Lowerer<'_, '_> {
         else {
             return Ok(Conversion::Refused(member));
         };
-        let target_ty = self.lower_type_at(member, node)?;
-        if !matches!(target_ty.peel(), Type::Function { generics, .. } if generics.is_empty()) {
+        // An instance not of the target's type is a flow the checker
+        // rejected: where its error is reported, the tree is unfit to run
+        // and is built as the flow reads (INT-026, no error of the
+        // lowering's); where a suppression directive hides it, no
+        // conversion the tree could hold.
+        let instance = self.checker.get_or_create_type_from_signature(instantiated);
+        if !self.covering().has_errors() && !self.checker.is_type_assignable_to(instance, member) {
             return Ok(Conversion::Refused(member));
         }
+        let target_ty = self.lower_type_at(member, node)?;
+        let target_ty = match target_ty.peel() {
+            Type::Function { generics, .. } if generics.is_empty() => target_ty,
+            // An interface of one call signature (`interface NumFn { (x:
+            // number): number }`): the instance is of that signature's
+            // function type, which the interface holds as it holds a
+            // closure of it (INT-048).
+            _ if self.is_call_signature_interface(member) => {
+                match self.lower_signature_type(target, node)? {
+                    Some(function) => function,
+                    None => return Ok(Conversion::Refused(member)),
+                }
+            }
+            _ => return Ok(Conversion::Refused(member)),
+        };
         let span = self.span(node)?;
         let mut type_args = Vec::with_capacity(count);
         for argument in arguments.iter() {
@@ -547,35 +538,12 @@ impl Lowerer<'_, '_> {
         })
     }
 
-    /// The conversion of a value of the generic signature `source`, of the
-    /// lowered type `ty`, to the generic function type `member` of the
-    /// signature `target`: none where the relation instantiates `source`
-    /// at `target`'s own type parameters, in order (`compareSignaturesRelated`
-    /// relates it to the canonical target), and their bounds are the same
-    /// by position; any other is refused.
-    fn same_type_parameters(
-        &mut self,
-        node: Node,
-        ty: &Type,
-        source: SignatureId,
-        (member, target): (TypeId, SignatureId),
-    ) -> Step<Conversion> {
-        let canonical = self.checker.get_canonical_signature(target);
-        let instantiated = self.checker.instantiate_signature_in_context_of(
-            source,
-            canonical,
-            crate::prelude::InferenceContextId::NIL,
-            None,
-        );
-        let own = self.checker.resolved_type_arguments(instantiated);
-        let target_own = self.checker.resolved_type_arguments(canonical);
-        let by_position = match (own, target_own) {
-            (Some(own), Some(target_own)) => own.as_ref() == target_own.as_ref(),
-            _ => false,
-        };
-        if !by_position {
-            return Ok(Conversion::Refused(member));
-        }
+    /// The conversion of a value of the lowered generic function type `ty`
+    /// to the generic function type `member`, of its type parameters by
+    /// position (`generic_conversions::same_positions`): none where their
+    /// lowered bounds are the same by position too, as the validator holds
+    /// them; a defence refuses any other.
+    fn same_bounds(&mut self, node: Node, ty: &Type, member: TypeId) -> Step<Conversion> {
         let target_ty = self.lower_value_type_at(member, node)?;
         let bounds = |ty: &Type| match ty.peel().with_positional_type_parameters() {
             Type::Function { generics, .. } => Some(generics),
@@ -587,25 +555,5 @@ impl Lowerer<'_, '_> {
         } else {
             Conversion::Refused(member)
         })
-    }
-}
-
-/// Whether `child` is a part of `parent` whose value is the parent's (a
-/// branch of a conditional, an operand of `&&`, `||`, `??` or `!`, the
-/// last operand of a comma).
-fn is_part_of(ast: &crate::ast::Ast, parent: Node, child: Node) -> bool {
-    match parent.kind(ast) {
-        SyntaxKind::ConditionalExpression => parent.condition(ast) != child,
-        SyntaxKind::NonNullExpression => true,
-        SyntaxKind::BinaryExpression => {
-            matches!(
-                parent.operator_token(ast).kind(ast),
-                SyntaxKind::AmpersandAmpersandToken
-                    | SyntaxKind::BarBarToken
-                    | SyntaxKind::QuestionQuestionToken
-            ) || (parent.operator_token(ast).kind(ast) == SyntaxKind::CommaToken
-                && parent.right(ast) == child)
-        }
-        _ => false,
     }
 }

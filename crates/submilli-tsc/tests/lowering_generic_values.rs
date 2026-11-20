@@ -7,7 +7,11 @@
 //! the checker instantiates it at. The parity crate runs such trees
 //! through upstream's back end (`submilli-tsc-contract-parity/tests/
 //! lowering/425_*.ts` to `430_*.ts`); these tests hold the tree's form
-//! and the refusals of what the row leaves to INT-048 and INT-049.
+//! and the refusals of what the row leaves to INT-049. INT-048's exact
+//! forms are here too (a conditional callee with a generic branch, an
+//! assignment whose value is read, an interface of one call signature, a
+//! union of function types, a cast; parity `433_*.ts` to `437_*.ts`); the
+//! rule of row `generic-value-conversions` is `generic_conversions.rs`'s.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
@@ -362,36 +366,12 @@ fn a_function_of_a_generic_parameter_or_result_is_called_by_its_declaration() {
 }
 
 #[test]
-fn each_other_flow_of_a_generic_value_is_refused_with_its_owner() {
-    // INT-048: a conversion to a generic type of other type parameters
-    // (count, bounds, order), to a union of function types or to an
-    // interface's call signature; INT-049: a
-    // generic function type inside another type (an object, an array, a
-    // union with `undefined`) or as a type argument.
-    let header = format!(
-        "{ID}function pick<A, B>(a: A, b: B): A {{\n  return a;\n}}\nfunction size<T extends {{ size: number }}>(x: T): number {{\n  return x.size;\n}}\ninterface Fn {{\n  (x: number): number;\n}}\n"
-    );
+fn each_flow_into_a_type_that_holds_a_generic_function_is_refused_with_its_owner() {
+    // INT-049: a generic function type inside another type (an object, an
+    // array, a union with `undefined`) or as a type argument. (A
+    // conversion to a generic type of other type parameters is the rule's
+    // of row `generic-value-conversions`, `generic_conversions.rs`.)
     for (statement, construct) in [
-        (
-            "const f: <X>(a: X, b: X) => X = pick;",
-            "a conversion of a value of the generic function type `<A, B>(a: A, b: B) => A` to the type `<X>(a: X, b: X) => X`",
-        ),
-        (
-            "const f: <U extends { size: number; n: 1 }>(x: U) => number = size;",
-            "a conversion of a value of the generic function type `<T extends { size: number; }>(x: T) => number` to the type `<U extends { size: number; n: 1; }>(x: U) => number`",
-        ),
-        (
-            "const f: <X, Y>(a: Y, b: X) => Y = pick;",
-            "a conversion of a value of the generic function type `<A, B>(a: A, b: B) => A` to the type `<X, Y>(a: Y, b: X) => Y`",
-        ),
-        (
-            "const f: ((x: number) => number) | ((x: string) => string) = id;",
-            "a conversion of a value of the generic function type `<T>(x: T) => T` to the type `((x: number) => number) | ((x: string) => string)`",
-        ),
-        (
-            "const f: Fn = id;",
-            "a conversion of a value of the generic function type `<T>(x: T) => T` to the type `Fn`",
-        ),
         ("const o = { f: id };", "the type `{ f: <T>(x: T) => T; }`"),
         ("const a = [id];", "the type `(<T>(x: T) => T)[]`"),
         (
@@ -400,8 +380,7 @@ fn each_other_flow_of_a_generic_value_is_refused_with_its_owner() {
         ),
         ("const k = id(id);", "the type `<T>(x: T) => T`"),
     ] {
-        let source =
-            format!("{header}function main(): number {{\n  {statement}\n  return 0;\n}}\n");
+        let source = format!("{ID}function main(): number {{\n  {statement}\n  return 0;\n}}\n");
         assert_eq!(messages(&source), [not_lowered(construct)], "{statement}");
     }
 }
@@ -511,17 +490,51 @@ fn a_generic_value_inside_a_value_reduced_to_a_plain_type_is_instantiated_at_it(
 }
 
 #[test]
-fn an_assignment_of_a_converted_generic_value_whose_value_is_read_is_refused() {
-    // The value of `a = id` is `id` itself, the instance only what `a`
-    // holds: one tree value is not both (INT-048). As a statement it lowers.
+fn an_assignment_of_a_generic_value_whose_value_is_read_holds_it_and_writes_its_instance() {
+    // The value of `a = id` is `id` itself, of its generic type, and what
+    // `a` (or `o.f`) holds is the instance at the target's type (INT-048):
+    // the value is held, its instance held and written, and the value read
+    // back. As a statement the write converts it in place.
     let source = format!(
-        "{ID}function main(): number {{\n  let a: (x: number) => number = (x) => 0;\n  const g = (a = id);\n  return 0;\n}}\n"
+        "{ID}function main(): number {{\n  let a: (x: number) => number = (x) => 0;\n  const g = (a = id);\n  const o: {{ f: (x: number) => number }} = {{ f: (x) => 1 }};\n  const h = (o.f = id);\n  return a(1) + g(2) + h(3) + o.f(4);\n}}\n"
     );
+    let typed_ast = lowered(&source);
+    let found = instantiations(&typed_ast);
+    assert_eq!(found.len(), 2, "{found:?}");
+    for (type_args, value, own) in &found {
+        assert_eq!(type_args, &[Type::Number]);
+        assert!(value.is_generic_function(), "{value:?}");
+        assert_eq!(own, &plain(vec![Type::Number], Type::Number));
+    }
+    // Each instance is of the held value, `#assigned_<n>`, held in
+    // `#instance_<n>`, and each sequence's value is the held value.
+    let instances: Vec<&str> = expressions(&typed_ast)
+        .into_iter()
+        .filter_map(|(_, e)| match &e.kind {
+            TypedExprKind::InstantiateFunction { value, .. } => {
+                match &expr(&typed_ast, *value).kind {
+                    TypedExprKind::LocalRef { ident, .. } => Some(ident.name.as_str()),
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        instances.iter().all(|name| name.starts_with("#assigned_")),
+        "{instances:?}"
+    );
+    let sequences: Vec<&Type> = expressions(&typed_ast)
+        .into_iter()
+        .filter(|(_, e)| matches!(e.kind, TypedExprKind::Sequence { .. }))
+        .map(|(_, e)| &e.ty)
+        .collect();
+    assert_eq!(sequences.len(), 2);
+    assert!(sequences.iter().all(|ty| ty.is_generic_function()));
+    // `g` and `h` are generic: their calls pass type arguments.
     assert_eq!(
-        messages(&source),
-        [not_lowered(
-            "a conversion of a value of the generic function type `<T>(x: T) => T` to the type `(x: number) => number`"
-        )]
+        closure_call_type_args(&typed_ast),
+        [vec![], vec![literal(2.0)], vec![literal(3.0)], vec![]]
     );
     let typed_ast = lowered(&format!(
         "{ID}function main(): number {{\n  let a: (x: number) => number = (x) => 0;\n  a = id;\n  return a(1);\n}}\n"
@@ -561,14 +574,15 @@ fn a_part_of_another_generic_type_than_the_wholes_is_related_to_it() {
     // TypeScript reduces `c ? k1 : k2` to `k1`'s type where each is a
     // subtype of the other: `k2`, of its type parameters in another
     // order, is held at `k1`'s type, which the relation reads by other
-    // positions (INT-048); a part of the whole's own type is converted with
-    // it.
+    // positions: the rule of row `generic-value-conversions` rejects it
+    // (G2, `generic_conversions.rs`), and the lowering reports nothing of
+    // its own; a part of the whole's own type is converted with it.
     let source = "function k1<A, B>(a: A, b: B): A {\n  return a;\n}\nfunction k2<B, A>(a: A, b: B): A {\n  return a;\n}\nfunction main(): number {\n  const c = Math.random() > 2;\n  const f = c ? k1 : k2;\n  return f(1, \"s\");\n}\n";
     assert_eq!(
         messages(source),
-        [not_lowered(
-            "a conversion of a value of the generic function type `<B, A>(a: A, b: B) => A` to the type `<A, B>(a: A, b: B) => A`"
-        )]
+        [
+            "the generic function type `<B, A>(a: A, b: B) => A` is used as the generic function type `<A, B>(a: A, b: B) => A`, whose type parameters differ by position"
+        ]
     );
 }
 
@@ -594,4 +608,262 @@ fn a_call_whose_result_typescript_infers_generic_is_refused_in_a_generic_functio
             "a call whose generic result TypeScript infers from a generic argument"
         )]
     );
+}
+
+/// Each `Ternary` with the types of its branches and its own.
+fn ternaries(typed_ast: &TypedAst) -> Vec<(Type, Type, Type)> {
+    expressions(typed_ast)
+        .into_iter()
+        .filter_map(|(_, e)| match &e.kind {
+            TypedExprKind::Ternary { then_, else_, .. } => Some((
+                expr(typed_ast, *then_).ty.clone(),
+                expr(typed_ast, *else_).ty.clone(),
+                e.ty.clone(),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_conditional_callee_instantiates_its_generic_branch_at_the_calls_type_arguments() {
+    // `(flag ? echo : len)("abc")` calls the function of the branch taken,
+    // at TypeScript's union signature (`<T>(x: T & string) => T |
+    // number`, `T = "abc"`): the generic branch is instantiated where it
+    // is, the conditional is of its branches' union, and the call views it
+    // as its signature (INT-048, INT-042's union call).
+    let header = "const echo = <T,>(x: T): T => x;\nconst len = (x: string): number => x.length;\nfunction id<U>(x: U): U {\n  return x;\n}\n";
+    let abc = Type::StringLiteral("abc".to_string());
+    let typed_ast = lowered(&format!(
+        "{header}function main(): number {{\n  const flag = Math.random() < 2;\n  const r = (flag ? echo : len)(\"abc\");\n  return 0;\n}}\n"
+    ));
+    let found = instantiations(&typed_ast);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, std::slice::from_ref(&abc));
+    assert_eq!(found[0].2, plain(vec![abc.clone()], abc.clone()));
+    let found = ternaries(&typed_ast);
+    let [(then_, else_, own)] = found.as_slice() else {
+        panic!("{found:?}");
+    };
+    assert_eq!(then_, &plain(vec![abc.clone()], abc));
+    assert_eq!(else_, &plain(vec![Type::String], Type::Number));
+    assert!(
+        matches!(own.peel(), Type::Union(members) if members.len() == 2),
+        "{own:?}"
+    );
+    assert!(
+        closure_call_type_args(&typed_ast).iter().all(Vec::is_empty),
+        "{:?}",
+        closure_call_type_args(&typed_ast)
+    );
+    // Nested conditionals, each generic branch instantiated at the call's
+    // type arguments by position.
+    let typed_ast = lowered(&format!(
+        "{header}function main(): number {{\n  const flag = Math.random() < 2;\n  const r = (flag ? (flag ? id : len) : echo)(\"q\");\n  return 0;\n}}\n"
+    ));
+    let found: Vec<Vec<Type>> = instantiations(&typed_ast)
+        .into_iter()
+        .map(|(type_args, _, _)| type_args)
+        .collect();
+    let q = Type::StringLiteral("q".to_string());
+    assert_eq!(found, [vec![q.clone()], vec![q]]);
+    // Two generic branches of one type by position: TypeScript reduces the
+    // conditional to one generic function type, which the call passes its
+    // type arguments to (INT-038).
+    let typed_ast = lowered(&format!(
+        "{header}function main(): number {{\n  const flag = Math.random() < 2;\n  return (flag ? id : echo)(4);\n}}\n"
+    ));
+    assert!(instantiations(&typed_ast).is_empty());
+    assert!(closure_call_type_args(&typed_ast).contains(&vec![literal(4.0)]));
+    // Type arguments written on the call instantiate the generic branch.
+    let typed_ast = lowered(&format!(
+        "{header}function main(): number {{\n  const flag = Math.random() < 2;\n  const r = (flag ? echo : len)<string>(\"abc\");\n  return 0;\n}}\n"
+    ));
+    let found = instantiations(&typed_ast);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, [Type::String]);
+    // A conditional of no generic branch is INT-042's union call.
+    let typed_ast = lowered(&format!(
+        "{header}function main(): number {{\n  const flag = Math.random() < 2;\n  return (flag ? len : (x: string) => 1)(\"a\");\n}}\n"
+    ));
+    assert!(instantiations(&typed_ast).is_empty());
+}
+
+#[test]
+fn a_generic_value_at_an_interface_of_one_call_signature_is_its_signatures_instance() {
+    // The instance is of the signature's function type, which the
+    // interface holds as it holds a closure of it, with an optional member
+    // or not (INT-048).
+    for interface in [
+        "interface NumFn {\n  (x: number): number;\n}\n",
+        "interface NumFn {\n  (x: number): number;\n  tag?: string;\n}\n",
+    ] {
+        let typed_ast = lowered(&format!(
+            "{ID}{interface}function main(): number {{\n  const f: NumFn = id;\n  const g: NumFn | undefined = id;\n  return f(1) + (g === undefined ? 0 : g(2));\n}}\n"
+        ));
+        let found = instantiations(&typed_ast);
+        assert_eq!(found.len(), 2, "{interface}{found:?}");
+        for (type_args, _, own) in &found {
+            assert_eq!(type_args, &[Type::Number], "{interface}");
+            assert_eq!(own, &plain(vec![Type::Number], Type::Number), "{interface}");
+        }
+    }
+}
+
+#[test]
+fn a_generic_value_at_a_union_of_function_types_is_instantiated_at_the_member_it_fits() {
+    // The value is the instance of the one member it is assignable to:
+    // `id` is no `(x: number) => string`, so it is the instance of `(x:
+    // number) => number`, held at the union. One that fits more than one
+    // member has no one instance that is what the program means (the
+    // union's order is no fact of it): refused (INT-047, review round 2).
+    let typed_ast = lowered(&format!(
+        "{ID}function main(): number {{\n  const f: ((x: number) => string) | ((x: number) => number) = id;\n  return 0;\n}}\n"
+    ));
+    let found = instantiations(&typed_ast);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, [Type::Number]);
+    assert_eq!(found[0].2, plain(vec![Type::Number], Type::Number));
+    assert_eq!(
+        messages(&format!(
+            "{ID}function main(): number {{\n  const g: ((x: string) => string) | ((x: number) => number) = id;\n  return 0;\n}}\n"
+        )),
+        [not_lowered(
+            "a conversion of a value of the generic function type `<T>(x: T) => T` to the union type `((x: string) => string) | ((x: number) => number)`, more than one member of which it fits"
+        )]
+    );
+}
+
+#[test]
+fn a_cast_of_a_generic_value_to_a_function_type_is_its_instance() {
+    // `id as (x: number) => number` and `<(x: string) => string>id` are
+    // the instance (INT-048, upstream's front end's form); a cast to a
+    // function type the instance is not of, or to anything else, is
+    // refused for its kind (INT-023).
+    let typed_ast = lowered(&format!(
+        "{ID}function main(): number {{\n  const f = id as (x: number) => number;\n  const g = <(x: string) => string>id;\n  const h = (id as (x: number) => number)(3);\n  const s = id as <U>(x: U) => U;\n  return f(1) + g(\"ab\").length + h + s(4);\n}}\n"
+    ));
+    let found: Vec<Vec<Type>> = instantiations(&typed_ast)
+        .into_iter()
+        .map(|(type_args, _, _)| type_args)
+        .collect();
+    assert_eq!(
+        found,
+        [vec![Type::Number], vec![Type::String], vec![Type::Number]]
+    );
+    for (statement, construct) in [
+        (
+            "const f = id as (x: number) => string;",
+            "an `AsExpression`",
+        ),
+        ("const f = id as unknown;", "an `AsExpression`"),
+        (
+            "const f = id as ((x: string) => number) | ((x: boolean) => number);",
+            "an `AsExpression`",
+        ),
+        ("const f = (1 as number);", "an `AsExpression`"),
+    ] {
+        let source = format!("{ID}function main(): number {{\n  {statement}\n  return 0;\n}}\n");
+        assert_eq!(messages(&source), [not_lowered(construct)], "{statement}");
+    }
+}
+
+#[test]
+fn the_conversions_of_int048_lower_in_programs_with_errors_with_the_checkers_diagnostics_alone() {
+    // INT-026: each form beside a checker's error, and a cast inside an
+    // expression the checker rejected: the checker's error, none of the
+    // lowering's.
+    let error = "  const bad: string = 1;\n";
+    let header = format!(
+        "{ID}const len = (x: string): number => x.length;\ninterface NumFn {{\n  (x: number): number;\n}}\n"
+    );
+    for statement in [
+        "const r = (Math.random() < 2 ? id : len)(\"abc\");",
+        "let a: (x: number) => number = (x) => 0;\n  const g = (a = id);",
+        "const f: NumFn = id;",
+        "const u: ((x: number) => string) | ((x: number) => number) = id;",
+        "const c = id as (x: number) => number;",
+        "const n: string = (id as (x: number) => number)(1);",
+        // (A conversion the checker rejects, beside its error: none of
+        // the lowering's.)
+        "const v: ((x: string) => number) | ((x: boolean) => number) = id;",
+    ] {
+        let source =
+            format!("{header}function main(): number {{\n{error}  {statement}\n  return 0;\n}}\n");
+        let (typed_ast, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+        let found: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
+        assert!(
+            found
+                .iter()
+                .all(|m| m.starts_with("Type '") && m.contains("is not assignable to type '")),
+            "{statement}\n{found:#?}"
+        );
+        assert!(!found.is_empty(), "{statement}");
+        assert!(typed_ast.exprs_len() > 0, "{statement}");
+    }
+}
+
+#[test]
+fn a_generic_value_whose_unnamed_type_parameter_differs_by_inference_is_passed_by_position() {
+    // A type parameter no parameter or result names gets no inference in
+    // TypeScript's relation (`A` becomes `unknown`), yet a call through the
+    // target passes it by position as the value takes it: the value is
+    // passed as it is (INT-048, `same_positions`).
+    let typed_ast = lowered(
+        "function main(): number {\n  const f: <A, D extends number>(depth?: D) => number = <B, E extends number>(depth?: E): number => 2;\n  return f<string, 3>(3);\n}\n",
+    );
+    assert!(instantiations(&typed_ast).is_empty());
+}
+
+#[test]
+fn the_held_writes_of_generic_values_take_each_form_of_target_and_value() {
+    // At a generic target of the value's own positions the held value is
+    // written as it is (no instance); an element's write and nested writes
+    // each convert where they write; at a target of other positions the
+    // rule's error (G2) is the only diagnostic.
+    let typed_ast = lowered(&format!(
+        "{ID}function main(): number {{\n  let q: <T>(x: T) => T = (x) => x;\n  const r = (q = id);\n  return r(1);\n}}\n"
+    ));
+    assert!(instantiations(&typed_ast).is_empty());
+    let typed_ast = lowered(&format!(
+        "{ID}function main(): number {{\n  const arr: ((x: number) => number)[] = [(x) => x];\n  const n = (arr[0] = id);\n  return n(1) + arr[0](2);\n}}\n"
+    ));
+    assert_eq!(instantiations(&typed_ast).len(), 1);
+    let typed_ast = lowered(&format!(
+        "{ID}function main(): number {{\n  let a: (x: number) => number = (x) => 0;\n  let b: (x: string) => string = (x) => x;\n  const g = (a = (b = id));\n  return a(1) + b(\"s\").length + g(3);\n}}\n"
+    ));
+    let found: Vec<Vec<Type>> = instantiations(&typed_ast)
+        .into_iter()
+        .map(|(type_args, _, _)| type_args)
+        .collect();
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(found.contains(&vec![Type::Number]) && found.contains(&vec![Type::String]));
+    assert_eq!(
+        messages(&format!(
+            "{ID}function main(): number {{\n  let a: <A, B>(a: A) => A = (a) => a;\n  const g = (a = id);\n  return 0;\n}}\n"
+        )),
+        [
+            "the generic function type `<T>(x: T) => T` is used as the generic function type `<A, B>(a: A) => A`, whose type parameters differ by position"
+        ]
+    );
+}
+
+#[test]
+fn a_conditional_callees_generic_branch_may_be_any_value_of_a_generic_type() {
+    // A call's result, a comma's last operand, `!`, a cast: each generic
+    // branch is instantiated where it is.
+    let header = format!(
+        "{ID}const len = (x: string): number => x.length;\nfunction make(): <T>(x: T) => T {{\n  return id;\n}}\n"
+    );
+    for branch in [
+        "make()",
+        "(len(\"x\"), id)",
+        "id!",
+        "(id as <U>(x: U) => U)",
+    ] {
+        let typed_ast = lowered(&format!(
+            "{header}function main(): number {{\n  const flag = Math.random() < 2;\n  const r = (flag ? {branch} : len)(\"abc\");\n  return 0;\n}}\n"
+        ));
+        assert_eq!(instantiations(&typed_ast).len(), 1, "{branch}");
+    }
 }

@@ -216,6 +216,18 @@ pub(super) struct Lowerer<'l, 'a> {
     /// Each of them lowered so far as the whole type of a value, apart
     /// from `lowered_types`, which holds no lowering of one.
     pub(super) lowered_generic_functions: FxHashMap<TypeId, Result<Type, super::types::Outside>>,
+    /// While a conditional callee with a generic branch is lowered
+    /// (`callees`, INT-048): each generic branch, with the call's type
+    /// arguments and the checker's instance of its signature at them, at
+    /// which it is instantiated (`generic_values`).
+    pub(super) callee_instances: FxHashMap<Node, (Vec<TypeId>, TypeId)>,
+    /// While such a callee is lowered: the type of each of its conditionals,
+    /// the union of its branches' instances (`recorded_type`).
+    pub(super) retyped: FxHashMap<Node, TypeId>,
+    /// The right operands of the `=` whose value is read and whose write
+    /// converts them (`assignments`, INT-048): lowered as the generic
+    /// value they are.
+    pub(super) deferred_conversions: FxHashSet<Node>,
     /// The aliases that each kept lowering writes out with their bodies
     /// (`Type::Alias`), for the kept types that write any (`types`).
     pub(super) lowered_labels: FxHashMap<TypeId, Vec<SymbolId>>,
@@ -620,6 +632,9 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             lowered_types: FxHashMap::default(),
             generic_function_types: FxHashSet::default(),
             lowered_generic_functions: FxHashMap::default(),
+            callee_instances: FxHashMap::default(),
+            retyped: FxHashMap::default(),
+            deferred_conversions: FxHashSet::default(),
             lowered_labels: FxHashMap::default(),
             tested_types: std::collections::BTreeMap::new(),
             unfollowed_tests: std::collections::BTreeSet::new(),

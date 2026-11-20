@@ -232,6 +232,7 @@ pub(crate) fn submilli_checks(
         scope.submilli_scope(),
         compile,
     )?);
+    diagnostics.extend(crate::generic_conversions::check(program, pool, files)?);
     Ok(diagnostics)
 }
 

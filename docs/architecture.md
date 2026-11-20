@@ -63,7 +63,11 @@ checker may use (`unavailable`, STC0027, D-106), the import checks
 rules of what an import binds and a script declares (`bindings`, INT-013,
 each an operator decision since PRF-011, D-174: STC0032 for `declare` in a
 script, O-86, and STC0033 for an export of a forgiven prelude import, O-110;
-every other import and export binds what TypeScript binds), projects the pin's
+every other import and export binds what TypeScript binds), the generic
+function values whose type arguments cannot reach them (`generic_conversions`,
+INT-048, D-326: STC0036 for the forms of row `generic-value-conversions`,
+O-141, with the reading of a generic value's root conversion and its slot
+that the lowering shares), projects the pin's
 diagnostics onto the contract's `Diagnostic` with the caller's file ids
 (D-096), and lowers the checked program (`lowering`). A
 program failure is one `CompileError`.
@@ -169,7 +173,11 @@ type arguments; a value's conversion where it flows, to the plain function
 type its contextual type is as `InstantiateFunction` at the type
 arguments of the checker's `instantiateSignatureInContextOf`, once for a
 value made of parts, or to a generic type of its type parameters by
-position as it is, any other refused for INT-048), `closures` (arrow functions, function
+position as it is, as `generic_conversions::root_conversion` reads it; since
+INT-048, D-326, a conditional callee's generic branch at the call's type
+arguments (with `callees`), an interface of one call signature, a union of
+function types, a cast, and an assignment whose value is read, its write
+converting the held value, `assignments`' `#instance_<n>`), `closures` (arrow functions, function
 expressions and the functions a block declares (generic ones with their
 own type parameters), each a `Closure` of the
 checker's type of the function with a frame of its own; a function
@@ -331,7 +339,7 @@ forgiven prelude-namespace import aliases the globals and resolves no
 module (`get_target_of_alias_declaration`, `check_import_declaration`).
 The hook table of `docs/divergences.md` lists them; PRF-000 places the
 rest. A `strict` row's diagnostics come after the check, from the facade
-(`unavailable`, `modules`, `bindings`).
+(`unavailable`, `modules`, `bindings`, `generic_conversions`).
 
 The crate-private `typechecker::infer::infer_with_transitive_for_owner_checked`
 is upstream's owner-aware script inference: the owner sees its own
@@ -420,7 +428,7 @@ directory `crates/<package>` with its own `src/lib.rs`, from the bottom:
 | `submilli-tsc-binder` | The binder (`binder`) and its flags | core, syntax |
 | `submilli-tsc-program` | `Program` and its loader (`frontend::compiler`), module resolution (`frontend::module`, `frontend::packagejson`), module specifiers (`modulespecifiers`), the Go `Program` methods and the bind of a program (`program`) | core, syntax, binder |
 | `submilli-tsc-checker` | The checker with type display (`checker`), `evaluator`, `pseudochecker`, the checker's flags, and the checker pool with the diagnostics pipeline (`program`) | core, syntax, binder, program |
-| `submilli-tsc` | The facade: the API (`compile`'s `TscFrontEnd`, the engine's `FrontEnd`, and below it `typechecker::infer` and `SyntaxTree`, over the contract's types; behind them `front_end`, `sources` (the caller's sources and the diagnostic projection), `modules` (module resolution and the import checks), `bindings` (the rules of imports and scripts), `lowering`, `memory_fs` and `compile_thread`), the per-program boundary (`boundary`), the command line, its diagnostic writer, and the modules of the crates below at the paths they had before the split | all of the above, and `submilli-front-end` |
+| `submilli-tsc` | The facade: the API (`compile`'s `TscFrontEnd`, the engine's `FrontEnd`, and below it `typechecker::infer` and `SyntaxTree`, over the contract's types; behind them `front_end`, `sources` (the caller's sources and the diagnostic projection), `modules` (module resolution and the import checks), `bindings` (the rules of imports and scripts), `generic_conversions` (the rule of row `generic-value-conversions`), `lowering`, `memory_fs` and `compile_thread`), the per-program boundary (`boundary`), the command line, its diagnostic writer, and the modules of the crates below at the paths they had before the split | all of the above, and `submilli-front-end` |
 | `submilli-tsc-conformance` | The dev harness: the baseline writers (`baseline`) and the `baselines`, `soak`, `multi_program` and `program_drop` tests; nothing of it ships | `submilli-tsc` |
 | `submilli-tsc-contract-parity` | The parity harness (D-094, D-224), its own Cargo workspace, excluded from this one: the engine compiling through `TscFrontEnd` (its Submilli rules and back end on every run test, with the ledger of upstream defects), the lowering's limits, the runtime declarations the facade embeds, and the facade beside the engine where both decide the same thing; nothing of it ships | `submilli-tsc` (tests), upstream's `submilli-engine` and `submilli-front-end` at the pin |
 

@@ -3516,3 +3516,57 @@ INT-030.
   reject such a read in `submilli` mode; until the operator decides,
   TypeScript's acceptance stays.
 - Owner: the operator's decision on the row, then PRF-003.
+
+## I-232 — A generic value given to a type parameter bounded by a plain function type
+
+- Program (found by INT-048, 2026-11-21): `function id<T>(x: T): T {
+  return x; } function f<T extends (x: number) => number>(g: T): number {
+  return g(1); } function main(): number { return f(id); }`.
+- TypeScript (`tsc --strict`): no error; JavaScript: `1`. TypeScript
+  infers `T` as `typeof id`, a generic function type, which its bound
+  admits; the body calls `g` through the bound, with no type arguments.
+- Ours: refused, "the type `<T>(x: T) => T`" (a type argument of a
+  generic function type, INT-049). Once INT-049 writes such a type
+  argument, the call inside `f` reaches `id` with none: the generic value
+  is used at its bound's plain function type (row
+  `generic-value-conversions`' G1), which the rule does not read yet (its
+  flows are a value's slot, never a type argument's bound).
+- Owner: INT-049 (with the type argument: reject the call by row
+  `generic-value-conversions`, or convert the value at the bound where the
+  checker's inferred type argument is the value's own type).
+
+## I-233 — An object literal of a converted generic value keeps the generic member in its type
+
+- Program (found by INT-048, 2026-11-21): `function id<T>(x: T): T {
+  return x; } function main(): number { const o: { f: (x: number) =>
+  number } = { f: id }; return o.f(2); }`.
+- TypeScript (`tsc --strict`): no error; JavaScript: `2`. TypeScript
+  types the literal from its properties' own types, `{ f: <T>(x: T) => T
+  }`, and relates it to the annotation.
+- Ours: refused, "the type `{ f: <T>(x: T) => T; }`" at the literal
+  (INT-049): the property's value is converted at its contextual type
+  (`InstantiateFunction`, INT-038), but the literal's recorded type holds
+  the generic member, which the lowering writes nowhere inside another
+  type. An array literal of such a value converts its element and types
+  the array as the element's slot does (`[load]` at `F[]` lowers).
+- Owner: INT-049 (the literal's type as its converted properties make it,
+  or a generic member written inside an object type).
+
+## I-234 — The rule of row `generic-value-conversions` leaves a pair past its walk's bounds unreported
+
+- Program (found by INT-048's review, round 2, 2026-11-21): a `number[]`
+  nested deeper than 64 levels of `{ a: … }`, held at the same nesting
+  with `{ map(f: (x: number) => number): number[] }` at its bottom, then
+  `w.a.….map((x) => x + 1)`.
+- TypeScript (`tsc --strict`): no error; JavaScript: the mapped array.
+  The array's generic `map<U>` is held where a plain `map` is received
+  (row `generic-value-conversions`' G1), which STC0036 reports at two
+  levels.
+- Ours: past the walk's 64 levels (or its program budget of 2^20 pairs,
+  D-326) the pair is not reported, and the program compiles and runs: a
+  prelude method's type argument is unobservable at the pin (the host's
+  `map` ignores `U`), so the run gives JavaScript's result. A script's
+  generic function at such a depth is refused for its type (INT-049).
+- Owner: INT-047 (erased instances make the row's forms run, so the
+  bound decides nothing then), or INT-049 if it lowers a script's
+  generic function type at such a depth first.

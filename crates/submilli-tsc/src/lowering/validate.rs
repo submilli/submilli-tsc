@@ -1202,7 +1202,12 @@ impl<'t> Validator<'t> {
                 ));
             }
             return match kind {
-                TypedStmtKind::AssignLocal { ident, .. } => {
+                // (What a held write writes is converted into its target as
+                // any value it is assigned, INT-038, INT-048.)
+                TypedStmtKind::AssignLocal {
+                    ident, target_ty, ..
+                } => {
+                    self.converted_into(target_ty, [value])?;
                     self.local(&ident.name)?;
                     self.expression(value, None)
                 }
@@ -1213,6 +1218,36 @@ impl<'t> Validator<'t> {
                 store => self.store(store),
             };
         }
+    }
+
+    /// The instance of the held value `held` that the statement `kind`
+    /// declares, where it is one: `const #instance_n = InstantiateFunction
+    /// (#held)` (`assignments`' `converted_for_write`), with its type and
+    /// value.
+    fn instance_of_held(
+        &self,
+        kind: &'t TypedStmtKind,
+        held: &str,
+    ) -> Result<Option<(&'t str, &'t Type, ExprId)>, CompilerFailure> {
+        let TypedStmtKind::Const {
+            name, ty, value, ..
+        } = kind
+        else {
+            return Ok(None);
+        };
+        if !is_role(&name.name, super::assignments::INSTANCE_TEMPORARY) {
+            return Ok(None);
+        }
+        let TypedExprKind::InstantiateFunction { value: read, .. } =
+            &self.typed_ast.try_expr(*value).map_err(arena)?.kind
+        else {
+            return Err(invalid("a held instance is no instantiation"));
+        };
+        let read = self.typed_ast.try_expr(*read).map_err(arena)?;
+        if !matches!(&read.kind, TypedExprKind::LocalRef { ident, .. } if ident.name == held) {
+            return Err(invalid("a held instance is not of the assignment's value"));
+        }
+        Ok(Some((name.name.as_str(), ty, *value)))
     }
 
     /// The one statement of the block `id`, seen.
@@ -3119,6 +3154,20 @@ impl<'t> Validator<'t> {
             let declares = matches!(&statement.kind, TypedStmtKind::Const { name, .. }
                 if is_role(&name.name, super::dispatch::KEY_TEMPORARY));
             if let Some(held) = assigned.filter(|_| !declares) {
+                // A generic value written converted at the target's type
+                // (`assignments`' `converted_for_write`, INT-048): its
+                // instance, held, is what the write reads.
+                if let Some((instance, ty, value)) = self.instance_of_held(&statement.kind, held)? {
+                    if self.temporaries.insert(instance, ty).is_some() {
+                        return Err(invalid("a temporary is declared twice"));
+                    }
+                    self.shaped(ty, "a declaration's type has no shape")?;
+                    self.type_parameters_in_scope(ty)?;
+                    self.expression(value, None)?;
+                    self.declare(instance)?;
+                    assigned = Some(instance);
+                    continue;
+                }
                 self.write_of_held(&statement.kind, held, held_key)?;
                 assigned = None;
                 held_key = None;
@@ -4128,6 +4177,7 @@ fn is_temporary(name: &str) -> bool {
         super::dispatch::KEY_TEMPORARY,
         super::assignments::ASSIGNED_TEMPORARY,
         super::assignments::UPDATED_TEMPORARY,
+        super::assignments::INSTANCE_TEMPORARY,
         super::conditions::TYPEOF_TEMPORARY,
         super::member_writes::OBJECT_TEMPORARY,
         super::member_writes::PROPERTY_TEMPORARY,

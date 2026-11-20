@@ -9765,3 +9765,107 @@ fn a_generic_value_held_at_a_generic_type_of_other_type_parameters_is_a_defect()
         "a value of a generic function type is held at a generic function type of other type parameters"
     );
 }
+
+#[test]
+fn a_held_instance_of_an_assignment_used_as_a_value_is_valid_and_each_defect_found() {
+    // `const g = (a = id)` (INT-048): `#assigned_n` holds the generic value,
+    // `#instance_m` its instance, which the write reads. An instance of
+    // another value, or no instance at all of a generic value held at a
+    // plain target, is a defect.
+    let source = "function id<T>(x: T): T { return x; }\nfunction main(): number { let a: (x: number) => number = (x) => 0; const g = (a = id); return a(1) + g(2); }";
+    let instance = |t: &TypedAst| {
+        statement_ids(
+            t,
+            |s| matches!(s, TypedStmtKind::Const { name, .. } if name.name.starts_with("#instance_")),
+        )[0]
+    };
+    // The instance of another value than the held one.
+    assert_eq!(
+        defect_after(source, |t| {
+            let held = instance(t);
+            let other = expr(
+                t,
+                TypedExprKind::FunctionRef {
+                    mangled: name("id"),
+                    name: ident("id"),
+                },
+                generic_identity("U"),
+            );
+            let TypedStmtKind::Const { value, .. } = &t.try_stmt(held).unwrap().kind else {
+                panic!("no held instance");
+            };
+            let value = *value;
+            if let TypedExprKind::InstantiateFunction { value: read, .. } =
+                &mut t.try_expr_mut(value).unwrap().kind
+            {
+                *read = other;
+            }
+        }),
+        "a held instance is not of the assignment's value"
+    );
+    // An instance that is no instantiation.
+    assert_eq!(
+        defect_after(source, |t| {
+            let held = instance(t);
+            let one = expr(t, TypedExprKind::Number(1.0), Type::Number);
+            if let TypedStmtKind::Const { value, .. } = &mut t.try_stmt_mut(held).unwrap().kind {
+                *value = one;
+            }
+        }),
+        "a held instance is no instantiation"
+    );
+    // No instance: the held generic value written straight into the plain
+    // local.
+    assert_eq!(
+        defect_after(source, |t| {
+            let held = instance(t);
+            let stmts: Vec<StmtId> = (0..t.exprs_len())
+                .filter_map(|index| {
+                    match &t
+                        .try_expr(ExprId(u32::try_from(index).unwrap()))
+                        .unwrap()
+                        .kind
+                    {
+                        TypedExprKind::Sequence { stmts, .. } if stmts.contains(&held) => {
+                            Some(stmts.clone())
+                        }
+                        _ => None,
+                    }
+                })
+                .next()
+                .unwrap();
+            let assigned = stmts[0];
+            let TypedStmtKind::Const {
+                name: held_name, ..
+            } = &t.try_stmt(assigned).unwrap().kind
+            else {
+                panic!("no held value");
+            };
+            let held_name = held_name.clone();
+            let write = stmts[2];
+            let read = expr(
+                t,
+                TypedExprKind::LocalRef {
+                    ident: held_name,
+                    boxed: false,
+                },
+                generic_identity("U"),
+            );
+            if let TypedStmtKind::AssignLocal { value, .. } =
+                &mut t.try_stmt_mut(write).unwrap().kind
+            {
+                *value = read;
+            }
+            for index in 0..t.exprs_len() {
+                if let TypedExprKind::Sequence { stmts, .. } = &mut t
+                    .try_expr_mut(ExprId(u32::try_from(index).unwrap()))
+                    .unwrap()
+                    .kind
+                {
+                    stmts.retain(|stmt| *stmt != held);
+                }
+            }
+        }),
+        "a value of a generic function type is held at a plain function type"
+    );
+}

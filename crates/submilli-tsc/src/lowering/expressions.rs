@@ -268,6 +268,15 @@ impl Lowerer<'_, '_> {
                     self.report_unlowered_in_closure(next)?;
                     None
                 }
+                // A cast of a generic function value is its operand's
+                // conversion (`generic_values`, INT-048); one that does not
+                // fit is refused for its facts, which the error covers.
+                SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression
+                    if self.is_generic_value(next.expression(ast)) =>
+                {
+                    pending.push((next.expression(ast), true));
+                    None
+                }
                 SyntaxKind::TaggedTemplateExpression => {
                     if self.unlowered_reported.insert(next) {
                         if let Stop::Failed(failure) = self.refuse_tagged_template(next) {
@@ -617,6 +626,11 @@ impl Lowerer<'_, '_> {
                 return self.lower_closure_expression(node);
             }
             SyntaxKind::TaggedTemplateExpression => return Err(self.refuse_tagged_template(node)),
+            // A cast of a generic function value to the function type it
+            // is converted to (INT-048); any other cast is INT-023's.
+            SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression => {
+                return self.lower_generic_value_cast(node);
+            }
             _ => return Err(self.refuse_syntax_kind(node)),
         };
         let id = self.push_expr(kind, span, ty.clone())?;
@@ -1309,6 +1323,11 @@ impl Lowerer<'_, '_> {
     /// The lowered type the checker recorded for `node`, the whole type
     /// of a value (a generic function type is written there, INT-038).
     pub(super) fn recorded_type(&mut self, node: Node) -> Step<Type> {
+        // (A conditional of a callee with a generic branch is of the union
+        // of its branches' instances, `callees`.)
+        if let Some(retyped) = self.retyped.get(&node).copied() {
+            return self.lower_value_type_at(retyped, node);
+        }
         let Some(facts) = self.checker.typed_facts().expression(node).copied() else {
             return Err(self.refuse_kind(node));
         };

@@ -51,6 +51,11 @@ use crate::scanner_util::token_to_string;
 /// value, `#assigned_<n>` (the validator tells it by it).
 pub(super) const ASSIGNED_TEMPORARY: &str = "assigned";
 
+/// The role of the temporary that holds the instance of a generic value
+/// that a write used as a value writes (`#instance_<n>`, INT-048): the
+/// value held in `#assigned_<n>` converted at the target's type.
+pub(super) const INSTANCE_TEMPORARY: &str = "instance";
+
 /// The role of the temporary that holds the value an update reads, where
 /// the update needs it twice: to add the one of the value's kind (I-189),
 /// or as a property's or an element's postfix update's value
@@ -265,14 +270,75 @@ impl Lowerer<'_, '_> {
         ident: Ident,
         span: Span,
     ) -> Step<(Vec<StmtId>, Temporary)> {
-        let (value, ty) = self.lower_write_value(write)?;
-        let mut stmts = Vec::with_capacity(2);
+        let deferred = self.defer_conversion(write);
+        let lowered = self.lower_write_value(write);
+        if let Some(value) = deferred {
+            self.deferred_conversions.remove(&value);
+        }
+        let (value, ty) = lowered?;
+        let mut stmts = Vec::with_capacity(3);
         let temporary = self.declare_assigned(value, ty, span, &mut stmts)?;
+        let written = self.converted_for_write(deferred, &temporary, span, &mut stmts)?;
         self.enter(write.node)?;
-        let read = self.read_temporary(span, &temporary);
+        let read = self.read_temporary(span, &written);
         self.leave();
         stmts.push(self.push_stmt(assigned.statement(ident, read?), span)?);
         Ok((stmts, temporary))
+    }
+
+    /// The right operand of the `=` `write`, used as a value, where it is
+    /// of a generic function type (INT-048): JavaScript's value of the
+    /// assignment is the value itself, which TypeScript types as the
+    /// generic function (`(a = id)` is of `id`'s type), while the target
+    /// holds it converted at its own type (`generic_values`). So the value
+    /// is lowered as the generic value it is ([`Lowerer::deferred_conversions`]),
+    /// held, and its write converts the held value
+    /// ([`Self::converted_for_write`]). The node, recorded; the caller
+    /// removes it once the value is lowered.
+    pub(super) fn defer_conversion(&mut self, write: Write) -> Option<Node> {
+        let WriteKind::Assign { value } = write.kind else {
+            return None;
+        };
+        let value = skip_parentheses(self.ast, value);
+        let ty = self.checker.typed_facts().expression(value)?.ty;
+        if !crate::generic_conversions::is_generic_function_type(self.checker, ty) {
+            return None;
+        }
+        self.deferred_conversions.insert(value);
+        Some(value)
+    }
+
+    /// What the target of a write used as a value holds of the value held
+    /// in `held` ([`Self::defer_conversion`]): the held value converted
+    /// where the write's value flows, in a new `#instance_<n>` after
+    /// `stmts` (its value a level below the current one), or `held`
+    /// itself where nothing converts it.
+    pub(super) fn converted_for_write(
+        &mut self,
+        deferred: Option<Node>,
+        held: &Temporary,
+        span: Span,
+        stmts: &mut Vec<StmtId>,
+    ) -> Step<Temporary> {
+        let Some(value) = deferred else {
+            return Ok(held.clone());
+        };
+        if !held.ty.is_generic_function() {
+            return Ok(held.clone());
+        }
+        self.enter(value)?;
+        let converted = self
+            .reach(|lowerer| lowerer.read_temporary(span, held))
+            .and_then(|(read, reached)| {
+                self.convert_generic_value(value, (read, held.ty.clone()), reached)
+                    .map(|converted| (read, converted))
+            });
+        self.leave();
+        let (read, (converted, ty)) = converted?;
+        if converted == read {
+            return Ok(held.clone());
+        }
+        self.declare_temporary(INSTANCE_TEMPORARY, converted, ty, span, stmts)
     }
 
     /// Declares the value `value`, of `ty`, which a write writes, in a new

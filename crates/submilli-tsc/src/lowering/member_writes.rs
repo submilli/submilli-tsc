@@ -97,13 +97,26 @@ impl Lowerer<'_, '_> {
         self.hold_operands(write.target, &mut stmts)?;
         match write.kind {
             WriteKind::Assign { value } => {
-                let (value, ty) = if self.is_rejected_value(node, value)? {
-                    self.rejected_placeholder(value)?
+                // (A generic value is held as it is, and written converted
+                // at the target's type, `assignments`.)
+                let rejected = self.is_rejected_value(node, value)?;
+                let deferred = if rejected {
+                    None
                 } else {
-                    self.lower_expression(value)?
+                    self.defer_conversion(write)
                 };
+                let lowered = if rejected {
+                    self.rejected_placeholder(value)
+                } else {
+                    self.lower_expression(value)
+                };
+                if let Some(value) = deferred {
+                    self.deferred_conversions.remove(&value);
+                }
+                let (value, ty) = lowered?;
                 let assigned = self.declare_assigned(value, ty.clone(), span, &mut stmts)?;
-                self.write_member(write.target, &assigned, span, &mut stmts)?;
+                let written = self.converted_for_write(deferred, &assigned, span, &mut stmts)?;
+                self.write_member(write.target, &written, span, &mut stmts)?;
                 let result = self.read_temporary(span, &assigned)?;
                 Ok((stmts, result, ty))
             }

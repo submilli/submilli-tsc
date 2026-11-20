@@ -62,6 +62,7 @@ pub mod compile;
 mod compile_thread;
 mod front_end;
 pub mod frontend;
+mod generic_conversions;
 mod global_scope;
 mod lowering;
 mod memory_fs;

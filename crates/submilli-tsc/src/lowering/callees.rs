@@ -27,7 +27,9 @@ use submilli_front_end::{ExprId, Member, Span, Type};
 use super::calls::covered_view;
 use super::script::{Lowerer, Step};
 use super::validate::{Arity, MethodKey};
-use crate::prelude::{Node, SignatureId, SignatureKind, TypeFlags, TypeId};
+use crate::prelude::{
+    FxHashMap, Node, SignatureId, SignatureKind, SyntaxKind, TypeFlags, TypeId, UnionReduction,
+};
 
 /// How a callee's value is called.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -68,8 +70,11 @@ impl Lowerer<'_, '_> {
     /// the module documentation): the callee first, then the
     /// arguments, as JavaScript evaluates them, bound to the signature's
     /// parameters (INT-037); a value of a generic function type is called
-    /// at the call's type arguments (INT-038), and a union's signature or
-    /// a bound with type parameters has no lowering (INT-048, INT-049).
+    /// at the call's type arguments (INT-038), a conditional callee with a
+    /// generic branch through its instances ([`Self::conditional_callee`],
+    /// INT-048), and any other union's signature or a bound with type
+    /// parameters has no lowering (INT-049; a union-typed callee with a
+    /// generic member is row `generic-value-conversions`' STC0036).
     pub(super) fn lower_call_by_type(
         &mut self,
         node: Node,
@@ -102,7 +107,13 @@ impl Lowerer<'_, '_> {
         // above that where it holds a union of function types. (A callee the
         // checker typed through its error recovery, a placeholder, INT-026,
         // has no function type: its refusal is covered by its error.)
-        let ((value, value_ty), reached) = self.reach(|lowerer| lowerer.lower_receiver(callee))?;
+        let registered = self.conditional_callee(node, callee, resolved);
+        let lowered = self.reach(|lowerer| lowerer.lower_receiver(callee));
+        for registered in registered.iter().flatten() {
+            self.callee_instances.remove(registered);
+            self.retyped.remove(registered);
+        }
+        let ((value, value_ty), reached) = lowered?;
         let (value, value_ty) =
             self.view_as_signature(node, callee, (value, value_ty, reached), resolved)?;
         let (generics, params, optional, has_rest) = match value_ty.peel() {
@@ -123,8 +134,10 @@ impl Lowerer<'_, '_> {
             }
         };
         // A defence: the pin rejects type arguments to a function of none
-        // (TS2558).
-        if generics.is_empty() && !node.type_arguments(self.ast).is_empty() {
+        // (TS2558); those of a conditional callee instantiate its generic
+        // branches.
+        if generics.is_empty() && !node.type_arguments(self.ast).is_empty() && registered.is_none()
+        {
             return Err(self.refuse_kind(node));
         }
         // Its parameters bind the arguments (INT-037).
@@ -139,6 +152,115 @@ impl Lowerer<'_, '_> {
             },
             ty,
         ))
+    }
+
+    /// The conditional callee `callee` of the call `node` (in parentheses
+    /// or not), a branch of which is a value of a generic function type
+    /// (INT-048, row `generic-value-conversions`): JavaScript calls the
+    /// function of the branch the condition takes, at what TypeScript's
+    /// union signature takes (`getUnionSignatures`: the generic members'
+    /// type parameters, identical by position, `compareTypeParametersIdentical`),
+    /// the call's `resolved`. So each generic branch is instantiated where
+    /// it is at the call's type arguments, the checker's instance of its
+    /// signature at them (`getSignatureInstantiation`, as
+    /// `generic_values` builds it), and each conditional is of the union of
+    /// its branches' types, as TypeScript types a conditional
+    /// (`checkConditionalExpression`, by subtype reduction), which the
+    /// call views as its signature as any union of function types. Records
+    /// them for the callee's lowering and gives the nodes recorded, which
+    /// the caller removes after it; `None` for any other callee, and where
+    /// the call has no type arguments a generic branch takes (the union's
+    /// type then has no lowering, INT-049).
+    fn conditional_callee(
+        &mut self,
+        node: Node,
+        callee: Node,
+        resolved: Option<SignatureId>,
+    ) -> Option<Vec<Node>> {
+        let ast = self.ast;
+        let root = super::expressions::skip_parentheses(ast, callee);
+        if root.kind(ast) != SyntaxKind::ConditionalExpression {
+            return None;
+        }
+        // The conditionals, each before its branches, and the branches.
+        let mut conditionals = Vec::new();
+        let mut branches = Vec::new();
+        let mut pending = vec![root];
+        while let Some(part) = pending.pop() {
+            let part = super::expressions::skip_parentheses(ast, part);
+            if part.kind(ast) == SyntaxKind::ConditionalExpression {
+                conditionals.push(part);
+                pending.push(part.when_false(ast));
+                pending.push(part.when_true(ast));
+            } else {
+                branches.push(part);
+            }
+        }
+        let type_args: Vec<TypeId> = self
+            .checker
+            .resolved_type_arguments(resolved?)?
+            .iter()
+            .copied()
+            .collect();
+        let mut types: FxHashMap<Node, TypeId> = FxHashMap::default();
+        let mut instances = Vec::new();
+        for branch in branches {
+            let ty = self.checker.typed_facts().expression(branch)?.ty;
+            if !crate::generic_conversions::is_generic_function_type(self.checker, ty) {
+                types.insert(branch, ty);
+                continue;
+            }
+            let signature = match self
+                .checker
+                .get_signatures_of_type(ty, SignatureKind::CALL)
+                .as_ref()
+            {
+                [signature] => *signature,
+                _ => return None,
+            };
+            if self.checker.sig(signature).type_parameters.len() != type_args.len() {
+                return None;
+            }
+            let instance = self
+                .checker
+                .get_signature_instantiation(signature, &type_args, &[], 0);
+            let instance = self.checker.get_or_create_type_from_signature(instance);
+            types.insert(branch, instance);
+            instances.push((branch, instance));
+        }
+        if instances.is_empty() {
+            return None;
+        }
+        // Every union first, so that nothing is recorded where one fails.
+        let mut unions = Vec::with_capacity(conditionals.len());
+        for conditional in conditionals.into_iter().rev() {
+            let branch_type = |types: &FxHashMap<Node, TypeId>, branch: Node| {
+                types
+                    .get(&super::expressions::skip_parentheses(ast, branch))
+                    .copied()
+            };
+            let when_true = branch_type(&types, conditional.when_true(ast))?;
+            let when_false = branch_type(&types, conditional.when_false(ast))?;
+            let union = self.checker.get_union_type_ex(
+                &[when_true, when_false],
+                UnionReduction::SUBTYPE,
+                None,
+                TypeId::NIL,
+            );
+            types.insert(conditional, union);
+            unions.push((conditional, union));
+        }
+        let mut registered = Vec::with_capacity(unions.len().saturating_add(instances.len()));
+        for (conditional, union) in unions {
+            self.retyped.insert(conditional, union);
+            registered.push(conditional);
+        }
+        for (branch, instance) in instances {
+            self.callee_instances
+                .insert(branch, (type_args.clone(), instance));
+            registered.push(branch);
+        }
+        Some(registered)
     }
 
     /// The value `value` of the callee `callee`, of the lowered type
@@ -345,7 +467,11 @@ impl Lowerer<'_, '_> {
     /// The checker's signature `signature` lowered as a function type, or
     /// `None` where it has none in the contract; a type limit is at
     /// `node`.
-    fn lower_signature_type(&mut self, signature: SignatureId, node: Node) -> Step<Option<Type>> {
+    pub(super) fn lower_signature_type(
+        &mut self,
+        signature: SignatureId,
+        node: Node,
+    ) -> Step<Option<Type>> {
         match self.lower_part(|lowerer, walk| lowerer.lower_function_type(signature, 1, walk)) {
             Ok(lowered) => Ok(lowered),
             Err(exceeded) => {
