@@ -257,6 +257,14 @@ impl Lowerer<'_, '_> {
                     self.report_unlowered_in_closure(next)?;
                     None
                 }
+                SyntaxKind::TaggedTemplateExpression => {
+                    if self.unlowered_reported.insert(next) {
+                        if let Stop::Failed(failure) = self.refuse_tagged_template(next) {
+                            return Err(Stop::Failed(failure));
+                        }
+                    }
+                    None
+                }
                 kind => Some(super::kind_phrase(kind)),
             };
             if let Some(construct) = refusal {
@@ -597,6 +605,7 @@ impl Lowerer<'_, '_> {
             SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression => {
                 return self.lower_closure_expression(node);
             }
+            SyntaxKind::TaggedTemplateExpression => return Err(self.refuse_tagged_template(node)),
             _ => return Err(self.refuse_syntax_kind(node)),
         };
         let id = self.push_expr(kind, span, ty.clone())?;
@@ -645,6 +654,9 @@ impl Lowerer<'_, '_> {
     /// value of the global scope.
     fn lower_reference(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         if let Some(symbol) = self.unbound_symbol(node) {
+            if self.is_arguments_object(symbol) {
+                return Err(self.refuse_arguments_object(node));
+            }
             // An enum's object (`Object.keys(E)`) has no value in the
             // contract (EXT-001 proposes its form, D-214).
             if self

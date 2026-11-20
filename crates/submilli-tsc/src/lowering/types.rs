@@ -72,6 +72,9 @@ pub(super) enum Outside {
     /// TypeScript reads as `any` (row `any-ban`): the symbol is the
     /// placeholder the global scope declares for it.
     Circular(SymbolId),
+    /// It is or holds the type of the `arguments` object (`IArguments`),
+    /// which `submilli` mode rejects (O-59, `refused`).
+    ArgumentsObject,
 }
 
 /// Why the lowering of a type stopped.

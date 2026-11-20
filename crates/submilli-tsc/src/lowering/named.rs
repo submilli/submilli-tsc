@@ -503,6 +503,9 @@ impl<'l> Lowerer<'l, '_> {
                 return self.lower_view(collection, arguments, depth, walk);
             }
             TypeDeclaration::Unrendered => {
+                if self.is_arguments_type(t) {
+                    return Err(Outside::ArgumentsObject.into());
+                }
                 let name = text_of(self.ast.names.text(&self.checker.sym(symbol).name));
                 return Err(if self.library.unsupplied(&name).is_some() {
                     Outside::Unsupplied(symbol)

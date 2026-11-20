@@ -161,7 +161,7 @@ so the target's read and write are the routes' own; a `Sequence` in every
 position; INT-034, D-277), `deletes` (`delete` of an optional
 property: a `DeleteField` of the receiver as it is, by the checker's
 `Optional` flag of the resolved property, a key of one literal type run
-after the receiver while it is held; INT-035, CD-009, D-310), `closures` (arrow functions, function
+after the receiver while it is held; INT-035, CD-009, D-310), `refused` (the two constructs of INT-045 no tree holds yet, D-319: a read or a type of the `arguments` object, which O-59 rejects, refused with the rest parameter's repair until PRF-001; a tagged template, refused for its syntax until CD-016 is decided and built), `closures` (arrow functions, function
 expressions and the functions a block declares, each a `Closure` of the
 checker's type of the function with a frame of its own; a function
 expression's receiver and name and a recursive local `const`'s name in
