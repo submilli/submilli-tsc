@@ -1104,6 +1104,62 @@ fn each_defect_is_found() {
     );
 }
 
+#[test]
+fn a_delete_is_a_boolean_of_a_field_its_object_type_declares_optional() {
+    // `delete p.a` (INT-035) of `p` at `ty`, the node of the type `node_ty`.
+    let deleting = |ty: Type, node_ty: Type| {
+        tree(|t| {
+            let receiver = expr(
+                t,
+                TypedExprKind::LocalRef {
+                    ident: ident("p"),
+                    boxed: false,
+                },
+                ty,
+            );
+            let deleted = expr(
+                t,
+                TypedExprKind::DeleteField {
+                    receiver,
+                    name: ident("a"),
+                },
+                node_ty,
+            );
+            vec![stmt(t, TypedStmtKind::Expr(deleted))]
+        })
+    };
+    let object = |optional: bool| Type::Object {
+        fields: [(
+            "a".to_string(),
+            submilli_front_end::ObjectField {
+                ty: Type::Number,
+                optional,
+                readonly: false,
+                method: false,
+            },
+        )]
+        .into_iter()
+        .collect(),
+        index: None,
+        more_indexes: Vec::new(),
+    };
+    assert_eq!(defect(&deleting(object(true), Type::Boolean)), "valid");
+    assert_eq!(
+        defect(&deleting(object(true), Type::Number)),
+        "a `delete` that is not of the type `boolean`"
+    );
+    assert_eq!(
+        defect(&deleting(object(false), Type::Boolean)),
+        "a `delete` of no optional field of its receiver's type"
+    );
+    // Of a value of no object type (an interface, a union, a type
+    // parameter's), the checker's symbol was asked (a generic
+    // intersection's, whose refinement names its object part alone, is
+    // `lowering_deletes.rs`'
+    // `a_generic_intersections_property_its_bound_declares_is_removed`).
+    assert_eq!(defect(&deleting(Type::Unknown, Type::Boolean)), "valid");
+}
+
 /// The parts of a narrowed read of the parameter `p`, a number or
 /// `null`, narrowed to a number: what [`narrowed_read`] builds, for a test
 /// to change one of.

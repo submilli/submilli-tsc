@@ -18,8 +18,10 @@
 //!   cast is to the call's type; no call has a type predicate; a
 //!   narrowed read is the read of a local or a global at its declared
 //!   type, cast to the read's type and read back through a binding of
-//!   its own; a `typeof` test is a boolean; and a value after an effect
-//!   is the `false` of a `typeof` test no value passes;
+//!   its own; a `typeof` test is a boolean; a value after an effect
+//!   is the `false` of a `typeof` test no value passes; and a `delete` is
+//!   a boolean, of a field its receiver's object type declares optional
+//!   where it is of one;
 //! - a local is read or assigned only in its scope: a parameter of its
 //!   function or closure, a closure's own name, or a `let` or `const` of
 //!   an enclosing block declared before;
@@ -1557,6 +1559,16 @@ impl<'t> Validator<'t> {
                 self.field_of(*receiver, &name.name)?;
                 self.expression_at(*receiver, Some(id), Place::Receiver)?;
             }
+            // `delete` of an optional property (`deletes`, INT-035): a
+            // boolean, of a field its receiver's object type declares
+            // optional where the receiver is of one.
+            TypedExprKind::DeleteField { receiver, name } => {
+                if expression.ty != Type::Boolean {
+                    return Err(invalid("a `delete` that is not of the type `boolean`"));
+                }
+                self.deleted_field_of(*receiver, &name.name)?;
+                self.expression_at(*receiver, Some(id), Place::Other)?;
+            }
             TypedExprKind::IndexAccess { receiver, index } => {
                 self.indexed(*receiver, *index)?;
                 self.expression_at(*receiver, Some(id), Place::Receiver)?;
@@ -2917,6 +2929,29 @@ impl<'t> Validator<'t> {
                 "a field read names no property of its receiver's type",
             )),
             _ => self.field(name),
+        }
+    }
+
+    /// The field `name` that a `delete` removes from the value `receiver`
+    /// is declared optional where the receiver is of an object type (the
+    /// contract's condition of `DeleteField`; of an interface, a union or
+    /// a type parameter's value, a generic intersection's too, whose
+    /// refinement may name only the object part while the bound declares
+    /// the field, the checker's symbol was asked).
+    fn deleted_field_of(&self, receiver: ExprId, name: &str) -> Result<(), CompilerFailure> {
+        let receiver = self.typed_ast.try_expr(receiver).map_err(arena)?;
+        if is_generic_value(&receiver.ty) {
+            return Ok(());
+        }
+        match receiver.ty.peel() {
+            Type::Object { fields, .. }
+                if !fields.get(name).is_some_and(|field| field.optional) =>
+            {
+                Err(invalid(
+                    "a `delete` of no optional field of its receiver's type",
+                ))
+            }
+            _ => Ok(()),
         }
     }
 

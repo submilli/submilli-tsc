@@ -716,6 +716,15 @@ Codegen "never re-infers". The producer must supply all of the following.
   of `Object`'s `Member::ConstructSignature` on the value, which the run
   time constructs through the value's own constructor since `5014b100`
   (CD-015, SUB-2394, §16.2); the lowering writes it since INT-043 (D-309).
+- `delete` of an optional property (CD-009, §15.1): `DeleteField {
+  receiver, name }` of `Type::Boolean`, the receiver the value as it is
+  (never a view through a bound: codegen boxes it and calls
+  `ObjectConstructor##deleteField` with the name). The lowering writes it
+  since INT-035 (D-310) where the checker resolved the operand's property
+  with the `Optional` flag (a property access, a literal key, or a key of
+  one literal type held after the receiver, `Sequence { const #member_n =
+  receiver; key; } #member_n`); anything else TypeScript accepts is
+  refused until PRF-001 rejects it (row `delete`).
 - Predicates: a call of a type guard or of an assertion carries the
   callee's predicate with the asserted type at the call's type arguments
   (`type_predicate`, which codegen ignores); a function's is
@@ -3001,8 +3010,8 @@ failure`. No new failure.
 **Effect on this repository** (D-289). INT-041 moves the git dependency to
 the pin; the build needs no change (no tree of the lowering holds a
 `TypedChainPart::MethodCall`, INT-023's, and the validator refuses a
-`DeleteField` as a kind the lowering does not produce). What stays
-`not-lowered`: `delete` (INT-035, which lowers it to `DeleteField`), a
+`DeleteField` as a kind the lowering does not produce; INT-035 lowers
+`delete` to it since, D-310). What stayed `not-lowered`: `delete` (INT-035), a
 closure's use of a local declared after it (INT-040), and an optional chain
 (INT-023). The lowering wrote no parameter prologue then (it refused every
 parameter with an initializer), so 15.2's predeclaration changed no tree

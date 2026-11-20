@@ -3302,3 +3302,34 @@ INT-030.
   the issue's id (D-219): `tests/lowering/<n>_regexp_source_escape.ts`
   with the program above, `// result: /\/y\//|a\/b`, and its ledger
   entry `<issue>	result	//y//|a/b	(nothing)`.
+
+## I-225 — Upstream note: `delete` of a built-in array's element through an object view does nothing
+
+- Program (found by INT-035's review, round 1, 2026-11-20, through
+  upstream's back end at `fe70ef28`): `function rm(o: { 0?: number;
+  length: number }): boolean { return delete o[0]; } function main():
+  string { const xs: number[] = [1, 2, 3]; const ok = rm(xs); return
+  String(ok) + "," + String(xs.length) + "," + String(0 in xs) + "," +
+  String(xs[0]) + "," + xs.join("-"); }`; the same of a `[string, number]`
+  through `{ 0?: string }`, and through a type parameter's bound
+  (`function rm<T extends { 1?: number; length: number }>(t: T): boolean
+  { return delete t[1]; }` with `rm(xs)`: JavaScript `1 in xs` is
+  `false`, the back end `true`; INT-035's review, round 2). TypeScript
+  accepts them all (the array is
+  assignable to the object type); this compiler lowers the `delete` as
+  CD-009's `DeleteField { name: "0" }` (INT-035, D-310).
+- JavaScript: `true,3,false,undefined,-2-3` (the element is removed: a
+  hole, `length` unchanged).
+- The back end: `true,3,true,1,1-2-3` (`runtime/prelude/object/delete.rs`,
+  `delete_builtin`: a built-in array's index is neither a shape field
+  nor one of the fixed properties it throws for, so nothing is removed).
+- Proposed fix (a runtime change): `delete_builtin` removes an index of a
+  built-in array (a hole, as the runtime's array holes are represented),
+  or throws where the runtime cannot represent a hole; the language side
+  is PRF-004's (rows `writable-member-invariance`, `array-invariance`),
+  which reject the assignment that makes the view.
+- Upstream issue: to file (INT-035's session had no Linear access).
+  Records: row `delete-builtin-element` (§12). The parity script waits for
+  the issue's id (D-219): `tests/lowering/<n>_delete_of_an_arrays_element_through_an_object_view.ts`
+  with the program above, `// result: true,3,false,undefined,-2-3`, and
+  its ledger entry `<issue>	result	true,3,true,1,1-2-3	(nothing)`.

@@ -416,7 +416,7 @@ impl Lowerer<'_, '_> {
     /// must run ([`Self::names_property`]): `None` for a literal, which has
     /// no effect, and the key for any other key of one literal type (`m[K]`,
     /// `m[E.S]`, `s[key()]`), whose evaluation is one.
-    fn member_key(&mut self, node: Node) -> Step<Option<(Ident, Option<Node>)>> {
+    pub(super) fn member_key(&mut self, node: Node) -> Step<Option<(Ident, Option<Node>)>> {
         if let Some(name) = self.literal_key_property(node)? {
             return Ok(Some((name, None)));
         }
@@ -448,7 +448,7 @@ impl Lowerer<'_, '_> {
     /// number literal type (`member_key` takes a literal before: what is
     /// left is a key whose evaluation is an effect, a constant, an enum's
     /// member, a call).
-    fn is_key_of_one_literal(&self, key: Node) -> bool {
+    pub(super) fn is_key_of_one_literal(&self, key: Node) -> bool {
         self.checker
             .typed_facts()
             .expression(key)

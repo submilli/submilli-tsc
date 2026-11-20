@@ -1,7 +1,8 @@
-//! The detectors of four causes of narrowing (`docs/divergences.md` §7):
+//! The detectors of five causes of narrowing (`docs/divergences.md` §7):
 //! `narrowing-across-calls` (O-127), `narrowing-across-own-calls`
-//! (`Proposed`), `coalesce-condition-narrowing` (O-128) and
-//! `path-narrowing-across-calls` (`Proposed`, INT-030).
+//! (`Proposed`), `coalesce-condition-narrowing` (O-128),
+//! `path-narrowing-across-calls` (O-136, INT-030) and
+//! `delete-element-narrowing` (`Proposed`, INT-035).
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::compiler_error::CompilerFailure;
@@ -388,7 +389,8 @@ impl Scan<'_, '_> {
     /// loop's back edge is not seen.) A write between them that may
     /// change the path and that the flow walk does not match to it is
     /// one too: of a property the path reads, through another reference,
-    /// or by a key that is no literal (INT-030's review, rounds 2 and 3).
+    /// or by a key that is no literal (INT-030's review, rounds 2 and 3);
+    /// a `delete` is a write of the property it removes (INT-035).
     /// The narrowing is a test's or an assignment's of the path (round 11).
     pub(super) fn path_narrowing_across_calls(&mut self) -> Result<(), CompilerFailure> {
         let references = self.references();
@@ -403,9 +405,9 @@ impl Scan<'_, '_> {
                 )
             })
             .collect();
-        // The writes of a property (`p.v = …`), by the written reference
-        // (`None` where a key is no literal).
-        let writes: Vec<(Node, Option<Reference>)> = self
+        // The writes of a property (`p.v = …`, `delete p.v`), by the
+        // written reference (`None` where a key is no literal).
+        let mut writes: Vec<(Node, Option<Reference>)> = self
             .nodes
             .iter()
             .copied()
@@ -421,6 +423,11 @@ impl Scan<'_, '_> {
             })
             .map(|node| (node, self.reference_of(node.left(self.ast))))
             .collect();
+        writes.extend(
+            self.deletes()
+                .into_iter()
+                .map(|(node, written, _)| (node, written)),
+        );
         if calls.is_empty() && writes.is_empty() {
             return Ok(());
         }
@@ -431,39 +438,7 @@ impl Scan<'_, '_> {
             if reference.1.is_empty() {
                 continue;
             }
-            // The latest narrowing of the path, back from the read: a test
-            // that names it, or an assignment of it (`b.v = 5`, which
-            // narrows `b.v` to the assigned value's type).
-            let tested = self
-                .flow_before(read, reference.0)
-                .into_iter()
-                .filter_map(|flow| {
-                    let data = flow.get_flow(self.ast);
-                    if data.flags.intersects(FlowFlags::ASSIGNMENT) {
-                        let target = data.node;
-                        if self.reference_of(target).as_ref() != Some(&reference) {
-                            return None;
-                        }
-                        let assignment = target.parent(self.ast);
-                        let end = if assignment.kind(self.ast) == SyntaxKind::BinaryExpression {
-                            assignment.end(self.ast)
-                        } else {
-                            target.end(self.ast)
-                        };
-                        return Some(end);
-                    }
-                    if !data.flags.intersects(FlowFlags::CONDITION) {
-                        return None;
-                    }
-                    let (start, end) = (data.node.pos(self.ast), data.node.end(self.ast));
-                    let names = self
-                        .identifiers_within(&references, start, end)
-                        .into_iter()
-                        .any(|named| self.reference_of(named).as_ref() == Some(&reference));
-                    names.then_some(end)
-                })
-                .max();
-            let Some(tested) = tested else {
+            let Some(tested) = self.latest_narrowing(read, &reference, &references) else {
                 continue;
             };
             let at = read.pos(self.ast);
@@ -483,15 +458,14 @@ impl Scan<'_, '_> {
             // object `o.v` reads; `q.p = …` under `o.p.v`), or by a key
             // that is no literal (`q[k] = …`, any property). A write of the
             // path or of one of its prefixes (`o.p = …`) is the flow
-            // walk's own.
+            // walk's own (a `delete` of one that it does not match is row
+            // `delete-element-narrowing`'s).
             let write = writes.iter().find(|(write, written)| {
                 between_test_and_read(*write)
                     && match written {
                         None => true,
                         Some(written) => {
-                            let prefix =
-                                written.0 == reference.0 && reference.1.starts_with(&written.1);
-                            !prefix
+                            !is_prefix(written, &reference)
                                 && written.1.last().is_some_and(|step| {
                                     matches!(step, Step::Binding(_)) || reference.1.contains(step)
                                 })
@@ -513,6 +487,137 @@ impl Scan<'_, '_> {
             }
         }
         Ok(())
+    }
+
+    /// `delete-element-narrowing` (`Proposed`, INT-035): a read of a
+    /// property path the checker narrowed with a `delete` of the path or
+    /// of a prefix of it between the narrowing and the read, in the read's
+    /// own function, that the flow walk does not match: the binder makes
+    /// the flow node of a `delete` whose operand is a property access as
+    /// written (`bindDeleteExpressionFlow`), none for an element access
+    /// (`delete o["v"]`, `delete o[K]`) or an operand in parentheses, so
+    /// the read keeps the test's narrowing though the property is gone. A
+    /// `delete` after the read in a loop around it that starts after the
+    /// narrowing reaches it through the loop's back edge (INT-035's
+    /// review, round 1).
+    pub(super) fn delete_element_narrowing(&mut self) -> Result<(), CompilerFailure> {
+        let unmatched: Vec<(Node, Reference)> = self
+            .deletes()
+            .into_iter()
+            .filter_map(|(node, written, matched)| Some((node, written.filter(|_| !matched)?)))
+            .collect();
+        if unmatched.is_empty() {
+            return Ok(());
+        }
+        let references = self.references();
+        for &read in &references {
+            let Some((reference, _)) = self.narrowed_reference(read) else {
+                continue;
+            };
+            if reference.1.is_empty() {
+                continue;
+            }
+            let Some(tested) = self.latest_narrowing(read, &reference, &references) else {
+                continue;
+            };
+            let at = read.pos(self.ast);
+            let container = self.checker.get_control_flow_container(read);
+            // The loops around the read that start after the narrowing: a
+            // `delete` in one reaches the read through its back edge.
+            let loops = self.loops_around(read, container, tested);
+            let deleted = unmatched.iter().find(|(node, written)| {
+                let (start, end) = (node.pos(self.ast), node.end(self.ast));
+                let reaches = end <= at
+                    || loops
+                        .iter()
+                        .any(|&(loop_start, loop_end)| start >= loop_start && end <= loop_end);
+                start >= tested
+                    && reaches
+                    && self.checker.get_control_flow_container(*node) == container
+                    && is_prefix(written, &reference)
+            });
+            if let Some((node, _)) = deleted {
+                let (name, deleted) = (self.text(read), self.text(*node));
+                self.found(
+                    Cause::DeleteElementNarrowing,
+                    read,
+                    format!("`{name}` keeps its narrowing across `{deleted}`"),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The ranges of the loops around `node` inside its control flow
+    /// container `container` that start at or after `after`. A walk up the
+    /// parents.
+    fn loops_around(&self, node: Node, container: Node, after: i32) -> Vec<(i32, i32)> {
+        let mut loops = Vec::new();
+        let mut at = node.parent(self.ast);
+        while !at.is_nil() && at != container {
+            if crate::ast::is_iteration_statement(self.ast, at, false) && at.pos(self.ast) >= after
+            {
+                loops.push((at.pos(self.ast), at.end(self.ast)));
+            }
+            at = at.parent(self.ast);
+        }
+        loops
+    }
+
+    /// The `delete`s of the script, each with the reference its operand
+    /// names and whether the flow walk matches it: its operand is a
+    /// property access as written (`bindDeleteExpressionFlow`).
+    fn deletes(&self) -> Vec<(Node, Option<Reference>, bool)> {
+        self.nodes
+            .iter()
+            .copied()
+            .filter(|node| node.kind(self.ast) == SyntaxKind::DeleteExpression)
+            .map(|node| {
+                let operand = node.expression(self.ast);
+                let matched = operand.kind(self.ast) == SyntaxKind::PropertyAccessExpression;
+                (node, self.reference_of(operand), matched)
+            })
+            .collect()
+    }
+
+    /// Where the latest narrowing of the path `reference` that the read
+    /// `read`'s flow walk reaches back ends: a test that names it (one of
+    /// `references`), or an assignment of it (`b.v = 5`, which narrows
+    /// `b.v` to the assigned value's type).
+    fn latest_narrowing(
+        &mut self,
+        read: Node,
+        reference: &Reference,
+        references: &[Node],
+    ) -> Option<i32> {
+        self.flow_before(read, reference.0)
+            .into_iter()
+            .filter_map(|flow| {
+                let data = flow.get_flow(self.ast);
+                if data.flags.intersects(FlowFlags::ASSIGNMENT) {
+                    let target = data.node;
+                    if self.reference_of(target).as_ref() != Some(reference) {
+                        return None;
+                    }
+                    let assignment = target.parent(self.ast);
+                    let end = if assignment.kind(self.ast) == SyntaxKind::BinaryExpression {
+                        assignment.end(self.ast)
+                    } else {
+                        target.end(self.ast)
+                    };
+                    return Some(end);
+                }
+                if !data.flags.intersects(FlowFlags::CONDITION) {
+                    return None;
+                }
+                let (start, end) = (data.node.pos(self.ast), data.node.end(self.ast));
+                let names = self
+                    .identifiers_within(references, start, end)
+                    .into_iter()
+                    .any(|named| self.reference_of(named).as_ref() == Some(reference));
+                names.then_some(end)
+            })
+            .max()
     }
 
     /// The identifiers of `identifiers` (in source order) within
@@ -627,11 +732,20 @@ impl Scan<'_, '_> {
     /// The reference and the facts of `node` when it is a read the checker
     /// narrowed: of a variable (`narrowed_read`), or of a property path
     /// whose record's type is not the one the check asked the flow walk
-    /// with (D-243).
+    /// with (D-243). A `delete`'s operand is no read: the pin checks it as
+    /// one, but JavaScript removes the property without reading it, and
+    /// the lowering writes no read of it (INT-035).
     fn narrowed_reference(
         &self,
         node: Node,
     ) -> Option<(Reference, crate::prelude::ExpressionFacts)> {
+        let mut outer = node;
+        while outer.parent(self.ast).kind(self.ast) == SyntaxKind::ParenthesizedExpression {
+            outer = outer.parent(self.ast);
+        }
+        if outer.parent(self.ast).kind(self.ast) == SyntaxKind::DeleteExpression {
+            return None;
+        }
         if node.kind(self.ast) == SyntaxKind::Identifier {
             let (symbol, facts) = self.narrowed_read(node)?;
             return Some(((symbol, Vec::new()), facts));
@@ -738,6 +852,12 @@ impl Scan<'_, '_> {
         }
         false
     }
+}
+
+/// Whether `written` is the path `reference` or a prefix of it: the same
+/// variable, then the first steps of the path.
+fn is_prefix(written: &Reference, reference: &Reference) -> bool {
+    written.0 == reference.0 && reference.1.starts_with(&written.1)
 }
 
 /// Whether `function` calls itself through `calls`: a work list over the

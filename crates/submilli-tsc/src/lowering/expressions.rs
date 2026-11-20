@@ -168,6 +168,26 @@ impl Lowerer<'_, '_> {
                     pending.push((next.expression(ast), true));
                     None
                 }
+                // A `delete` (`deletes`): its operand's receiver and key,
+                // each lowered as a value; any other operand is the pin's
+                // TS2703, searched as a value.
+                SyntaxKind::DeleteExpression => {
+                    let operand = skip_parentheses(ast, next.expression(ast));
+                    match operand.kind(ast) {
+                        SyntaxKind::PropertyAccessExpression
+                        | SyntaxKind::ElementAccessExpression
+                            if crate::ast::is_optional_chain(ast, operand) =>
+                        {
+                            self.report_unlowered(operand, "an optional chain")?;
+                        }
+                        SyntaxKind::PropertyAccessExpression
+                        | SyntaxKind::ElementAccessExpression => {
+                            self.member_target_operands(operand, &mut pending);
+                        }
+                        _ => pending.push((operand, true)),
+                    }
+                    None
+                }
                 SyntaxKind::BinaryExpression => self.binary_operands(next, &mut pending)?,
                 SyntaxKind::ConditionalExpression => {
                     pending.push((next.when_false(ast), true));
@@ -491,7 +511,7 @@ impl Lowerer<'_, '_> {
     }
 
     /// Whether an error is reported at exactly `node`.
-    fn is_reported_at(&self, node: Node) -> Step<bool> {
+    pub(super) fn is_reported_at(&self, node: Node) -> Step<bool> {
         Ok(self.covering().has_errors() && self.covering().is_at(self.span(node)?))
     }
 
@@ -552,6 +572,7 @@ impl Lowerer<'_, '_> {
             SyntaxKind::TemplateExpression => self.lower_template(node)?,
             SyntaxKind::TypeOfExpression => self.lower_typeof_value(node)?,
             SyntaxKind::VoidExpression => self.lower_void(node)?,
+            SyntaxKind::DeleteExpression => self.lower_delete(node)?,
             SyntaxKind::PostfixUnaryExpression => self.lower_postfix_update(node)?,
             SyntaxKind::Identifier if self.is_undefined(node) => {
                 (TypedExprKind::Undefined, self.recorded_type(node)?)

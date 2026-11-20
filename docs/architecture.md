@@ -149,7 +149,10 @@ by the value's `typeof`, INT-034, I-189), `member_writes` (the writes of
 a property or an element in an expression: the receiver and a key that
 is no literal held first, which every lowering of those nodes then reads,
 so the target's read and write are the routes' own; a `Sequence` in every
-position; INT-034, D-277), `closures` (arrow functions, function
+position; INT-034, D-277), `deletes` (`delete` of an optional
+property: a `DeleteField` of the receiver as it is, by the checker's
+`Optional` flag of the resolved property, a key of one literal type run
+after the receiver while it is held; INT-035, CD-009, D-310), `closures` (arrow functions, function
 expressions and the functions a block declares, each a `Closure` of the
 checker's type of the function with a frame of its own; a function
 expression's receiver and name and a recursive local `const`'s name in

@@ -30,19 +30,6 @@ fn lowered(source: &str) -> TypedAst {
     typed_ast
 }
 
-/// The messages of the diagnostics of `source`.
-fn messages(source: &str) -> Vec<String> {
-    let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
-    diagnostics
-        .into_iter()
-        .map(|diagnostic| diagnostic.message)
-        .collect()
-}
-
-fn not_lowered(construct: &str) -> String {
-    format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
-}
-
 fn expr(typed_ast: &TypedAst, id: ExprId) -> &TypedExpr {
     typed_ast.try_expr(id).unwrap()
 }
@@ -452,14 +439,6 @@ fn a_logical_assignment_whose_value_typescript_leaves_out_is_the_targets_read() 
             .any(|s| matches!(s, TypedStmtKind::AssignLocal { .. }))
     );
     assert!(binaries(&typed_ast, BinOp::Or).is_empty());
-}
-
-#[test]
-fn delete_waits_for_its_contract_row() {
-    assert_eq!(
-        messages("function f(o: { a?: number }): void { delete o.a; }"),
-        vec![not_lowered("a `DeleteExpression`")]
-    );
 }
 
 #[test]

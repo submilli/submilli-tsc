@@ -41,7 +41,8 @@
 //! of a union of function types or of a type parameter, a `new` of a
 //! union, a member called by a literal key, a brand's method, a method
 //! through a generic intersection's constraint and an operator on a type
-//! parameter's value.
+//! parameter's value; INT-035 `delete` of an optional property
+//! (`deletes`, CD-009's `DeleteField`, D-310).
 //! Everything else is a lowering error
 //! at the construct (STC0025, row `not-lowered`, D-157), whose place in
 //! the tree is a placeholder. A program with errors is lowered too
@@ -82,6 +83,7 @@ mod conditions;
 mod covering;
 mod declarations;
 mod declared;
+mod deletes;
 mod dispatch;
 mod elements;
 mod expressions;

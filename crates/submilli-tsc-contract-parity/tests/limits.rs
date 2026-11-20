@@ -602,6 +602,34 @@ fn nested_in_key(k: usize) -> String {
     )
 }
 
+/// `delete o.p` (INT-035) tested below `k` additions: the conditional,
+/// the `DeleteField` and its receiver, `k + 4` levels.
+fn nested_delete(k: usize) -> String {
+    nested_after(
+        "function f(o: { p?: number }): number",
+        "",
+        k,
+        "(delete o.p ? 7 : 0)",
+        "f({ p: 1 })",
+        "7",
+    )
+}
+
+/// `delete o[K]` with `K = "p"` tested below `k` additions: the receiver
+/// held while the key runs, its `Sequence`, its statements and the
+/// receiver and the key two levels below the `DeleteField`, `k + 6`
+/// levels.
+fn nested_held_delete(k: usize) -> String {
+    nested_after(
+        "function f(o: { p?: number }): number",
+        "  const K = \"p\";\n",
+        k,
+        "(delete o[K] ? 7 : 0)",
+        "f({ p: 1 })",
+        "7",
+    )
+}
+
 /// `xs[L]` with `L = "length"` below `k` additions: the read, the held
 /// receiver's `Sequence`, its statements and the receiver and the key,
 /// `k + 6` levels (INT-031).
@@ -1323,7 +1351,7 @@ const TYPE_DEPTH: &str = "Limit: type nesting exceeds the compiler limit of 512 
 
 #[test]
 fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
-    let limits: [Limit<'_>; 96] = [
+    let limits: [Limit<'_>; 98] = [
         ("typed height, left-deep", left_chain, 1022, TYPED_HEIGHT),
         (
             "typed height, right-nested",
@@ -1513,6 +1541,18 @@ fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
             TYPED_HEIGHT,
         ),
         ("typed height, an `in`", nested_in_key, 1018, TYPED_HEIGHT),
+        (
+            "typed height, a `delete`",
+            nested_delete,
+            1019,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a `delete` by a key held after its receiver",
+            nested_held_delete,
+            1017,
+            TYPED_HEIGHT,
+        ),
         (
             "typed height, a key held after its receiver",
             nested_held_key,

@@ -211,7 +211,8 @@ fn method(params: Vec<contract::Param>, ret: contract::Type) -> contract::Method
 /// `Parser` (`parseFloat(s: string): number`), `Closer` (`close(): void`),
 /// `Callable` (a call signature), `Dated` (`modifiedAt`), and two with a
 /// construct signature (INT-043): `Encoders` (`new (): TextEncoder`) and
-/// `Patterns` (`new (source: string): RegExp`).
+/// `Patterns` (`new (source: string): RegExp`), and `Settings` (an
+/// optional, writable `retries?: number`, INT-035).
 fn shapes() -> contract::PackageDeclaration {
     let symbol = |name: &str,
                   methods: Vec<(&str, contract::MethodSig)>,
@@ -275,6 +276,16 @@ fn shapes() -> contract::PackageDeclaration {
         }
         symbol
     };
+    // The interface `symbol` with its properties optional and writable.
+    let optional = |mut symbol: contract::TypeSymbol| {
+        if let contract::TypeKind::Interface { properties, .. } = &mut symbol.kind {
+            for property in properties.values_mut() {
+                property.optional = true;
+                property.readonly = false;
+            }
+        }
+        symbol
+    };
     let rest = contract::Param::rest(
         "rest",
         contract::Type::Array(Box::new(contract::Type::Unknown)),
@@ -323,6 +334,11 @@ fn shapes() -> contract::PackageDeclaration {
             vec![contract::Param::new("source", contract::Type::String)],
             "RegExp",
         ),
+        optional(symbol(
+            "Settings",
+            Vec::new(),
+            vec![("retries", contract::Type::Number)],
+        )),
     ] {
         declaration.types.insert(symbol.name.clone(), symbol);
     }
@@ -331,7 +347,7 @@ fn shapes() -> contract::PackageDeclaration {
 
 /// The run tests over `@acme/shapes`: a name (the ledger's, as
 /// `callers/<name>`) and a script, which states JavaScript's result.
-const RUNS: [(&str, &str); 9] = [
+const RUNS: [(&str, &str); 10] = [
     (
         "a function at a callable interface",
         "// result: 8\nimport * as shapes from \"@acme/shapes\";\nfunction twice(n: number): number {\n  return n * 2;\n}\nconst c: shapes.Callable = twice;\nfunction main(): number {\n  return c(4);\n}\n",
@@ -364,6 +380,11 @@ const RUNS: [(&str, &str); 9] = [
         // INT-043 (CD-015): whatever constructor the value holds.
         "a new of a union of constructor interfaces",
         "// result: 0\nimport * as shapes from \"@acme/shapes\";\nfunction make(c: shapes.Encoders | shapes.Patterns): string {\n  return String(new c(\"x\"));\n}\nfunction bound<C extends shapes.Encoders | shapes.Patterns>(c: C): string {\n  return String(new c(\"y\"));\n}\nfunction main(): number {\n  if (make(RegExp) !== \"/x/\") return 1;\n  if (make(TextEncoder) === \"/x/\") return 2;\n  if (bound(RegExp) !== \"/y/\") return 3;\n  if (bound(TextEncoder) === \"/y/\") return 4;\n  return 0;\n}\n",
+    ),
+    (
+        // INT-035 (CD-009): the property removed from the value.
+        "a delete of a caller's optional property",
+        "// result: 0\nimport * as shapes from \"@acme/shapes\";\nfunction clear(s: shapes.Settings): boolean {\n  return delete s.retries;\n}\nfunction main(): number {\n  const s: shapes.Settings = { retries: 3 };\n  if (!clear(s)) return 1;\n  if (\"retries\" in s || s.retries !== undefined) return 2;\n  s.retries = 1;\n  if (s.retries !== 1 || !(\"retries\" in s)) return 3;\n  return 0;\n}\n",
     ),
     (
         "a host writer at a method interface",

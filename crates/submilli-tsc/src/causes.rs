@@ -73,6 +73,11 @@ pub enum Cause {
     /// property path with a call between the test that narrowed it and
     /// the read (INT-030).
     PathNarrowingAcrossCalls,
+    /// `delete-element-narrowing` (`Proposed`): a narrowed read of a
+    /// property path with a `delete` of the path or of a prefix of it
+    /// between the test and the read that the flow walk does not match:
+    /// one whose operand is no property access as written (INT-035).
+    DeleteElementNarrowing,
     /// `coalesce-condition-narrowing` (O-128): a read narrowed after a
     /// `??` that is a condition.
     CoalesceConditionNarrowing,
@@ -108,10 +113,11 @@ pub enum Cause {
 
 impl Cause {
     /// Every cause, in the order of `docs/divergences.md` §7.
-    pub const ALL: [Cause; 12] = [
+    pub const ALL: [Cause; 13] = [
         Cause::NarrowingAcrossCalls,
         Cause::NarrowingAcrossOwnCalls,
         Cause::PathNarrowingAcrossCalls,
+        Cause::DeleteElementNarrowing,
         Cause::CoalesceConditionNarrowing,
         Cause::AndFalsyOperand,
         Cause::LoopIncompleteNarrowing,
@@ -130,6 +136,7 @@ impl Cause {
             Cause::NarrowingAcrossCalls => "narrowing-across-calls",
             Cause::NarrowingAcrossOwnCalls => "narrowing-across-own-calls",
             Cause::PathNarrowingAcrossCalls => "path-narrowing-across-calls",
+            Cause::DeleteElementNarrowing => "delete-element-narrowing",
             Cause::CoalesceConditionNarrowing => "coalesce-condition-narrowing",
             Cause::AndFalsyOperand => "and-falsy-operand",
             Cause::LoopIncompleteNarrowing => "loop-incomplete-narrowing",
@@ -288,6 +295,7 @@ impl<'s, 'a> Scan<'s, 'a> {
         self.narrowing_across_calls()?;
         self.coalesce_condition_narrowing()?;
         self.path_narrowing_across_calls()?;
+        self.delete_element_narrowing()?;
         self.and_falsy_operand()?;
         self.loop_incomplete_narrowing()?;
         self.object_type_truthiness()?;

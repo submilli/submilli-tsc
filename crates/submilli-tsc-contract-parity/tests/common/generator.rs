@@ -354,10 +354,15 @@ struct Profile {
     /// call leaving out the trailing ones it may or passing `undefined`
     /// for a defaulted one.
     defaults: bool,
+    /// INT-035's `delete`s: an object's optional field removed by a
+    /// property access, a literal key, a constant key, in parentheses or
+    /// through an alias, as a statement and as a value, written again,
+    /// tested and read back (its value, `in`, its keys' count, a spread's).
+    deletes: bool,
 }
 
 /// The profiles by name, the share of scripts each takes (in percent).
-pub const PROFILES: [(&str, usize); 16] = [
+pub const PROFILES: [(&str, usize); 17] = [
     ("plain", 5),
     ("operators", 5),
     ("writes", 5),
@@ -366,13 +371,14 @@ pub const PROFILES: [(&str, usize); 16] = [
     ("boxed", 5),
     ("globals", 10),
     ("locals", 10),
-    ("recipe", 10),
+    ("recipe", 5),
     ("holds", 5),
     ("structures", 10),
     ("members", 5),
     ("parameters", 5),
     ("generics", 5),
     ("callees", 5),
+    ("deletes", 5),
     ("mixed", 5),
 ];
 
@@ -393,6 +399,7 @@ impl Profile {
             generics: false,
             callees: false,
             defaults: false,
+            deletes: false,
         };
         Some(match name {
             "generics" => Profile {
@@ -408,6 +415,11 @@ impl Profile {
             "parameters" => Profile {
                 coalescing: true,
                 defaults: true,
+                ..none
+            },
+            "deletes" => Profile {
+                coalescing: true,
+                deletes: true,
                 ..none
             },
             "closures" => Profile {
@@ -477,6 +489,7 @@ impl Profile {
                 generics: true,
                 callees: true,
                 defaults: true,
+                deletes: true,
             },
             _ => return None,
         })
@@ -614,6 +627,9 @@ impl Script {
         if self.profile.callees {
             out.push_str(CALLEE_HELPERS);
         }
+        if self.profile.deletes {
+            out.push_str("const DK = \"v\";\n");
+        }
         for (index, global) in self.globals.clone().iter().enumerate() {
             let initial = self.value_of(global.ty);
             let assigned = self.value_of(global.ty);
@@ -663,6 +679,12 @@ impl Script {
         }
         if self.profile.writes {
             let _ = writeln!(out, "  const cnt = {{ n: 0 }};\n  const cs = [0, 0];");
+        }
+        if self.profile.deletes {
+            let _ = writeln!(
+                out,
+                "  const d: {{ v?: number; w: string }} = {{ v: 1, w: \"w\" }};\n  const da = d;"
+            );
         }
         if let Some(local_ty) = self.local_ty {
             for name in LOCAL_NAMES.iter().take(2 + self.rng.below(2)) {
@@ -1032,6 +1054,9 @@ impl Script {
         if self.profile.generics && self.rng.chance(25) {
             return self.generic_statement(indent);
         }
+        if self.profile.deletes && self.rng.chance(35) {
+            return self.delete_statement(depth, loops, indent);
+        }
         match self.rng.below(100) {
             0..=19 if depth < 3 => {
                 let condition = self.condition(0);
@@ -1272,6 +1297,49 @@ impl Script {
                     ),
                 }
             }
+        }
+    }
+
+    /// A statement of profile `deletes` (INT-035) on `d`'s optional `v`:
+    /// a `delete` of it (by the property, a literal key, the constant
+    /// `DK`, in parentheses, or through the alias `da`) as a statement or
+    /// a value, a write of it, a test of it governing statements, and a
+    /// read back of it (its value, through `??`, `in`, the count of `d`'s
+    /// keys, a spread copy's `in`). (The keys' order is row
+    /// `sorted-keys`'.)
+    fn delete_statement(&mut self, depth: usize, loops: usize, indent: &str) -> String {
+        let inner = format!("{indent}  ");
+        let deleted = self.rng.pick(&[
+            "delete d.v",
+            "delete d[\"v\"]",
+            "delete d[DK]",
+            "delete (d.v)",
+            "delete da.v",
+        ]);
+        match self.rng.below(9) {
+            0 => format!("{indent}{deleted};\n"),
+            1 => format!("{indent}acc = acc.concat(String({deleted}), \",\");\n"),
+            2 => {
+                let value = self.rng.pick(&["0", "2", "-1"]);
+                format!("{indent}d.v = {value};\n")
+            }
+            3 if depth < 3 => {
+                let test = self.rng.pick(&[
+                    "d.v !== undefined",
+                    "d.v === undefined",
+                    "typeof d.v === \"number\"",
+                    "\"v\" in d",
+                ]);
+                let then = self.statements(depth + 1, loops, &inner);
+                format!("{indent}if ({test}) {{\n{then}{indent}}}\n")
+            }
+            4 => format!("{indent}acc = acc.concat(String(d.v ?? 9), \",\");\n"),
+            5 => format!(
+                "{indent}acc = acc.concat(String(d.v !== undefined ? d.v + 1 : -1), \",\");\n"
+            ),
+            6 => format!("{indent}acc = acc.concat(String(\"v\" in d), \",\");\n"),
+            7 => format!("{indent}acc = acc.concat(String(Object.keys(d).length), \",\");\n"),
+            _ => format!("{indent}acc = acc.concat(String(\"v\" in {{ ...d }}), \",\");\n"),
         }
     }
 

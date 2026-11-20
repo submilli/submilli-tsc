@@ -535,9 +535,11 @@ fn what_another_issue_lowers_is_refused() {
             "a hole in an array literal",
         ),
         // (A member's compound assignment lowers since INT-034.)
+        // (A `delete` of an optional property lowers since INT-035; of an
+        // index signature's key, row `delete` rejects it, PRF-001.)
         (
-            "function main(): number { const o: { a?: number } = { a: 1 }; delete o.a; return 0; }",
-            "a `DeleteExpression`",
+            "function main(): number { const o: Record<string, number> = {}; delete o[\"a\"]; return 0; }",
+            "the `delete` of `o[\"a\"]`",
         ),
         (
             "function main(): number { const o = { a: 1 }; return o?.a; }",

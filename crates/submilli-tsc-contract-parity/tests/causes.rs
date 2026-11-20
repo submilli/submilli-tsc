@@ -74,13 +74,22 @@ const NAMED: &[(&str, &[&str])] = &[
     // (So is `isI` of the two scripts of a brand's method (INT-042), the
     // only way the subset makes a branded value without `as`; it runs as
     // JavaScript, its `TypeError`.)
+    // (So is `isOptional` of the `delete` script (INT-035), which tells
+    // the truth for the parsed value it is given.)
     (
         "guard-false-branch",
         &[
             "356_type_guards.ts",
             "371_call_of_a_brands_method.ts",
             "372_call_of_a_brands_method_in_a_union.ts",
+            "389_delete_optional_property.ts",
         ],
+    ),
+    // (Its read after `delete o["a"]` is converted by `String(…)`, which
+    // reads the value: it runs as JavaScript.)
+    (
+        "delete-element-narrowing",
+        &["391_delete_by_a_key_keeps_a_narrowing.ts"],
     ),
     // (Its `bounded<A extends unknown[]>(a: A)` flattens a receiver of a
     // type parameter's type, which a caller may give elements that hold
