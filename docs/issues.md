@@ -1962,6 +1962,14 @@ fixes an entry removes it in the same change. IDs are never reused.
 
 ## I-146 — The soak stage's resident-memory bound fails now and then on a loaded machine
 
+- **Fixed 2026-11-20 (D-318):** the bound is now measured from the
+  warm-up's highest reading, not its last. Both failures (after INT-037
+  and INT-044, the second reproduced on a rerun) had memory after the
+  warm-up no higher than the warm-up's own peak (about 630 MB at
+  configuration 550): the reading at configuration 600 sat below it,
+  after the allocator gave pages back. With the fix two runs passed (a
+  rise of 304 KiB and 1,840 KiB); the live-heap measure is unchanged.
+
 - Owner: HRD-004 (determinism and isolation: its 10,000 sequential runs
   measure memory with a bound that holds under load); seen during
   INT-027's gate, which changes nothing the soak runs (`pin` mode).

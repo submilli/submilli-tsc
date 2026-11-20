@@ -5,7 +5,10 @@
 //!
 //! Two measures, because neither says all, and neither proves there is no leak:
 //! - Resident memory, read from `ps`, must stay within `RESIDENT_BOUND_KIB` of
-//!   its value after the warm-up. This is the plan's acceptance, and what a
+//!   its highest reading during the warm-up (I-146: the reading at the warm-up's
+//!   end may sit below that high-water mark, after the allocator gave pages
+//!   back, and a later configuration that climbs back to it is no growth).
+//!   This is the plan's acceptance, and what a
 //!   host sees. It reads the high-water mark of the heap, and an allocator keeps
 //!   freed pages, so it is coarse: a leak of one 64 KiB block per program rose
 //!   6 MB to 44 MB in three runs, and only the run of 6 MB passed.
@@ -216,20 +219,29 @@ fn check_resident(samples: &[(usize, u64)]) {
     for (count, kib) in samples {
         println!("resident: {count} configurations, {kib} KiB");
     }
-    let Some(&(_, settled)) = samples.iter().find(|(count, _)| *count >= WARM_UP) else {
+    if !samples.iter().any(|(count, _)| *count > WARM_UP) {
+        return;
+    }
+    // The high-water mark of the warm-up, not its last reading (I-146, D-318).
+    let Some(warm_up) = samples
+        .iter()
+        .filter(|(count, _)| *count <= WARM_UP)
+        .map(|(_, kib)| *kib)
+        .max()
+    else {
         return;
     };
     let highest = samples
         .iter()
-        .filter(|(count, _)| *count >= WARM_UP)
+        .filter(|(count, _)| *count > WARM_UP)
         .map(|(_, kib)| *kib)
         .max()
-        .unwrap_or(settled);
-    println!("resident: {settled} KiB after the warm-up, {highest} KiB at most after it");
+        .unwrap_or(warm_up);
+    println!("resident: {warm_up} KiB at most in the warm-up, {highest} KiB at most after it");
     assert!(
-        highest <= settled + RESIDENT_BOUND_KIB,
-        "resident memory rose {} KiB after the warm-up, past the bound of {RESIDENT_BOUND_KIB} KiB",
-        highest - settled,
+        highest <= warm_up + RESIDENT_BOUND_KIB,
+        "resident memory rose {} KiB past the warm-up's highest reading, past the bound of {RESIDENT_BOUND_KIB} KiB",
+        highest.saturating_sub(warm_up),
     );
 }
 
