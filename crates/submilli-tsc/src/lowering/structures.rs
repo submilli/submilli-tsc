@@ -439,14 +439,15 @@ impl Lowerer<'_, '_> {
     /// The type of a function of the signature `signature`: its
     /// parameters, each optional one holding `undefined` too, the rest
     /// parameter's array last, and a type guard's predicate. A rest
-    /// parameter of a tuple's type is the parameters TypeScript reads it
-    /// as: one for each element, and the array of the tuple's own rest
-    /// element. A signature with type parameters is a generic function
-    /// type (`Type::Function`'s `generics`, rows
-    /// `generic-function-expressions` and `generic-closures`: INT-038), and
-    /// one with a `this` parameter, an assertion signature (CD-012,
-    /// approved, not built) or a rest parameter of a type parameter's type
-    /// has no form in the contract.
+    /// parameter of a tuple's type is that rest parameter, which holds
+    /// what a call passes (INT-044, D-316); one of a tuple that ends in a
+    /// rest element, the parameters TypeScript reads it as: one for each
+    /// element, and the array of the tuple's own rest element. A
+    /// signature with type parameters is a generic function type
+    /// (`Type::Function`'s `generics`, rows `generic-function-expressions`
+    /// and `generic-closures`: INT-038), and one with a `this` parameter,
+    /// an assertion signature (CD-012, approved, not built) or a rest
+    /// parameter of a type parameter's type has no form in the contract.
     pub(super) fn lower_function_type(
         &mut self,
         signature: SignatureId,
@@ -475,6 +476,14 @@ impl Lowerer<'_, '_> {
         if has_rest && let Some(last) = parameters.last() {
             let declared = self.checker.get_type_of_symbol(*last);
             rest = match self.rest_tuple(declared) {
+                // A tuple of no rest element is the rest parameter it is,
+                // which holds what a call passes (INT-044, D-316): a call
+                // packs the tuple of its written arguments.
+                RestTuple::Elements(_, None) => Some(RestParameter::Tuple(declared)),
+                // One that ends in a rest element is the parameters
+                // TypeScript reads it as, its elements one by one and the
+                // array of its rest element (the contract's tuple has no
+                // rest element).
                 RestTuple::Elements(elements, tail) => {
                     fixed.extend(elements);
                     tail.map(RestParameter::Elements)
@@ -489,8 +498,19 @@ impl Lowerer<'_, '_> {
         let required = self
             .checker
             .get_min_argument_count_ex(signature, MinArgumentCountFlags::VOID_IS_NON_OPTIONAL);
+        // (A rest parameter's tuple's required elements count among the
+        // fewest arguments: the fixed parameters before it are required
+        // then.)
+        let kept_tuple = matches!(rest, Some(RestParameter::Tuple(_)));
         let Some(optional) = usize::try_from(required)
             .ok()
+            .map(|required| {
+                if kept_tuple {
+                    required.min(fixed.len())
+                } else {
+                    required
+                }
+            })
             .and_then(|required| fixed.len().checked_sub(required))
         else {
             return Err(Outside::Unexpressed.into());
@@ -512,6 +532,14 @@ impl Lowerer<'_, '_> {
                 let lowered = self.lower_type_within(array, below, walk)?;
                 // A rest parameter of a type parameter's type.
                 if !matches!(lowered.peel(), Type::Array(_)) {
+                    return Err(Outside::Unexpressed.into());
+                }
+                params.push(lowered);
+            }
+            Some(RestParameter::Tuple(tuple)) => {
+                let lowered = self.lower_type_within(tuple, below, walk)?;
+                // A defence: the checker's tuple is the contract's.
+                if !matches!(lowered.peel(), Type::Tuple(_)) {
                     return Err(Outside::Unexpressed.into());
                 }
                 params.push(lowered);
@@ -698,6 +726,8 @@ enum RestParameter {
     Array(TypeId),
     /// The rest element of a rest parameter's tuple, of this element type.
     Elements(TypeId),
+    /// A rest parameter of this type, a tuple's of no rest element.
+    Tuple(TypeId),
 }
 
 /// `ty`, the declared type of an optional member, without the `undefined`

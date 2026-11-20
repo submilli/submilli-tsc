@@ -598,7 +598,17 @@ Codegen "never re-infers". The producer must supply all of the following.
   params.len()`. The originals are kept in `authored_arguments`. A spread
   argument is a synthetic array and its index reads, listed in
   `call_spread_values`, `tuple_call_spread_sources` and
-  `call_spread_index_reads` (§2.1).
+  `call_spread_index_reads` (§2.1). As codegen reads them at the pin
+  (`function_emitter/expr.rs`; this compiler writes them so since INT-044,
+  D-315): a spread into the rest parameter is a `Spread` element of its
+  packed array; an expression in `tuple_call_spread_sources` is evaluated
+  once and held in a slot until its call ends (`emit_expr`), so the reads
+  of an array of a call's arguments share it; a read in
+  `call_spread_index_reads` gives `undefined` past the array's end; a call
+  that passes no argument evaluates and drops its `authored_arguments`
+  after its callee (`emit_discarded_call_arguments`, of `Call`,
+  `GenericCall`, `IntrinsicCall`, a closure's and a method's call), and a
+  live member call takes the authored arguments in place of `args`.
 - Missing reads: the retyped reads and bindings and their tables
   (`widened_missing_reads`, `widened_bindings`, `maybe_missing_locals`,
   `missing_reads_undefined`); codegen decides each read from

@@ -343,11 +343,7 @@ impl Lowerer<'_, '_> {
     fn push_singleton(&mut self, name: &Ident, value_id: ExprId, value_ty: Type) -> Step<ExprId> {
         // At the span of the value's node (in parentheses or not), which
         // the validator tells such a source by.
-        let span = self
-            .typed_ast
-            .try_expr(value_id)
-            .map_err(|error| Stop::Failed(error.into_compiler_failure(CompilerStage::Infer)))?
-            .span;
+        let span = self.expression(value_id)?.span;
         let layout = Type::Object {
             fields: BTreeMap::from([(name.name.clone(), ObjectField::required(value_ty.clone()))]),
             index: None,
@@ -683,7 +679,7 @@ impl Lowerer<'_, '_> {
     /// elements of an array), whose elements are of the type TypeScript
     /// iterates the source by (`getIteratedTypeOrElementType` of a
     /// spread, asked of the checker).
-    fn lower_array_spread(&mut self, node: Node) -> Step<ExprId> {
+    pub(super) fn lower_array_spread(&mut self, node: Node) -> Step<ExprId> {
         let source = node.expression(self.ast);
         let written = super::expressions::skip_parentheses(self.ast, source);
         let ty = self.recorded_type(written)?;

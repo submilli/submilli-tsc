@@ -3229,10 +3229,27 @@ INT-030.
   ...r: number[]) => number }` holding the first): its cast to the
   union's signature throws `TypeError: type mismatch: expected (arg0:
   number, ...arg1: number[]) => number, got function` (JavaScript `0`).
+- Also (INT-044, D-316, 2026-11-20): a closure of fixed parameters held
+  at a function type whose rest parameter is a tuple's, `const h:
+  (...args: [number, string]) => string = (a, b) => b + String(a); h(1,
+  "x")`: JavaScript `"x1"`, the back end `cast failure` (the call packs
+  the tuple by the type, as TypeScript reads it). The same adapter fixes
+  it.
+- Also (INT-044's review, round 2): a dispatched field of a union of a
+  function type of a tuple's rest and one of fixed parameters, holding the
+  latter, `v.f(1, 2)` of an `{ f: (...a: [number, number]) => number } |
+  { f: (x: number, y: number) => number }`: JavaScript `21` (of `(x, y) =>
+  x + y * 10`), the back end `TypeError: type mismatch: expected (...arg0:
+  [number, number]) => number, got function`. The base's union of `(x,
+  y?) => number` and `(x, ...r: number[]) => number` fails so holding
+  either member, not only the first.
 - Upstream issue: SUB-1828 (Backlog), which names the adapter. Records:
   row `fixed-function-at-rest-type` (§12); parity scripts
-  `tests/lowering/382_fixed_function_at_a_rest_type.ts` and
-  `386_fixed_function_in_a_dispatched_rest_field.ts`, in the ledger.
+  `tests/lowering/382_fixed_function_at_a_rest_type.ts`,
+  `386_fixed_function_in_a_dispatched_rest_field.ts`,
+  `423_fixed_closure_at_a_tuple_rest_type.ts` and
+  `424_fixed_function_in_a_dispatched_tuple_rest_field.ts`, in the
+  ledger.
 
 ## I-221 — Upstream note: a call through a function type passes `undefined` for an omitted argument
 
@@ -3256,10 +3273,17 @@ INT-030.
   `TypeError: Cannot read property of null or undefined` (the `undefined`
   where the rest array should be); through a union `A | B` of the two
   types `1`. Passing the written arguments alone fixes both.
+- Also (INT-044, 2026-11-20, at `fe70ef28`): a function of a rest
+  parameter of a tuple's type held at the fixed parameters' type
+  TypeScript reads it as, `function k(...args: [number, string?]) {
+  return args.length; } const g: (a: number, b?: string) => number = k;
+  g(1)`: JavaScript `1`, the back end `2` (the `undefined` as the tuple's
+  second element). Passing the written arguments alone fixes it too.
 - Upstream issue: SUB-2115 (Backlog). Records: row
   `omitted-argument-through-a-function-type` (§12); parity scripts
-  `tests/lowering/383_omitted_argument_through_a_function_type.ts` and
-  `385_rest_closure_at_an_optional_type.ts`, in the ledger.
+  `tests/lowering/383_omitted_argument_through_a_function_type.ts`,
+  `385_rest_closure_at_an_optional_type.ts` and
+  `420_tuple_rest_function_at_an_optional_type.ts`, in the ledger.
 
 ## I-223 — Upstream note: `String` of a host object gives `[object Object]`, not its tag
 
@@ -3352,3 +3376,55 @@ INT-030.
   issue's id (D-219): `tests/lowering/<n>_deep_recursion_of_a_closure.ts`
   with the first program, `// result: 2000`, and its ledger entry
   `<issue>	throws	call stack exhausted	(nothing)`.
+
+## I-227 — Upstream note: `BigInt.fromString` of a spread argument does not load
+
+- Program (found by INT-044's review, round 1, 2026-11-20, through
+  upstream's back end at `fe70ef28`): `function main(): string { const t:
+  [string] = ["12"]; return String(BigInt.fromString(...t)); }`. Our tree
+  is `IntrinsicCall BigIntFromString` of the read of position 0 of the
+  array of the call's arguments (`call_spread_index_reads`, typed
+  `string`; D-315).
+- JavaScript: the call is `BigInt.fromString("12")` (the prelude's
+  intrinsic; without the spread the back end gives `"12"`).
+- The back end: the module does not load, `type mismatch: expected (ref
+  null $type), found (ref null $type)`: its codegen of the intrinsic
+  takes the argument as a `$string` (`StructGet`) without converting the
+  read, which is in the erased slot of the array's `unknown` elements.
+- Proposed fix (a runtime change): convert the intrinsic's argument to
+  its parameter's slot (`emit_cast_to`), as a call's argument is.
+- Upstream issue: to file (INT-044's session had no Linear access).
+  Records: row `bigint-from-string-spread` (§12). The parity script
+  waits for the issue's id (D-219):
+  `tests/lowering/<n>_bigint_from_string_spread.ts` with the program,
+  `// result: 12`, and its ledger entry `<issue>	throws	type mismatch	(nothing)`.
+
+## I-228 — Upstream note: a rest function held at a type of as many fixed parameters is called unpacked
+
+- Programs (found by INT-044's review, round 2, 2026-11-20, through
+  upstream's back end at `fe70ef28`): `function k(a: number, ...r:
+  number[]): number { return a + r.length * 100; } function apply(f: (a:
+  number, b: number) => number): number { return f(1, 2); }
+  apply(k)`; the tuple's form `function k4(a: number, ...args: [number])`
+  at the same type; `const h: (a: number) => number = f` of an `f(...args:
+  [number, string?])`, and `const g: (a: number) => number = (...r:
+  number[]) => r.length; g(1)`.
+- JavaScript: `101`, `121`, the tuple's count `1`, and `1`.
+- The back end: `TypeError: type mismatch: expected unknown[], got
+  number`, or `TypeError: Member is not callable`. Our tree holds the
+  function's value at its own type, of the rest parameter, in a binding
+  or a parameter of the fixed type, and calls that with `CallClosure` of
+  its arguments, as any function value held at another type (D-315).
+- Cause: `codegen/closure_coercions.rs::packs_rest_arguments` builds the
+  adapter that packs the trailing arguments only when the parameter
+  counts differ; at an equal count the rest closure is called with the
+  argument unpacked.
+- Proposed fix (a runtime change): build the packing adapter whenever the
+  target's parameter at the rest's position is no rest parameter (or by
+  the rest flags, not the counts).
+- Upstream issue: to file (INT-044's session had no Linear access).
+  Records: row `rest-function-at-as-many-parameters` (§12). The parity
+  script waits for the issue's id (D-219):
+  `tests/lowering/<n>_rest_function_at_as_many_parameters.ts` with the
+  first program (`// result: 101`) and its ledger entry `<issue>	throws
+  TypeError: type mismatch: expected unknown[], got number	(nothing)`.

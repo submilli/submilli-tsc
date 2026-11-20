@@ -55,3 +55,6 @@ limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too dee
 383_omitted_argument_through_a_function_type.ts	SUB-2115	result	1	1\n2\n3\n
 385_rest_closure_at_an_optional_type.ts	SUB-2115	throws	TypeError: Cannot read property of null or undefined	1\n
 386_fixed_function_in_a_dispatched_rest_field.ts	SUB-1828	throws	TypeError: type mismatch: expected (arg0: number, ...arg1: number[]) => number, got function	(nothing)
+420_tuple_rest_function_at_an_optional_type.ts	SUB-2115	result	1	1\n
+423_fixed_closure_at_a_tuple_rest_type.ts	SUB-1828	throws	cast failure	(nothing)
+424_fixed_function_in_a_dispatched_tuple_rest_field.ts	SUB-1828	throws	TypeError: type mismatch: expected (...arg0: [number, number]) => number, got function	(nothing)

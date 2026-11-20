@@ -98,6 +98,7 @@ mod operators;
 mod parameters;
 mod runtime_tests;
 mod script;
+mod spreads;
 mod statements;
 mod strings;
 mod structures;

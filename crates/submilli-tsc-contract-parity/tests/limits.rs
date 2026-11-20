@@ -402,6 +402,64 @@ fn nested_script_rest(k: usize) -> String {
     )
 }
 
+/// A spread into a rest parameter below `k` additions (INT-044): the
+/// call, its packed array and the spread's source, `k + 5` levels.
+fn nested_rest_spread(k: usize) -> String {
+    nested_in(
+        "function f(xs: number[]): number",
+        k,
+        "Math.max(...xs)",
+        "7",
+    ) + "function main(): number {\n  return f([7]);\n}\n"
+}
+
+/// A spread into a fixed parameter below `k` additions (INT-044): the call,
+/// the read of its position, the array of its arguments and the spread's
+/// source, `k + 6` levels.
+fn nested_fixed_spread(k: usize) -> String {
+    nested_in(
+        "function g(a: number): number {\n  return a;\n}\nfunction f(t: [number]): number",
+        k,
+        "g(...t)",
+        "7",
+    ) + "function main(): number {\n  return f([7]);\n}\n"
+}
+
+/// A spread into a fixed parameter before a rest one below `k` additions
+/// (INT-044): the call, the rest's tail of the array of its arguments
+/// (its bounds a level below it) and the array's element.
+fn nested_spread_tail(k: usize) -> String {
+    nested_in(
+        "function g(a: number, ...r: number[]): number {\n  return a + r.length;\n}\nfunction f(t: [number, number]): number",
+        k,
+        "g(...t)",
+        "8",
+    ) + "function main(): number {\n  return f([7, 1]);\n}\n"
+}
+
+/// A spread into a callee of no parameter below `k` additions (INT-044):
+/// the call and the spread's source, which the call's authored arguments
+/// hold, a level below it: `k + 4` levels.
+fn nested_discarded_spread(k: usize) -> String {
+    nested_in(
+        "function g(): number {\n  return 7;\n}\nfunction f(e: []): number",
+        k,
+        "g(...e)",
+        "7",
+    ) + "function main(): number {\n  return f([]);\n}\n"
+}
+
+/// A call of a rest parameter of a tuple's type below `k` additions
+/// (INT-044): the call, the tuple it packs and the argument.
+fn nested_tuple_rest(k: usize) -> String {
+    nested_in(
+        "function g(...xs: [number]): number {\n  return xs[0];\n}\nfunction main(): number",
+        k,
+        "g(7)",
+        "7",
+    )
+}
+
 /// A limit: its name, a script of size `k`, the largest size within it, and
 /// what one size more gives.
 type Limit<'a> = (&'a str, fn(usize) -> String, usize, &'a str);
@@ -1351,7 +1409,7 @@ const TYPE_DEPTH: &str = "Limit: type nesting exceeds the compiler limit of 512 
 
 #[test]
 fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
-    let limits: [Limit<'_>; 98] = [
+    let limits: [Limit<'_>; 103] = [
         ("typed height, left-deep", left_chain, 1022, TYPED_HEIGHT),
         (
             "typed height, right-nested",
@@ -1798,6 +1856,36 @@ fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
         (
             "typed height, a script's rest parameter's argument",
             nested_script_rest,
+            1019,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a spread into a rest parameter",
+            nested_rest_spread,
+            1019,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a spread into a fixed parameter",
+            nested_fixed_spread,
+            1018,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a spread before a rest parameter",
+            nested_spread_tail,
+            1018,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a spread into no parameter",
+            nested_discarded_spread,
+            1020,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a call of a rest parameter of a tuple's type",
+            nested_tuple_rest,
             1019,
             TYPED_HEIGHT,
         ),

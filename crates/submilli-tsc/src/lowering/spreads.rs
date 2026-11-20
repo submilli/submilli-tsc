@@ -1,0 +1,610 @@
+//! Spread arguments (INT-044, D-315): `f(...xs)`, a call's arguments
+//! that a value's elements give, as upstream's front end writes them
+//! (`docs/runtime-contract.md` §2.1, §2.6: `call_spread_values`,
+//! `tuple_call_spread_sources`, `call_spread_index_reads`).
+//!
+//! JavaScript evaluates a call's arguments in order, each spread's value
+//! iterated where it is, and binds the list it makes to the parameters by
+//! position. A call of spreads is bound so:
+//!
+//! - **Into the rest parameter** (every spread past the fixed parameters,
+//!   which the written arguments before it fill): the fixed parameters
+//!   take their written arguments, and the rest parameter's array holds
+//!   the others, each spread its value's elements (`Spread`; its source in
+//!   `call_spread_values`, upstream's `pack_rest_tail`).
+//! - **Into fixed parameters** (a spread at a fixed parameter's position,
+//!   or a call of no rest parameter): every argument is an element of one
+//!   array (`ArrayLiteral` of `unknown` elements, in
+//!   `tuple_call_spread_sources`: evaluated once), each fixed parameter
+//!   the read of its position (in `call_spread_index_reads`: one past the
+//!   end gives `undefined`), and the rest parameter the array's elements
+//!   from its position (`slice`; upstream's `collect_call_arguments`).
+//!   The positions are the run time's, so a tuple with optional elements
+//!   fills them as JavaScript does (row `call-spread-optional-tuple`).
+//! - **Into no parameter** (a callee of none, which TypeScript passes an
+//!   empty tuple's spread): the call passes nothing, and the back end
+//!   evaluates its written arguments after the callee, from its
+//!   `authored_arguments` (upstream's `emit_discarded_call_arguments`).
+//!
+//! A spread's source is its value where it is an array or a tuple, and
+//! any other iterable collected into an array first (`literals`'
+//! `lower_array_spread`, as an array literal's spread is). The call's
+//! written arguments are its `authored_arguments`, a spread one `Spread`.
+//! The arity the pin checks is the defence of every form: a call it
+//! rejects is covered by its error, or refused under a directive that
+//! hides it (TypeScript's `hasCorrectArity`, a tuple's elements counted).
+
+use submilli_front_end::typed_ast::{TypedArrayElement, TypedExprKind};
+use submilli_front_end::types::TupleType;
+use submilli_front_end::{ExprId, Ident, Member, ObjectField, Param, Type};
+
+use super::declared::ParameterFacts;
+use super::dispatch::Temporary;
+use super::script::{Lowerer, Step, Stop};
+use super::validate::{Arity, MethodKey};
+use crate::prelude::{ElementFlags, Node, SignatureId, SyntaxKind, TypeData};
+
+/// What a call's rest parameter takes of the arguments past the fixed
+/// ones.
+#[derive(Clone, Debug)]
+pub(super) enum Packing {
+    /// The callee has no rest parameter.
+    None,
+    /// An array of elements of this type (an array, a readonly one, or an
+    /// alias of one).
+    Array(Type),
+    /// The tuple a rest parameter of a tuple's type holds: the written
+    /// arguments a tuple of their positions' element types.
+    Tuple(TupleType),
+}
+
+impl Packing {
+    /// Whether the callee has a rest parameter.
+    pub(super) fn has_rest(&self) -> bool {
+        !matches!(self, Packing::None)
+    }
+
+    /// The fewest and the most arguments past the `fixed` parameters
+    /// that the rest parameter takes (`None`, as many as are written).
+    fn rest_arity(&self) -> (usize, Option<usize>) {
+        match self {
+            Packing::None => (0, Some(0)),
+            Packing::Array(_) => (0, None),
+            Packing::Tuple(tuple) => (tuple.required_len(), Some(tuple.elements.len())),
+        }
+    }
+
+    /// The type of the rest parameter's value of the arguments the call
+    /// writes as elements of an array literal that holds a spread: the
+    /// array's element type (`unknown` for a tuple's) and its own.
+    fn spread_array(&self) -> Option<(Type, Type)> {
+        match self {
+            Packing::None => None,
+            Packing::Array(element) => {
+                Some((element.clone(), Type::Array(Box::new(element.clone()))))
+            }
+            Packing::Tuple(tuple) => Some((Type::Unknown, Type::Tuple(tuple.clone()))),
+        }
+    }
+}
+
+/// The tuple of the elements of `tuple` that `count` written arguments
+/// fill, from the first (as many as it has), each of its position's type:
+/// what a call that writes them packs for a rest parameter of the type
+/// `tuple`.
+pub(super) fn written_tuple(tuple: &TupleType, count: usize) -> TupleType {
+    TupleType {
+        elements: tuple.elements.iter().take(count).cloned().collect(),
+        optional: 0,
+    }
+}
+
+/// The callee a call binds its arguments to (`calls`' `bind_packing`):
+/// its parameters, their facts, what its rest parameter takes, and the
+/// signature the call resolved to, whose types are the checker's.
+pub(super) struct Callee<'c> {
+    pub(super) params: &'c [Param],
+    pub(super) facts: &'c ParameterFacts,
+    pub(super) packing: Packing,
+    pub(super) signature: Option<SignatureId>,
+}
+
+/// How many arguments TypeScript reads a spread's value as
+/// (`getEffectiveCallArguments`): a tuple's elements before its first
+/// rest or variadic element, each one argument, and whether any number
+/// follow (an element of the kind, or a value of no tuple type).
+struct Width {
+    leading: usize,
+    open: bool,
+}
+
+/// The arguments TypeScript reads a call's written arguments as.
+enum Effective {
+    /// This many.
+    Exact(usize),
+    /// Any number from this position on (after this many known ones).
+    OpenFrom(usize),
+}
+
+/// The fewest arguments a call of the parameters `facts`, whose rest
+/// parameter takes what `packing` says, passes (TypeScript's
+/// `getMinArgumentCount`): the declaration's, or past the fixed
+/// parameters the required elements of a rest parameter's tuple where it
+/// has any.
+pub(super) fn fewest_arguments(facts: &ParameterFacts, packing: &Packing) -> usize {
+    match packing.rest_arity() {
+        (0, _) => facts.required,
+        (required, _) => facts.fixed.saturating_add(required),
+    }
+}
+
+/// The most arguments such a call passes, if it passes no more than some
+/// (TypeScript's parameter count of a callee of no rest element). A
+/// dispatched call (`held`) passes what the union's signature takes, which
+/// may be more than a group's callee does: the extra arguments are
+/// evaluated (held), and passed where the callee has a rest parameter.
+pub(super) fn most_arguments(
+    facts: &ParameterFacts,
+    packing: &Packing,
+    held: bool,
+) -> Option<usize> {
+    if held {
+        return None;
+    }
+    packing
+        .rest_arity()
+        .1
+        .map(|rest| facts.fixed.saturating_add(rest))
+}
+
+impl<'l> Lowerer<'l, '_> {
+    /// The arguments of the call `node` for `params`, of which the written
+    /// argument `first` is the first spread ([`Self::bind_packing`] of a
+    /// call with one; see the module documentation); `held` the
+    /// temporaries of its written arguments, where they are held (a spread
+    /// one of its source, `hold_arguments`).
+    pub(super) fn bind_spread(
+        &mut self,
+        node: Node,
+        callee: &Callee<'_>,
+        held: Option<&[Temporary]>,
+        first: usize,
+    ) -> Step<Vec<ExprId>> {
+        let arguments: Vec<Node> = node.arguments(self.ast).iter().collect();
+        self.refuse_spread_arity(node, callee, &arguments, held.is_some())?;
+        if callee.packing.has_rest() && first >= callee.facts.fixed {
+            self.pack_spread(node, callee, held, &arguments)
+        } else {
+            self.collect_spread(node, callee, held, &arguments)
+        }
+    }
+
+    /// A defence: the call `node` of `arguments` passes the arguments the
+    /// callee's parameters take, as the pin counts them
+    /// (`hasCorrectArity`): a tuple's elements one argument each; from a
+    /// spread of no tuple on, any number, which must start past the
+    /// required parameters and at a parameter (any number past the fixed
+    /// ones where the call holds its arguments). A call the pin rejects
+    /// (TS2554, TS2555, TS2556) is covered by its error, or refused under
+    /// a directive that hides it.
+    fn refuse_spread_arity(
+        &mut self,
+        node: Node,
+        callee: &Callee<'_>,
+        arguments: &[Node],
+        held: bool,
+    ) -> Step<()> {
+        let required = fewest_arguments(callee.facts, &callee.packing);
+        let most = most_arguments(callee.facts, &callee.packing, held);
+        let fits = match self.effective_arguments(arguments) {
+            Effective::OpenFrom(at) => at >= required && most.is_none_or(|most| at < most),
+            Effective::Exact(count) => count >= required && most.is_none_or(|most| count <= most),
+        };
+        if fits {
+            Ok(())
+        } else {
+            Err(self.refuse_arity(node))
+        }
+    }
+
+    /// The arguments TypeScript reads `arguments` as
+    /// (`getEffectiveCallArguments`): each written one an argument, a
+    /// spread of a tuple its elements up to a rest or variadic one, and
+    /// any number from a spread of such a tuple's rest or of no tuple on.
+    fn effective_arguments(&mut self, arguments: &[Node]) -> Effective {
+        let mut count = 0usize;
+        for argument in arguments {
+            let width = if argument.kind(self.ast) == SyntaxKind::SpreadElement {
+                self.spread_width(argument.expression(self.ast))
+            } else {
+                Width {
+                    leading: 1,
+                    open: false,
+                }
+            };
+            count = count.saturating_add(width.leading);
+            if width.open {
+                return Effective::OpenFrom(count);
+            }
+        }
+        Effective::Exact(count)
+    }
+
+    /// How many arguments the spread of `operand` passes, as TypeScript
+    /// reads it: the checker's type of the operand.
+    fn spread_width(&mut self, operand: Node) -> Width {
+        let unknown = Width {
+            leading: 0,
+            open: true,
+        };
+        let operand = super::expressions::skip_parentheses(self.ast, operand);
+        let Some(ty) = self
+            .checker
+            .typed_facts()
+            .expression(operand)
+            .map(|facts| facts.ty)
+        else {
+            return unknown;
+        };
+        if !self.checker.is_tuple_type(ty) {
+            return unknown;
+        }
+        let target = match &self.checker.ty(ty).data {
+            TypeData::TypeReference(reference) => reference.object.target,
+            _ => ty,
+        };
+        let TypeData::Tuple(tuple) = &self.checker.ty(target).data else {
+            return unknown;
+        };
+        let leading = tuple
+            .element_infos
+            .iter()
+            .take_while(|info| {
+                !info
+                    .flags
+                    .intersects(ElementFlags::REST | ElementFlags::VARIADIC)
+            })
+            .count();
+        Width {
+            leading,
+            open: leading < tuple.element_infos.len(),
+        }
+    }
+
+    /// The written argument `index` of a call, `argument`, as an element
+    /// of the array it is bound into, at the current level: a spread's
+    /// source (`Spread`), any other its value (`Value`); read from its
+    /// temporary where the call holds its arguments.
+    fn call_element(
+        &mut self,
+        argument: Node,
+        index: usize,
+        held: Option<&[Temporary]>,
+    ) -> Step<TypedArrayElement> {
+        let spread = argument.kind(self.ast) == SyntaxKind::SpreadElement;
+        let lowered = match held {
+            Some(held) => self.read_held(argument, held.get(index))?,
+            None if spread => self.lower_array_spread(argument)?,
+            None => self.lower_expression(argument)?.0,
+        };
+        Ok(if spread {
+            TypedArrayElement::Spread(lowered)
+        } else {
+            TypedArrayElement::Value(lowered)
+        })
+    }
+
+    /// The arguments of a call whose spreads are all past the fixed
+    /// parameters, the written ones before them filling these: the fixed
+    /// ones, then the rest parameter's array of the others, a level below
+    /// the call, each a level below the array.
+    fn pack_spread(
+        &mut self,
+        node: Node,
+        callee: &Callee<'_>,
+        held: Option<&[Temporary]>,
+        arguments: &[Node],
+    ) -> Step<Vec<ExprId>> {
+        let fixed = callee.facts.fixed;
+        let mut args = Vec::with_capacity(fixed.saturating_add(1));
+        let mut elements = Vec::with_capacity(arguments.len().saturating_sub(fixed));
+        let mut authored = Vec::with_capacity(arguments.len());
+        for (index, argument) in arguments.iter().enumerate() {
+            if index < fixed {
+                let lowered = match held {
+                    Some(held) => self.read_held(*argument, held.get(index))?,
+                    None => self.lower_expression(*argument)?.0,
+                };
+                args.push(lowered);
+                authored.push(TypedArrayElement::Value(lowered));
+                continue;
+            }
+            self.enter(*argument)?;
+            let element = self.call_element(*argument, index, held);
+            self.leave();
+            let element = element?;
+            if let TypedArrayElement::Spread(source) = element {
+                self.keep_call_spread_value(source);
+            }
+            authored.push(element.clone());
+            elements.push(element);
+        }
+        let span = self.span(node)?;
+        self.keep_authored_arguments(span, authored);
+        // A defence: the caller packs only for a rest parameter.
+        let Some((element_ty, ty)) = callee.packing.spread_array() else {
+            return Err(self.refuse_kind(node));
+        };
+        let array = self.push_spliced(
+            node,
+            TypedExprKind::ArrayLiteral {
+                elements,
+                element_ty,
+            },
+            ty,
+        )?;
+        args.push(array);
+        Ok(args)
+    }
+
+    /// The arguments of a call with a spread at a fixed parameter's
+    /// position, or of no rest parameter: the array of every written
+    /// argument, a level below each read of it (two below the call, its
+    /// elements three), each fixed parameter the read of its position, of
+    /// the parameter's slot (with `undefined` where a call may leave it
+    /// out), and the rest parameter its elements from there.
+    fn collect_spread(
+        &mut self,
+        node: Node,
+        callee: &Callee<'_>,
+        held: Option<&[Temporary]>,
+        arguments: &[Node],
+    ) -> Step<Vec<ExprId>> {
+        let fixed = callee.facts.fixed;
+        let reads = fixed.saturating_add(usize::from(callee.packing.has_rest()));
+        // A call of no parameter reads nothing of its arguments, which the
+        // back end evaluates from its `authored_arguments`, each a level
+        // below the call, after the callee or the receiver (upstream's
+        // `emit_discarded_call_arguments`): a held call evaluated them
+        // where it held them.
+        if reads == 0 {
+            if held.is_none() {
+                let elements = self.call_elements(arguments, None)?;
+                let span = self.span(node)?;
+                self.keep_authored_arguments(span, elements);
+            }
+            return Ok(Vec::new());
+        }
+        let collected = self.collected_arguments(node, held, arguments)?;
+        let mut args = Vec::with_capacity(reads);
+        for (position, param) in callee.params.iter().take(fixed).enumerate() {
+            let declared = self.parameter_at(node, callee.signature, position, &param.ty)?;
+            let slot = ObjectField::widen_optional(param.is_omittable(), declared);
+            args.push(self.spread_read(node, collected, position, slot)?);
+        }
+        if callee.packing.has_rest() {
+            let packing = match callee.signature {
+                Some(signature) => self.rest_packing(node, Some(signature), fixed)?,
+                None => callee.packing.clone(),
+            };
+            // A defence: the rest parameter's type is the callee's kind.
+            let Some((_, ty)) = packing.spread_array() else {
+                return Err(self.refuse_kind(node));
+            };
+            args.push(self.spread_tail(node, collected, fixed, ty)?);
+        }
+        Ok(args)
+    }
+
+    /// The type of the parameter at `position` of the call `node` as the
+    /// checker reads it at the signature the call resolved to, of the
+    /// call's type arguments (`getTypeAtPosition`: a generic callee's
+    /// parameter is the caller's type, as upstream instantiates it);
+    /// `declared` where no signature is known.
+    fn parameter_at(
+        &mut self,
+        node: Node,
+        signature: Option<SignatureId>,
+        position: usize,
+        declared: &Type,
+    ) -> Step<Type> {
+        let (Some(signature), Ok(position)) = (signature, i32::try_from(position)) else {
+            return Ok(declared.clone());
+        };
+        self.checker.begin_query();
+        let ty = self.checker.get_type_at_position(signature, position);
+        self.lower_type_at(ty, node)
+    }
+
+    /// The array of the written arguments `arguments` of the call `node`
+    /// (each an element, a spread's source spread), two levels below the
+    /// call, its elements three; listed as evaluated once, and the call's
+    /// `authored_arguments`.
+    fn collected_arguments(
+        &mut self,
+        node: Node,
+        held: Option<&[Temporary]>,
+        arguments: &[Node],
+    ) -> Step<ExprId> {
+        // The reads' level, then the array's.
+        self.enter(node)?;
+        let built = self.enter(node).and_then(|()| {
+            let elements = self.call_elements(arguments, held);
+            self.leave();
+            elements
+        });
+        self.leave();
+        let elements = built?;
+        let span = self.span(node)?;
+        self.keep_authored_arguments(span, elements.clone());
+        let collected = self.push_expr(
+            TypedExprKind::ArrayLiteral {
+                elements,
+                element_ty: Type::Unknown,
+            },
+            span,
+            Type::Array(Box::new(Type::Unknown)),
+        )?;
+        self.keep_tuple_call_spread_source(collected);
+        Ok(collected)
+    }
+
+    /// The written arguments `arguments` as elements of the array they are
+    /// bound into, each at the current level ([`Self::call_element`]).
+    fn call_elements(
+        &mut self,
+        arguments: &[Node],
+        held: Option<&[Temporary]>,
+    ) -> Step<Vec<TypedArrayElement>> {
+        let mut elements = Vec::with_capacity(arguments.len());
+        for (index, argument) in arguments.iter().enumerate() {
+            elements.push(self.call_element(*argument, index, held)?);
+        }
+        Ok(elements)
+    }
+
+    /// The arguments of the call `node` of `JSON.stringify` with a spread
+    /// (upstream's `infer_json_stringify_call` of one): the value, the
+    /// replacer and the indent, each the read of its position of the array
+    /// of the written arguments, as far as they may reach (all three past
+    /// a spread of no tuple); the value of its type (its written argument's,
+    /// or its tuple element's), which the back end writes the text by, the
+    /// others of `unknown`.
+    pub(super) fn stringify_spread_arguments(&mut self, node: Node) -> Step<Vec<ExprId>> {
+        let arguments: Vec<Node> = node.arguments(self.ast).iter().collect();
+        // A defence: the pin takes one to three arguments (TS2554,
+        // TS2556).
+        let reaches = match self.effective_arguments(&arguments) {
+            Effective::OpenFrom(at) if (1..3).contains(&at) => 3,
+            Effective::Exact(count) if (1..=3).contains(&count) => count,
+            _ => return Err(self.refuse_arity(node)),
+        };
+        let collected = self.collected_arguments(node, None, &arguments)?;
+        let value = self.first_argument_type(collected)?;
+        let mut args = Vec::with_capacity(reaches);
+        for position in 0..reaches {
+            let slot = if position == 0 {
+                value.clone()
+            } else {
+                Type::Unknown
+            };
+            args.push(self.spread_read(node, collected, position, slot)?);
+        }
+        Ok(args)
+    }
+
+    /// The type of the first argument the array `collected` of a call's
+    /// arguments holds: its first element's, a spread tuple's first
+    /// element's (an empty tuple's passes none), or `unknown` past a spread
+    /// of no tuple.
+    fn first_argument_type(&mut self, collected: ExprId) -> Step<Type> {
+        let elements = match &self.expression(collected)?.kind {
+            TypedExprKind::ArrayLiteral { elements, .. } => elements.clone(),
+            _ => Vec::new(),
+        };
+        for element in elements {
+            match element {
+                TypedArrayElement::Value(value) => return self.expression_type(value),
+                TypedArrayElement::Spread(source) => match self.expression_type(source)?.peel() {
+                    Type::Tuple(tuple) => {
+                        if let Some(first) = tuple.elements.first() {
+                            return Ok(first.clone());
+                        }
+                    }
+                    _ => return Ok(Type::Unknown),
+                },
+            }
+        }
+        Ok(Type::Unknown)
+    }
+
+    /// The read of the position `position` of the array `collected` of the
+    /// call `node`'s arguments, of the type `slot`, a level below the
+    /// call, its index two.
+    fn spread_read(
+        &mut self,
+        node: Node,
+        collected: ExprId,
+        position: usize,
+        slot: Type,
+    ) -> Step<ExprId> {
+        self.enter(node)?;
+        let index = self.position_number(node, position);
+        self.leave();
+        let read = self.push_spliced(
+            node,
+            TypedExprKind::IndexAccess {
+                receiver: collected,
+                index: index?,
+            },
+            slot,
+        )?;
+        self.keep_call_spread_index_read(read);
+        Ok(read)
+    }
+
+    /// The elements of the array `collected` of the call `node`'s
+    /// arguments from the position `fixed` on, as the rest parameter's
+    /// value of the type `ty` (`collected.slice(fixed, Infinity)`, the
+    /// prelude's `Array` method, upstream's form), a level below the
+    /// call, its arguments two.
+    fn spread_tail(
+        &mut self,
+        node: Node,
+        collected: ExprId,
+        fixed: usize,
+        ty: Type,
+    ) -> Step<ExprId> {
+        let Some(array) = self.library.prelude_type("Array") else {
+            return Err(self.refuse_kind(node));
+        };
+        let iface = array.mangled_name.clone();
+        let span = self.span(node)?;
+        self.enter(node)?;
+        let bounds = self.position_number(node, fixed).and_then(|start| {
+            let end =
+                self.push_spliced(node, TypedExprKind::Number(f64::INFINITY), Type::Number)?;
+            Ok(vec![start, end])
+        });
+        self.leave();
+        let args = bounds?;
+        self.externals
+            .methods
+            .entry((iface.clone(), MethodKey::Named("slice".into())))
+            .or_default()
+            .insert(Arity {
+                params: 2,
+                packs_rest: false,
+                type_arguments: 0,
+                predicate: false,
+                defaults_to_array: false,
+            });
+        self.push_spliced(
+            node,
+            TypedExprKind::MethodCall {
+                receiver: collected,
+                iface,
+                member: Member::Named(Ident {
+                    name: "slice".into(),
+                    span,
+                }),
+                args,
+                type_predicate: None,
+            },
+            ty,
+        )
+    }
+
+    /// The number `position`, a level below the current one.
+    fn position_number(&mut self, node: Node, position: usize) -> Step<ExprId> {
+        // A defence: a call has fewer arguments than a `u32` counts.
+        let Ok(position) = u32::try_from(position) else {
+            return Err(self.refuse_kind(node));
+        };
+        self.push_spliced(
+            node,
+            TypedExprKind::Number(f64::from(position)),
+            Type::Number,
+        )
+    }
+}

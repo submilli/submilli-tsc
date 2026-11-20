@@ -120,6 +120,12 @@ enum Kept {
     ParameterInitialization(StmtId),
     ParameterInput(ExprId),
     ParameterPrologue(StmtId),
+    /// A call's spread argument (`spreads`, INT-044): the source of a
+    /// spread into the rest parameter, the array of a call's arguments
+    /// bound by position, a read of it.
+    CallSpreadValue(ExprId),
+    TupleCallSpreadSource(ExprId),
+    CallSpreadIndexRead(ExprId),
 }
 
 /// The state of the walk of one script.
@@ -152,6 +158,11 @@ pub(super) struct Lowerer<'l, 'a> {
     pub(super) defaulted_parameters: FxHashSet<SymbolId>,
     /// The script's generic functions, by symbol.
     generic_functions: FxHashMap<SymbolId, Rc<GenericSignature>>,
+    /// The signature of each of the script's functions of no type
+    /// parameter whose rest parameter is of a tuple's type, which its
+    /// calls bind by and its value's type has (INT-044, D-315, D-316): the
+    /// rest parameter as its declaration writes it.
+    tuple_rest_functions: FxHashMap<SymbolId, Rc<GenericSignature>>,
     /// What the tree names outside itself, for the validator.
     pub(super) externals: Externals,
     /// The mangled names of the tree's globals and functions so far, which
@@ -578,6 +589,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             refused_function_types: FxHashMap::default(),
             defaulted_parameters: FxHashSet::default(),
             generic_functions: FxHashMap::default(),
+            tuple_rest_functions: FxHashMap::default(),
             externals: Externals::default(),
             declared_values: FxHashMap::default(),
             left_out_main: false,
@@ -699,22 +711,28 @@ impl Lowerer<'_, '_> {
                 continue;
             }
             let type_parameters = statement.type_parameters(ast);
-            if !type_parameters.is_empty() {
+            let tuple_rest = params
+                .last()
+                .is_some_and(|rest| matches!(rest.peel(), Type::Tuple(_)));
+            if !type_parameters.is_empty() || tuple_rest {
                 let forms: Vec<super::parameters::Form> = statement
                     .parameters(ast)
                     .iter()
                     .filter_map(|parameter| super::parameters::parameter_form(ast, parameter))
                     .collect();
-                self.generic_functions.insert(
-                    symbol,
-                    Rc::new(GenericSignature {
-                        type_parameters: type_parameters.len(),
-                        params,
-                        optional: super::parameters::omittable_count(&forms),
-                        has_rest: super::parameters::has_rest(&forms),
-                        ret,
-                    }),
-                );
+                let has_rest = super::parameters::has_rest(&forms);
+                let signature = Rc::new(GenericSignature {
+                    type_parameters: type_parameters.len(),
+                    params,
+                    optional: super::parameters::omittable_count(&forms),
+                    has_rest,
+                    ret,
+                });
+                if !type_parameters.is_empty() {
+                    self.generic_functions.insert(symbol, signature);
+                } else if has_rest {
+                    self.tuple_rest_functions.insert(symbol, signature);
+                }
             }
             // The function's own type, which its reads have, outside the
             // subset though its signature's types are in it.
@@ -774,7 +792,9 @@ impl Lowerer<'_, '_> {
                     let form = super::parameters::parameter_form(ast, parameter);
                     let rest = form == Some(super::parameters::Form::Rest);
                     let initialized = parameter.initializer(ast).is_some();
-                    if rest && (!last || initialized || ty.rest_element().is_none()) {
+                    if rest
+                        && (!last || initialized || super::calls::rest_packing_of(&ty).is_none())
+                    {
                         lowerable = false;
                     }
                     let omittable = form.is_some_and(super::parameters::Form::is_omittable);
@@ -1248,6 +1268,12 @@ impl Lowerer<'_, '_> {
         self.generic_functions.get(&symbol).cloned()
     }
 
+    /// The signature of the script's function `symbol` of no type
+    /// parameter whose rest parameter is of a tuple's type.
+    pub(super) fn tuple_rest_function(&self, symbol: SymbolId) -> Option<Rc<GenericSignature>> {
+        self.tuple_rest_functions.get(&symbol).cloned()
+    }
+
     /// Adds the shapes of `ty`, the type of an expression or of a
     /// declaration at `span`, to the tree's `shapes`: the anonymous
     /// structural types (arrays, tuples, objects, unions) the back end
@@ -1524,6 +1550,15 @@ impl Lowerer<'_, '_> {
                 Kept::ParameterPrologue(body) => {
                     self.typed_ast.parameter_default_prologues.remove(&body);
                 }
+                Kept::CallSpreadValue(source) => {
+                    self.typed_ast.call_spread_values.remove(&source);
+                }
+                Kept::TupleCallSpreadSource(source) => {
+                    self.typed_ast.tuple_call_spread_sources.remove(&source);
+                }
+                Kept::CallSpreadIndexRead(read) => {
+                    self.typed_ast.call_spread_index_reads.remove(&read);
+                }
             }
         }
     }
@@ -1590,6 +1625,28 @@ impl Lowerer<'_, '_> {
         self.kept.push(Kept::ParameterPrologue(body));
     }
 
+    /// Notes that `source` is spread into a call's rest parameter
+    /// (`call_spread_values`).
+    pub(super) fn keep_call_spread_value(&mut self, source: ExprId) {
+        self.typed_ast.call_spread_values.insert(source);
+        self.kept.push(Kept::CallSpreadValue(source));
+    }
+
+    /// Notes that `source`, the array of a call's arguments bound by
+    /// position, is evaluated once (`tuple_call_spread_sources`).
+    pub(super) fn keep_tuple_call_spread_source(&mut self, source: ExprId) {
+        self.typed_ast.tuple_call_spread_sources.insert(source);
+        self.kept.push(Kept::TupleCallSpreadSource(source));
+    }
+
+    /// Notes that `read`, of a position of the array of a call's
+    /// arguments, gives `undefined` past its end
+    /// (`call_spread_index_reads`).
+    pub(super) fn keep_call_spread_index_read(&mut self, read: ExprId) {
+        self.typed_ast.call_spread_index_reads.insert(read);
+        self.kept.push(Kept::CallSpreadIndexRead(read));
+    }
+
     /// The declared type of the parameter named at `name`, kept by its
     /// span.
     pub(super) fn keep_authored_parameter_type(&mut self, name: Span, ty: Type) {
@@ -1652,6 +1709,18 @@ impl Lowerer<'_, '_> {
         self.typed_ast
             .try_push_expr(TypedExpr { kind, span, ty })
             .map_err(|error| Stop::Failed(error.into_compiler_failure(CompilerStage::Infer)))
+    }
+
+    /// The expression `id` of the tree.
+    pub(super) fn expression(&self, id: ExprId) -> Step<&TypedExpr> {
+        self.typed_ast
+            .try_expr(id)
+            .map_err(|error| Stop::Failed(error.into_compiler_failure(CompilerStage::Infer)))
+    }
+
+    /// The type of the expression `id` of the tree.
+    pub(super) fn expression_type(&self, id: ExprId) -> Step<Type> {
+        Ok(self.expression(id)?.ty.clone())
     }
 
     pub(super) fn push_stmt(&mut self, kind: TypedStmtKind, span: Span) -> Step<StmtId> {

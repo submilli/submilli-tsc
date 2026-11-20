@@ -260,6 +260,9 @@ pub(super) fn validate(
         prologue_bodies: BTreeSet::new(),
         prologue_statements: BTreeSet::new(),
         prologue_inputs: BTreeSet::new(),
+        spread_sources: BTreeMap::new(),
+        spread_values: BTreeSet::new(),
+        spread_reads: BTreeSet::new(),
     };
     for global in &typed_ast.globals {
         validator.shaped(&global.ty, "a declaration's type has no shape")?;
@@ -324,6 +327,7 @@ pub(super) fn validate(
     declares_what_it_names(typed_ast)?;
     validator.closure_tables()?;
     validator.prologue_tables()?;
+    validator.spread_tables()?;
     // A call's authored arguments are kept under the call's span, by
     // which the back end finds them.
     let mut spans = BTreeSet::new();
@@ -860,6 +864,15 @@ struct Validator<'t> {
     prologue_bodies: BTreeSet<StmtId>,
     prologue_statements: BTreeSet<StmtId>,
     prologue_inputs: BTreeSet<ExprId>,
+    /// The array of each call's arguments bound by position (`spreads`,
+    /// `tuple_call_spread_sources`), by the call that reads it, once
+    /// walked: its reads share it, the call's alone.
+    spread_sources: BTreeMap<ExprId, ExprId>,
+    /// The sources spread into a rest parameter's array walked so far
+    /// (`call_spread_values`), and the reads of an array of a call's
+    /// arguments (`call_spread_index_reads`).
+    spread_values: BTreeSet<ExprId>,
+    spread_reads: BTreeSet<ExprId>,
 }
 
 impl<'t> Validator<'t> {
@@ -1499,6 +1512,42 @@ impl<'t> Validator<'t> {
                 };
                 self.arguments(id, params.len(), args.iter().copied())?;
             }
+            // The rest parameter's elements of the array of a call's
+            // arguments (`spreads`): `slice` from its position on.
+            TypedExprKind::MethodCall {
+                receiver,
+                iface,
+                member,
+                args,
+                type_predicate,
+            } if self.typed_ast.tuple_call_spread_sources.contains(receiver) => {
+                let tail = matches!(member, Member::Named(name) if name.name == "slice")
+                    && type_predicate.is_none()
+                    && rest_holds(&expression.ty);
+                let [start, end] = args.as_slice() else {
+                    return Err(invalid(
+                        "a call's rest arguments are no tail of its arguments",
+                    ));
+                };
+                if !tail {
+                    return Err(invalid(
+                        "a call's rest arguments are no tail of its arguments",
+                    ));
+                }
+                let arities = self.method(iface, member)?;
+                if !arities.iter().any(|arity| arity.params == 2) {
+                    return Err(invalid("a call's arguments do not match its parameters"));
+                }
+                self.spread_source(*receiver, id, parent)?;
+                self.spread_position(*start, id)?;
+                let end_expression = self.node(*end, Some(id))?;
+                if !matches!(end_expression.kind, TypedExprKind::Number(end) if end == f64::INFINITY)
+                {
+                    return Err(invalid(
+                        "a call's rest arguments are no tail of its arguments",
+                    ));
+                }
+            }
             TypedExprKind::MethodCall {
                 receiver,
                 iface,
@@ -1584,6 +1633,15 @@ impl<'t> Validator<'t> {
                 self.deleted_field_of(*receiver, &name.name)?;
                 self.expression_at(*receiver, Some(id), Place::Other)?;
             }
+            // A read of a position of the array of a call's arguments
+            // (`spreads`): an argument of the call, of the parameter's type.
+            TypedExprKind::IndexAccess { receiver, index }
+                if self.typed_ast.call_spread_index_reads.contains(&id) =>
+            {
+                self.spread_source(*receiver, id, parent)?;
+                self.spread_position(*index, id)?;
+                self.spread_reads.insert(id);
+            }
             TypedExprKind::IndexAccess { receiver, index } => {
                 self.indexed(*receiver, *index)?;
                 self.expression_at(*receiver, Some(id), Place::Receiver)?;
@@ -1610,8 +1668,16 @@ impl<'t> Validator<'t> {
                         "an array literal is no array of its elements' type",
                     ));
                 }
-                if place == Place::RestArgument && spreads {
-                    return Err(invalid("a packed rest argument holds a spread"));
+                // A spread into a rest parameter's array is of a source
+                // the tree lists (`call_spread_values`, INT-044).
+                for element in elements {
+                    if let TypedArrayElement::Spread(source) = element {
+                        if self.typed_ast.call_spread_values.contains(source) {
+                            self.spread_values.insert(*source);
+                        } else if place == Place::RestArgument {
+                            return Err(invalid("a packed rest argument holds a spread"));
+                        }
+                    }
                 }
                 for element in elements {
                     self.expression(element.expr_id(), Some(id))?;
@@ -1941,6 +2007,161 @@ impl<'t> Validator<'t> {
         }
     }
 
+    /// Whether `last`, a call's last argument, is the rest parameter's
+    /// value the lowering made of the call's written arguments `authored`:
+    /// an array or a tuple literal it packed (no written argument), or the
+    /// elements of the array of a call's arguments bound by position
+    /// (`spreads`).
+    fn is_packed_rest(
+        &self,
+        last: ExprId,
+        authored: Option<&Vec<TypedArrayElement>>,
+    ) -> Result<bool, CompilerFailure> {
+        Ok(match &self.typed_ast.try_expr(last).map_err(arena)?.kind {
+            TypedExprKind::ArrayLiteral { .. } | TypedExprKind::TupleLiteral { .. } => {
+                authored.is_some_and(|authored| !authored.iter().any(|arg| arg.expr_id() == last))
+            }
+            TypedExprKind::MethodCall { receiver, .. } => {
+                self.typed_ast.tuple_call_spread_sources.contains(receiver)
+            }
+            _ => false,
+        })
+    }
+
+    /// The array `source` of the arguments of the call `call`, which
+    /// `user` (a read of a position, or of the rest parameter's elements)
+    /// reads (`spreads`): an array of `unknown` elements the tree lists as
+    /// evaluated once (`tuple_call_spread_sources`), walked at its first
+    /// read, which the back end evaluates it at, and read by no other
+    /// call.
+    fn spread_source(
+        &mut self,
+        source: ExprId,
+        user: ExprId,
+        call: Option<ExprId>,
+    ) -> Result<(), CompilerFailure> {
+        // A read of a position, or the rest's tail, is an argument of the
+        // call whose arguments the array holds: the back end holds the
+        // array until that call ends.
+        let Some(call) = call.filter(|call| self.is_argument_of(user, *call)) else {
+            return Err(invalid("a read of a call's arguments is in no call"));
+        };
+        if !self.typed_ast.tuple_call_spread_sources.contains(&source) {
+            return Err(invalid(
+                "a read of a call's arguments reads no array of them",
+            ));
+        }
+        match self.spread_sources.get(&source) {
+            Some(owner) if *owner == call => {
+                if source.0 >= user.0 {
+                    return Err(invalid("an expression does not come before its parent"));
+                }
+                return Ok(());
+            }
+            Some(_) => return Err(invalid("a call's arguments are read by another call")),
+            None => {}
+        }
+        // The first user is a read of a position: a tail follows the fixed
+        // parameters' reads.
+        let first_read = matches!(
+            self.typed_ast.try_expr(user).map_err(arena)?.kind,
+            TypedExprKind::IndexAccess { .. }
+        );
+        if !first_read {
+            return Err(invalid(
+                "a call's rest arguments are read before its fixed ones",
+            ));
+        }
+        let array = self.typed_ast.try_expr(source).map_err(arena)?;
+        let collected = matches!(&array.kind, TypedExprKind::ArrayLiteral { element_ty, .. }
+            if *element_ty == Type::Unknown)
+            && array.ty == Type::Array(Box::new(Type::Unknown));
+        if !collected {
+            return Err(invalid(
+                "a call's arguments are no array of `unknown` elements",
+            ));
+        }
+        self.spread_sources.insert(source, call);
+        self.expression(source, Some(user))
+    }
+
+    /// Whether `argument` is one of the arguments of `call`, a call.
+    fn is_argument_of(&self, argument: ExprId, call: ExprId) -> bool {
+        let Ok(call) = self.typed_ast.try_expr(call) else {
+            return false;
+        };
+        match &call.kind {
+            TypedExprKind::Call { args, .. }
+            | TypedExprKind::CallClosure { args, .. }
+            | TypedExprKind::MethodCall { args, .. }
+            | TypedExprKind::IntrinsicCall { args, .. } => args.contains(&argument),
+            TypedExprKind::GenericCall { args, .. }
+            | TypedExprKind::GenericMethodCall { args, .. } => {
+                args.iter().any(|arg| arg.expr == argument)
+            }
+            _ => false,
+        }
+    }
+
+    /// The index `index` of `user`, a read of a call's arguments by
+    /// position: a whole number, the position.
+    fn spread_position(&mut self, index: ExprId, user: ExprId) -> Result<(), CompilerFailure> {
+        let position = self.node(index, Some(user))?;
+        let whole = matches!(position.kind, TypedExprKind::Number(number)
+            if number >= 0.0 && number.fract() == 0.0)
+            && position.ty == Type::Number;
+        if whole {
+            Ok(())
+        } else {
+            Err(invalid("a read of a call's arguments is at no position"))
+        }
+    }
+
+    /// Each node the spread tables list is a node of the tree in its role
+    /// (`spreads`): an array of a call's arguments read by its call, a read
+    /// of it, a source spread into a rest parameter's array.
+    fn spread_tables(&self) -> Result<(), CompilerFailure> {
+        let reached = |id: &ExprId| {
+            usize::try_from(id.0)
+                .ok()
+                .and_then(|index| self.seen_exprs.get(index))
+                == Some(&true)
+        };
+        if !self.typed_ast.tuple_call_spread_sources.iter().all(reached)
+            || !self.typed_ast.call_spread_index_reads.iter().all(reached)
+        {
+            return Err(invalid("a spread table lists no expression of the tree"));
+        }
+        // A listed array is one a call reads its arguments from, a listed
+        // read one of its positions.
+        if !self
+            .typed_ast
+            .tuple_call_spread_sources
+            .iter()
+            .all(|source| self.spread_sources.contains_key(source))
+            || !self
+                .typed_ast
+                .call_spread_index_reads
+                .iter()
+                .all(|read| self.spread_reads.contains(read))
+        {
+            return Err(invalid(
+                "a spread table lists an expression of the tree in no role of its own",
+            ));
+        }
+        if self
+            .typed_ast
+            .call_spread_values
+            .iter()
+            .any(|source| !self.spread_values.contains(source))
+        {
+            return Err(invalid(
+                "a spread table lists no source of a rest parameter's array",
+            ));
+        }
+        Ok(())
+    }
+
     /// The arguments `args` of the call `call` of a function of the tree
     /// or of a function value, which takes `params`.
     fn arguments(
@@ -1952,8 +2173,43 @@ impl<'t> Validator<'t> {
         if params != args.len() {
             return Err(invalid("a call's arguments do not match its parameters"));
         }
+        if args.len() == 0 {
+            return self.discarded_arguments(call);
+        }
         for arg in args {
             self.expression(arg, Some(call))?;
+        }
+        Ok(())
+    }
+
+    /// The written arguments of the call `call` that passes none, which the
+    /// back end evaluates from the call's `authored_arguments` after its
+    /// callee (`spreads`: an empty tuple's spread to a callee of no
+    /// parameter, upstream's `emit_discarded_call_arguments`), each a child
+    /// of the call. A dispatched call's groups share its span, and the
+    /// authored list one keeps is reads of the held arguments (INT-030),
+    /// the children of that group's call: a group of no argument walks
+    /// none of them (their reads have no effect).
+    fn discarded_arguments(&mut self, call: ExprId) -> Result<(), CompilerFailure> {
+        let span = self.typed_ast.try_expr(call).map_err(arena)?.span;
+        let Some(authored) =
+            self.typed_ast
+                .authored_arguments
+                .get(&(span.file.0, span.start, span.end))
+        else {
+            return Ok(());
+        };
+        let mut held = true;
+        for element in authored {
+            let expression = self.typed_ast.try_expr(element.expr_id()).map_err(arena)?;
+            held &= matches!(&expression.kind, TypedExprKind::LocalRef { ident, .. }
+                if is_held_argument(&ident.name));
+        }
+        if held {
+            return Ok(());
+        }
+        for element in authored {
+            self.expression(element.expr_id(), Some(call))?;
         }
         Ok(())
     }
@@ -1982,28 +2238,79 @@ impl<'t> Validator<'t> {
             self.expression(arg.expr, Some(call))?;
         }
         let packed = packed.expr;
+        let array = self.typed_ast.try_expr(packed).map_err(arena)?;
+        // The rest parameter's elements of the array of a call's arguments
+        // bound by position (`spreads`), of the caller's type of the rest
+        // slot (upstream's `collect_call_arguments` of a generic call).
+        if let TypedExprKind::MethodCall { receiver, .. } = &array.kind
+            && self.typed_ast.tuple_call_spread_sources.contains(receiver)
+        {
+            return self.expression(packed, Some(call));
+        }
         if packed.0 >= call.0 {
             return Err(invalid("an expression does not come before its parent"));
         }
         once(&mut self.seen_exprs, packed.0)?;
-        let array = self.typed_ast.try_expr(packed).map_err(arena)?;
-        let TypedExprKind::ArrayLiteral {
-            elements,
-            element_ty,
-        } = &array.kind
-        else {
-            return Err(invalid("a generic call's rest argument is no packed array"));
+        // The array of the declared elements (through an alias or
+        // `readonly`, which name the array), with the sources spread into
+        // it the tree lists; or, of a tuple's rest slot, the tuple of the
+        // written ones, of its positions' types, or the array of `unknown`
+        // elements with a spread, of the slot's type (INT-044).
+        let spread_listed = |elements: &[TypedArrayElement]| {
+            elements.iter().all(|element| match element {
+                TypedArrayElement::Spread(source) => {
+                    self.typed_ast.call_spread_values.contains(source)
+                }
+                TypedArrayElement::Value(_) => true,
+            })
         };
-        let of_declared = array.ty == *rest
-            && rest.rest_element() == Some(element_ty)
-            && !elements
-                .iter()
-                .any(|element| matches!(element, TypedArrayElement::Spread(_)));
-        if !of_declared {
-            return Err(invalid(
-                "a generic call's rest argument is no array of its callee's declared elements",
-            ));
-        }
+        let elements: Vec<ExprId> = match (&array.kind, rest.peel()) {
+            (
+                TypedExprKind::ArrayLiteral {
+                    elements,
+                    element_ty,
+                },
+                Type::Array(declared),
+            ) if array.ty == *rest.peel()
+                && **declared == *element_ty
+                && spread_listed(elements) =>
+            {
+                elements.iter().map(TypedArrayElement::expr_id).collect()
+            }
+            (
+                TypedExprKind::ArrayLiteral {
+                    elements,
+                    element_ty,
+                },
+                Type::Tuple(_),
+            ) if array.ty == *rest.peel()
+                && *element_ty == Type::Unknown
+                && elements
+                    .iter()
+                    .any(|element| matches!(element, TypedArrayElement::Spread(_)))
+                && spread_listed(elements) =>
+            {
+                elements.iter().map(TypedArrayElement::expr_id).collect()
+            }
+            (
+                TypedExprKind::TupleLiteral {
+                    elements,
+                    element_types,
+                },
+                Type::Tuple(declared),
+            ) if matches!(&array.ty, Type::Tuple(written) if written.elements == *element_types && written.optional == 0)
+                && declared.elements.starts_with(element_types)
+                && element_types.len() >= declared.required_len() =>
+            {
+                elements.clone()
+            }
+            (TypedExprKind::ArrayLiteral { .. } | TypedExprKind::TupleLiteral { .. }, _) => {
+                return Err(invalid(
+                    "a generic call's rest argument is no array of its callee's declared elements",
+                ));
+            }
+            _ => return Err(invalid("a generic call's rest argument is no packed array")),
+        };
         if !self
             .typed_ast
             .runtime_type_tests
@@ -2011,10 +2318,20 @@ impl<'t> Validator<'t> {
         {
             return Err(invalid("an expression's type has no runtime test"));
         }
+        if let TypedExprKind::ArrayLiteral {
+            elements: written, ..
+        } = &array.kind
+        {
+            for element in written {
+                if let TypedArrayElement::Spread(source) = element {
+                    self.spread_values.insert(*source);
+                }
+            }
+        }
         // (Its shape is its callee's rest slot's, which the function's own
         // declaration holds.)
         for element in elements {
-            self.expression(element.expr_id(), Some(packed))?;
+            self.expression(element, Some(packed))?;
         }
         Ok(())
     }
@@ -2041,13 +2358,7 @@ impl<'t> Validator<'t> {
             .authored_arguments
             .get(&(span.file.0, span.start, span.end));
         let packed = match args.clone().last() {
-            Some(last) => {
-                matches!(
-                    self.typed_ast.try_expr(last).map_err(arena)?.kind,
-                    TypedExprKind::ArrayLiteral { .. }
-                ) && authored
-                    .is_some_and(|authored| !authored.iter().any(|arg| arg.expr_id() == last))
-            }
+            Some(last) => self.is_packed_rest(last, authored)?,
             None => false,
         };
         let mut taking = arities
@@ -2093,6 +2404,9 @@ impl<'t> Validator<'t> {
             } else {
                 "a call of a type guard or an assertion has no type predicate"
             }));
+        }
+        if count == 0 {
+            return self.discarded_arguments(call);
         }
         let last = count.saturating_sub(1);
         for (index, arg) in args.enumerate() {
@@ -3194,22 +3508,34 @@ impl<'t> Validator<'t> {
     }
 }
 
+/// Whether `ty` is what a rest parameter holds: an array (readonly, or
+/// through an alias), or a tuple (INT-044).
+fn rest_holds(ty: &Type) -> bool {
+    matches!(ty.peel(), Type::Array(_) | Type::Tuple(_))
+}
+
 /// The parameters `params` of a function or a closure, as the lowering
 /// writes them (`parameters`, INT-037): none boxed (the capture pass's); a
-/// rest parameter last, of an array, neither optional nor defaulted; an
-/// optional one's slot holding `undefined` (or `unknown`); a default only `undefined`'s,
-/// of an optional parameter, which its function's prologue replaces.
+/// rest parameter last, of an array or a tuple ([`rest_holds`], INT-044),
+/// neither optional nor defaulted; an optional one's slot holding
+/// `undefined` (or `unknown`); a default only `undefined`'s, of an
+/// optional parameter, which its function's prologue replaces.
 fn parameters(params: &[TypedParam]) -> Result<(), CompilerFailure> {
     let last = params.len().saturating_sub(1);
     for (index, param) in params.iter().enumerate() {
         // (An optional or defaulted rest parameter holds no `undefined`
         // in its array: the checks below find it.)
-        let rest_fits = !param.rest || (index == last && param.ty.rest_element().is_some());
+        let rest_fits = !param.rest || (index == last && rest_holds(&param.ty));
         // An optional slot may hold `undefined` (`unknown` takes it in:
-        // `unknown | undefined` is it). Not `parameters::holds_undefined`,
+        // `unknown | undefined` is it, and so does the error type of a
+        // declaration the checker could not resolve, `d?: Nope`, a
+        // program with errors, INT-026). Not `parameters::holds_undefined`,
         // which asks whether the slot less `undefined` is another type.
         let holds_undefined = !param.optional
-            || matches!(param.ty.peel(), Type::Undefined | Type::Unknown)
+            || matches!(
+                param.ty.peel(),
+                Type::Undefined | Type::Unknown | Type::Error
+            )
             || matches!(param.ty.peel(), Type::Union(members) if members.contains(&Type::Undefined));
         let default_fits = match &param.default {
             None => true,

@@ -9171,3 +9171,237 @@ fn a_closure_may_use_a_local_of_a_block_around_it_declared_after_it() {
         );
     }
 }
+
+#[test]
+fn the_forms_of_spread_arguments_are_valid_and_each_defect_found() {
+    // INT-044: a spread into fixed parameters (the array of the call's
+    // arguments, read by position), before a rest parameter (its tail),
+    // into a rest parameter's array, and into no parameter.
+    let fixed = "function two(a: number, b?: number): number { return a; }\nfunction main(t: [number, number]): number { return two(...t); }";
+    let tail = "function tail(a: number, ...r: number[]): number { return a; }\nfunction main(t: [number, number]): number { return tail(...t, 3); }";
+    let packed = "function main(xs: number[]): number { return Math.max(1, ...xs); }";
+    let none = "function none(): number { return 1; }\nfunction main(e: []): number { return none(...e); }";
+    for source in [fixed, tail, packed, none] {
+        assert_eq!(defect_after(source, |_| {}), "valid", "{source}");
+    }
+    let reads =
+        |t: &TypedAst| -> Vec<ExprId> { t.call_spread_index_reads.iter().copied().collect() };
+    let source_of =
+        |t: &TypedAst| -> ExprId { *t.tuple_call_spread_sources.iter().next().unwrap() };
+    // A read of an array the tree does not list as a call's arguments.
+    assert_eq!(
+        defect_after(fixed, |t| {
+            let source = source_of(t);
+            t.tuple_call_spread_sources.remove(&source);
+        }),
+        "a read of a call's arguments reads no array of them"
+    );
+    // An array of a call's arguments that is no array of `unknown`
+    // elements.
+    assert_eq!(
+        defect_after(fixed, |t| {
+            let source = source_of(t);
+            if let TypedExprKind::ArrayLiteral { element_ty, .. } =
+                &mut t.try_expr_mut(source).unwrap().kind
+            {
+                *element_ty = Type::Number;
+            }
+        }),
+        "a call's arguments are no array of `unknown` elements"
+    );
+    // A read at no whole position.
+    assert_eq!(
+        defect_after(fixed, |t| {
+            let read = reads(t)[0];
+            let index = match &t.try_expr(read).unwrap().kind {
+                TypedExprKind::IndexAccess { index, .. } => *index,
+                other => panic!("{other:?}"),
+            };
+            t.try_expr_mut(index).unwrap().kind = TypedExprKind::Number(0.5);
+        }),
+        "a read of a call's arguments is at no position"
+    );
+    // The array of one call's arguments read by another call: the second
+    // call's reads made reads of the first's array.
+    let two_calls = "function two(a: number, b?: number): number { return a; }\nfunction main(t: [number, number]): number { return two(...t) + two(...t); }";
+    assert_eq!(
+        defect_after(two_calls, |t| {
+            let sources: Vec<ExprId> = t.tuple_call_spread_sources.iter().copied().collect();
+            for read in reads(t) {
+                if let TypedExprKind::IndexAccess { receiver, .. } =
+                    &mut t.try_expr_mut(read).unwrap().kind
+                    && *receiver == sources[1]
+                {
+                    *receiver = sources[0];
+                }
+            }
+        }),
+        "a call's arguments are read by another call"
+    );
+    // A tail that is no `slice` from a position to `Infinity`.
+    let slice = |t: &TypedAst| -> ExprId {
+        expression_ids(
+            t,
+            |e| matches!(&e.kind, TypedExprKind::MethodCall { receiver, .. } if t.tuple_call_spread_sources.contains(receiver)),
+        )[0]
+    };
+    assert_eq!(
+        defect_after(tail, |t| {
+            let call = slice(t);
+            if let TypedExprKind::MethodCall { member, .. } =
+                &mut t.try_expr_mut(call).unwrap().kind
+            {
+                *member = Member::Named(ident("splice"));
+            }
+        }),
+        "a call's rest arguments are no tail of its arguments"
+    );
+    assert_eq!(
+        defect_after(tail, |t| {
+            let call = slice(t);
+            let end = match &t.try_expr(call).unwrap().kind {
+                TypedExprKind::MethodCall { args, .. } => args[1],
+                other => panic!("{other:?}"),
+            };
+            t.try_expr_mut(end).unwrap().kind = TypedExprKind::Number(9.0);
+        }),
+        "a call's rest arguments are no tail of its arguments"
+    );
+    assert_eq!(
+        defect_after(tail, |t| {
+            let call = slice(t);
+            t.try_expr_mut(call).unwrap().ty = Type::Number;
+        }),
+        "a call's rest arguments are no tail of its arguments"
+    );
+    // A spread into a package's rest parameter whose source the tree does
+    // not list, and a listed source that is no such spread.
+    assert_eq!(
+        defect_after(packed, |t| t.call_spread_values.clear()),
+        "a packed rest argument holds a spread"
+    );
+    assert_eq!(
+        defect_after(packed, |t| {
+            let extra = bare_expr(t, TypedExprKind::Number(1.0), Type::Number);
+            t.call_spread_values.insert(extra);
+        }),
+        "a spread table lists no source of a rest parameter's array"
+    );
+    // A table that lists no node of the tree.
+    assert_eq!(
+        defect_after(fixed, |t| {
+            let extra = bare_expr(t, TypedExprKind::Number(1.0), Type::Number);
+            t.call_spread_index_reads.insert(extra);
+        }),
+        "a spread table lists no expression of the tree"
+    );
+    // A table that lists a node of the tree in no role of its own: an
+    // array literal no call reads its arguments from, and a read that is
+    // no position's.
+    let literal = "function two(a: number, b?: number): number { return a; }\nfunction main(t: [number, number]): number { const xs = [1, 2]; return two(...t) + xs.length; }";
+    assert_eq!(
+        defect_after(literal, |t| {
+            let other = expression_ids(t, |e| matches!(e.kind, TypedExprKind::ArrayLiteral { .. }))
+                .into_iter()
+                .find(|id| !t.tuple_call_spread_sources.contains(id))
+                .unwrap();
+            t.tuple_call_spread_sources.insert(other);
+        }),
+        "a spread table lists an expression of the tree in no role of its own"
+    );
+    assert_eq!(
+        defect_after(literal, |t| {
+            let read = expression_ids(t, |e| {
+                matches!(
+                    e.kind,
+                    TypedExprKind::FieldAccess { .. }
+                        | TypedExprKind::InterfacePropertyAccess { .. }
+                        | TypedExprKind::MethodCall { .. }
+                        | TypedExprKind::GenericMethodCall { .. }
+                )
+            })
+            .into_iter()
+            .next()
+            .unwrap();
+            t.call_spread_index_reads.insert(read);
+        }),
+        "a spread table lists an expression of the tree in no role of its own"
+    );
+    // A read of a call's arguments that is no argument of a call, and a
+    // tail that reads them first.
+    let added = "function two(a: number, b?: number): number { return a; }\nfunction main(t: [number, number]): number { return two(...t) + 1; }";
+    assert_eq!(
+        defect_after(added, |t| {
+            let read = reads(t)[0];
+            let sum = expression_ids(t, |e| matches!(e.kind, TypedExprKind::Binary { .. }))[0];
+            if let TypedExprKind::Binary { lhs, .. } = &mut t.try_expr_mut(sum).unwrap().kind {
+                *lhs = read;
+            }
+        }),
+        "a read of a call's arguments is in no call"
+    );
+    assert_eq!(
+        defect_after(tail, |t| {
+            let call = expression_ids(t, |e| matches!(e.kind, TypedExprKind::Call { .. }))
+                .into_iter()
+                .find(|id| matches!(&t.try_expr(*id).unwrap().kind, TypedExprKind::Call { args, .. } if args.len() == 2))
+                .unwrap();
+            if let TypedExprKind::Call { args, .. } = &mut t.try_expr_mut(call).unwrap().kind {
+                args.swap(0, 1);
+            }
+        }),
+        "a call's rest arguments are read before its fixed ones"
+    );
+    // The written arguments of a call that passes none are its children.
+    assert_eq!(
+        defect_after(none, |t| {
+            let later = bare_expr(t, TypedExprKind::Number(1.0), Type::Number);
+            for list in t.authored_arguments.values_mut() {
+                list[0] = TypedArrayElement::Spread(later);
+            }
+        }),
+        "an expression does not come before its parent"
+    );
+}
+
+#[test]
+fn the_rest_parameters_of_tuples_and_aliases_are_valid_and_each_defect_found() {
+    // INT-044: a rest parameter holds an array, an alias of one or a
+    // tuple, and nothing else.
+    let tuple = "function k(...args: [number, string?]): number { return 1; }\nfunction main(): number { return k(1); }";
+    let alias = "type A = number[];\nfunction n(...xs: A): number { return 1; }\nfunction main(): number { return n(1, 2); }";
+    for source in [tuple, alias] {
+        assert_eq!(defect_after(source, |_| {}), "valid", "{source}");
+        assert_eq!(
+            defect_after(source, |t| {
+                let function = t
+                    .functions
+                    .iter_mut()
+                    .find(|function| function.params.first().is_some_and(|param| param.rest))
+                    .unwrap();
+                function.params[0].ty = Type::Number;
+            }),
+            "a parameter the lowering does not write",
+            "{source}"
+        );
+    }
+    // A generic call's tuple of the written arguments, of the rest slot's
+    // positions' types.
+    let generic = "function g<T>(...args: [T, number]): number { return 1; }\nfunction main(): number { return g(\"a\", 1); }";
+    assert_eq!(defect_after(generic, |_| {}), "valid");
+    assert_eq!(
+        defect_after(generic, |t| {
+            let tuple =
+                expression_ids(t, |e| matches!(e.kind, TypedExprKind::TupleLiteral { .. }))[0];
+            let e = t.try_expr_mut(tuple).unwrap();
+            e.ty = Type::Tuple(submilli_front_end::types::TupleType {
+                elements: vec![Type::String, Type::Number],
+                optional: 0,
+            });
+            if let TypedExprKind::TupleLiteral { element_types, .. } = &mut e.kind {
+                *element_types = vec![Type::String, Type::Number];
+            }
+        }),
+        "a generic call's rest argument is no array of its callee's declared elements"
+    );
+}

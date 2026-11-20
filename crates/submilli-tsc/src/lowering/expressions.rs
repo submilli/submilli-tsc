@@ -278,6 +278,12 @@ impl Lowerer<'_, '_> {
         let failed =
             !self.is_error_typed(node.expression(ast)) && self.matched_no_signature(node)?;
         pending.extend(node.arguments(ast).iter().rev().map(|argument| {
+            // A spread's source is walked as a value (`spreads`).
+            let argument = if argument.kind(ast) == SyntaxKind::SpreadElement {
+                argument.expression(ast)
+            } else {
+                argument
+            };
             let closure = crate::ast::is_function_expression_or_arrow_function(
                 ast,
                 skip_parentheses(ast, argument),
@@ -547,12 +553,10 @@ impl Lowerer<'_, '_> {
                 (TypedExprKind::Boolean(value), self.recorded_type(node)?)
             }
             SyntaxKind::NullKeyword => (TypedExprKind::Null, self.recorded_type(node)?),
-            // A spread argument of a call or a `new` (an array literal's
-            // spreads are its own, `literals`): INT-044's, upstream's
-            // `call_spread_values` and `tuple_call_spread_sources`.
-            SyntaxKind::SpreadElement => {
-                return Err(self.refuse_syntax(node, "a spread argument"));
-            }
+            // A defence: a spread is an element of the array literal or of
+            // the arguments it is in, which bind it (`literals`,
+            // `spreads`).
+            SyntaxKind::SpreadElement => return Err(self.refuse_kind(node)),
             // A template without substitutions is its text (INT-020).
             SyntaxKind::NoSubstitutionTemplateLiteral => {
                 let value = literal_text(node.text(ast));
@@ -661,6 +665,21 @@ impl Lowerer<'_, '_> {
         let (read, declared, root) = match binding {
             Binding::Function(mangled) => {
                 let ty = self.recorded_type(node)?;
+                // A function whose rest parameter is of a tuple's type is a
+                // value of its own rest parameter (INT-044, D-315), as a
+                // closure of one is.
+                let own = self
+                    .checker
+                    .typed_facts()
+                    .expression(node)
+                    .and_then(|facts| facts.symbol)
+                    .and_then(|symbol| self.tuple_rest_function(symbol));
+                let ty = match own {
+                    Some(own) => {
+                        super::parameters::with_tuple_rest(ty, own.params.clone(), own.optional)
+                    }
+                    None => ty,
+                };
                 return Ok((
                     TypedExprKind::FunctionRef {
                         mangled,
@@ -1165,6 +1184,22 @@ impl Lowerer<'_, '_> {
         } = self.read_type(callee, callee_ty)?
         else {
             return Err(self.refuse_kind(node));
+        };
+        // A function whose rest parameter is of a tuple's type takes the
+        // tuple (INT-044, D-315), where its type reads the tuple's
+        // elements as parameters.
+        let own = match &binding {
+            Binding::Function(_) => self
+                .checker
+                .typed_facts()
+                .expression(callee)
+                .and_then(|facts| facts.symbol)
+                .and_then(|symbol| self.tuple_rest_function(symbol)),
+            _ => None,
+        };
+        let (params, optional, has_rest) = match own {
+            Some(own) => (own.params.clone(), own.optional, own.has_rest),
+            None => (params, optional, has_rest),
         };
         // A value's read is the callee of a `CallClosure`; a function is
         // named by the `Call`.

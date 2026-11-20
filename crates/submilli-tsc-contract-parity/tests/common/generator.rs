@@ -23,7 +23,10 @@
 //! under `!` of a union, and arithmetic on a type parameter's value
 //! (profile `callees`); since INT-046, closures with a parameter declared
 //! with a type beside one that is not, held at a contextual signature
-//! (profile `parameters`).
+//! (profile `parameters`); since INT-044, calls whose arguments are spread
+//! from array literals (tuples) into `f`'s fixed and defaulted parameters,
+//! and into a rest parameter's helpers, after fixed ones too (profile
+//! `spreads`).
 //!
 //! What it stays away from, as no cause of §7 and no defect to find here:
 //! a value node and the back end print differently (no fractions, no
@@ -367,10 +370,15 @@ struct Profile {
     /// not read it and after on one that does, a write of a later `let`,
     /// and a closure that narrows a later local (CD-014).
     forward: bool,
+    /// INT-044's spread arguments: each call of `f` with a run of its
+    /// arguments spread from an array literal (a tuple there), or an empty
+    /// one spread among them, and calls of a rest parameter's helpers
+    /// whose arguments are spread into the rest and before it.
+    spreads: bool,
 }
 
 /// The profiles by name, the share of scripts each takes (in percent).
-pub const PROFILES: [(&str, usize); 18] = [
+pub const PROFILES: [(&str, usize); 19] = [
     ("plain", 5),
     ("operators", 5),
     ("writes", 5),
@@ -379,7 +387,8 @@ pub const PROFILES: [(&str, usize); 18] = [
     ("opaque", 5),
     ("boxed", 5),
     ("globals", 5),
-    ("locals", 10),
+    ("locals", 5),
+    ("spreads", 5),
     ("recipe", 5),
     ("holds", 5),
     ("structures", 10),
@@ -410,6 +419,7 @@ impl Profile {
             defaults: false,
             deletes: false,
             forward: false,
+            spreads: false,
         };
         Some(match name {
             "generics" => Profile {
@@ -440,6 +450,12 @@ impl Profile {
             "forward" => Profile {
                 coalescing: true,
                 forward: true,
+                ..none
+            },
+            "spreads" => Profile {
+                coalescing: true,
+                defaults: true,
+                spreads: true,
                 ..none
             },
             "plain" => Profile {
@@ -506,6 +522,7 @@ impl Profile {
                 defaults: true,
                 deletes: true,
                 forward: true,
+                spreads: true,
             },
             _ => return None,
         })
@@ -559,6 +576,10 @@ struct Script {
     /// The locals' type, when the script has locals.
     local_ty: Option<Ty>,
 }
+
+/// The helpers of profile `spreads` (INT-044): a rest parameter alone, and
+/// after a fixed one, each telling the values it takes and their count.
+const SPREAD_HELPERS: &str = "function rest(...xs: unknown[]): string {\n  return String(xs.length) + xs.map((x) => typeof x).join(\",\");\n}\nfunction lead(a: unknown, ...xs: unknown[]): string {\n  return typeof a + String(xs.length) + xs.map((x) => String(x)).join(\",\");\n}\n";
 
 /// The helpers of profile `callees` (INT-042): a union of function types,
 /// a union with `StringConstructor`, a bounded callee, a value of a
@@ -645,6 +666,9 @@ impl Script {
         }
         if self.profile.deletes {
             out.push_str("const DK = \"v\";\n");
+        }
+        if self.profile.spreads {
+            out.push_str(SPREAD_HELPERS);
         }
         for (index, global) in self.globals.clone().iter().enumerate() {
             let initial = self.value_of(global.ty);
@@ -736,9 +760,19 @@ impl Script {
                     let keep = omittable_from + self.rng.below(arguments.len() - omittable_from);
                     arguments.truncate(keep);
                 }
+                if self.profile.spreads {
+                    return format!("f({})", self.spread_arguments(&arguments));
+                }
                 format!("f({})", arguments.join(", "))
             })
             .collect();
+        let calls = if self.profile.spreads {
+            let mut calls = calls;
+            calls.extend(self.rest_calls());
+            calls
+        } else {
+            calls
+        };
         let (first, rest) = calls.split_first().expect("a call");
         let joined: Vec<String> = rest.iter().map(|call| format!("\"|\", {call}")).collect();
         let _ = writeln!(
@@ -747,6 +781,46 @@ impl Script {
             joined.join(", ")
         );
         out
+    }
+
+    /// `arguments` of a call written with a run of them spread from an
+    /// array literal, which TypeScript reads as a tuple there, or with an
+    /// empty one spread among them (profile `spreads`).
+    fn spread_arguments(&mut self, arguments: &[&str]) -> String {
+        let count = arguments.len();
+        if count == 0 || self.rng.chance(20) {
+            let at = self.rng.below(count + 1);
+            let mut written: Vec<String> = arguments.iter().map(|a| (*a).to_string()).collect();
+            written.insert(at, "...[]".to_string());
+            return written.join(", ");
+        }
+        let start = self.rng.below(count);
+        let end = start + 1 + self.rng.below(count - start);
+        let mut written: Vec<String> = arguments[..start]
+            .iter()
+            .map(|a| (*a).to_string())
+            .collect();
+        written.push(format!("...[{}]", arguments[start..end].join(", ")));
+        written.extend(arguments[end..].iter().map(|a| (*a).to_string()));
+        written.join(", ")
+    }
+
+    /// Calls of the rest parameter's helpers (`SPREAD_HELPERS`), their
+    /// arguments spread into the rest parameter, before it and after it.
+    fn rest_calls(&mut self) -> Vec<String> {
+        let values: Vec<&str> = (0..4)
+            .map(|_| {
+                self.rng
+                    .pick(&["1", "\"s\"", "true", "undefined", "null", "2.5"])
+            })
+            .collect();
+        let [a, b, c, d] = [values[0], values[1], values[2], values[3]];
+        vec![match self.rng.below(4) {
+            0 => format!("rest(...[{a}, {b}], {c}, ...[{d}])"),
+            1 => format!("lead(...[{a}, {b}], {c})"),
+            2 => format!("lead({a}, ...[{b}, {c}], ...[], {d})"),
+            _ => format!("rest({a}, ...[], ...[{b}, {c}, {d}])"),
+        }]
     }
 
     /// A value a call or a global gives a place of type `ty`: no `NaN`

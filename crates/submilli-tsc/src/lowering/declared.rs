@@ -734,11 +734,17 @@ pub(super) struct ParameterFacts {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum RestParameter {
     None,
-    /// The last parameter, of an array type whose elements a call packs.
+    /// The last parameter, of an array type whose elements a call packs
+    /// (an alias of one too, which upstream's `rest_element` does not
+    /// peel: the alias names the array).
     Packed,
+    /// The last parameter, of a tuple's type: the written arguments a
+    /// call packs into a tuple (INT-044).
+    Tuple,
     /// One a call cannot pack: a declaration that misplaces its rest
-    /// parameter, or gives it a type that is no array, is read by the
-    /// checker as an array parameter, which is no rest to pack.
+    /// parameter, or gives it a type that is neither an array nor a tuple
+    /// (a type parameter's, INT-038), is read by the checker as an array
+    /// parameter, which is no rest to pack.
     Unpacked,
 }
 
@@ -749,7 +755,7 @@ impl ParameterFacts {
     pub(super) fn arity(&self, params: &[Param], type_arguments: usize, predicate: bool) -> Arity {
         Arity {
             params: params.len(),
-            packs_rest: self.rest == RestParameter::Packed,
+            packs_rest: matches!(self.rest, RestParameter::Packed | RestParameter::Tuple),
             type_arguments,
             predicate,
             defaults_to_array: params.last().is_some_and(|param| {
@@ -765,8 +771,9 @@ impl ParameterFacts {
             None => RestParameter::None,
             Some(rest) => {
                 let last = fixed.saturating_add(1) == params.len();
-                match rest.ty.rest_element() {
-                    Some(_) if last => RestParameter::Packed,
+                match rest.ty.peel() {
+                    Type::Array(_) if last => RestParameter::Packed,
+                    Type::Tuple(_) if last => RestParameter::Tuple,
                     _ => RestParameter::Unpacked,
                 }
             }

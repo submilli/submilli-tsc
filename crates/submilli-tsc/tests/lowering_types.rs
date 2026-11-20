@@ -458,47 +458,56 @@ fn index_signatures_of_different_values_are_each_their_own() {
 }
 
 #[test]
-fn a_rest_parameter_of_a_tuples_type_is_the_parameters_it_stands_for() {
-    // A rest parameter of a tuple's type is the parameters TypeScript
-    // reads it as: one for each element, optional where the element is,
-    // and the array of the tuple's own rest element.
+fn a_rest_parameter_of_a_tuples_type_is_that_rest_parameter() {
+    // A rest parameter of a tuple's type is the rest parameter it is, which
+    // holds what a call passes (INT-044, D-316): the tuple, after the fixed
+    // parameters (required where the tuple has a required element). One of
+    // a tuple that ends in a rest element is the parameters TypeScript
+    // reads it as, one for each element and the array of the rest element
+    // (the contract's tuple has none).
+    let tuple = |elements: Vec<Type>, optional: usize| {
+        Type::Tuple(submilli_front_end::types::TupleType { elements, optional })
+    };
+    let rest = |params: Vec<Type>, optional: usize| Type::Function {
+        generics: GenericParameters::default(),
+        params,
+        optional,
+        ret: Box::new(Type::Void),
+        predicate: None,
+        has_rest: true,
+    };
+    let maybe = |ty: Type| Type::Union(vec![ty, Type::Undefined]);
     for (annotation, expected) in [
         (
             "(...rest: [number, string]) => void",
-            function(vec![Type::Number, Type::String], Type::Void),
+            rest(vec![tuple(vec![Type::Number, Type::String], 0)], 0),
         ),
         (
             "(a: string, ...rest: [number, boolean]) => void",
-            function(vec![Type::String, Type::Number, Type::Boolean], Type::Void),
+            rest(
+                vec![Type::String, tuple(vec![Type::Number, Type::Boolean], 0)],
+                0,
+            ),
+        ),
+        (
+            "(a?: string, ...rest: [number?]) => void",
+            rest(
+                vec![maybe(Type::String), tuple(vec![maybe(Type::Number)], 1)],
+                1,
+            ),
         ),
         (
             "(...rest: [number, string?]) => void",
-            Type::Function {
-                generics: GenericParameters::default(),
-                params: vec![
-                    Type::Number,
-                    Type::Union(vec![Type::String, Type::Undefined]),
-                ],
-                optional: 1,
-                ret: Box::new(Type::Void),
-                predicate: None,
-                has_rest: false,
-            },
+            rest(vec![tuple(vec![Type::Number, maybe(Type::String)], 1)], 0),
         ),
         (
             "(...rest: [number?, string?]) => void",
-            Type::Function {
-                generics: GenericParameters::default(),
-                params: vec![
-                    Type::Union(vec![Type::Number, Type::Undefined]),
-                    Type::Union(vec![Type::String, Type::Undefined]),
-                ],
-                optional: 2,
-                ret: Box::new(Type::Void),
-                predicate: None,
-                has_rest: false,
-            },
+            rest(
+                vec![tuple(vec![maybe(Type::Number), maybe(Type::String)], 2)],
+                0,
+            ),
         ),
+        ("(...rest: []) => void", rest(vec![tuple(Vec::new(), 0)], 0)),
         (
             "(...rest: [number, ...string[]]) => void",
             Type::Function {
@@ -512,21 +521,17 @@ fn a_rest_parameter_of_a_tuples_type_is_the_parameters_it_stands_for() {
         ),
         (
             "(...rest: readonly [number, string]) => void",
-            function(vec![Type::Number, Type::String], Type::Void),
+            rest(
+                vec![Type::Readonly(Box::new(tuple(
+                    vec![Type::Number, Type::String],
+                    0,
+                )))],
+                0,
+            ),
         ),
         (
             "(...rest: Parameters<(a: number, b?: string) => void>) => void",
-            Type::Function {
-                generics: GenericParameters::default(),
-                params: vec![
-                    Type::Number,
-                    Type::Union(vec![Type::String, Type::Undefined]),
-                ],
-                optional: 1,
-                ret: Box::new(Type::Void),
-                predicate: None,
-                has_rest: false,
-            },
+            rest(vec![tuple(vec![Type::Number, maybe(Type::String)], 1)], 0),
         ),
     ] {
         assert_eq!(lowered_type(annotation), expected, "{annotation}");

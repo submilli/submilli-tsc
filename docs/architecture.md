@@ -130,9 +130,16 @@ functions, closures and nested functions: each a slot of its declared
 type with `undefined` where a call may leave it out, a defaulted one's
 default run before the body in the parameters' initializations
 (`parameter_default_prologues`, `parameter_inputs`,
-`parameter_initializations`), its reads at the checker's type; the calls'
+`parameter_initializations`), its reads at the checker's type; a rest
+parameter of a tuple's type holds the tuple of the written arguments,
+one through an alias of an array the array; the calls'
 binding of arguments is `calls`' `bind_arguments`, `bind_by_function_type`;
-INT-037, D-305),
+INT-037, D-305; INT-044, D-315),
+`spreads` (spread arguments, bound by their positions at run time: into
+the rest parameter its array's `Spread` elements, at a fixed parameter's
+position the array of every argument read by position and the rest its
+`slice`, into no parameter the authored arguments alone, `JSON.stringify`'s
+positions, with the pin's arity as the defence; INT-044, D-315),
 `keyed` (elements by keys and receivers only the run time decides: a key
 of a string type by the number its name is, an element of a union by the
 way its values read one (a group's intersection through its indexed

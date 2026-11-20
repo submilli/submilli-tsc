@@ -39,7 +39,9 @@
 //! run-time test of a value's interface (INT-024, D-248), as is a member
 //! no value reads in a way the lowering knows.
 
-use submilli_front_end::typed_ast::{TypedExprKind, TypedStmtKind, TypeofTagKind};
+use submilli_front_end::typed_ast::{
+    TypedArrayElement, TypedExprKind, TypedStmtKind, TypeofTagKind,
+};
 use submilli_front_end::{ExprId, Ident, Span, StmtId, Type, TypeSymbol};
 
 use super::calls::{HeldArguments, Method};
@@ -1779,7 +1781,8 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// Holds each of `arguments` in a temporary after `stmts`, each lowered
-    /// a level below its declaration: each argument's temporary and type.
+    /// a level below its declaration (a spread's source, INT-044): each
+    /// argument's temporary and type.
     fn hold_arguments(
         &mut self,
         arguments: &[Node],
@@ -1787,7 +1790,15 @@ impl<'l> Lowerer<'l, '_> {
     ) -> Step<Vec<Temporary>> {
         let mut held = Vec::with_capacity(arguments.len());
         for argument in arguments {
-            let (value, value_ty) = self.lower_expression(*argument)?;
+            // A spread's elements, iterated where JavaScript iterates them
+            // (`spreads`): a copy of an array, so that an argument after it
+            // that writes the array writes none of the elements spread.
+            let (value, value_ty) =
+                if argument.kind(self.ast) == crate::prelude::SyntaxKind::SpreadElement {
+                    self.held_spread(*argument)?
+                } else {
+                    self.lower_expression(*argument)?
+                };
             let argument_span = self.span(*argument)?;
             let temp = self.temporary(ARGUMENT_TEMPORARY, argument_span);
             stmts.push(self.push_stmt(
@@ -1805,6 +1816,38 @@ impl<'l> Lowerer<'l, '_> {
             });
         }
         Ok(held)
+    }
+
+    /// The elements of the spread argument `argument` of a held call, at
+    /// the current level: an iterable that is no array collected into one
+    /// (`Array.from`, a fresh array), an array or a tuple copied into an
+    /// array literal of its elements a level above it (of its element type,
+    /// or of `unknown` elements at the tuple's type), as JavaScript iterates
+    /// it at the spread.
+    fn held_spread(&mut self, argument: Node) -> Step<(ExprId, Type)> {
+        let written = super::expressions::skip_parentheses(self.ast, argument.expression(self.ast));
+        let source_ty = self.recorded_type(written)?;
+        let span = self.span(argument)?;
+        let (element_ty, ty) = match source_ty.peel() {
+            Type::Array(element) => ((**element).clone(), Type::Array(element.clone())),
+            Type::Tuple(tuple) => (Type::Unknown, Type::Tuple(tuple.clone())),
+            _ => {
+                let collected = self.lower_array_spread(argument)?;
+                return Ok((collected, self.expression_type(collected)?));
+            }
+        };
+        self.enter(argument)?;
+        let source = self.lower_array_spread(argument);
+        self.leave();
+        let copy = self.push_expr(
+            TypedExprKind::ArrayLiteral {
+                elements: vec![TypedArrayElement::Spread(source?)],
+                element_ty,
+            },
+            span,
+            ty.clone(),
+        )?;
+        Ok((copy, ty))
     }
 
     /// Has the key `key` of an element access run after its receiver

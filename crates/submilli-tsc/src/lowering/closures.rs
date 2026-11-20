@@ -375,6 +375,7 @@ impl Lowerer<'_, '_> {
                 return Err(Stop::Failed(exceeded.into_failure(Some(span))));
             }
         };
+        let ty = own_rest_type(&params, ty);
         Ok(ClosureHeader { params, ret, ty })
     }
 
@@ -1268,4 +1269,23 @@ impl Lowerer<'_, '_> {
             span,
         )
     }
+}
+
+/// The type of a closure of the parameters `params` whose own type, the
+/// checker's, is `own`: `own`, but where the closure's rest parameter is of
+/// a tuple's type (INT-044, D-315), the type of its own rest parameter
+/// (`parameters::with_tuple_rest`).
+fn own_rest_type(params: &[super::parameters::Parameter], own: Type) -> Type {
+    let tuple_rest = params.last().is_some_and(|last| {
+        last.form == super::parameters::Form::Rest && matches!(last.slot.peel(), Type::Tuple(_))
+    });
+    if !tuple_rest {
+        return own;
+    }
+    let forms: Vec<super::parameters::Form> = params.iter().map(|param| param.form).collect();
+    super::parameters::with_tuple_rest(
+        own,
+        params.iter().map(|param| param.slot.clone()).collect(),
+        super::parameters::omittable_count(&forms),
+    )
 }

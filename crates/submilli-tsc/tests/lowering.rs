@@ -790,7 +790,7 @@ fn every_expression_has_the_type_the_checker_gave_it() {
 /// One program per refusal guard, each of which type checks: the source,
 /// the refused construct's text and its phrase (an empty needle: the
 /// program lowers).
-const GUARDS: [(&str, &str, &str); 54] = [
+const GUARDS: [(&str, &str, &str); 55] = [
     // An inferred return type is located at the function's name.
     (
         "function h<T>(x: T): T {\n  return x;\n}\nfunction g() {\n  return h;\n}\n",
@@ -873,7 +873,7 @@ const GUARDS: [(&str, &str, &str); 54] = [
     ("function f(): number {\n  return ~\"3\";\n}\n", "", ""),
     // A defaulted, an optional and a rest parameter (INT-037,
     // `tests/lowering_parameters.rs`); a rest parameter of a tuple's type
-    // is the fixed parameters TypeScript reads it as (INT-044).
+    // holds the tuple of the arguments (INT-044, `tests/lowering_spread_arguments.rs`).
     (
         "function f(a: number = 1): number {\n  return a;\n}\n",
         "",
@@ -887,8 +887,15 @@ const GUARDS: [(&str, &str, &str); 54] = [
     ),
     (
         "function f(...a: [number, string]): number {\n  return 1;\n}\n",
-        "...a: [number, string]",
-        "a rest parameter of the type `[number, string]`",
+        "",
+        "",
+    ),
+    // A rest parameter of a type parameter's type holds the arguments the
+    // call's type argument says (INT-038).
+    (
+        "function f<T extends unknown[]>(...a: T): number {\n  return 1;\n}\n",
+        "...a: T",
+        "a rest parameter of the type `T`",
     ),
     (
         "function f(this: void): number {\n  return 1;\n}\n",

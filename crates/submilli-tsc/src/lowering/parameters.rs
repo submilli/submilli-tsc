@@ -28,9 +28,15 @@
 //!   reads as `number`): its slot's value viewed as that type, the
 //!   `Narrowed` a narrowed read is (`narrowing`).
 //!
+//! A rest parameter of a tuple's type holds the tuple of the arguments a
+//! call writes (INT-044, D-315): a call packs them as a tuple, and the
+//! function's type has that rest parameter of its slot
+//! ([`with_tuple_rest`]), as a function type of one does (`structures`'
+//! `lower_function_type`, D-316).
+//!
 //! A parameter that is no name (a pattern, INT-022), `this` (INT-039), or
-//! a rest parameter of a type that is no array (a tuple's or a type
-//! parameter's, INT-044) is refused where it is.
+//! a rest parameter of a type that is neither an array nor a tuple (a type
+//! parameter's, INT-038) is refused where it is.
 
 use submilli_front_end::typed_ast::{TypedExprKind, TypedParam, TypedStmtKind};
 use submilli_front_end::{BinOp, DefaultValue, ExprId, Ident, StmtId, Type};
@@ -117,6 +123,33 @@ pub(super) fn omittable_count(forms: &[Form]) -> usize {
         .count()
 }
 
+/// The type of a function of the slots `slots`, the last a rest parameter
+/// of a tuple's type, and `optional` omittable ones before it, whose type
+/// the checker reads as `own` (INT-044, D-315, D-316): the function holds
+/// the tuple of the arguments a call writes, so its type has the rest
+/// parameter of its slots (as its declaration writes the tuple, an
+/// alias's label kept), and the result and the predicate of `own`. A value
+/// of it held at a type of fixed parameters is converted where it is held,
+/// as any function value of another type is.
+pub(super) fn with_tuple_rest(own: Type, slots: Vec<Type>, optional: usize) -> Type {
+    match own {
+        Type::Function {
+            generics,
+            ret,
+            predicate,
+            ..
+        } => Type::Function {
+            generics,
+            params: slots,
+            optional,
+            ret,
+            predicate,
+            has_rest: true,
+        },
+        own => own,
+    }
+}
+
 /// Whether the last of the forms `forms` is a rest parameter.
 pub(super) fn has_rest(forms: &[Form]) -> bool {
     forms.last() == Some(&Form::Rest)
@@ -153,11 +186,12 @@ impl Lowerer<'_, '_> {
         let declared_id = self.checker.get_type_of_symbol(symbol);
         let declared =
             self.lower_annotated_type_at(declared_id, parameter, present(parameter.type_(ast)))?;
-        // The callee of a rest parameter sees the array a call packs
-        // (upstream's `rest_element`): one of a tuple's type is the fixed
-        // parameters TypeScript reads it as, one of a type parameter's
-        // the arguments the call's type argument says (INT-044).
-        if form == Form::Rest && declared.rest_element().is_none() {
+        // The callee of a rest parameter sees what a call packs: an array
+        // (through an alias too, INT-044), or the tuple of a tuple's type,
+        // which holds the written arguments as JavaScript passes them
+        // (D-315). One of a type parameter's holds the arguments the
+        // call's type argument says (INT-038).
+        if form == Form::Rest && super::calls::rest_packing_of(&declared).is_none() {
             let text = self.type_text(declared_id);
             let construct = format!("a rest parameter of the type `{text}`");
             return Err(self.refuse(parameter, &construct));

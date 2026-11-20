@@ -48,6 +48,7 @@ use super::declared::{
 };
 use super::members::shortened;
 use super::script::{GenericSignature, Lowerer, Step, Stop};
+use super::spreads::{Callee, Packing};
 use super::structures::SignaturePredicate;
 use super::types::TypeLimit;
 use super::validate::MethodKey;
@@ -937,6 +938,20 @@ impl<'l> Lowerer<'l, '_> {
                 // `undefined`, at the type `string` TypeScript gives the
                 // call (row `json-stringify-undefined`).
                 let arguments = node.arguments(ast);
+                if arguments
+                    .iter()
+                    .any(|argument| argument.kind(ast) == SyntaxKind::SpreadElement)
+                {
+                    let args = self.stringify_spread_arguments(node)?;
+                    let ty = self.recorded_type(node)?;
+                    return Ok((
+                        TypedExprKind::IntrinsicCall {
+                            kind: intrinsic,
+                            args,
+                        },
+                        ty,
+                    ));
+                }
                 // A defence: the pin rejects a call of another arity
                 // (TS2554).
                 if arguments.is_empty() || arguments.len() > 3 {
@@ -1233,18 +1248,17 @@ impl<'l> Lowerer<'l, '_> {
         held: Option<&HeldArguments<'_>>,
     ) -> Step<Vec<ExprId>> {
         let fixed = facts.fixed;
-        let rest_element = match facts.rest {
-            RestParameter::None => None,
-            RestParameter::Packed => {
-                // The element type is the checker's, of the signature the
-                // call resolved to: a generic interface's method has it by
-                // the receiver's type arguments (`push` of a `string[]`).
-                let signature = match held {
-                    Some(held) => Some(held.signature),
-                    None => self.resolved_signature(node),
-                };
-                let element = self.rest_element_type(node, signature, fixed)?;
-                Some(element)
+        // The signature the call resolved to, whose types are the
+        // checker's: a generic interface's method has them by the
+        // receiver's type arguments (`push` of a `string[]`).
+        let signature = match held {
+            Some(held) => Some(held.signature),
+            None => self.resolved_signature(node),
+        };
+        let packing = match facts.rest {
+            RestParameter::None => Packing::None,
+            RestParameter::Packed | RestParameter::Tuple => {
+                self.rest_packing(node, signature, fixed)?
             }
             RestParameter::Unpacked => {
                 let construct = format!(
@@ -1254,36 +1268,35 @@ impl<'l> Lowerer<'l, '_> {
                 return Err(self.refuse(node, &construct));
             }
         };
-        self.bind_packing(
-            node,
+        let callee = Callee {
             params,
             facts,
-            held.map(|held| held.temps),
-            rest_element,
-        )
+            packing,
+            signature,
+        };
+        self.bind_packing(node, &callee, held.map(|held| held.temps))
     }
 
     /// [`Self::bind_arguments`] of a call whose rest parameter, if it has
-    /// one, packs elements of the type `rest_element`; `held` the
-    /// temporaries of its written arguments, where they are held.
+    /// one, takes the arguments past the fixed ones as `packing` says;
+    /// `held` the temporaries of its written arguments, where they are
+    /// held. A call with a spread argument is bound by its positions at
+    /// run time (`spreads`).
     fn bind_packing(
         &mut self,
         node: Node,
-        params: &[Param],
-        facts: &ParameterFacts,
+        callee: &Callee<'_>,
         held: Option<&[super::dispatch::Temporary]>,
-        rest_element: Option<Type>,
     ) -> Step<Vec<ExprId>> {
         let ast = self.ast;
         let arguments = node.arguments(ast);
+        let (params, facts, packing) = (callee.params, callee.facts, &callee.packing);
         let fixed = facts.fixed;
-        // A spread argument passes as many arguments as its value holds,
-        // which no count of the written ones tells: INT-044's.
-        if let Some(spread) = arguments
+        if let Some(first) = arguments
             .iter()
-            .find(|argument| argument.kind(ast) == SyntaxKind::SpreadElement)
+            .position(|argument| argument.kind(ast) == SyntaxKind::SpreadElement)
         {
-            return Err(self.refuse_syntax(spread, "a spread argument"));
+            return self.bind_spread(node, callee, held, first);
         }
         // A defence: the pin rejects a call of another arity (TS2554,
         // TS2555). A dispatched call (held arguments) passes what the
@@ -1291,11 +1304,17 @@ impl<'l> Lowerer<'l, '_> {
         // does: the extra arguments are evaluated (held) and, as
         // JavaScript does, not passed.
         let written = arguments.len();
-        let count = match (held, &rest_element) {
-            (Some(_), None) => written.min(fixed),
+        let count = match (held, &packing) {
+            (Some(_), Packing::None) => written.min(fixed),
             _ => written,
         };
-        if count < facts.required || (rest_element.is_none() && count > fixed) {
+        let too_few = count < super::spreads::fewest_arguments(facts, packing);
+        let too_many = match packing {
+            Packing::None => count > fixed,
+            _ => super::spreads::most_arguments(facts, packing, held.is_some())
+                .is_some_and(|most| count > most),
+        };
+        if too_few || too_many {
             return Err(self.refuse_arity(node));
         }
         let mut args = Vec::with_capacity(count);
@@ -1316,7 +1335,7 @@ impl<'l> Lowerer<'l, '_> {
             args.push(lowered?);
         }
         let span = self.span(node)?;
-        if rest_element.is_some() || args.len() < params.len() {
+        if packing.has_rest() || args.len() < params.len() {
             let authored = args.iter().copied().map(TypedArrayElement::Value).collect();
             self.keep_authored_arguments(span, authored);
         }
@@ -1329,24 +1348,43 @@ impl<'l> Lowerer<'l, '_> {
             let (kind, ty) = self.default_argument(node, param, *undefined_when_omitted)?;
             args.push(self.push_spliced(node, kind, ty)?);
         }
-        if let Some(element) = rest_element {
-            // The array keeps its element type beside its own.
-            let elements = args
-                .iter()
-                .skip(fixed)
-                .copied()
-                .map(TypedArrayElement::Value)
-                .collect();
-            args.truncate(fixed);
-            let array = self.push_spliced(
-                node,
-                TypedExprKind::ArrayLiteral {
-                    elements,
-                    element_ty: element.clone(),
-                },
-                Type::Array(Box::new(element)),
-            )?;
-            args.push(array);
+        let rest: Vec<ExprId> = args.iter().skip(fixed).copied().collect();
+        match packing.clone() {
+            Packing::None => {}
+            Packing::Array(element) => {
+                // The array keeps its element type beside its own.
+                args.truncate(fixed);
+                let elements = rest.into_iter().map(TypedArrayElement::Value).collect();
+                let array = self.push_spliced(
+                    node,
+                    TypedExprKind::ArrayLiteral {
+                        elements,
+                        element_ty: element.clone(),
+                    },
+                    Type::Array(Box::new(element)),
+                )?;
+                args.push(array);
+            }
+            // The tuple of the written ones, each of its position's type
+            // (a `[number]` of a `[number, string?]`, which holds it); a
+            // dispatched call's past the tuple's, which a group's callee
+            // takes as JavaScript passes them, each of its own type.
+            Packing::Tuple(tuple) => {
+                args.truncate(fixed);
+                let mut written = super::spreads::written_tuple(&tuple, rest.len());
+                for extra in rest.iter().skip(tuple.elements.len()) {
+                    written.elements.push(self.expression_type(*extra)?);
+                }
+                let tuple = self.push_spliced(
+                    node,
+                    TypedExprKind::TupleLiteral {
+                        elements: rest,
+                        element_types: written.elements.clone(),
+                    },
+                    Type::Tuple(written),
+                )?;
+                args.push(tuple);
+            }
         }
         Ok(args)
     }
@@ -1370,16 +1408,20 @@ impl<'l> Lowerer<'l, '_> {
     ) -> Step<Vec<ExprId>> {
         let declared = function_type_parameters(params, optional, has_rest);
         let facts = ParameterFacts::of(&declared);
-        let rest_element = match facts.rest {
-            RestParameter::None => None,
-            RestParameter::Packed => declared
-                .last()
-                .and_then(|rest| rest.ty.rest_element())
-                .cloned(),
-            // A rest parameter typed through an alias of an array (`(...xs:
-            // A) => number`, `type A = number[]`), which upstream's
-            // `rest_element` does not peel: INT-044's, as a function's own
-            // rest parameter of that type is.
+        let packing = match facts.rest {
+            RestParameter::None => Packing::None,
+            RestParameter::Packed | RestParameter::Tuple => {
+                match declared.last().map(|rest| rest_packing_of(&rest.ty)) {
+                    Some(Some(packing)) => packing,
+                    // A defence: the facts classify the rest parameter by
+                    // its type.
+                    _ => return Err(self.refuse_kind(node)),
+                }
+            }
+            // A rest parameter of a type parameter's type (`(...xs: T) =>
+            // number`), whose arguments are what the call's type argument
+            // says: INT-038's, as a function's own rest parameter of that
+            // type is.
             RestParameter::Unpacked => {
                 let rest = declared
                     .last()
@@ -1389,14 +1431,20 @@ impl<'l> Lowerer<'l, '_> {
                 return Err(self.refuse(node, &construct));
             }
         };
-        self.bind_packing(node, &declared, &facts, held, rest_element)
+        let callee = Callee {
+            params: &declared,
+            facts: &facts,
+            packing,
+            signature: self.resolved_signature(node),
+        };
+        self.bind_packing(node, &callee, held)
     }
 
     /// The stop of the call `node`, of an arity the pin rejects: its error
     /// is at the call's excess arguments or its callee (TS2554, TS2555),
     /// and covers the call whatever else is in it (I-160); hidden by a
     /// suppression directive, the call is refused.
-    fn refuse_arity(&mut self, node: Node) -> Stop {
+    pub(super) fn refuse_arity(&mut self, node: Node) -> Stop {
         match self.span(node) {
             Ok(span) if self.covering().is_within(span) => Stop::Covered,
             Ok(_) => self.refuse_kind(node),
@@ -1422,27 +1470,28 @@ impl<'l> Lowerer<'l, '_> {
         read
     }
 
-    /// The type of the elements of the rest parameter, the parameter
-    /// `index`, of `signature`, the signature the call `node` resolved to
-    /// (or reads its held arguments as); of an intrinsic, which has none,
-    /// the refusal of the call.
-    fn rest_element_type(
+    /// What the rest parameter, the parameter `index`, of `signature`,
+    /// the signature the call `node` resolved to (or reads its held
+    /// arguments as), takes: the checker's type of it, an array's elements
+    /// or a tuple; of an intrinsic, which has none, the refusal of the
+    /// call.
+    pub(super) fn rest_packing(
         &mut self,
         node: Node,
         signature: Option<SignatureId>,
         index: usize,
-    ) -> Step<Type> {
+    ) -> Step<Packing> {
         let parameter = signature
             .and_then(|signature| self.checker.sig(signature).parameters.get(index).copied());
         // A defence: a call's signature has the parameters its
-        // declaration renders, the rest parameter an array.
+        // declaration renders, the rest parameter an array or a tuple.
         let Some(parameter) = parameter else {
             return Err(self.refuse_kind(node));
         };
         let rest = self.checker.get_type_of_symbol(parameter);
-        match self.lower_type_at(rest, node)?.peel() {
-            Type::Array(element) => Ok((**element).clone()),
-            _ => Err(self.refuse_kind(node)),
+        match rest_packing_of(&self.lower_type_at(rest, node)?) {
+            Some(packing) => Ok(packing),
+            None => Err(self.refuse_kind(node)),
         }
     }
 
@@ -1636,13 +1685,30 @@ impl<'l> Lowerer<'l, '_> {
     /// A node the lowering makes for the call `node` (a default argument,
     /// the rest parameter's array): a level of the tree below the call,
     /// with the call's span.
-    fn push_spliced(&mut self, node: Node, kind: TypedExprKind, ty: Type) -> Step<ExprId> {
+    pub(super) fn push_spliced(
+        &mut self,
+        node: Node,
+        kind: TypedExprKind,
+        ty: Type,
+    ) -> Step<ExprId> {
         self.enter(node)?;
         let pushed = self
             .span(node)
             .and_then(|span| self.push_expr(kind, span, ty));
         self.leave();
         pushed
+    }
+}
+
+/// What a rest parameter of the type `ty` takes: the elements of an
+/// array (a readonly one, or one through an alias, which upstream's
+/// `rest_element` does not peel: the alias names the array), or the
+/// tuple of a tuple's type.
+pub(super) fn rest_packing_of(ty: &Type) -> Option<Packing> {
+    match ty.peel() {
+        Type::Array(element) => Some(Packing::Array((**element).clone())),
+        Type::Tuple(tuple) => Some(Packing::Tuple(tuple.clone())),
+        _ => None,
     }
 }
 

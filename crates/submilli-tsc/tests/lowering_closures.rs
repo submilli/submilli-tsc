@@ -970,13 +970,10 @@ fn a_call_of_any_expression_of_a_function_type_calls_its_value() {
             .collect();
         assert_eq!(arguments, [args], "{source}");
     }
-    // Arguments that are spread are INT-044's.
+    // Arguments that are spread bind by their positions (INT-044,
+    // `tests/lowering_spread_arguments.rs`).
     let source = "function make(): (a: number, b: number) => number { return make(); }\nfunction main(): number { const p: [number, number] = [1, 2]; return make()(...p); }";
-    assert_eq!(
-        messages(source),
-        [not_lowered("a spread argument")],
-        "{source}"
-    );
+    assert_eq!(messages(source), Vec::<String>::new(), "{source}");
     // A callee that is a call that matched no signature is a placeholder,
     // which has no value to call: the pin's error alone.
     assert_eq!(
@@ -1259,9 +1256,10 @@ fn each_form_of_closure_the_lowering_does_not_take_is_refused_at_it() {
             vec![not_lowered("a generic nested function")],
         ),
         // A parameter that is no name (a pattern INT-022, `this` INT-039),
-        // each one of a function; a rest parameter of a tuple's type
-        // (INT-044). (Optional, defaulted and rest parameters lower since
-        // INT-037, `tests/lowering_parameters.rs`.)
+        // each one of a function; a rest parameter of a type parameter's
+        // type (INT-038). (Optional, defaulted and rest parameters lower
+        // since INT-037, `tests/lowering_parameters.rs`, a rest parameter
+        // of a tuple's type since INT-044, `tests/lowering_spread_arguments.rs`.)
         (
             "function main(): number { const f = (x = 1): number => x; function g({ a }: { a: number }): number { return a; } return f() + g({ a: 1 }); }",
             vec![not_lowered("a `Parameter`")],
@@ -1271,10 +1269,8 @@ fn each_form_of_closure_the_lowering_does_not_take_is_refused_at_it() {
             vec![not_lowered("a `Parameter`")],
         ),
         (
-            "function main(): number { const f = (...xs: [number, string]): number => 1; return f(1, \"a\"); }",
-            vec![not_lowered(
-                "a rest parameter of the type `[number, string]`",
-            )],
+            "function run<T extends number[]>(): number { const f = (...xs: T): number => 1; return 0; }\nfunction main(): number { return run(); }",
+            vec![not_lowered("a rest parameter of the type `T`")],
         ),
         // A function's own type that is more than its signature: a
         // property. (A type guard's and an assertion's have their
@@ -2569,11 +2565,12 @@ fn each_refusal_of_closures_is_at_the_construct_it_names() {
             "f",
             "a use of `f` before `E`, which it needs, is declared",
         ),
-        // A spread argument of a call of a value: the spread (INT-044).
+        // A rest parameter of a type parameter's type (INT-038): the
+        // parameter.
         (
-            "function main(fs: ((...a: number[]) => number)[], xs: number[]): number { return fs[0](...xs); }".to_string(),
-            "...xs",
-            "a spread argument",
+            "function run<T extends number[]>(): number { const f = (...xs: T): number => 1; return 0; }\nfunction main(): number { return run(); }".to_string(),
+            "...xs: T",
+            "a rest parameter of the type `T`",
         ),
         // A closure whose own type is more than its signature: the whole
         // closure.

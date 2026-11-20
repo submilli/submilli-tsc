@@ -543,6 +543,28 @@ fn function_value(name: &str, params: Vec<Param>) -> (String, ValueSymbol) {
 /// `@acme/defaults`: functions whose defaults are an empty array, an empty
 /// object, an enum member and a constant, and ones whose default does not
 /// fit its parameter or names a type parameter.
+/// Functions of a rest parameter of a tuple's type, and of an array's
+/// after a fixed one (INT-044).
+fn rest_functions() -> [(String, ValueSymbol); 2] {
+    let mut tupled = Param::new(
+        "args",
+        Type::Tuple(submilli_front_end::types::TupleType {
+            elements: vec![
+                Type::Number,
+                Type::union(vec![Type::String, Type::Undefined]),
+            ],
+            optional: 1,
+        }),
+    );
+    tupled.rest = true;
+    let mut spread = Param::new("xs", Type::Array(Box::new(Type::Number)));
+    spread.rest = true;
+    [
+        function_value("tupled", vec![tupled]),
+        function_value("spread", vec![Param::new("a", Type::Number), spread]),
+    ]
+}
+
 fn defaults() -> PackageDeclaration {
     let mut declaration = PackageDeclaration::with_package(DEFAULTS);
     let options = Type::Object {
@@ -607,6 +629,7 @@ fn defaults() -> PackageDeclaration {
         ),
     ]);
     declaration.values.extend(unfit_defaults());
+    declaration.values.extend(rest_functions());
     declaration.values.extend([(
         "generic".to_string(),
         ValueSymbol {
@@ -737,6 +760,42 @@ fn a_packages_default_is_spliced_at_each_call() {
 }
 
 #[test]
+fn a_packages_rest_parameters_take_the_written_and_the_spread_arguments() {
+    // INT-044: a package's rest parameter of a tuple's type takes the
+    // tuple of the written arguments, or an array of `unknown` elements of
+    // its type with a spread; one of an array's, the spread's source among
+    // its elements; a spread at a fixed parameter reads its position.
+    let source = format!(
+        "{IMPORT}function main(t: [number, string?], xs: number[]): number {{\n  return d.tupled(1) + d.tupled(1, \"a\") + d.tupled(...t) + d.spread(1, ...xs) + d.spread(...[1, 2]);\n}}\n"
+    );
+    let (t, diagnostics) = with_defaults(&source);
+    assert_eq!(diagnostics, []);
+    assert_eq!(
+        calls(&t, "@acme"),
+        [
+            "@acme/defaults#tupled(<TupleLiteral>)",
+            "@acme/defaults#tupled(<TupleLiteral>)",
+            "@acme/defaults#tupled([t]: unknown[])",
+            "@acme/defaults#spread(1, [xs]: number[])",
+            "@acme/defaults#spread(<IndexAccess>, [<TupleLiteral>]: unknown[].method `slice`(1, inf))",
+        ]
+    );
+    let tuples: Vec<Type> = ids(&t, |kind| {
+        matches!(kind, TypedExprKind::TupleLiteral { .. })
+    })
+    .into_iter()
+    .map(|id| t.try_expr(id).unwrap().ty.clone())
+    .collect();
+    assert!(
+        matches!(&tuples[..2], [Type::Tuple(one), Type::Tuple(two)] if one.elements.len() == 1 && two.elements.len() == 2),
+        "{tuples:?}"
+    );
+    assert_eq!(t.call_spread_values.len(), 2);
+    assert_eq!(t.tuple_call_spread_sources.len(), 1);
+    assert_eq!(t.call_spread_index_reads.len(), 1);
+}
+
+#[test]
 fn a_packages_default_that_does_not_fit_is_refused_at_the_call() {
     for (call, name) in [
         ("d.unfit()", "n"),
@@ -767,17 +826,18 @@ fn a_packages_default_that_does_not_fit_is_refused_at_the_call() {
 #[test]
 fn a_parameter_the_lowering_does_not_take_is_refused_where_it_is() {
     for (source, at, construct) in [
-        // A rest parameter of a tuple's type (INT-044), of a function and
-        // of a closure.
+        // A rest parameter of a type parameter's type (INT-038), of a
+        // function and of a closure. (One of a tuple's type lowers since
+        // INT-044, `tests/lowering_spread_arguments.rs`.)
         (
-            "function f(...xs: [number, string]): number {\n  return 1;\n}\n",
-            "...xs: [number, string]",
-            "a rest parameter of the type `[number, string]`",
+            "function f<T extends number[]>(...xs: T): number {\n  return 1;\n}\n",
+            "...xs: T",
+            "a rest parameter of the type `T`",
         ),
         (
-            "function main(): number {\n  const f = (...xs: [number]): number => 1;\n  return f(1);\n}\n",
-            "...xs: [number]",
-            "a rest parameter of the type `[number]`",
+            "function f<T extends [number]>(): number {\n  const g = (...xs: T): number => 1;\n  return 1;\n}\n",
+            "...xs: T",
+            "a rest parameter of the type `T`",
         ),
         // A pattern (INT-022), with a default too.
         (
@@ -806,26 +866,13 @@ fn a_parameter_the_lowering_does_not_take_is_refused_where_it_is() {
     );
     // A call of a function so refused is no second error, as for any
     // function whose signature the lowering refuses (I-113).
-    let source = "function f(...xs: [number, string]): number {\n  return 1;\n}\nfunction main(): number {\n  return f(1, \"a\");\n}\n";
+    let source = "function f<T extends number[]>(...xs: T): number {\n  return 1;\n}\nfunction main(): number {\n  return f(1, 2);\n}\n";
     assert_eq!(
         located(source),
         [(
-            "...xs: [number, string]".to_string(),
-            not_lowered("a rest parameter of the type `[number, string]`")
+            "...xs: T".to_string(),
+            not_lowered("a rest parameter of the type `T`")
         )]
-    );
-    // A spread argument (INT-044), at the spread: of a call that binds
-    // arguments, and of `JSON.stringify`, which takes its written ones.
-    let source = "function main(args: [number]): string {\n  return JSON.stringify(...args);\n}\n";
-    assert_eq!(
-        located(source),
-        [("...args".to_string(), not_lowered("a spread argument"))]
-    );
-    // A spread argument (INT-044), at the spread.
-    let source = "function f(...xs: number[]): number {\n  return xs.length;\n}\nfunction main(xs: number[]): number {\n  return f(1, ...xs);\n}\n";
-    assert_eq!(
-        located(source),
-        [("...xs".to_string(), not_lowered("a spread argument"))]
     );
     // A construct the lowering does not take in a default is refused
     // there.
@@ -1343,16 +1390,37 @@ fn a_parameter_of_a_question_mark_and_a_default_is_defaulted() {
 }
 
 #[test]
-fn a_call_of_a_rest_parameter_typed_through_an_alias_is_refused_for_its_owner() {
+fn a_call_of_a_rest_parameter_typed_through_an_alias_packs_its_array() {
     // A function type whose rest parameter is an alias of an array, which
-    // upstream's `rest_element` does not peel: INT-044's.
+    // upstream's `rest_element` does not peel: the alias names the array
+    // a call packs (INT-044).
     let source =
         "type A = number[];\nfunction main(h: (...xs: A) => number): number {\n  return h(1);\n}\n";
-    assert_eq!(
-        located(source),
-        [(
-            "h(1)".to_string(),
-            not_lowered("a call that packs its arguments into `A`")
-        )]
-    );
+    assert_eq!(located(source), Vec::<(String, String)>::new());
+    let t = lowered(source);
+    let packed = ids(&t, |kind| {
+        matches!(kind, TypedExprKind::ArrayLiteral { element_ty, .. } if *element_ty == Type::Number)
+    })
+    .into_iter()
+    .any(|id| t.try_expr(id).unwrap().ty == Type::Array(Box::new(Type::Number)));
+    assert!(packed, "{source}");
+}
+
+#[test]
+fn an_optional_parameter_of_an_unresolved_type_is_the_pins_error_alone() {
+    // The slot of a parameter a call may leave out, of a type the checker
+    // could not resolve, is the error type, which holds `undefined` too:
+    // the program with errors has the checker's diagnostic alone (INT-026;
+    // found by INT-044's review, an internal failure at the base).
+    for source in [
+        "function f(m: number, d?: Nope): number {\n  return m;\n}\nfunction main(): number {\n  return f(1);\n}\n",
+        "function f(m: number, d: Nope = 1): number {\n  return m;\n}\nfunction main(): number {\n  return f(1);\n}\n",
+        "function main(): number {\n  const g = (m: number, d?: Nope): number => m;\n  return g(1);\n}\n",
+    ] {
+        assert_eq!(
+            located(source),
+            [("Nope".to_string(), "Cannot find name 'Nope'.".to_string())],
+            "{source}"
+        );
+    }
 }
