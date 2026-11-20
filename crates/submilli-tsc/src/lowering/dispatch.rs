@@ -1385,10 +1385,9 @@ impl<'l> Lowerer<'l, '_> {
     /// arguments (or their temporaries, `held`): `CallClosure`. JavaScript
     /// calls it with the receiver as `this`, which no function the
     /// lowering builds reads (`this` outside a class is refused; an object
-    /// literal's method is INT-039's, which passes it where it does). A
-    /// function type with an optional or a rest parameter binds its
-    /// arguments as INT-037 does; a generic one is called with its type
-    /// arguments (INT-038).
+    /// literal's method is INT-039's, which passes it where it does). Its
+    /// parameters bind the arguments (INT-037); a generic one is called
+    /// with its type arguments (INT-038).
     fn closure_call(
         &mut self,
         node: Node,
@@ -1397,38 +1396,23 @@ impl<'l> Lowerer<'l, '_> {
         name: &str,
         held: Option<&[Temporary]>,
     ) -> Step<TypedExprKind> {
-        let ast = self.ast;
-        let arguments = node.arguments(ast);
-        let params = match callee_ty.peel() {
+        let (params, optional, has_rest) = match callee_ty.peel() {
             Type::Function {
                 generics,
                 params,
-                optional: 0,
-                has_rest: false,
+                optional,
+                has_rest,
                 ..
-            } if generics.is_empty() => params.len(),
+            } if generics.is_empty() => (params, *optional, *has_rest),
             _ => {
                 return Err(self.refuse_property_call(node, name));
             }
         };
-        // A defence: the pin rejects a call of another arity (TS2554). A
-        // dispatched call passes what the union's signature takes, which
+        // A dispatched call passes what the union's signature takes, which
         // may be more than a group's function does: the extra arguments
-        // are evaluated (held) and, as JavaScript does, not passed.
-        let fits = match held {
-            Some(_) => arguments.len() >= params,
-            None => arguments.len() == params,
-        };
-        if !fits {
-            return Err(self.refuse_kind(node));
-        }
-        let mut args = Vec::with_capacity(params);
-        for (index, argument) in arguments.iter().enumerate().take(params) {
-            args.push(match held {
-                Some(held) => self.read_held(argument, held.get(index))?,
-                None => self.lower_expression(argument)?.0,
-            });
-        }
+        // are evaluated (held) and, as JavaScript does, not passed
+        // (`bind_arguments`).
+        let args = self.bind_by_function_type(node, params, optional, has_rest, held)?;
         Ok(TypedExprKind::CallClosure {
             callee,
             args,
@@ -1437,9 +1421,9 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// The refusal of the call `node` of the property `name`, whose
-    /// function type the lowering does not call yet (optional, rest or type
-    /// parameters): INT-037's and INT-038's. (A union of function types is
-    /// called through its signature, `callees`.)
+    /// function type the lowering does not call yet (type parameters):
+    /// INT-038's. (A union of function types is called through its
+    /// signature, `callees`.)
     fn refuse_property_call(&mut self, node: Node, name: &str) -> super::script::Stop {
         let construct = format!(
             "a call of the property `{name}` of type `{}`",

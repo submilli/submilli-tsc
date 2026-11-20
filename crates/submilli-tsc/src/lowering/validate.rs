@@ -165,6 +165,9 @@ pub(super) struct Arity {
     /// Whether a call carries a predicate: the callee is a type guard or
     /// an assertion.
     pub(super) predicate: bool,
+    /// Whether the last parameter's default is `[]`, which a call that
+    /// leaves it out splices as an array literal (INT-037).
+    pub(super) defaults_to_array: bool,
 }
 
 /// A function of the tree as its calls must name it.
@@ -214,6 +217,14 @@ pub(super) fn validate(
     if globals.len() != typed_ast.globals.len() || functions.len() != typed_ast.functions.len() {
         return Err(invalid("two globals or two functions share a mangled name"));
     }
+    let generic_rest = typed_ast
+        .functions
+        .iter()
+        .filter_map(|function| {
+            let rest = function.params.last().filter(|param| param.rest)?;
+            Some((&function.mangled_name, &rest.ty))
+        })
+        .collect();
     let mut validator = Validator {
         typed_ast,
         enums: declared_enums(typed_ast),
@@ -221,6 +232,7 @@ pub(super) fn validate(
         in_scope_types: BTreeSet::new(),
         globals,
         functions,
+        generic_rest,
         externals,
         shapes: typed_ast.shapes.iter().collect(),
         scopes: Vec::new(),
@@ -239,6 +251,10 @@ pub(super) fn validate(
         declared_placeholders: BTreeSet::new(),
         depth: 0,
         with_errors,
+        body_of: None,
+        prologue_bodies: BTreeSet::new(),
+        prologue_statements: BTreeSet::new(),
+        prologue_inputs: BTreeSet::new(),
     };
     for global in &typed_ast.globals {
         validator.shaped(&global.ty, "a declaration's type has no shape")?;
@@ -272,6 +288,7 @@ pub(super) fn validate(
             }
             validator.type_parameters_in_scope(&predicate.asserted_type)?;
         }
+        parameters(&function.params)?;
         validator.scopes.clear();
         validator.in_scope.clear();
         validator.scopes.push(Vec::new());
@@ -283,6 +300,16 @@ pub(super) fn validate(
         if !matches!(body.kind, TypedStmtKind::Block(_)) {
             return Err(invalid("a function's body is no block"));
         }
+        // A defaulted parameter's function opens with the parameters'
+        // initializations.
+        if function.params.iter().any(|param| param.default.is_some())
+            && !typed_ast
+                .parameter_default_prologues
+                .contains_key(&function.body)
+        {
+            return Err(invalid("a defaulted parameter's function runs no prologue"));
+        }
+        validator.body_of = Some(&function.params);
         validator.statement(function.body, None)?;
         validator.in_function = false;
         validator.type_parameters.clear();
@@ -290,6 +317,7 @@ pub(super) fn validate(
     }
     declares_what_it_names(typed_ast)?;
     validator.closure_tables()?;
+    validator.prologue_tables()?;
     // A call's authored arguments are kept under the call's span, by
     // which the back end finds them.
     let mut spans = BTreeSet::new();
@@ -767,6 +795,9 @@ struct Validator<'t> {
     in_scope_types: BTreeSet<&'t Type>,
     globals: BTreeSet<&'t MangledName>,
     functions: BTreeMap<&'t MangledName, Callee>,
+    /// The rest parameters' slots of every function of the tree that has
+    /// one: a generic call of it packs its declared elements.
+    generic_rest: BTreeMap<&'t MangledName, &'t Type>,
     externals: &'t Externals,
     shapes: BTreeSet<&'t Shape>,
     /// The locals each enclosing block declared, innermost last.
@@ -807,6 +838,15 @@ struct Validator<'t> {
     /// Whether the tree comes with errors, so that a placeholder may be in
     /// it (INT-026).
     with_errors: bool,
+    /// The parameters of the function or closure whose body block the
+    /// walk is about to enter, which may open with their initializations
+    /// (`parameters`, INT-037).
+    body_of: Option<&'t [TypedParam]>,
+    /// The bodies, the initializations and the reads of arguments of the
+    /// parameter prologues the walk reached.
+    prologue_bodies: BTreeSet<StmtId>,
+    prologue_statements: BTreeSet<StmtId>,
+    prologue_inputs: BTreeSet<ExprId>,
 }
 
 impl<'t> Validator<'t> {
@@ -829,12 +869,28 @@ impl<'t> Validator<'t> {
         self.enter()?;
         let statement = self.typed_ast.try_stmt(id).map_err(arena)?;
         once(&mut self.seen_stmts, id.0)?;
+        // Only a function's or a closure's body block opens with its
+        // parameters' initializations.
+        let body_of = self.body_of.take();
         match &statement.kind {
             TypedStmtKind::Block(statements) => {
+                let prologue = match self.typed_ast.parameter_default_prologues.get(&id) {
+                    Some(count) => {
+                        let Some(params) = body_of else {
+                            return Err(invalid("a parameter prologue opens no function's body"));
+                        };
+                        self.prologue_bodies.insert(id);
+                        Some((params, *count))
+                    }
+                    None => None,
+                };
                 self.scopes.push(Vec::new());
-                let walked = statements
-                    .iter()
-                    .try_for_each(|child| self.statement(*child, Some(id)));
+                let walked = match prologue {
+                    Some((params, count)) => self.prologue_block(id, statements, params, count),
+                    None => statements
+                        .iter()
+                        .try_for_each(|child| self.statement(*child, Some(id))),
+                };
                 self.leave_scope();
                 walked?;
             }
@@ -1115,6 +1171,32 @@ impl<'t> Validator<'t> {
     }
 
     /// The expression `id`, the child of an expression `parent` (`None` for
+    /// one a statement holds), as every node of the tree is: before its
+    /// parent, reached once, of a type whose type parameters are in scope,
+    /// with its runtime test and its shape.
+    fn node(
+        &mut self,
+        id: ExprId,
+        parent: Option<ExprId>,
+    ) -> Result<&'t submilli_front_end::typed_ast::TypedExpr, CompilerFailure> {
+        if parent.is_some_and(|parent| id.0 >= parent.0) {
+            return Err(invalid("an expression does not come before its parent"));
+        }
+        let expression = self.typed_ast.try_expr(id).map_err(arena)?;
+        once(&mut self.seen_exprs, id.0)?;
+        self.type_parameters_in_scope(&expression.ty)?;
+        if !self
+            .typed_ast
+            .runtime_type_tests
+            .contains_key(expression.ty.peel())
+        {
+            return Err(invalid("an expression's type has no runtime test"));
+        }
+        self.shaped(&expression.ty, "an expression's type has no shape")?;
+        Ok(expression)
+    }
+
+    /// The expression `id`, the child of an expression `parent` (`None` for
     /// one a statement holds).
     fn expression(&mut self, id: ExprId, parent: Option<ExprId>) -> Result<(), CompilerFailure> {
         self.expression_at(id, parent, Place::Other)
@@ -1129,21 +1211,8 @@ impl<'t> Validator<'t> {
         parent: Option<ExprId>,
         place: Place,
     ) -> Result<(), CompilerFailure> {
-        if parent.is_some_and(|parent| id.0 >= parent.0) {
-            return Err(invalid("an expression does not come before its parent"));
-        }
         self.enter()?;
-        let expression = self.typed_ast.try_expr(id).map_err(arena)?;
-        once(&mut self.seen_exprs, id.0)?;
-        self.type_parameters_in_scope(&expression.ty)?;
-        if !self
-            .typed_ast
-            .runtime_type_tests
-            .contains_key(expression.ty.peel())
-        {
-            return Err(invalid("an expression's type has no runtime test"));
-        }
-        self.shaped(&expression.ty, "an expression's type has no shape")?;
+        let expression = self.node(id, parent)?;
         match &expression.kind {
             TypedExprKind::Number(_) | TypedExprKind::String(_) | TypedExprKind::Boolean(_) => {}
             // A bigint literal or one an update adds (INT-020): sign-free
@@ -1231,6 +1300,11 @@ impl<'t> Validator<'t> {
                 &EnumValue::String(value.clone()),
             )?,
             TypedExprKind::LocalRef { ident, .. } => {
+                if self.typed_ast.parameter_inputs.contains(&id) {
+                    return Err(invalid(
+                        "a read of a parameter's argument outside its initialization",
+                    ));
+                }
                 self.local(&ident.name)?;
                 if let Some(declared) = self.temporaries.get(ident.name.as_str())
                     && **declared != expression.ty
@@ -1310,7 +1384,13 @@ impl<'t> Validator<'t> {
                             ));
                         }
                         own_predicate(*callee, predicate)?;
-                        self.arguments(id, callee.params, args.iter().map(|arg| arg.expr))?;
+                        let callee = *callee;
+                        match self.generic_rest.get(mangled).copied() {
+                            Some(rest) => self.generic_arguments(id, callee.params, args, rest)?,
+                            None => {
+                                self.arguments(id, callee.params, args.iter().map(|arg| arg.expr))?;
+                            }
+                        }
                     }
                     // A generic function of a package, or the constructor
                     // of its generic class (INT-036).
@@ -1344,22 +1424,20 @@ impl<'t> Validator<'t> {
                 if !generics.names.is_empty() || !captured.is_empty() {
                     return Err(invalid("a closure the lowering does not produce"));
                 }
-                if params.iter().any(|param| {
-                    param.optional || param.rest || param.boxed || param.default.is_some()
-                }) {
-                    return Err(invalid("a closure's parameter is no required name"));
-                }
+                parameters(params)?;
                 // (A generic function type is rejected where it is
                 // written, `declares_what_it_names`.)
                 let plain = matches!(&expression.ty, Type::Function {
                     params: types,
-                    optional: 0,
+                    optional,
                     ret,
                     predicate,
-                    has_rest: false,
+                    has_rest,
                     ..
                 } if **ret == *return_type
                     && types.iter().eq(params.iter().map(|param| &param.ty))
+                    && *optional == omittable_count(params)
+                    && *has_rest == params.last().is_some_and(|param| param.rest)
                     && predicate.as_deref().is_none_or(|predicate| {
                         predicate_fits(predicate, params.len(), return_type)
                     }));
@@ -1853,6 +1931,67 @@ impl<'t> Validator<'t> {
         Ok(())
     }
 
+    /// The arguments `args` of the call `call` of a generic function of
+    /// the tree that takes `params`, the last a rest parameter of the slot
+    /// `rest`, which names the function's type parameters: its packed
+    /// array is of the declared elements (upstream's `pack_rest_tail` of a
+    /// generic call: the back end boxes them as the callee's slot holds
+    /// them), so only its type names type parameters out of the caller's
+    /// scope; the elements are the caller's.
+    fn generic_arguments(
+        &mut self,
+        call: ExprId,
+        params: usize,
+        args: &'t [submilli_front_end::typed_ast::GenericArgument],
+        rest: &'t Type,
+    ) -> Result<(), CompilerFailure> {
+        let Some((packed, fixed)) = args.split_last() else {
+            return Err(invalid("a call's arguments do not match its parameters"));
+        };
+        if params != args.len() {
+            return Err(invalid("a call's arguments do not match its parameters"));
+        }
+        for arg in fixed {
+            self.expression(arg.expr, Some(call))?;
+        }
+        let packed = packed.expr;
+        if packed.0 >= call.0 {
+            return Err(invalid("an expression does not come before its parent"));
+        }
+        once(&mut self.seen_exprs, packed.0)?;
+        let array = self.typed_ast.try_expr(packed).map_err(arena)?;
+        let TypedExprKind::ArrayLiteral {
+            elements,
+            element_ty,
+        } = &array.kind
+        else {
+            return Err(invalid("a generic call's rest argument is no packed array"));
+        };
+        let of_declared = array.ty == *rest
+            && rest.rest_element() == Some(element_ty)
+            && !elements
+                .iter()
+                .any(|element| matches!(element, TypedArrayElement::Spread(_)));
+        if !of_declared {
+            return Err(invalid(
+                "a generic call's rest argument is no array of its callee's declared elements",
+            ));
+        }
+        if !self
+            .typed_ast
+            .runtime_type_tests
+            .contains_key(array.ty.peel())
+        {
+            return Err(invalid("an expression's type has no runtime test"));
+        }
+        // (Its shape is its callee's rest slot's, which the function's own
+        // declaration holds.)
+        for element in elements {
+            self.expression(element.expr_id(), Some(packed))?;
+        }
+        Ok(())
+    }
+
     /// The arguments `args` of the call `call` into the global scope, of a
     /// function or method that takes one of `arities`: one argument per
     /// parameter, the last one the packed rest arguments exactly where the
@@ -1891,7 +2030,14 @@ impl<'t> Validator<'t> {
         if taking.peek().is_none() {
             return Err(invalid("a call's arguments do not match its parameters"));
         }
-        let mut packing = taking.filter(|arity| arity.packs_rest == packed).peekable();
+        // A callee that packs takes the array last; one whose last
+        // parameter defaults to `[]` takes the array a call that leaves it
+        // out splices (INT-037).
+        let left_out = authored.is_some_and(|authored| authored.len() < count);
+        let spliced = packed && left_out;
+        let mut packing = taking
+            .filter(|arity| arity.packs_rest == packed || (spliced && arity.defaults_to_array))
+            .peekable();
         if packing.peek().is_none() {
             return Err(invalid(if packed {
                 "an array literal is no packed rest argument of a call"
@@ -1899,6 +2045,8 @@ impl<'t> Validator<'t> {
                 "a call does not pack its rest arguments"
             }));
         }
+        // (A spliced `[]` at the place of a packed rest argument holds no
+        // spread, which is all that place adds.)
         // The type arguments and the predicate are the callee's: a generic
         // function's call passes one type argument per type parameter, a
         // method's its own where the callee takes them, and a call has a
@@ -1927,6 +2075,166 @@ impl<'t> Validator<'t> {
                 Place::Argument
             };
             self.expression_at(arg, Some(call), place)?;
+        }
+        Ok(())
+    }
+
+    /// The block `id` of the statements `statements`, the body of a
+    /// function or a closure of the parameters `params`, whose first
+    /// `count` statements initialize them (`parameters`, INT-037): one an
+    /// `AssignLocal` of each parameter in order, at its slot's type, of
+    /// its argument's read, or, of a defaulted one, of `input ===
+    /// undefined ? default : input` with the input cast to the slot less
+    /// `undefined`; then the body's statements.
+    fn prologue_block(
+        &mut self,
+        id: StmtId,
+        statements: &'t [StmtId],
+        params: &'t [TypedParam],
+        count: usize,
+    ) -> Result<(), CompilerFailure> {
+        if count != params.len() || !params.iter().any(|param| param.default.is_some()) {
+            return Err(invalid(
+                "a parameter prologue does not initialize its function's parameters",
+            ));
+        }
+        let Some((prologue, body)) = statements.split_at_checked(count) else {
+            return Err(invalid("a parameter prologue is longer than its block"));
+        };
+        for (statement, param) in prologue.iter().zip(params) {
+            if statement.0 >= id.0 {
+                return Err(invalid("a statement does not come before its parent"));
+            }
+            once(&mut self.seen_stmts, statement.0)?;
+            if !self.typed_ast.parameter_initializations.contains(statement) {
+                return Err(invalid(
+                    "a parameter prologue's statement is no initialization",
+                ));
+            }
+            self.prologue_statements.insert(*statement);
+            let TypedStmtKind::AssignLocal {
+                ident,
+                target_ty,
+                value,
+                boxed: false,
+                narrowed_shadow_ty: None,
+            } = &self.typed_ast.try_stmt(*statement).map_err(arena)?.kind
+            else {
+                return Err(invalid("a parameter's initialization is no assignment"));
+            };
+            if ident.name != param.name.name || *target_ty != param.ty {
+                return Err(invalid(
+                    "a parameter's initialization assigns another local or type",
+                ));
+            }
+            self.enter()?;
+            let initialized = self.initialization(*value, param);
+            self.depth = self.depth.saturating_sub(1);
+            initialized?;
+        }
+        body.iter()
+            .try_for_each(|child| self.statement(*child, Some(id)))
+    }
+
+    /// The value `value` that initializes `param` (`prologue_block`).
+    fn initialization(
+        &mut self,
+        value: ExprId,
+        param: &'t TypedParam,
+    ) -> Result<(), CompilerFailure> {
+        if param.default.is_none() {
+            return self.parameter_input(value, None, param);
+        }
+        let expression = self.node(value, None)?;
+        let present = super::structures::without_undefined(param.ty.clone());
+        let TypedExprKind::Ternary { cond, then_, else_ } = &expression.kind else {
+            return Err(invalid(
+                "a defaulted parameter's initialization is no choice",
+            ));
+        };
+        // Of the slot less `undefined`, or of the slot where the default
+        // may be `undefined` itself.
+        if expression.ty != present && expression.ty != param.ty {
+            return Err(invalid(
+                "a defaulted parameter's initialization is not of its slot less `undefined` or its slot",
+            ));
+        }
+        // `input === undefined`.
+        let test = self.node(*cond, Some(value))?;
+        let TypedExprKind::Binary {
+            op: BinOp::Eq,
+            lhs,
+            rhs,
+        } = &test.kind
+        else {
+            return Err(invalid(
+                "a defaulted parameter's test is no `=== undefined`",
+            ));
+        };
+        if test.ty != Type::Boolean
+            || !matches!(
+                self.node(*rhs, Some(*cond))?,
+                submilli_front_end::typed_ast::TypedExpr {
+                    kind: TypedExprKind::Undefined,
+                    ty: Type::Undefined,
+                    ..
+                }
+            )
+        {
+            return Err(invalid(
+                "a defaulted parameter's test is no `=== undefined`",
+            ));
+        }
+        self.parameter_input(*lhs, Some(*cond), param)?;
+        // The default, an expression of the function's.
+        self.expression(*then_, Some(value))?;
+        // The argument where it is present.
+        let otherwise = self.node(*else_, Some(value))?;
+        match &otherwise.kind {
+            TypedExprKind::Undefined if present == Type::Undefined => Ok(()),
+            TypedExprKind::Cast {
+                value: input,
+                target_ty,
+                check: None,
+            } if *target_ty == present && otherwise.ty == present => {
+                self.parameter_input(*input, Some(*else_), param)
+            }
+            _ => Err(invalid(
+                "a defaulted parameter's argument is not viewed as its slot less `undefined`",
+            )),
+        }
+    }
+
+    /// The read `input` of the argument passed for `param`, at its slot's
+    /// type (`parameter_inputs`), the child of `parent`.
+    fn parameter_input(
+        &mut self,
+        input: ExprId,
+        parent: Option<ExprId>,
+        param: &TypedParam,
+    ) -> Result<(), CompilerFailure> {
+        let read = self.node(input, parent)?;
+        let reads = matches!(&read.kind, TypedExprKind::LocalRef { ident, boxed: false } if ident.name == param.name.name);
+        if !reads || read.ty != param.ty || !self.typed_ast.parameter_inputs.contains(&input) {
+            return Err(invalid(
+                "a parameter's initialization reads no argument of it",
+            ));
+        }
+        self.prologue_inputs.insert(input);
+        Ok(())
+    }
+
+    /// The side tables of the parameter prologues name what the walk
+    /// reached in one: each body, initialization and read of an argument.
+    fn prologue_tables(&self) -> Result<(), CompilerFailure> {
+        let tree = self.typed_ast;
+        if tree.parameter_default_prologues.len() != self.prologue_bodies.len()
+            || tree.parameter_initializations.len() != self.prologue_statements.len()
+            || tree.parameter_inputs.len() != self.prologue_inputs.len()
+        {
+            return Err(invalid(
+                "a parameter prologue's side table names nothing of a prologue of the tree",
+            ));
         }
         Ok(())
     }
@@ -2060,16 +2368,33 @@ impl<'t> Validator<'t> {
         for param in params {
             self.declare(&param.name.name)?;
         }
+        // A defaulted parameter's closure opens with the parameters'
+        // initializations, but for a nested function's placeholder, which
+        // runs nothing.
+        let defaulted = params.iter().any(|param| param.default.is_some())
+            && !self.typed_ast.placeholder_closures.contains(&id);
         let block = match body {
+            ClosureBody::Expr(_) if defaulted => {
+                return Err(invalid("a defaulted parameter's function runs no prologue"));
+            }
             ClosureBody::Expr(value) => return self.expression(*value, Some(id)),
             ClosureBody::Block(block) => *block,
         };
+        if defaulted
+            && !self
+                .typed_ast
+                .parameter_default_prologues
+                .contains_key(&block)
+        {
+            return Err(invalid("a defaulted parameter's function runs no prologue"));
+        }
         if !matches!(
             self.typed_ast.try_stmt(block).map_err(arena)?.kind,
             TypedStmtKind::Block(_)
         ) {
             return Err(invalid("a closure's body is no block"));
         }
+        self.body_of = Some(params);
         self.statement(block, None)
     }
 
@@ -2771,6 +3096,48 @@ impl<'t> Validator<'t> {
             .get(&(iface.clone(), MethodKey::from(member.key())))
             .ok_or_else(|| invalid("a method call names no method of the global scope"))
     }
+}
+
+/// The parameters `params` of a function or a closure, as the lowering
+/// writes them (`parameters`, INT-037): none boxed (the capture pass's); a
+/// rest parameter last, of an array, neither optional nor defaulted; an
+/// optional one's slot holding `undefined` (or `unknown`); a default only `undefined`'s,
+/// of an optional parameter, which its function's prologue replaces.
+fn parameters(params: &[TypedParam]) -> Result<(), CompilerFailure> {
+    let last = params.len().saturating_sub(1);
+    for (index, param) in params.iter().enumerate() {
+        // (An optional or defaulted rest parameter holds no `undefined`
+        // in its array: the checks below find it.)
+        let rest_fits = !param.rest || (index == last && param.ty.rest_element().is_some());
+        // An optional slot may hold `undefined` (`unknown` takes it in:
+        // `unknown | undefined` is it). Not `parameters::holds_undefined`,
+        // which asks whether the slot less `undefined` is another type.
+        let holds_undefined = !param.optional
+            || matches!(param.ty.peel(), Type::Undefined | Type::Unknown)
+            || matches!(param.ty.peel(), Type::Union(members) if members.contains(&Type::Undefined));
+        let default_fits = match &param.default {
+            None => true,
+            Some(default) => {
+                param.optional && *default == submilli_front_end::DefaultValue::Undefined
+            }
+        };
+        if param.boxed || !rest_fits || !holds_undefined || !default_fits {
+            return Err(invalid("a parameter the lowering does not write"));
+        }
+    }
+    Ok(())
+}
+
+/// How many of the fixed parameters `params` a call may leave out: the
+/// optional ones at the end, before a rest parameter (a function type's
+/// `optional`).
+fn omittable_count(params: &[TypedParam]) -> usize {
+    params
+        .iter()
+        .rev()
+        .skip_while(|param| param.rest)
+        .take_while(|param| param.optional)
+        .count()
 }
 
 /// Whether `predicate`, of a function of `params` parameters that returns

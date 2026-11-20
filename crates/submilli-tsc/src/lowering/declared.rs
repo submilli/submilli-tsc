@@ -83,6 +83,8 @@ pub(super) struct Library<'l> {
     enum_values: FxHashMap<TypeEntry<'l>, FxHashMap<&'l str, EnumValue>>,
     /// The types of the scope by mangled name, once one is asked for.
     types_by_mangled: Option<FxHashMap<&'l str, (&'l TypeSymbol, &'l str)>>,
+    /// The values of the scope by mangled name, built on first use.
+    values_by_mangled: Option<FxHashMap<&'l str, &'l ValueSymbol>>,
     /// The types the script declares (`declarations`, INT-016), read as
     /// the entries of the script's package.
     script: Option<&'l ScriptTypes>,
@@ -124,6 +126,7 @@ impl<'l> Library<'l> {
             enum_values: FxHashMap::default(),
             parameters_named: FxHashMap::default(),
             types_by_mangled: None,
+            values_by_mangled: None,
             script: None,
         }
     }
@@ -194,6 +197,25 @@ impl<'l> Library<'l> {
                     index
                         .entry(symbol.mangled_name.as_str())
                         .or_insert((symbol, entry.package));
+                }
+            }
+            index
+        });
+        by_mangled.get(mangled.as_str()).copied()
+    }
+
+    /// The value of the global scope whose mangled name is `mangled` (a
+    /// parameter's `DefaultValue::GlobalConst` names one, INT-037). The
+    /// index is built once, from every entry of the scope; of two
+    /// declarations of one mangled name the first in the scope's order is
+    /// kept.
+    pub(super) fn value_by_mangled(&mut self, mangled: &MangledName) -> Option<&'l ValueSymbol> {
+        let scope = self.scope;
+        let by_mangled = self.values_by_mangled.get_or_insert_with(|| {
+            let mut index: FxHashMap<&'l str, &'l ValueSymbol> = FxHashMap::default();
+            for entry in scope.entries().values() {
+                if let Symbol::Value(symbol) = entry.symbol {
+                    index.entry(symbol.mangled_name.as_str()).or_insert(symbol);
                 }
             }
             index
@@ -730,6 +752,9 @@ impl ParameterFacts {
             packs_rest: self.rest == RestParameter::Packed,
             type_arguments,
             predicate,
+            defaults_to_array: params.last().is_some_and(|param| {
+                param.default == Some(submilli_front_end::DefaultValue::EmptyArray)
+            }),
         }
     }
 

@@ -334,6 +334,74 @@ fn nested_sole_left_operand(k: usize) -> String {
     )
 }
 
+/// A default below `k` additions (INT-037): the function's body, the
+/// parameter's initialization, its choice and the default, `k + 4` levels
+/// to the default's root.
+fn nested_default(k: usize) -> String {
+    format!(
+        "// result: 7\nfunction f(x: number = {}7{}): number {{\n  return x;\n}}\nfunction main(): number {{\n  return f();\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+/// A function's body below its parameters' initialization (INT-037): the
+/// block that holds both, then the body's, the `return`, `k` additions and
+/// the literal, `k + 4` levels.
+fn nested_under_prologue(k: usize) -> String {
+    format!(
+        "// result: 7\nfunction f(x: number = 1): number {{\n  return {}7{};\n}}\nfunction main(): number {{\n  return f();\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+/// A closure's parameters' initialization, its closure called below `k`
+/// additions (INT-037): the call, the closure, the block of the
+/// initialization and the body, the assignment, its choice, the test and
+/// the argument's read, `k + 9` levels, past its returned value.
+fn nested_closure_prologue(k: usize) -> String {
+    nested_in(
+        "function main(): number",
+        k,
+        "((a: number = 7): number => a)()",
+        "7",
+    )
+}
+
+/// A closure's expression body below its parameters' initialization, its
+/// `k` additions in the body (INT-037): the call, the closure, the block
+/// of the initialization and the body, the `return` and its value.
+fn nested_closure_body_after_prologue(k: usize) -> String {
+    format!(
+        "// result: 7\nfunction main(): number {{\n  return ((a: number = 7): number => {}a{})();\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+/// A call that leaves out an optional argument below `k` additions
+/// (INT-037): the call and the `undefined` it passes.
+fn nested_omitted_argument(k: usize) -> String {
+    nested_in(
+        "function g(a?: number): number {\n  return 7;\n}\nfunction main(): number",
+        k,
+        "g()",
+        "7",
+    )
+}
+
+/// A call of the script's function of a rest parameter below `k`
+/// additions (INT-037): the call, its packed array and the argument.
+fn nested_script_rest(k: usize) -> String {
+    nested_in(
+        "function g(...xs: number[]): number {\n  return xs[0];\n}\nfunction main(): number",
+        k,
+        "g(7)",
+        "7",
+    )
+}
+
 /// A limit: its name, a script of size `k`, the largest size within it, and
 /// what one size more gives.
 type Limit<'a> = (&'a str, fn(usize) -> String, usize, &'a str);
@@ -1229,7 +1297,7 @@ const TYPE_DEPTH: &str = "Limit: type nesting exceeds the compiler limit of 512 
 
 #[test]
 fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
-    let limits: [Limit<'_>; 88] = [
+    let limits: [Limit<'_>; 94] = [
         ("typed height, left-deep", left_chain, 1022, TYPED_HEIGHT),
         (
             "typed height, right-nested",
@@ -1629,6 +1697,42 @@ fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
             "typed height, a narrowed field's compound assignment",
             nested_narrowed_compound,
             1016,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a default",
+            nested_default,
+            1020,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a body under a prologue",
+            nested_under_prologue,
+            1020,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a closure's parameter initialization",
+            nested_closure_prologue,
+            1015,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a closure's body after its parameter initialization",
+            nested_closure_body_after_prologue,
+            1016,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, an omitted argument",
+            nested_omitted_argument,
+            1020,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a script's rest parameter's argument",
+            nested_script_rest,
+            1019,
             TYPED_HEIGHT,
         ),
         (

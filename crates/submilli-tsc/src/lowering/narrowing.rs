@@ -81,6 +81,18 @@ impl Lowerer<'_, '_> {
             return Err(self.refuse_kind(node));
         };
         match facts.declared {
+            // A defaulted parameter's slot holds `undefined` for an argument
+            // left out, which its default replaced before the body ran: a
+            // read is of the checker's type (`parameters`), the plain read
+            // where that is the slot's.
+            Some(declared)
+                if declared == facts.ty
+                    && facts
+                        .symbol
+                        .is_some_and(|symbol| self.defaulted_parameters.contains(&symbol)) =>
+            {
+                Ok(Some(facts.ty))
+            }
             Some(declared) if declared == facts.ty => Ok(None),
             Some(_) => Ok(Some(facts.ty)),
             // A name of no variable (a nested function, a function

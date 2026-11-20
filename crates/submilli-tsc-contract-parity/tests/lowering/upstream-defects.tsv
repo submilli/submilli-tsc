@@ -55,3 +55,8 @@ limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too dee
 321_template_of_a_template_literal_type.ts	SUB-2378	codegen	typechecker rejects `+` for TemplateLiteral
 334_compound_write_of_a_built_in_expando.ts	SUB-2357	throws	TypeError: Cannot set property 'extra' of a built-in value	(nothing)
 366_object_assign_onto_an_array.ts	SUB-2391	throws	TypeError: Object.assign cannot add named properties to an array	(nothing)
+382_fixed_function_at_a_rest_type.ts	SUB-1828	result	1	1\n2\n3\n
+383_omitted_argument_through_a_function_type.ts	SUB-2115	result	1	1\n2\n3\n
+384_nested_function_parameter_in_a_closure.ts	SUB-2396	load	type mismatch: expected (ref null $type), found (ref $type)
+385_rest_closure_at_an_optional_type.ts	SUB-2115	throws	TypeError: Cannot read property of null or undefined	1\n
+386_fixed_function_in_a_dispatched_rest_field.ts	SUB-1828	throws	TypeError: type mismatch: expected (arg0: number, ...arg1: number[]) => number, got function	(nothing)

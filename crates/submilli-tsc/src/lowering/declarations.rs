@@ -762,6 +762,14 @@ fn type_declarations(ast: &Ast, root: Node) -> Vec<(Node, Option<Node>)> {
             pending.push((statement, Some(block)));
         }
     };
+    // A function's parameters, popped in the order of the source before
+    // what was pushed ahead of them (its body).
+    let push_parameters =
+        |pending: &mut Vec<(Node, Option<Node>)>, function: Node, scope: Option<Node>| {
+            for parameter in function.parameters(ast).iter().rev() {
+                pending.push((parameter, scope));
+            }
+        };
     while let Some((node, scope)) = pending.pop() {
         match node.kind(ast) {
             SyntaxKind::InterfaceDeclaration
@@ -774,14 +782,15 @@ fn type_declarations(ast: &Ast, root: Node) -> Vec<(Node, Option<Node>)> {
                 let parent = node.parent(ast);
                 if parent == root || parent.kind(ast) == SyntaxKind::Block {
                     push_block(&mut pending, node.body(ast));
+                    push_parameters(&mut pending, node, scope);
                 }
             }
             // A closure's body: a block, or an arrow function's
-            // expression, which holds its closures' blocks. Its
-            // parameters are left out: a default is refused with the
-            // closure (INT-037).
+            // expression, which holds its closures' blocks; before it, its
+            // parameters' defaults, which hold closures too (INT-037).
             SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression => {
                 pending.push((node.body(ast), scope));
+                push_parameters(&mut pending, node, scope);
             }
             SyntaxKind::Block => push_block(&mut pending, node),
             SyntaxKind::SwitchStatement => {
@@ -1000,9 +1009,13 @@ fn functions_run_early(
                 && !reached.contains_key(&function)
             {
                 reached.insert(function, (index, statement));
-                // Its body runs where it is named.
+                // Its body runs where it is named, after its parameters'
+                // defaults (I-127, INT-037).
                 if let Some(body) = present(function.body(ast)) {
                     pending.push(body);
+                }
+                for parameter in function.parameters(ast).iter() {
+                    pending.push(parameter);
                 }
             }
             node.for_each_child(ast, |child| {

@@ -759,6 +759,7 @@ impl Lowerer<'_, '_> {
                 packs_rest: false,
                 type_arguments: 0,
                 predicate: false,
+                defaults_to_array: false,
             });
         self.push_expr(
             TypedExprKind::MethodCall {

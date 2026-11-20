@@ -1066,7 +1066,7 @@ impl<'l> Lowerer<'l, '_> {
 
 /// Whether `ty` names a type parameter. Iterative: a type is as deep as
 /// the type limits allow.
-fn names_type_parameter(ty: &Type) -> bool {
+pub(super) fn names_type_parameter(ty: &Type) -> bool {
     let mut pending = vec![ty];
     while let Some(ty) = pending.pop() {
         if matches!(ty, Type::TypeVar(_) | Type::GenericParam { .. }) {

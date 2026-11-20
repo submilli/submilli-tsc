@@ -35,8 +35,9 @@ use std::rc::Rc;
 
 use submilli_front_end::type_size::check;
 use submilli_front_end::typed_ast::{GenericArgument, Intrinsic, TypedArrayElement, TypedExprKind};
+use submilli_front_end::types::{EnumValue, LiteralF64};
 use submilli_front_end::{
-    DefaultValue, ExprId, MangledName, Member, MemberKey, MethodSig, Param, Type, TypeKind,
+    DefaultValue, ExprId, Ident, MangledName, Member, MemberKey, MethodSig, Param, Type, TypeKind,
     TypePredicate, TypeSymbol, ValueKind, ValueSymbol, mangle,
 };
 
@@ -353,9 +354,8 @@ impl<'l> Lowerer<'l, '_> {
     /// (an immediately called function, `f()()`, `fs[0]()`): a
     /// `CallClosure` of its value, where that is of a plain function
     /// type; the callee first, then the arguments, as JavaScript runs
-    /// them. (JavaScript passes an element's receiver as `this`, which no
-    /// closure reads until INT-039.) A function type whose calls bind
-    /// arguments (an optional or a rest parameter) is INT-037's.
+    /// them, bound to its parameters (INT-037). (JavaScript passes an
+    /// element's receiver as `this`, which no closure reads until INT-039.)
     fn lower_function_value_call(
         &mut self,
         node: Node,
@@ -366,17 +366,16 @@ impl<'l> Lowerer<'l, '_> {
         // A callee the checker typed through its error recovery (a
         // placeholder, INT-026) has no value to call.
         covered_view(&value_ty)?;
-        let arguments = node.arguments(ast);
-        let params = match self.read_type(callee, value_ty)? {
+        let (params, optional, has_rest) = match self.read_type(callee, value_ty)? {
             Type::Function {
                 generics,
                 params,
-                optional: 0,
-                has_rest: false,
+                optional,
+                has_rest,
                 ..
             // (A defence, the type parameters: the lowering writes no
             // generic function type until INT-038.)
-            } if generics.names.is_empty() && params.len() == arguments.len() => params,
+            } if generics.names.is_empty() => (params, optional, has_rest),
             // (A call of a value of type `never` is the pin's error,
             // TS2349.)
             _ => {
@@ -391,10 +390,7 @@ impl<'l> Lowerer<'l, '_> {
         if !node.type_arguments(ast).is_empty() {
             return Err(self.refuse_kind(node));
         }
-        let mut args = Vec::with_capacity(params.len());
-        for argument in arguments.iter() {
-            args.push(self.lower_expression(argument)?.0);
-        }
+        let args = self.bind_by_function_type(node, &params, optional, has_rest, None)?;
         let ty = self.recorded_type(node)?;
         Ok((
             TypedExprKind::CallClosure {
@@ -943,7 +939,7 @@ impl<'l> Lowerer<'l, '_> {
                 // A defence: the pin rejects a call of another arity
                 // (TS2554).
                 if arguments.is_empty() || arguments.len() > 3 {
-                    return Err(self.refuse_kind(node));
+                    return Err(self.refuse_arity(node));
                 }
                 let mut args = Vec::with_capacity(arguments.len());
                 for argument in arguments.iter() {
@@ -973,23 +969,26 @@ impl<'l> Lowerer<'l, '_> {
         mangled: MangledName,
         signature: &Rc<GenericSignature>,
     ) -> Step<(TypedExprKind, Type)> {
-        let ast = self.ast;
-        let arguments = node.arguments(ast);
-        // A defence: the pin rejects a call of another arity (TS2554).
-        if arguments.len() != signature.params.len() {
-            return Err(self.refuse_kind(node));
-        }
-        // The arguments first: one that reads a declaration refused
-        // elsewhere is that error's, and the type argument inferred from
-        // it no second one.
-        let mut args = Vec::new();
-        for (argument, param) in arguments.iter().zip(&signature.params) {
-            let (expr, _) = self.lower_expression(argument)?;
-            args.push(GenericArgument {
+        // The arguments first, bound to the parameters (INT-037): one that
+        // reads a declaration refused elsewhere is that error's, and the
+        // type argument inferred from it no second one. A rest parameter's
+        // array is of its declared elements (upstream's `pack_rest_tail` of
+        // a generic call), boxed as its own slot is.
+        let bound = self.bind_by_function_type(
+            node,
+            &signature.params,
+            signature.optional,
+            signature.has_rest,
+            None,
+        )?;
+        let args = bound
+            .into_iter()
+            .zip(&signature.params)
+            .map(|(expr, param)| GenericArgument {
                 expr,
                 is_generic: param.lowers_to_erased_slot(),
-            });
-        }
+            })
+            .collect();
         let resolved = self.resolved_signature(node);
         let type_args = self.call_type_arguments(node, resolved, signature.type_parameters)?;
         let ty = self.recorded_type(node)?;
@@ -1232,8 +1231,6 @@ impl<'l> Lowerer<'l, '_> {
         facts: &ParameterFacts,
         held: Option<&HeldArguments<'_>>,
     ) -> Step<Vec<ExprId>> {
-        let ast = self.ast;
-        let arguments = node.arguments(ast);
         let fixed = facts.fixed;
         let rest_element = match facts.rest {
             RestParameter::None => None,
@@ -1256,6 +1253,37 @@ impl<'l> Lowerer<'l, '_> {
                 return Err(self.refuse(node, &construct));
             }
         };
+        self.bind_packing(
+            node,
+            params,
+            facts,
+            held.map(|held| held.temps),
+            rest_element,
+        )
+    }
+
+    /// [`Self::bind_arguments`] of a call whose rest parameter, if it has
+    /// one, packs elements of the type `rest_element`; `held` the
+    /// temporaries of its written arguments, where they are held.
+    fn bind_packing(
+        &mut self,
+        node: Node,
+        params: &[Param],
+        facts: &ParameterFacts,
+        held: Option<&[super::dispatch::Temporary]>,
+        rest_element: Option<Type>,
+    ) -> Step<Vec<ExprId>> {
+        let ast = self.ast;
+        let arguments = node.arguments(ast);
+        let fixed = facts.fixed;
+        // A spread argument passes as many arguments as its value holds,
+        // which no count of the written ones tells: INT-044's.
+        if let Some(spread) = arguments
+            .iter()
+            .find(|argument| argument.kind(ast) == SyntaxKind::SpreadElement)
+        {
+            return Err(self.refuse_syntax(spread, "a spread argument"));
+        }
         // A defence: the pin rejects a call of another arity (TS2554,
         // TS2555). A dispatched call (held arguments) passes what the
         // union's signature takes, which may be more than a group's method
@@ -1267,7 +1295,7 @@ impl<'l> Lowerer<'l, '_> {
             _ => written,
         };
         if count < facts.required || (rest_element.is_none() && count > fixed) {
-            return Err(self.refuse_kind(node));
+            return Err(self.refuse_arity(node));
         }
         let mut args = Vec::with_capacity(count);
         for (index, argument) in arguments.iter().enumerate().take(count) {
@@ -1278,7 +1306,7 @@ impl<'l> Lowerer<'l, '_> {
             }
             let lowered = match held {
                 // A held argument is read from its temporary.
-                Some(held) => self.read_held(argument, held.temps.get(index)),
+                Some(held) => self.read_held(argument, held.get(index)),
                 None => self.lower_expression(argument).map(|(id, _)| id),
             };
             if packed {
@@ -1320,6 +1348,59 @@ impl<'l> Lowerer<'l, '_> {
             args.push(array);
         }
         Ok(args)
+    }
+
+    /// The arguments of the call `node` of a function of the type of the
+    /// parameters `params`, the last `optional` of its fixed ones
+    /// omittable and the last a rest parameter where `has_rest` says (the
+    /// script's function, a closure, a function value): bound as a call of
+    /// such a declaration is ([`Self::bind_arguments`]; upstream's
+    /// `bind_param_call_args` of a closure's type).
+    /// The rest parameter's elements are of the type's own element type;
+    /// `held` the temporaries of the written arguments, where they are
+    /// held (a dispatched call, INT-030).
+    pub(super) fn bind_by_function_type(
+        &mut self,
+        node: Node,
+        params: &[Type],
+        optional: usize,
+        has_rest: bool,
+        held: Option<&[super::dispatch::Temporary]>,
+    ) -> Step<Vec<ExprId>> {
+        let declared = function_type_parameters(params, optional, has_rest);
+        let facts = ParameterFacts::of(&declared);
+        let rest_element = match facts.rest {
+            RestParameter::None => None,
+            RestParameter::Packed => declared
+                .last()
+                .and_then(|rest| rest.ty.rest_element())
+                .cloned(),
+            // A rest parameter typed through an alias of an array (`(...xs:
+            // A) => number`, `type A = number[]`), which upstream's
+            // `rest_element` does not peel: INT-044's, as a function's own
+            // rest parameter of that type is.
+            RestParameter::Unpacked => {
+                let rest = declared
+                    .last()
+                    .map(|rest| rest.ty.to_string())
+                    .unwrap_or_default();
+                let construct = format!("a call that packs its arguments into `{rest}`");
+                return Err(self.refuse(node, &construct));
+            }
+        };
+        self.bind_packing(node, &declared, &facts, held, rest_element)
+    }
+
+    /// The stop of the call `node`, of an arity the pin rejects: its error
+    /// is at the call's excess arguments or its callee (TS2554, TS2555),
+    /// and covers the call whatever else is in it (I-160); hidden by a
+    /// suppression directive, the call is refused.
+    fn refuse_arity(&mut self, node: Node) -> Stop {
+        match self.span(node) {
+            Ok(span) if self.covering().is_within(span) => Stop::Covered,
+            Ok(_) => self.refuse_kind(node),
+            Err(stop) => stop,
+        }
     }
 
     /// The read of the temporary `temp` that holds the written argument
@@ -1368,8 +1449,9 @@ impl<'l> Lowerer<'l, '_> {
     /// `synthesize_default_arg`): its default, a literal of the literal's
     /// own type, or `undefined` for a parameter of no default that is
     /// optional or accepts `void` (`undefined_when_omitted`,
-    /// `ParameterFacts`). A default that is an array, an object, an enum
-    /// member or a global is outside the subset (INT-037).
+    /// `ParameterFacts`); an empty array or object, the member of an enum
+    /// or the value of a constant of the global scope (INT-037), each
+    /// spliced at each call, as JavaScript evaluates a default.
     fn default_argument(
         &mut self,
         node: Node,
@@ -1389,20 +1471,146 @@ impl<'l> Lowerer<'l, '_> {
             Some(DefaultValue::Undefined) => (TypedExprKind::Undefined, Type::Undefined),
             None if undefined_when_omitted => (TypedExprKind::Undefined, Type::Undefined),
             Some(
-                DefaultValue::EmptyArray
+                default @ (DefaultValue::EmptyArray
                 | DefaultValue::EmptyObject
                 | DefaultValue::GlobalConst(_)
-                | DefaultValue::EnumVariant { .. },
-            ) => {
-                let construct = format!(
-                    "a call that leaves out the argument `{}`",
-                    shortened(&param.name)
-                );
-                return Err(self.refuse(node, &construct));
-            }
+                | DefaultValue::EnumVariant { .. }),
+            ) => match self.declared_default(node, param, default)? {
+                Some(spliced) => spliced,
+                None => {
+                    let construct = format!(
+                        "a call that leaves out the argument `{}`",
+                        shortened(&param.name)
+                    );
+                    return Err(self.refuse(node, &construct));
+                }
+            },
             // A defence: the pin rejects a call that leaves out a required
             // argument (TS2554), checked above.
             None => return Err(self.refuse_kind(node)),
+        })
+    }
+
+    /// The value of the default `default` of `param` that is no literal:
+    /// `[]` of the parameter's array type, `{}` (the empty object type,
+    /// which the parameter's object type takes, as a written `{}` is), the
+    /// member of an enum, at the parameter's enum type, or the constant of
+    /// the global scope that the default names, at its declared type.
+    /// `None` where the declaration's default does not fit its parameter
+    /// (upstream checks it where it builds the declaration), or names a
+    /// type parameter, which no caller's tree names (INT-038).
+    fn declared_default(
+        &mut self,
+        node: Node,
+        param: &Param,
+        default: &DefaultValue,
+    ) -> Step<Option<(TypedExprKind, Type)>> {
+        if super::interfaces::names_type_parameter(&param.ty) {
+            return Ok(None);
+        }
+        Ok(match default {
+            DefaultValue::EmptyArray => match &param.ty {
+                Type::Array(element) => Some((
+                    TypedExprKind::ArrayLiteral {
+                        elements: Vec::new(),
+                        element_ty: (**element).clone(),
+                    },
+                    param.ty.clone(),
+                )),
+                _ => None,
+            },
+            // (Of an object type, which `{}` is a value of where its fields
+            // are optional; upstream checks the declaration so.)
+            DefaultValue::EmptyObject => {
+                matches!(param.ty.peel(), Type::Object { .. }).then(|| {
+                    (
+                        TypedExprKind::ObjectLiteral {
+                            members: Vec::new(),
+                            fields: Vec::new(),
+                        },
+                        Type::empty_object(),
+                    )
+                })
+            }
+            DefaultValue::EnumVariant {
+                enum_mangled,
+                variant,
+                value,
+            } => {
+                let of_enum = matches!(param.ty.peel(),
+                    Type::NumberEnum { mangled, .. } | Type::StringEnum { mangled, .. }
+                        if mangled == enum_mangled);
+                let declared = self
+                    .library
+                    .type_by_mangled(enum_mangled)
+                    .and_then(|(entry, _)| self.library.enum_value(entry, variant));
+                let expected = match value {
+                    submilli_front_end::EnumVariantValue::Number(number) => {
+                        EnumValue::Number(LiteralF64(*number))
+                    }
+                    submilli_front_end::EnumVariantValue::String(text) => {
+                        EnumValue::String(text.clone())
+                    }
+                };
+                if !of_enum || declared.as_ref() != Some(&expected) {
+                    return Ok(None);
+                }
+                self.externals
+                    .enum_members
+                    .insert((enum_mangled.clone(), variant.clone()), expected);
+                let variant = Ident {
+                    name: variant.clone(),
+                    span: self.span(node)?,
+                };
+                let kind = match value {
+                    submilli_front_end::EnumVariantValue::Number(number) => {
+                        TypedExprKind::NumberEnumMember {
+                            enum_mangled: enum_mangled.clone(),
+                            variant,
+                            value: *number,
+                        }
+                    }
+                    submilli_front_end::EnumVariantValue::String(text) => {
+                        TypedExprKind::StringEnumMember {
+                            enum_mangled: enum_mangled.clone(),
+                            variant,
+                            value: text.clone(),
+                        }
+                    }
+                };
+                Some((kind, param.ty.clone()))
+            }
+            DefaultValue::GlobalConst(mangled) => {
+                let declared =
+                    self.library
+                        .value_by_mangled(mangled)
+                        .and_then(|value| match &value.kind {
+                            // A constant of the parameter's own type.
+                            ValueKind::Const { ty, .. }
+                                if ty.without_aliases() == param.ty.without_aliases() =>
+                            {
+                                Some((value, ty))
+                            }
+                            _ => None,
+                        });
+                let Some((value, ty)) = declared else {
+                    return Ok(None);
+                };
+                self.externals.values.insert(value.mangled_name.clone());
+                let name = Ident {
+                    name: value.name.clone(),
+                    span: self.span(node)?,
+                };
+                Some((
+                    TypedExprKind::GlobalRef {
+                        mangled: value.mangled_name.clone(),
+                        name,
+                    },
+                    ty.clone(),
+                ))
+            }
+            // Literals are spliced by `default_argument`.
+            _ => None,
         })
     }
 
@@ -1435,6 +1643,31 @@ impl<'l> Lowerer<'l, '_> {
         self.leave();
         pushed
     }
+}
+
+/// The parameters of a function type, as a declaration of them (none
+/// named): of `params`, the last `optional` of the fixed ones optional and
+/// the last one a rest parameter where `has_rest` says.
+pub(super) fn function_type_parameters(
+    params: &[Type],
+    optional: usize,
+    has_rest: bool,
+) -> Vec<Param> {
+    let fixed = params.len().saturating_sub(usize::from(has_rest));
+    let first_optional = fixed.saturating_sub(optional);
+    params
+        .iter()
+        .enumerate()
+        .map(|(index, ty)| Param {
+            name: String::new(),
+            ty: ty.clone(),
+            // (A rest parameter's flag is read by nothing: the facts pack
+            // it.)
+            optional: index >= first_optional,
+            rest: index >= fixed,
+            default: None,
+        })
+        .collect()
 }
 
 /// A function of a package, or the constructor of one of its classes, as

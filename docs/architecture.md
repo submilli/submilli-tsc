@@ -123,6 +123,14 @@ types cast to the checker's union signature, a value of a type
 parameter viewed through its bound, then a `CallClosure`; a union with an
 interface's call signature through `Object`'s call signature on the
 value; INT-042, D-301),
+`parameters` (optional, defaulted and rest parameters of the script's
+functions, closures and nested functions: each a slot of its declared
+type with `undefined` where a call may leave it out, a defaulted one's
+default run before the body in the parameters' initializations
+(`parameter_default_prologues`, `parameter_inputs`,
+`parameter_initializations`), its reads at the checker's type; the calls'
+binding of arguments is `calls`' `bind_arguments`, `bind_by_function_type`;
+INT-037, D-305),
 `keyed` (elements by keys and receivers only the run time decides: a key
 of a string type by the number its name is, an element of a union by the
 way its values read one (a group's intersection through its indexed

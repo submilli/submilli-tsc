@@ -1676,15 +1676,13 @@ fixes an entry removes it in the same change. IDs are never reused.
   read in another clause of the `switch`; a closure's read, as O-119
   does for a captured `let`), as the top level's early reads are
   (`statement_reading_early`).
-- The same review found the late-enum walk's other gap (round 6): a
-  function's parameter defaults run when it is called, and
-  `functions_run_early` walks only a reached function's body, so once a
-  default that calls another function lowers (`function h(x: number =
-  g()): number`, `const v = h();` before `enum E`, `g` reading `E.A`),
-  `g`'s read would be the member's value where TypeScript reads
-  `undefined`. Today a default that is not a literal is refused (a
-  `Parameter`, INT-037 since D-280). Fix: walk a reached function's parameters'
-  initializers with its body.
+- Defaults: done by INT-037 (D-305). A function's parameters' defaults
+  run where it is called, so the walk of the functions run before an enum
+  (`functions_run_early`) takes a reached function's parameters with its
+  body: `function h(x: number = g()): number`, `const v = h();` before
+  `enum E`, `g` reading `E.A`, is refused at `E.A` as a body's read is.
+  Test: `crates/submilli-tsc/tests/lowering_parameters.rs`
+  (`a_defaults_call_of_a_function_that_reads_an_enum_early_is_refused`).
 - Closures: done by INT-021 (D-281). A nested function of the enum's block
   that reads the enum is created after the enum's declaration, as after
   a local's, and a use of its name before then is `not-lowered` ("a use
@@ -1697,8 +1695,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   `crates/submilli-tsc/tests/lowering_closures.rs`
   (`an_enum_read_by_a_closure_created_before_its_declaration`); parity
   `351_types_declared_in_closures.ts`.
-- Owner of the rest: INT-022 (`switch`) and INT-037 (defaults) (D-227, D-280; was INT-006; picked up when they lower `switch` or
-  defaults).
+- Owner of the rest: INT-022 (`switch`) (D-227, D-280; was INT-006; picked up when it lowers `switch`).
 
 ## I-129 — Upstream note: an interface whose base is an alias of a function type fails in codegen
 
@@ -2184,21 +2181,6 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Upstream issue: SUB-1834 (already filed upstream, Backlog). Records: row
   `in-typed-array` (§12); parity script `tests/lowering/246_in_uint8array.ts`,
   in the ledger.
-
-## I-160 — An erroneous excess argument adds an STC0025
-
-- Program: `function g(): number { return 1; } function f(): number {
-  return g(nope); }` (found by INT-030's review, round 6, 2026-11-16; the
-  code path, `bind_arguments`'s arity defence with no held arguments, is
-  the review base's).
-- Observed: "Cannot find name 'nope'.", "Expected 0 arguments, but got
-  1." and "this compiler cannot lower a `CallExpression` …".
-- Expected: the checker's two errors alone (INT-026: a program with
-  errors gets no error of the lowering's own); `a(1) + missing` gives
-  none, so the extra error appears only where the excess argument is
-  itself erroneous.
-- Owner: INT-037 (argument binding; D-280, was INT-021), which covers the arity defence's
-  place for a call the pin rejects (TS2554): no refusal of its own there.
 
 ## I-161 — Upstream note: a property written by name onto a built-in array throws
 
@@ -3255,3 +3237,105 @@ INT-030.
   value, which a namespace binding has none of. `kit.fnc(1)` lowers.
 - Owner: INT-039 (members named through a value, with I-041's
   `(g(), Math).floor(1.5)`).
+
+## I-219 — Upstream note: a function of fixed parameters held at a rest parameter's function type gets the packed array
+
+- Program: `type A = (x: number, y?: number) => number; type B = (x:
+  number, ...ys: number[]) => number; const a: A = (x, y) => (y ===
+  undefined ? x : x + y); const h: B = a; h(1, 2, 3); h(1);`, and the
+  same call through `f(1, 2, 3)` of an `f: A | B` holding `a` (found by
+  INT-037, 2026-11-19, through upstream's back end at `00c48549`; our
+  tree is the conversion's `AssignLocal`/`Cast` and a `CallClosure` of the
+  type's arguments, the rest packed into an `ArrayLiteral`, as the
+  contract binds a call of a rest parameter's function type, §2.6).
+- JavaScript: `3` and `1`: `a` gets its arguments one by one, `y` is `2`
+  and `undefined`.
+- The back end: the call passes the packed array as `a`'s `y` (`[2, 3]`,
+  then `[]`), so `x + y` is a string concatenation: the script's checks 1
+  to 3 fail.
+- Proposed fix (a runtime change): an adapter where a function of fixed
+  parameters converts to a function type with a rest parameter, which
+  spreads the packed array into the fixed parameters (upstream's own
+  checker rejects the conversion today, §1.4, for the same reason).
+- Also (INT-037's review, round 3): a dispatched field of a union of such
+  function types (`v.f(1)` of a `{ f: (x, y?) => number } | { f: (x,
+  ...r: number[]) => number }` holding the first): its cast to the
+  union's signature throws `TypeError: type mismatch: expected (arg0:
+  number, ...arg1: number[]) => number, got function` (JavaScript `0`).
+- Upstream issue: SUB-1828 (Backlog), which names the adapter. Records:
+  row `fixed-function-at-rest-type` (§12); parity scripts
+  `tests/lowering/382_fixed_function_at_a_rest_type.ts` and
+  `386_fixed_function_in_a_dispatched_rest_field.ts`, in the ledger.
+
+## I-220 — A read of an annotated parameter of a context-sensitive closure has no declared type recorded
+
+- Program: `const f: (x: number, i?: number) => number = (x: number, i = 5):
+  number => x + i;` (found by INT-037's probes and its behavior review,
+  round 1, 2026-11-19); so too `apply((x: number, i = 5): number => x +
+  i)` to a script function `apply(f: (x: number, i?: number) => number)`,
+  `xs.forEach((x, i: number) => { … i … })`, `xs.filter((x: number, i =
+  0): boolean => x > i)`: a closure checked against a contextual
+  signature with an annotated parameter beside one that is not (a
+  context-sensitive closure; a default makes one so).
+- TypeScript: accepted; JavaScript runs it (`f(1)` is `6`).
+- Ours: STC0025 "the narrowing of `x`", with the note "the type checker
+  recorded no declared type for `x` here": the read's record is taken
+  while the annotated parameter's links hold no resolved type yet
+  (`typed_facts::recorded_reference` finds the links, `resolved_type`
+  nil; a debug of the copy, 2026-11-19). The base has it with no
+  construct of INT-037's (`(x, i: number) => …`). A closure whose
+  parameters are all annotated, or that has no contextual signature,
+  lowers.
+- Fix: find which check of the closure's body records the read before the
+  parameter's type is resolved (the context-sensitive pass of the
+  contextual signature) and record the declared type there: a recording
+  point, an intervention of D-230's kind, in the checker.
+- Owner: INT-046 (new, after INT-037: a checker recording point the
+  lowering's closures need, D-305).
+
+## I-221 — Upstream note: a call through a function type passes `undefined` for an omitted argument
+
+- Program: `function g(f: (v?: string) => number): number { return f(); }
+  g(Number);` and `const s: (v?: unknown) => string = String; s();`
+  (found by INT-037's behavior review, round 1, 2026-11-19, through
+  upstream's back end at `00c48549`; our tree is a `CallClosure` of
+  `[undefined]`, the written arguments, none, in `authored_arguments`, as
+  the contract binds a call, §2.6).
+- JavaScript: `0` and `""` (`Number()` and `String()`; with `undefined`
+  passed they are `NaN` and `"undefined"`).
+- The back end: `NaN` and `"undefined"`: the constructor's closure gets
+  `undefined`, and its argument metadata (`OmittedNumber`,
+  `OmittedString`) applies only to an absent argument.
+- Proposed fix (a runtime change): a call through a function type passes
+  the written arguments alone, as calls through an interface do (the
+  authored arguments the tree keeps).
+- Also (INT-037's review, round 3): a closure of a rest parameter held at
+  a function type of an optional one, `const h: (x: number, y?: number)
+  => number = (x, ...r) => r.length; h(1)`: JavaScript `0`, the back end
+  `TypeError: Cannot read property of null or undefined` (the `undefined`
+  where the rest array should be); through a union `A | B` of the two
+  types `1`. Passing the written arguments alone fixes both.
+- Upstream issue: SUB-2115 (Backlog). Records: row
+  `omitted-argument-through-a-function-type` (§12); parity scripts
+  `tests/lowering/383_omitted_argument_through_a_function_type.ts` and
+  `385_rest_closure_at_an_optional_type.ts`, in the ledger.
+
+## I-222 — Upstream note: a nested function's narrowed parameter read in an inner closure gives a module that does not load
+
+- Program: `function main(): number { function union(x: number | string):
+  number { const h = (): number => (typeof x === "string" ? 6 : x); return
+  h(); } return union("a"); }`, and a nested function's defaulted or
+  optional parameter read so (found by INT-037's behavior review, round 1,
+  2026-11-19, through upstream's back end at `00c48549`; the base form,
+  the union, is INT-021's).
+- JavaScript: `6`.
+- The back end: `type mismatch: expected (ref null $type), found (ref
+  $type)`; the same body as a top-level function, as a `const` arrow
+  function, or reading a local copy runs.
+- Proposed fix (a runtime change): a narrowed read of a nested function's
+  parameter captured by an inner closure compiles as one of a `const`
+  arrow function's parameter does.
+- Upstream issue: SUB-2396 (filed 2026-11-19). Records: row
+  `nested-function-narrowed-capture` (§12); parity script
+  `tests/lowering/384_nested_function_parameter_in_a_closure.ts`, in the
+  ledger.

@@ -1860,12 +1860,13 @@ fn kit_extremes() -> Vec<(String, ValueSymbol)> {
     vec![
         // Long texts and types, which a refusal quotes shortened: a
         // function of a long name whose parameter of a long name has a
-        // default no call splices (INT-037).
+        // default that does not fit it, `[]` of a number, which no call
+        // splices (upstream checks it where it builds a declaration).
         function(
             &"g".repeat(300),
             vec![Param::with_default(
                 "p".repeat(300),
-                array_of(Type::Number),
+                Type::Number,
                 DefaultValue::EmptyArray,
             )],
             Type::Number,
@@ -2376,11 +2377,6 @@ fn a_callers_interface_is_dispatched_through_its_vtable() {
 #[test]
 fn each_declaration_beside_the_lowering_is_refused_at_its_call() {
     for (statement, needle, construct) in [
-        (
-            "const n = kit.list();",
-            "kit.list()",
-            "a call that leaves out the argument `xs`",
-        ),
         (
             "const n = kit.tool.maybe?.();",
             "kit.tool.maybe?.()",

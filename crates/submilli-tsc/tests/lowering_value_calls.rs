@@ -87,6 +87,14 @@ fn render(typed_ast: &TypedAst, id: ExprId) -> String {
         TypedExprKind::BigInt(value) => format!("{value}n"),
         TypedExprKind::String(value) => format!("{value:?}"),
         TypedExprKind::Undefined => "undefined".to_string(),
+        TypedExprKind::ArrayLiteral { elements, .. } => format!(
+            "[{}]",
+            elements
+                .iter()
+                .map(|element| child(element.expr_id()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
         TypedExprKind::Cast {
             value, target_ty, ..
         } => format!("({} as {target_ty})", child(*value)),
@@ -315,42 +323,30 @@ fn a_field_of_a_union_of_function_types_is_called_through_its_signature() {
 }
 
 #[test]
-fn a_union_whose_signature_binds_arguments_or_is_generic_is_refused() {
-    // An optional parameter left out is INT-037's, as a function value's.
-    let source = "function g(f: ((x?: number) => number) | ((x?: number) => string)): number | string {\n  return f();\n}\n";
-    assert_eq!(
-        located(source),
-        [(
-            "f()".to_string(),
-            not_lowered(
-                "a call of a value of type `((x?: number | undefined) => number) | ((x?: number | undefined) => string)`"
-            )
-        )]
-    );
-    // So through `Object`'s call signature: `String`'s optional value left
-    // out.
-    let source =
-        "function g(f: StringConstructor | ((s?: string) => string)): string {\n  return f();\n}\n";
-    assert_eq!(
-        located(source),
-        [(
-            "f()".to_string(),
-            not_lowered(
-                "a call of a value of type `StringConstructor | ((s?: string | undefined) => string)`"
-            )
-        )]
-    );
-    // A rest parameter is bound as INT-037 binds it.
-    let source = "function g(f: ((...xs: number[]) => number) | ((...xs: number[]) => string)): string {\n  return String(f(1));\n}\n";
-    assert_eq!(
-        located(source),
-        [(
-            "f(1)".to_string(),
-            not_lowered(
-                "a call of a value of type `((...xs: number[]) => number) | ((...xs: number[]) => string)`"
-            )
-        )]
-    );
+fn a_union_whose_signature_binds_arguments_binds_them_and_a_generic_one_is_refused() {
+    // An optional parameter left out is `undefined`, a rest parameter's
+    // arguments are packed (INT-037), through the union's signature and
+    // through `Object`'s call signature (`String`'s optional value).
+    for (source, call, form) in [
+        (
+            "function g(f: ((x?: number) => number) | ((x?: number) => string)): number | string {\n  return f();\n}\n",
+            "f()",
+            "call (f as (arg0?: number) => number | string)(undefined): number | string",
+        ),
+        (
+            "function g(f: StringConstructor | ((s?: string) => string)): string {\n  return f();\n}\n",
+            "f()",
+            "f.submilli:prelude#Object#<call>(undefined): string",
+        ),
+        (
+            "function g(f: ((...xs: number[]) => number) | ((...xs: number[]) => string)): string {\n  return String(f(1));\n}\n",
+            "f(1)",
+            "call (f as (...arg0: number[]) => number | string)([1]): number | string",
+        ),
+    ] {
+        assert_eq!(located(source), [], "{source}");
+        assert_eq!(form_at(source, call), form, "{source}");
+    }
     // A union of generic functions has a generic signature: refused at its
     // type, as any generic function type is (INT-038); a package's value
     // of one is refused at its call (`lowering_generic_calls.rs`).

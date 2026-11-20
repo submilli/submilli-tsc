@@ -527,6 +527,12 @@ impl Lowerer<'_, '_> {
                 (TypedExprKind::Boolean(value), self.recorded_type(node)?)
             }
             SyntaxKind::NullKeyword => (TypedExprKind::Null, self.recorded_type(node)?),
+            // A spread argument of a call or a `new` (an array literal's
+            // spreads are its own, `literals`): INT-044's, upstream's
+            // `call_spread_values` and `tuple_call_spread_sources`.
+            SyntaxKind::SpreadElement => {
+                return Err(self.refuse_syntax(node, "a spread argument"));
+            }
             // A template without substitutions is its text (INT-020).
             SyntaxKind::NoSubstitutionTemplateLiteral => {
                 let value = literal_text(node.text(ast));
@@ -1126,25 +1132,19 @@ impl Lowerer<'_, '_> {
             (Binding::Local(..) | Binding::Global(..), Some(held)) => held,
             _ => self.recorded_type(callee)?,
         };
-        // A call of a function value whose type has an optional or a rest
-        // parameter binds its arguments as a call into the global scope
-        // does (omitted ones, the rest's array): INT-037's. The callee's
-        // type is the one TypeScript reads it as (an alias's label is the
-        // function type it names).
+        // The callee's type is the one TypeScript reads it as (an alias's
+        // label is the function type it names); its parameters bind the
+        // arguments (INT-037: an omitted one `undefined`, the rest's
+        // packed into its array).
         let Type::Function {
             params,
-            optional: 0,
-            has_rest: false,
+            optional,
+            has_rest,
             ..
         } = self.read_type(callee, callee_ty)?
         else {
             return Err(self.refuse_kind(node));
         };
-        let arguments = node.arguments(ast);
-        // A defence: the pin rejects a call of another arity (TS2554).
-        if arguments.len() != params.len() {
-            return Err(self.refuse_kind(node));
-        }
         // A value's read is the callee of a `CallClosure`; a function is
         // named by the `Call`.
         let callee = match binding {
@@ -1154,10 +1154,7 @@ impl Lowerer<'_, '_> {
                 Callee::Value(self.lower_expression(callee)?.0)
             }
         };
-        let mut args = Vec::with_capacity(params.len());
-        for argument in arguments.iter() {
-            args.push(self.lower_expression(argument)?.0);
-        }
+        let args = self.bind_by_function_type(node, &params, optional, has_rest, None)?;
         let result_ty = self.recorded_type(node)?;
         let kind = match callee {
             Callee::Function(mangled) => TypedExprKind::Call {

@@ -841,32 +841,51 @@ fn a_call_of_any_expression_of_a_function_type_calls_its_value() {
             .iter()
             .all(|(_, e)| !matches!(e.kind, TypedExprKind::CallClosure { .. }))
     );
-    // A function type whose calls bind their arguments is INT-037's: an
-    // optional or a rest parameter, and arguments that are spread.
-    for (source, ty) in [
+    // A function type whose calls bind their arguments (INT-037): an
+    // omitted optional argument is `undefined`, the rest's are packed.
+    for (source, args) in [
         (
             "function make(): (a?: number) => number { return make(); }\nfunction main(): number { return make()(); }",
-            "(a?: number | undefined) => number",
+            "undefined",
         ),
         (
             "function make(): (a?: number) => number { return make(); }\nfunction main(): number { return make()(1); }",
-            "(a?: number | undefined) => number",
+            "1",
         ),
         (
             "function make(): (...a: number[]) => number { return make(); }\nfunction main(): number { return make()(1); }",
-            "(...a: number[]) => number",
-        ),
-        (
-            "function make(): (a: number, b: number) => number { return make(); }\nfunction main(): number { const p: [number, number] = [1, 2]; return make()(...p); }",
-            "(a: number, b: number) => number",
+            "[1]",
         ),
     ] {
-        assert_eq!(
-            messages(source),
-            [not_lowered(&format!("a call of a value of type `{ty}`"))],
-            "{source}"
-        );
+        let typed_ast = lowered(source);
+        let arguments: Vec<String> = expressions(&typed_ast)
+            .iter()
+            .filter_map(|(_, e)| match &e.kind {
+                TypedExprKind::CallClosure { args, .. } => Some(
+                    args.iter()
+                        .map(|arg| match &typed_ast.try_expr(*arg).unwrap().kind {
+                            TypedExprKind::Undefined => "undefined".to_string(),
+                            TypedExprKind::Number(n) => n.to_string(),
+                            TypedExprKind::ArrayLiteral { elements, .. } => {
+                                format!("[{}]", elements.len())
+                            }
+                            other => format!("{other:?}"),
+                        })
+                        .collect::<Vec<_>>()
+                        .join(","),
+                ),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(arguments, [args], "{source}");
     }
+    // Arguments that are spread are INT-044's.
+    let source = "function make(): (a: number, b: number) => number { return make(); }\nfunction main(): number { const p: [number, number] = [1, 2]; return make()(...p); }";
+    assert_eq!(
+        messages(source),
+        [not_lowered("a spread argument")],
+        "{source}"
+    );
     // A callee that is a call that matched no signature is a placeholder,
     // which has no value to call: the pin's error alone.
     assert_eq!(
@@ -981,27 +1000,28 @@ fn each_form_of_closure_the_lowering_does_not_take_is_refused_at_it() {
             "function main(): number { function id<T>(x: T): T { return x; } return id(1); }",
             vec![not_lowered("a generic nested function")],
         ),
-        // A parameter that is no required name (INT-037; a pattern
-        // INT-022, `this` INT-039), each one of a function.
-        (
-            "function main(): number { const f = (x: number, y?: number, ...zs: number[]): number => x; return f(1); }",
-            vec![not_lowered("a `Parameter`")],
-        ),
+        // A parameter that is no name (a pattern INT-022, `this` INT-039),
+        // each one of a function; a rest parameter of a tuple's type
+        // (INT-044). (Optional, defaulted and rest parameters lower since
+        // INT-037, `tests/lowering_parameters.rs`.)
         (
             "function main(): number { const f = (x = 1): number => x; function g({ a }: { a: number }): number { return a; } return f() + g({ a: 1 }); }",
-            vec![not_lowered("a `Parameter`"), not_lowered("a `Parameter`")],
+            vec![not_lowered("a `Parameter`")],
         ),
         (
             "type O = { v: number };\nfunction main(): number { const f = function (this: O, x: number): number { return x; }; return 0; }",
             vec![not_lowered("a `Parameter`")],
         ),
-        // A function's own type that is more than its signature: a
-        // parameter a call may leave out, a property. (A type guard's
-        // and an assertion's have their predicate, INT-036.)
         (
-            "function main(): number { const f = (x: void): number => 1; return f(); }",
-            vec![not_lowered("the type `(x: void) => number`")],
+            "function main(): number { const f = (...xs: [number, string]): number => 1; return f(1, \"a\"); }",
+            vec![not_lowered(
+                "a rest parameter of the type `[number, string]`",
+            )],
         ),
+        // A function's own type that is more than its signature: a
+        // property. (A type guard's and an assertion's have their
+        // predicate, INT-036; a `void` parameter a call may leave out
+        // lowers, INT-037.)
         (
             "function main(): number { function f(): number { return 1; } f.extra = 2; return f(); }",
             vec![not_lowered("the type `{ (): number; extra: number; }`")],
@@ -1108,7 +1128,7 @@ fn a_closure_in_a_program_with_errors_adds_no_error_of_the_lowerings() {
     // header's refusal and each statement's, no read's; and in a nested
     // function of it, likewise.
     let found = messages(
-        "function g<T>(a: T, b: T, c: (t: T) => T): T { return a; }\nfunction main(): number { g(\"\", 3, (x, y?: number) => { for (;;) {} }); return 0; }",
+        "function g<T>(a: T, b: T, c: (t: T) => T): T { return a; }\nfunction main(): number { g(\"\", 3, (x, { y } = { y: 1 }) => { for (;;) {} }); return 0; }",
     );
     assert_eq!(
         found,
@@ -2236,18 +2256,18 @@ fn each_refusal_of_closures_is_at_the_construct_it_names() {
             "f",
             "a use of `f` before `x`, which it needs, is declared",
         ),
-        // A call of a value whose type binds arguments: the call.
+        // A spread argument of a call of a value: the spread (INT-044).
         (
-            "function main(fs: ((a?: number) => number)[]): number { return fs[0](); }".to_string(),
-            "fs[0]()",
-            "a call of a value of type `(a?: number | undefined) => number`",
+            "function main(fs: ((...a: number[]) => number)[], xs: number[]): number { return fs[0](...xs); }".to_string(),
+            "...xs",
+            "a spread argument",
         ),
         // A closure whose own type is more than its signature: the whole
         // closure.
         (
-            "function main(): number { const g = (x: void): number => 1; return 1; }".to_string(),
-            "(x: void): number => 1",
-            "the type `(x: void) => number`",
+            "function main(): number { const g = (): number => 1; g.x = 1; return 1; }".to_string(),
+            "(): number => 1",
+            "the type `{ (): number; x: number; }`",
         ),
         // The search of a closure argument of a failed call: a generic
         // closure, whole.
@@ -2269,8 +2289,8 @@ fn each_refusal_of_closures_is_at_the_construct_it_names() {
             "an `AsteriskToken`",
         ),
         (
-            covered("const k = (b?: number) => 1;"),
-            "b?: number",
+            covered("const k = ({ b }: { b: number }) => 1;"),
+            "{ b }: { b: number }",
             "a `Parameter`",
         ),
     ] {
@@ -2293,7 +2313,7 @@ fn what_stands_for_a_variable_read_ahead_is_at_its_declarator() {
         (u64::from(span.start), u64::from(span.end))
     };
     // A local: its `let`'s placeholder value.
-    let source = "function main(): number { function f(): number { return g; } let g = 1, h = (x?: number): number => 1; return f(); }";
+    let source = "function main(): number { function f(): number { return g; } let g = 1, h = ({ x }: { x: number }): number => 1; return f(); }";
     let (typed_ast, _) = typecheck_to_typed_ast(source, FILE);
     let values: Vec<(u64, u64)> = body_of(&typed_ast, "main")
         .iter()
@@ -2306,7 +2326,7 @@ fn what_stands_for_a_variable_read_ahead_is_at_its_declarator() {
         .collect();
     assert_eq!(values, [span_of(source, "g = 1")]);
     // A global: its assignment's.
-    let source = "const f = (): number => g; let g = 1, h = (x?: number): number => 1; function main(): number { return f(); }";
+    let source = "const f = (): number => g; let g = 1, h = ({ x }: { x: number }): number => 1; function main(): number { return f(); }";
     let (typed_ast, _) = typecheck_to_typed_ast(source, FILE);
     let values: Vec<(u64, u64)> = typed_ast
         .top_level_statements
@@ -2339,7 +2359,7 @@ fn closures_and_variables_read_ahead_stand_in_the_order_of_their_declarations() 
     );
     // The closures a refused statement's declarators release.
     let (typed_ast, _) = typecheck_to_typed_ast(
-        "function main(): number { function f(): number { return a; } function g(): number { return b; } let a = 1, b = 2, c = (x?: number): number => 1; return f() + g(); }",
+        "function main(): number { function f(): number { return a; } function g(): number { return b; } let a = 1, b = 2, c = ({ x }: { x: number }): number => 1; return f() + g(); }",
         FILE,
     );
     let assigned: Vec<String> = shapes(&typed_ast, "main")
@@ -2349,7 +2369,7 @@ fn closures_and_variables_read_ahead_stand_in_the_order_of_their_declarations() 
     assert_eq!(assigned, ["f = body", "g = body"]);
     // The globals read ahead of a refused statement.
     let (typed_ast, _) = typecheck_to_typed_ast(
-        "const f = (): number => g + k; let g = 1, k = 2, h = (x?: number): number => 1; function main(): number { return f(); }",
+        "const f = (): number => g + k; let g = 1, k = 2, h = ({ x }: { x: number }): number => 1; function main(): number { return f(); }",
         FILE,
     );
     let globals: Vec<&str> = typed_ast

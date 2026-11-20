@@ -1,0 +1,418 @@
+//! Parameters a call may leave out or pass many arguments to (INT-037,
+//! D-305): the optional (`x?: T`), defaulted (`x = e`) and rest
+//! (`...xs: T[]`) parameters of the script's functions, closures and
+//! nested functions, as upstream's front end writes them
+//! (`docs/runtime-contract.md` §2.6).
+//!
+//! - A parameter's slot is the type TypeScript declares it with, and
+//!   `undefined` too where a call may leave it out (an optional or a
+//!   defaulted one, upstream's `widen_optional`): a call passes
+//!   `undefined` for an argument it leaves out (`calls`). Its
+//!   `TypedParam` is `optional` then, and a defaulted one's `default` is
+//!   `DefaultValue::Undefined` (upstream's `signatures`), so the default
+//!   runs in the callee, at each call, as JavaScript runs it. A rest
+//!   parameter is the array a call packs its arguments into.
+//! - A function with a defaulted parameter runs its parameters'
+//!   initialization before its body (upstream's `param_defaults`): one
+//!   `AssignLocal` a parameter, in order, each in
+//!   `parameter_initializations`; a defaulted one's value is
+//!   `input === undefined ? default : input` (the input cast to the slot
+//!   less `undefined`), any other one's its input, and each input is a
+//!   read of the argument the call passed (`parameter_inputs`). The body
+//!   is then the block of the initializations followed by the body
+//!   (`parameter_default_prologues`, their count). A default is lowered
+//!   where it runs, after the parameters before it: a read of one is the
+//!   checker's, at its type there.
+//! - A read of a defaulted parameter has the type TypeScript gives it,
+//!   which holds no `undefined` once the default ran (`x: number = 1`
+//!   reads as `number`): its slot's value viewed as that type, the
+//!   `Narrowed` a narrowed read is (`narrowing`).
+//!
+//! A parameter that is no name (a pattern, INT-022), `this` (INT-039), or
+//! a rest parameter of a type that is no array (a tuple's or a type
+//! parameter's, INT-044) is refused where it is.
+
+use submilli_front_end::typed_ast::{TypedExprKind, TypedParam, TypedStmtKind};
+use submilli_front_end::{BinOp, DefaultValue, ExprId, Ident, StmtId, Type};
+
+use super::script::{Lowerer, Step, Stop, present};
+use super::structures::without_undefined;
+use crate::ast::Ast;
+use crate::prelude::{Node, SymbolId, SyntaxKind};
+
+/// A parameter of a function the lowering takes, before its function's
+/// body: its node, symbol and types.
+#[derive(Clone)]
+pub(super) struct Parameter {
+    pub(super) node: Node,
+    pub(super) symbol: SymbolId,
+    /// The type TypeScript declares it with, lowered: the checker's type
+    /// of its symbol, which its reads have before any narrowing.
+    pub(super) declared: Type,
+    /// The type its slot holds: `declared`, with `undefined` for a
+    /// parameter a call may leave out.
+    pub(super) slot: Type,
+    /// The type a defaulted parameter holds once its default ran: the slot
+    /// less `undefined`, or the slot where the default may be `undefined`
+    /// itself and the declared type holds it (the checker's
+    /// `removeOptionalityFromDeclaredType`, TypeScript's initial type of
+    /// the parameter's reads); the slot for any other parameter.
+    pub(super) initialized: Type,
+    pub(super) form: Form,
+}
+
+/// What a parameter's syntax makes of it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Form {
+    Required,
+    /// Marked `?`.
+    Optional,
+    /// With an initializer, the default (`?` and an initializer together
+    /// are the pin's error, TS1015: the default runs).
+    Defaulted(Node),
+    /// Marked `...`.
+    Rest,
+}
+
+impl Form {
+    /// Whether a call may leave the argument out, so that the slot holds
+    /// `undefined` too (upstream's `ParamDecl::is_omittable`).
+    pub(super) fn is_omittable(self) -> bool {
+        matches!(self, Form::Optional | Form::Defaulted(_))
+    }
+}
+
+/// The form of `parameter`, where it is a name the lowering takes: no
+/// pattern, modifier or `this`.
+pub(super) fn parameter_form(ast: &Ast, parameter: Node) -> Option<Form> {
+    let name = parameter.name(ast);
+    let lowerable = name.kind(ast) == SyntaxKind::Identifier
+        // A defence: a parameter property is the pin's error outside a
+        // constructor (TS2369).
+        && parameter.modifiers(ast).nodes(ast).is_empty()
+        && name.text(ast) != "this";
+    if !lowerable {
+        return None;
+    }
+    Some(if parameter.dot_dot_dot_token(ast).is_some() {
+        Form::Rest
+    } else if let Some(initializer) = present(parameter.initializer(ast)) {
+        Form::Defaulted(initializer)
+    } else if parameter.question_token(ast).is_some() {
+        Form::Optional
+    } else {
+        Form::Required
+    })
+}
+
+/// How many of the fixed parameters of the forms `forms` a call may leave
+/// out: the omittable ones at the end, before a rest parameter (upstream's
+/// `optional_parameter_count`, the function type's `optional`).
+pub(super) fn omittable_count(forms: &[Form]) -> usize {
+    forms
+        .iter()
+        .rev()
+        .skip_while(|form| **form == Form::Rest)
+        .take_while(|form| form.is_omittable())
+        .count()
+}
+
+/// Whether the last of the forms `forms` is a rest parameter.
+pub(super) fn has_rest(forms: &[Form]) -> bool {
+    forms.last() == Some(&Form::Rest)
+}
+
+impl Lowerer<'_, '_> {
+    /// The parameter `parameter` of a function the lowering takes, the
+    /// function's last where `last` says, with its types, refused where its
+    /// form is outside the subset.
+    pub(super) fn lower_parameter_header(
+        &mut self,
+        parameter: Node,
+        last: bool,
+    ) -> Step<Parameter> {
+        let ast = self.ast;
+        let Some(form) = parameter_form(ast, parameter) else {
+            return Err(self.refuse_syntax_kind(parameter));
+        };
+        // A parameter of no `?` that TypeScript reads as optional all the
+        // same (`isOptionalParameter`): an unannotated one of a function
+        // called where it is written, past the call's arguments.
+        let form = if form == Form::Required && self.checker.is_optional_parameter(parameter) {
+            Form::Optional
+        } else {
+            form
+        };
+        // A rest parameter before another (TS1014) or with an initializer
+        // (TS1186, which JavaScript rejects too) is the pin's error, at it:
+        // refused under it, so covered.
+        if form == Form::Rest && (!last || parameter.initializer(ast).is_some()) {
+            return Err(self.refuse_kind(parameter));
+        }
+        let symbol = self.checker.get_symbol_of_declaration(parameter);
+        let declared_id = self.checker.get_type_of_symbol(symbol);
+        let declared =
+            self.lower_annotated_type_at(declared_id, parameter, present(parameter.type_(ast)))?;
+        // The callee of a rest parameter sees the array a call packs
+        // (upstream's `rest_element`): one of a tuple's type is the fixed
+        // parameters TypeScript reads it as, one of a type parameter's
+        // the arguments the call's type argument says (INT-044).
+        if form == Form::Rest && declared.rest_element().is_none() {
+            let text = self.type_text(declared_id);
+            let construct = format!("a rest parameter of the type `{text}`");
+            return Err(self.refuse(parameter, &construct));
+        }
+        let slot =
+            submilli_front_end::ObjectField::widen_optional(form.is_omittable(), declared.clone());
+        let initialized = match form {
+            Form::Defaulted(_) => {
+                // (The question reads the type the check cached for the
+                // default, `checkExpressionCached`: no instantiation, so no
+                // `begin_query`.)
+                let initial = self
+                    .checker
+                    .remove_optionality_from_declared_type(declared_id, parameter);
+                if initial == declared_id && holds_undefined(&declared) {
+                    slot.clone()
+                } else {
+                    without_undefined(slot.clone())
+                }
+            }
+            Form::Required | Form::Optional | Form::Rest => slot.clone(),
+        };
+        Ok(Parameter {
+            node: parameter,
+            symbol,
+            declared,
+            slot,
+            initialized,
+            form,
+        })
+    }
+
+    /// Binds `params` as locals of the current scope, each at its slot's
+    /// type, and gives their `TypedParam`s: a defaulted one's reads are
+    /// viewed as the checker's type (`narrowing`).
+    pub(super) fn bind_parameters(&mut self, params: &[Parameter]) -> Step<Vec<TypedParam>> {
+        let ast = self.ast;
+        let mut typed = Vec::with_capacity(params.len());
+        for param in params {
+            let name = self.ident(param.node.name(ast))?;
+            // As written, before the slot's `undefined` (upstream's
+            // `authored_parameter_types`).
+            self.keep_authored_parameter_type(name.span, param.declared.clone());
+            // A structural slot's shape is the back end's representation of
+            // its values.
+            self.collect_shapes(&param.slot);
+            self.bind_local(param.symbol, param.slot.clone());
+            if matches!(param.form, Form::Defaulted(_)) {
+                self.defaulted_parameters.insert(param.symbol);
+            }
+            typed.push(typed_param(name, param));
+        }
+        Ok(typed)
+    }
+
+    /// The initializations of `params` (bound) that run before the body
+    /// `body` of their function: none where no parameter is defaulted;
+    /// else one a parameter, in order, each a level below `body`'s
+    /// wrapping block, at whose level the walk is.
+    pub(super) fn lower_parameter_prologue(&mut self, params: &[Parameter]) -> Step<Vec<StmtId>> {
+        if !params
+            .iter()
+            .any(|param| matches!(param.form, Form::Defaulted(_)))
+        {
+            return Ok(Vec::new());
+        }
+        let mut prologue = Vec::with_capacity(params.len());
+        for param in params {
+            // The assignment is a level below the block.
+            let statement =
+                self.below(param.node, 1, |lowerer| lowerer.initialize_parameter(param))?;
+            self.keep_parameter_initialization(statement);
+            prologue.push(statement);
+        }
+        Ok(prologue)
+    }
+
+    /// The `AssignLocal` that initializes `param`, at the current level,
+    /// its value a level below: from its default where the argument is
+    /// `undefined`, else from the argument.
+    fn initialize_parameter(&mut self, param: &Parameter) -> Step<StmtId> {
+        let ast = self.ast;
+        let ident = self.ident(param.node.name(ast))?;
+        let span = ident.span;
+        let value = self.below(param.node, 1, |lowerer| match param.form {
+            Form::Defaulted(initializer) => lowerer.default_value(param, &ident, initializer),
+            Form::Required | Form::Optional | Form::Rest => {
+                lowerer.parameter_input(&ident, &param.slot)
+            }
+        })?;
+        self.push_stmt(
+            TypedStmtKind::AssignLocal {
+                ident,
+                target_ty: param.slot.clone(),
+                value,
+                boxed: false,
+                narrowed_shadow_ty: None,
+            },
+            span,
+        )
+    }
+
+    /// `input === undefined ? default : input`, the input cast to the
+    /// slot less `undefined` (upstream's `lower_parameter_default`), of the
+    /// type the parameter holds once its default ran (`initialized`), at
+    /// the current level, its parts below: the default is the checker's
+    /// expression, which TypeScript holds to the parameter's type
+    /// (TS2322).
+    fn default_value(
+        &mut self,
+        param: &Parameter,
+        ident: &Ident,
+        initializer: Node,
+    ) -> Step<ExprId> {
+        let span = ident.span;
+        let present_ty = without_undefined(param.slot.clone());
+        let cond = self.choice_part(
+            param,
+            ident,
+            |lowerer| lowerer.push_expr(TypedExprKind::Undefined, span, Type::Undefined),
+            |input, undefined| {
+                let kind = TypedExprKind::Binary {
+                    op: BinOp::Eq,
+                    lhs: input,
+                    rhs: undefined,
+                };
+                (kind, Type::Boolean)
+            },
+        )?;
+        // A default the checker rejected for the parameter's type (TS2322,
+        // at the name) is a placeholder (INT-026).
+        let (then_, _) = if self.is_rejected_value(param.node, initializer)? {
+            self.rejected_placeholder(initializer)?
+        } else {
+            self.lower_default(initializer)?
+        };
+        // A slot of `undefined` alone holds no other value (upstream's
+        // form for a target of `never`).
+        let else_ = if present_ty == Type::Undefined {
+            self.below(param.node, 1, |lowerer| {
+                lowerer.push_expr(TypedExprKind::Undefined, span, Type::Undefined)
+            })?
+        } else {
+            self.choice_part(
+                param,
+                ident,
+                |_| Ok(()),
+                |input, ()| {
+                    let kind = TypedExprKind::Cast {
+                        value: input,
+                        target_ty: present_ty.clone(),
+                        check: None,
+                    };
+                    (kind, present_ty.clone())
+                },
+            )?
+        };
+        self.push_expr(
+            TypedExprKind::Ternary { cond, then_, else_ },
+            span,
+            param.initialized.clone(),
+        )
+    }
+
+    /// The default `initializer`: its expression, or, where the lowering
+    /// refuses a construct in it (reported), the placeholder that takes its
+    /// place, as a statement's does, so that the function stays one of the
+    /// tree and its calls name it; what the walk kept is taken back.
+    fn lower_default(&mut self, initializer: Node) -> Step<(ExprId, Type)> {
+        let mark = self.kept_mark();
+        match self.lower_expression(initializer) {
+            Err(Stop::Refused) => {
+                self.discard_since(mark);
+                self.expression_placeholder(initializer)
+            }
+            lowered => lowered,
+        }
+    }
+
+    /// A part of the choice that initializes `param` (the test, the
+    /// argument where it is present), a level below the choice, which
+    /// `part` builds from the read of the argument a level below the part
+    /// and what `beside` pushes there.
+    fn choice_part<B>(
+        &mut self,
+        param: &Parameter,
+        ident: &Ident,
+        beside: impl FnOnce(&mut Self) -> Step<B>,
+        part: impl FnOnce(ExprId, B) -> (TypedExprKind, Type),
+    ) -> Step<ExprId> {
+        self.below(param.node, 1, |lowerer| {
+            let (input, besides) = lowerer.below(param.node, 1, |lowerer| {
+                let input = lowerer.parameter_input(ident, &param.slot)?;
+                Ok((input, beside(lowerer)?))
+            })?;
+            let (kind, ty) = part(input, besides);
+            lowerer.push_expr(kind, ident.span, ty)
+        })
+    }
+
+    /// A read of the argument a call passed for the parameter `ident`,
+    /// before the parameter is initialized (`parameter_inputs`).
+    fn parameter_input(&mut self, ident: &Ident, slot: &Type) -> Step<ExprId> {
+        let input = self.push_expr(
+            TypedExprKind::LocalRef {
+                ident: ident.clone(),
+                boxed: false,
+            },
+            ident.span,
+            slot.clone(),
+        )?;
+        self.keep_parameter_input(input);
+        Ok(input)
+    }
+
+    /// The body `body` after the initializations `prologue` of its
+    /// function's parameters: itself where there are none, else the block
+    /// of both, whose first statements `parameter_default_prologues`
+    /// counts.
+    pub(super) fn wrap_in_prologue(
+        &mut self,
+        prologue: Vec<StmtId>,
+        body: StmtId,
+        at: Node,
+    ) -> Step<StmtId> {
+        if prologue.is_empty() {
+            return Ok(body);
+        }
+        let count = prologue.len();
+        let mut statements = prologue;
+        statements.push(body);
+        let span = self.span(at)?;
+        let wrapped = self.push_stmt(TypedStmtKind::Block(statements), span)?;
+        self.keep_parameter_prologue(wrapped, count);
+        Ok(wrapped)
+    }
+}
+
+/// Whether `ty` is a union that holds `undefined` (named by an alias too),
+/// so that the slot less `undefined` is another type: the member that
+/// `structures::without_undefined` removes, which no alias labels (the
+/// checker's `undefined` has none). (`undefined` alone and `unknown` are
+/// their own slot less `undefined`: `without_undefined` leaves them.)
+fn holds_undefined(ty: &Type) -> bool {
+    matches!(ty.peel(), Type::Union(members) if members.contains(&Type::Undefined))
+}
+
+/// The `TypedParam` of `param`, named `name`.
+pub(super) fn typed_param(name: Ident, param: &Parameter) -> TypedParam {
+    TypedParam {
+        name,
+        optional: param.form.is_omittable(),
+        ty: param.slot.clone(),
+        boxed: false,
+        rest: param.form == Form::Rest,
+        default: matches!(param.form, Form::Defaulted(_)).then_some(DefaultValue::Undefined),
+    }
+}

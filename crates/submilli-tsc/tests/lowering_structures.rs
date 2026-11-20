@@ -1326,22 +1326,15 @@ fn a_dispatch_reads_the_scripts_interface_by_name_and_calls_its_function_propert
 
 #[test]
 fn what_int_030_leaves_of_members_is_refused_for_its_owner() {
-    // A field's function of an optional or a type parameter binds its
-    // arguments as INT-037 does; a write of the script's interface's
-    // method is INT-039's (D-246).
-    let cases = [
-        (
-            "function f(o: { g: (n?: number) => number }): number { return o.g(); }\n\
-             function main(): number { return 0; }",
-            "a call of the property `g` of type `(n?: number | undefined) => number`",
-        ),
-        (
-            "interface I { m(): number }\n\
+    // A write of the script's interface's method is INT-039's (D-246). (A
+    // field's function of an optional or a rest parameter binds its
+    // arguments since INT-037, `tests/lowering_parameters.rs`.)
+    let cases = [(
+        "interface I { m(): number }\n\
              function one(): number { return 1; }\n\
              function main(): number { const i: I = { m: one }; i.m = one; return 0; }",
-            "the write of `i.m`",
-        ),
-    ];
+        "the write of `i.m`",
+    )];
     for (source, construct) in cases {
         assert_eq!(messages(source), [not_lowered(construct)], "{source}");
     }

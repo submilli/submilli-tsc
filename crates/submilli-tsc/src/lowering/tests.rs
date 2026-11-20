@@ -1857,11 +1857,24 @@ fn externals() -> Externals {
             packs_rest,
             type_arguments: 0,
             predicate: false,
+            defaults_to_array: false,
         }]
         .into()
     };
     let mut externals = Externals::default();
     externals.values.insert(prelude("console"));
+    // A function whose parameter defaults to `[]` (INT-037).
+    externals.functions.insert(
+        prelude("listed"),
+        [Arity {
+            params: 1,
+            packs_rest: false,
+            type_arguments: 0,
+            predicate: false,
+            defaults_to_array: true,
+        }]
+        .into(),
+    );
     externals
         .functions
         .insert(prelude("parseInt"), taking(2, false));
@@ -1873,6 +1886,7 @@ fn externals() -> Externals {
             packs_rest: false,
             type_arguments,
             predicate,
+            defaults_to_array: false,
         }]
         .into()
     };
@@ -3133,12 +3147,72 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
         }),
         "an array literal is no packed rest argument of a call"
     );
+    // A function whose last parameter defaults to `[]` takes the array a
+    // call that leaves it out splices, and no other (INT-037).
+    let listed = |t: &mut TypedAst, args: Vec<ExprId>| {
+        expr(
+            t,
+            TypedExprKind::Call {
+                mangled: prelude("listed"),
+                args,
+                type_predicate: None,
+            },
+            Type::Number,
+        )
+    };
+    assert_eq!(
+        defect_of(|t| {
+            let array = rest_array(t, Vec::new());
+            t.record_authored_arguments(span(), Vec::new());
+            listed(t, vec![array])
+        }),
+        "valid"
+    );
+    assert_eq!(
+        defect_of(|t| {
+            let array = rest_array(t, Vec::new());
+            let other = number(t);
+            t.record_authored_arguments(span(), vec![TypedArrayElement::Value(other)]);
+            listed(t, vec![array])
+        }),
+        "an array literal is no packed rest argument of a call"
+    );
+    assert_eq!(
+        defect_of(|t| {
+            let array = rest_array(t, Vec::new());
+            listed(t, vec![array])
+        }),
+        "valid"
+    );
     // An array literal the call's author wrote is an argument like any
-    // (INT-019).
+    // (INT-019), one with a spread too: no packed rest argument.
     assert_eq!(
         defect_of(|t| {
             let text = string(t);
             let array = rest_array(t, Vec::new());
+            parse_int(t, vec![text, array])
+        }),
+        "valid"
+    );
+    assert_eq!(
+        defect_of(|t| {
+            let text = string(t);
+            let one = number(t);
+            let array = expr(
+                t,
+                TypedExprKind::ArrayLiteral {
+                    elements: vec![TypedArrayElement::Spread(one)],
+                    element_ty: Type::Unknown,
+                },
+                Type::Array(Box::new(Type::Unknown)),
+            );
+            t.record_authored_arguments(
+                span(),
+                vec![
+                    TypedArrayElement::Value(text),
+                    TypedArrayElement::Value(array),
+                ],
+            );
             parse_int(t, vec![text, array])
         }),
         "valid"
@@ -3160,6 +3234,7 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
             packs_rest: true,
             type_arguments: 0,
             predicate: false,
+            defaults_to_array: false,
         }]
         .into(),
     );
@@ -3201,6 +3276,7 @@ fn each_defect_of_a_node_of_the_global_scope_is_found() {
             packs_rest: true,
             type_arguments: 0,
             predicate: false,
+            defaults_to_array: false,
         });
     for (args, defect) in [
         (2, "valid"),
@@ -5123,6 +5199,7 @@ fn a_call_signature_and_a_method_of_its_name_are_two_members() {
             packs_rest: false,
             type_arguments: 0,
             predicate: false,
+            defaults_to_array: false,
         }]
         .into()
     };
@@ -7669,9 +7746,16 @@ fn a_closure_is_valid_and_each_defect_found() {
         }),
         "a closure the lowering does not produce"
     );
-    // A parameter that is no required name: optional, rest, boxed or
-    // defaulted.
-    for change in [0, 1, 2, 3] {
+    // A parameter the lowering does not write (`parameters`, INT-037): an
+    // optional one whose slot holds no `undefined`, a boxed one, a default
+    // that is no `undefined`; a rest parameter the closure's type does not
+    // have.
+    for (change, defect) in [
+        (0, "a parameter the lowering does not write"),
+        (1, "a closure is not of the type of its signature"),
+        (2, "a parameter the lowering does not write"),
+        (3, "a parameter the lowering does not write"),
+    ] {
         assert_eq!(
             defect_after(source, |t| {
                 let id = first(t);
@@ -7687,7 +7771,7 @@ fn a_closure_is_valid_and_each_defect_found() {
                     }
                 });
             }),
-            "a closure's parameter is no required name",
+            defect,
             "{change}"
         );
     }
@@ -8385,5 +8469,523 @@ fn an_operand_is_viewed_through_its_bound_only() {
             )
         }),
         "a cast that is no receiver's view"
+    );
+}
+
+/// The parameter prologue of the function `f` of `t`: its body's id and
+/// statements.
+fn prologue_of(t: &TypedAst) -> (StmtId, Vec<StmtId>) {
+    let body = t.functions[0].body;
+    let TypedStmtKind::Block(statements) = &t.try_stmt(body).unwrap().kind else {
+        panic!("a body is a block")
+    };
+    (body, statements.clone())
+}
+
+/// The value the initialization `statement` assigns.
+fn initialized_value(t: &TypedAst, statement: StmtId) -> ExprId {
+    match &t.try_stmt(statement).unwrap().kind {
+        TypedStmtKind::AssignLocal { value, .. } => *value,
+        other => panic!("no initialization: {other:?}"),
+    }
+}
+
+#[test]
+fn a_parameter_prologue_is_valid_and_each_defect_found() {
+    use submilli_front_end::DefaultValue;
+    // `a` is initialized from its argument, `b` from its default.
+    let source = "function f(a: number, b: number = a + 1): number { return b; }";
+    assert_eq!(defect_after(source, |_| {}), "valid");
+    // The count: past the parameters, past the block, and a prologue of a
+    // function with no default.
+    assert_eq!(
+        defect_after(source, |t| {
+            let (body, _) = prologue_of(t);
+            t.parameter_default_prologues.insert(body, 1);
+        }),
+        "a parameter prologue does not initialize its function's parameters"
+    );
+    assert_eq!(
+        defect_after(source, |t| {
+            let (body, statements) = prologue_of(t);
+            t.parameter_default_prologues
+                .insert(body, statements.len() + 1);
+            let first = t.functions[0].params[0].clone();
+            t.functions[0].params.push(first.clone());
+            t.functions[0].params.push(first);
+        }),
+        "a parameter prologue is longer than its block"
+    );
+    assert_eq!(
+        defect_after(source, |t| {
+            t.functions[0].params[1].default = None;
+        }),
+        "a parameter prologue does not initialize its function's parameters"
+    );
+    // A prologue key on a block that is no body.
+    assert_eq!(
+        defect_after(source, |t| {
+            let (_, statements) = prologue_of(t);
+            let inner = *statements.last().unwrap();
+            t.parameter_default_prologues.insert(inner, 0);
+        }),
+        "a parameter prologue opens no function's body"
+    );
+    // An initialization after its block.
+    assert_eq!(
+        defect_after(source, |t| {
+            let (body, statements) = prologue_of(t);
+            let kind = t.try_stmt(statements[0]).unwrap().kind.clone();
+            let later = stmt(t, kind);
+            t.parameter_initializations.insert(later);
+            if let TypedStmtKind::Block(statements) = &mut t.try_stmt_mut(body).unwrap().kind {
+                statements[0] = later;
+            }
+        }),
+        "a statement does not come before its parent"
+    );
+    // An initialization reached twice: the body opens with it again.
+    assert_eq!(
+        defect_after(source, |t| {
+            let (body, statements) = prologue_of(t);
+            if let TypedStmtKind::Block(listed) = &mut t.try_stmt_mut(body).unwrap().kind {
+                listed[1] = statements[0];
+            }
+        }),
+        "a node has two parents"
+    );
+    // An assignment that boxes, or installs a narrowing.
+    for change in [0, 1] {
+        assert_eq!(
+            defect_after(source, |t| {
+                let (_, statements) = prologue_of(t);
+                if let TypedStmtKind::AssignLocal {
+                    boxed,
+                    narrowed_shadow_ty,
+                    ..
+                } = &mut t.try_stmt_mut(statements[0]).unwrap().kind
+                {
+                    match change {
+                        0 => *boxed = true,
+                        _ => *narrowed_shadow_ty = Some(Type::Number),
+                    }
+                }
+            }),
+            "a parameter's initialization is no assignment",
+            "{change}"
+        );
+    }
+    // A defaulted parameter's function with no prologue, a closure's too.
+    assert_eq!(
+        defect_after(source, |t| {
+            t.parameter_default_prologues.clear();
+            t.parameter_initializations.clear();
+            t.parameter_inputs.clear();
+        }),
+        "a defaulted parameter's function runs no prologue"
+    );
+    let closure = "function f(): number { const g = (a: number = 1): number => a; return g(); }";
+    assert_eq!(
+        defect_after(closure, |t| {
+            t.parameter_default_prologues.clear();
+            t.parameter_initializations.clear();
+            t.parameter_inputs.clear();
+        }),
+        "a defaulted parameter's function runs no prologue"
+    );
+    let plain = "function f(): number { const g = (a: number = 1): number => a; return g(); }";
+    assert_eq!(
+        defect_after(plain, |t| {
+            let closures = expression_ids(t, |e| matches!(e.kind, TypedExprKind::Closure { .. }));
+            let value = expression_ids(t, |e| matches!(e.kind, TypedExprKind::Number(_)))[0];
+            if let TypedExprKind::Closure { body, .. } =
+                &mut t.try_expr_mut(closures[0]).unwrap().kind
+            {
+                *body = submilli_front_end::typed_ast::ClosureBody::Expr(value);
+            }
+        }),
+        "a defaulted parameter's function runs no prologue"
+    );
+    // A statement no initialization, or none of an assignment.
+    assert_eq!(
+        defect_after(source, |t| {
+            let (_, statements) = prologue_of(t);
+            t.parameter_initializations.remove(&statements[0]);
+        }),
+        "a parameter prologue's statement is no initialization"
+    );
+    assert_eq!(
+        defect_after(source, |t| {
+            let (_, statements) = prologue_of(t);
+            let value = initialized_value(t, statements[0]);
+            t.try_stmt_mut(statements[0]).unwrap().kind = TypedStmtKind::Expr(value);
+        }),
+        "a parameter's initialization is no assignment"
+    );
+    // Another local, another type.
+    for change in [0, 1] {
+        assert_eq!(
+            defect_after(source, |t| {
+                let (_, statements) = prologue_of(t);
+                if let TypedStmtKind::AssignLocal {
+                    ident, target_ty, ..
+                } = &mut t.try_stmt_mut(statements[0]).unwrap().kind
+                {
+                    match change {
+                        0 => ident.name = "b".to_string(),
+                        _ => *target_ty = Type::String,
+                    }
+                }
+            }),
+            "a parameter's initialization assigns another local or type",
+            "{change}"
+        );
+    }
+    // A required parameter's value is no read of its argument: another
+    // name, another type, no input.
+    for change in [0, 1, 2] {
+        assert_eq!(
+            defect_after(source, |t| {
+                let (_, statements) = prologue_of(t);
+                let input = initialized_value(t, statements[0]);
+                match change {
+                    0 => {
+                        if let TypedExprKind::LocalRef { ident, .. } =
+                            &mut t.try_expr_mut(input).unwrap().kind
+                        {
+                            ident.name = "b".to_string();
+                        }
+                    }
+                    1 => t.try_expr_mut(input).unwrap().ty = Type::Boolean,
+                    _ => {
+                        t.parameter_inputs.remove(&input);
+                    }
+                }
+            }),
+            "a parameter's initialization reads no argument of it",
+            "{change}"
+        );
+    }
+    // A defaulted parameter's value: no choice, of another type, a test
+    // that is no `=== undefined`, an argument not viewed as the slot less
+    // `undefined`.
+    assert_eq!(
+        defect_after(source, |t| {
+            let (_, statements) = prologue_of(t);
+            let value = initialized_value(t, statements[1]);
+            t.try_expr_mut(value).unwrap().kind = TypedExprKind::Number(1.0);
+        }),
+        "a defaulted parameter's initialization is no choice"
+    );
+    assert_eq!(
+        defect_after(source, |t| {
+            let (_, statements) = prologue_of(t);
+            let value = initialized_value(t, statements[1]);
+            t.try_expr_mut(value).unwrap().ty = Type::Boolean;
+        }),
+        "a defaulted parameter's initialization is not of its slot less `undefined` or its slot"
+    );
+    let ternary_parts = |t: &TypedAst, statements: &[StmtId]| {
+        let value = initialized_value(t, statements[1]);
+        match &t.try_expr(value).unwrap().kind {
+            TypedExprKind::Ternary { cond, then_, else_ } => (*cond, *then_, *else_),
+            other => panic!("{other:?}"),
+        }
+    };
+    for change in [0, 1, 2, 3] {
+        assert_eq!(
+            defect_after(source, |t| {
+                let (_, statements) = prologue_of(t);
+                let (cond, _, _) = ternary_parts(t, &statements);
+                let TypedExprKind::Binary { op, rhs, .. } = t.try_expr(cond).unwrap().kind.clone()
+                else {
+                    panic!()
+                };
+                match change {
+                    0 => {
+                        if let TypedExprKind::Binary { op, .. } =
+                            &mut t.try_expr_mut(cond).unwrap().kind
+                        {
+                            *op = submilli_front_end::BinOp::NotEq;
+                        }
+                    }
+                    1 => t.try_expr_mut(rhs).unwrap().kind = TypedExprKind::Null,
+                    2 => t.try_expr_mut(rhs).unwrap().ty = Type::Boolean,
+                    _ => {
+                        let _ = op;
+                        t.try_expr_mut(cond).unwrap().ty = Type::Number;
+                    }
+                }
+            }),
+            "a defaulted parameter's test is no `=== undefined`",
+            "{change}"
+        );
+    }
+    assert_eq!(
+        defect_after(source, |t| {
+            let (_, statements) = prologue_of(t);
+            let (cond, _, _) = ternary_parts(t, &statements);
+            t.try_expr_mut(cond).unwrap().kind = TypedExprKind::Boolean(true);
+        }),
+        "a defaulted parameter's test is no `=== undefined`"
+    );
+    for change in [0, 1, 2, 3] {
+        assert_eq!(
+            defect_after(source, |t| {
+                let (_, statements) = prologue_of(t);
+                let (_, _, otherwise) = ternary_parts(t, &statements);
+                match &mut t.try_expr_mut(otherwise).unwrap().kind {
+                    TypedExprKind::Cast {
+                        target_ty, check, ..
+                    } => match change {
+                        0 => *target_ty = Type::String,
+                        1 => *check = Some(Box::new(Type::Number)),
+                        2 => {}
+                        _ => {}
+                    },
+                    other => panic!("{other:?}"),
+                }
+                match change {
+                    2 => t.try_expr_mut(otherwise).unwrap().ty = Type::Boolean,
+                    3 => t.try_expr_mut(otherwise).unwrap().kind = TypedExprKind::Undefined,
+                    _ => {}
+                }
+            }),
+            "a defaulted parameter's argument is not viewed as its slot less `undefined`",
+            "{change}"
+        );
+    }
+    // The cast's value is the argument's read.
+    assert_eq!(
+        defect_after(source, |t| {
+            let (_, statements) = prologue_of(t);
+            let (_, _, otherwise) = ternary_parts(t, &statements);
+            let TypedExprKind::Cast { value, .. } = t.try_expr(otherwise).unwrap().kind.clone()
+            else {
+                panic!()
+            };
+            t.parameter_inputs.remove(&value);
+        }),
+        "a parameter's initialization reads no argument of it"
+    );
+    // An argument's read outside the prologue, and a side table that names
+    // nothing of a prologue.
+    let read = "function f(a: number, b: number = a + 1): number { return a; }";
+    assert_eq!(
+        defect_after(read, |t| {
+            let reads = expression_ids(
+                t,
+                |e| matches!(&e.kind, TypedExprKind::LocalRef { ident, .. } if ident.name == "a"),
+            );
+            let last = *reads.last().unwrap();
+            t.parameter_inputs.insert(last);
+        }),
+        "a read of a parameter's argument outside its initialization"
+    );
+    assert_eq!(
+        defect_after(source, |t| {
+            let orphan = expr(t, TypedExprKind::Number(1.0), Type::Number);
+            t.parameter_inputs.insert(orphan);
+        }),
+        "a parameter prologue's side table names nothing of a prologue of the tree"
+    );
+    assert_eq!(
+        defect_after(source, |t| {
+            let orphan = stmt(t, TypedStmtKind::Block(Vec::new()));
+            t.parameter_initializations.insert(orphan);
+        }),
+        "a parameter prologue's side table names nothing of a prologue of the tree"
+    );
+    assert_eq!(
+        defect_after(source, |t| {
+            let orphan = stmt(t, TypedStmtKind::Block(Vec::new()));
+            t.parameter_default_prologues.insert(orphan, 0);
+        }),
+        "a parameter prologue's side table names nothing of a prologue of the tree"
+    );
+    // The prologue's nodes are checked as every node is: a read of an
+    // argument whose type, the slot's, has no runtime test.
+    let unread = "function f(b: string = \"x\"): number { return 1; }";
+    assert_eq!(
+        defect_after(unread, |t| {
+            let slot = Type::union(vec![Type::String, Type::Undefined]);
+            t.runtime_type_tests.remove(&slot);
+        }),
+        "an expression's type has no runtime test"
+    );
+    // A slot of `undefined` alone holds no other value: the argument's
+    // side is `undefined`.
+    let only = "function f(a: undefined = undefined): number { return 1; }";
+    assert_eq!(defect_after(only, |_| {}), "valid");
+    // A closure's body opens with the prologue too.
+    let closure = "function f(): number { const g = (a: number = 1): number => a; return g(); }";
+    assert_eq!(defect_after(closure, |_| {}), "valid");
+    assert_eq!(
+        defect_after(closure, |t| {
+            for (_, count) in t.parameter_default_prologues.iter_mut() {
+                *count = 2;
+            }
+        }),
+        "a parameter prologue does not initialize its function's parameters"
+    );
+    let _ = DefaultValue::Undefined;
+}
+
+#[test]
+fn a_parameters_form_is_valid_and_each_defect_found() {
+    use submilli_front_end::DefaultValue;
+    let source = "function f(a: number, b?: string, ...rest: number[]): number { return a; }";
+    assert_eq!(defect_after(source, |_| {}), "valid");
+    for (change, defect) in [
+        // A rest parameter not last, optional, defaulted, of no array.
+        (0, "a parameter the lowering does not write"),
+        (1, "a parameter the lowering does not write"),
+        (2, "a parameter the lowering does not write"),
+        (3, "a parameter the lowering does not write"),
+        // An optional slot of no `undefined`; a default of no `undefined`,
+        // or of a parameter that is not optional; boxed.
+        (4, "a parameter the lowering does not write"),
+        (5, "a parameter the lowering does not write"),
+        (6, "a parameter the lowering does not write"),
+        (7, "a parameter the lowering does not write"),
+    ] {
+        assert_eq!(
+            defect_after(source, |t| {
+                let params = &mut t.functions[0].params;
+                match change {
+                    0 => params[0].rest = true,
+                    1 => params[2].optional = true,
+                    2 => params[2].default = Some(DefaultValue::Undefined),
+                    3 => params[2].ty = Type::Number,
+                    4 => params[1].ty = Type::String,
+                    5 => params[1].default = Some(DefaultValue::Null),
+                    6 => params[0].default = Some(DefaultValue::Undefined),
+                    _ => params[0].boxed = true,
+                }
+            }),
+            defect,
+            "{change}"
+        );
+    }
+    // A rest parameter of an array that is not last.
+    let arrays = "function f(a: number[], ...rest: number[]): number { return 1; }";
+    assert_eq!(
+        defect_after(arrays, |t| t.functions[0].params[0].rest = true),
+        "a parameter the lowering does not write"
+    );
+    // An optional slot of `unknown` holds `undefined`.
+    let unknown = "function f(a?: unknown): number { return 1; }";
+    assert_eq!(defect_after(unknown, |_| {}), "valid");
+}
+
+#[test]
+fn a_generic_calls_packed_rest_is_of_its_callees_declared_elements() {
+    let source = "function count<T>(...items: T[]): number { return items.length; }\nfunction main(): number { return count(1, 2); }";
+    assert_eq!(defect_after(source, |_| {}), "valid");
+    // (The callee reads no `T[]`, so the array's type is its alone.)
+    let unread = "function count<T>(...items: T[]): number { return 1; }\nfunction main(): number { return count(1, 2); }";
+    let packed = |t: &TypedAst| {
+        expression_ids(t, |e| matches!(e.kind, TypedExprKind::ArrayLiteral { .. }))[0]
+    };
+    // Of the caller's own elements, a type the callee does not declare.
+    assert_eq!(
+        defect_after(source, |t| {
+            let array = packed(t);
+            let e = t.try_expr_mut(array).unwrap();
+            e.ty = Type::Array(Box::new(Type::Number));
+            if let TypedExprKind::ArrayLiteral { element_ty, .. } = &mut e.kind {
+                *element_ty = Type::Number;
+            }
+        }),
+        "a generic call's rest argument is no array of its callee's declared elements"
+    );
+    assert_eq!(
+        defect_after(source, |t| {
+            let array = packed(t);
+            if let TypedExprKind::ArrayLiteral { element_ty, .. } =
+                &mut t.try_expr_mut(array).unwrap().kind
+            {
+                *element_ty = Type::Number;
+            }
+        }),
+        "a generic call's rest argument is no array of its callee's declared elements"
+    );
+    // An array after its call.
+    assert_eq!(
+        defect_after(source, |t| {
+            let array = packed(t);
+            let copy = t.try_expr(array).unwrap().clone();
+            let later = bare_expr(t, copy.kind, copy.ty);
+            let calls = expression_ids(t, |e| matches!(e.kind, TypedExprKind::GenericCall { .. }));
+            if let TypedExprKind::GenericCall { args, .. } =
+                &mut t.try_expr_mut(calls[0]).unwrap().kind
+            {
+                args[0].expr = later;
+            }
+        }),
+        "an expression does not come before its parent"
+    );
+    // With a spread, or no array at all.
+    assert_eq!(
+        defect_after(source, |t| {
+            let array = packed(t);
+            if let TypedExprKind::ArrayLiteral { elements, .. } =
+                &mut t.try_expr_mut(array).unwrap().kind
+            {
+                let first = elements[0].expr_id();
+                elements[0] = TypedArrayElement::Spread(first);
+            }
+        }),
+        "a generic call's rest argument is no array of its callee's declared elements"
+    );
+    assert_eq!(
+        defect_after(source, |t| {
+            let array = packed(t);
+            t.try_expr_mut(array).unwrap().kind = TypedExprKind::Undefined;
+        }),
+        "a generic call's rest argument is no packed array"
+    );
+    // One argument too many or too few.
+    for change in [0, 1] {
+        assert_eq!(
+            defect_after(source, |t| {
+                let calls =
+                    expression_ids(t, |e| matches!(e.kind, TypedExprKind::GenericCall { .. }));
+                let extra = expr(t, TypedExprKind::Number(3.0), Type::Number);
+                if let TypedExprKind::GenericCall { args, .. } =
+                    &mut t.try_expr_mut(calls[0]).unwrap().kind
+                {
+                    match change {
+                        0 => args.insert(
+                            0,
+                            submilli_front_end::typed_ast::GenericArgument {
+                                expr: extra,
+                                is_generic: false,
+                            },
+                        ),
+                        _ => args.clear(),
+                    }
+                }
+            }),
+            "a call's arguments do not match its parameters",
+            "{change}"
+        );
+    }
+    // The array's type is the callee's slot, its elements' too.
+    assert_eq!(
+        defect_after(source, |t| {
+            let array = packed(t);
+            t.try_expr_mut(array).unwrap().ty = Type::Array(Box::new(Type::Number));
+        }),
+        "a generic call's rest argument is no array of its callee's declared elements"
+    );
+    // The array's type has its runtime test.
+    assert_eq!(
+        defect_after(unread, |t| {
+            let array = packed(t);
+            let ty = t.try_expr(array).unwrap().ty.clone();
+            t.runtime_type_tests.remove(&ty);
+        }),
+        "an expression's type has no runtime test"
     );
 }

@@ -1356,3 +1356,125 @@ fn a_script_that_does_not_parse_is_our_refusal() {
         assert!(matches!(run, Run::Refused(_)), "{run:?}");
     });
 }
+
+const DEFAULTS: &str = "@acme/defaults";
+
+fn defaults_name(name: &str) -> contract::MangledName {
+    contract::mangle::package_symbol(DEFAULTS, name)
+}
+
+/// `@acme/defaults` (INT-037): functions whose parameter's default is an
+/// empty array (`list`), an empty object (`configure`), an enum member
+/// (`level`, of `Level`) and a constant (`limit`, `LIMIT`).
+fn defaults() -> contract::PackageDeclaration {
+    let mut declaration = contract::PackageDeclaration::with_package(DEFAULTS);
+    let value_of = |name: &str, kind: contract::ValueKind| contract::ValueSymbol {
+        name: name.to_string(),
+        mangled_name: defaults_name(name),
+        declaration_span: contract::Span::at(contract::FileId(0)),
+        kind,
+    };
+    let level = contract::Type::NumberEnum {
+        mangled: defaults_name("Level"),
+        package: contract::Package(DEFAULTS.to_string()),
+        name: "Level".to_string(),
+        member: None,
+    };
+    let options = contract::Type::Object {
+        fields: [(
+            "verbose".to_string(),
+            contract::ObjectField {
+                ty: contract::Type::Boolean,
+                optional: true,
+                readonly: false,
+                method: false,
+            },
+        )]
+        .into_iter()
+        .collect(),
+        index: None,
+        more_indexes: Vec::new(),
+    };
+    let entries = [
+        (
+            "list",
+            function(vec![contract::Param::with_default(
+                "xs",
+                contract::Type::Array(Box::new(contract::Type::Number)),
+                contract::DefaultValue::EmptyArray,
+            )]),
+        ),
+        (
+            "configure",
+            function(vec![contract::Param::with_default(
+                "o",
+                options,
+                contract::DefaultValue::EmptyObject,
+            )]),
+        ),
+        (
+            "level",
+            function(vec![contract::Param::with_default(
+                "l",
+                level,
+                contract::DefaultValue::EnumVariant {
+                    enum_mangled: defaults_name("Level"),
+                    variant: "High".to_string(),
+                    value: contract::EnumVariantValue::Number(5.0),
+                },
+            )]),
+        ),
+        (
+            "limit",
+            function(vec![contract::Param::with_default(
+                "n",
+                contract::Type::Number,
+                contract::DefaultValue::GlobalConst(defaults_name("LIMIT")),
+            )]),
+        ),
+        (
+            "LIMIT",
+            contract::ValueKind::Const {
+                ty: contract::Type::Number,
+                doc: None,
+            },
+        ),
+    ];
+    declaration.values.extend(
+        entries
+            .into_iter()
+            .map(|(name, kind)| (name.to_string(), value_of(name, kind))),
+    );
+    declaration.types.extend([(
+        "Level".to_string(),
+        contract::TypeSymbol {
+            name: "Level".to_string(),
+            mangled_name: defaults_name("Level"),
+            declaration_span: contract::Span::at(contract::FileId(0)),
+            kind: contract::TypeKind::NumberEnum {
+                variants: vec![("Low".to_string(), 0.0), ("High".to_string(), 5.0)],
+                doc: None,
+            },
+        },
+    )]);
+    declaration
+}
+
+#[test]
+fn a_callers_defaults_are_spliced_and_load() {
+    // A call that leaves out an argument whose default is no literal
+    // passes the default (INT-037): `[]`, `{}`, the enum member, the
+    // constant's read. The engine compiles the tree and loads its module.
+    on_big_stack(|| {
+        let engine = Runtime::new();
+        let declarations = stdlib();
+        let package = defaults();
+        for call in ["d.list()", "d.configure()", "d.level()", "d.limit()"] {
+            let source = format!(
+                "import * as d from \"@acme/defaults\";\nfunction main(): number {{\n  return {call};\n}}\n"
+            );
+            let run = load_ours_with(&source, &engine, &declarations, &package);
+            assert_eq!(run, Run::Loaded, "{call}");
+        }
+    });
+}

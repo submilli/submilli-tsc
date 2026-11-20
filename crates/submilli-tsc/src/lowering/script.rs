@@ -90,7 +90,12 @@ pub(super) enum Binding {
 /// declared types, which name them (`Type::TypeVar`).
 pub(super) struct GenericSignature {
     pub(super) type_parameters: usize,
+    /// The parameters' slots (`parameters`).
     pub(super) params: Vec<Type>,
+    /// How many of the fixed parameters a call may leave out, and whether
+    /// the last is a rest parameter.
+    pub(super) optional: usize,
+    pub(super) has_rest: bool,
     pub(super) ret: Type,
 }
 
@@ -110,6 +115,11 @@ enum Kept {
     ClosureName(ExprId),
     NestedFunctionName(ExprId),
     PlaceholderClosure(ExprId),
+    /// A function's parameter initialization (`parameters`): its
+    /// statement, a read of an argument it makes, the body it wraps.
+    ParameterInitialization(StmtId),
+    ParameterInput(ExprId),
+    ParameterPrologue(StmtId),
 }
 
 /// The state of the walk of one script.
@@ -136,6 +146,10 @@ pub(super) struct Lowerer<'l, 'a> {
     /// not (an expando, a `void` parameter), by symbol: their declaration
     /// is refused at the name.
     refused_function_types: FxHashMap<SymbolId, OwnType>,
+    /// The defaulted parameters bound so far (`parameters`), whose reads
+    /// are viewed as the checker's type, which holds no `undefined` once
+    /// the default ran.
+    pub(super) defaulted_parameters: FxHashSet<SymbolId>,
     /// The script's generic functions, by symbol.
     generic_functions: FxHashMap<SymbolId, Rc<GenericSignature>>,
     /// What the tree names outside itself, for the validator.
@@ -481,7 +495,18 @@ impl Lowerer<'_, '_> {
             return Ok(());
         }
         let walks = std::mem::replace(&mut self.search_walks, false);
-        let searched = self.report_in_left_out(body);
+        // Its parameters' defaults, then its body (INT-037).
+        let defaults = match self.report_unlowered_in_defaults(declaration) {
+            Ok(()) => Ok(()),
+            Err(Stop::Failed(failure)) => Err(failure),
+            // A defence: the search refuses nothing.
+            Err(Stop::Refused | Stop::Covered) => Err(CompilerFailure::Internal {
+                stage: CompilerStage::Infer,
+                span: None,
+                message: "lowering: the search of a function's defaults was refused".to_string(),
+            }),
+        };
+        let searched = defaults.and_then(|()| self.report_in_left_out(body));
         self.search_walks = walks;
         searched
     }
@@ -551,6 +576,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             bindings: FxHashMap::default(),
             refused: FxHashSet::default(),
             refused_function_types: FxHashMap::default(),
+            defaulted_parameters: FxHashSet::default(),
             generic_functions: FxHashMap::default(),
             externals: Externals::default(),
             declared_values: FxHashMap::default(),
@@ -674,11 +700,18 @@ impl Lowerer<'_, '_> {
             }
             let type_parameters = statement.type_parameters(ast);
             if !type_parameters.is_empty() {
+                let forms: Vec<super::parameters::Form> = statement
+                    .parameters(ast)
+                    .iter()
+                    .filter_map(|parameter| super::parameters::parameter_form(ast, parameter))
+                    .collect();
                 self.generic_functions.insert(
                     symbol,
                     Rc::new(GenericSignature {
                         type_parameters: type_parameters.len(),
                         params,
+                        optional: super::parameters::omittable_count(&forms),
+                        has_rest: super::parameters::has_rest(&forms),
                         ret,
                     }),
                 );
@@ -686,7 +719,7 @@ impl Lowerer<'_, '_> {
             // The function's own type, which its reads have, outside the
             // subset though its signature's types are in it.
             let own = self.checker.get_type_of_symbol(symbol);
-            if let Some(refusal) = self.own_type_refusal(statement, own) {
+            if let Some(refusal) = self.own_type_refusal(own) {
                 self.refused.insert(symbol);
                 self.refused_function_types.insert(symbol, refusal);
             }
@@ -727,11 +760,28 @@ impl Lowerer<'_, '_> {
             }
         }
         let mut params = Vec::with_capacity(parameters.len());
-        for parameter in parameters.iter() {
+        let count = parameters.len();
+        for (index, parameter) in parameters.iter().enumerate() {
+            let last = index.saturating_add(1) == count;
             let symbol = self.checker.get_symbol_of_declaration(parameter);
             let declared = self.checker.get_type_of_symbol(symbol);
             match self.signature_type(declared, parameter, present(parameter.type_(ast)))? {
-                Some(ty) => params.push(ty),
+                // Its slot (`parameters`): with `undefined` where a call
+                // may leave it out. A rest parameter whose type is no array
+                // the callee sees is refused where the function is lowered
+                // (`lower_parameter_header`).
+                Some(ty) => {
+                    let form = super::parameters::parameter_form(ast, parameter);
+                    let rest = form == Some(super::parameters::Form::Rest);
+                    let initialized = parameter.initializer(ast).is_some();
+                    if rest && (!last || initialized || ty.rest_element().is_none()) {
+                        lowerable = false;
+                    }
+                    let omittable = form.is_some_and(super::parameters::Form::is_omittable);
+                    params.push(submilli_front_end::ObjectField::widen_optional(
+                        omittable, ty,
+                    ));
+                }
                 None => lowerable = false,
             }
         }
@@ -807,17 +857,10 @@ impl Lowerer<'_, '_> {
 
     /// Why `own`, the type of the function `declaration` whose signature is
     /// in the subset, is not a function type the subset has, if it is not:
-    /// it has a property (an expando, `f.x = 1`) or a parameter that is
-    /// not required (a `void` one). Decided from its shape, never by
-    /// lowering it: its size is met where it is read.
-    fn own_type_refusal(&mut self, declaration: Node, own: TypeId) -> Option<OwnType> {
-        let ast = self.ast;
-        let signature = self.checker.get_signature_from_declaration(declaration);
-        let required = usize::try_from(self.checker.get_min_argument_count(signature)).ok();
-        let parameters = declaration.parameters(ast);
-        if !self.checker.get_properties_of_type(own).is_empty()
-            || required != Some(parameters.len())
-        {
+    /// it has a property (an expando, `f.x = 1`). Decided from its shape,
+    /// never by lowering it: its size is met where it is read.
+    fn own_type_refusal(&mut self, own: TypeId) -> Option<OwnType> {
+        if !self.checker.get_properties_of_type(own).is_empty() {
             return Some(OwnType::Outside(own));
         }
         None
@@ -955,7 +998,9 @@ impl Lowerer<'_, '_> {
     }
 
     /// The parameters, the result's type and the body of the top-level
-    /// function `declaration`, of the signature `signature`.
+    /// function `declaration`, of the signature `signature`. The body opens
+    /// with the initializations of its parameters where one is defaulted
+    /// (`parameters`).
     fn lower_signature_and_body(
         &mut self,
         declaration: Node,
@@ -963,10 +1008,14 @@ impl Lowerer<'_, '_> {
     ) -> Step<(Vec<TypedParam>, Type, Option<TypePredicate>, StmtId)> {
         let ast = self.ast;
         let body = declaration.body(ast);
-        let mut params = Vec::new();
-        for parameter in declaration.parameters(ast).iter() {
-            params.push(self.lower_parameter(parameter)?);
+        let parameters = declaration.parameters(ast);
+        let count = parameters.len();
+        let mut headers = Vec::with_capacity(count);
+        for (index, parameter) in parameters.iter().enumerate() {
+            let last = index.saturating_add(1) == count;
+            headers.push(self.lower_parameter_header(parameter, last)?);
         }
+        let params = self.bind_parameters(&headers)?;
         let return_type = self.checker.get_return_type_of_signature(signature);
         let return_type =
             self.lower_annotated_type_at(return_type, declaration, return_site(ast, declaration))?;
@@ -981,41 +1030,30 @@ impl Lowerer<'_, '_> {
         )?;
         self.in_function = true;
         self.current_function = Some(declaration);
-        // The body is a level of the typed tree too.
-        self.enter(body)?;
-        let lowered_body = self.lower_block(body);
-        self.leave();
+        let lowered_body = self.lower_function_body(&headers, body);
         self.in_function = false;
         self.current_function = None;
         Ok((params, return_type, type_predicate, lowered_body?))
     }
 
-    /// A parameter: a name and a type, nothing optional, defaulted, rest
-    /// or destructured. It is a local of its function from here on.
-    fn lower_parameter(&mut self, parameter: Node) -> Step<TypedParam> {
-        let ast = self.ast;
-        let name = parameter.name(ast);
-        if !parameter_is_lowerable(ast, parameter) {
-            return Err(self.refuse_syntax_kind(parameter));
-        }
-        let symbol = self.checker.get_symbol_of_declaration(parameter);
-        let declared = self.checker.get_type_of_symbol(symbol);
-        let ty =
-            self.lower_annotated_type_at(declared, parameter, present(parameter.type_(ast)))?;
-        let name = self.ident(name)?;
-        self.collect_shapes(&ty);
-        self.keep_authored_parameter_type(name.span, ty.clone());
-        let scope = self.current_scope();
-        self.bindings
-            .insert(symbol, Binding::Local(ty.clone(), scope));
-        Ok(TypedParam {
-            name,
-            optional: false,
-            ty,
-            boxed: false,
-            rest: false,
-            default: None,
-        })
+    /// The block `body` of a function of the parameters `params`, bound: a
+    /// level of the typed tree, and a level below the block that opens
+    /// with the parameters' initializations where there are any.
+    pub(super) fn lower_function_body(
+        &mut self,
+        params: &[super::parameters::Parameter],
+        body: Node,
+    ) -> Step<StmtId> {
+        self.enter(body)?;
+        let lowered = self.lower_parameter_prologue(params).and_then(|prologue| {
+            if prologue.is_empty() {
+                return self.lower_block(body);
+            }
+            let block = self.below(body, 1, |lowerer| lowerer.lower_block(body))?;
+            self.wrap_in_prologue(prologue, block, body)
+        });
+        self.leave();
+        lowered
     }
 
     /// A top-level `let` or `const` statement: each declarator a global, its
@@ -1477,6 +1515,15 @@ impl Lowerer<'_, '_> {
                 Kept::PlaceholderClosure(closure) => {
                     self.typed_ast.placeholder_closures.remove(&closure);
                 }
+                Kept::ParameterInitialization(statement) => {
+                    self.typed_ast.parameter_initializations.remove(&statement);
+                }
+                Kept::ParameterInput(input) => {
+                    self.typed_ast.parameter_inputs.remove(&input);
+                }
+                Kept::ParameterPrologue(body) => {
+                    self.typed_ast.parameter_default_prologues.remove(&body);
+                }
             }
         }
     }
@@ -1518,6 +1565,29 @@ impl Lowerer<'_, '_> {
     pub(super) fn keep_placeholder_closure(&mut self, closure: ExprId) {
         self.typed_ast.placeholder_closures.insert(closure);
         self.kept.push(Kept::PlaceholderClosure(closure));
+    }
+
+    /// Notes that `statement` initializes a parameter before its
+    /// function's body (`parameter_initializations`).
+    pub(super) fn keep_parameter_initialization(&mut self, statement: StmtId) {
+        self.typed_ast.parameter_initializations.insert(statement);
+        self.kept.push(Kept::ParameterInitialization(statement));
+    }
+
+    /// Notes that `input` reads the argument a call passed for a parameter
+    /// before the parameter is initialized (`parameter_inputs`).
+    pub(super) fn keep_parameter_input(&mut self, input: ExprId) {
+        self.typed_ast.parameter_inputs.insert(input);
+        self.kept.push(Kept::ParameterInput(input));
+    }
+
+    /// Notes that the block `body` opens with `count` initializations of
+    /// its function's parameters (`parameter_default_prologues`).
+    pub(super) fn keep_parameter_prologue(&mut self, body: StmtId, count: usize) {
+        self.typed_ast
+            .parameter_default_prologues
+            .insert(body, count);
+        self.kept.push(Kept::ParameterPrologue(body));
     }
 
     /// The declared type of the parameter named at `name`, kept by its
@@ -2091,18 +2161,10 @@ pub(super) fn present(node: Node) -> Option<Node> {
     (!node.is_nil()).then_some(node)
 }
 
-/// Whether `parameter` is a name and a type: nothing optional, defaulted,
-/// rest, destructured or modified, and no `this`.
+/// Whether `parameter` is a parameter the lowering takes: a name, with
+/// no modifier, and no `this` (`parameters`).
 pub(super) fn parameter_is_lowerable(ast: &Ast, parameter: Node) -> bool {
-    let name = parameter.name(ast);
-    name.kind(ast) == SyntaxKind::Identifier
-        && parameter.question_token(ast).is_nil()
-        && parameter.initializer(ast).is_nil()
-        && parameter.dot_dot_dot_token(ast).is_nil()
-        // A defence: a parameter property is the pin's error outside a
-        // constructor (TS2369).
-        && parameter.modifiers(ast).nodes(ast).is_empty()
-        && name.text(ast) != "this"
+    super::parameters::parameter_form(ast, parameter).is_some()
 }
 
 /// Whether `ty` is a structural type that has a shape (`Shape::from_type`).

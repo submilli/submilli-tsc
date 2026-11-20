@@ -1760,14 +1760,12 @@ fn an_overloaded_function_named_before_an_enum_is_its_implementation() {
     // The checker's value declaration of an overloaded function is its
     // first signature, which has no body: the implementation's is read.
     let source = "function f(): number;\nfunction f(x?: number): number {\n  return 1;\n}\nf();\nfunction main(): number {\n  return f();\n}\n";
-    // The base's refusals of an overload (row `overloads`), and no
-    // internal failure.
+    // The base's refusal of an overload's signature (row `overloads`), and
+    // no internal failure (the implementation's optional parameter lowers
+    // since INT-037).
     assert_eq!(
         refused(source),
-        [
-            "this compiler cannot lower a `FunctionDeclaration` to the runtime's typed AST yet",
-            "this compiler cannot lower a `Parameter` to the runtime's typed AST yet",
-        ]
+        ["this compiler cannot lower a `FunctionDeclaration` to the runtime's typed AST yet"]
     );
     // The implementation is the function a statement before an enum
     // runs: its read of the enum, and that of a function it names.
@@ -2439,14 +2437,31 @@ fn the_types_a_closure_declares_are_found_where_the_lowering_walks() {
     lowered(
         "function main(): number { const f = (): (() => number) => (): number => { type T = number; const t: T = 1; return t; }; const g = (): number => ((): number => { interface I { a: number } const i: I = { a: 2 }; return i.a; })(); return f()() + g(); }",
     );
-    // Not in a parameter's default, which the lowering refuses with the
-    // closure (INT-037): the tree declares no type of it.
-    let (typed_ast, diagnostics) = typecheck_to_typed_ast(
-        "function main(): number { const f = (x = () => { type T = number; const t: T = 1; return t; }) => 1; return 0; }",
-        FILE,
+    // In a closure of a parameter's default too, of a closure and of a
+    // function (INT-037).
+    for source in [
+        "function main(): number { const f = (x = () => { type T = number; const t: T = 1; return t; }): number => x(); return f(); }",
+        "function g(x = (): number => { type T = number; const t: T = 2; return t; }): number { return x(); }\nfunction main(): number { return g(); }",
+        "function main(): number { const f = function (g = (): number => { type T = number; const t: T = 1; return t; }): number { return g(); }; return f(); }",
+    ] {
+        let typed_ast = lowered(source);
+        let names: Vec<&str> = typed_ast.types.iter().map(declaration_name).collect();
+        assert_eq!(names.len(), 1, "{source}");
+    }
+    // In the order of the parameters, before the body's.
+    let typed_ast = lowered(
+        "function g(a = (): number => { type A = number; const t: A = 1; return t; }, b = (): number => { type B = number; const u: B = 2; return u; }): number { type C = number; const c: C = 3; return a() + b() + c; }\nfunction main(): number { return g(); }",
     );
-    assert!(!diagnostics.is_empty());
-    assert!(typed_ast.types.is_empty(), "{:#?}", typed_ast.types);
+    let names: Vec<String> = typed_ast
+        .types
+        .iter()
+        .map(|declaration| declaration_name(declaration).to_string())
+        .collect();
+    assert_eq!(names.len(), 3);
+    assert!(
+        names[0].contains('A') && names[1].contains('B') && names[2].contains('C'),
+        "{names:?}"
+    );
     // Not in a class, refused with what it declares (INT-024): the top
     // level's types of the same names are the tree's.
     let (typed_ast, _) = typecheck_to_typed_ast(
@@ -2469,19 +2484,16 @@ fn the_types_a_closure_declares_are_found_where_the_lowering_walks() {
             typed_ast.types
         );
     }
-    // Not in a function expression's parameter's default, and not in a
-    // type (a computed name of a type literal, the pin's TS1170).
-    for source in [
-        "function main(): number { const f = function (g = (): number => { type T = number; const t: T = 1; return t; }): number { return g(); }; return 0; }",
-        "function main(): number { const x: { [(() => { enum E { A } return \"a\"; })()]: number } = {}; return 0; }",
-    ] {
-        let (typed_ast, _) = typecheck_to_typed_ast(source, FILE);
-        assert!(
-            typed_ast.types.is_empty(),
-            "{source}\n{:#?}",
-            typed_ast.types
-        );
-    }
+    // Not in a type (a computed name of a type literal, the pin's TS1170).
+    // (A function expression's parameter's default is walked since INT-037,
+    // above.)
+    let source = "function main(): number { const x: { [(() => { enum E { A } return \"a\"; })()]: number } = {}; return 0; }";
+    let (typed_ast, _) = typecheck_to_typed_ast(source, FILE);
+    assert!(
+        typed_ast.types.is_empty(),
+        "{source}\n{:#?}",
+        typed_ast.types
+    );
     // Not in a namespace: the top level's types keep their names.
     let (typed_ast, diagnostics) = typecheck_to_typed_ast(
         "namespace N { export type T = number; export interface I { a: number } }\ntype T = string;\ninterface I { b: string }\nconst a: T = \"a\";\nconst b: I = { b: \"b\" };\nfunction main(): number { return a.length + b.b.length; }",

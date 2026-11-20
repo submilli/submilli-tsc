@@ -790,7 +790,7 @@ fn every_expression_has_the_type_the_checker_gave_it() {
 /// One program per refusal guard, each of which type checks: the source,
 /// the refused construct's text and its phrase (an empty needle: the
 /// program lowers).
-const GUARDS: [(&str, &str, &str); 53] = [
+const GUARDS: [(&str, &str, &str); 54] = [
     // An inferred return type is located at the function's name.
     (
         "function h<T>(x: T): T {\n  return x;\n}\nfunction g() {\n  return h;\n}\n",
@@ -871,20 +871,24 @@ const GUARDS: [(&str, &str, &str); 53] = [
     ("function f(): boolean {\n  return !1;\n}\n", "", ""),
     ("function f(): number {\n  return -\"1\";\n}\n", "", ""),
     ("function f(): number {\n  return ~\"3\";\n}\n", "", ""),
+    // A defaulted, an optional and a rest parameter (INT-037,
+    // `tests/lowering_parameters.rs`); a rest parameter of a tuple's type
+    // is the fixed parameters TypeScript reads it as (INT-044).
     (
         "function f(a: number = 1): number {\n  return a;\n}\n",
-        "a: number = 1",
-        "a `Parameter`",
+        "",
+        "",
     ),
-    (
-        "function f(a?: number): number {\n  return 1;\n}\n",
-        "a?: number",
-        "a `Parameter`",
-    ),
+    ("function f(a?: number): number {\n  return 1;\n}\n", "", ""),
     (
         "function f(...a: number[]): number {\n  return 1;\n}\n",
-        "...a: number[]",
-        "a `Parameter`",
+        "",
+        "",
+    ),
+    (
+        "function f(...a: [number, string]): number {\n  return 1;\n}\n",
+        "...a: [number, string]",
+        "a rest parameter of the type `[number, string]`",
     ),
     (
         "function f(this: void): number {\n  return 1;\n}\n",
@@ -1135,10 +1139,10 @@ fn a_refused_destructuring_is_the_one_error_of_its_names_reads() {
 
 #[test]
 fn a_call_or_copy_of_a_refused_declaration_is_no_new_error() {
-    let source = "function g(n?: number): number {\n  return 1;\n}\nfunction main(): number {\n  return g(1);\n}\n";
+    let source = "function g({ n }: { n: number }): number {\n  return 1;\n}\nfunction main(): number {\n  return g({ n: 1 });\n}\n";
     assert_eq!(
         refused(source),
-        [not_lowered(source, "n?: number", "a `Parameter`")]
+        [not_lowered(source, "{ n }: { n: number }", "a `Parameter`")]
     );
     let source = "const a = [1] as number[];\nconst b = a;\nfunction main(): number {\n  const c = a;\n  return 1;\n}\n";
     assert_eq!(
@@ -1171,14 +1175,10 @@ fn an_import_that_binds_nothing_imports_its_package() {
 
 #[test]
 fn a_function_whose_own_type_is_outside_the_subset_is_one_error_at_its_name() {
-    // A `void` parameter (not required) and an expando: the signature's
-    // types lower, the function's own type does not; its reads and calls
-    // are no new error.
-    let source = "function k(x: void): number {\n  return 1;\n}\nfunction main(): number {\n  const a = k();\n  const b = k();\n  const c = k;\n  return a;\n}\n";
-    assert_eq!(
-        refused(source),
-        [not_lowered(source, "k(x", "the type `(x: void) => number`").with_span_of(source, "k(")]
-    );
+    // An expando: the signature's types lower, the function's own type
+    // does not; its reads and calls are no new error. (A `void` parameter,
+    // which a call may leave out, lowers since INT-037:
+    // `tests/lowering_parameters.rs`.)
     let source = "function k(): number {\n  return 1;\n}\nk.x = 1;\nfunction main(): number {\n  const a = k();\n  return k();\n}\n";
     // The expando's write `k.x = 1` reads `k`, whose refusal is the root
     // (a member's write lowers since INT-019): one error.
@@ -1240,25 +1240,4 @@ fn a_documented_local_waits_for_its_doc() {
         refused(source),
         [not_lowered(source, "let x = 1;", "a documentation comment")]
     );
-}
-
-trait Respan {
-    fn with_span_of(self, source: &str, needle: &str) -> Self;
-}
-
-impl Respan for Diagnostic {
-    /// The diagnostic at the first token of the first `needle` at or after
-    /// its own start, one name long.
-    fn with_span_of(self, source: &str, needle: &str) -> Self {
-        let from = self.span.start as usize;
-        let at = from + source[from..].find(needle).unwrap();
-        let name_len = needle
-            .find(|c: char| !c.is_alphanumeric() && c != '_')
-            .unwrap_or(needle.len());
-        let start = u32::try_from(at).unwrap();
-        Diagnostic {
-            span: Span::new(FILE, start, start + u32::try_from(name_len).unwrap()).unwrap(),
-            ..self
-        }
-    }
 }

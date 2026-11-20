@@ -39,6 +39,7 @@ use submilli_front_end::typed_ast::{
 };
 use submilli_front_end::{ExprId, GenericParameters, StmtId, Type, mangle};
 
+use super::parameters::{Parameter, typed_param};
 use super::script::{
     Binding, Lowerer, Step, Stop, binding_kind, parameter_is_lowerable, present, return_site,
 };
@@ -76,8 +77,7 @@ pub(super) struct ClosureState {
 /// What the syntax and the signature of a closure give before its body is
 /// lowered.
 struct ClosureHeader {
-    /// Each parameter with its type.
-    params: Vec<(Node, Type)>,
+    params: Vec<Parameter>,
     ret: Type,
     /// The closure's own type.
     ty: Type,
@@ -150,7 +150,7 @@ struct Hoisted {
     declaration: Node,
     /// The place of its declaration among the block's statements.
     statement: usize,
-    params: Vec<(Node, Type)>,
+    params: Vec<Parameter>,
     ret: Type,
     ty: Type,
     closure: HoistedClosure,
@@ -364,16 +364,12 @@ impl Lowerer<'_, '_> {
         if is_declaration {
             self.refuse_documented(node)?;
         }
-        let mut params = Vec::new();
-        for parameter in node.parameters(ast).iter() {
-            if !parameter_is_lowerable(ast, parameter) {
-                return Err(self.refuse_syntax_kind(parameter));
-            }
-            let symbol = self.checker.get_symbol_of_declaration(parameter);
-            let declared = self.checker.get_type_of_symbol(symbol);
-            let ty =
-                self.lower_annotated_type_at(declared, parameter, present(parameter.type_(ast)))?;
-            params.push((parameter, ty));
+        let parameters = node.parameters(ast);
+        let count = parameters.len();
+        let mut params = Vec::with_capacity(count);
+        for (index, parameter) in parameters.iter().enumerate() {
+            let last = index.saturating_add(1) == count;
+            params.push(self.lower_parameter_header(parameter, last)?);
         }
         let signature = self.checker.get_signature_from_declaration(node);
         let result = self.checker.get_return_type_of_signature(signature);
@@ -383,32 +379,25 @@ impl Lowerer<'_, '_> {
             present(node.type_(ast))
         };
         let ret = self.lower_annotated_type_at(result, node, site)?;
-        // The function's own type, which its reads have: a function type
-        // of these parameters and this result, with the predicate of a
-        // type guard or an assertion, and nothing else. One that is more
-        // (a parameter a call may leave out, a property, a predicate of
-        // `this`) is refused as a top-level function's is.
+        // The function's own type, which its reads have: the checker's, a
+        // function type of these parameters' slots (`parameters`) and this
+        // result, with the predicate of a type guard or an assertion, and
+        // nothing else (the validator holds the closure to it). One that
+        // is more (a property, a predicate of `this`) is refused as a
+        // top-level function's is.
         let at = if is_declaration { node.name(ast) } else { node };
         let own = self.closure_type(node);
-        let predicate = self.function_predicate(node, signature, site, (at, own))?;
-        let ty = Type::Function {
-            generics: GenericParameters::default(),
-            params: params.iter().map(|(_, ty)| ty.clone()).collect(),
-            optional: 0,
-            ret: Box::new(ret.clone()),
-            predicate: predicate.map(Box::new),
-            has_rest: false,
-        };
-        // (One with a property is no function type: this one is.)
-        let required = usize::try_from(self.checker.get_min_argument_count(signature)).ok();
-        match self.lower_type(own) {
-            Ok(Some(lowered)) if required == Some(params.len()) && lowered == ty => {}
+        self.function_predicate(node, signature, site, (at, own))?;
+        let ty = match self.lower_type(own) {
+            // (A type with a property has no function type in the subset:
+            // `lower_type` gives none for it.)
+            Ok(Some(lowered)) => lowered,
             Ok(_) => return Err(self.refuse_type(at, own)),
             Err(exceeded) => {
                 let span = self.span(at)?;
                 return Err(Stop::Failed(exceeded.into_failure(Some(span))));
             }
-        }
+        };
         Ok(ClosureHeader { params, ret, ty })
     }
 
@@ -474,32 +463,35 @@ impl Lowerer<'_, '_> {
         header: &ClosureHeader,
     ) -> Step<(Vec<TypedParam>, ClosureBody)> {
         let ast = self.ast;
-        let mut params = Vec::with_capacity(header.params.len());
-        for (parameter, ty) in &header.params {
-            let name = self.ident(parameter.name(ast))?;
-            self.keep_authored_parameter_type(name.span, ty.clone());
-            let symbol = self.checker.get_symbol_of_declaration(*parameter);
-            self.bind_local(symbol, ty.clone());
-            params.push(TypedParam {
-                name,
-                optional: false,
-                ty: ty.clone(),
-                boxed: false,
-                rest: false,
-                default: None,
-            });
-        }
+        let params = self.bind_parameters(&header.params)?;
         let body = node.body(ast);
         let body = if body.kind(ast) == SyntaxKind::Block {
-            // The body is a level of the typed tree.
-            self.enter(body)?;
-            let lowered = self.lower_block(body);
-            self.leave();
-            ClosureBody::Block(lowered?)
+            ClosureBody::Block(self.lower_function_body(&header.params, body)?)
         } else {
-            ClosureBody::Expr(self.lower_expression(body)?.0)
+            self.lower_expression_body(&header.params, body)?
         };
         Ok((params, body))
+    }
+
+    /// The expression body `body` of a closure of the parameters `params`,
+    /// bound: itself; where a parameter is defaulted, the block that opens
+    /// with the parameters' initializations and returns it (upstream's
+    /// form), each a level of the tree.
+    fn lower_expression_body(&mut self, params: &[Parameter], body: Node) -> Step<ClosureBody> {
+        let prologue = self.below(body, 1, |lowerer| lowerer.lower_parameter_prologue(params))?;
+        if prologue.is_empty() {
+            return Ok(ClosureBody::Expr(self.lower_expression(body)?.0));
+        }
+        let span = self.span(body)?;
+        // The `return` is a level below the block, its value one below it.
+        let returned = self.below(body, 2, |lowerer| {
+            let (value, _) = lowerer.lower_expression(body)?;
+            lowerer.push_stmt(TypedStmtKind::Return(Some(value)), span)
+        })?;
+        // (The block is a level above its statements, each entered below
+        // it: its own level meets no bound they do not.)
+        let wrapped = self.wrap_in_prologue(prologue, returned, body)?;
+        Ok(ClosureBody::Block(wrapped))
     }
 
     /// The type parameters a closure created here may use: those of the
@@ -1153,8 +1145,9 @@ impl Lowerer<'_, '_> {
 
     /// Reports what in the function `node` (an arrow function, a function
     /// expression or a nested function), which no walk reaches, the walk
-    /// would refuse for its syntax: its header, then its body, a level
-    /// down, searched with no walk (its parameters bind nothing).
+    /// would refuse for its syntax: its header, then its parameters'
+    /// defaults and its body, a level down, searched with no walk (its
+    /// parameters bind nothing).
     pub(super) fn report_unlowered_in_closure(&mut self, node: Node) -> Step<()> {
         let ast = self.ast;
         self.report_unlowered_in_closure_header(node)?;
@@ -1166,14 +1159,33 @@ impl Lowerer<'_, '_> {
         // walk of one is.
         self.enter(node)?;
         let walks = std::mem::replace(&mut self.search_walks, false);
-        let searched = if body.kind(ast) == SyntaxKind::Block {
-            self.report_unlowered_in(body)
-        } else {
-            self.report_unlowered_under(body)
-        };
+        // Its parameters' defaults, then its body (INT-037).
+        let searched = self.report_unlowered_in_defaults(node).and_then(|()| {
+            if body.kind(ast) == SyntaxKind::Block {
+                self.report_unlowered_in(body)
+            } else {
+                self.report_unlowered_under(body)
+            }
+        });
         self.search_walks = walks;
         self.leave();
         searched
+    }
+
+    /// Reports what the parameters' defaults of the function `node` hold
+    /// that the walk would refuse for its syntax (INT-037), each searched
+    /// as an expression under a placeholder.
+    pub(super) fn report_unlowered_in_defaults(&mut self, node: Node) -> Step<()> {
+        let ast = self.ast;
+        for parameter in node.parameters(ast).iter() {
+            if !parameter_is_lowerable(ast, parameter) {
+                continue;
+            }
+            if let Some(initializer) = present(parameter.initializer(ast)) {
+                self.report_unlowered_under(initializer)?;
+            }
+        }
+        Ok(())
     }
 
     /// The header of `node` in [`Self::report_unlowered_in_closure`]: what
@@ -1405,15 +1417,8 @@ impl Lowerer<'_, '_> {
         let name = self.ident(name_node)?;
         let span = name.span;
         let mut params = Vec::with_capacity(function.params.len());
-        for (parameter, ty) in &function.params {
-            params.push(TypedParam {
-                name: self.ident(parameter.name(ast))?,
-                optional: false,
-                ty: ty.clone(),
-                boxed: false,
-                rest: false,
-                default: None,
-            });
+        for param in &function.params {
+            params.push(typed_param(self.ident(param.node.name(ast))?, param));
         }
         // The `let`, its closure and the closure's body are each a level
         // of the tree. (A defence, both bounds: the assignment of the

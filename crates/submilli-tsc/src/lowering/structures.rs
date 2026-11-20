@@ -465,8 +465,11 @@ impl Lowerer<'_, '_> {
         // The types of the parameters a call passes one by one, and what
         // takes the arguments after them.
         let mut fixed: Vec<TypeId> = Vec::with_capacity(parameters.len());
+        // Each of TypeScript's type at its position (`getTypeOfParameter`):
+        // with `undefined` for a parameter of a default, which a call may
+        // pass where a required one follows (INT-037).
         for parameter in parameters.iter().take(declared_fixed) {
-            fixed.push(self.checker.get_type_of_symbol(*parameter));
+            fixed.push(self.checker.get_type_of_parameter(*parameter));
         }
         let mut rest = None;
         if has_rest && let Some(last) = parameters.last() {

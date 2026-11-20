@@ -3005,7 +3005,9 @@ the pin; the build needs no change (no tree of the lowering holds a
 `DeleteField` as a kind the lowering does not produce). What stays
 `not-lowered`: `delete` (INT-035, which lowers it to `DeleteField`), a
 closure's use of a local declared after it (INT-040), and an optional chain
-(INT-023). The lowering writes no parameter prologue: it refuses every
-parameter with an initializer (`parameter_is_lowerable`, INT-037), so
-15.2's predeclaration changes no tree it writes. No contract row is
-needed.
+(INT-023). The lowering wrote no parameter prologue then (it refused every
+parameter with an initializer), so 15.2's predeclaration changed no tree
+it wrote. No contract row is needed. Since INT-037 (D-305) it writes the
+prologue as upstream does, and a closure of an earlier default that reads
+a later parameter before its initialization throws the back end's
+`ReferenceError` (parity `380_parameter_read_before_initialization.ts`).

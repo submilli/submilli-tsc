@@ -729,9 +729,38 @@ const CASES: &[(&str, &str, &[&str])] = &[
     (
         "optional_method_called_plainly",
         "interface Shape {\n  area?(): number;\n}\nfunction main(s: Shape): number {\n  return s.area() + s.area!() + missing;\n}\n",
-        // (An argument too many adds an error of the lowering's, I-160,
-        // INT-037's.)
+        // (An argument too many is the pin's error alone since INT-037,
+        // I-160: `parameters` below.)
         &["s.area() + s.area!() + missing"],
+    ),
+    // Parameters and their arguments (INT-037): a default the checker
+    // rejects, one with an error in it, of a function and of a closure;
+    // an argument too many that is erroneous; a rest argument the call
+    // rejects.
+    (
+        "default_rejected",
+        "function f(a: number = \"s\"): number {\n  return a;\n}\nfunction main(): number {\n  return f();\n}\n",
+        &["\"s\""],
+    ),
+    (
+        "default_with_error",
+        "function f(a: number = nope): number {\n  return a;\n}\nfunction main(): number {\n  return f(1);\n}\n",
+        &["nope"],
+    ),
+    (
+        "closure_default_with_error",
+        "function main(): number {\n  const k = (a: number = nope): number => a;\n  return k();\n}\n",
+        &["nope"],
+    ),
+    (
+        "excess_argument_with_error",
+        "function g(x?: number): number {\n  return 1;\n}\nfunction main(): number {\n  return g(1, nope);\n}\n",
+        &["g(1, nope)"],
+    ),
+    (
+        "rest_argument_rejected",
+        "function g(...xs: number[]): number {\n  return xs.length;\n}\nfunction main(): number {\n  return g(1, \"a\");\n}\n",
+        &["g(1, \"a\")"],
     ),
     // A method called under `!` with an error in the call: the callee is
     // searched as a callee, never as a read of the method (no error of
@@ -1306,10 +1335,8 @@ const ROUND_1: &[(&str, &[&str])] = &[
     ),
     (
         "function g(x, y: number = 1): number {\n  return 1;\n}\nfunction main(): number {\n  return 0;\n}\n",
-        &[
-            "Parameter 'x' implicitly has an 'any' type.",
-            "this compiler cannot lower a `Parameter` to the runtime's typed AST yet",
-        ],
+        // The defaulted parameter lowers since INT-037.
+        &["Parameter 'x' implicitly has an 'any' type."],
     ),
     (
         "interface I {\n  x: keyof Nope;\n  get y(): number;\n}\nfunction f(i: I): number {\n  return 0;\n}\nfunction main(): number {\n  return 0;\n}\n",
@@ -1447,10 +1474,8 @@ const ROUND_1: &[(&str, &[&str])] = &[
     ),
     (
         "function f(a: number = \"s\"): number {\n  return a;\n}\nfunction main(): number {\n  return 0;\n}\n",
-        &[
-            "Type 'string' is not assignable to type 'number'.",
-            "this compiler cannot lower a `Parameter` to the runtime's typed AST yet",
-        ],
+        // The default the checker rejects is a placeholder (INT-037).
+        &["Type 'string' is not assignable to type 'number'."],
     ),
     (
         "function g(f: ((x: number) => number) | ((x: number, y?: string) => number)): number {\n  return f(missing);\n}\nfunction main(): number {\n  return 0;\n}\n",
@@ -1583,11 +1608,20 @@ fn a_long_comment_before_a_deep_chain_with_an_error_is_scanned_once() {
 #[test]
 fn an_overloaded_function_registers_its_implementation_as_before() {
     // The implementation after an overload's signatures is the symbol's
-    // registration (review round 3), so one whose parameter a call may
-    // leave out is refused for its own type and is no function of the
-    // tree, as before INT-026; only a second implementation (TS2393)
-    // registers nothing.
+    // registration (review round 3): one whose parameter a call may leave
+    // out is a function of the tree since INT-037, and one whose own type
+    // has a property is refused for it and is none, as before INT-026;
+    // only a second implementation (TS2393) registers nothing.
     let source = "function g(x: number): number;\nfunction g(x: void): number;\nfunction g(x: void | number): number {\n  return 1;\n}\nfunction main(): number {\n  return 0;\n}\n";
+    let checked = check_script(source, FILE).unwrap();
+    let names: Vec<&str> = checked
+        .typed_ast
+        .functions
+        .iter()
+        .map(|function| function.name.name.as_str())
+        .collect();
+    assert_eq!(names, ["g", "main"], "{:#?}", checked.diagnostics);
+    let source = "function g(x: number): number;\nfunction g(x: string): number;\nfunction g(x: string | number): number {\n  return 1;\n}\ng.extra = 1;\nfunction main(): number {\n  return 0;\n}\n";
     let checked = check_script(source, FILE).unwrap();
     let names: Vec<&str> = checked
         .typed_ast

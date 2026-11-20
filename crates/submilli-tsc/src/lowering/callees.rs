@@ -50,16 +50,15 @@ impl Lowerer<'_, '_> {
 
     /// The call `node` of the value `callee`, which its type decides (see
     /// the module documentation): the callee first, then the
-    /// arguments, as JavaScript evaluates them. A call whose signature
-    /// binds arguments (an optional or a rest parameter) is INT-037's, one
-    /// of a generic signature INT-038's, as a function value's call is.
+    /// arguments, as JavaScript evaluates them, bound to the signature's
+    /// parameters (INT-037); a call of a generic signature is INT-038's, as
+    /// a function value's call is.
     pub(super) fn lower_call_by_type(
         &mut self,
         node: Node,
         callee: Node,
     ) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
-        let arguments = node.arguments(ast);
         // A defence: the pin rejects type arguments to a function of none
         // (TS2558), and the lowering writes no generic function type until
         // INT-038.
@@ -96,23 +95,24 @@ impl Lowerer<'_, '_> {
         let ((value, value_ty), reached) = self.reach(|lowerer| lowerer.lower_receiver(callee))?;
         let (value, value_ty) =
             self.view_as_signature(node, callee, (value, value_ty, reached), resolved)?;
-        let params = match value_ty.peel() {
+        let (params, optional, has_rest) = match value_ty.peel() {
             // (The lowering writes no generic function type until INT-038:
             // a union's signature and a bound with type parameters have no
             // lowering, `lower_function_type`.)
-            Type::Function { params, .. } if binds_nothing(&value_ty, arguments.len()) => {
-                params.len()
-            }
+            Type::Function {
+                params,
+                optional,
+                has_rest,
+                ..
+            } => (params.clone(), *optional, *has_rest),
             _ => {
                 let construct =
                     format!("a call of a value of type `{}`", self.recorded_text(callee));
                 return Err(self.refuse(node, &construct));
             }
         };
-        let mut args = Vec::with_capacity(params);
-        for argument in arguments.iter() {
-            args.push(self.lower_expression(argument)?.0);
-        }
+        // Its parameters bind the arguments (INT-037).
+        let args = self.bind_by_function_type(node, &params, optional, has_rest, None)?;
         let ty = self.recorded_type(node)?;
         Ok((
             TypedExprKind::CallClosure {
@@ -231,36 +231,32 @@ impl Lowerer<'_, '_> {
         callee: Node,
         signature: &Type,
     ) -> Step<(TypedExprKind, Type)> {
-        let arguments = node.arguments(self.ast);
-        let params = match signature {
-            Type::Function { params, .. } if binds_nothing(signature, arguments.len()) => {
-                params.len()
-            }
-            // Arguments bound (an omitted optional one, a rest parameter):
-            // INT-037's, as a function value's call is.
-            _ => {
-                let construct =
-                    format!("a call of a value of type `{}`", self.recorded_text(callee));
-                return Err(self.refuse(node, &construct));
-            }
+        // (A defence: the signature is a function type, `lower_function_type`.)
+        let Type::Function {
+            params,
+            optional,
+            has_rest,
+            ..
+        } = signature.peel()
+        else {
+            return Err(self.refuse_union_call(node, callee));
         };
         let span = self.span(callee)?;
         let (receiver, receiver_ty) = self.lower_receiver(callee)?;
         covered_view(&receiver_ty)?;
-        let mut args = Vec::with_capacity(params);
-        for argument in arguments.iter() {
-            args.push(self.lower_expression(argument)?.0);
-        }
+        // Its parameters bind the arguments (INT-037).
+        let args = self.bind_by_function_type(node, params, *optional, *has_rest, None)?;
         let iface = submilli_front_end::mangle::prelude("Object");
         self.externals
             .methods
             .entry((iface.clone(), MethodKey::Call))
             .or_default()
             .insert(Arity {
-                params,
-                packs_rest: false,
+                params: params.len(),
+                packs_rest: *has_rest,
                 type_arguments: 0,
                 predicate: false,
+                defaults_to_array: false,
             });
         let ty = self.recorded_type(node)?;
         Ok((
@@ -309,13 +305,4 @@ impl Lowerer<'_, '_> {
 fn is_union_of_functions(ty: &Type) -> bool {
     matches!(ty.peel(), Type::Union(members)
         if members.iter().all(|member| matches!(member.peel(), Type::Function { .. })))
-}
-
-/// Whether a call of `signature`, a function type, with `arguments`
-/// arguments binds none: each parameter has its written argument and none
-/// is a rest parameter. An omitted argument and a rest parameter are bound
-/// as INT-037 binds them.
-fn binds_nothing(signature: &Type, arguments: usize) -> bool {
-    matches!(signature.peel(), Type::Function { params, has_rest: false, .. }
-        if params.len() == arguments)
 }

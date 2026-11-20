@@ -93,6 +93,7 @@ mod members;
 mod named;
 mod narrowing;
 mod operators;
+mod parameters;
 mod runtime_tests;
 mod script;
 mod statements;

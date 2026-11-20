@@ -350,10 +350,14 @@ struct Profile {
     /// literal key, a method under `!` of a union, and arithmetic on a
     /// type parameter's value, each through a helper the script declares.
     callees: bool,
+    /// INT-037's argument binding: `f`'s later parameters defaulted, each
+    /// call leaving out the trailing ones it may or passing `undefined`
+    /// for a defaulted one.
+    defaults: bool,
 }
 
 /// The profiles by name, the share of scripts each takes (in percent).
-pub const PROFILES: [(&str, usize); 15] = [
+pub const PROFILES: [(&str, usize); 16] = [
     ("plain", 5),
     ("operators", 5),
     ("writes", 5),
@@ -365,7 +369,8 @@ pub const PROFILES: [(&str, usize); 15] = [
     ("recipe", 10),
     ("holds", 5),
     ("structures", 10),
-    ("members", 10),
+    ("members", 5),
+    ("parameters", 5),
     ("generics", 5),
     ("callees", 5),
     ("mixed", 5),
@@ -387,6 +392,7 @@ impl Profile {
             closures: false,
             generics: false,
             callees: false,
+            defaults: false,
         };
         Some(match name {
             "generics" => Profile {
@@ -397,6 +403,11 @@ impl Profile {
             "callees" => Profile {
                 coalescing: true,
                 callees: true,
+                ..none
+            },
+            "parameters" => Profile {
+                coalescing: true,
+                defaults: true,
                 ..none
             },
             "closures" => Profile {
@@ -465,6 +476,7 @@ impl Profile {
                 closures: true,
                 generics: true,
                 callees: true,
+                defaults: true,
             },
             _ => return None,
         })
@@ -609,10 +621,27 @@ impl Script {
                 global.text
             );
         }
-        let signature: Vec<String> = parameters
+        // The later parameters each defaulted, or not (profile
+        // `defaults`); a call may leave out those after the last that is
+        // not.
+        let defaulted: Vec<bool> = parameters
             .iter()
-            .map(|name| format!("{}: {}", name.text, name.ty.text))
+            .enumerate()
+            .map(|(position, _)| self.profile.defaults && position > 0 && self.rng.chance(60))
             .collect();
+        let omittable_from = defaulted
+            .iter()
+            .rposition(|defaulted| !defaulted)
+            .map_or(0, |position| position + 1);
+        let mut signature: Vec<String> = Vec::new();
+        for (name, defaulted) in parameters.iter().zip(&defaulted) {
+            signature.push(if *defaulted {
+                let default = self.value_of(name.ty);
+                format!("{}: {} = {default}", name.text, name.ty.text)
+            } else {
+                format!("{}: {}", name.text, name.ty.text)
+            });
+        }
         let type_parameters = if generic { "<T>" } else { "" };
         let _ = writeln!(
             out,
@@ -651,10 +680,21 @@ impl Script {
         out.push_str("  return acc;\n}\n");
         let calls: Vec<String> = (0..3 + self.rng.below(3))
             .map(|_| {
-                let arguments: Vec<&str> = parameters
+                let mut arguments: Vec<&str> = parameters
                     .iter()
-                    .map(|name| self.value_of(name.ty))
+                    .zip(&defaulted)
+                    .map(|(name, defaulted)| {
+                        if *defaulted && self.rng.chance(30) {
+                            "undefined"
+                        } else {
+                            self.value_of(name.ty)
+                        }
+                    })
                     .collect();
+                if omittable_from < arguments.len() && self.rng.chance(50) {
+                    let keep = omittable_from + self.rng.below(arguments.len() - omittable_from);
+                    arguments.truncate(keep);
+                }
                 format!("f({})", arguments.join(", "))
             })
             .collect();
