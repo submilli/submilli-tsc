@@ -2,13 +2,15 @@
 //! function type with type parameters of its own, the contract's
 //! `Type::Function` with its `generics` (`docs/runtime-contract.md` §14.2).
 //!
-//! - **Where.** Such a type is written only as the whole type of a value:
-//!   an expression's, a binding's, a parameter's, a function's result, a
-//!   closure's own (`types::lower_value_type`). Inside another type (a
-//!   member's, an element's, a union's member, a parameter's or a result's
-//!   of a function type), in a declaration, a type argument or a runtime
-//!   test it stays outside the subset (INT-049), and so does a conversion
-//!   of a value that holds one inside its type.
+//! - **Where.** Such a type is written wherever it is: the whole type of
+//!   a value (INT-038), and inside another type (a member's, an
+//!   element's, a union's member, a parameter's or a result's of a
+//!   function type), in a declaration, a type argument or a runtime test
+//!   (INT-049, D-328). A value that holds one inside its type flows as it
+//!   is where its slot holds the same type parameters there; any other
+//!   such flow is row `generic-value-conversions`' (G1, G2, G4; STC0036),
+//!   which [`Lowerer::check_nested_generic_flow`] refuses as a defence
+//!   where the rule's walk does not reach it (I-234).
 //! - **Names.** Its type parameters are written by fresh names
 //!   (`fresh_type_variable_name`), so that they differ from every type
 //!   parameter in scope, as the contract asks; each checker type keeps one
@@ -37,15 +39,16 @@
 //!   of an `=` whose value is read is converted where it is written
 //!   (`assignments`), INT-048. The forms of row `generic-value-conversions`
 //!   (another generic type, several signatures) are the rule's (STC0036),
-//!   and a value that holds a generic function inside its type is refused
-//!   (INT-049).
+//!   and a value that holds a generic function inside its type flows as
+//!   it is (INT-049).
 
 use rustc_hash::FxHashMap;
 use submilli_front_end::{ExprId, GenericParameters, Type};
 
-use super::script::{Lowerer, Step};
+use super::held_generics::{HeldGenerics, held_generics};
+use super::script::{Lowerer, Step, Stop};
 use super::types::{Lowered, Outside, Walk};
-use crate::generic_conversions::RootConversion;
+use crate::generic_conversions::{FlowPlace, RootConversion, Walked};
 use crate::prelude::{Node, SignatureId, SignatureKind, TypeFlags, TypeId};
 use crate::sources::text_of;
 
@@ -53,7 +56,6 @@ use crate::sources::text_of;
 /// signature are written by their names ([`Lowerer::with_named_type_parameters`]).
 struct PutAside {
     lowered_types: FxHashMap<TypeId, Result<Type, Outside>>,
-    lowered_generic_functions: FxHashMap<TypeId, Result<Type, Outside>>,
     lowered_labels: FxHashMap<TypeId, Vec<crate::prelude::SymbolId>>,
     synthesized_by_type: FxHashMap<TypeId, usize>,
     /// Each type parameter named, with the name it had before.
@@ -75,6 +77,8 @@ enum Conversion {
     /// To a function type the value is not assignable to, in a program
     /// whose error the tree is unfit to run with: a placeholder.
     Placeholder,
+    /// At a flow the lowering does not recognize (D-339): refused.
+    Unrecognized,
     /// To a union of function types the value fits more than once:
     /// refused (INT-047).
     Ambiguous(TypeId),
@@ -86,7 +90,7 @@ enum Conversion {
 
 impl Lowerer<'_, '_> {
     /// The generic function type of `signature`, the one call signature
-    /// of a type that is the whole type of a value (`structures`): its
+    /// of a generic function type wherever it is (`structures`): its
     /// type parameters by fresh names with their bounds, and the function
     /// type of its parameters and result written by them.
     pub(super) fn lower_generic_function_type(
@@ -126,8 +130,29 @@ impl Lowerer<'_, '_> {
 
     /// A fresh name for the type parameter `parameter` of a generic
     /// function type or a generic closure: its own with a suffix no type
-    /// parameter or type variable of the script has.
+    /// parameter or type variable of the script has; one per type
+    /// parameter, so that every lowering of a type that binds it writes it
+    /// so (a generic closure's own type and its parameters' slots, each
+    /// lowered with memos of its own, INT-049), as the checker's types are
+    /// one; a fresh one where it is bound around the place already.
     fn own_type_parameter_name(&mut self, parameter: TypeId) -> String {
+        // A type parameter bound around this place already (two contextual
+        // generic closures, one inside the other, share their contextual
+        // signature's, `assignContextualParameterTypes`, I-231) is named
+        // afresh, so that the inner binds no name in scope.
+        if self.renamed_type_parameters.contains_key(&parameter) {
+            return self.new_type_parameter_name(parameter);
+        }
+        if let Some(name) = self.generic_parameter_names.get(&parameter) {
+            return name.clone();
+        }
+        let name = self.new_type_parameter_name(parameter);
+        self.generic_parameter_names.insert(parameter, name.clone());
+        name
+    }
+
+    /// [`Self::own_type_parameter_name`]'s fresh name.
+    fn new_type_parameter_name(&mut self, parameter: TypeId) -> String {
         let symbol = self.checker.ty(parameter).symbol;
         let own = if symbol.is_nil() {
             "T".to_string()
@@ -149,7 +174,6 @@ impl Lowerer<'_, '_> {
     ) -> R {
         let aside = PutAside {
             lowered_types: std::mem::take(&mut self.lowered_types),
-            lowered_generic_functions: std::mem::take(&mut self.lowered_generic_functions),
             lowered_labels: std::mem::take(&mut self.lowered_labels),
             synthesized_by_type: std::mem::take(&mut self.synthesized_by_type),
             names: parameters
@@ -175,7 +199,6 @@ impl Lowerer<'_, '_> {
             }
         }
         self.lowered_types = aside.lowered_types;
-        self.lowered_generic_functions = aside.lowered_generic_functions;
         self.lowered_labels = aside.lowered_labels;
         self.synthesized_by_type = aside.synthesized_by_type;
         result
@@ -209,6 +232,7 @@ impl Lowerer<'_, '_> {
                 Ok((id, target))
             }
             Conversion::Placeholder => self.expression_placeholder(node),
+            Conversion::Unrecognized => Err(self.refuse_unrecognized(node)),
             Conversion::Ambiguous(slot) => {
                 let construct = format!(
                     "a conversion of a value of the generic function type `{}` to the union type `{}`, more than one member of which it fits",
@@ -242,15 +266,40 @@ impl Lowerer<'_, '_> {
         if self.deferred_conversions.contains(&node) {
             return Ok(Conversion::None);
         }
-        match crate::generic_conversions::root_conversion(self.checker, self.ast, node) {
-            RootConversion::None => Ok(Conversion::None),
+        match crate::generic_conversions::root_conversion(
+            self.checker,
+            self.ast,
+            &mut self.argument_positions,
+            node,
+        ) {
+            // Passed as it is, or nowhere, only at a flow the lowering
+            // recognizes (D-339): at any other, refused.
+            RootConversion::None => Ok(
+                match crate::generic_conversions::flow_place(self.checker, self.ast, node) {
+                    FlowPlace::Nowhere
+                    | FlowPlace::Parts
+                    | FlowPlace::Whole
+                    | FlowPlace::Slot(_) => Conversion::None,
+                    FlowPlace::SpreadArgument | FlowPlace::Unrecognized(_) => {
+                        Conversion::Unrecognized
+                    }
+                },
+            ),
             RootConversion::Instantiate { member, signature } => {
                 let Some(source) = self.sole_call_signature(node) else {
                     return Ok(Conversion::Refused(member));
                 };
+                if !self.root_walk_is_clean(node) {
+                    return Ok(Conversion::Refused(member));
+                }
                 self.instantiation(node, source, (member, signature))
             }
-            RootConversion::Same { member } => self.same_bounds(node, ty, member),
+            RootConversion::Same { member } => {
+                if !self.root_walk_is_clean(node) {
+                    return Ok(Conversion::Refused(member));
+                }
+                self.same_bounds(node, ty, member)
+            }
             // The rule reports the form at the node (STC0036), which the
             // lowering makes a placeholder before it gets here: a defence.
             RootConversion::Rejected(rejection) => Ok(Conversion::Refused(rejection.slot())),
@@ -268,6 +317,302 @@ impl Lowerer<'_, '_> {
             // generic value as an erased instance).
             RootConversion::Ambiguous { slot } => Ok(Conversion::Ambiguous(slot)),
         }
+    }
+
+    /// That the value of the expression `node`, of the lowered type `ty`,
+    /// holds no generic function type that a slot it flows to receives as
+    /// a plain function type, or as a generic one of other type parameters
+    /// by position, nor receives one so from the slot's side. The
+    /// fail-safe default (D-339, the operator's): a value that may hold a
+    /// generic function type ([`Self::may_hold_generic`], which says yes
+    /// where it cannot tell) is written as it is only at a flow the
+    /// lowering recognizes (`generic_conversions::flow_place`) and finds
+    /// no form of the row at; at any other flow it is refused, never
+    /// written as a flow that would run with no type arguments.
+    ///
+    /// The recognized flows: nowhere a function it holds could be called
+    /// through another type (a statement, a condition, an operand of an
+    /// operator that gives a number, a string or a boolean, a receiver, a
+    /// callee); a composite of a contextual type, whose parts are asked
+    /// each at its own slot; a spread argument's elements, one by one at
+    /// their parameters and through their bounds; and a slot
+    /// (`generic_conversions::slot_type`), where the tree's own types
+    /// (`held_generics`, the validator's reading, so that the lowering
+    /// writes no tree the validator rejects) and the rule's walk of the
+    /// checker's types find no form of row `generic-value-conversions`
+    /// (G1, G2), which its rule reports first where it reaches it (STC0036
+    /// covers the node), and the walk was not cut short by its depth or
+    /// budget, nor met a flow the checker does not relate (I-234, D-329).
+    /// Each refusal is a defence: owner INT-050 where what may hold a
+    /// generic function is a type built from a type parameter, INT-047
+    /// otherwise.
+    pub(super) fn check_nested_generic_flow(&mut self, node: Node, ty: &Type) -> Step<()> {
+        // A value of plain data (no function type, nothing named or built
+        // from a type parameter) holds no function to call wrongly.
+        if is_plain_data(ty) {
+            return Ok(());
+        }
+        let place = crate::generic_conversions::flow_place(self.checker, self.ast, node);
+        // A spread argument's elements are received one by one (its
+        // operand in parentheses too).
+        if place == FlowPlace::SpreadArgument {
+            let spread = crate::generic_conversions::spread_parent(self.ast, node);
+            return match crate::generic_conversions::SpreadCall::of(self.checker, self.ast, spread)
+            {
+                Some(call) => self.check_spread_argument(node, &call),
+                None if self.may_hold_generic(ty) => Err(self.refuse_unrecognized(node)),
+                None => Ok(()),
+            };
+        }
+        let slot = match place {
+            FlowPlace::Slot(slot) => Some(slot),
+            // (A composite's lowered type is the tree's, which the
+            // validator reads at its slot.)
+            FlowPlace::Parts => crate::generic_conversions::slot_type(self.checker, self.ast, node),
+            FlowPlace::Nowhere
+            | FlowPlace::Whole
+            | FlowPlace::SpreadArgument
+            | FlowPlace::Unrecognized(_) => None,
+        };
+        let bounded = crate::generic_conversions::argument_bounds(
+            self.checker,
+            self.ast,
+            &mut self.rule_memo,
+            node,
+        )
+        .map(|through| through.bounded);
+        let holds_function = submilli_front_end::type_size::any_node(ty, &|part| {
+            matches!(part, Type::Function { .. })
+        });
+        // Whether a slot's lowered type may hold a generic function type,
+        // which it may pass into a plain parameter of the value's, whatever
+        // the value's own type is (an interface's too).
+        let mut slot_may_hold = false;
+        for slot in [slot, bounded].into_iter().flatten() {
+            let lowered = match self.lower_type(slot) {
+                Ok(Some(lowered)) => lowered,
+                // A slot of no lowering is that place's refusal.
+                Ok(None) => continue,
+                // A slot past the type limits (a bounded type only this
+                // check builds may be): the rule's walk of the checker's
+                // types decides.
+                Err(_) => {
+                    slot_may_hold = true;
+                    continue;
+                }
+            };
+            if holds_function && held_generics(ty, &lowered) != HeldGenerics::Converted {
+                return Err(self.refuse_unconverted(node, slot));
+            }
+            slot_may_hold = slot_may_hold || self.may_hold_generic(&lowered);
+        }
+        if !slot_may_hold && !self.may_hold_generic(ty) {
+            return Ok(());
+        }
+        // The rule's walk, which reads the checker's types (an interface's
+        // members too): clean only at a recognized flow it walked or knows
+        // clean; a form it found is refused (STC0036 covers that one), as
+        // an undecided one is.
+        let has_errors = self.covering().has_errors();
+        let walked = crate::generic_conversions::flow_outcome(
+            self.checker,
+            self.ast,
+            &mut self.rule_memo,
+            (node, has_errors),
+        );
+        match walked {
+            Walked::Clean => Ok(()),
+            Walked::Found(rejection) => Err(self.refuse_unconverted(node, rejection.slot())),
+            Walked::Cut => Err(match slot.or(bounded) {
+                Some(slot) => self.refuse_unconverted(node, slot),
+                None => self.refuse_unrecognized(node),
+            }),
+        }
+    }
+
+    /// The refusal at `node` of a value that may hold a generic function
+    /// type at a flow the lowering does not recognize (D-339): the flow is
+    /// named by the kind of the expression or statement it flows into.
+    fn refuse_unrecognized(&mut self, node: Node) -> Stop {
+        let mut parent = node.parent(self.ast);
+        while matches!(
+            parent.kind(self.ast),
+            crate::prelude::SyntaxKind::ParenthesizedExpression
+                | crate::prelude::SyntaxKind::SatisfiesExpression
+        ) {
+            parent = parent.parent(self.ast);
+        }
+        let construct = format!(
+            "a value of the type `{}`, which may hold a generic function, flowing into {}",
+            self.recorded_text(node),
+            super::kind_phrase(parent.kind(self.ast)),
+        );
+        self.refuse(node, &construct)
+    }
+
+    /// Whether the lowered type `ty` may hold a generic function type, the
+    /// fail-safe way (D-339): yes for a generic function type, a type
+    /// parameter's value or a type built from one (whose bound or instance
+    /// may), a back-edge to an alias the type does not hold, and any form
+    /// not listed; for an interface or a class of the script or of a
+    /// caller's package, whether its instance may
+    /// (`generic_conversions::may_hold_generic`; one of no known instance
+    /// may); for one of the runtime's own (the prelude, a `submilli:`
+    /// module), whether its type arguments may (its own generic methods'
+    /// type arguments are the host's, unobservable at the pin, I-234); no for
+    /// plain data, a plain function type and structures of no part that
+    /// may.
+    fn may_hold_generic(&mut self, ty: &Type) -> bool {
+        let mut named: Vec<Type> = Vec::new();
+        let mut aliases: Vec<&submilli_front_end::MangledName> = Vec::new();
+        let mut back_edges: Vec<&submilli_front_end::MangledName> = Vec::new();
+        let mut pending = vec![ty];
+        while let Some(part) = pending.pop() {
+            let undecided = match part {
+                Type::Function { generics, .. } => !generics.is_empty(),
+                // An interface or a class of the script or of a caller's
+                // package, whose members a script's value may fill with a
+                // generic function (`const h: pkg.Handler = { run: load }`):
+                // its instance's, by the checker (round 14). One of the
+                // runtime's own (the prelude, a `submilli:` module) holds a
+                // script's generic function only through its type
+                // arguments, its children here: its own generic methods'
+                // type arguments are the host's, unobservable at the pin
+                // (I-234).
+                Type::InterfaceRef { mangled, .. } | Type::ClassRef { mangled, .. }
+                    if !submilli_front_end::mangle::is_builtin(mangled) =>
+                {
+                    named.push(part.clone());
+                    false
+                }
+                Type::Alias { mangled, .. } => {
+                    aliases.push(mangled);
+                    false
+                }
+                Type::AliasRef { mangled, .. } => {
+                    back_edges.push(mangled);
+                    false
+                }
+                Type::Number
+                | Type::NumberLiteral(_)
+                | Type::BigInt
+                | Type::BigIntLiteral(_)
+                | Type::String
+                | Type::StringLiteral(_)
+                | Type::TemplateLiteral { .. }
+                | Type::Boolean
+                | Type::BooleanLiteral(_)
+                | Type::Null
+                | Type::Undefined
+                | Type::Void
+                | Type::Unknown
+                | Type::Error
+                | Type::Never
+                | Type::NonPrimitive
+                | Type::KeyOf(_)
+                | Type::NumberEnum { .. }
+                | Type::StringEnum { .. }
+                | Type::Object { .. }
+                | Type::Array(_)
+                | Type::Tuple(_)
+                | Type::Readonly(_)
+                | Type::Refined { .. }
+                | Type::InterfaceRef { .. }
+                | Type::ClassRef { .. }
+                | Type::Union(_)
+                | Type::Intersection(_) => false,
+                // A type parameter's value, a type built from one, and any
+                // other form: its bound or instance may (the checker's,
+                // which the walk reads).
+                _ => true,
+            };
+            if undecided {
+                return true;
+            }
+            submilli_front_end::type_size::for_each_child(part, |child| pending.push(child));
+        }
+        if back_edges.iter().any(|edge| !aliases.contains(edge)) {
+            return true;
+        }
+        for reference in named {
+            let Some(instance) = self.instance_of(&reference) else {
+                return true;
+            };
+            if crate::generic_conversions::may_hold_generic(
+                self.checker,
+                self.ast,
+                &mut self.rule_memo,
+                instance,
+            ) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether the rule's walk of the generic value `node`'s parameters and
+    /// result at its slot found no form of the row and was not cut short
+    /// (`generic_conversions::root_outcome`): one its walk could not decide
+    /// past its depth or budget is refused (D-330), as a found one is
+    /// (STC0036 covers that one).
+    fn root_walk_is_clean(&mut self, node: Node) -> bool {
+        crate::generic_conversions::root_outcome(self.checker, self.ast, &mut self.rule_memo, node)
+            == Walked::Clean
+    }
+
+    /// The refusal at `node` of its value at the type `slot`.
+    fn refuse_unconverted(&mut self, node: Node, slot: TypeId) -> super::script::Stop {
+        let construct = format!(
+            "a value of the type `{}` used as `{}`",
+            self.recorded_text(node),
+            self.type_text(slot),
+        );
+        self.refuse(node, &construct)
+    }
+
+    /// [`Self::check_nested_generic_flow`] of the operand `node` of the
+    /// spread argument of `call`: each element, at the parameter of its
+    /// position and through its bounds (`generic_conversions::SpreadCall`).
+    fn check_spread_argument(
+        &mut self,
+        node: Node,
+        call: &crate::generic_conversions::SpreadCall,
+    ) -> Step<()> {
+        let read = crate::generic_conversions::spread_bounds_to_read(
+            self.checker,
+            self.ast,
+            &mut self.rule_memo,
+            call,
+        );
+        let flows = call.flows(self.checker, self.ast, &mut self.argument_positions, &read);
+        // (A spread whose elements have no place the lowering knows is no
+        // flow it recognizes, D-339.)
+        if flows.is_empty() {
+            return Err(self.refuse_unrecognized(node));
+        }
+        for flow in flows {
+            // (A type past the type limits, a bounded one only this check
+            // builds, is left to the rule's walk of the checker's types.)
+            let element = self.lower_type(flow.element).ok().flatten();
+            let slots = [Some(flow.slot), flow.through.map(|through| through.bounded)];
+            for slot in slots.into_iter().flatten() {
+                let lowered = self.lower_type(slot).ok().flatten();
+                let walked = crate::generic_conversions::pair_outcome(
+                    self.checker,
+                    self.ast,
+                    &mut self.rule_memo,
+                    (flow.element, slot),
+                );
+                let held = match (&element, &lowered) {
+                    (Some(element), Some(lowered)) => held_generics(element, lowered),
+                    _ => HeldGenerics::Converted,
+                };
+                if held != HeldGenerics::Converted || walked != Walked::Clean {
+                    return Err(self.refuse_unconverted(node, slot));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The cast `node` (`x as F`, `<F>x`) of a value of a generic function
@@ -292,7 +637,12 @@ impl Lowerer<'_, '_> {
         let Some(cast) = cast.filter(|_| self.is_generic_value(operand)) else {
             return Err(self.refuse_syntax_kind(node));
         };
-        let fits = match crate::generic_conversions::root_conversion(self.checker, ast, operand) {
+        let fits = match crate::generic_conversions::root_conversion(
+            self.checker,
+            ast,
+            &mut self.argument_positions,
+            operand,
+        ) {
             RootConversion::Instantiate { member, signature } if member == cast => {
                 match self.sole_call_signature(operand) {
                     Some(source) => {
@@ -400,7 +750,7 @@ impl Lowerer<'_, '_> {
     /// there: TypeScript's higher-order inference passes a generic
     /// function's own type parameters to a call outside it (`pipe(id)`,
     /// whose result is `id`'s generic signature, D-323), which no tree
-    /// can name there (INT-049).
+    /// can name there (INT-051, D-327).
     pub(super) fn type_argument_in_scope(
         &mut self,
         node: Node,
@@ -423,7 +773,7 @@ impl Lowerer<'_, '_> {
     /// inference (`pipe(id)` is `<T>(a: T) => T`, `getSignatureInstantiation`
     /// with inferred type parameters), whose type arguments are the
     /// argument's own type parameters, free at the call (D-323). No tree
-    /// passes them there: refused (INT-049).
+    /// passes them there: refused (INT-051, D-327).
     pub(super) fn infers_a_generic_result(&mut self, resolved: SignatureId) -> bool {
         let target = self.checker.sig(resolved).target;
         if target.is_nil() {
@@ -524,7 +874,19 @@ impl Lowerer<'_, '_> {
             }
             _ => return Ok(Conversion::Refused(member)),
         };
+        // A defence: the instance's parameters and result are the target's
+        // where it holds a generic function type (`held_generics`;
+        // row `generic-value-conversions`' G1 inside a parameter, which its
+        // rule reports first).
+        // (An instance past the type limits, a type only this check
+        // builds, is left to the rule's walk of the checker's types,
+        // `root_walk_is_clean`.)
         let span = self.span(node)?;
+        if let Ok(Some(lowered)) = self.lower_type(instance)
+            && held_generics(&lowered, &target_ty) != HeldGenerics::Converted
+        {
+            return Ok(Conversion::Refused(member));
+        }
         let mut type_args = Vec::with_capacity(count);
         for argument in arguments.iter() {
             let lowered = self.lower_type_at(*argument, node)?;
@@ -542,18 +904,95 @@ impl Lowerer<'_, '_> {
     /// to the generic function type `member`, of its type parameters by
     /// position (`generic_conversions::same_positions`): none where their
     /// lowered bounds are the same by position too, as the validator holds
-    /// them; a defence refuses any other.
+    /// them, and its parameters and result hold no generic function type
+    /// the target's receive as another (`held_generics`); a defence
+    /// refuses any other. An interface of one generic call signature
+    /// (`interface G { <T>(x: T): T }`) holds the value as it is, as one of
+    /// a plain signature holds a closure of it (INT-048): its signature's
+    /// generic function type is the target's (INT-049). (A call through
+    /// the signature, `GenericMethodCall` at the call's type arguments, is
+    /// run by the pin's back end without them: I-235, an upstream defect.)
     fn same_bounds(&mut self, node: Node, ty: &Type, member: TypeId) -> Step<Conversion> {
-        let target_ty = self.lower_value_type_at(member, node)?;
-        let bounds = |ty: &Type| match ty.peel().with_positional_type_parameters() {
-            Type::Function { generics, .. } => Some(generics),
-            _ => None,
+        let lowered = self.lower_type_at(member, node)?;
+        let target_ty = if matches!(lowered.peel(), Type::Function { .. }) {
+            Some(lowered)
+        } else if self.is_call_signature_interface(member) {
+            self.call_signature_generic_type(member, node)?
+        } else {
+            None
         };
-        let same = matches!((bounds(ty), bounds(&target_ty)), (Some(own), Some(target)) if own == target && !own.is_empty());
+        let Some(target_ty) = target_ty else {
+            return Ok(Conversion::Refused(member));
+        };
+        // (Its type parameters and bounds by position, and its parameters
+        // and result, are the target's: `held_generics`, the validator's.)
+        let same = ty.is_generic_function()
+            && target_ty.is_generic_function()
+            && held_generics(ty, &target_ty) == HeldGenerics::Converted;
         Ok(if same {
             Conversion::Same
         } else {
             Conversion::Refused(member)
         })
     }
+
+    /// The generic function type of the one call signature of the
+    /// interface `member`, where it has type parameters.
+    fn call_signature_generic_type(&mut self, member: TypeId, node: Node) -> Step<Option<Type>> {
+        let apparent = self.checker.get_apparent_type(member);
+        let signatures = self
+            .checker
+            .get_signatures_of_type(apparent, SignatureKind::CALL);
+        let [signature] = signatures.as_ref() else {
+            return Ok(None);
+        };
+        let signature = *signature;
+        if self.checker.sig(signature).type_parameters.is_empty() {
+            return Ok(None);
+        }
+        match self
+            .lower_part(|lowerer, walk| lowerer.lower_generic_function_type(signature, 1, walk))
+        {
+            Ok(lowered) => Ok(lowered),
+            Err(exceeded) => {
+                let span = self.span(node)?;
+                Err(Stop::Failed(exceeded.into_failure(Some(span))))
+            }
+        }
+    }
+}
+
+/// Whether the lowered type `ty` is plain data: no function type, and
+/// nothing named or built from a type parameter (whose members, bound or
+/// instance may hold one), at any depth.
+fn is_plain_data(ty: &Type) -> bool {
+    !submilli_front_end::type_size::any_node(ty, &|part| {
+        !matches!(
+            part,
+            Type::Number
+                | Type::NumberLiteral(_)
+                | Type::BigInt
+                | Type::BigIntLiteral(_)
+                | Type::String
+                | Type::StringLiteral(_)
+                | Type::TemplateLiteral { .. }
+                | Type::Boolean
+                | Type::BooleanLiteral(_)
+                | Type::Null
+                | Type::Undefined
+                | Type::Void
+                | Type::Unknown
+                | Type::Error
+                | Type::Never
+                | Type::NonPrimitive
+                | Type::NumberEnum { .. }
+                | Type::StringEnum { .. }
+                | Type::Object { .. }
+                | Type::Array(_)
+                | Type::Tuple(_)
+                | Type::Readonly(_)
+                | Type::Union(_)
+                | Type::Alias { .. }
+        )
+    })
 }

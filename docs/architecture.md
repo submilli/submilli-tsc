@@ -166,8 +166,14 @@ position; INT-034, D-277), `deletes` (`delete` of an optional
 property: a `DeleteField` of the receiver as it is, by the checker's
 `Optional` flag of the resolved property, a key of one literal type run
 after the receiver while it is held; INT-035, CD-009, D-310), `refused` (the two constructs of INT-045 no tree holds yet, D-319: a read or a type of the `arguments` object, which O-59 rejects, refused with the rest parameter's repair until PRF-001; a tagged template, refused for its syntax until CD-016 is decided and built), `generic_values` (generic function values, INT-038, D-323: a
-generic function type written, by fresh names, as the whole type of a
-value only, with a memo of its own; the memos put aside while a generic
+generic function type written, by fresh names (one per type parameter,
+`generic_parameter_names`), wherever it is since INT-049 (D-328: inside
+other types, declarations, type arguments and runtime tests; a flow of a
+value that holds one refused past the rule's walk,
+`check_nested_generic_flow`, by `held_generics`, the validator's check too;
+since D-339 fail-safe: a value that may hold a generic function type is
+written as it is only at a flow `generic_conversions::flow_place`
+recognizes, refused at any other); the memos put aside while a generic
 signature's or a generic closure's type parameters are named; a call's
 type arguments; a value's conversion where it flows, to the plain function
 type its contextual type is as `InstantiateFunction` at the type

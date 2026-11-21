@@ -163,11 +163,15 @@ impl Lowerer<'_, '_> {
         self.lower_object_members(&properties, &indexes, depth, walk)
     }
 
-    /// Whether `t` is an object type that holds members only: no array or
-    /// tuple, and nothing called or constructed.
+    /// Whether `t` is an object type that holds members only: no array,
+    /// tuple or byte array (the prelude's `Uint8Array`, a kind of its own
+    /// in the contract, read by index; outside the subset for its generic
+    /// methods before INT-049, so never flattened with an object), and
+    /// nothing called or constructed.
     fn is_plain_object_type(&mut self, t: TypeId) -> bool {
         self.checker.ty(t).flags.intersects(TypeFlags::OBJECT)
             && !self.checker.is_array_or_tuple_type(t)
+            && !self.is_byte_array_type(t)
             && self
                 .checker
                 .get_signatures_of_type(t, SignatureKind::CALL)
@@ -181,6 +185,12 @@ impl Lowerer<'_, '_> {
     /// An object type: an array, a tuple, a named type of the global scope
     /// (`named`), or a structural type.
     pub(super) fn lower_object_type(&mut self, t: TypeId, depth: u32, walk: &mut Walk) -> Lowered {
+        // A generic member the runtime calls on its own, with no type
+        // arguments, wherever the value is (D-339): refused, as the type
+        // was before INT-049 (INT-047).
+        if self.calls_a_generic_member_implicitly(t) {
+            return Err(Outside::Unexpressed.into());
+        }
         let (object_flags, symbol) = {
             let ty = self.checker.ty(t);
             (ty.object_flags, ty.symbol)
@@ -333,6 +343,65 @@ impl Lowerer<'_, '_> {
     /// nothing called). A type with a construct signature is a class
     /// value's (row `class-values`), and one called in more than one way
     /// or with members beside its call an overload set or an expando.
+    /// Whether the object type `t` has a member the runtime calls on its
+    /// own ([`IMPLICITLY_CALLED`]: JavaScript's `ToPrimitive` and
+    /// `ToString` call `toString` and `valueOf` at a template's span, an
+    /// operand of `+` or a unary operator, `String(v)`, `console.log`, an
+    /// array's `join`, `toString` and `sort`; `toLocaleString` and `toJSON`
+    /// the host's formatting) of a type with a generic call signature:
+    /// such a call passes no type arguments, from any place the value
+    /// reaches (D-339).
+    fn calls_a_generic_member_implicitly(&mut self, t: TypeId) -> bool {
+        let properties = self.checker.get_properties_of_type(t);
+        for property in properties.iter() {
+            let name = text_of(self.ast.names.text(&self.checker.sym(*property).name));
+            if !IMPLICITLY_CALLED.contains(&name.as_str()) {
+                continue;
+            }
+            let member = self.checker.get_type_of_symbol(*property);
+            if self.has_a_generic_call_signature(member) {
+                return true;
+            }
+        }
+        // An index signature whose key may be one of those names (any key
+        // but a number's or a symbol's: `string`, a template literal's
+        // pattern) holds such a member a program stores at run time
+        // (`r["toString"] = gstr`, review round 14's fix check).
+        let indexes = self.checker.get_index_infos_of_type(t);
+        for index in indexes.iter() {
+            let (key, value) = {
+                let info = self.checker.index_info(*index);
+                (info.key_type, info.value_type)
+            };
+            let numeric_or_symbol = self
+                .checker
+                .ty(key)
+                .flags
+                .intersects(TypeFlags::NUMBER_LIKE | TypeFlags::ES_SYMBOL_LIKE);
+            if !numeric_or_symbol && self.has_a_generic_call_signature(value) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether the type `t`, or a member of the union `t`, has a call
+    /// signature with type parameters.
+    fn has_a_generic_call_signature(&mut self, t: TypeId) -> bool {
+        let members = match &self.checker.ty(t).data {
+            TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
+            _ => vec![t],
+        };
+        members.into_iter().any(|member| {
+            let signatures = self
+                .checker
+                .get_signatures_of_type(member, SignatureKind::CALL);
+            signatures
+                .iter()
+                .any(|signature| !self.checker.sig(*signature).type_parameters.is_empty())
+        })
+    }
+
     fn lower_structural_type(&mut self, t: TypeId, depth: u32, walk: &mut Walk) -> Lowered {
         if !self
             .checker
@@ -350,12 +419,9 @@ impl Lowerer<'_, '_> {
                 if self.checker.sig(*signature).type_parameters.is_empty() {
                     return self.lower_function_type(*signature, depth, walk);
                 }
-                // A generic function type: written only as the whole type
-                // of a value (INT-038), kept apart (`types`).
+                // A generic function type, wherever it is (INT-038,
+                // INT-049).
                 self.generic_function_types.insert(t);
-                if !walk.is_value_root(depth) {
-                    return Err(Outside::Unexpressed.into());
-                }
                 self.lower_generic_function_type(*signature, depth, walk)
             }
             _ => Err(Outside::Unexpressed.into()),
@@ -453,10 +519,11 @@ impl Lowerer<'_, '_> {
     /// rest element, the parameters TypeScript reads it as: one for each
     /// element, and the array of the tuple's own rest element. A
     /// signature with type parameters has a generic function type
-    /// (`Type::Function`'s `generics`) as the whole type of a value only
-    /// (`generic_values`, INT-038); here it is outside the subset, as one
-    /// with a `this` parameter (INT-039) or a rest parameter of a type
-    /// parameter's type (INT-049) is.
+    /// (`Type::Function`'s `generics`, `generic_values`, INT-038,
+    /// INT-049), which [`Self::lower_function_type_with`] writes; here one
+    /// is written with none, as the caller asks. One with a `this`
+    /// parameter (INT-039) or a rest parameter of a type parameter's type
+    /// (INT-050) is outside the subset.
     pub(super) fn lower_function_type(
         &mut self,
         signature: SignatureId,
@@ -765,3 +832,7 @@ pub(super) fn without_undefined(ty: Type) -> Type {
         other => other,
     }
 }
+
+/// The members the runtime calls on a value on its own, with no type
+/// arguments ([`Lowerer::calls_a_generic_member_implicitly`]).
+const IMPLICITLY_CALLED: [&str; 4] = ["toString", "valueOf", "toLocaleString", "toJSON"];

@@ -58,9 +58,13 @@
 //! a pair whose recursion identity recurs on the path as the checker's
 //! `isDeeplyNestedType` stops it is taken as related, and the program's
 //! walks share one budget (`MAX_DEPTH`, `MAX_NESTING`, `PROGRAM_BUDGET`):
-//! a pair past them goes unreported: the lowering refuses a script's
-//! generic function type inside another type (INT-049), and a prelude
-//! method's type argument is unobservable at the pin (I-234).
+//! a pair past them goes unreported: the lowering refuses such a flow of
+//! a value whose type holds a generic function type below its root, by
+//! the tree's own types (`generic_values::check_nested_generic_flow`,
+//! INT-049), and a prelude method's type argument is unobservable at the
+//! pin (I-234). An argument whose parameter names its callee's type
+//! parameters is received through their bounds too ([`through_bounds`],
+//! I-232): the callee's body reads it there.
 
 #![deny(
     clippy::unwrap_used,
@@ -80,6 +84,8 @@
     clippy::cast_precision_loss
 )]
 
+use std::rc::Rc;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::compiler_error::CompilerFailure;
 use submilli_front_end::{Diagnostic, Severity};
@@ -96,6 +102,13 @@ use crate::sources::{Files, text_of};
 /// How deep a walk goes in a type, at most.
 const MAX_DEPTH: usize = 64;
 
+/// How deep [`Rule::holds`] goes in a type, at most: the contract's type
+/// nesting limit (`MAX_TYPE_DEPTH`), as its walk is iterative and each
+/// type it explores in full is kept, so a type of no generic function
+/// nested past [`MAX_DEPTH`] is known to hold none (a flow of plain data
+/// that deep is no undecided one).
+const HOLDS_MAX_DEPTH: u32 = submilli_front_end::compiler_limits::MAX_TYPE_DEPTH;
+
 /// How many times a type of one recursion identity may recur on a walk's
 /// path, by newer instantiations: the checker's `isDeeplyNestedType` (three,
 /// its `maxDepth`), past which TypeScript's relation takes the pair as
@@ -104,7 +117,7 @@ const MAX_NESTING: i32 = 3;
 
 /// How many pairs and types (each with what it fans out to) all the walks
 /// of one program explore, at most; past it the rule walks nothing more
-/// (a pair it misses is the lowering's refusal, INT-049).
+/// (a pair it misses is the lowering's refusal, I-234).
 const PROGRAM_BUDGET: usize = 1 << 20;
 
 /// The STC0036 errors of the caller's sources, in the caller's order and
@@ -120,14 +133,7 @@ pub(crate) fn check(
 ) -> Result<Vec<Diagnostic>, CompilerFailure> {
     let ast = program.ast();
     let checker = pool.checker();
-    let mut rule = Rule {
-        checker,
-        ast,
-        walked: FxHashMap::default(),
-        clean: FxHashSet::default(),
-        holds: FxHashMap::default(),
-        budget: PROGRAM_BUDGET,
-    };
+    let mut rule = Rule::with_memo(checker, ast, WalkMemo::default());
     let mut diagnostics = Vec::new();
     for root in files.roots() {
         let mut found: Vec<(i32, i32, Finding)> = Vec::new();
@@ -173,6 +179,16 @@ pub(crate) enum Rejection {
     /// G4: the generic function type `generic` is received as `slot`, of
     /// several call signatures.
     Overloads { generic: TypeId, slot: TypeId },
+    /// G1 through a bound (I-232): the generic function type `generic`
+    /// inside the value (or the value's own) is received by the parameter
+    /// of the type `declared`, which names its callee's type parameters,
+    /// as the function type `plain` of no type parameters that their
+    /// bounds hold there: the callee's body calls it through them.
+    Bound {
+        generic: TypeId,
+        plain: TypeId,
+        declared: TypeId,
+    },
 }
 
 /// What the rule found at a node.
@@ -253,11 +269,188 @@ pub(crate) enum RootConversion {
     Unrelated { slot: TypeId },
 }
 
+/// What a walk of a value's pairs found ([`Rule::walk_outcome`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Walked {
+    /// No form of the row.
+    Clean,
+    /// A form of the row.
+    Found(Rejection),
+    /// None within the walk, which its depth or the program's budget cut
+    /// short ([`MAX_DEPTH`], [`PROGRAM_BUDGET`]): undecided.
+    Cut,
+}
+
+/// What the rule's walks keep for every later walk of one program: the
+/// rule's own, or the lowering's ([`flow_outcome`]).
+pub(crate) struct WalkMemo {
+    walked: FxHashMap<(TypeId, TypeId), Walked>,
+    clean: FxHashSet<(TypeId, TypeId)>,
+    holds: FxHashMap<TypeId, Holds>,
+    budget: usize,
+    positions: ArgumentPositions,
+}
+
+/// How many pairs and types one of the lowering's questions may explore
+/// ([`WalkMemo::for_one_flow`]): each flow its own budget, so no flow is
+/// refused for the work of others (what is explored in full stays kept for
+/// every later one).
+const FLOW_BUDGET: usize = 1 << 18;
+
+impl WalkMemo {
+    /// This memo with a budget of its own for one question.
+    fn for_one_flow(mut self) -> Self {
+        self.budget = FLOW_BUDGET;
+        self
+    }
+}
+
+impl Default for WalkMemo {
+    fn default() -> Self {
+        WalkMemo {
+            walked: FxHashMap::default(),
+            clean: FxHashSet::default(),
+            holds: FxHashMap::default(),
+            budget: PROGRAM_BUDGET,
+            positions: ArgumentPositions::default(),
+        }
+    }
+}
+
+impl<'c, 'a, 's> Rule<'c, 'a, 's> {
+    fn with_memo(checker: &'c mut Checker<'a>, ast: &'s Ast, memo: WalkMemo) -> Self {
+        Rule {
+            checker,
+            ast,
+            walked: memo.walked,
+            clean: memo.clean,
+            holds: memo.holds,
+            budget: memo.budget,
+            positions: memo.positions,
+            cut: false,
+        }
+    }
+
+    fn into_memo(self) -> WalkMemo {
+        WalkMemo {
+            walked: self.walked,
+            clean: self.clean,
+            holds: self.holds,
+            budget: self.budget,
+            positions: self.positions,
+        }
+    }
+}
+
+/// What the rule's walk finds of the value of the expression `node`
+/// (a flow's leaf, of no generic function type of its own: a root is
+/// [`root_conversion`]'s) where it flows, at its slot and through its
+/// callee's bounds: the lowering's reading (`generic_values`), which
+/// refuses a flow the walk could not decide (I-234, D-329), with the
+/// lowering's own memo.
+pub(crate) fn flow_outcome(
+    checker: &mut Checker<'_>,
+    ast: &Ast,
+    memo: &mut WalkMemo,
+    (node, has_errors): (Node, bool),
+) -> Walked {
+    let mut rule = Rule::with_memo(checker, ast, std::mem::take(memo).for_one_flow());
+    let outcome = rule.flow_outcome(node, has_errors);
+    *memo = rule.into_memo();
+    outcome
+}
+
+/// What the rule's walk finds of the value of the expression `node`, of a
+/// generic function type, where it flows ([`root_conversion`]): its
+/// instance's parameters and result against the slot's member where it is
+/// converted, its own at the slot's type parameters where it is passed as
+/// it is, as the rule's `flow_finding` walks them; the lowering refuses a
+/// form found or a walk cut short (D-330), with its own memo.
+pub(crate) fn root_outcome(
+    checker: &mut Checker<'_>,
+    ast: &Ast,
+    memo: &mut WalkMemo,
+    node: Node,
+) -> Walked {
+    let mut rule = Rule::with_memo(checker, ast, std::mem::take(memo).for_one_flow());
+    let outcome = rule.root_outcome(node);
+    *memo = rule.into_memo();
+    outcome
+}
+
+/// Whether the checker's type `t` may hold a generic function type: its
+/// walk found one, or was cut short before it could tell (the rule's
+/// [`Rule::holds`], with the lowering's memo).
+pub(crate) fn may_hold_generic(
+    checker: &mut Checker<'_>,
+    ast: &Ast,
+    memo: &mut WalkMemo,
+    t: TypeId,
+) -> bool {
+    let mut rule = Rule::with_memo(checker, ast, std::mem::take(memo).for_one_flow());
+    let holds = rule.holds(t);
+    *memo = rule.into_memo();
+    holds.generic || holds.cut
+}
+
+/// Where the argument `node` is received through its callee's bounds
+/// ([`ArgumentSite::through`], the type parameters read as
+/// [`Rule::bounds_to_read`] reads them), with the lowering's memo.
+pub(crate) fn argument_bounds(
+    checker: &mut Checker<'_>,
+    ast: &Ast,
+    memo: &mut WalkMemo,
+    node: Node,
+) -> Option<Through> {
+    let mut rule = Rule::with_memo(checker, ast, std::mem::take(memo).for_one_flow());
+    let through = argument_site(rule.checker, ast, &mut rule.positions, node).and_then(|site| {
+        let read = rule.bounds_to_read(site.type_parameters(), site.type_arguments());
+        site.through(rule.checker, &read)
+    });
+    *memo = rule.into_memo();
+    through
+}
+
+/// Which of the spread call's type parameters its elements are read
+/// through the bounds of ([`Rule::bounds_to_read`]), with the lowering's
+/// memo.
+pub(crate) fn spread_bounds_to_read(
+    checker: &mut Checker<'_>,
+    ast: &Ast,
+    memo: &mut WalkMemo,
+    call: &SpreadCall,
+) -> Vec<bool> {
+    let mut rule = Rule::with_memo(checker, ast, std::mem::take(memo).for_one_flow());
+    let read = rule.bounds_to_read(call.type_parameters(), call.type_arguments());
+    *memo = rule.into_memo();
+    read
+}
+
+/// What the rule's walk finds of a value of `value` received as `slot`
+/// (a spread argument's element, `generic_values`), with the lowering's
+/// memo.
+pub(crate) fn pair_outcome(
+    checker: &mut Checker<'_>,
+    ast: &Ast,
+    memo: &mut WalkMemo,
+    (value, slot): (TypeId, TypeId),
+) -> Walked {
+    let mut rule = Rule::with_memo(checker, ast, std::mem::take(memo).for_one_flow());
+    let generic = is_generic_function_type(rule.checker, value);
+    let outcome = if generic || value != slot {
+        rule.element_outcome(value, slot, generic)
+    } else {
+        Walked::Clean
+    };
+    *memo = rule.into_memo();
+    outcome
+}
+
 struct Rule<'c, 'a, 's> {
     checker: &'c mut Checker<'a>,
     ast: &'s Ast,
-    /// The finding of each pair a flow's walk started from.
-    walked: FxHashMap<(TypeId, TypeId), Option<Rejection>>,
+    /// What the walk from each pair a flow's walk started from found.
+    walked: FxHashMap<(TypeId, TypeId), Walked>,
     /// The pairs explored in full with no finding below them, which no
     /// later walk explores again.
     clean: FxHashSet<(TypeId, TypeId)>,
@@ -265,9 +458,154 @@ struct Rule<'c, 'a, 's> {
     holds: FxHashMap<TypeId, Holds>,
     /// What the program's walks may still explore ([`PROGRAM_BUDGET`]).
     budget: usize,
+    /// The arguments' positions of the calls asked about.
+    positions: ArgumentPositions,
+    /// Whether the current walk was cut by its depth or the budget.
+    cut: bool,
 }
 
 impl Rule<'_, '_, '_> {
+    /// [`root_outcome`] of the expression `node`.
+    fn root_outcome(&mut self, node: Node) -> Walked {
+        let Some(own) = self
+            .checker
+            .typed_facts()
+            .expression(node)
+            .map(|facts| facts.ty)
+        else {
+            return Walked::Clean;
+        };
+        match root_conversion(self.checker, self.ast, &mut self.positions, node) {
+            RootConversion::Rejected(rejection) => Walked::Found(rejection),
+            RootConversion::Instantiate { member, signature } => {
+                let Some(source) = sole_generic_signature(self.checker, own) else {
+                    return Walked::Clean;
+                };
+                let instance = self.checker.instantiate_signature_in_context_of(
+                    source,
+                    signature,
+                    crate::prelude::InferenceContextId::NIL,
+                    None,
+                );
+                let instance = self.checker.get_or_create_type_from_signature(instance);
+                self.walk_outcome(instance, member)
+            }
+            RootConversion::Same { member } => match by_position(self.checker, own, member) {
+                Some((value, receiver)) => self.walk_outcome(value, receiver),
+                None => Walked::Clean,
+            },
+            RootConversion::None
+            | RootConversion::Ambiguous { .. }
+            | RootConversion::Unrelated { .. } => Walked::Clean,
+        }
+    }
+
+    /// [`flow_outcome`] of the expression `node`: walked only where its
+    /// flow is one the lowering recognizes ([`flow_place`]); any other,
+    /// and a flow the walk cannot pair, is undecided (D-339).
+    fn flow_outcome(&mut self, node: Node, has_errors: bool) -> Walked {
+        let ast = self.ast;
+        // (A value of no recorded type is none the lowering knows the flow
+        // of.)
+        let Some(own) = self
+            .checker
+            .typed_facts()
+            .expression(node)
+            .map(|facts| facts.ty)
+        else {
+            return Walked::Cut;
+        };
+        // (Parentheses, and the operand of a `satisfies`, flow where the
+        // expression around them does, which is asked itself; a value of a
+        // generic function type is the root's, `root_outcome`.)
+        if node.kind(ast) == SyntaxKind::ParenthesizedExpression
+            || is_satisfies_operand(ast, node)
+            || is_generic_function_type(self.checker, own)
+        {
+            return Walked::Clean;
+        }
+        self.checker.begin_query();
+        let place = flow_place(self.checker, ast, node);
+        let own = self.value_type(node, own);
+        // (As the rule's gates, but a type whose walk was cut short may
+        // hold more than it found.) A value that holds no function type
+        // has nothing a slot could call wrongly.
+        let own_holds = self.holds(own);
+        if !own_holds.signature && !own_holds.cut {
+            return Walked::Clean;
+        }
+        let mut outcome = match place {
+            // (A composite's parts are asked at their own slots; an argument
+            // flows through its callee's bounds as a whole, as the rule's
+            // `bound_finding` reads it: a literal `{ p: v }` at `{ p: X }`
+            // of `X extends B`, below.)
+            FlowPlace::Nowhere | FlowPlace::Parts | FlowPlace::Whole => Walked::Clean,
+            FlowPlace::Slot(slot) => self.slot_outcome(node, (own, own_holds), slot, has_errors),
+            // (A spread argument's elements are the lowering's own question,
+            // `generic_values::check_spread_argument`.)
+            FlowPlace::SpreadArgument | FlowPlace::Unrecognized(_) => return Walked::Cut,
+        };
+        if outcome == Walked::Clean
+            && let Some(site) = argument_site(self.checker, ast, &mut self.positions, node)
+        {
+            let read = self.bounds_to_read(site.type_parameters(), site.type_arguments());
+            if let Some(through) = site.through(self.checker, &read)
+                && self.checker.is_type_assignable_to(own, through.bounded)
+            {
+                outcome = self.walk_outcome(own, through.bounded);
+            }
+        }
+        outcome
+    }
+
+    /// [`Self::flow_outcome`] of the value of `node`, of `own` (which holds
+    /// `own_holds`), at its slot `slot`: clean where it is the slot's own
+    /// type or neither side may hold a generic function type; where the
+    /// checker does not relate the value to the slot, the error's in a
+    /// program with errors (whose tree is unfit to run), and otherwise
+    /// undecided (a flow the walk cannot pair, under a suppression
+    /// directive, or at a slot TypeScript relates otherwise: a cast's
+    /// comparability); otherwise the walk's.
+    fn slot_outcome(
+        &mut self,
+        node: Node,
+        (own, own_holds): (TypeId, Holds),
+        slot: TypeId,
+        has_errors: bool,
+    ) -> Walked {
+        if slot == own {
+            return Walked::Clean;
+        }
+        let slot_holds = self.holds(slot);
+        if !(own_holds.generic || slot_holds.generic || own_holds.cut || slot_holds.cut) {
+            return Walked::Clean;
+        }
+        if !flow_is_related(self.checker, self.ast, node, own, slot) {
+            return if has_errors {
+                Walked::Clean
+            } else {
+                Walked::Cut
+            };
+        }
+        self.walk_outcome(own, slot)
+    }
+
+    /// The outcome of the walk of a value of `own` received as `slot`
+    /// ([`Self::walk`]), once per pair.
+    fn walk_outcome(&mut self, own: TypeId, slot: TypeId) -> Walked {
+        if let Some(found) = self.walked.get(&(own, slot)) {
+            return *found;
+        }
+        self.cut = false;
+        let found = match self.walk_pairs(own, slot) {
+            Some(rejection) => Walked::Found(rejection),
+            None if self.cut => Walked::Cut,
+            None => Walked::Clean,
+        };
+        self.walked.insert((own, slot), found);
+        found
+    }
+
     /// The finding at `node`, with the node it is reported at.
     fn finding(&mut self, node: Node) -> Option<(Node, Finding)> {
         let ast = self.ast;
@@ -283,6 +621,10 @@ impl Rule<'_, '_, '_> {
                     .map(|finding| (node.name(ast), finding));
             }
             SyntaxKind::SpreadElement => {
+                // (At the operand, whose lowering the error covers.)
+                if let Some(finding) = self.spread_argument_finding(node) {
+                    return Some((node.expression(ast), finding));
+                }
                 let iterated = self
                     .checker
                     .typed_facts()
@@ -298,7 +640,205 @@ impl Rule<'_, '_, '_> {
             }
             _ => {}
         }
-        self.flow_finding(node).map(|finding| (node, finding))
+        self.flow_finding(node)
+            .or_else(|| self.bound_finding(node))
+            .map(|finding| (node, finding))
+    }
+
+    /// The finding of the argument `node`, of a type that holds a generic
+    /// function type, where its parameter receives it through its callee's
+    /// type parameters' bounds ([`through_bounds`], I-232): the value's
+    /// walk against the parameter's type at the bounds. (A value of a
+    /// generic function type is [`root_conversion`]'s, which reads the
+    /// bounds too.) The whole argument is walked, a literal too, as the
+    /// type argument TypeScript infers is the whole value's type.
+    fn bound_finding(&mut self, node: Node) -> Option<Finding> {
+        let ast = self.ast;
+        let own = self.checker.typed_facts().expression(node)?.ty;
+        if node.kind(ast) == SyntaxKind::ParenthesizedExpression || is_satisfies_operand(ast, node)
+        {
+            return None;
+        }
+        if is_generic_function_type(self.checker, own) {
+            return None;
+        }
+        self.checker.begin_query();
+        let own = self.value_type(node, own);
+        if !self.holds(own).signature {
+            return None;
+        }
+        let site = argument_site(self.checker, ast, &mut self.positions, node)?;
+        let read = self.bounds_to_read(site.type_parameters(), site.type_arguments());
+        let through = site.through(self.checker, &read)?;
+        // (Either side may hold the generic function: the value's, or the
+        // bound's passed into the value's plain parameter.)
+        if !(self.holds(own).generic || self.holds(through.bounded).generic)
+            || !self.checker.is_type_assignable_to(own, through.bounded)
+        {
+            return None;
+        }
+        let rejection = match self.walk(own, through.bounded)? {
+            Rejection::Nested { generic, plain } => Rejection::Bound {
+                generic,
+                plain,
+                declared: through.declared,
+            },
+            other => other,
+        };
+        Some(Finding::Flow {
+            value: own,
+            slot: through.bounded,
+            rejection,
+        })
+    }
+
+    /// The finding of the spread argument `spread` of a call or a `new`
+    /// (`f(...t)`): each element of its tuple, or its array's element,
+    /// received by the parameter at its position (TypeScript's
+    /// `getEffectiveCallArguments`), and through that parameter's bounds
+    /// ([`SpreadCall`]), as an argument is.
+    fn spread_argument_finding(&mut self, spread: Node) -> Option<Finding> {
+        // (A tuple literal's elements are arguments of their own,
+        // `argument_site`.)
+        if self
+            .positions
+            .is_tuple_literal_spread(self.checker, self.ast, spread)
+        {
+            return None;
+        }
+        let call = SpreadCall::of(self.checker, self.ast, spread)?;
+        let operand = self
+            .checker
+            .typed_facts()
+            .expression(spread.expression(self.ast))?
+            .ty;
+        if !self.holds(operand).signature {
+            return None;
+        }
+        let read = self.bounds_to_read(call.type_parameters(), call.type_arguments());
+        for flow in call.flows(self.checker, self.ast, &mut self.positions, &read) {
+            let generic = is_generic_function_type(self.checker, flow.element);
+            if let Some(rejection) = self.element_rejection(flow.element, flow.slot, generic) {
+                return Some(Finding::Flow {
+                    value: operand,
+                    slot: flow.slot,
+                    rejection,
+                });
+            }
+            if let Some(Through { declared, bounded }) = flow.through
+                && let Some(rejection) = self.element_rejection(flow.element, bounded, generic)
+            {
+                let rejection = match rejection {
+                    Rejection::Nested { generic, plain } => Rejection::Bound {
+                        generic,
+                        plain,
+                        declared,
+                    },
+                    other => other,
+                };
+                return Some(Finding::Flow {
+                    value: operand,
+                    slot: bounded,
+                    rejection,
+                });
+            }
+        }
+        None
+    }
+
+    /// The row's form where a value of `element` (a generic function type
+    /// where `generic` says) is received as `slot`: at its root as
+    /// [`conversion_at`] reads it, else by the walk of its pairs.
+    fn element_rejection(
+        &mut self,
+        element: TypeId,
+        slot: TypeId,
+        generic: bool,
+    ) -> Option<Rejection> {
+        match self.element_outcome(element, slot, generic) {
+            Walked::Found(rejection) => Some(rejection),
+            Walked::Clean | Walked::Cut => None,
+        }
+    }
+
+    /// [`Self::element_rejection`] with whether the walk was cut short.
+    fn element_outcome(&mut self, element: TypeId, slot: TypeId, generic: bool) -> Walked {
+        if element == slot {
+            return Walked::Clean;
+        }
+        if generic {
+            return match conversion_at(self.checker, element, slot) {
+                RootConversion::Instantiate { member, .. }
+                | RootConversion::Ambiguous { slot: member } => Walked::Found(Rejection::Nested {
+                    generic: element,
+                    plain: member,
+                }),
+                RootConversion::Rejected(rejection) => Walked::Found(rejection),
+                RootConversion::Same { member } => match by_position(self.checker, element, member)
+                {
+                    Some((value, receiver)) => self.walk_outcome(value, receiver),
+                    None => Walked::Clean,
+                },
+                RootConversion::None | RootConversion::Unrelated { .. } => Walked::Clean,
+            };
+        }
+        // (Either side may hold the generic function, the slot's passed
+        // into the element's plain parameter; a side whose walk was cut
+        // short may hold one: walked, its cut is the outcome's.)
+        let element_holds = self.holds(element);
+        let slot_holds = self.holds(slot);
+        let may_hold =
+            element_holds.generic || element_holds.cut || slot_holds.generic || slot_holds.cut;
+        if !may_hold || !self.checker.is_type_assignable_to(element, slot) {
+            return Walked::Clean;
+        }
+        self.walk_outcome(element, slot)
+    }
+
+    /// Which of a call's type parameters an argument is read through the
+    /// bound of ([`ArgumentSite::through`]): each whose type argument or
+    /// bound may hold a generic function type (one held, or a walk cut
+    /// short before it could tell). The type argument TypeScript infers
+    /// from the value is the value's; the callee's body calls it as its
+    /// bound, which may pass it a generic function its plain parameter
+    /// receives.
+    fn bounds_to_read(&mut self, parameters: &[TypeId], arguments: &[TypeId]) -> Vec<bool> {
+        let mut read = Vec::with_capacity(arguments.len());
+        for (parameter, argument) in parameters.iter().zip(arguments) {
+            let argument_holds = self.holds(*argument);
+            let bound = self.checker.get_base_constraint_of_type(*parameter);
+            let bound_holds = if bound.is_nil() || bound == *parameter {
+                Holds::default()
+            } else {
+                self.holds(bound)
+            };
+            read.push(
+                argument_holds.generic
+                    || argument_holds.cut
+                    || bound_holds.generic
+                    || bound_holds.cut,
+            );
+        }
+        read
+    }
+
+    /// The type of the value of `node`, of the checker's type `own`: a
+    /// function literal's is its symbol's, as the lowering types the
+    /// closure (`closures`).
+    fn value_type(&mut self, node: Node, own: TypeId) -> TypeId {
+        if !matches!(
+            node.kind(self.ast),
+            SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression
+        ) {
+            let part = flowing_part(self.checker, self.ast, node, own);
+            return spread_value(self.checker, self.ast, node, part);
+        }
+        let symbol = self.checker.get_symbol_of_declaration(node);
+        if symbol.is_nil() {
+            own
+        } else {
+            self.checker.get_type_of_symbol(symbol)
+        }
     }
 
     /// The finding of the value of the expression `node` where it flows.
@@ -312,34 +852,52 @@ impl Rule<'_, '_, '_> {
             return None;
         }
         if is_generic_function_type(self.checker, own) {
-            return match root_conversion(self.checker, ast, node) {
+            return match root_conversion(self.checker, ast, &mut self.positions, node) {
                 RootConversion::Rejected(rejection) => Some(Finding::Flow {
                     value: own,
                     slot: rejection.slot(),
                     rejection,
                 }),
-                _ => None,
+                // Converted or passed as it is at its root, the value's
+                // parameters and result are received as the slot's (a
+                // parameter of a generic function type the value's function
+                // calls as a plain one): its instance, or the value itself,
+                // walked against the slot's member.
+                RootConversion::Instantiate { member, signature } => {
+                    let source = sole_generic_signature(self.checker, own)?;
+                    let instance = self.checker.instantiate_signature_in_context_of(
+                        source,
+                        signature,
+                        crate::prelude::InferenceContextId::NIL,
+                        None,
+                    );
+                    let instance = self.checker.get_or_create_type_from_signature(instance);
+                    let rejection = self.walk(instance, member)?;
+                    Some(Finding::Flow {
+                        value: own,
+                        slot: member,
+                        rejection,
+                    })
+                }
+                RootConversion::Same { member } => {
+                    let (value, receiver) = by_position(self.checker, own, member)?;
+                    let rejection = self.walk(value, receiver)?;
+                    Some(Finding::Flow {
+                        value: own,
+                        slot: member,
+                        rejection,
+                    })
+                }
+                RootConversion::None
+                | RootConversion::Ambiguous { .. }
+                | RootConversion::Unrelated { .. } => None,
             };
         }
         if !is_flow_leaf(ast, node) {
             return None;
         }
         self.checker.begin_query();
-        // A function literal's type is its symbol's, as the lowering
-        // types the closure (`closures`).
-        let own = if matches!(
-            node.kind(ast),
-            SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression
-        ) {
-            let symbol = self.checker.get_symbol_of_declaration(node);
-            if symbol.is_nil() {
-                own
-            } else {
-                self.checker.get_type_of_symbol(symbol)
-            }
-        } else {
-            own
-        };
+        let own = self.value_type(node, own);
         if !self.holds(own).signature {
             return None;
         }
@@ -348,7 +906,7 @@ impl Rule<'_, '_, '_> {
             return None;
         }
         // A flow the checker rejected is its error's.
-        if !self.checker.is_type_assignable_to(own, slot) {
+        if !flow_is_related(self.checker, ast, node, own, slot) {
             return None;
         }
         let rejection = self.walk(own, slot)?;
@@ -369,27 +927,45 @@ impl Rule<'_, '_, '_> {
     /// checker takes it, with the pairs above it kept out of `clean`. The
     /// first of the row's pairs found is the finding.
     fn walk(&mut self, own: TypeId, slot: TypeId) -> Option<Rejection> {
-        if let Some(found) = self.walked.get(&(own, slot)) {
-            return *found;
+        match self.walk_outcome(own, slot) {
+            Walked::Found(rejection) => Some(rejection),
+            Walked::Clean | Walked::Cut => None,
         }
-        let found = self.walk_pairs(own, slot);
-        self.walked.insert((own, slot), found);
-        found
     }
 
     fn walk_pairs(&mut self, own: TypeId, slot: TypeId) -> Option<Rejection> {
         let mut frames: Vec<PairFrame> = Vec::new();
+        // The path's sources and targets, and each pair's place on it.
+        let mut sources: Vec<TypeId> = vec![own];
+        let mut targets: Vec<TypeId> = vec![slot];
+        let mut on_path: FxHashMap<(TypeId, TypeId), usize> = FxHashMap::default();
+        on_path.insert((own, slot), 0);
+        // The pairs explored in full that reach back above themselves, with
+        // their place: clean once the pair they reach back to is (one cycle
+        // of pairs, all explored then), dropped where a cut is below it.
+        let mut cycle: Vec<((TypeId, TypeId), usize)> = Vec::new();
         let children = self.pairs_within_budget(own, slot);
         frames.push(PairFrame::new((own, slot), children, 0));
         while let Some(frame) = frames.last_mut() {
             let Some(child) = frame.children.get(frame.next).copied() else {
                 let done = frames.pop()?;
+                sources.pop();
+                targets.pop();
+                on_path.remove(&done.pair);
                 let index = frames.len();
-                if !done.truncated && done.reaches >= index {
+                if done.bounded {
+                    cycle.retain(|(_, place)| *place <= index);
+                } else if done.reaches >= index {
                     self.clean.insert(done.pair);
+                    while let Some((pair, _)) = cycle.pop_if(|(_, place)| *place > index) {
+                        self.clean.insert(pair);
+                    }
+                } else {
+                    cycle.push((done.pair, index));
                 }
                 if let Some(parent) = frames.last_mut() {
                     parent.truncated |= done.truncated;
+                    parent.bounded |= done.bounded;
                     parent.reaches = parent.reaches.min(done.reaches);
                 }
                 continue;
@@ -399,9 +975,9 @@ impl Rule<'_, '_, '_> {
             if value == receiver || self.clean.contains(&child) {
                 continue;
             }
-            if let Some(on_path) = frames.iter().position(|frame| frame.pair == child) {
+            if let Some(place) = on_path.get(&child).copied() {
                 if let Some(frame) = frames.last_mut() {
-                    frame.reaches = frame.reaches.min(on_path);
+                    frame.reaches = frame.reaches.min(place);
                 }
                 continue;
             }
@@ -409,8 +985,6 @@ impl Rule<'_, '_, '_> {
             // on the path's sources and targets): TypeScript's relation
             // takes the pair as related (`Maybe`), and the walk stops there,
             // a cut that keeps the pairs above it out of `clean`.
-            let sources: Vec<TypeId> = frames.iter().map(|frame| frame.pair.0).collect();
-            let targets: Vec<TypeId> = frames.iter().map(|frame| frame.pair.1).collect();
             let deeply_nested = self
                 .checker
                 .is_deeply_nested_type(value, &sources, MAX_NESTING)
@@ -418,8 +992,10 @@ impl Rule<'_, '_, '_> {
                     .checker
                     .is_deeply_nested_type(receiver, &targets, MAX_NESTING);
             if deeply_nested || frames.len() > MAX_DEPTH || self.budget == 0 {
+                self.cut |= !deeply_nested;
                 if let Some(frame) = frames.last_mut() {
                     frame.truncated = true;
+                    frame.bounded |= !deeply_nested;
                 }
                 continue;
             }
@@ -443,9 +1019,16 @@ impl Rule<'_, '_, '_> {
                             plain: slot,
                         });
                     }
-                    RootConversion::None
-                    | RootConversion::Unrelated { .. }
-                    | RootConversion::Same { .. } => {
+                    // Passed as it is (the walk does not descend into it:
+                    // its methods' instantiations at each level would make
+                    // the walk of two generic interfaces exponential; its
+                    // parameters are read at a value's root, `flow_finding`,
+                    // and by the tree's check of the lowering).
+                    RootConversion::Same { .. } => {
+                        self.clean.insert(child);
+                        continue;
+                    }
+                    RootConversion::None | RootConversion::Unrelated { .. } => {
                         self.clean.insert(child);
                         continue;
                     }
@@ -453,29 +1036,32 @@ impl Rule<'_, '_, '_> {
             }
             let children = self.pairs_within_budget(value, receiver);
             let index = frames.len();
-            frames.push(PairFrame {
-                pair: child,
-                children,
-                next: 0,
-                reaches: index,
-                truncated: false,
-            });
+            on_path.insert(child, index);
+            sources.push(child.0);
+            targets.push(child.1);
+            frames.push(PairFrame::new(child, children, index));
         }
         None
     }
 
     /// The pairs below `value` received as `receiver` ([`pairs`]), each
-    /// counted against the program's budget.
-    fn pairs_within_budget(&mut self, value: TypeId, receiver: TypeId) -> Vec<(TypeId, TypeId)> {
+    /// counted against the budget; `None` where the budget is spent (a
+    /// cut: the pair is not explored, so it is never clean).
+    fn pairs_within_budget(
+        &mut self,
+        value: TypeId,
+        receiver: TypeId,
+    ) -> Option<Vec<(TypeId, TypeId)>> {
         if self.budget == 0 {
-            return Vec::new();
+            self.cut = true;
+            return None;
         }
         let found = pairs(self.checker, self.ast, value, receiver);
         self.budget = self.budget.saturating_sub(found.len());
-        found
+        Some(found)
     }
 
-    /// What `t` holds within [`MAX_DEPTH`] levels (its call signatures'
+    /// What `t` holds within [`HOLDS_MAX_DEPTH`] levels (its call signatures'
     /// parameters and results, its properties, index signatures, union
     /// members, type arguments, a type parameter's constraint): a value of
     /// no call signature, or a flow of two types of no generic one, has no
@@ -486,6 +1072,15 @@ impl Rule<'_, '_, '_> {
             return *holds;
         }
         let mut frames: Vec<HoldsFrame> = Vec::new();
+        // The path's types, and each one's place on it.
+        let mut path: Vec<TypeId> = vec![t];
+        let mut on_path: FxHashMap<TypeId, usize> = FxHashMap::default();
+        on_path.insert(t, 0);
+        // The types explored in full that reach back above themselves, with
+        // their place: kept, with what the type they reach back to holds,
+        // once that one is (one cycle of types, which hold alike), dropped
+        // where a cut is below it.
+        let mut cycle: Vec<(TypeId, usize)> = Vec::new();
         let root = self.holds_frame(t, 0);
         frames.push(root);
         let mut result = Holds::default();
@@ -498,21 +1093,35 @@ impl Rule<'_, '_, '_> {
                         Holds {
                             signature: true,
                             generic: true,
+                            cut: false,
                         },
                     );
                 }
                 return Holds {
                     signature: true,
                     generic: true,
+                    cut: false,
                 };
             }
             let Some(child) = frame.children.get(frame.next).copied() else {
                 let Some(done) = frames.pop() else {
                     break;
                 };
+                path.pop();
+                on_path.remove(&done.t);
                 let index = frames.len();
-                if done.complete(index) || frames.is_empty() {
+                if done.truncated {
+                    cycle.retain(|(_, place)| *place <= index);
+                    if frames.is_empty() {
+                        self.holds.insert(done.t, done.holds);
+                    }
+                } else if done.complete(index) || frames.is_empty() {
                     self.holds.insert(done.t, done.holds);
+                    while let Some((member, _)) = cycle.pop_if(|(_, place)| *place > index) {
+                        self.holds.insert(member, done.holds);
+                    }
+                } else {
+                    cycle.push((done.t, index));
                 }
                 match frames.last_mut() {
                     Some(parent) => parent.absorb(&done),
@@ -525,25 +1134,31 @@ impl Rule<'_, '_, '_> {
                 frame.holds.merge(known);
                 continue;
             }
-            if let Some(on_path) = frames.iter().position(|frame| frame.t == child) {
+            if let Some(place) = on_path.get(&child).copied() {
                 if let Some(frame) = frames.last_mut() {
-                    frame.reaches = frame.reaches.min(on_path);
+                    frame.reaches = frame.reaches.min(place);
                 }
                 continue;
             }
-            let path: Vec<TypeId> = frames.iter().map(|frame| frame.t).collect();
             let deeply_nested = self
                 .checker
                 .is_deeply_nested_type(child, &path, MAX_NESTING);
-            if deeply_nested || frames.len() > MAX_DEPTH || self.budget == 0 {
+            let too_deep =
+                u32::try_from(frames.len()).map_or(true, |depth| depth > HOLDS_MAX_DEPTH);
+            if deeply_nested || too_deep || self.budget == 0 {
+                // (A cut by deep nesting alone leaves the type complete: its
+                // deeper expansions hold what it does.)
                 if let Some(frame) = frames.last_mut() {
-                    frame.truncated = true;
+                    frame.truncated |= !deeply_nested;
+                    frame.holds.cut |= !deeply_nested;
                 }
                 continue;
             }
             self.budget = self.budget.saturating_sub(1);
             let index = frames.len();
             let next = self.holds_frame(child, index);
+            path.push(child);
+            on_path.insert(child, index);
             frames.push(next);
         }
         result
@@ -898,6 +1513,33 @@ impl Rule<'_, '_, '_> {
                     ],
                 )
             }
+            Rejection::Bound {
+                generic,
+                plain,
+                declared,
+            } => {
+                let declared = self.checker.type_to_string(declared);
+                let plain_text = self.checker.type_to_string(plain);
+                let generic_text = self.checker.type_to_string(generic);
+                let message = if generic == value {
+                    format!(
+                        "a value of the type `{value_text}` is used as `{declared}`, whose bound `{plain_text}` takes no type arguments"
+                    )
+                } else {
+                    format!(
+                        "a value of the type `{value_text}` is used as `{declared}`: it holds the generic function type `{generic_text}` where the bound of `{declared}` holds `{plain_text}`, which takes no type arguments"
+                    )
+                };
+                (
+                    message,
+                    vec![
+                        "a value given to a type parameter is used through its bound: the callee's body calls a generic function it holds as the bound's function type, with no type arguments, and the runtime gives a generic function its type arguments at each call".to_string(),
+                        format!(
+                            "hold there a function of the type `{plain_text}` that calls the generic one, which passes it the type arguments its call infers, or declare the type parameter's bound with the generic type `{generic_text}` where it holds `{plain_text}`"
+                        ),
+                    ],
+                )
+            }
             Rejection::Overloads { generic, slot } => {
                 let generic = self.checker.type_to_string(generic);
                 let slot = self.checker.type_to_string(slot);
@@ -987,16 +1629,24 @@ struct PairFrame {
     reaches: usize,
     /// Whether a bound cut the pair's walk short.
     truncated: bool,
+    /// Whether its depth or the budget did (a cut by deep nesting alone,
+    /// TypeScript's `Maybe`, leaves the pair as related as the checker
+    /// takes it).
+    bounded: bool,
 }
 
 impl PairFrame {
-    fn new(pair: (TypeId, TypeId), children: Vec<(TypeId, TypeId)>, index: usize) -> Self {
+    /// The frame of `pair` at the path's `index`, of its `children`, or
+    /// cut by the budget where it has none to explore.
+    fn new(pair: (TypeId, TypeId), children: Option<Vec<(TypeId, TypeId)>>, index: usize) -> Self {
+        let cut = children.is_none();
         PairFrame {
             pair,
-            children,
+            children: children.unwrap_or_default(),
             next: 0,
             reaches: index,
-            truncated: false,
+            truncated: cut,
+            bounded: cut,
         }
     }
 }
@@ -1057,10 +1707,12 @@ fn pairs(
             .map(|member| vec![(value, member)])
             .unwrap_or_default();
     }
-    // A type parameter's value is received through its constraint.
-    if value_flags.intersects(TypeFlags::TYPE_PARAMETER) {
+    // A type parameter's value, or one of a type built from one (an
+    // indexed access, a conditional type), is received through its base
+    // constraint.
+    if value_flags.intersects(TypeFlags::INSTANTIABLE) {
         let constraint = checker.get_base_constraint_of_type(value);
-        return if constraint.is_nil() {
+        return if constraint.is_nil() || constraint == value {
             Vec::new()
         } else {
             vec![(constraint, receiver)]
@@ -1199,13 +1851,34 @@ fn conversion_at(checker: &mut Checker<'_>, own: TypeId, slot: TypeId) -> RootCo
         [] => return RootConversion::None,
         [only] => only.clone(),
         _ => {
-            let mut fitting = callable
+            let fitting: Vec<(TypeId, _)> = callable
                 .into_iter()
-                .filter(|(member, _)| checker.is_type_assignable_to(own, *member));
-            match (fitting.next(), fitting.next()) {
-                (Some(one), None) => one,
-                (None, _) => return RootConversion::Unrelated { slot },
-                (Some(_), Some(_)) => return RootConversion::Ambiguous { slot },
+                .filter(|(member, _)| checker.is_type_assignable_to(own, *member))
+                .collect();
+            match fitting.as_slice() {
+                [one] => one.clone(),
+                [] => return RootConversion::Unrelated { slot },
+                // Where each member it fits takes it as it is (of its type
+                // parameters by position), no instance is chosen: passed
+                // as it is (INT-049, D-328).
+                [first, ..] => {
+                    let source = sole_generic_signature(checker, own);
+                    let all_same = source.is_some_and(|source| {
+                        fitting
+                            .iter()
+                            .all(|(_, signatures)| match signatures.as_ref() {
+                                [target] => {
+                                    !checker.sig(*target).type_parameters.is_empty()
+                                        && same_positions(checker, source, *target)
+                                }
+                                _ => false,
+                            })
+                    });
+                    if all_same {
+                        return RootConversion::Same { member: first.0 };
+                    }
+                    return RootConversion::Ambiguous { slot };
+                }
             }
         }
     };
@@ -1238,7 +1911,12 @@ fn conversion_at(checker: &mut Checker<'_>, own: TypeId, slot: TypeId) -> RootCo
 
 /// How the value of the expression `node`, of a generic function type,
 /// flows where it is ([`slot_type`]).
-pub(crate) fn root_conversion(checker: &mut Checker<'_>, ast: &Ast, node: Node) -> RootConversion {
+pub(crate) fn root_conversion(
+    checker: &mut Checker<'_>,
+    ast: &Ast,
+    positions: &mut ArgumentPositions,
+    node: Node,
+) -> RootConversion {
     checker.begin_query();
     let Some(own) = checker.typed_facts().expression(node).map(|facts| facts.ty) else {
         return RootConversion::None;
@@ -1253,7 +1931,467 @@ pub(crate) fn root_conversion(checker: &mut Checker<'_>, ast: &Ast, node: Node) 
     {
         return RootConversion::Unrelated { slot };
     }
+    if !matches!(
+        conversion,
+        RootConversion::None | RootConversion::Instantiate { .. } | RootConversion::Same { .. }
+    ) {
+        return conversion;
+    }
+    // An argument whose parameter names the callee's type parameters is
+    // received through their bounds too (I-232).
+    if let Some(Through { declared, bounded }) = through_bounds(checker, ast, positions, node) {
+        match conversion_at(checker, own, bounded) {
+            RootConversion::Instantiate { member, .. }
+            | RootConversion::Ambiguous { slot: member } => {
+                return RootConversion::Rejected(Rejection::Bound {
+                    generic: own,
+                    plain: member,
+                    declared,
+                });
+            }
+            RootConversion::Rejected(rejection) => return RootConversion::Rejected(rejection),
+            RootConversion::None
+            | RootConversion::Same { .. }
+            | RootConversion::Unrelated { .. } => {}
+        }
+    }
     conversion
+}
+
+/// The parameter an argument is received by, through its callee's type
+/// parameters' bounds ([`through_bounds`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Through {
+    /// The parameter's declared type, which names the callee's type
+    /// parameters (`F`, `{ g: F }`).
+    pub(crate) declared: TypeId,
+    /// That type with each of them replaced by its base constraint.
+    pub(crate) bounded: TypeId,
+}
+
+/// The argument `node` (in parentheses or a `satisfies`, or not) of a
+/// call or a `new` whose resolved signature instantiates a declaration
+/// of type parameters ([`argument_site`]).
+pub(crate) struct ArgumentSite {
+    /// The declaration's signature.
+    target: SignatureId,
+    /// The argument's position.
+    position: i32,
+    /// The declaration's type parameters.
+    parameters: Vec<TypeId>,
+    /// The type arguments the call resolved them to, one each.
+    arguments: Vec<TypeId>,
+}
+
+/// The position of each argument of the calls asked about, as
+/// TypeScript's `getEffectiveCallArguments` counts them (a spread of a
+/// tuple one per element, any other argument one), found once per call.
+#[derive(Default)]
+pub(crate) struct ArgumentPositions {
+    of_call: FxHashMap<Node, Rc<[i32]>>,
+    /// Whether each spread argument asked about spreads a tuple literal
+    /// of no spread of its own, whose elements are arguments one each.
+    literal_spreads: FxHashMap<Node, bool>,
+}
+
+impl ArgumentPositions {
+    /// Whether the spread argument `spread` spreads a literal of a tuple
+    /// type with no spread among its elements (`f(...[a, b])`), whose
+    /// elements are effective arguments of their own, at their indexes.
+    pub(crate) fn is_tuple_literal_spread(
+        &mut self,
+        checker: &mut Checker<'_>,
+        ast: &Ast,
+        spread: Node,
+    ) -> bool {
+        if let Some(known) = self.literal_spreads.get(&spread) {
+            return *known;
+        }
+        let operand = skip_parentheses(ast, spread.expression(ast));
+        let tuple_literal = operand.kind(ast) == SyntaxKind::ArrayLiteralExpression
+            && checker
+                .typed_facts()
+                .expression(operand)
+                .is_some_and(|facts| checker.is_tuple_type(facts.ty))
+            && !operand
+                .elements(ast)
+                .iter()
+                .any(|element| element.kind(ast) == SyntaxKind::SpreadElement);
+        self.literal_spreads.insert(spread, tuple_literal);
+        tuple_literal
+    }
+
+    /// The position of the first effective argument the argument at
+    /// `index` of `call` gives.
+    fn of(
+        &mut self,
+        checker: &mut Checker<'_>,
+        ast: &Ast,
+        call: Node,
+        index: usize,
+    ) -> Option<i32> {
+        if let Some(positions) = self.of_call.get(&call) {
+            return positions.get(index).copied();
+        }
+        let arguments = call.arguments(ast);
+        let mut positions = Vec::with_capacity(arguments.len());
+        let mut next = 0i32;
+        for argument in arguments.iter() {
+            positions.push(next);
+            let count = if argument.kind(ast) == SyntaxKind::SpreadElement {
+                spread_count(checker, argument.expression(ast))
+            } else {
+                1
+            };
+            next = next.saturating_add(count);
+        }
+        let positions: Rc<[i32]> = positions.into();
+        let position = positions.get(index).copied();
+        self.of_call.insert(call, positions);
+        position
+    }
+}
+
+/// How many effective arguments the spread of `expression` gives: a
+/// tuple's elements, one each, and one for any other value.
+fn spread_count(checker: &mut Checker<'_>, expression: Node) -> i32 {
+    let Some(ty) = checker
+        .typed_facts()
+        .expression(expression)
+        .map(|facts| facts.ty)
+    else {
+        return 1;
+    };
+    if !checker.is_tuple_type(ty) {
+        return 1;
+    }
+    i32::try_from(checker.get_element_types(ty).len()).unwrap_or(i32::MAX)
+}
+
+/// The index of `node` in `list`, whose nodes are in source order: a
+/// binary search by position.
+fn index_in(ast: &Ast, list: crate::prelude::NodeSlice<'_>, node: Node) -> Option<usize> {
+    let start = node.pos(ast);
+    let (mut low, mut high) = (0usize, list.len());
+    while low < high {
+        let middle = low.midpoint(high);
+        let at = list.get(middle);
+        if at.pos(ast) < start {
+            low = middle.saturating_add(1);
+        } else {
+            high = middle;
+        }
+    }
+    // (A read past the end latches an internal failure.)
+    (low < list.len() && list.get(low) == node).then_some(low)
+}
+
+/// The site of the argument `node` (in parentheses or a `satisfies`, or
+/// not), or of an element of a tuple literal spread as arguments
+/// (`f(...[id])`), where the call or the `new` resolves to an instance of
+/// a declaration of type parameters, at the position TypeScript reads it
+/// at (`getEffectiveCallArguments`; [`ArgumentPositions`]).
+pub(crate) fn argument_site(
+    checker: &mut Checker<'_>,
+    ast: &Ast,
+    positions: &mut ArgumentPositions,
+    node: Node,
+) -> Option<ArgumentSite> {
+    let mut child = node;
+    let mut parent = node.parent(ast);
+    while matches!(
+        parent.kind(ast),
+        SyntaxKind::ParenthesizedExpression | SyntaxKind::SatisfiesExpression
+    ) {
+        child = parent;
+        parent = parent.parent(ast);
+    }
+    // An element of an array literal spread as arguments: its position
+    // is the spread's and its index in a tuple literal.
+    let mut element = None;
+    if parent.kind(ast) == SyntaxKind::ArrayLiteralExpression
+        && parent.parent(ast).kind(ast) == SyntaxKind::SpreadElement
+    {
+        let literal = parent;
+        let spread = literal.parent(ast);
+        // (Any other literal is the spread's operand as a whole,
+        // `SpreadCall`.)
+        if !positions.is_tuple_literal_spread(checker, ast, spread) {
+            return None;
+        }
+        let index = index_in(ast, literal.elements(ast), child)?;
+        element = Some(i32::try_from(index).ok()?);
+        child = spread;
+        parent = spread.parent(ast);
+    }
+    if !matches!(
+        parent.kind(ast),
+        SyntaxKind::CallExpression | SyntaxKind::NewExpression
+    ) {
+        return None;
+    }
+    let resolved = checker.typed_facts().expression(parent)?.signature?;
+    let target = checker.sig(resolved).target;
+    if target.is_nil() {
+        return None;
+    }
+    let parameters = checker.sig(target).type_parameters.to_vec();
+    if parameters.is_empty() {
+        return None;
+    }
+    let arguments = checker
+        .resolved_type_arguments(resolved)
+        .filter(|arguments| arguments.len() == parameters.len())?
+        .to_vec();
+    let index = index_in(ast, parent.arguments(ast), child)?;
+    let start = positions.of(checker, ast, parent, index)?;
+    Some(ArgumentSite {
+        target,
+        position: start.saturating_add(element.unwrap_or(0)),
+        parameters,
+        arguments,
+    })
+}
+
+impl ArgumentSite {
+    /// The type arguments the call resolved, one per type parameter.
+    pub(crate) fn type_arguments(&self) -> &[TypeId] {
+        &self.arguments
+    }
+
+    /// The declaration's type parameters, one per type argument.
+    pub(crate) fn type_parameters(&self) -> &[TypeId] {
+        &self.parameters
+    }
+
+    /// Where the argument is received through the bounds of the type
+    /// parameters `read` marks (by position): TypeScript infers such a
+    /// type argument from the value (`F` as the value's own generic type,
+    /// I-232), the slot there is the value's own type, and the callee's
+    /// body reads the parameter through the type parameter's base
+    /// constraint (`getBaseConstraintOfType`, `getApparentType`), so a
+    /// generic function the value holds is called there as the bound
+    /// holds it. The declared type of the declaration at the argument's
+    /// position (`getTypeAtPosition`), and that type instantiated with
+    /// each marked type parameter mapped to its base constraint (`unknown`
+    /// for one of none) at the call's type arguments, and each other to its
+    /// type argument; `None` where none is marked. (The rule reads the
+    /// bound whatever the body does with the value, as G1 reads a type:
+    /// a body that never calls it through the bound is rejected too.)
+    pub(crate) fn through(&self, checker: &mut Checker<'_>, read: &[bool]) -> Option<Through> {
+        if !read.iter().any(|read| *read) {
+            return None;
+        }
+        // A bound is read at the call's type arguments (`F extends (x: A)
+        // => B` at the call's `A` and `B`), as the callee's body reads it
+        // for the call.
+        let at_call = checker.new_type_mapper(&self.parameters, &self.arguments);
+        let mut targets = Vec::with_capacity(self.parameters.len());
+        for ((parameter, argument), read) in self.parameters.iter().zip(&self.arguments).zip(read) {
+            if !*read {
+                targets.push(*argument);
+                continue;
+            }
+            let bound = checker.get_base_constraint_of_type(*parameter);
+            targets.push(if bound.is_nil() {
+                checker.unknown_type
+            } else {
+                checker.instantiate_type(bound, at_call)
+            });
+        }
+        let declared = checker.get_type_at_position(self.target, self.position);
+        let mapper = checker.new_type_mapper(&self.parameters, &targets);
+        let bounded = checker.instantiate_type(declared, mapper);
+        // A parameter that names no type parameter read so is received
+        // at the call's own type (`b` of `f<F>(b: (x: string) => string,
+        // g: F)`), as any argument.
+        let at_call_type = checker.instantiate_type(declared, at_call);
+        (bounded != at_call_type).then_some(Through { declared, bounded })
+    }
+}
+
+/// A spread argument of a call or a `new` ([`SpreadCall::of`]).
+pub(crate) struct SpreadCall {
+    call: Node,
+    /// The spread's index among the call's arguments.
+    index: usize,
+    /// The spread's operand.
+    operand: Node,
+    /// The call's resolved signature.
+    resolved: SignatureId,
+    /// The declaration's signature, its type parameters and the call's
+    /// type arguments, where it has type parameters.
+    generic: Option<(SignatureId, Vec<TypeId>, Vec<TypeId>)>,
+}
+
+/// One element of a spread argument and where it is received.
+pub(crate) struct SpreadFlow {
+    /// The element's type: a tuple's element, or an array's.
+    pub(crate) element: TypeId,
+    /// The parameter's type at its position, at the call.
+    pub(crate) slot: TypeId,
+    /// That parameter received through its type parameters' bounds.
+    pub(crate) through: Option<Through>,
+}
+
+impl SpreadCall {
+    /// The spread argument `spread` (a `SpreadElement` among a call's or a
+    /// `new`'s arguments) with its call's facts.
+    pub(crate) fn of(checker: &mut Checker<'_>, ast: &Ast, spread: Node) -> Option<SpreadCall> {
+        let call = spread.parent(ast);
+        if !matches!(
+            call.kind(ast),
+            SyntaxKind::CallExpression | SyntaxKind::NewExpression
+        ) {
+            return None;
+        }
+        let resolved = checker.typed_facts().expression(call)?.signature?;
+        let index = index_in(ast, call.arguments(ast), spread)?;
+        let target = checker.sig(resolved).target;
+        let generic = if target.is_nil() {
+            None
+        } else {
+            let parameters = checker.sig(target).type_parameters.to_vec();
+            let arguments = checker
+                .resolved_type_arguments(resolved)
+                .filter(|arguments| arguments.len() == parameters.len())
+                .map(|arguments| arguments.to_vec());
+            match arguments {
+                Some(arguments) if !parameters.is_empty() => Some((target, parameters, arguments)),
+                _ => None,
+            }
+        };
+        Some(SpreadCall {
+            call,
+            index,
+            operand: spread.expression(ast),
+            resolved,
+            generic,
+        })
+    }
+
+    /// The call's type arguments, one per type parameter (none where its
+    /// callee has no type parameters).
+    pub(crate) fn type_arguments(&self) -> &[TypeId] {
+        self.generic
+            .as_ref()
+            .map_or(&[], |(_, _, arguments)| arguments.as_slice())
+    }
+
+    /// The declaration's type parameters, one per type argument.
+    pub(crate) fn type_parameters(&self) -> &[TypeId] {
+        self.generic
+            .as_ref()
+            .map_or(&[], |(_, parameters, _)| parameters.as_slice())
+    }
+
+    /// Each element of the spread with where it is received: a tuple's
+    /// element at the spread's position and on, one each; an array's
+    /// element at the rest parameter; through the bounds of the type parameters `read`
+    /// marks (by position, as [`ArgumentSite::through`] reads them).
+    pub(crate) fn flows(
+        &self,
+        checker: &mut Checker<'_>,
+        ast: &Ast,
+        positions: &mut ArgumentPositions,
+        read: &[bool],
+    ) -> Vec<SpreadFlow> {
+        let Some(operand) = checker
+            .typed_facts()
+            .expression(self.operand)
+            .map(|facts| facts.ty)
+        else {
+            return Vec::new();
+        };
+        let Some(start) = positions.of(checker, ast, self.call, self.index) else {
+            return Vec::new();
+        };
+        let elements: Vec<(TypeId, i32)> = if checker.is_tuple_type(operand) {
+            // TypeScript's effective arguments: the tuple's elements (its
+            // arity, `getElementTypes`), a rest element's as its array.
+            let element_types = checker.get_element_types(operand);
+            let mut elements = Vec::with_capacity(element_types.len());
+            for ((index, element), position) in element_types.iter().enumerate().zip(start..) {
+                let rest = checker
+                    .target_tuple_type(operand)
+                    .element_infos
+                    .get(index)
+                    .is_some_and(|info| info.flags.intersects(crate::prelude::ElementFlags::REST));
+                let element = if rest {
+                    checker.create_array_type(*element)
+                } else {
+                    *element
+                };
+                elements.push((element, position));
+            }
+            elements
+        } else if checker.is_array_type(operand) {
+            // An array is spread into the rest parameter (TypeScript
+            // rejects one at a fixed parameter, TS2556): its element at the
+            // rest's position, or at the spread's where there is none (a
+            // program with that error); one flow, whatever the count.
+            let element = checker.get_element_type_of_array_type(operand);
+            let position = if checker.has_effective_rest_parameter(self.resolved) {
+                let rest = checker.get_parameter_count(self.resolved).saturating_sub(1);
+                start.max(rest)
+            } else {
+                start
+            };
+            vec![(element, position)]
+        } else if let Some(element) = iterated_type(checker, operand) {
+            // Any other iterable gives its iterated type's elements, at the
+            // rest parameter as an array's (`checkSpreadExpression`).
+            let position = if checker.has_effective_rest_parameter(self.resolved) {
+                let rest = checker.get_parameter_count(self.resolved).saturating_sub(1);
+                start.max(rest)
+            } else {
+                start
+            };
+            vec![(element, position)]
+        } else {
+            return Vec::new();
+        };
+        let mut flows = Vec::with_capacity(elements.len());
+        for (element, position) in elements {
+            let slot = checker.get_type_at_position(self.resolved, position);
+            let through = self
+                .generic
+                .as_ref()
+                .and_then(|(target, parameters, arguments)| {
+                    ArgumentSite {
+                        target: *target,
+                        position,
+                        parameters: parameters.clone(),
+                        arguments: arguments.clone(),
+                    }
+                    .through(checker, read)
+                });
+            flows.push(SpreadFlow {
+                element,
+                slot,
+                through,
+            });
+        }
+        flows
+    }
+}
+
+/// [`ArgumentSite::through`] of the argument `node` of a generic function
+/// type ([`root_conversion`]): the type arguments read through their
+/// bounds are those of a generic function type.
+pub(crate) fn through_bounds(
+    checker: &mut Checker<'_>,
+    ast: &Ast,
+    positions: &mut ArgumentPositions,
+    node: Node,
+) -> Option<Through> {
+    let site = argument_site(checker, ast, positions, node)?;
+    let read: Vec<bool> = site
+        .type_arguments()
+        .iter()
+        .map(|argument| is_generic_function_type(checker, *argument))
+        .collect();
+    site.through(checker, &read)
 }
 
 impl Rejection {
@@ -1263,6 +2401,7 @@ impl Rejection {
             Rejection::Nested { plain, .. } => plain,
             Rejection::OtherPositions { other, .. } => other,
             Rejection::Overloads { slot, .. } => slot,
+            Rejection::Bound { plain, .. } => plain,
         }
     }
 }
@@ -1290,6 +2429,33 @@ pub(crate) fn same_positions(
     let by_position = checker.get_or_create_type_from_signature(by_position);
     let own = checker.get_or_create_type_from_signature(own);
     checker.is_type_assignable_to(by_position, own)
+}
+
+/// A generic value of the type `own` and the generic function type
+/// `member` it is passed at as it is (of its type parameters by position,
+/// [`same_positions`]), each as its signature instantiated at `member`'s
+/// type parameters, in order: what the relation compares their
+/// parameters and results under (one type parameter for both sides).
+fn by_position(checker: &mut Checker<'_>, own: TypeId, member: TypeId) -> Option<(TypeId, TypeId)> {
+    let source = sole_generic_signature(checker, own)?;
+    let apparent = checker.get_apparent_type(member);
+    let target = match checker
+        .get_signatures_of_type(apparent, SignatureKind::CALL)
+        .as_ref()
+    {
+        [signature] => *signature,
+        _ => return None,
+    };
+    let parameters = checker.sig(target).type_parameters.to_vec();
+    if parameters.is_empty() {
+        return None;
+    }
+    let value = checker.get_signature_instantiation(source, &parameters, &[], 0);
+    let receiver = checker.get_signature_instantiation(target, &parameters, &[], 0);
+    Some((
+        checker.get_or_create_type_from_signature(value),
+        checker.get_or_create_type_from_signature(receiver),
+    ))
 }
 
 /// The one call signature, with type parameters, of the checker's type `t`.
@@ -1358,6 +2524,9 @@ fn reference_target(checker: &Checker<'_>, t: TypeId) -> Option<TypeId> {
 struct Holds {
     signature: bool,
     generic: bool,
+    /// Whether the walk was cut by its depth or the budget, so what it
+    /// found may not be all the type holds.
+    cut: bool,
 }
 
 impl Holds {
@@ -1365,6 +2534,7 @@ impl Holds {
     fn merge(&mut self, other: Holds) {
         self.signature |= other.signature;
         self.generic |= other.generic;
+        self.cut |= other.cut;
     }
 }
 
@@ -1381,10 +2551,11 @@ fn type_children(checker: &mut Checker<'_>, t: TypeId, holds: &mut Holds) -> Vec
             _ => Vec::new(),
         };
     }
-    // A type parameter's value is used as its constraint.
-    if flags.intersects(TypeFlags::TYPE_PARAMETER) {
+    // A type parameter's value, or one of a type built from one, is used
+    // as its base constraint.
+    if flags.intersects(TypeFlags::INSTANTIABLE) {
         let constraint = checker.get_base_constraint_of_type(t);
-        return if constraint.is_nil() {
+        return if constraint.is_nil() || constraint == t {
             Vec::new()
         } else {
             vec![constraint]
@@ -1423,12 +2594,17 @@ fn type_children(checker: &mut Checker<'_>, t: TypeId, holds: &mut Holds) -> Vec
 }
 
 /// Whether the expression `node` is a flow the walk relates on its own:
-/// not a value made of parts that flow themselves (parentheses, a
-/// conditional, `&&`, `||`, `??`, a comma, `!`, an object or an array
-/// literal), and not the operand of a `satisfies`, whose value flows on
-/// at its own type.
+/// not a value made of parts that flow themselves ([`is_composite`]), and
+/// not the operand of a `satisfies`, whose value flows on at its own type.
 fn is_flow_leaf(ast: &Ast, node: Node) -> bool {
-    let composite = match node.kind(ast) {
+    !is_composite(ast, node) && !is_satisfies_operand(ast, node)
+}
+
+/// Whether the expression `node` is a value made of parts that flow
+/// themselves: parentheses, a conditional, `&&`, `||`, `??`, a comma, `!`,
+/// an object or an array literal.
+fn is_composite(ast: &Ast, node: Node) -> bool {
+    match node.kind(ast) {
         SyntaxKind::ParenthesizedExpression
         | SyntaxKind::ConditionalExpression
         | SyntaxKind::NonNullExpression
@@ -1442,11 +2618,261 @@ fn is_flow_leaf(ast: &Ast, node: Node) -> bool {
                 | SyntaxKind::CommaToken
         ),
         _ => false,
-    };
-    if composite {
-        return false;
     }
-    !is_satisfies_operand(ast, node)
+}
+
+/// Where the value of the expression `node` flows, as the lowering reads
+/// it before it writes the value as it is ([`flow_place`]; D-339, the
+/// operator's fail-safe default): every place is one it recognizes, or
+/// [`FlowPlace::Unrecognized`], where a value that may hold a generic
+/// function type is refused, never written as a flow that would run with
+/// no type arguments.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FlowPlace {
+    /// Where no function the value holds can be called through another
+    /// type: discarded (a statement, a comma's left operand), tested or
+    /// compared (a condition, `typeof`, `!`, an operator that gives a
+    /// number, a string or a boolean, a `switch`), made a string or a key
+    /// (a template's span, an element's key), read from (a member's
+    /// receiver: the member read is a value of its own) or called (a
+    /// callee: the call passes its own type arguments), or an assignment's
+    /// target. (What the runtime calls on its own there, a `toString` or
+    /// a `valueOf`, is never of a generic function type: the lowering
+    /// refuses such a type, `structures`.)
+    Nowhere,
+    /// A composite ([`is_composite`]) of a contextual type: TypeScript
+    /// gives each part its slot there, and each part flows on its own.
+    Parts,
+    /// The slot the value flows to ([`slot_type`]): its contextual type,
+    /// or the type of what holds it.
+    Slot(TypeId),
+    /// A part of a composite of the part's own generic function type (a
+    /// branch of `c ? load : load`): the composite is the value converted,
+    /// once.
+    Whole,
+    /// The operand of a spread argument of a call, received element by
+    /// element (`generic_values::check_spread_argument`).
+    SpreadArgument,
+    /// A flow of none of these places, under the parent of this kind.
+    Unrecognized(SyntaxKind),
+}
+
+/// [`FlowPlace`] of the expression `node` (in parentheses or under a
+/// `satisfies` or not, which a value flows through as it is).
+pub(crate) fn flow_place(checker: &mut Checker<'_>, ast: &Ast, node: Node) -> FlowPlace {
+    let mut child = node;
+    let mut parent = node.parent(ast);
+    while matches!(
+        parent.kind(ast),
+        SyntaxKind::ParenthesizedExpression | SyntaxKind::SatisfiesExpression
+    ) {
+        child = parent;
+        parent = parent.parent(ast);
+    }
+    if is_composite(ast, node)
+        && checker
+            .get_contextual_type(child, ContextFlags::NONE)
+            .is_some()
+    {
+        return FlowPlace::Parts;
+    }
+    let nowhere = match parent.kind(ast) {
+        SyntaxKind::ExpressionStatement
+        | SyntaxKind::IfStatement
+        | SyntaxKind::WhileStatement
+        | SyntaxKind::DoStatement
+        | SyntaxKind::ForStatement
+        | SyntaxKind::ForInStatement
+        | SyntaxKind::SwitchStatement
+        | SyntaxKind::CaseClause
+        | SyntaxKind::TypeOfExpression
+        | SyntaxKind::VoidExpression
+        | SyntaxKind::DeleteExpression
+        | SyntaxKind::PrefixUnaryExpression
+        | SyntaxKind::PostfixUnaryExpression
+        | SyntaxKind::ComputedPropertyName
+        | SyntaxKind::PropertyAccessExpression
+        | SyntaxKind::ElementAccessExpression => true,
+        // (A tagged template's spans are its tag's arguments.)
+        SyntaxKind::TemplateSpan => {
+            parent.parent(ast).parent(ast).kind(ast) != SyntaxKind::TaggedTemplateExpression
+        }
+        SyntaxKind::ConditionalExpression => parent.condition(ast) == child,
+        SyntaxKind::CallExpression | SyntaxKind::NewExpression => parent.expression(ast) == child,
+        SyntaxKind::TaggedTemplateExpression => parent.tag(ast) == child,
+        SyntaxKind::BinaryExpression => match parent.operator_token(ast).kind(ast) {
+            // (The parts of a value that flows on: at their slots.)
+            SyntaxKind::AmpersandAmpersandToken
+            | SyntaxKind::BarBarToken
+            | SyntaxKind::QuestionQuestionToken => false,
+            SyntaxKind::CommaToken
+            | SyntaxKind::EqualsToken
+            | SyntaxKind::BarBarEqualsToken
+            | SyntaxKind::AmpersandAmpersandEqualsToken
+            | SyntaxKind::QuestionQuestionEqualsToken => parent.left(ast) == child,
+            // Every other operator gives a number, a bigint, a string or a
+            // boolean (an arithmetic, bitwise, relational or equality one,
+            // `instanceof`, `in`, a compound arithmetic assignment).
+            _ => true,
+        },
+        _ => false,
+    };
+    if nowhere {
+        return FlowPlace::Nowhere;
+    }
+    if parent.kind(ast) == SyntaxKind::SpreadElement
+        && matches!(
+            parent.parent(ast).kind(ast),
+            SyntaxKind::CallExpression | SyntaxKind::NewExpression
+        )
+    {
+        return FlowPlace::SpreadArgument;
+    }
+    if is_part_of(ast, parent, child) {
+        let whole = checker
+            .typed_facts()
+            .expression(parent)
+            .map(|facts| facts.ty);
+        let own = checker.typed_facts().expression(node).map(|facts| facts.ty);
+        if let (Some(whole), Some(own)) = (whole, own)
+            && whole == own
+            && is_generic_function_type(checker, whole)
+        {
+            return FlowPlace::Whole;
+        }
+    }
+    match slot_type(checker, ast, node) {
+        Some(slot) => FlowPlace::Slot(slot),
+        None => FlowPlace::Unrecognized(parent.kind(ast)),
+    }
+}
+
+/// The part of the value of `node`, of `own`, that flows on through the
+/// expressions around it, as the checker types them
+/// (`checkBinaryLikeExpressionWorker`, `checkNonNullExpression`): the
+/// left operand of `??` and the operand of `!` without `null` and
+/// `undefined` (`getNonNullableType`), the left operand of `||` without
+/// its definitely falsy members (`removeDefinitelyFalsyTypes`), the left
+/// operand of `&&` its definitely falsy members only
+/// (`extractDefinitelyFalsyTypes`); parentheses and the other parts
+/// (a branch, the right operand) pass it whole.
+fn flowing_part(checker: &mut Checker<'_>, ast: &Ast, node: Node, own: TypeId) -> TypeId {
+    let mut part = own;
+    let mut child = node;
+    let mut parent = node.parent(ast);
+    while parent.kind(ast) == SyntaxKind::ParenthesizedExpression || is_part_of(ast, parent, child)
+    {
+        match parent.kind(ast) {
+            SyntaxKind::NonNullExpression => part = checker.get_non_nullable_type(part),
+            SyntaxKind::BinaryExpression if parent.left(ast) == child => {
+                match parent.operator_token(ast).kind(ast) {
+                    SyntaxKind::QuestionQuestionToken => {
+                        part = checker.get_non_nullable_type(part);
+                    }
+                    SyntaxKind::BarBarToken => part = checker.remove_definitely_falsy_types(part),
+                    SyntaxKind::AmpersandAmpersandToken => {
+                        part = checker.extract_definitely_falsy_types(part);
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        child = parent;
+        parent = parent.parent(ast);
+    }
+    part
+}
+
+/// Whether the checker relates the value of `node`, of `own`, to its
+/// slot `slot` ([`slot_type`]): a flow it rejected is its error's, which
+/// the rule does not report again. A spread into a literal gives it some
+/// of its members, each related by name, not the spread value as a whole:
+/// the literal's own type is what the checker relates to the slot (a
+/// literal of no recorded type is walked).
+fn flow_is_related(
+    checker: &mut Checker<'_>,
+    ast: &Ast,
+    node: Node,
+    own: TypeId,
+    slot: TypeId,
+) -> bool {
+    if !is_literal_spread(checker, ast, node) {
+        return checker.is_type_assignable_to(own, slot);
+    }
+    let literal = spread_parent(ast, node).parent(ast);
+    checker
+        .typed_facts()
+        .expression(literal)
+        .map(|facts| facts.ty)
+        .is_none_or(|whole| whole == slot || checker.is_type_assignable_to(whole, slot))
+}
+
+/// Whether `node` is spread into an object literal, or as an array or a
+/// tuple into an array literal (any other iterable gives the literal its
+/// elements, not itself).
+fn is_literal_spread(checker: &mut Checker<'_>, ast: &Ast, node: Node) -> bool {
+    let parent = spread_parent(ast, node);
+    match parent.kind(ast) {
+        SyntaxKind::SpreadAssignment => true,
+        SyntaxKind::SpreadElement
+            if parent.parent(ast).kind(ast) == SyntaxKind::ArrayLiteralExpression =>
+        {
+            let own = checker.typed_facts().expression(node).map(|facts| facts.ty);
+            own.is_some_and(|own| {
+                checker.is_array_or_tuple_type(own) || iterated_type(checker, own).is_some()
+            })
+        }
+        _ => false,
+    }
+}
+
+/// The element type a spread of a value of `t` that is no array or tuple
+/// gives (a `Set`'s, a `Map`'s entries, any iterable's), as the checker
+/// reads a spread (`checkSpreadExpression`,
+/// `getIteratedTypeOrElementType`); `None` for an array or a tuple, whose
+/// elements are read as they are, and for a value it cannot iterate.
+fn iterated_type(checker: &mut Checker<'_>, t: TypeId) -> Option<TypeId> {
+    if checker.is_array_or_tuple_type(t) {
+        return None;
+    }
+    let undefined = checker.undefined_type;
+    let iterated = checker.get_iterated_type_or_element_type(
+        crate::prelude::IterationUse::SPREAD,
+        t,
+        undefined,
+        Node::NIL,
+        false,
+    );
+    (!iterated.is_nil()).then_some(iterated)
+}
+
+/// The value the expression `node`, of `own`, gives where it is spread
+/// (in parentheses or not) into an array literal or a call's arguments: an
+/// array of its iterated type where it is an iterable that is no array or
+/// tuple (`[...set]` gives the set's elements), else `own`.
+fn spread_value(checker: &mut Checker<'_>, ast: &Ast, node: Node, own: TypeId) -> TypeId {
+    if spread_parent(ast, node).kind(ast) != SyntaxKind::SpreadElement {
+        return own;
+    }
+    match iterated_type(checker, own) {
+        Some(element) => checker.create_array_type(element),
+        None => own,
+    }
+}
+
+/// The parent of the expression `node` past the parentheses and the
+/// `satisfies` around it, through which a value flows as it is (a spread's
+/// operand `...(xs)` is `xs`, as `argument_site` reads an argument).
+pub(crate) fn spread_parent(ast: &Ast, node: Node) -> Node {
+    let mut parent = node.parent(ast);
+    while matches!(
+        parent.kind(ast),
+        SyntaxKind::ParenthesizedExpression | SyntaxKind::SatisfiesExpression
+    ) {
+        parent = parent.parent(ast);
+    }
+    parent
 }
 
 /// Whether `node` (in parentheses or not) is the operand of a `satisfies`.
@@ -1483,8 +2909,9 @@ fn skip_parentheses(ast: &Ast, mut node: Node) -> Node {
 /// wrote from the value's type and may have reduced to another (`c ? load
 /// : loadNum` of a plain `loadNum` a generic `load` is a subtype of, by
 /// the relation): an array literal's element, an object literal's
-/// property, the result of a function whose result TypeScript infers, an
-/// unannotated variable. A part of a value of its own (a branch of a
+/// property (a shorthand one too), the result of a function whose result
+/// TypeScript infers, an unannotated variable, parameter, property or
+/// binding element's initializer. A part of a value of its own (a branch of a
 /// conditional, an operand of `&&`, `||`, `??`, `!` or the last of a
 /// comma, in parentheses or not) flows to its parent's type: where that
 /// is a generic function type, the parent is the value converted, once
@@ -1502,6 +2929,20 @@ pub(crate) fn slot_type(checker: &mut Checker<'_>, ast: &Ast, node: Node) -> Opt
         child = parent;
         parent = parent.parent(ast);
     }
+    // A spread into an object or an array literal flows where the literal
+    // does: its contextual type, else its own type (a spread has no
+    // contextual type of its own).
+    if is_literal_spread(checker, ast, node) {
+        let literal = parent.parent(ast);
+        let contextual = checker.get_contextual_type(literal, ContextFlags::NONE);
+        if contextual.is_some() {
+            return Some(contextual);
+        }
+        return checker
+            .typed_facts()
+            .expression(literal)
+            .map(|facts| facts.ty);
+    }
     let contextual = checker.get_contextual_type(child, ContextFlags::NONE);
     if is_part_of(ast, parent, child) {
         let whole = checker.typed_facts().expression(parent)?.ty;
@@ -1518,6 +2959,21 @@ pub(crate) fn slot_type(checker: &mut Checker<'_>, ast: &Ast, node: Node) -> Opt
         } else {
             whole
         });
+    }
+    // A result at a generic contextual type: TypeScript converts no value
+    // there (`instantiateTypeWithSingleGenericCallSignature` instantiates
+    // at a plain one only); the function's own result is what the value
+    // flows to, which the function's own flow relates to its context.
+    let returns = match parent.kind(ast) {
+        SyntaxKind::ReturnStatement => Some(get_containing_function(ast, parent)),
+        SyntaxKind::ArrowFunction if parent.body(ast) == child => Some(parent),
+        _ => None,
+    };
+    if let Some(function) = returns
+        && contextual.is_some()
+        && is_generic_function_type(checker, contextual)
+    {
+        return result_type_of(checker, function);
     }
     if contextual.is_some() {
         return Some(contextual);
@@ -1538,9 +2994,18 @@ pub(crate) fn slot_type(checker: &mut Checker<'_>, ast: &Ast, node: Node) -> Opt
             None
         }
         // (A binding pattern declares no symbol of its own.)
-        SyntaxKind::PropertyAssignment | SyntaxKind::VariableDeclaration
+        SyntaxKind::PropertyAssignment
+        | SyntaxKind::VariableDeclaration
+        | SyntaxKind::Parameter
+        | SyntaxKind::PropertyDeclaration
+        | SyntaxKind::BindingElement
             if parent.initializer(ast) == child =>
         {
+            let symbol = checker.get_symbol_of_declaration(parent);
+            (!symbol.is_nil()).then(|| checker.get_type_of_symbol(symbol))
+        }
+        // A shorthand property holds its name's value (D-339).
+        SyntaxKind::ShorthandPropertyAssignment if parent.name(ast) == child => {
             let symbol = checker.get_symbol_of_declaration(parent);
             (!symbol.is_nil()).then(|| checker.get_type_of_symbol(symbol))
         }

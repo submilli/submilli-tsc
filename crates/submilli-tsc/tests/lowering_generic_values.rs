@@ -7,7 +7,7 @@
 //! the checker instantiates it at. The parity crate runs such trees
 //! through upstream's back end (`submilli-tsc-contract-parity/tests/
 //! lowering/425_*.ts` to `430_*.ts`); these tests hold the tree's form
-//! and the refusals of what the row leaves to INT-049. INT-048's exact
+//! and the refusals of what the row leaves to INT-051. INT-048's exact
 //! forms are here too (a conditional callee with a generic branch, an
 //! assignment whose value is read, an interface of one call signature, a
 //! union of function types, a cast; parity `433_*.ts` to `437_*.ts`); the
@@ -346,8 +346,8 @@ fn a_generic_value_at_a_generic_type_of_its_type_parameters_by_position_is_passe
 #[test]
 fn a_function_of_a_generic_parameter_or_result_is_called_by_its_declaration() {
     // A script function whose parameter or result is of a generic function
-    // type, which its own type holds inside it (INT-049): its calls bind
-    // by its declaration; its result called at the call's type arguments.
+    // type, which its own type holds inside it: its calls bind by its
+    // declaration; its result called at the call's type arguments.
     let typed_ast = lowered(&format!(
         "{ID}function useId(f: <T>(x: T) => T): number {{\n  return f(2);\n}}\nfunction make(): <T>(x: T) => T {{\n  return id;\n}}\nfunction main(): number {{\n  return useId(id) + make()(5);\n}}\n"
     ));
@@ -355,33 +355,29 @@ fn a_function_of_a_generic_parameter_or_result_is_called_by_its_declaration() {
         closure_call_type_args(&typed_ast),
         [vec![literal(2.0)], vec![literal(5.0)]]
     );
-    // Read as a value, its type is refused.
-    let found = messages(&format!(
+    // Read as a value, it is of its type, which holds the generic one
+    // (INT-049).
+    lowered(&format!(
         "{ID}function useId(f: <T>(x: T) => T): number {{\n  return f(2);\n}}\nconst u = useId;\n"
     ));
-    assert_eq!(
-        found,
-        [not_lowered("the type `(f: <T>(x: T) => T) => number`")]
-    );
 }
 
 #[test]
-fn each_flow_into_a_type_that_holds_a_generic_function_is_refused_with_its_owner() {
+fn each_flow_into_a_type_that_holds_a_generic_function_lowers() {
     // INT-049: a generic function type inside another type (an object, an
-    // array, a union with `undefined`) or as a type argument. (A
-    // conversion to a generic type of other type parameters is the rule's
-    // of row `generic-value-conversions`, `generic_conversions.rs`.)
-    for (statement, construct) in [
-        ("const o = { f: id };", "the type `{ f: <T>(x: T) => T; }`"),
-        ("const a = [id];", "the type `(<T>(x: T) => T)[]`"),
-        (
-            "let u: (<T>(x: T) => T) | undefined = id;",
-            "the type `(<T>(x: T) => T) | undefined`",
-        ),
-        ("const k = id(id);", "the type `<T>(x: T) => T`"),
+    // array, a union with `undefined`) or as a type argument, the value
+    // passed as it is. (A conversion to a generic type of other type
+    // parameters is the rule's of row `generic-value-conversions`,
+    // `generic_conversions.rs`; `tests/lowering_nested_generic_functions.rs`
+    // holds the forms.)
+    for statement in [
+        "const o = { f: id };",
+        "const a = [id];",
+        "let u: (<T>(x: T) => T) | undefined = id;",
+        "const k = id(id);",
     ] {
         let source = format!("{ID}function main(): number {{\n  {statement}\n  return 0;\n}}\n");
-        assert_eq!(messages(&source), [not_lowered(construct)], "{statement}");
+        lowered(&source);
     }
 }
 
@@ -560,7 +556,7 @@ fn a_local_of_a_generic_function_type_read_before_its_declaration_lowers() {
 fn a_call_at_another_generic_functions_type_parameters_is_refused() {
     // Higher-order inference passes `id`'s own type parameter to `pipe`
     // (`pipe(id)` is `<T>(a: T) => T`), which no tree names outside `id`
-    // (INT-049).
+    // (INT-051, D-327).
     let source = format!(
         "{ID}function pipe<A, B>(f: (a: A) => B): (a: A) => B {{\n  return f;\n}}\nfunction main(): number {{\n  const h = pipe(id);\n  return h(3);\n}}\n"
     );
@@ -598,7 +594,7 @@ fn an_assignment_on_the_left_of_a_comma_is_no_value_read() {
 fn a_call_whose_result_typescript_infers_generic_is_refused_in_a_generic_function_too() {
     // Higher-order inference inside a generic function of a type parameter
     // of the same name as the argument's (`T` of `outer` and of `id`): the
-    // call is refused, not given `outer`'s `T` (INT-049).
+    // call is refused, not given `outer`'s `T` (INT-051, D-327).
     let source = format!(
         "{ID}function pipe<A, B>(f: (a: A) => B): (a: A) => B {{\n  return f;\n}}\nfunction outer<T>(v: T): number {{\n  const g = pipe(id);\n  return g<string>(\"s\") === \"s\" ? 1 : 0;\n}}\nfunction main(): number {{\n  return outer(5);\n}}\n"
     );

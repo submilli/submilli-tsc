@@ -790,7 +790,14 @@ fixes an entry removes it in the same change. IDs are never reused.
   2026-11-10, when it reverted the internal file's overloads, D-174).
 - Observed: each typed as the prelude declares it (O-112): `filter`,
   `find` and `every` take no predicate overload, `Array.from` without a
-  mapper is `unknown[]`, `isArray` narrows by `value is unknown[]`,
+  mapper is `unknown[]` (or, at a contextual type, whatever element type
+  the context gives: `const ns: number[] = Array.from(new
+  Set<string>(["a"]))` has no error; since INT-049 lowers values that hold
+  generic function types inside other types, `const ws: Q0[] =
+  Array.from(s)` of `s: Set<P0>`, `P0 { f: <T>(key: string) => T |
+  undefined }` at `Q0 { f: (key: string) => number | undefined }`, is
+  never related, and runs with no type arguments: found by INT-049's
+  review, round 12), `isArray` narrows by `value is unknown[]`,
   `intersection` returns `Set<T>`, `Object.assign` returns its target's
   type; the prelude's `flat` returns `T[]`, unsound for a nested array, so
   the internal file declares TypeScript's own `flat` in its place (D-174).
@@ -3114,8 +3121,9 @@ INT-030.
   records' audit (D-230) refuses to mix. The same call with no closure, or
   with a closure and an argument of another type (`g<number>("a", (y) => {
   })`), lowers with the checker's error alone.
-- Owner: INT-049 (D-322 moved it from INT-038: the calls of values of
-  types built from a type parameter), which lowers such a call's closure;
+- Owner: INT-050 (D-322 moved it from INT-038, D-327 from INT-049: the
+  calls of values of types built from a type parameter), which lowers
+  such a call's closure;
   the record of a failed call's closure is a placeholder's (INT-026)
   until then.
 
@@ -3141,7 +3149,7 @@ INT-030.
   as it is, which the back end does not load (`type mismatch: expected
   f64`), as at the base: `NonNullable<T>` lowers to its alias, which no
   view through a bound refines (`is_generic_value`).
-- Owner: INT-049 (D-322 moved it from INT-038: values of generic types
+- Owner: INT-050 (D-322 moved it from INT-038, D-327 from INT-049: values of generic types
   called and operated on, a value of a type built from a type parameter,
   viewed through its base constraint).
 
@@ -3170,8 +3178,8 @@ INT-030.
   branch's call does not view through its bound. One group's field of such a
   type lowers since INT-042 (`o.g(3)` of a `{ g: F }`, through
   `lower_receiver`).
-- Owner: INT-049 (values of generic types called; D-322 moved it from
-  INT-038).
+- Owner: INT-050 (values of generic types called; D-322 moved it from
+  INT-038, D-327 from INT-049).
 
 ## I-216 — An operand of a union holding a type parameter's value is refused
 
@@ -3517,41 +3525,6 @@ INT-030.
   TypeScript's acceptance stays.
 - Owner: the operator's decision on the row, then PRF-003.
 
-## I-232 — A generic value given to a type parameter bounded by a plain function type
-
-- Program (found by INT-048, 2026-11-21): `function id<T>(x: T): T {
-  return x; } function f<T extends (x: number) => number>(g: T): number {
-  return g(1); } function main(): number { return f(id); }`.
-- TypeScript (`tsc --strict`): no error; JavaScript: `1`. TypeScript
-  infers `T` as `typeof id`, a generic function type, which its bound
-  admits; the body calls `g` through the bound, with no type arguments.
-- Ours: refused, "the type `<T>(x: T) => T`" (a type argument of a
-  generic function type, INT-049). Once INT-049 writes such a type
-  argument, the call inside `f` reaches `id` with none: the generic value
-  is used at its bound's plain function type (row
-  `generic-value-conversions`' G1), which the rule does not read yet (its
-  flows are a value's slot, never a type argument's bound).
-- Owner: INT-049 (with the type argument: reject the call by row
-  `generic-value-conversions`, or convert the value at the bound where the
-  checker's inferred type argument is the value's own type).
-
-## I-233 — An object literal of a converted generic value keeps the generic member in its type
-
-- Program (found by INT-048, 2026-11-21): `function id<T>(x: T): T {
-  return x; } function main(): number { const o: { f: (x: number) =>
-  number } = { f: id }; return o.f(2); }`.
-- TypeScript (`tsc --strict`): no error; JavaScript: `2`. TypeScript
-  types the literal from its properties' own types, `{ f: <T>(x: T) => T
-  }`, and relates it to the annotation.
-- Ours: refused, "the type `{ f: <T>(x: T) => T; }`" at the literal
-  (INT-049): the property's value is converted at its contextual type
-  (`InstantiateFunction`, INT-038), but the literal's recorded type holds
-  the generic member, which the lowering writes nowhere inside another
-  type. An array literal of such a value converts its element and types
-  the array as the element's slot does (`[load]` at `F[]` lowers).
-- Owner: INT-049 (the literal's type as its converted properties make it,
-  or a generic member written inside an object type).
-
 ## I-234 — The rule of row `generic-value-conversions` leaves a pair past its walk's bounds unreported
 
 - Program (found by INT-048's review, round 2, 2026-11-21): a `number[]`
@@ -3566,7 +3539,290 @@ INT-030.
   D-326) the pair is not reported, and the program compiles and runs: a
   prelude method's type argument is unobservable at the pin (the host's
   `map` ignores `U`), so the run gives JavaScript's result. A script's
-  generic function at such a depth is refused for its type (INT-049).
+  generic function at such a depth, which INT-049 writes inside other
+  types, is refused where it flows ("a value of the type `…` used as
+  `…`", `generic_values::check_nested_generic_flow`): the lowering asks
+  the rule's walk of the flow and refuses one it could not decide
+  (D-330; tests `a_flow_deeper_than_the_rules_walk_is_refused_not_passed`,
+  `a_flow_of_an_interface_that_holds_a_generic_function_is_read_past_the_rules_walk`).
+- Undecided flows the lowering refuses (D-330): past the rule's walk a
+  flow is refused whatever its generic functions' positions, so a value
+  held at a slot of the same generic member 70 levels down is refused
+  too (TypeScript accepts it; the base refused its type). Plain data
+  nested that deep (no function type anywhere) lowers: the walk of what a
+  type holds goes to the type nesting limit (INT-049's review, round 12,
+  found it refused when that walk stopped at 64 levels).
 - Owner: INT-047 (erased instances make the row's forms run, so the
-  bound decides nothing then), or INT-049 if it lowers a script's
-  generic function type at such a depth first.
+  bound decides nothing then, and the lowering's refusal goes with it).
+
+## I-235 — Upstream note: a call through a generic call signature of a closure drops its type arguments
+
+- Program (found by INT-049, 2026-11-21, through upstream's back end at
+  `fe70ef28`): `import { get, set } from "submilli:session"; interface G
+  { <T>(key: string): T | undefined; } function pick(x: G): number {
+  return x<number>("n") ?? -1; } function main(): number { set("n", 4);
+  return pick(<T,>(key: string): T | undefined => get<T>(key)); }`.
+- JavaScript (TypeScript accepts it): `4`; the call passes `T = number`,
+  which `session.get<number>` reads the stored `4` at.
+- Ours: the closure is held at `G` as it is (its type parameters are the
+  signature's by position, D-328), and the call is `GenericMethodCall {
+  member: CallSignature, type_args: [number] }`, the contract's call
+  through a generic call signature. The back end throws `TypeError:
+  session.get("n"): the stored value does not match \`a type argument its
+  caller could not pass\``: `emit_call_signature_on_stack`
+  (`codegen/function_emitter/expr.rs`, the `MemberKey::Call` branch of a
+  `GenericMethodCall`) calls the value's closure without
+  `generic_binding::emit_rebind`, which a `CallClosure` and a method
+  value's call do.
+- Proposed fix (a runtime change): rebind the closure's generic
+  environment with the call's type arguments in the call-signature path,
+  as `emit_closure_call` does.
+- Upstream issue: to file (INT-049's session had no Linear access).
+  Records: row `call-signature-type-arguments` (§12). The parity script
+  waits for the issue's id (D-219): `tests/lowering/<n>_call_signature_type_argument.ts`
+  with the program above, `// result: 4`, and its ledger entry `<issue>
+  throws	TypeError: session.get("n"): the stored value does not match
+  \`a type argument its caller could not pass\`	(nothing)`.
+
+## I-236 — A generic property of an object literal under `satisfies` would be converted at the `satisfies` type
+
+- Program (found by INT-049, 2026-11-21): `const o = { f: load }
+  satisfies { f: (k: string) => string | undefined }; o.f<string>("s")`
+  of a `load<T>(key: string): T | undefined`.
+- TypeScript (`tsc --strict`): no error; `o`'s type is the literal's, `{
+  f: <T>(key: string) => T | undefined }`, so the call passes `T =
+  string` (the `satisfies` relates the literal to its type and converts
+  nothing).
+- Ours: refused, "a `SatisfiesExpression`" (INT-023). Once INT-023
+  lowers `satisfies`, the property's slot is its contextual type, the
+  `satisfies` type's member (`generic_conversions::slot_type`), so INT-038
+  would instantiate it there (at `T = string` here by chance, at the
+  member's type in general) where `o` holds the generic function: a
+  property of a literal under `satisfies` flows where the literal does,
+  as the literal's own field.
+- Owner: INT-023 (`satisfies`), with `slot_type`.
+
+
+## I-237 — Upstream note: `in` on a function value throws
+
+- Program (found by INT-049's review, round 1, 2026-11-21, through
+  upstream's back end at `fe70ef28`): `interface H { (key: string): number
+  | undefined; } function loadN(key: string): number | undefined { return
+  key.length; } function main(): number { const g: H = loadN; const u: H |
+  { z: number } = g; return "z" in u ? 1 : 2; }`; the same with a plain
+  function type (`((k: string) => number) | { z: number }`) and, since
+  INT-049 lowers it, a generic one.
+- JavaScript (TypeScript accepts it): `2`; `"z" in f` of a function is
+  `false`.
+- Ours: the tree is the contract's `Binary { op: In }` of the value; the
+  back end throws `TypeError: property receiver must be an object`. The
+  base gives the same for the plain forms.
+- Proposed fix (a runtime change): `in` takes a function (a closure) as
+  an object of no such property, as JavaScript does.
+- Upstream issue: to file (INT-049's session had no Linear access).
+  Records: row `in-function-value` (§12). The parity script waits for the
+  issue's id (D-219): `tests/lowering/<n>_in_a_function_value.ts` with
+  the program above, `// result: 2`, and its ledger entry `<issue>
+  throws	TypeError: property receiver must be an object	(nothing)`.
+
+## I-238 — The rule's walk relates a value at a union to the union's first member it fits
+
+- Program (found by INT-049's review, round 1, 2026-11-21; the base gives
+  the same): `function load<T>(key: string): T | undefined { return
+  undefined; } type L = <T>(key: string) => T | undefined; type P = (key:
+  string) => number | undefined; function main(): number { const box: {
+  f: L } = { f: load }; const u: { f: P } | { f: L } = box; return "f" in
+  u ? 1 : 0; }`.
+- TypeScript (`tsc --strict`): no error; `box` fits `{ f: L }` as it is.
+- Ours: STC0036 (G1): `generic_conversions::pairs` relates a value
+  received by a union to the first member it is assignable to
+  (`typeRelatedToSomeType`'s order), here `{ f: P }`, though D-326 holds
+  that the union's order is no fact of the program (`conversion_at`
+  passes a value every fitting member of which takes it as it is).
+- Owner: INT-047 (which runs such a value as an erased instance, so no
+  member decides), or the rule's walk reading every member the value
+  fits (one that takes it as it is passing it) first.
+
+## I-239 — STC0036's G1 message names its two types the other way round where the generic function is in a parameter
+
+- Program (found by INT-049's review, round 2, 2026-11-21; the base gives
+  the same text): `type L = <U>(k: string) => U | undefined; type P = (k:
+  string) => number | undefined; function load<T>(k: string): T |
+  undefined { return undefined; } function main(): number { [load].forEach((f: P) =>
+  {}); return 0; }`, or `const s: <T>(g: L, t: T) => number = (g: P, t:
+  unknown) => 0;`.
+- TypeScript (`tsc --strict`): no error. Row `generic-value-conversions`
+  rejects it rightly (G1: the slot passes a generic function that the
+  value's function receives as `P`).
+- Ours: "a value of the type `(g: P, …) => …` … holds the generic
+  function type `L` where `…` holds `P`": it is the slot that holds `L`
+  and the value that receives it as `P`; the first repair ("hold there a
+  function of the type `P` …") does not apply, the one that does is to
+  declare the value's parameter with the generic type.
+- Owner: INT-047 (which removes the rule), or a fix of the rule's
+  messages first (the walk knows the direction of each pair: a pair
+  under a parameter is the other way round).
+
+## I-240 — `slot_type` of each argument of a call is linear in the call's arguments
+
+- Program (found by INT-049's review, round 4, 2026-11-21; the base has
+  it): `f(p, p, …)` of `function f(...fs: Array<(x: number) => number>)`
+  with 10,000 to 40,000 arguments: 0.27 s, 0.93 s, 3.85 s at the base
+  (0.54 s, 1.90 s, 8.05 s on INT-049's candidate, whose lowering asks it
+  of each argument holding a function too).
+- The cause: `generic_conversions::slot_type` asks the checker's
+  `getContextualType` of each argument, which finds the argument's index
+  by a search of the call's arguments (`indexOf`, the pin's own), so a
+  call of n arguments costs n² there.
+- TypeScript (`tsc`): the same search (`getContextualTypeForArgument`'s
+  `indexOf`), quadratic too; no wrong result.
+- Owner: HRD-002 (the lowering's work bounds), with a per-call index.
+
+## I-241 — STC0036 (G2) rejects an array of arrays given to a readonly array of readonly arrays three levels deep
+
+- Program (found by INT-049's review, round 6, 2026-11-21; the base gives
+  the same): `function f(a: number[][][]): number { const r: readonly
+  (readonly (readonly number[])[])[] = a; return 0; }`. Two levels
+  (`number[][]` to `readonly (readonly number[])[]`) pass. A tuple at a
+  readonly array one level deep gives the same: `type Recursive<Id> = {
+  id: Id; children: readonly Recursive<Id>[] }; function main(): number {
+  const items: readonly [{ readonly id: "a"; readonly children: readonly
+  [] }] = [{ id: "a", children: [] }]; const r: readonly
+  Recursive<"a">[] = items; return r.length; }` (the base too); the
+  corpus case `inferFromNestedSameShapeTuple.ts` meets it through
+  `getIds(items)` and the `satisfies` operand, which INT-049 reads.
+- New rejections relative to the base (INT-049's review, round 10): since
+  D-335 a type parameter is read through its bound where the bound holds
+  a generic function, and an array's bound holds the prelude array's
+  generic methods, so the same false G2 reaches generic calls the base
+  accepted: `function total<X extends readonly (readonly (readonly
+  number[])[])[]>(x: X): number { return x.length; }` called as
+  `total(m)` with `m: number[][][]`; `cells(h)` of `function cells<G
+  extends readonly (readonly (readonly string[])[])[]>(g: G)` with `h:
+  string[][][]`; and the tuple program above through `function
+  getIds<T extends readonly Recursive<"a">[]>(items: T)`. Two levels, and
+  a tuple at a simpler bound, pass. TypeScript accepts each.
+- TypeScript (`tsc --strict`): no error; an array is assignable to a
+  readonly array of an assignable element.
+- Ours: STC0036 (G2) at `a`: "the generic function type `<U>(callback:
+  (arg0: number | readonly number[], …) => U[]) => U[]` is used as the
+  generic function type `<U>(callback: (arg0: number | number[], …) …`":
+  the rule's walk pairs the two arrays' `flatMap` members (generic
+  methods of the instantiated `Array` and `ReadonlyArray`), whose
+  signatures differ only in instantiations of the same declaration
+  pair, and calls them two different generic functions (at three
+  levels only; the exact step where the walk leaves the arrays' type
+  arguments for their members is not yet traced).
+- Owner: INT-047 (which runs such values as erased instances, so the
+  rule goes), or the walk pairing two instantiations of the global
+  scope's array types by their type arguments at any depth (the
+  `ReadonlyArray`/`Array` pair as one reference) first.
+
+## I-242 — Each deep flow the lowering refuses as undecided costs its question's whole budget
+
+- Program (found by INT-049's review, round 7, 2026-11-21): interfaces
+  `A0 … A69` and `B0 … B69` of two members per level (`m0`, `m1`, the
+  last `A69 { f: <T>(x: T) => T }`, `B69 { f: (x: number) => number }`),
+  and n functions `function fK(x: A0 & { wK: 1 }): number { const y: B0
+  = x; return 0; }`: 50 flows 3.8 s, 200 flows 13 s, each refused.
+- The cause: the lowering's question about each flow walks until its
+  budget (`FLOW_BUDGET`, 2^18 pairs, D-332) is spent, and a cut walk is
+  not memoized as clean; the work is bounded per flow (linear in the
+  flows) but its constant is some 65 ms. Accepted programs are not
+  affected (a complete walk is memoized).
+- TypeScript (`tsc --strict`): accepts it (its relation memoizes the
+  pairs, and deep nesting is `Maybe`).
+- Owner: HRD-002 (the lowering's work bounds: a program-wide cap on
+  undecided questions, after which each is refused unwalked), or INT-047,
+  which removes the defence.
+
+## I-243 — A generic value spread from an array literal into an array literal is refused by the defence
+
+- Program (found by INT-049's review, round 9, 2026-11-21): `function
+  id<T>(x: T): T { return x; } function main(): number { const u: ((x:
+  number) => number)[] = [...[id]]; return u[0](3); }` (and
+  `[...[...[id]]]`).
+- TypeScript (`tsc --strict`): no error; JavaScript gives 3.
+- Ours: STC0025, "this compiler cannot lower a value of the type `(<T>(x:
+  T) => T)[]` used as `((x: number) => number)[]`" (INT-049's defence):
+  the inner literal is of the generic element's type, and its spread
+  flows to the outer literal's contextual type; neither the rule (its
+  G1 would reject it, row `generic-value-conversions`) nor the
+  conversion of `id` at its root reaches the spread's element. It does
+  not run wrongly. The base refused the type.
+- Since D-339 (the fail-safe default, 2026-11-21) the same holds of a
+  tuple literal spread as arguments, `rest(...[id])` of `rest(...ps: ((x:
+  number) => number)[])` (TypeScript: no error, JavaScript gives each
+  call's result): refused, "a value of the type `[<T>(x: T) => T]` used as
+  `(x: number) => number`"; on D-338's candidate it lowered and ran with
+  no type arguments. Of a nested generic member (`[...[a]]`, `rest(...[a])`
+  of an `a: A0`, `A0 { f: <T>… }`, at a plain member) refused alike; at a
+  slot of the same generic member each lowers (parity
+  `451_fail_safe_flows.ts`).
+- Owner: INT-047 (generic values as erased instances), or the conversion
+  of an element of an inner literal at the outer literal's element type.
+
+## I-244 — A generic value through `unknown` and back through a type predicate runs with no type arguments
+
+- Program (found by INT-049's review, round 12, 2026-11-21; the base gives
+  the same): `import { get, set } from "submilli:session"; function
+  load<T>(key: string): T | undefined { return get<T>(key); } type P =
+  (key: string) => number | undefined; function isP(u: unknown): u is P {
+  return true; } function main(): number { set("s", 5); const u: unknown
+  = load; if (isP(u)) { return u("s") ?? -100; } return -1; }`.
+- TypeScript (`tsc --strict`): no error; JavaScript gives 5.
+- Ours: it lowers; the value flows to `unknown` as it is and is called
+  through the predicate's narrowing as a `P`, with no type arguments:
+  upstream's back end gives `TypeError: session.get("s"): the stored
+  value does not match 'a type argument its caller could not pass'`.
+  Since INT-049 the nested form (a `P0 { f: <T>… }` through `unknown` to
+  `Q0 { f: (key: string) => … }`) does the same. Row
+  `generic-value-conversions`' forms cover a generic function received
+  as a plain one; a flow through `unknown` and a narrowing is none of its
+  forms.
+- Not changed by D-339 (the fail-safe default): the flow into `unknown`
+  is one the lowering recognizes (the value is held at a type of no
+  function type), and the call through the narrowing is the contract's
+  stated route to poisoned type arguments (`Type::Function`: "reached
+  anyway (through `unknown`), its type parameters are poisoned").
+- Owner: INT-047 (erased instances run such a call as JavaScript does).
+
+## I-245 — Upstream note: `JSON.stringify` does not call a value's `toJSON`
+
+- Program (found by INT-049's review, round 14, 2026-11-21, through
+  upstream's back end at `fe70ef28`): `function pstr(): string { return
+  "abc"; } function main(): number { const o = { toJSON: pstr }; return
+  JSON.stringify(o).length; }`.
+- JavaScript (TypeScript accepts it): `5` (`"abc"`, `JSON.stringify`
+  calls `toJSON`, `SerializeJSONProperty`).
+- Ours: the tree is the contract's call of the prelude's
+  `JSON.stringify`; the back end serializes the object's fields, `{}`,
+  and gives `2`.
+- Proposed fix (a runtime change): `JSON.stringify` calls a value's
+  `toJSON` member where it has one, as JavaScript does.
+- Upstream issue: to file (INT-049's session had no Linear access).
+  Records: row `json-to-json` (§12). The parity script waits for the
+  issue's id (D-219): `tests/lowering/<n>_json_stringify_to_json.ts` with
+  the program above, `// result: 5`, and its ledger entry `<issue>
+  result	2	(nothing)`.
+
+## I-246 — A type of a generic member the runtime calls on its own is refused
+
+- Program (found by INT-049's review, round 14, 2026-11-21): `function
+  gstr<T>(): string { return "abc"; } function main(): number { const o =
+  { toString: gstr }; return `${o}`.length; }` (and `valueOf` at `+o`,
+  `String(o)`, `[o].join()`, `console.log(o)`; `toLocaleString`,
+  `toJSON`; an object of a string index signature, or a `Record<string,
+  …>`, of a generic function type, which may hold such a member stored at
+  run time: `r["toString"] = gstr; String(r)`, found by round 14's fix
+  check; a number's index signature holds no such name and lowers).
+- TypeScript (`tsc --strict`): no error; JavaScript gives 3.
+- Ours: STC0025, "the type `{ toString: <T>() => string; }`": JavaScript's
+  `ToPrimitive` and `ToString` (and the host's formatting) call such a
+  member with no type arguments from any place the value reaches, so the
+  lowering refuses the type itself, as the base did (D-339; on round 13's
+  candidate each program lowered and ran with no type arguments). A
+  plain `toString` beside a generic member lowers and runs (parity
+  `452_plain_to_string_beside_a_generic_member.ts`).
+- Owner: INT-047 (erased instances run such a call as JavaScript does).
+

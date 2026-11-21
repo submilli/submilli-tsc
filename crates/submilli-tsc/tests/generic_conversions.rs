@@ -4,9 +4,10 @@
 //! (STC0036) in `submilli` mode, with its repair, at the value (or the
 //! call, or the method), and its repair compiles. TypeScript accepts each
 //! program (`tsc --strict` at the pin); the lowering reports nothing of
-//! its own inside the rejected value (INT-026), and a type that holds a
-//! generic function type inside it stays refused where it is declared
-//! (INT-049).
+//! its own inside the rejected value (INT-026). Since INT-049 a type that
+//! holds a generic function type inside it lowers, and a generic value
+//! given to a type parameter bounded by a plain function type is G1
+//! through the bound (I-232).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
@@ -19,7 +20,8 @@ use submilli_front_end::{Diagnostic, FileId};
 
 const FILE: FileId = FileId(4);
 
-const STC0036_EXPLANATIONS: [&str; 7] = [
+const STC0036_EXPLANATIONS: [&str; 8] = [
+    "a value given to a type parameter is used through its bound: the callee's body calls a generic function it holds as the bound's function type, with no type arguments, and the runtime gives a generic function its type arguments at each call",
     "a generic function becomes a function type without type parameters only where it is assigned, passed, returned or cast itself, which fixes its type arguments there; inside an object, an array, a union or a function's parameter or result it keeps its own, and the runtime would call it without them",
     "a generic function takes its type arguments by position: a call through the other type would pass them in its order, count and bounds",
     "TypeScript instantiates the generic function once for each signature, and one function value cannot hold the instances",
@@ -63,8 +65,7 @@ fn is_rule(diagnostic: &Diagnostic) -> bool {
 }
 
 /// That the repair `source` has none of the rule's errors and no error of
-/// the checker: what remains is the lowering's refusal of a declared type
-/// that holds a generic function type inside it (INT-049) or of a class
+/// the checker: what remains is the lowering's refusal of a class
 /// (`owned`, the refusals' texts), each listed.
 fn repair_compiles(source: &str, owned: &[&str]) {
     let found = located(source);
@@ -390,13 +391,12 @@ fn an_optional_call_of_a_generic_value_is_rejected_with_its_repair() {
             "{ID}function main(): number {{\n  const r = id(\"abc\");\n  return r.length;\n}}\n"
         ),
         &[],
-    ); // Of a value that may be `undefined`: called after a test of it (its
-    // type, a union with a generic function type, is INT-049's).
+    ); // Of a value that may be `undefined`: called after a test of it.
     let source = "function call(f: (<T>(x: T) => T) | undefined): number {\n  const r = f?.(1);\n  return 0;\n}\n";
     assert_eq!(rejected(source).len(), 1, "{source}");
     repair_compiles(
         "function call(f: (<T>(x: T) => T) | undefined): number {\n  if (f !== undefined) {\n    return f(1);\n  }\n  return 0;\n}\n",
-        &["the type `(<T>(x: T) => T) | undefined`"],
+        &[],
     );
 }
 
@@ -472,8 +472,7 @@ fn what_runs_exactly_is_no_part_of_the_rule() {
     let (_, diagnostics) = typecheck_to_typed_ast(&program, FILE);
     assert_eq!(diagnostics, []);
     // A type parameter no parameter or result names is the target's by
-    // position too: no rule's error (the literal's type, of a generic
-    // member, is INT-049's).
+    // position too: no rule's error.
     let program = "interface Own {\n  flat<A, D extends number>(depth?: D): number;\n}\nfunction main(): number {\n  const own: Own = { flat: <A, D extends number>(depth?: D): number => 1 };\n  return 0;\n}\n";
     assert_eq!(rejected(program), []);
 }
@@ -558,7 +557,7 @@ fn plain_functions_in_arrays_and_tuples_at_readonly_ones_are_no_rules() {
 
 #[test]
 fn a_value_of_a_type_parameter_bounded_by_a_generic_function_is_walked_through_its_bound() {
-    // G1 through a type parameter's bound (whose type is INT-049's).
+    // G1 through a type parameter's bound.
     let source = "function f<G extends <T>(key: string) => T | undefined>(g: G): number {\n  const h: (key: string) => number | undefined = g;\n  return h(\"n\") ?? -1;\n}\n";
     let found = rejected(source);
     assert_eq!(found.len(), 1, "{found:?}");

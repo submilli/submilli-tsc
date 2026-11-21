@@ -665,13 +665,16 @@ fn an_own_member_overrides_an_inherited_one_and_two_bases_give_one() {
     // `resolveObjectTypeMembers`: an own member of a name hides the
     // base's; a member both bases declare (TypeScript requires them to
     // agree, TS2320) is the interface's once; an index signature and a
-    // generic method are inherited.
+    // generic method are inherited (the method of its generic function
+    // type in the test, INT-049).
     let source = "interface A {\n  a: number;\n  m<U>(x: U): U;\n  [k: string]: unknown;\n}\ninterface Over extends A {\n  a: 1;\n}\ninterface O1 {\n  x: number;\n  f(): void;\n}\ninterface O2 {\n  x: number;\n  f(): void;\n}\ninterface Two extends O1, O2 {\n  y: number;\n}\nfunction f(o: Over, t: Two): Two {\n  return t;\n}\nfunction g(o: Over): Over {\n  return o;\n}\n";
     let typed_ast = lowered(source);
     let over = interface_test(&typed_ast, &interface("Over", Vec::new()));
-    assert_eq!(
-        member_types(over),
-        [("a", &Type::NumberLiteral(LiteralF64(1.0)))]
+    let types = member_types(over);
+    assert_eq!(types[0], ("a", &Type::NumberLiteral(LiteralF64(1.0))));
+    assert!(
+        matches!(types.as_slice(), [_, ("m", m)] if m.is_generic_function()),
+        "{types:#?}"
     );
     assert_eq!(over.methods.iter().collect::<Vec<_>>(), ["m"]);
     assert_eq!(
@@ -924,8 +927,14 @@ fn an_interfaces_method_has_its_generics_optional_and_rest_parameters_and_guard(
             .is_some_and(|member| member.optional)
     );
     assert!(test.methods.contains("is"));
-    // A generic method is no member of the test.
-    assert!(!test.members.contains_key("pick"));
+    // A generic method is a member of the test, of its generic function
+    // type (upstream's `method_value_type`, INT-049).
+    assert!(
+        test.members
+            .get("pick")
+            .is_some_and(|member| member.ty.is_generic_function()),
+        "{test:#?}"
+    );
 }
 
 #[test]
@@ -1538,7 +1547,7 @@ fn an_enum_that_code_before_it_may_read_through_a_function_is_refused_there() {
 #[test]
 fn a_declarations_own_error_is_reported_whichever_of_a_component_comes_first() {
     // `X` and `Y` name each other; each has an error of its own.
-    let x = "interface X {\n  y: Y | null;\n  bad: <U>(x: U) => U;\n}\n";
+    let x = "interface X {\n  y: Y | null;\n  bad: new () => string;\n}\n";
     let y = "interface Y {\n  x: X | null;\n  new (): number;\n}\n";
     let main = "function main(): number {\n  return 1;\n}\n";
     let first = refused(&format!("{x}{y}{main}"));
@@ -1834,19 +1843,19 @@ fn an_alias_on_a_cycle_whose_body_has_no_lowering_is_the_one_error() {
 
 #[test]
 fn a_failure_of_an_alias_applied_inside_its_component_is_the_ones_error() {
-    // The failure of `C`'s application (a generic function as its
+    // The failure of `C`'s application (a constructor's type as its
     // argument) is met while `I` is built inside `C`'s component, and is
     // `I`'s, at the application, in either order. Before, with `I`
     // first, `I` left the failure to `C` as `C`'s own, and `C`, built
     // with no error, reported nothing: an internal failure.
-    let interface = "interface I {\n  p: C<<U>(u: U) => U>;\n}\n";
+    let interface = "interface I {\n  p: C<new () => number>;\n}\n";
     let alias = "type C<T> = { k: T; i: I } | null;\n";
-    let expected = vec![not_lowered("the type `C<<U>(u: U) => U>`")];
+    let expected = vec![not_lowered("the type `C<new () => number>`")];
     assert_eq!(refused(&format!("{interface}{alias}")), expected);
     assert_eq!(refused(&format!("{alias}{interface}")), expected);
     // The same in a function's block, where the declarations lift its
     // type parameters' places.
-    let block = "function g(): number {\n  interface A<X, Y> {\n    p: { f?: C<{ f: X }, A<string, null>> };\n    m<T>(x: T): null;\n  }\n  type C<T, X> = { k: Readonly<A<Partial<X>, { f: T }>> } | null;\n  return 0;\n}\n";
+    let block = "function g(): number {\n  interface A<X, Y> {\n    p: { f?: C<{ f: X }, A<string, null>> };\n    m: new () => null;\n  }\n  type C<T, X> = { k: Readonly<A<Partial<X>, { f: T }>> } | null;\n  return 0;\n}\n";
     let messages = refused(block);
     assert_eq!(messages.len(), 1, "{messages:#?}");
     assert!(
@@ -1917,8 +1926,9 @@ fn a_union_written_first_through_another_functions_alias_names_no_alias_elsewher
 // The blame of a failure within a component (mutation batch 11)
 // ---------------------------------------------------------------------
 
-/// A generic function type, which no type argument of the contract is.
-const GENERIC_FUNCTION: &str = "<U>(u: U) => U";
+/// A constructor's type, which no type argument of the contract is (row
+/// `class-values`; a generic function type was one before INT-049).
+const UNLOWERED: &str = "new () => number";
 
 #[test]
 fn aliases_that_fail_at_each_others_application_give_one_error() {
@@ -1926,7 +1936,7 @@ fn aliases_that_fail_at_each_others_application_give_one_error() {
     // failure to the other; the first, built again without leaving it,
     // reports it (and the second's is then the first's).
     let source = format!(
-        "type A<T> = {{ k: T; b: B<{GENERIC_FUNCTION}> }} | null;\ntype B<T> = {{ k: T; a: A<{GENERIC_FUNCTION}> }} | null;\nfunction main(): number {{\n  return 0;\n}}\n"
+        "type A<T> = {{ k: T; b: B<{UNLOWERED}> }} | null;\ntype B<T> = {{ k: T; a: A<{UNLOWERED}> }} | null;\nfunction main(): number {{\n  return 0;\n}}\n"
     );
     assert_eq!(refused(&source), [not_lowered("the type `A<T>`")]);
 }
@@ -1936,7 +1946,7 @@ fn a_failure_left_along_a_chain_of_aliases_is_the_last_ones_error() {
     // `X` leaves its failure to `Y`, `Y` to `Z`, and `Z` has its own: the
     // one error, however far down the chain the error is.
     let source = format!(
-        "type X = {{ y: Y<{GENERIC_FUNCTION}> }} | null;\ntype Y<T> = {{ k: T; z: Z<{GENERIC_FUNCTION}> }} | null;\ntype Z<T> = {{ k: T; bad: new () => number; x: X }} | null;\nfunction main(): number {{\n  return 0;\n}}\n"
+        "type X = {{ y: Y<{UNLOWERED}> }} | null;\ntype Y<T> = {{ k: T; z: Z<{UNLOWERED}> }} | null;\ntype Z<T> = {{ k: T; bad: new () => number; x: X }} | null;\nfunction main(): number {{\n  return 0;\n}}\n"
     );
     assert_eq!(refused(&source), [not_lowered("the type `Z<T>`")]);
 }
@@ -1945,14 +1955,14 @@ fn a_failure_left_along_a_chain_of_aliases_is_the_last_ones_error() {
 fn a_failure_at_a_built_aliases_application_in_a_function_is_its_own_error() {
     // After the declarations are built, a failure at an alias's
     // application is the place's own: nothing is left to the alias.
-    let expected = [not_lowered(&format!("the type `C<{GENERIC_FUNCTION}>`"))];
+    let expected = [not_lowered(&format!("the type `C<{UNLOWERED}>`"))];
     let alias = "type C<T> = { k: T } | null;\n";
     for function in [
         format!(
-            "function id<U>(x: U): U {{\n  return x;\n}}\nfunction main(): number {{\n  id<C<{GENERIC_FUNCTION}>>(null);\n  return 0;\n}}\n"
+            "function id<U>(x: U): U {{\n  return x;\n}}\nfunction main(): number {{\n  id<C<{UNLOWERED}>>(null);\n  return 0;\n}}\n"
         ),
         format!(
-            "function f(c: C<{GENERIC_FUNCTION}>): number {{\n  return 0;\n}}\nfunction main(): number {{\n  return 0;\n}}\n"
+            "function f(c: C<{UNLOWERED}>): number {{\n  return 0;\n}}\nfunction main(): number {{\n  return 0;\n}}\n"
         ),
     ] {
         let source = format!("{alias}{function}");
@@ -1966,9 +1976,9 @@ fn a_failure_left_to_an_alias_is_its_error_where_it_is_met_again() {
     // that meets the same failure (`B[]`, `L0B` in a method's return) is
     // no error of its own, whether the type was lowered there first or
     // its reason is asked again (`outside`).
-    let top = "interface A<X, Y> {\n  p: B[];\n  m<T>(x: T): A<number, B>;\n}\ntype B = { k: Partial<A<B, { f0: null }>> };\nfunction main(): number {\n  return 0;\n}\n";
+    let top = "interface A<X, Y> {\n  p: B[];\n  m: new () => A<number, B>;\n}\ntype B = { k: Partial<A<B, { f0: null }>> };\nfunction main(): number {\n  return 0;\n}\n";
     assert_eq!(refused(top), [not_lowered("the type `B`")]);
-    let block = "function g0<T, V>(): number {\n  interface L0A<T, X> {\n    p: L0B;\n    m<T>(x: T): L0A<{ f0?: number }, { f0?: V }>;\n  }\n  type L0B = { k: L0C<Readonly<L0A<null, null>>, number> };\n  interface L0C<T, X> {\n    p: Partial<L0C<V, string>>;\n  }\n  return 0;\n}\nfunction main(): number {\n  return 0;\n}\n";
+    let block = "function g0<T, V>(): number {\n  interface L0A<T, X> {\n    p: L0B;\n    m: new () => L0A<{ f0?: number }, { f0?: V }>;\n  }\n  type L0B = { k: L0C<Readonly<L0A<null, null>>, number> };\n  interface L0C<T, X> {\n    p: Partial<L0C<V, string>>;\n  }\n  return 0;\n}\nfunction main(): number {\n  return 0;\n}\n";
     assert_eq!(refused(block), [not_lowered("the type `L0B`")]);
 }
 
@@ -2305,10 +2315,10 @@ fn an_interfaces_string_signature_reads_numbers_too_wherever_it_comes_from() {
 }
 
 #[test]
-fn a_generic_call_signature_has_no_function_type_in_the_interfaces_test() {
+fn a_generic_call_signature_is_the_interfaces_tests_generic_function_type() {
     // A plain call signature is the test's `call` (SUB-1524), from the
-    // checker's instance; a generic one has none, as a generic method has
-    // no member, until INT-038 writes generic function types (SUB-2137).
+    // checker's instance; a generic one is its generic function type, as
+    // a generic method's member is (INT-049, D-240).
     let source = "interface P {\n  (x: number): string;\n  n: number;\n}\ninterface G {\n  <T>(x: T): T;\n  n: number;\n}\nfunction f(p: P): P {\n  return p;\n}\nfunction h(g: G): G {\n  return g;\n}\n";
     let typed_ast = lowered(source);
     let p = interface_test(&typed_ast, &interface("P", Vec::new()));
@@ -2317,7 +2327,10 @@ fn a_generic_call_signature_has_no_function_type_in_the_interfaces_test() {
         "{p:#?}"
     );
     let g = interface_test(&typed_ast, &interface("G", Vec::new()));
-    assert_eq!(g.call, None, "{g:#?}");
+    assert!(
+        g.call.as_ref().is_some_and(Type::is_generic_function),
+        "{g:#?}"
+    );
     assert_eq!(
         g.members.keys().map(String::as_str).collect::<Vec<_>>(),
         ["n"]

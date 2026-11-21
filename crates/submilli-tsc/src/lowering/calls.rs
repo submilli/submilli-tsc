@@ -1430,7 +1430,7 @@ impl<'l> Lowerer<'l, '_> {
             }
             // A rest parameter of a type parameter's type (`(...xs: T) =>
             // number`), whose arguments are what the call's type argument
-            // says: INT-049's (D-322), as a function's own rest parameter
+            // says: INT-050's (D-327), as a function's own rest parameter
             // of that type is.
             RestParameter::Unpacked => {
                 let rest = declared
@@ -1558,7 +1558,7 @@ impl<'l> Lowerer<'l, '_> {
     /// the global scope that the default names, at its declared type.
     /// `None` where the declaration's default does not fit its parameter
     /// (upstream checks it where it builds the declaration), or names a
-    /// type parameter, which no caller's tree names (INT-049, D-322).
+    /// type parameter, which no caller's tree names (INT-050, D-327).
     fn declared_default(
         &mut self,
         node: Node,

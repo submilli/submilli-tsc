@@ -678,6 +678,21 @@ impl<'l> Lowerer<'l, '_> {
     }
 }
 
+impl Lowerer<'_, '_> {
+    /// Whether the checker's type `t` is the prelude's `Uint8Array`, which
+    /// the contract holds as a type of its own (`Type::Uint8Array`).
+    pub(super) fn is_byte_array_type(&mut self, t: TypeId) -> bool {
+        let symbol = self.checker.ty(t).symbol;
+        if symbol.is_nil() {
+            return false;
+        }
+        matches!(
+            self.type_declaration(symbol),
+            TypeDeclaration::Declared(entry, _) if is_prelude_byte_array(entry)
+        )
+    }
+}
+
 /// Whether `entry` is the prelude's `Uint8Array`.
 fn is_prelude_byte_array(entry: &TypeSymbol) -> bool {
     entry

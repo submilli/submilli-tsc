@@ -1238,7 +1238,7 @@ fn a_property_read_from_a_computed_value_keeps_the_value() {
 /// One program per refusal guard of the global scope's lowering, each of
 /// which type checks: the source, the refused construct's text and its
 /// phrase (an empty needle: the program lowers).
-const GUARDS: [(&str, &str, &str); 43] = [
+const GUARDS: [(&str, &str, &str); 42] = [
     // A function, a namespace and an intrinsic are named, not read.
     (
         "const f = parseInt;\n",
@@ -1363,14 +1363,6 @@ const GUARDS: [(&str, &str, &str); 43] = [
         "function f(s: string): number {\n  if (s.length === 3) {\n    return 1;\n  }\n  while (s.includes(\"a\")) {\n    return 2;\n  }\n  return 0;\n}\n",
         "",
         "",
-    ),
-    // A generic function's type, type parameters and type arguments
-    // outside the subset: its type inside another type (INT-049; as the
-    // whole type of a value it lowers, INT-038).
-    (
-        "function id<T>(x: T): T {\n  return x;\n}\nconst g = [id];\n",
-        "[id]",
-        "the type `(<T>(x: T) => T)[]`",
     ),
     // A union type argument, a bound that is an object type, and a
     // member through a bound that is itself a type parameter (INT-005).
@@ -2357,12 +2349,15 @@ fn a_callers_interface_is_dispatched_through_its_vtable() {
     };
     assert!(test.shape_allowed);
     assert!(test.non_shape_carriers.is_empty());
-    // A method with type parameters of its own has no function type: it is
-    // a method, and no member.
+    // A method with type parameters of its own is a member of its generic
+    // function type (upstream's `method_value_type`, INT-049).
     assert_eq!(
         test.members.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["anything", "either", "isText", "level", "maybe", "run"]
+        [
+            "anything", "either", "isText", "level", "maybe", "pick", "run"
+        ]
     );
+    assert!(test.members["pick"].ty.is_generic_function(), "{test:#?}");
     assert!(test.methods.contains("pick"));
     assert!(test.members["maybe"].optional && !test.members["level"].method);
     // A union among the members is tested structurally, and has no shape
@@ -3173,19 +3168,32 @@ fn a_generic_call_reads_its_type_arguments_where_the_check_kept_them() {
         "function f<{}>(x: T0): T0 {{\n  return x;\n}}\n",
         type_parameters.join(", ")
     );
-    // Refused at the first type argument, a generic function's type.
+    // Each call's first type argument a generic function's type (which
+    // lowers since INT-049): 200 calls of 4,000 type arguments each, every
+    // one read once.
     let source = format!(
         "function g<A>(a: A): A {{\n  return a;\n}}\n{header}{}",
-        "f(g);\n".repeat(20_000)
+        "f(g);\n".repeat(200)
     );
     let started = std::time::Instant::now();
-    let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+    let typed_ast = lowered(&source);
     let elapsed = started.elapsed();
-    assert_eq!(diagnostics.len(), 20_000);
+    let calls: Vec<&Vec<Type>> = (0..typed_ast.exprs_len())
+        .map(|index| {
+            typed_ast
+                .try_expr(ExprId(u32::try_from(index).unwrap()))
+                .unwrap()
+        })
+        .filter_map(|expr| match &expr.kind {
+            TypedExprKind::GenericCall { type_args, .. } => Some(type_args),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(calls.len(), 200);
     assert!(
-        diagnostics
+        calls
             .iter()
-            .all(|diagnostic| diagnostic.message.contains("the type `<A>(a: A) => A`")),
+            .all(|type_args| type_args.len() == 4000 && type_args[0].is_generic_function())
     );
     assert!(elapsed < std::time::Duration::from_secs(10), "{elapsed:?}");
     // Accepted: one type argument per type parameter, in their order.
@@ -4258,10 +4266,11 @@ fn an_inherited_assertion_signature_has_its_predicate() {
 }
 
 #[test]
-fn a_method_with_a_generic_signature_is_left_out_of_an_interfaces_test() {
-    // `Mixed#m`'s second signature is generic: the method has no function
-    // type of the tree, so `Mixed`'s runtime test leaves it out (upstream's
-    // `interface_full_form`), whichever of its signatures is generic.
+fn a_method_with_a_generic_signature_is_in_an_interfaces_test() {
+    // `Mixed#m`'s second signature is generic: the method is the
+    // intersection of its signatures' function types, the generic one's of
+    // its type parameters (upstream's `interface_full_form` and
+    // `method_value_type`, INT-049).
     let source = format!("{IMPORT}function f(o: kit.Mixed): kit.Mixed {{\n  return o;\n}}\n");
     let (typed_ast, messages) = with_package(&source, kit_with_bases());
     assert_eq!(messages, Vec::<String>::new());
@@ -4271,7 +4280,18 @@ fn a_method_with_a_generic_signature_is_left_out_of_an_interfaces_test() {
         panic!("{:#?}", typed_ast.runtime_type_tests);
     };
     assert!(test.members.contains_key("p"), "{test:#?}");
-    assert!(!test.members.contains_key("m"), "{test:#?}");
+    let Some(Type::Intersection(signatures)) = test.members.get("m").map(|member| &member.ty)
+    else {
+        panic!("{test:#?}");
+    };
+    assert_eq!(
+        signatures
+            .iter()
+            .filter(|signature| signature.is_generic_function())
+            .count(),
+        1,
+        "{test:#?}"
+    );
 }
 
 /// `@acme/sig`: an interface `Fn` with a call signature `(n: number):
@@ -4381,10 +4401,10 @@ fn a_callers_signatures_are_apart_from_its_methods_of_their_names() {
         })
         .collect();
     assert_eq!(calls, [("@acme/sig#Fn", CALL), ("@acme/sig#Fn", "new")]);
-    // Its runtime test: the call signature as `call`, the methods, and no
-    // member for the property of a generic function type, the method that
-    // takes one or the index signature of them, which the lowering does not
-    // write yet (INT-038), as a generic method has none.
+    // Its runtime test: the call signature as `call`, the methods, the
+    // property of a generic function type, the methods that take or return
+    // one and the index signature of them (upstream's
+    // `interface_full_form`, INT-049).
     let fn_ref = Type::InterfaceRef {
         mangled: submilli_front_end::mangle::package_symbol("@acme/sig", "Fn"),
         package: submilli_front_end::Package("@acme/sig".to_string()),
@@ -4401,10 +4421,13 @@ fn a_callers_signatures_are_apart_from_its_methods_of_their_names() {
     );
     assert_eq!(
         test.members.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["@call", "new"]
+        ["@call", "apply", "make", "new", "pick"]
     );
+    assert!(test.members["pick"].ty.is_generic_function(), "{test:#?}");
     assert!(
-        test.index.is_none() && test.more_indexes.is_empty(),
+        test.index
+            .as_ref()
+            .is_some_and(|index| index.value.is_generic_function()),
         "{test:#?}"
     );
     let Some(Type::Function { params, ret, .. }) = &test.call else {
@@ -4509,10 +4532,11 @@ fn a_call_of_flat_is_a_call_of_a_generic_method_since_the_repin() {
 }
 
 #[test]
-fn an_index_signature_whose_key_holds_a_generic_function_type_is_left_out_of_the_test() {
-    // A caller's key of a generic function type (which no limit measures):
-    // left out of the interface's runtime test, as one of such values is,
-    // where it was copied into the tree before (round 2).
+fn an_index_signature_whose_key_holds_a_generic_function_type_is_in_the_test() {
+    // A caller's key of a generic function type: in the interface's
+    // runtime test as upstream's `index_signatures` gives it (INT-049),
+    // rebuilt within the type limits (`substituted`), as any member's
+    // type of a declaration is.
     let mut declaration = signatures();
     let pick = Type::Function {
         generics: GenericParameters::unconstrained(vec!["T".to_string()]),
@@ -4555,8 +4579,16 @@ fn an_index_signature_whose_key_holds_a_generic_function_type_is_left_out_of_the
         else {
             panic!("{:#?}", typed_ast.runtime_type_tests);
         };
+        let keys: Vec<&Type> =
+            submilli_front_end::stored_index_signatures(&test.index, &test.more_indexes)
+                .map(|index| &*index.key)
+                .collect();
         assert!(
-            test.index.is_none() && test.more_indexes.is_empty(),
+            keys.iter()
+                .any(|key| submilli_front_end::type_size::any_node(
+                    key,
+                    &Type::is_generic_function
+                )),
             "{test:#?}"
         );
     }
@@ -4601,4 +4633,70 @@ fn only_the_preludes_from_string_is_the_intrinsic() {
             ..
         }
     ));
+}
+
+#[test]
+fn a_generic_member_of_a_generic_interface_keeps_its_own_type_parameters_in_its_test() {
+    // INT-049: `Wrap<A>`'s method `m<T>(x: T): A` and property `p: <A>(x:
+    // A) => A`, at `Wrap<T>` of a script's `T`: the method's own `T` is
+    // renamed, so the binding's `T` is not captured (upstream's
+    // `rename_capturing_binders`), and the property's own `A` shadows the
+    // interface's, so it is not substituted.
+    let mut package = PackageDeclaration::with_package(KIT);
+    let var = |name: &str| Type::TypeVar(name.to_string());
+    let mut m = method(vec![Param::new("x", var("T"))], var("A"));
+    m.generics = GenericParameters::unconstrained(vec!["T".to_string()]);
+    let p = Type::Function {
+        generics: GenericParameters::unconstrained(vec!["A".to_string()]),
+        params: vec![var("A")],
+        optional: 0,
+        ret: Box::new(var("A")),
+        predicate: None,
+        has_rest: false,
+    };
+    let (name, mut wrap) = interface("Wrap", vec![("m", m)], vec![("p", p)]);
+    if let TypeKind::Interface { generics, .. } = &mut wrap.kind {
+        *generics = GenericParameters::unconstrained(vec!["A".to_string()]);
+    }
+    package.types.extend([(name, wrap)]);
+    let source = format!(
+        "{IMPORT}function f<T>(w: kit.Wrap<T>): kit.Wrap<T> {{\n  return w;\n}}\nfunction main(): number {{\n  return 0;\n}}\n"
+    );
+    let (typed_ast, messages) = with_package(&source, package);
+    assert_eq!(messages, Vec::<String>::new());
+    let test = typed_ast
+        .runtime_type_tests
+        .values()
+        .find_map(|test| match test {
+            FieldNarrowingTest::Interface(test) if test.members.contains_key("m") => Some(test),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{:#?}", typed_ast.runtime_type_tests));
+    let Type::Function {
+        generics,
+        params,
+        ret,
+        ..
+    } = &test.members["m"].ty
+    else {
+        panic!("{test:#?}");
+    };
+    let own = generics.names[0].clone();
+    assert_ne!(own, "T", "{test:#?}");
+    assert_eq!(params[0], var(&own), "{test:#?}");
+    let Type::TypeVar(outer) = &**ret else {
+        panic!("{test:#?}");
+    };
+    assert_ne!(outer, &own, "{test:#?}");
+    let Type::Function {
+        generics,
+        params,
+        ret,
+        ..
+    } = &test.members["p"].ty
+    else {
+        panic!("{test:#?}");
+    };
+    let own = var(&generics.names[0]);
+    assert_eq!((&params[0], &**ret), (&own, &own), "{test:#?}");
 }

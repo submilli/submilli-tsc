@@ -86,7 +86,18 @@ impl Lowerer<'_, '_> {
             Ok((lowered, reached)) if lowered.1.is_generic_function() => {
                 self.convert_generic_value(converted, lowered, reached)
             }
-            Ok((lowered, _)) => Ok(lowered),
+            // One whose type holds a generic function type inside it flows
+            // as it is, where its slots hold its type parameters there too
+            // (INT-049).
+            // (Where an operator's type is its left operand's alone, the
+            // operand flows to the operator's slot as well: asked too.)
+            Ok((lowered, _)) => {
+                self.check_nested_generic_flow(converted, &lowered.1)?;
+                if node != converted {
+                    self.check_nested_generic_flow(node, &lowered.1)?;
+                }
+                Ok(lowered)
+            }
             Err(stop) => Err(stop),
         }
     }
@@ -1203,8 +1214,8 @@ impl Lowerer<'_, '_> {
         // A function whose rest parameter is of a tuple's type takes the
         // tuple (INT-044, D-315), where its type reads the tuple's
         // elements as parameters; one whose parameter or result is of a
-        // generic function type (INT-038) has no own type in the subset
-        // (INT-049). Each is called by its declaration's signature.
+        // generic function type (INT-038, INT-049) is called so too. Each
+        // is called by its declaration's signature.
         let own = match &binding {
             Binding::Function(_) => self
                 .checker
@@ -1326,12 +1337,12 @@ impl Lowerer<'_, '_> {
         // (A conditional of a callee with a generic branch is of the union
         // of its branches' instances, `callees`.)
         if let Some(retyped) = self.retyped.get(&node).copied() {
-            return self.lower_value_type_at(retyped, node);
+            return self.lower_type_at(retyped, node);
         }
         let Some(facts) = self.checker.typed_facts().expression(node).copied() else {
             return Err(self.refuse_kind(node));
         };
-        self.lower_value_type_at(facts.ty, node)
+        self.lower_type_at(facts.ty, node)
     }
 
     /// The value of the numeric literal `node`, from the literal type the

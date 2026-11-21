@@ -791,13 +791,12 @@ fn every_expression_has_the_type_the_checker_gave_it() {
 /// the refused construct's text and its phrase (an empty needle: the
 /// program lowers).
 const GUARDS: [(&str, &str, &str); 57] = [
-    // An inferred return type is located at the function's name: one that
-    // holds a generic function type inside it (INT-049); one that is one
-    // lowers (INT-038).
+    // An inferred return type of a generic function type, or that holds
+    // one inside it, lowers (INT-038, INT-049).
     (
         "function h<T>(x: T): T {\n  return x;\n}\nfunction g() {\n  return [h];\n}\n",
-        "g",
-        "the type `(<T>(x: T) => T)[]`",
+        "",
+        "",
     ),
     (
         "function h<T>(x: T): T {\n  return x;\n}\nfunction g() {\n  return h;\n}\n",
@@ -898,7 +897,7 @@ const GUARDS: [(&str, &str, &str); 57] = [
         "",
     ),
     // A rest parameter of a type parameter's type holds the arguments the
-    // call's type argument says (INT-049, D-322).
+    // call's type argument says (INT-050, D-327).
     (
         "function f<T extends unknown[]>(...a: T): number {\n  return 1;\n}\n",
         "...a: T",
@@ -1021,8 +1020,8 @@ const GUARDS: [(&str, &str, &str); 57] = [
         "",
         "",
     ),
-    // A parameter of a generic function type lowers (INT-038); one of a
-    // type that holds one inside it is refused (INT-049).
+    // A parameter of a generic function type lowers (INT-038), and one of
+    // a type that holds one inside it (INT-049).
     (
         "function f(g: <T>(x: number) => number): number {\n  return 1;\n}\n",
         "",
@@ -1030,8 +1029,8 @@ const GUARDS: [(&str, &str, &str); 57] = [
     ),
     (
         "function f(g: (<T>(x: number) => number)[]): number {\n  return 1;\n}\n",
-        "(<T>(x: number) => number)[]",
-        "the type `(<T>(x: number) => number)[]`",
+        "",
+        "",
     ),
     // A callee in parentheses is the callee (INT-021).
     (

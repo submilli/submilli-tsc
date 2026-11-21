@@ -4,12 +4,13 @@
 //! arguments (INT-014, INT-005), as upstream's `interface_narrowing_test`
 //! (`infer/classes.rs`) builds it:
 //!
-//! - the members are the declaration's (a generic method has no function
-//!   type and is left out), each of the type it has in the instance: the
-//!   checker's type of the member, lowered, where the instance is a type
-//!   of the program, and the declaration's with the type arguments in the
-//!   place of the type parameters otherwise; the call signature, a plain
-//!   one, likewise as the test's `call` (upstream's `interface_signature`);
+//! - the members are the declaration's, each of the type it has in the
+//!   instance: the checker's type of the member, lowered, where the
+//!   instance is a type of the program, and the declaration's with the
+//!   type arguments in the place of the type parameters otherwise; a
+//!   generic method as a generic function type (upstream's
+//!   `method_value_type`, D-240, INT-049); the call signature likewise as
+//!   the test's `call` (upstream's `interface_signature`);
 //! - the values other than a structural object that satisfy the interface
 //!   (its "carriers": a number, a string, an array, a `Map`, …) are found
 //!   as upstream finds them, with TypeScript's assignability in the place
@@ -326,15 +327,8 @@ impl<'l> Lowerer<'l, '_> {
         bindings: &BTreeMap<&str, &Type>,
         instance: Option<TypeId>,
     ) -> Result<(Option<IndexSignature>, Vec<IndexSignature>), TypeLimit> {
-        // A signature whose key or values hold a generic function type has
-        // none in the test, as a generic method has none (INT-049).
         let declared: Vec<&IndexSignature> =
-            submilli_front_end::stored_index_signatures(index, more_indexes)
-                .filter(|signature| {
-                    !holds_generic_function(&signature.key)
-                        && !holds_generic_function(&signature.value)
-                })
-                .collect();
+            submilli_front_end::stored_index_signatures(index, more_indexes).collect();
         if declared.is_empty() {
             return Ok((None, Vec::new()));
         }
@@ -376,13 +370,15 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// The members of the interface `entry` in an instance (upstream's
-    /// `interface_full_form`): each non-generic method as a function type
+    /// `interface_full_form`): each method as a function type (a generic
+    /// one's of its own type parameters, upstream's `method_value_type`)
     /// and each property, of the checker's type of the member in
     /// `instance`, lowered, or, where there is none (no instance is known,
     /// or the type has no lowering), of the declaration's type with
-    /// `bindings` for the type parameters; and its call signature, a
-    /// non-generic one, as a function type found the same way (upstream's
-    /// `interface_signature`). A type that only a declaration
+    /// `bindings` for the type parameters; and its call signature as a
+    /// function type found the same way (upstream's
+    /// `interface_signature`, which keeps a generic one's type parameters;
+    /// here they are its own, as a generic method's are). A type that only a declaration
     /// names so has no instance of its own: an interface it refers to has
     /// the carriers its name gives.
     fn interface_members(
@@ -409,8 +405,7 @@ impl<'l> Lowerer<'l, '_> {
             let symbols = self.checker.get_properties_of_type(instance);
             for symbol in symbols.iter().copied() {
                 let name = text_of(self.ast.names.text(&self.checker.sym(symbol).name));
-                let is_member = methods.get(&name).is_some_and(is_plain_method)
-                    || properties.contains_key(&name);
+                let is_member = methods.contains_key(&name) || properties.contains_key(&name);
                 if !is_member {
                     continue;
                 }
@@ -421,27 +416,26 @@ impl<'l> Lowerer<'l, '_> {
                 }
             }
             // The call signature is no property of the instance.
-            if call.as_ref().is_some_and(is_plain_method)
+            if call.is_some()
                 && let [signature] = *self
                     .checker
                     .get_signatures_of_type(instance, SignatureKind::CALL)
             {
-                instance_call = self
-                    .lower_part(|lowerer, walk| lowerer.lower_function_type(signature, 1, walk))?;
+                let generic = !self.checker.sig(signature).type_parameters.is_empty();
+                instance_call = self.lower_part(|lowerer, walk| {
+                    if generic {
+                        lowerer.lower_generic_function_type(signature, 1, walk)
+                    } else {
+                        lowerer.lower_function_type(signature, 1, walk)
+                    }
+                })?;
             }
         }
         let mut members = BTreeMap::new();
         for (name, sig) in methods {
-            // A generic method has no function type in the test (any of
-            // its signatures generic, as upstream's `interface_full_form`
-            // left it out before SUB-2137, which writes a generic function
-            // type: INT-049, D-322).
-            if !is_plain_method(sig) {
-                continue;
-            }
             let ty = match in_instance.remove(name).map(without_undefined) {
                 Some(function @ Type::Function { .. }) => function,
-                _ => self.method_type(sig, bindings)?,
+                _ => self.method_value_type(sig, bindings)?,
             };
             members.insert(
                 name.clone(),
@@ -454,11 +448,6 @@ impl<'l> Lowerer<'l, '_> {
             );
         }
         for (name, property) in properties {
-            // A property of a generic function type has none in the test
-            // either, as a generic method has none (INT-049).
-            if holds_generic_function(&property.ty) {
-                continue;
-            }
             let ty = match in_instance.remove(name) {
                 Some(ty) if property.optional => without_undefined(ty),
                 Some(ty) => ty,
@@ -474,12 +463,10 @@ impl<'l> Lowerer<'l, '_> {
                 },
             );
         }
-        // A generic call signature has no function type in the test, as a
-        // generic method has none (INT-049 writes both).
-        let call = match call.as_ref().filter(|sig| is_plain_method(sig)) {
+        let call = match call.as_ref() {
             Some(sig) => match instance_call.map(without_undefined) {
                 Some(function @ Type::Function { .. }) => Some(function),
-                _ => Some(self.method_type(sig, bindings)?),
+                _ => Some(self.method_value_type(sig, bindings)?),
             },
             None => None,
         };
@@ -1126,6 +1113,71 @@ fn mentions_parameter(ty: &Type, generics: &[String]) -> bool {
 }
 
 impl Lowerer<'_, '_> {
+    /// The function type a read of the method `sig` gives, with `bindings`
+    /// for its interface's type parameters (upstream's
+    /// `method_value_type`): a generic signature's of its own type
+    /// parameters, which shadow the interface's of their names; a method
+    /// of several signatures the intersection of theirs, in their order.
+    /// A type parameter of its own that a binding's value names is renamed
+    /// first (upstream's `rename_capturing_binders`), so the value is not
+    /// captured.
+    fn method_value_type(
+        &mut self,
+        sig: &MethodSig,
+        bindings: &BTreeMap<&str, &Type>,
+    ) -> Result<Type, TypeLimit> {
+        if !sig.overloads.is_empty() {
+            let mut signatures = Vec::with_capacity(sig.overloads.len().saturating_add(1));
+            for signature in sig.signatures() {
+                signatures.push(self.method_value_type(&signature, bindings)?);
+            }
+            let intersection = Type::intersection(signatures);
+            submilli_front_end::type_size::check(&intersection)?;
+            return Ok(intersection);
+        }
+        if sig.generics.is_empty() {
+            return self.method_type(sig, bindings);
+        }
+        let mut outer = bindings.clone();
+        for name in &sig.generics.names {
+            outer.remove(name.as_str());
+        }
+        // A type parameter of the method that a binding's value names free
+        // is renamed, so the value is not captured.
+        let captured: rustc_hash::FxHashSet<String> = outer
+            .values()
+            .flat_map(|value| submilli_front_end::type_size::free_type_vars(value))
+            .collect();
+        let mut names = Vec::with_capacity(sig.generics.names.len());
+        let mut renames: Vec<(&str, Type)> = Vec::new();
+        for name in &sig.generics.names {
+            if captured.contains(name) {
+                let fresh = self.fresh_type_variable_name(name, &captured);
+                renames.push((name.as_str(), Type::TypeVar(fresh.clone())));
+                names.push(fresh);
+            } else {
+                names.push(name.clone());
+            }
+        }
+        let mut own = outer;
+        for (name, fresh) in &renames {
+            own.insert(name, fresh);
+        }
+        let mut constraints = BTreeMap::new();
+        for (name, renamed) in sig.generics.names.iter().zip(&names) {
+            if let Some(bound) = sig.generics.constraints.get(name) {
+                constraints.insert(renamed.clone(), self.substituted(bound, &own)?);
+            }
+        }
+        let generics = GenericParameters {
+            names,
+            constraints: Box::new(constraints),
+        };
+        let function = self.method_type(sig, &own)?.with_type_parameters(generics);
+        submilli_front_end::type_size::check(&function)?;
+        Ok(function)
+    }
+
     /// The function type of the method `sig` of no type parameter, with
     /// `bindings` for its interface's type parameters (upstream's
     /// `method_type`): each parameter a caller may omit holds `undefined`
@@ -1195,7 +1247,16 @@ impl Lowerer<'_, '_> {
         ty: &Type,
         bindings: &BTreeMap<&str, &Type>,
     ) -> Result<Type, TypeLimit> {
-        let mut rebuild = Rebuild { bindings, nodes: 0 };
+        let captured = bindings
+            .values()
+            .flat_map(|value| submilli_front_end::type_size::free_type_vars(value))
+            .collect();
+        let mut rebuild = Rebuild {
+            bindings,
+            nodes: 0,
+            shadowed: Vec::new(),
+            captured,
+        };
         let result = rebuild.substitute(ty, 1)?;
         // A defence: the rebuild counts what it writes, and a union's
         // canonical form writes no more.
@@ -1209,6 +1270,14 @@ struct Rebuild<'b> {
     bindings: &'b BTreeMap<&'b str, &'b Type>,
     /// The nodes written so far, against the type's limit.
     nodes: u64,
+    /// The type parameters of the generic function types around the
+    /// place, which no binding replaces there.
+    shadowed: Vec<String>,
+    /// The type variables the bindings' values name free: a generic
+    /// function type's own type parameter of such a name is renamed before
+    /// its body is rebuilt (upstream's `substitute_type_vars` with
+    /// `rename_capturing_binders`), so no value is captured.
+    captured: BTreeSet<String>,
 }
 
 impl Rebuild<'_> {
@@ -1226,7 +1295,22 @@ impl Rebuild<'_> {
         if self.nodes > MAX_TYPE_NODES {
             return Err(TypeTooLarge::Nodes.into());
         }
+        if let Type::Function { generics, .. } = ty
+            && !generics.is_empty()
+        {
+            if generics
+                .names
+                .iter()
+                .any(|name| self.captured.contains(name))
+            {
+                let renamed =
+                    submilli_front_end::type_size::rename_capturing_binders(ty, &self.captured);
+                return self.substitute_generic_function(&renamed, depth);
+            }
+            return self.substitute_generic_function(ty, depth);
+        }
         if let Type::TypeVar(name) | Type::GenericParam { name, .. } = ty
+            && !self.shadowed.contains(name)
             && let Some(argument) = self.bindings.get(name.as_str())
         {
             let remaining = MAX_TYPE_NODES.saturating_sub(self.nodes);
@@ -1236,6 +1320,20 @@ impl Rebuild<'_> {
             return Ok((*argument).clone());
         }
         map_children(ty, |child| self.substitute(child, depth.saturating_add(1)))
+    }
+
+    /// The rebuild of the generic function type `ty`, whose own type
+    /// parameters (none of which a binding's value names) shadow the
+    /// bindings of their names inside it.
+    fn substitute_generic_function(&mut self, ty: &Type, depth: u32) -> Result<Type, TypeLimit> {
+        let Type::Function { generics, .. } = ty else {
+            return map_children(ty, |child| self.substitute(child, depth.saturating_add(1)));
+        };
+        let around = self.shadowed.len();
+        self.shadowed.extend(generics.names.iter().cloned());
+        let rebuilt = map_children(ty, |child| self.substitute(child, depth.saturating_add(1)));
+        self.shadowed.truncate(around);
+        rebuilt
     }
 }
 
@@ -1294,27 +1392,4 @@ fn direct_interface_carriers(
     };
     carriers.extend(by_package);
     carriers
-}
-
-/// Whether the method `sig` has a function type in an interface's test:
-/// none of its signatures is generic, nor holds a generic function type.
-fn is_plain_method(sig: &MethodSig) -> bool {
-    sig.signatures().all(|signature| {
-        signature.generics.is_empty()
-            && !holds_generic_function(&signature.ret)
-            && !signature
-                .params
-                .iter()
-                .any(|param| holds_generic_function(&param.ty))
-    })
-}
-
-/// Whether `ty` holds a function type of its own type parameters (SUB-2137),
-/// which the lowering writes as the whole type of a value only (INT-038),
-/// not in a runtime test (INT-049, D-322). Iterative.
-fn holds_generic_function(ty: &Type) -> bool {
-    submilli_front_end::type_size::any_node(
-        ty,
-        &|node| matches!(node, Type::Function { generics, .. } if !generics.is_empty()),
-    )
 }

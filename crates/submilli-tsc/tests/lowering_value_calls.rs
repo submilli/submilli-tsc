@@ -427,8 +427,8 @@ fn a_union_whose_signature_binds_arguments_binds_them_and_a_generic_one_is_refus
         assert_eq!(form_at(source, call), form, "{source}");
     }
     // A union of generic functions has a generic signature: its call is
-    // rejected (STC0036, row `generic-value-conversions`, INT-048), and
-    // its type refused, as a generic function type inside another is
+    // rejected (STC0036, row `generic-value-conversions`, INT-048), and its
+    // type lowers, as a generic function type inside another does
     // (INT-049); a package's value of one is rejected at its call
     // (`lowering_generic_calls.rs`).
     let source =
@@ -440,10 +440,6 @@ fn a_union_whose_signature_binds_arguments_binds_them_and_a_generic_one_is_refus
                 "f(1)".to_string(),
                 "a call of a value of the union type `(<T>(x: T) => T) | (<T>(x: T) => T)`, which has the generic member `<T>(x: T) => T`".to_string()
             ),
-            (
-                "(<T>(x: T) => T) | (<T>(x: T) => T)".to_string(),
-                not_lowered("the type `(<T>(x: T) => T) | (<T>(x: T) => T)`")
-            )
         ]
     );
 }

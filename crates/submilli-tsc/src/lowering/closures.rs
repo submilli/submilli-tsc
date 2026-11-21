@@ -323,7 +323,7 @@ impl Lowerer<'_, '_> {
     /// TypeScript reads it: an alias's label is the type it names.
     fn is_declared_as(&mut self, symbol: SymbolId, ty: &Type) -> bool {
         let declared = self.checker.get_type_of_symbol(symbol);
-        matches!(self.lower_value_type(declared), Ok(Some(lowered)) if lowered.without_aliases() == ty)
+        matches!(self.lower_type(declared), Ok(Some(lowered)) if lowered.without_aliases() == ty)
     }
 
     /// What the function `node` (an arrow function, a function expression
@@ -386,7 +386,7 @@ impl Lowerer<'_, '_> {
     /// The closure's own type, `own` (the checker's), lowered: refused at
     /// `at` where it is outside the subset.
     fn lower_closure_own_type(&mut self, at: Node, own: TypeId) -> Step<Type> {
-        match self.lower_value_type(own) {
+        match self.lower_type(own) {
             // (A type with a property has no function type in the subset:
             // `lower_type` gives none for it.)
             Ok(Some(lowered)) => Ok(lowered),
@@ -423,7 +423,7 @@ impl Lowerer<'_, '_> {
         } else {
             present(node.type_(ast))
         };
-        let ret = self.lower_annotated_value_type_at(result, node, site)?;
+        let ret = self.lower_annotated_type_at(result, node, site)?;
         // The function's own type, which its reads have: the checker's, a
         // function type of these parameters' slots (`parameters`) and this
         // result, with the predicate of a type guard or an assertion, and
@@ -764,9 +764,9 @@ impl Lowerer<'_, '_> {
             return Ok(Some(Ahead::Refused));
         }
         let declared = self.checker.get_type_of_symbol(symbol);
-        // (The whole type of a value: a generic function type is written
-        // there, INT-038.)
-        let Some(ty) = self.lower_value_type(declared)? else {
+        // (A generic function type is written there, INT-038, as anywhere
+        // since INT-049.)
+        let Some(ty) = self.lower_type(declared)? else {
             return Ok(Some(Ahead::Refused));
         };
         let binding = match pending.place {
@@ -1106,14 +1106,8 @@ impl Lowerer<'_, '_> {
         if let Some(asterisk) = present(node.asterisk_token(ast)) {
             return self.report_unlowered(asterisk, &super::kind_phrase(asterisk.kind(ast)));
         }
-        if !node.type_parameters(ast).is_empty() {
-            let construct = if is_declaration {
-                "a generic nested function"
-            } else {
-                "a generic function expression"
-            };
-            return self.report_unlowered(node, construct);
-        }
+        // (A generic closure lowers since INT-038, as `closure_header`
+        // writes it; INT-049 found this search still reported it.)
         // (A defence, the name: as in `closure_header`.)
         if node.body(ast).is_nil() || (is_declaration && node.name(ast).is_nil()) {
             return self.report_unlowered(node, &super::kind_phrase(node.kind(ast)));

@@ -625,13 +625,16 @@ fn a_function_type_has_its_optional_and_rest_parameters_and_its_guard() {
         lowered_type("{ (a: number): string }"),
         function(vec![Type::Number], Type::String)
     );
-    // The forms the contract has no function type of: a generic function
-    // type inside another type (INT-049; as the whole type of a value it
-    // lowers, INT-038, `tests/lowering_generic_values.rs`), a `this`
+    // A generic function type inside another type is written with its
+    // type parameters (INT-049, `tests/lowering_nested_generic_functions.rs`).
+    let Type::Object { fields, .. } = lowered_type("{ f: <T>(x: T) => T }") else {
+        panic!();
+    };
+    assert!(fields["f"].ty.is_generic_function(), "{fields:#?}");
+    // The forms the contract has no function type of: a `this`
     // parameter, a constructor (row `class-values`), a rest parameter's
     // tuple with a rest element before its end, and an overload set.
     for (annotation, text) in [
-        ("{ f: <T>(x: T) => T }", "{ f: <T>(x: T) => T; }"),
         ("(this: string) => void", "(this: string) => void"),
         ("new () => object", "new () => object"),
         (

@@ -72,9 +72,9 @@ impl Lowerer<'_, '_> {
     /// parameters (INT-037); a value of a generic function type is called
     /// at the call's type arguments (INT-038), a conditional callee with a
     /// generic branch through its instances ([`Self::conditional_callee`],
-    /// INT-048), and any other union's signature or a bound with type
-    /// parameters has no lowering (INT-049; a union-typed callee with a
-    /// generic member is row `generic-value-conversions`' STC0036).
+    /// INT-048), a bound of a generic function type at the call's type
+    /// arguments (INT-049), and a union-typed callee with a generic member
+    /// is row `generic-value-conversions`' STC0036.
     pub(super) fn lower_call_by_type(
         &mut self,
         node: Node,
@@ -169,8 +169,9 @@ impl Lowerer<'_, '_> {
     /// call views as its signature as any union of function types. Records
     /// them for the callee's lowering and gives the nodes recorded, which
     /// the caller removes after it; `None` for any other callee, and where
-    /// the call has no type arguments a generic branch takes (the union's
-    /// type then has no lowering, INT-049).
+    /// the call has no type arguments a generic branch takes (the callee
+    /// is then a value of a union type with a generic member, row
+    /// `generic-value-conversions`' STC0036).
     fn conditional_callee(
         &mut self,
         node: Node,

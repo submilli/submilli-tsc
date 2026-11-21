@@ -1246,7 +1246,7 @@ fn each_form_of_closure_the_lowering_does_not_take_is_refused_at_it() {
         // `tests/lowering_generic_values.rs`.)
         // A parameter that is no name (a pattern INT-022, `this` INT-039),
         // each one of a function; a rest parameter of a type parameter's
-        // type (INT-049). (Optional, defaulted and rest parameters lower
+        // type (INT-050). (Optional, defaulted and rest parameters lower
         // since INT-037, `tests/lowering_parameters.rs`, a rest parameter
         // of a tuple's type since INT-044, `tests/lowering_spread_arguments.rs`.)
         (
@@ -1390,8 +1390,9 @@ fn a_closure_in_a_program_with_errors_adds_no_error_of_the_lowerings() {
             .filter(|message| message.starts_with("this compiler"))
             .cloned()
             .collect::<Vec<_>>(),
+        // (A generic nested function lowers since INT-038: no refusal of its
+        // own; INT-049 retired the search's.)
         [
-            not_lowered("a generic nested function"),
             not_lowered("a `ForStatement`"),
             not_lowered("an `AsteriskToken`"),
         ]
@@ -1399,7 +1400,6 @@ fn a_closure_in_a_program_with_errors_adds_no_error_of_the_lowerings() {
     // Each form of a header the walk refuses, in such a closure.
     for (closure, construct) in [
         ("async (x) => x", "an `AsyncKeyword`"),
-        ("<U,>(x: U) => x", "a generic function expression"),
         (
             "(x) => {\n  /** Doc. */\n  function d(): number { return 1; }\n  return x;\n}",
             "a documentation comment",
@@ -2383,10 +2383,8 @@ fn the_search_of_a_covered_functions_header_reports_what_the_walk_would_first() 
             "const k = function* <T>() {};",
             vec![not_lowered("an `AsteriskToken`")],
         ),
-        (
-            "const k = <T,>(b?: number) => 1;",
-            vec![not_lowered("a generic function expression")],
-        ),
+        // (A generic closure lowers since INT-038.)
+        ("const k = <T,>(b?: number) => 1;", vec![]),
         (
             "function g(b?: number): void; function g(): void {}",
             vec![not_lowered("a `FunctionDeclaration`")],
@@ -2567,13 +2565,6 @@ fn each_refusal_of_closures_is_at_the_construct_it_names() {
             "function main(): number { const g = (): number => 1; g.x = 1; return 1; }".to_string(),
             "(): number => 1",
             "the type `{ (): number; x: number; }`",
-        ),
-        // The search of a closure argument of a failed call: a generic
-        // closure, whole.
-        (
-            "function take(n: number, f: unknown): number { return n; }\nfunction main(): number { return take(1, <T,>(x: T): T => x, 3); }".to_string(),
-            "<T,>(x: T): T => x",
-            "a generic function expression",
         ),
         // The search of a covered function: the modifier, the `*`, the
         // parameter.

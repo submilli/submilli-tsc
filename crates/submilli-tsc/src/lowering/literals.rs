@@ -193,12 +193,15 @@ impl Lowerer<'_, '_> {
             return Err(Stop::Refused);
         }
         let mut field_origins = Vec::with_capacity(fields.len());
+        let mut converted = BTreeMap::new();
         for (name, field) in fields {
             // A defence: every field of a literal's type is written by a
             // property or a spread of it.
             let Some(origin) = origins.remove(&name) else {
                 return Err(self.refuse_kind(node));
             };
+            let field_ty = self.converted_field_type(&origin.source, field.ty)?;
+            converted.insert(name.clone(), field_ty.clone());
             field_origins.push(TypedObjectFieldOrigin {
                 name: Ident {
                     name,
@@ -206,9 +209,28 @@ impl Lowerer<'_, '_> {
                 },
                 source: origin.source,
                 optional: field.optional,
-                ty: field.ty,
+                ty: field_ty,
             });
         }
+        let ty = match ty {
+            Type::Object {
+                mut fields,
+                index,
+                more_indexes,
+            } => {
+                for (name, field) in &mut fields {
+                    if let Some(field_ty) = converted.remove(name) {
+                        field.ty = field_ty;
+                    }
+                }
+                Type::Object {
+                    fields,
+                    index,
+                    more_indexes,
+                }
+            }
+            other => other,
+        };
         Ok((
             TypedExprKind::ObjectLiteral {
                 members,
@@ -216,6 +238,89 @@ impl Lowerer<'_, '_> {
             },
             ty,
         ))
+    }
+
+    /// The type of a literal's field of the checker's type `declared`,
+    /// written by `source`: where `declared` holds a generic function type,
+    /// the type of the property's value, which converts a generic value
+    /// where it flows (`InstantiateFunction` at its contextual type,
+    /// INT-038), so the literal is of the type its converted properties
+    /// make (I-233); `declared` otherwise, and for a field a spread writes.
+    /// TypeScript types the property by its value's type, generic, and
+    /// relates the literal to the contextual type, whose member the
+    /// converted value is.
+    fn converted_field_type(
+        &mut self,
+        source: &TypedObjectFieldSource,
+        declared: Type,
+    ) -> Step<Type> {
+        let TypedObjectFieldSource::Literal(value) = source else {
+            return Ok(declared);
+        };
+        if !holds_generic_function(&declared) {
+            return Ok(declared);
+        }
+        self.expression_type(*value)
+    }
+
+    /// The type of an array literal of the checker's type `ty` and the
+    /// elements `elements`, where `ty` holds a generic function type: of
+    /// its elements' values' types, which convert a generic value where it
+    /// flows (`InstantiateFunction` at its contextual type, INT-038), as an
+    /// object literal's fields are ([`Self::converted_field_type`],
+    /// INT-049): an array's element its own members that hold none (as
+    /// the checker widened them) and the types of the values whose own
+    /// type holds one (an array with a spread keeps its own), a tuple's
+    /// each element that holds one its value's. `ty` otherwise. TypeScript types the literal by its
+    /// elements' own types, generic, and relates it to the contextual
+    /// type, whose element the converted value is.
+    fn converted_array_type(
+        &mut self,
+        ty: Type,
+        (elements, written): (&[TypedArrayElement], crate::prelude::NodeSlice<'_>),
+        has_spread: bool,
+    ) -> Step<Type> {
+        if has_spread || !holds_generic_function(&ty) {
+            return Ok(ty);
+        }
+        let readonly = matches!(ty, Type::Readonly(_));
+        let converted = match ty.peel() {
+            Type::Array(element_ty) => {
+                // The checker's element type (its widened members kept),
+                // with each member that holds a generic function type in
+                // the place of the converted values of the elements whose
+                // own type holds one.
+                let mut types: Vec<Type> = match element_ty.peel() {
+                    Type::Union(members) => members.clone(),
+                    other => vec![other.clone()],
+                };
+                types.retain(|member| !holds_generic_function(member));
+                for (element, node) in elements.iter().zip(written.iter()) {
+                    if holds_generic_function(&self.recorded_type(node)?) {
+                        types.push(self.expression_type(element.expr_id())?);
+                    }
+                }
+                if types.is_empty() {
+                    return Ok(ty);
+                }
+                Type::Array(Box::new(Type::union(types)))
+            }
+            Type::Tuple(tuple) => {
+                let mut tuple = tuple.clone();
+                for (slot, element) in tuple.elements.iter_mut().zip(elements) {
+                    if holds_generic_function(slot) {
+                        *slot = self.expression_type(element.expr_id())?;
+                    }
+                }
+                Type::Tuple(tuple)
+            }
+            _ => return Ok(ty),
+        };
+        Ok(if readonly {
+            Type::Readonly(Box::new(converted))
+        } else {
+            converted
+        })
     }
 
     /// The members of the object literal `node`, as written; a member of
@@ -646,6 +751,7 @@ impl Lowerer<'_, '_> {
         let has_spread = elements
             .iter()
             .any(|element| matches!(element, TypedArrayElement::Spread(_)));
+        let ty = self.converted_array_type(ty, (&elements, written), has_spread)?;
         let kind = match ty.peel() {
             Type::Array(element_ty) => TypedExprKind::ArrayLiteral {
                 elements,
@@ -873,4 +979,9 @@ fn value_levels(
         }
     }
     levels
+}
+
+/// Whether `ty` holds a function type of its own type parameters. Iterative.
+fn holds_generic_function(ty: &Type) -> bool {
+    submilli_front_end::type_size::any_node(ty, &Type::is_generic_function)
 }

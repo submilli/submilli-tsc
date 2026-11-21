@@ -78,6 +78,21 @@ fn recorded<R>(
     text: &str,
     read: impl Fn(&mut Checker<'_>, ExpressionFacts) -> R,
 ) -> (Vec<Option<R>>, usize, Vec<String>) {
+    at_nodes(source, options, (kind, text), |checker, _, node| {
+        let facts = checker.typed_facts().expression(node).copied();
+        facts.map(|facts| read(checker, facts))
+    })
+}
+
+/// Checks `source` with `options` and gives what `read` makes of each
+/// node of `kind` spelled `text`, how many expressions the check recorded,
+/// and its diagnostics.
+fn at_nodes<R>(
+    source: &str,
+    options: CompilerOptions,
+    (kind, text): (SyntaxKind, &str),
+    read: impl Fn(&mut Checker<'_>, &Ast, Node) -> R,
+) -> (Vec<R>, usize, Vec<String>) {
     let modules = [SourceModule {
         path: "/script.ts",
         file: FileId(0),
@@ -114,13 +129,7 @@ fn recorded<R>(
         let mut nodes = Vec::new();
         find(ast, root, root, (kind, text, &file_text), &mut nodes);
         let checker = pool.checker();
-        let recorded = nodes
-            .iter()
-            .map(|node| {
-                let facts = checker.typed_facts().expression(*node).copied();
-                facts.map(|facts| read(checker, facts))
-            })
-            .collect();
+        let recorded = nodes.iter().map(|node| read(checker, ast, *node)).collect();
         (recorded, checker.typed_facts().len(), messages)
     })
     .unwrap()
@@ -4081,16 +4090,22 @@ fn a_refusal_prints_a_type_once() {
     // refused reads of a declaration's union of 60,000 members): printed
     // once per type, not at each refused use.
     let source = format!(
-        "function id<T>(x: T): T {{\n  return x;\n}}\n{}",
-        "[id];\n".repeat(200)
+        "function f(this: string): number {{\n  return 0;\n}}\n{}",
+        "[f];\n".repeat(200)
     );
     let (lowered, work) = lowered_with_externals(&source, &[]);
     let refusals = lowered.unwrap().unwrap_err();
-    assert_eq!(refusals.len(), 200);
-    assert!(
+    // (The declaration's `this` parameter, INT-039, and each read.)
+    assert_eq!(refusals.len(), 201);
+    assert_eq!(
         refusals
             .iter()
-            .all(|refusal| refusal.message.contains("the type `(<T>(x: T) => T)[]`"))
+            .filter(|refusal| refusal
+                .message
+                .contains("the type `((this: string) => number)[]`"))
+            .count(),
+        200,
+        "{refusals:#?}"
     );
     assert_eq!(work.printed_types, 1);
 }
@@ -4397,9 +4412,10 @@ fn kit() -> submilli_front_end::PackageDeclaration {
 
 #[test]
 fn the_candidates_of_a_carrier_come_from_the_members_a_test_holds() {
-    // A generic method is no member of an interface's runtime test, and
-    // the types its parameters hold are no candidates: the relation is
-    // asked as often whatever a generic method's parameter holds.
+    // A generic method is a member of an interface's runtime test, of its
+    // generic function type (upstream's `method_value_type`, INT-049), and
+    // the types its parameters hold are candidates, as upstream's
+    // `runtime_carrier_candidates` collects them from every member.
     let asked = |fields: usize| {
         let mut package = kit();
         let mut seq = package.types["Tool"].clone();
@@ -4450,9 +4466,12 @@ fn the_candidates_of_a_carrier_come_from_the_members_a_test_holds() {
         assert!(lowered.unwrap().is_ok());
         work.relations_asked
     };
+    // Each literal type the parameter holds is one candidate more, tried
+    // once: linear in what the members hold.
     let few = asked(1);
     assert!(few > 0);
-    assert_eq!(asked(500), few);
+    assert_eq!(asked(500) - few, 499);
+    assert_eq!(asked(1000) - few, 999);
 }
 
 /// `@acme/chain`: `links` classes, each with a guarded field of the next
@@ -5479,14 +5498,12 @@ fn an_instantiation_is_of_a_generic_function_to_a_plain_function_type() {
 }
 
 #[test]
-fn a_generic_function_type_is_the_whole_type_of_a_value_only() {
+fn a_generic_function_type_is_valid_wherever_it_is_and_binds_its_own_names() {
     // The lowering writes a function type of its own type parameters
-    // (SUB-2137) as the whole type of a value only (INT-038): a global's,
-    // an expression's; one inside another type (a runtime test's array
-    // element, a test's call signature) is a defect (INT-049), and a type
-    // that names its type parameter outside it.
+    // (SUB-2137) wherever it is (INT-038, INT-049): a global's, an
+    // expression's, a runtime test's array element, a test's call
+    // signature; one that names a type parameter outside it is a defect.
     let generic = generic_identity("U");
-    let message = "a generic function type inside another type, which the lowering does not write";
     let mut typed_ast = tree(|_| Vec::new());
     assert_eq!(defect(&typed_ast), "valid");
     let mut of_value = typed_ast.clone();
@@ -5508,12 +5525,21 @@ fn a_generic_function_type_is_the_whole_type_of_a_value_only() {
         defect(&outside),
         "a type names a type parameter outside its scope"
     );
+    let mut nested_outside = typed_ast.clone();
+    let array_outside = Type::Array(Box::new(outside.globals[0].ty.clone()));
+    nested_outside
+        .shapes
+        .extend(submilli_front_end::Shape::from_type(&array_outside));
+    nested_outside.globals[0].ty = array_outside;
+    assert_eq!(
+        defect(&nested_outside),
+        "a type names a type parameter outside its scope"
+    );
     typed_ast.runtime_type_tests.insert(
         Type::Array(Box::new(generic.clone())),
         FieldNarrowingTest::Shape(Type::Array(Box::new(generic.clone()))),
     );
-    assert_eq!(defect(&typed_ast), message);
-    let mut typed_ast = tree(|_| Vec::new());
+    assert_eq!(defect(&typed_ast), "valid");
     let interface = Type::interface_ref(
         submilli_front_end::Package::prelude(),
         "Console",
@@ -5540,7 +5566,7 @@ fn a_generic_function_type_is_the_whole_type_of_a_value_only() {
     typed_ast
         .runtime_type_tests
         .insert(interface, test(Some(generic)));
-    assert_eq!(defect(&typed_ast), message);
+    assert_eq!(defect(&typed_ast), "valid");
 }
 
 #[test]
@@ -9867,5 +9893,87 @@ fn a_held_instance_of_an_assignment_used_as_a_value_is_valid_and_each_defect_fou
             }
         }),
         "a value of a generic function type is held at a plain function type"
+    );
+}
+
+#[test]
+fn every_place_a_value_flows_is_one_the_lowering_recognizes_or_unrecognized() {
+    // The fail-safe default (D-339): `generic_conversions::flow_place` of
+    // each read of a value, named apart (`v0` to `v18`): a place where no
+    // function it holds is called through another type, a composite of a
+    // contextual type, a spread argument, a slot, or unrecognized (where
+    // a value that may hold a generic function is refused: a `throw` and
+    // an `export default`, which reach no slot; the lowering refuses both
+    // statements for their syntax today).
+    use crate::generic_conversions::{FlowPlace, flow_place};
+    let parameters: Vec<String> = (0..19).map(|index| format!("v{index}: A")).collect();
+    let source = format!(
+        "interface A {{\n  f: <T>(x: T) => T;\n}}\nfunction take(a: A): number {{\n  return 0;\n}}\nfunction rest(...as: A[]): number {{\n  return 0;\n}}\nfunction f({}, c: boolean): number {{\n  v0;\n  if (v1) {{\n  }}\n  const t = typeof v2;\n  const e = v3 === v3;\n  v4.f(1);\n  const s = `${{v5}}`;\n  take(v6);\n  const xs = [v7];\n  const ys: A[] = [v8];\n  const o = {{ v9 }};\n  rest(...[v10]);\n  rest(...ys, ...[v11]);\n  const w = c ? v12 : v12;\n  const z: A = (v13);\n  // @ts-ignore\n  take(v6, v14);\n  if (c) {{\n    throw v15;\n  }}\n  const u: A = v16 ?? v16;\n  const n = !v17;\n  return v18 === v18 ? 1 : 0;\n}}\nconst g: A = null!;\nexport default g;\n",
+        parameters.join(", ")
+    );
+    let place = |text: &str| {
+        let (places, _, _) = at_nodes(
+            &source,
+            submilli_options(),
+            (SyntaxKind::Identifier, text),
+            |checker, ast, node| {
+                // (Reads only, not the parameters' names.)
+                if node.parent(ast).kind(ast) == SyntaxKind::Parameter {
+                    return None;
+                }
+                let place = flow_place(checker, ast, node);
+                // (A slot by its text.)
+                Some(match place {
+                    FlowPlace::Slot(slot) => format!("slot {}", checker.type_to_string(slot)),
+                    other => format!("{other:?}"),
+                })
+            },
+        );
+        places.into_iter().flatten().collect::<Vec<_>>()
+    };
+    let nowhere = "Nowhere".to_string();
+    for text in ["v0", "v1", "v2", "v4", "v5", "v17"] {
+        assert_eq!(place(text), [nowhere.clone()], "{text}");
+    }
+    assert_eq!(place("v3"), [nowhere.clone(), nowhere.clone()]);
+    assert_eq!(place("v18"), [nowhere.clone(), nowhere]);
+    for text in ["v7", "v8", "v9", "v10", "v11", "v13"] {
+        assert_eq!(place(text), ["slot A".to_string()], "{text}");
+    }
+    assert_eq!(place("v6"), ["slot A".to_string(), "slot A".to_string()]);
+    assert_eq!(place("v12"), ["slot A".to_string(), "slot A".to_string()]);
+    assert_eq!(place("v16"), ["slot A".to_string(), "slot A".to_string()]);
+    // (An excess argument is TypeScript's `any`, which no parameter of
+    // the callee holds.)
+    assert_eq!(place("v14"), ["slot any".to_string()]);
+    assert_eq!(place("v15"), ["Unrecognized(ThrowStatement)".to_string()]);
+    // The literals: of a contextual type (`ys`'s), its parts'; of none,
+    // a slot or a spread argument; and `export default`'s value.
+    let (literals, _, _) = at_nodes(
+        &source,
+        submilli_options(),
+        (SyntaxKind::ArrayLiteralExpression, "[v8]"),
+        |checker, ast, node| format!("{:?}", flow_place(checker, ast, node)),
+    );
+    assert_eq!(literals, ["Parts"]);
+    let (literals, _, _) = at_nodes(
+        &source,
+        submilli_options(),
+        (SyntaxKind::ArrayLiteralExpression, "[v10]"),
+        |checker, ast, node| format!("{:?}", flow_place(checker, ast, node)),
+    );
+    assert_eq!(literals, ["SpreadArgument"]);
+    let (exported, _, _) = at_nodes(
+        &source,
+        submilli_options(),
+        (SyntaxKind::Identifier, "g"),
+        |checker, ast, node| {
+            (node.parent(ast).kind(ast) == SyntaxKind::ExportAssignment)
+                .then(|| format!("{:?}", flow_place(checker, ast, node)))
+        },
+    );
+    assert!(
+        exported.contains(&Some("Unrecognized(ExportAssignment)".to_string())),
+        "{exported:?}"
     );
 }

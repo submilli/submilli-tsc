@@ -743,7 +743,7 @@ pub(super) enum RestParameter {
     Tuple,
     /// One a call cannot pack: a declaration that misplaces its rest
     /// parameter, or gives it a type that is neither an array nor a tuple
-    /// (a type parameter's, INT-049), is read by the checker as an array
+    /// (a type parameter's, INT-050), is read by the checker as an array
     /// parameter, which is no rest to pack.
     Unpacked,
 }

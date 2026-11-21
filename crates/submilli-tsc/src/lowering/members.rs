@@ -631,6 +631,14 @@ impl<'l> Lowerer<'l, '_> {
     /// member the primitive does not have: one of the brand's (`x.a` of a
     /// `string & I`), not the primitive's own (`x.concat`).
     fn is_branded_receiver(&mut self, node: Node) -> bool {
+        // (A part's view refused at a receiver, `part_view_type`, is no
+        // access.)
+        if !matches!(
+            node.kind(self.ast),
+            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+        ) {
+            return false;
+        }
         let receiver = super::expressions::skip_parentheses(self.ast, node.expression(self.ast));
         let Some(receiver_ty) = self
             .checker

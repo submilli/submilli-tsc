@@ -1052,12 +1052,14 @@ impl<'l> Lowerer<'l, '_> {
             });
         }
         // A defence: the pin rejects type arguments to a callee of no type
-        // parameter (TS2558).
+        // parameter (TS2558); a field's function type decides it at its
+        // call (`closure_call`).
         let generic = calls.iter().find_map(|call| match call {
             GroupCall::Method(method) if !method.sig.generics.is_empty() => Some(method),
             GroupCall::Method(_) | GroupCall::Field | GroupCall::Absent => None,
         });
-        if generic.is_none() && !node.type_arguments(ast).is_empty() {
+        let field = calls.iter().any(|call| matches!(call, GroupCall::Field));
+        if generic.is_none() && !field && !node.type_arguments(ast).is_empty() {
             return Err(self.refuse_kind(node));
         }
         // One group: its call, the receiver first (a value whose type is
@@ -1201,10 +1203,10 @@ impl<'l> Lowerer<'l, '_> {
                         (callee, field_ty, reached),
                         signature,
                     )?;
-                    let Type::Function { ret, .. } = callee_ty.peel() else {
+                    let Type::Function { generics, ret, .. } = callee_ty.peel() else {
                         return Err(lowerer.refuse_property_call(node, &name.name));
                     };
-                    let call_ty = (**ret).clone();
+                    let call_ty = lowerer.field_call_result(node, member, generics, ret)?;
                     let kind =
                         lowerer.closure_call(node, callee, &callee_ty, &name.name, Some(&held))?;
                     Ok((kind, call_ty))
@@ -1267,10 +1269,10 @@ impl<'l> Lowerer<'l, '_> {
     ) -> Step<(TypedExprKind, Type)> {
         let member = self.absent_member_type(node, left, tag, &name.name)?;
         let callee_ty = self.lower_type_at(member, node)?;
-        let Type::Function { ret, .. } = callee_ty.peel() else {
+        let Type::Function { generics, ret, .. } = callee_ty.peel() else {
             return Err(self.refuse_property_call(node, &name.name));
         };
-        let call_ty = (**ret).clone();
+        let call_ty = self.field_call_result(node, member, generics, ret)?;
         let span = self.span(node)?;
         let held_ty = Type::union(vec![callee_ty.clone(), Type::Undefined]);
         self.enter(node)?;
@@ -1388,9 +1390,9 @@ impl<'l> Lowerer<'l, '_> {
     /// calls it with the receiver as `this`, which no function the
     /// lowering builds reads (`this` outside a class is refused; an object
     /// literal's method is INT-039's, which passes it where it does). Its
-    /// parameters bind the arguments (INT-037); a property of a generic
-    /// function type is held inside another type, which the subset does
-    /// not write (INT-049).
+    /// parameters bind the arguments (INT-037); a function of a generic
+    /// function type is called at the call's type arguments, as a value of
+    /// one is (`CallClosure.type_args`, INT-049).
     fn closure_call(
         &mut self,
         node: Node,
@@ -1399,34 +1401,75 @@ impl<'l> Lowerer<'l, '_> {
         name: &str,
         held: Option<&[Temporary]>,
     ) -> Step<TypedExprKind> {
-        let (params, optional, has_rest) = match callee_ty.peel() {
-            Type::Function {
-                generics,
-                params,
-                optional,
-                has_rest,
-                ..
-            } if generics.is_empty() => (params, *optional, *has_rest),
-            _ => {
-                return Err(self.refuse_property_call(node, name));
-            }
+        let Type::Function {
+            generics,
+            params,
+            optional,
+            has_rest,
+            ..
+        } = callee_ty.peel()
+        else {
+            return Err(self.refuse_property_call(node, name));
         };
         // A dispatched call passes what the union's signature takes, which
         // may be more than a group's function does: the extra arguments
         // are evaluated (held) and, as JavaScript does, not passed
         // (`bind_arguments`).
-        let args = self.bind_by_function_type(node, params, optional, has_rest, held)?;
+        // A defence: the pin rejects type arguments to a function of none
+        // (TS2558).
+        if generics.is_empty() && !node.type_arguments(self.ast).is_empty() {
+            return Err(self.refuse_kind(node));
+        }
+        let args = self.bind_by_function_type(node, params, *optional, *has_rest, held)?;
+        let type_args = self.value_call_type_arguments(node, generics)?;
         Ok(TypedExprKind::CallClosure {
             callee,
             args,
-            type_args: Vec::new(),
+            type_args,
         })
     }
 
-    /// The refusal of the call `node` of the property `name`, whose
-    /// function type the lowering does not call yet (type parameters):
-    /// INT-049's (D-322). (A union of function types is called through
-    /// its signature, `callees`.)
+    /// The type of a group's call `node` of a field's function of the
+    /// checker's type `member`, lowered to a function type of the type
+    /// parameters `generics` and the result `ret`: that result; for a
+    /// generic one, its signature's at the call's type arguments, which
+    /// the union's signature passes each group's function by position, as
+    /// it passes a generic method's (`group_signature`; a branded string's
+    /// generic field, `v.f(4)` of a `string & { f: G }`, INT-049's review,
+    /// round 2).
+    fn field_call_result(
+        &mut self,
+        node: Node,
+        member: TypeId,
+        generics: &submilli_front_end::GenericParameters,
+        ret: &Type,
+    ) -> Step<Type> {
+        if generics.is_empty() {
+            return Ok(ret.clone());
+        }
+        let type_arguments = self.union_call_type_arguments(node)?;
+        let signatures = self
+            .checker
+            .get_signatures_of_type_exported(member, SignatureKind::CALL);
+        // A defence: a generic function type has one call signature, of
+        // as many type parameters as the call's signature.
+        let [signature] = signatures.as_slice() else {
+            return Err(self.refuse_kind(node));
+        };
+        if self.checker.sig(*signature).type_parameters.len() != type_arguments.len() {
+            return Err(self.refuse_kind(node));
+        }
+        let instance =
+            self.checker
+                .get_signature_instantiation(*signature, &type_arguments, &[], 0);
+        let result = self.checker.get_return_type_of_signature(instance);
+        self.lower_type_at(result, node)
+    }
+
+    /// The refusal of the call `node` of the property `name`, whose type
+    /// is no function type: an interface's with a call signature (a
+    /// function held at an interface, INT-039, I-131; a union of function
+    /// types is called through its signature, `callees`).
     fn refuse_property_call(&mut self, node: Node, name: &str) -> super::script::Stop {
         let construct = format!(
             "a call of the property `{name}` of type `{}`",

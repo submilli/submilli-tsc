@@ -68,6 +68,7 @@ use submilli_front_end::{
 };
 
 use super::elements::unlabeled;
+use super::held_generics::{HeldGenerics, held_generics};
 use super::script::MAX_TYPED_HEIGHT;
 
 /// The member an interface call goes through, owned: upstream's
@@ -473,15 +474,12 @@ fn declares_what_it_names(typed_ast: &TypedAst) -> Result<(), CompilerFailure> {
         })
         .collect();
     declarations_name_their_own_parameters(typed_ast)?;
-    // The types of values (an expression's, a binding's, a parameter's, a
-    // function's result, and the runtime tests of those), where a generic
-    // function type may be the whole type (INT-038); `pending` holds the
-    // others, where none may be.
-    let mut values: Vec<&Type> = Vec::new();
+    // Every type of the tree (a generic function type may be anywhere,
+    // INT-038, INT-049).
     let mut pending: Vec<&Type> = Vec::new();
     for id in typed_ast.expr_ids().map_err(arena)? {
         let expression = typed_ast.try_expr(id).map_err(arena)?;
-        values.push(&expression.ty);
+        pending.push(&expression.ty);
         match &expression.kind {
             TypedExprKind::GenericCall {
                 type_args,
@@ -494,7 +492,7 @@ fn declares_what_it_names(typed_ast: &TypedAst) -> Result<(), CompilerFailure> {
                 ..
             } => {
                 pending.extend(type_args);
-                values.extend(return_cast);
+                pending.extend(return_cast);
             }
             TypedExprKind::CallClosure { type_args, .. }
             | TypedExprKind::InstantiateFunction { type_args, .. } => pending.extend(type_args),
@@ -505,8 +503,8 @@ fn declares_what_it_names(typed_ast: &TypedAst) -> Result<(), CompilerFailure> {
                 ..
             } => {
                 pending.extend(generics.constraints.values());
-                values.extend(params.iter().map(|param| &param.ty));
-                values.push(return_type);
+                pending.extend(params.iter().map(|param| &param.ty));
+                pending.push(return_type);
             }
             _ => {}
         }
@@ -515,19 +513,19 @@ fn declares_what_it_names(typed_ast: &TypedAst) -> Result<(), CompilerFailure> {
         if let TypedStmtKind::Let { ty, .. } | TypedStmtKind::Const { ty, .. } =
             &typed_ast.try_stmt(id).map_err(arena)?.kind
         {
-            values.push(ty);
+            pending.push(ty);
         }
     }
-    values.extend(typed_ast.globals.iter().map(|global| &global.ty));
+    pending.extend(typed_ast.globals.iter().map(|global| &global.ty));
     for function in &typed_ast.functions {
-        values.extend(function.params.iter().map(|param| &param.ty));
-        values.push(&function.return_type);
+        pending.extend(function.params.iter().map(|param| &param.ty));
+        pending.push(&function.return_type);
         pending.extend(function.generics.constraints.values());
     }
     for (key, test) in &typed_ast.runtime_type_tests {
-        values.push(key);
+        pending.push(key);
         match test {
-            FieldNarrowingTest::Shape(shape) => values.push(shape),
+            FieldNarrowingTest::Shape(shape) => pending.push(shape),
             FieldNarrowingTest::Interface(interface) => {
                 pending.extend(interface.members.values().map(|member| &member.ty));
                 pending.extend(&interface.call);
@@ -593,26 +591,10 @@ fn declares_what_it_names(typed_ast: &TypedAst) -> Result<(), CompilerFailure> {
             | TypedTypeDecl::Class(_) => {}
         }
     }
-    // A generic function type that is the whole type of a value is
-    // walked from its parts.
-    for ty in values {
-        if ty.is_generic_function() {
-            submilli_front_end::type_size::for_each_child(ty.peel(), |child| pending.push(child));
-        } else {
-            pending.push(ty);
-        }
-    }
     let mut seen: BTreeSet<&Type> = BTreeSet::new();
     while let Some(ty) = pending.pop() {
         if !seen.insert(ty) {
             continue;
-        }
-        // The lowering writes a generic function type as the whole type of
-        // a value only (INT-038; inside another type INT-049).
-        if matches!(ty, Type::Function { generics, .. } if !generics.is_empty()) {
-            return Err(invalid(
-                "a generic function type inside another type, which the lowering does not write",
-            ));
         }
         if let Type::InterfaceRef {
             mangled,
@@ -778,8 +760,8 @@ fn closure_is_of_its_type(
         },
         other => other,
     };
-    without_predicate.with_positional_type_parameters()
-        == signature.with_positional_type_parameters()
+    super::held_generics::with_canonical_binders(&without_predicate)
+        == super::held_generics::with_canonical_binders(&signature)
         && predicate
             .as_deref()
             .is_none_or(|predicate| predicate_fits(predicate, params.len(), return_type))
@@ -2196,48 +2178,24 @@ impl<'t> Validator<'t> {
         Ok(())
     }
 
-    /// Whether each of `values` that is of a generic function type, held
-    /// at `slot`, is converted there where `slot` is a plain function
-    /// type: a value of one reaches a plain slot only through an
-    /// `InstantiateFunction` (INT-038), else a call reaches it with no
-    /// type arguments.
+    /// Whether each of `values`, held at `slot`, holds a generic function
+    /// type nowhere `slot` holds a plain function type, nor one of other
+    /// type parameters by position (`held_generics`): a value of one
+    /// reaches a plain slot only through an `InstantiateFunction`
+    /// (INT-038), else a call reaches it with no type arguments; and inside
+    /// another type only where the slot holds its type parameters too
+    /// (INT-049, row `generic-value-conversions`' G1 and G2).
     fn converted_into(
         &self,
         slot: &Type,
         values: impl IntoIterator<Item = ExprId>,
     ) -> Result<(), CompilerFailure> {
-        let Type::Function { generics, .. } = slot.peel() else {
-            return Ok(());
-        };
-        if !generics.is_empty() {
-            // A generic value at a generic slot has its type parameters,
-            // by position (count and bounds).
-            let positional = |ty: &Type| match ty.peel().with_positional_type_parameters() {
-                Type::Function { generics, .. } => Some(generics),
-                _ => None,
-            };
-            let slot_generics = positional(slot);
-            for value in values {
-                let held = &self.typed_ast.try_expr(value).map_err(arena)?.ty;
-                if held.is_generic_function() && positional(held) != slot_generics {
-                    return Err(invalid(
-                        "a value of a generic function type is held at a generic function type of other type parameters",
-                    ));
-                }
-            }
-            return Ok(());
-        }
         for value in values {
-            if self
-                .typed_ast
-                .try_expr(value)
-                .map_err(arena)?
-                .ty
-                .is_generic_function()
-            {
-                return Err(invalid(
-                    "a value of a generic function type is held at a plain function type",
-                ));
+            let held = &self.typed_ast.try_expr(value).map_err(arena)?.ty;
+            // (A walk past its budget is a pair the lowering refused where
+            // it checks a flow, `generic_values`: accepted here.)
+            if let HeldGenerics::Unconverted(defect) = held_generics(held, slot) {
+                return Err(invalid(defect));
             }
         }
         Ok(())
@@ -2979,10 +2937,14 @@ impl<'t> Validator<'t> {
             .iter()
             .map(|param| &param.ty)
             .chain(std::iter::once(return_type))
-            .chain(generics.constraints.values())
         {
             self.shaped(ty, "a declaration's type has no shape")?;
             self.type_parameters_in_scope(ty)?;
+        }
+        // A bound is no value's type: no shape of it is needed, as none is
+        // of a function's (upstream's `infer/shapes.rs` collects none).
+        for bound in generics.constraints.values() {
+            self.type_parameters_in_scope(bound)?;
         }
         let result = self.result_type.replace(return_type);
         let walked = self.closure(id, params, body);
