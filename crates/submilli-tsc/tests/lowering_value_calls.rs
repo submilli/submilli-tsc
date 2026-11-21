@@ -18,7 +18,7 @@ mod common;
 
 use common::typecheck_to_typed_ast;
 use submilli_front_end::typed_ast::{TypedExprKind, TypedStmtKind};
-use submilli_front_end::{Diagnostic, ExprId, FileId, Member, StmtId, TypedAst};
+use submilli_front_end::{Diagnostic, ExprId, FileId, Member, StmtId, Type, TypedAst};
 
 const FILE: FileId = FileId(4);
 
@@ -834,6 +834,316 @@ fn each_view_of_a_call_by_type_is_a_level_of_the_tree() {
 }
 
 #[test]
+fn a_generic_and_a_plain_function_reduced_away_where_a_reference_narrows_is_refused() {
+    // I-247's kind (INT-050's review, round 4): TypeScript types `c ?
+    // load : plain` (and `m ?? plain`, `m ??= load`) as the plain function
+    // type it reduces the generic one into; a variable, a property or a
+    // `??=` target the value is assigned to reads as that type, so a
+    // generic function would run there with no type arguments: refused
+    // (D-339's fail-safe, owner INT-047). Where nothing narrows (an
+    // argument, a returned value, a literal's part) it lowers
+    // (`tests/lowering/466_*`).
+    let header = "function load<T>(key: string): T | undefined {\n  return undefined;\n}\nfunction plain(key: string): number | undefined {\n  return -1;\n}\ntype LP = typeof load | typeof plain;\n";
+    let reduced = "(arg0: string) => number | undefined";
+    for (body, at, what) in [
+        (
+            "const r: LP = c ? load : plain;\n  return 0;",
+            "c ? load : plain",
+            "a conditional",
+        ),
+        (
+            "let r: LP = plain;\n  r = c ? load : plain;\n  return 0;",
+            "c ? load : plain",
+            "a conditional",
+        ),
+        (
+            "const o: { f: LP } = { f: plain };\n  o.f = c ? load : plain;\n  return 0;",
+            "c ? load : plain",
+            "a conditional",
+        ),
+        (
+            "const m: typeof load | undefined = c ? load : undefined;\n  const r: LP = m ?? plain;\n  return 0;",
+            "m ?? plain",
+            "the operator `??`",
+        ),
+        (
+            "let l: typeof load | typeof plain | undefined = undefined;\n  const r: LP = (l ??= load);\n  return 0;",
+            "l ??= load",
+            "the operator `??=`",
+        ),
+        // `||` (review round 8).
+        (
+            "const m: typeof load | undefined = c ? load : undefined;\n  const r: LP = m || plain;\n  return 0;",
+            "m || plain",
+            "the operator `||`",
+        ),
+        // An object literal's property, which keeps the checker's field
+        // type, and a closure's return of an inferred return type (review
+        // round 5).
+        (
+            "const o: { f: typeof load } | { f: typeof plain } = { f: c ? load : plain };\n  return 0;",
+            "c ? load : plain",
+            "a conditional",
+        ),
+        (
+            "const p: (c: boolean) => LP = (c) => {\n    return c ? load : plain;\n  };\n  return 0;",
+            "c ? load : plain",
+            "a conditional",
+        ),
+    ] {
+        let source = format!("{header}function main(c: boolean): number {{\n  {body}\n}}\n");
+        assert_eq!(
+            located(&source),
+            [(
+                at.to_string(),
+                not_lowered(&format!("{what} of the type `{reduced}`"))
+            )],
+            "{source}"
+        );
+    }
+    // (Array literals: `an_array_literal_of_a_generic_and_a_plain_function_where_a_reference_narrows_is_refused`.)
+}
+
+#[test]
+fn a_union_with_a_member_bounded_by_a_generic_function_is_refused() {
+    // A member of a type parameter's type whose bound is a generic
+    // function type would be called with no type arguments through the
+    // union's plain signature (INT-050's review, round 9; the base ran the
+    // direct form so): a dispatch group's field, two type parameters, a
+    // direct parameter.
+    let header = "type L = <T>(key: string) => T | undefined;\ntype P = (key: string) => number | undefined;\n";
+    for (source, at, union) in [
+        (
+            "function go<F extends L>(v: { k: \"a\"; f: F } | { k: \"b\"; f: P }): number {\n  return v.f(\"n\") ?? -1;\n}\n",
+            "v.f(\"n\")",
+            "F | P",
+        ),
+        (
+            "function go<F extends L, Q extends P>(f: F | Q): number {\n  return f(\"n\") ?? -1;\n}\n",
+            "f(\"n\")",
+            "F | Q",
+        ),
+        (
+            "function go<F extends L>(f: F | P): number {\n  return f(\"n\") ?? -1;\n}\n",
+            "f(\"n\")",
+            "F | P",
+        ),
+    ] {
+        let source = format!("{header}{source}");
+        let found = located(&source);
+        assert_eq!(found.len(), 1, "{source}\n{found:#?}");
+        assert_eq!(found[0].0, at, "{source}");
+        assert!(
+            found[0]
+                .1
+                .starts_with("this compiler cannot lower a call of a value of the union type `")
+                && found[0].1.contains(union.split(" | ").next().unwrap()),
+            "{source}\n{found:#?}"
+        );
+    }
+    // An indexed access's member of such a bound (review round 10).
+    let source = format!(
+        "{header}function go<O extends {{ f: L }}>(o: O, g: O[\"f\"] | P): number {{\n  return g(\"n\") ?? -1;\n}}\n"
+    );
+    let found = located(&source);
+    assert!(
+        matches!(found.as_slice(), [(at, message)] if at == "g(\"n\")" && message.starts_with("this compiler cannot lower a call of a value of the union type `")),
+        "{source}\n{found:#?}"
+    );
+    // A type parameter's value alone is called through its generic bound
+    // (INT-049).
+    lowered(&format!(
+        "{header}function go<F extends L>(f: F): number {{\n  return f<number>(\"n\") ?? -1;\n}}\n"
+    ));
+}
+
+#[test]
+fn an_interface_of_a_generic_call_signature_beside_a_property_is_refused_where_called_plainly() {
+    // INT-050's review, round 12: such an interface's value is no generic
+    // function type, but called at a type of plain call signatures it runs
+    // with no type arguments: at a view of a generic intersection, through
+    // a plain bound, at a plain slot, at a rest of `T`, as a union callee's
+    // member. Each is an error (STC0025 or the rule's STC0036).
+    let header = "function load<T>(key: string): T | undefined {\n  return undefined;\n}\ninterface Tagged {\n  <T>(key: string): T | undefined;\n  t?: 1;\n}\ntype P = (k: string) => number | undefined;\n";
+    for body in [
+        "function tagged<F extends P>(g: F & { tag?: 1 }): number {\n  return g(\"s\") ?? -1;\n}\nfunction main(): number {\n  const t: Tagged = load;\n  return tagged(t);\n}\n",
+        "function call<F extends P>(g: F): number {\n  return g(\"s\") ?? -1;\n}\nfunction main(): number {\n  const t: Tagged = load;\n  return call(t);\n}\n",
+        "function main(): number {\n  const t: Tagged = load;\n  const f: P = t;\n  return f(\"s\") ?? -1;\n}\n",
+        "function first<T extends [P]>(...a: T): number {\n  return a[0](\"s\") ?? -1;\n}\nfunction main(): number {\n  const t: Tagged = load;\n  return first(t);\n}\n",
+        "function use(f: Tagged | P): number {\n  return f(\"s\") ?? -1;\n}\n",
+    ] {
+        let source = format!("{header}{body}");
+        let found = located(&source);
+        assert!(
+            found.len() == 1 && found[0].1.contains("Tagged"),
+            "{source}\n{found:#?}"
+        );
+    }
+}
+
+#[test]
+fn a_generic_value_passed_to_a_member_of_a_union_is_refused() {
+    // A union callee's argument and a write through a union receiver
+    // reach the member's own slot, which may be a plain function type
+    // (INT-050's review, round 8; the base ran such a value with no type
+    // arguments): refused (D-339's fail-safe, INT-047), the value as it is
+    // and a conditional retyped at the union signature's parameter alike.
+    let header = "function load<T>(key: string): T | undefined {\n  return undefined;\n}\nfunction plain(key: string): number | undefined {\n  return -1;\n}\ntype LP = typeof load | typeof plain;\nfunction a(f: LP): number {\n  return 0;\n}\nfunction b(f: typeof plain): number {\n  return 1;\n}\n";
+    let passed = |text: &str| {
+        not_lowered(&format!(
+            "a value of the type `{text}`, which may hold a generic function, passed to a member of a union"
+        ))
+    };
+    for (body, at, expected) in [
+        (
+            "const k: typeof a | typeof b = b;\n  return k(load);",
+            "load",
+            passed("<T>(key: string) => T | undefined"),
+        ),
+        (
+            "const d: { f: typeof plain } = { f: plain };\n  const o: { f: LP } | { f: typeof plain } = d;\n  o.f = load;\n  return 0;",
+            "load",
+            passed("<T>(key: string) => T | undefined"),
+        ),
+        (
+            "const k: typeof a | typeof b = b;\n  return k(c ? load : plain);",
+            "c ? load : plain",
+            not_lowered("a conditional of the type `(arg0: string) => number | undefined`"),
+        ),
+    ] {
+        let source = format!("{header}function main(c: boolean): number {{\n  {body}\n}}\n");
+        assert_eq!(located(&source), [(at.to_string(), expected)], "{source}");
+    }
+    // To a callee of one signature it lowers.
+    lowered(&format!(
+        "{header}function main(c: boolean): number {{\n  return a(load) + a(c ? load : plain);\n}}\n"
+    ));
+}
+
+#[test]
+fn an_array_literal_of_a_generic_and_a_plain_function_where_a_reference_narrows_is_refused() {
+    // The same for an array literal (INT-050's review, rounds 5 to 7).
+    let header = "function load<T>(key: string): T | undefined {\n  return undefined;\n}\nfunction plain(key: string): number | undefined {\n  return -1;\n}\ntype LP = typeof load | typeof plain;\n";
+    let reduced = "(arg0: string) => number | undefined";
+    // An array literal a closure of an inferred return type returns, whose
+    // result is the checker's reduced type (review round 6); one of a
+    // written return type lowers.
+    for body in [
+        "const p: () => LP[] = () => [load, plain];",
+        "const p: () => LP[] = function () {\n    return [load, plain];\n  };",
+        "const n = ((make: () => LP[]): number => make().length)(() => [load, plain]);",
+    ] {
+        let source = format!("{header}function main(): number {{\n  {body}\n  return 0;\n}}\n");
+        assert_eq!(
+            located(&source),
+            [(
+                "[load, plain]".to_string(),
+                not_lowered(&format!("an array literal of type `({reduced})[]`"))
+            )],
+            "{source}"
+        );
+    }
+    lowered(&format!(
+        "{header}function main(): number {{\n  const p = (): LP[] => [load, plain];\n  return p().length;\n}}\n"
+    ));
+    // An array literal as the value of an `=` that is read, of its right
+    // operand's checker type (review round 7); as a statement it lowers.
+    for (body, at) in [
+        (
+            "let d: LP[] = [];\n  const n = (d = [load, plain]).length;",
+            "[load, plain]",
+        ),
+        (
+            "const o: { xs: LP[] } = { xs: [] };\n  const n = (o.xs = [load, plain]).length;",
+            "[load, plain]",
+        ),
+    ] {
+        let source = format!("{header}function main(): number {{\n  {body}\n  return n;\n}}\n");
+        assert_eq!(
+            located(&source),
+            [(
+                at.to_string(),
+                not_lowered(&format!("an array literal of type `({reduced})[]`"))
+            )],
+            "{source}"
+        );
+    }
+    lowered(&format!(
+        "{header}function main(): number {{\n  let d: LP[] = [];\n  d = [load, plain];\n  return d.length;\n}}\n"
+    ));
+    // An array literal at an object literal's property, which keeps the
+    // checker's field type (review round 5).
+    let source = format!(
+        "{header}function main(): number {{\n  const o: {{ a: LP[] }} | {{ a: (typeof plain)[] }} = {{ a: [load, plain] }};\n  return 0;\n}}\n"
+    );
+    assert_eq!(
+        located(&source),
+        [(
+            "[load, plain]".to_string(),
+            not_lowered(&format!("an array literal of type `({reduced})[]`"))
+        )],
+        "{source}"
+    );
+    // An array literal no member of whose contextual type holds its
+    // elements (a defence, reached under a suppression directive).
+    let source = "function g<T>(x: T): T {\n  return x;\n}\nfunction h(x: number): number {\n  return x + 1;\n}\nfunction main(): string {\n  // @ts-ignore\n  const f: typeof g | string = [g, h];\n  return \"x\";\n}\n";
+    assert_eq!(
+        located(source),
+        [(
+            "[g, h]".to_string(),
+            not_lowered("an array literal of type `((arg0: number) => number)[]`")
+        )]
+    );
+}
+
+#[test]
+fn many_rest_parameters_of_t_and_generic_intersections_are_linear() {
+    use std::fmt::Write as _;
+    use std::time::{Duration, Instant};
+    // INT-050: 2,000 functions, each with a rest parameter of `T`, a
+    // closure of one called with a spread in `T`'s scope, a call of a
+    // `NonNullable<F>` and of a dispatched field of a type parameter's
+    // type, a conditional and an array literal of a generic and a plain
+    // function at a union of their types; a call of 2,000 arguments into
+    // a rest parameter of `T`, an array literal of 3,000 such functions
+    // and a chain of 300 such conditionals.
+    let mut source = String::from(
+        "function g<T>(s: readonly string[], x: T): T { return x; }\nfunction h(s: readonly string[], x: number): number { return x; }\nfunction count<T extends unknown[]>(...a: T): number { return a.length; }\nfunction isG(f: typeof g | typeof h): number { return f === g ? 1 : 0; }\n",
+    );
+    for i in 0..2_000 {
+        let _ = writeln!(
+            source,
+            "function f{i}<T extends number[], F extends ((x: number) => number) | undefined, G extends () => string>(c: boolean, k: F, x: string | {{ trim: G }}, ...xs: T): number {{ const r = (...ys: T): number => ys.length; const a: (typeof g | typeof h)[] = [g, h]; return r(...xs) + k!(1) + x.trim().length + count(1, \"a\", a) + isG(c ? g : h); }}"
+        );
+    }
+    let arguments: Vec<String> = (0..2_000).map(|i| i.to_string()).collect();
+    let elements: Vec<&str> = (0..3_000)
+        .map(|i| if i % 2 == 0 { "g" } else { "h" })
+        .collect();
+    let mut chain = String::from("h");
+    for i in 0..300 {
+        chain = format!(
+            "(c{} ? {} : {chain})",
+            i % 2,
+            if i % 2 == 0 { "g" } else { "h" }
+        );
+    }
+    let _ = writeln!(
+        source,
+        "function wide(c0: boolean, c1: boolean): number {{ const n = count({}); const a: (typeof g | typeof h)[] = [{}]; return n + a.length + isG({chain}); }}",
+        arguments.join(", "),
+        elements.join(", "),
+    );
+    let started = Instant::now();
+    lowered(&source);
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
 fn many_calls_by_type_and_a_wide_union_are_linear() {
     use std::fmt::Write as _;
     use std::time::{Duration, Instant};
@@ -972,22 +1282,24 @@ fn a_parts_method_and_a_fields_union_are_dispatched_by_their_groups() {
 }
 
 #[test]
-fn a_value_of_non_nullable_t_is_read_as_it_is() {
-    // `NonNullable<T>` lowers to its alias, which no view through a bound
-    // refines: an operator on it is refused, as at the base, and a member
-    // of it read as it is (an internal failure at the base; review round
-    // 2, I-213).
-    let source = "function f<T extends number | undefined>(t: T): number {\n  return t! + 1;\n}\n";
-    assert_eq!(
-        located(source),
-        [(
-            "t! + 1".to_string(),
-            not_lowered("the operator `+` on `NonNullable<T>` and `1`")
-        )]
-    );
-    lowered(
+fn a_value_of_non_nullable_t_is_viewed_through_its_bound() {
+    // `NonNullable<T>` (`T & {}`, the prelude's alias of a type parameter)
+    // is a generic value, viewed through its base constraint as a type
+    // parameter's value is (I-213, INT-050): an operand, a receiver and a
+    // callee.
+    for source in [
+        "function f<T extends number | undefined>(t: T): number {\n  return t! + 1;\n}\n",
+        "function f<T extends number | undefined>(t: T): boolean {\n  return t! < 3;\n}\n",
         "function g<T extends number | undefined>(t: T): string {\n  return t!.toFixed();\n}\n",
-    );
+        "function h<F extends ((x: number) => number) | undefined>(g: F): number {\n  return g!(3);\n}\n",
+    ] {
+        let t = lowered(source);
+        let views = (0..t.exprs_len())
+            .map(|index| t.try_expr(ExprId(u32::try_from(index).unwrap())).unwrap())
+            .filter(|expression| matches!(&expression.kind, TypedExprKind::Cast { check: None, target_ty: Type::Refined { original, .. }, .. } if matches!(original.as_ref(), Type::AliasRef { name, .. } if name == "NonNullable")))
+            .count();
+        assert_eq!(views, 1, "{source}");
+    }
 }
 
 #[test]

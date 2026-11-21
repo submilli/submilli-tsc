@@ -554,10 +554,37 @@ impl Lowerer<'_, '_> {
         }
         // (A tagged template's template object, which the pin rejects at
         // the template: TS2345.)
-        for argument in self.call_arguments(node) {
+        let arguments = self.call_arguments(node);
+        for argument in &arguments {
             let at = argument.node();
             if self.is_reported_at(at)? && !self.is_error_typed(at) {
                 return Ok(true);
+            }
+        }
+        // A failure the pin elaborates into an argument (`elaborateError`)
+        // is reported within it, not at it. Where the call has a closure
+        // argument, which the pin types again by the candidate it picks for
+        // the failure (a record of another check than the call's, I-212),
+        // such an error makes the call one that matched no signature, its
+        // closures searched for their syntax alone: fail-safe, any error
+        // within an argument that is not of an expression of the error
+        // type (D-343; an error of an argument's own so reads as a failure,
+        // which costs only the lowering's diagnostics in the call, I-251).
+        let closure = arguments.iter().any(|argument| {
+            argument.written().is_some_and(|written| {
+                crate::ast::is_function_expression_or_arrow_function(
+                    ast,
+                    skip_parentheses(ast, written),
+                )
+            })
+        });
+        if closure {
+            for argument in &arguments {
+                if let Some(written) = argument.written()
+                    && self.is_elaborated_into(written)?
+                {
+                    return Ok(true);
+                }
             }
         }
         // Type arguments of another count, reported across them (TS2558),
@@ -571,6 +598,42 @@ impl Lowerer<'_, '_> {
             if self.covering().is_within(span) {
                 return Ok(true);
             }
+        }
+        Ok(false)
+    }
+
+    /// Whether an error is reported within the argument `argument` where
+    /// the pin may elaborate a failed argument into it (`elaborateError`:
+    /// a literal's property name, an element, a literal itself, a
+    /// conditional's branch, an arrow function's result): fail-safe, at
+    /// any node of the argument the checker did not type with its error
+    /// type (an unresolved name is an error of its own), but in a call or
+    /// `new` it holds, whose errors are its own. The walk enters only the
+    /// nodes an error lies within, each once.
+    fn is_elaborated_into(&self, argument: Node) -> Step<bool> {
+        let ast = self.ast;
+        let mut pending = vec![argument];
+        while let Some(part) = pending.pop() {
+            if !self.covering().is_within(self.span(part)?) {
+                continue;
+            }
+            if self.is_reported_at(part)? && !self.is_error_typed(part) {
+                return Ok(true);
+            }
+            let nested_call = part != argument
+                && matches!(
+                    part.kind(ast),
+                    SyntaxKind::CallExpression
+                        | SyntaxKind::NewExpression
+                        | SyntaxKind::TaggedTemplateExpression
+                );
+            if nested_call {
+                continue;
+            }
+            part.for_each_child(ast, |child| {
+                pending.push(child);
+                false
+            });
         }
         Ok(false)
     }
@@ -1019,6 +1082,18 @@ impl Lowerer<'_, '_> {
             return Err(self.refuse(node, &construct));
         }
         let ty = self.recorded_type(node)?;
+        // A `||` or `&&` of a generic and a plain function, which the
+        // checker's union reduces, holds its operands as `?:` and `??` do
+        // (INT-050's review, round 8).
+        let ty = match op {
+            BinOp::Or => {
+                self.held_parts_type((node, node), ty, &[lhs, rhs], "the operator `||`")?
+            }
+            BinOp::And => {
+                self.held_parts_type((node, node), ty, &[lhs, rhs], "the operator `&&`")?
+            }
+            _ => ty,
+        };
         Ok((TypedExprKind::Binary { op, lhs, rhs }, ty))
     }
 

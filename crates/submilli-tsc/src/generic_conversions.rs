@@ -1001,6 +1001,20 @@ impl Rule<'_, '_, '_> {
                 continue;
             }
             self.budget = self.budget.saturating_sub(1);
+            // A value of an object type of a generic call signature beside
+            // properties (an interface, which is no generic function type)
+            // received at a type of plain call signatures only: called
+            // there with no type arguments, G1 (INT-050's review, round
+            // 12).
+            if !is_generic_function_type(self.checker, value)
+                && has_generic_call_signature(self.checker, value)
+                && has_plain_call_signatures_only(self.checker, receiver)
+            {
+                return Some(Rejection::Nested {
+                    generic: value,
+                    plain: receiver,
+                });
+            }
             // A generic function inside the value: received as TypeScript
             // relates it there (the root is `root_conversion`'s).
             if is_generic_function_type(self.checker, value) {
@@ -2404,7 +2418,11 @@ impl SpreadCall {
 
 /// [`ArgumentSite::through`] of the argument `node` of a generic function
 /// type ([`root_conversion`]): the type arguments read through their
-/// bounds are those of a generic function type.
+/// bounds are those of a type with a generic call signature (a generic
+/// function type, an interface of one), or a union or an intersection with
+/// a member of one (`call<typeof load | typeof plain>(
+/// load)`: the value reaches the bound there too, INT-050's review, round
+/// 11).
 pub(crate) fn through_bounds(
     checker: &mut Checker<'_>,
     ast: &Ast,
@@ -2415,7 +2433,18 @@ pub(crate) fn through_bounds(
     let read: Vec<bool> = site
         .type_arguments()
         .iter()
-        .map(|argument| is_generic_function_type(checker, *argument))
+        .map(|argument| {
+            has_generic_call_signature(checker, *argument)
+                || match &checker.ty(*argument).data {
+                    TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
+                    TypeData::Intersection(intersection) => {
+                        intersection.union_or_intersection.types.to_vec()
+                    }
+                    _ => Vec::new(),
+                }
+                .into_iter()
+                .any(|member| has_generic_call_signature(checker, member))
+        })
         .collect();
     site.through(checker, &read)
 }
@@ -2514,6 +2543,40 @@ pub(crate) fn is_generic_function_type(checker: &mut Checker<'_>, t: TypeId) -> 
     sole_generic_signature(checker, t).is_some()
 }
 
+/// Whether the checker's type `t` has a call signature with type
+/// parameters, a generic function type's or an interface's beside its
+/// properties (`interface Tagged { <T>(key: string): T; t?: 1 }`): a value
+/// of it reaches a bound as a generic function (INT-050's review, round
+/// 12).
+pub(crate) fn has_generic_call_signature(checker: &mut Checker<'_>, t: TypeId) -> bool {
+    if !checker.ty(t).flags.intersects(TypeFlags::OBJECT) {
+        return false;
+    }
+    let apparent = checker.get_apparent_type(t);
+    checker
+        .get_signatures_of_type(apparent, SignatureKind::CALL)
+        .iter()
+        .any(|signature| !checker.sig(*signature).type_parameters.is_empty())
+}
+
+/// Whether the checker's type `t` is an object type with call signatures,
+/// none of them with type parameters.
+pub(crate) fn has_plain_call_signatures_only(checker: &mut Checker<'_>, t: TypeId) -> bool {
+    if !checker
+        .ty(t)
+        .flags
+        .intersects(TypeFlags::OBJECT | TypeFlags::INTERSECTION)
+    {
+        return false;
+    }
+    let apparent = checker.get_apparent_type(t);
+    let signatures = checker.get_signatures_of_type(apparent, SignatureKind::CALL);
+    !signatures.is_empty()
+        && signatures
+            .iter()
+            .all(|signature| checker.sig(*signature).type_parameters.is_empty())
+}
+
 /// A member of the union type `t` that is a generic function type, where
 /// `t` (its apparent type) is a union.
 fn generic_member(checker: &mut Checker<'_>, t: TypeId) -> Option<TypeId> {
@@ -2521,9 +2584,11 @@ fn generic_member(checker: &mut Checker<'_>, t: TypeId) -> Option<TypeId> {
     if !checker.ty(apparent).flags.intersects(TypeFlags::UNION) {
         return None;
     }
-    union_members(checker, apparent)
-        .into_iter()
-        .find(|member| is_generic_function_type(checker, *member))
+    // (An interface of a generic call signature beside properties too,
+    // INT-050's review, round 12.)
+    union_members(checker, apparent).into_iter().find(|member| {
+        is_generic_function_type(checker, *member) || has_generic_call_signature(checker, *member)
+    })
 }
 
 /// The members of the union type `t`, in its order.

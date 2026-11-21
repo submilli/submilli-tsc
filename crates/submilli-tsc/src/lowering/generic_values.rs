@@ -217,6 +217,13 @@ impl Lowerer<'_, '_> {
         reached: u32,
     ) -> Step<(ExprId, Type)> {
         match self.conversion_of(node, &ty)? {
+            // A value passed as it is to a member of a union (a union
+            // callee's argument, a write through a union receiver) reaches
+            // that member's own slot, which may be a plain function type:
+            // refused (D-339's fail-safe, INT-050's review, round 8).
+            Conversion::None | Conversion::Same if self.reaches_union_member_slot(node) => {
+                Err(self.refuse_at_union_member(node))
+            }
             Conversion::None | Conversion::Same => Ok((value, ty)),
             Conversion::Instantiate { type_args, target } => {
                 self.sink(node, reached, 1)?;
@@ -343,14 +350,16 @@ impl Lowerer<'_, '_> {
     /// (G1, G2), which its rule reports first where it reaches it (STC0036
     /// covers the node), and the walk was not cut short by its depth or
     /// budget, nor met a flow the checker does not relate (I-234, D-329).
-    /// Each refusal is a defence: owner INT-050 where what may hold a
-    /// generic function is a type built from a type parameter, INT-047
-    /// otherwise.
+    /// Each refusal is a defence, owner INT-047 (D-342).
     pub(super) fn check_nested_generic_flow(&mut self, node: Node, ty: &Type) -> Step<()> {
         // A value of plain data (no function type, nothing named or built
         // from a type parameter) holds no function to call wrongly.
         if is_plain_data(ty) {
             return Ok(());
+        }
+        // (As a generic value at a member of a union, above.)
+        if self.may_hold_generic(ty) && self.reaches_union_member_slot(node) {
+            return Err(self.refuse_at_union_member(node));
         }
         let place = crate::generic_conversions::flow_place(self.checker, self.ast, node);
         // A spread argument's elements are received one by one (its
@@ -381,6 +390,28 @@ impl Lowerer<'_, '_> {
             node,
         )
         .map(|through| through.bounded);
+        // A defence: a value of an object type of a generic call signature
+        // beside properties (an interface, no generic function type the
+        // rule's root reads) at a slot, or through a bound, of plain call
+        // signatures only is called there with no type arguments (INT-050's
+        // review, round 12; owner INT-047).
+        if let Some(own) = self
+            .checker
+            .typed_facts()
+            .expression(node)
+            .map(|facts| facts.ty)
+            && !crate::generic_conversions::is_generic_function_type(self.checker, own)
+            && crate::generic_conversions::has_generic_call_signature(self.checker, own)
+        {
+            for receiving in [slot, bounded].into_iter().flatten() {
+                if crate::generic_conversions::has_plain_call_signatures_only(
+                    self.checker,
+                    receiving,
+                ) {
+                    return Err(self.refuse_unconverted(node, receiving));
+                }
+            }
+        }
         let holds_function = submilli_front_end::type_size::any_node(ty, &|part| {
             matches!(part, Type::Function { .. })
         });
@@ -462,7 +493,7 @@ impl Lowerer<'_, '_> {
     /// type arguments are the host's, unobservable at the pin, I-234); no for
     /// plain data, a plain function type and structures of no part that
     /// may.
-    fn may_hold_generic(&mut self, ty: &Type) -> bool {
+    pub(super) fn may_hold_generic(&mut self, ty: &Type) -> bool {
         let mut named: Vec<Type> = Vec::new();
         let mut aliases: Vec<&submilli_front_end::MangledName> = Vec::new();
         let mut back_edges: Vec<&submilli_front_end::MangledName> = Vec::new();
@@ -558,6 +589,70 @@ impl Lowerer<'_, '_> {
     fn root_walk_is_clean(&mut self, node: Node) -> bool {
         crate::generic_conversions::root_outcome(self.checker, self.ast, &mut self.rule_memo, node)
             == Walked::Clean
+    }
+
+    /// Whether the value of the expression `node` (in parentheses or not)
+    /// reaches a member of a union whose own slot no tree type names: an
+    /// argument of a callee of a union type (called through its union
+    /// signature, `callees`), or the value of an `=` to a property or an
+    /// element of a receiver of a union type (written through the union of
+    /// its members' fields).
+    pub(super) fn reaches_union_member_slot(&mut self, node: Node) -> bool {
+        use crate::prelude::SyntaxKind;
+        let ast = self.ast;
+        let mut at = node;
+        let mut parent = at.parent(ast);
+        while parent.kind(ast) == SyntaxKind::ParenthesizedExpression {
+            at = parent;
+            parent = at.parent(ast);
+        }
+        let receiver = match parent.kind(ast) {
+            SyntaxKind::CallExpression | SyntaxKind::NewExpression => {
+                if !parent.arguments(ast).iter().any(|argument| argument == at) {
+                    return false;
+                }
+                parent.expression(ast)
+            }
+            SyntaxKind::BinaryExpression
+                if parent.right(ast) == at
+                    && parent.operator_token(ast).kind(ast) == SyntaxKind::EqualsToken =>
+            {
+                let target = super::expressions::skip_parentheses(ast, parent.left(ast));
+                if !matches!(
+                    target.kind(ast),
+                    SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+                ) {
+                    return false;
+                }
+                target.expression(ast)
+            }
+            _ => return false,
+        };
+        let receiver = super::expressions::skip_parentheses(ast, receiver);
+        let Some(ty) = self
+            .checker
+            .typed_facts()
+            .expression(receiver)
+            .map(|facts| facts.ty)
+        else {
+            // A defence: an unrecorded receiver may be anything.
+            return true;
+        };
+        let apparent = self.checker.get_apparent_type_exported(ty);
+        self.checker
+            .ty(apparent)
+            .flags
+            .intersects(crate::prelude::TypeFlags::UNION)
+    }
+
+    /// The refusal at `node` of its value, which may hold a generic
+    /// function, at a member of a union ([`Self::reaches_union_member_slot`]).
+    fn refuse_at_union_member(&mut self, node: Node) -> Stop {
+        let construct = format!(
+            "a value of the type `{}`, which may hold a generic function, passed to a member of a union",
+            self.recorded_text(node),
+        );
+        self.refuse(node, &construct)
     }
 
     /// The refusal at `node` of its value at the type `slot`.
@@ -965,7 +1060,7 @@ impl Lowerer<'_, '_> {
 /// Whether the lowered type `ty` is plain data: no function type, and
 /// nothing named or built from a type parameter (whose members, bound or
 /// instance may hold one), at any depth.
-fn is_plain_data(ty: &Type) -> bool {
+pub(super) fn is_plain_data(ty: &Type) -> bool {
     !submilli_front_end::type_size::any_node(ty, &|part| {
         !matches!(
             part,

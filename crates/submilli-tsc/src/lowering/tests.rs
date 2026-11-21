@@ -9132,6 +9132,173 @@ fn a_parameters_form_is_valid_and_each_defect_found() {
 }
 
 #[test]
+fn a_rest_of_a_type_parameters_type_is_valid_and_each_defect_found() {
+    // INT-050: a call packs the tuple of the call's instance; anything else
+    // in its place is no packed array.
+    let source = "function count<T extends unknown[]>(...items: T): number { return items.length; }\nfunction main(): number { return count(1, \"a\"); }";
+    assert_eq!(defect_after(source, |_| {}), "valid");
+    assert_eq!(
+        defect_after(source, |t| {
+            let tuple =
+                expression_ids(t, |e| matches!(e.kind, TypedExprKind::TupleLiteral { .. }))[0];
+            t.try_expr_mut(tuple).unwrap().kind = TypedExprKind::Undefined;
+        }),
+        "a generic call's rest argument is no packed array"
+    );
+    // A rest parameter of `T` that is not last.
+    let two = "function two<T extends unknown[]>(a: T, ...rest: T): number { return 1; }";
+    assert_eq!(
+        defect_after(two, |t| t.functions[0].params[0].rest = true),
+        "a parameter the lowering does not write"
+    );
+    // In `T`'s scope, the copy of a spread of a value of `T`: an array
+    // literal of the spread, of `unknown` elements, of the type `T`.
+    let scope = "function run<T extends number[]>(...xs: T): number { const f = (...ys: T): number => ys.length; return f(...xs); }";
+    assert_eq!(defect_after(scope, |_| {}), "valid");
+    let copy = |t: &TypedAst| {
+        expression_ids(t, |e| {
+            matches!(&e.kind, TypedExprKind::ArrayLiteral { .. })
+                && matches!(e.ty, Type::TypeVar(_))
+        })[0]
+    };
+    assert_eq!(
+        defect_after(scope, |t| {
+            let array = copy(t);
+            if let TypedExprKind::ArrayLiteral { element_ty, .. } =
+                &mut t.try_expr_mut(array).unwrap().kind
+            {
+                *element_ty = Type::Number;
+            }
+        }),
+        "an array literal is no array of its elements' type"
+    );
+    assert_eq!(
+        defect_after(scope, |t| {
+            let array = copy(t);
+            if let TypedExprKind::ArrayLiteral { elements, .. } =
+                &mut t.try_expr_mut(array).unwrap().kind
+            {
+                let first = elements[0].expr_id();
+                elements[0] = TypedArrayElement::Value(first);
+            }
+        }),
+        "an array literal is no array of its elements' type"
+    );
+}
+
+#[test]
+fn a_generic_packages_spliced_default_is_valid_and_each_defect_found() {
+    // INT-050: `collect<T>(xs: T[] = [])` left out splices `[]` of the
+    // callee's slot `T[]`; of another element type, it is not its slot's;
+    // one of a type parameter in the caller's scope is checked as any
+    // argument is.
+    let mut package = kit();
+    package.values.extend([kit_value(
+        "collect",
+        kit_name("collect"),
+        submilli_front_end::ValueKind::Function {
+            generics: GenericParameters::unconstrained(vec!["T".to_string()]),
+            params: vec![submilli_front_end::Param::with_default(
+                "xs",
+                Type::Array(Box::new(Type::TypeVar("T".to_string()))),
+                submilli_front_end::DefaultValue::EmptyArray,
+            )],
+            ret: Type::Number,
+            type_predicate: None,
+            doc: None,
+        },
+    )]);
+    package.values.extend([kit_value(
+        "pair",
+        kit_name("pair"),
+        submilli_front_end::ValueKind::Function {
+            generics: GenericParameters::unconstrained(vec!["T".to_string(), "U".to_string()]),
+            params: vec![
+                submilli_front_end::Param::with_default(
+                    "a",
+                    Type::Array(Box::new(Type::TypeVar("T".to_string()))),
+                    submilli_front_end::DefaultValue::EmptyArray,
+                ),
+                submilli_front_end::Param::with_default(
+                    "b",
+                    Type::Array(Box::new(Type::TypeVar("U".to_string()))),
+                    submilli_front_end::DefaultValue::EmptyArray,
+                ),
+            ],
+            ret: Type::Number,
+            type_predicate: None,
+            doc: None,
+        },
+    )]);
+    let source = "import * as kit from \"@acme/kit\";\nfunction main(): number { return kit.collect() + kit.collect<string>() + kit.pair<number, string>(); }";
+    let (mut typed_ast, externals) = match lowered_with_externals(source, &[package]).0 {
+        Ok(Ok(lowered)) => lowered,
+        other => panic!("{source}: {other:?}"),
+    };
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    let spliced = expression_ids(
+        &typed_ast,
+        |e| matches!(&e.kind, TypedExprKind::ArrayLiteral { elements, .. } if elements.is_empty()),
+    )[0];
+    let original = typed_ast.try_expr(spliced).unwrap().clone();
+    if let TypedExprKind::ArrayLiteral { element_ty, .. } =
+        &mut typed_ast.try_expr_mut(spliced).unwrap().kind
+    {
+        *element_ty = Type::Number;
+    }
+    assert_eq!(
+        defect_with(&typed_ast, &externals),
+        "a spliced default is not of its parameter's slot"
+    );
+    *typed_ast.try_expr_mut(spliced).unwrap() = original.clone();
+    // Of a type no runtime test is recorded for.
+    let mut untested = typed_ast.clone();
+    untested.runtime_type_tests.remove(original.ty.peel());
+    assert_eq!(
+        defect_with(&untested, &externals),
+        "an expression's type has no runtime test"
+    );
+    // Of the other parameter's slot (`pair`'s `U[]` at `a`).
+    let pair: Vec<ExprId> = expression_ids(
+        &typed_ast,
+        |e| matches!(&e.kind, TypedExprKind::ArrayLiteral { elements, .. } if elements.is_empty()),
+    )
+    .into_iter()
+    .skip(2)
+    .collect();
+    let (first, second) = (
+        typed_ast.try_expr(pair[0]).unwrap().clone(),
+        typed_ast.try_expr(pair[1]).unwrap().clone(),
+    );
+    let mut swapped = typed_ast.clone();
+    *swapped.try_expr_mut(pair[0]).unwrap() = submilli_front_end::typed_ast::TypedExpr {
+        span: first.span,
+        ..second.clone()
+    };
+    *swapped.try_expr_mut(pair[1]).unwrap() = submilli_front_end::typed_ast::TypedExpr {
+        span: second.span,
+        ..first
+    };
+    assert_eq!(
+        defect_with(&swapped, &externals),
+        "a spliced default is not of its parameter's slot"
+    );
+    // Of a slot the callee does not declare (a foreign type parameter).
+    let e = typed_ast.try_expr_mut(spliced).unwrap();
+    e.kind = TypedExprKind::ArrayLiteral {
+        elements: Vec::new(),
+        element_ty: Type::TypeVar("Z".to_string()),
+    };
+    e.ty = Type::Array(Box::new(Type::TypeVar("Z".to_string())));
+    assert_eq!(
+        defect_with(&typed_ast, &externals),
+        "a spliced default is not of its parameter's slot"
+    );
+    *typed_ast.try_expr_mut(spliced).unwrap() = original;
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+}
+
+#[test]
 fn a_generic_calls_packed_rest_is_of_its_callees_declared_elements() {
     let source = "function count<T>(...items: T[]): number { return items.length; }\nfunction main(): number { return count(1, 2); }";
     assert_eq!(defect_after(source, |_| {}), "valid");

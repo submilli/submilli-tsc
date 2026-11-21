@@ -34,9 +34,13 @@
 //! ([`with_tuple_rest`]), as a function type of one does (`structures`'
 //! `lower_function_type`, D-316).
 //!
+//! A rest parameter of a type parameter's type (`...xs: T`, or a generic
+//! value's, `calls::is_generic_rest`) keeps its type: a call packs the
+//! array or the tuple it instantiates the type parameter with (INT-050).
+//!
 //! A parameter that is no name (a pattern, INT-022), `this` (INT-039), or
-//! a rest parameter of a type that is neither an array nor a tuple (a type
-//! parameter's, INT-050) is refused where it is.
+//! a rest parameter of a type that is neither an array, a tuple nor a
+//! generic value (`Readonly<T>`, I-250) is refused where it is.
 
 use submilli_front_end::typed_ast::{TypedExprKind, TypedParam, TypedStmtKind};
 use submilli_front_end::{BinOp, DefaultValue, ExprId, Ident, StmtId, Type};
@@ -191,9 +195,9 @@ impl Lowerer<'_, '_> {
         // The callee of a rest parameter sees what a call packs: an array
         // (through an alias too, INT-044), or the tuple of a tuple's type,
         // which holds the written arguments as JavaScript passes them
-        // (D-315). One of a type parameter's holds the arguments the
-        // call's type argument says (INT-050).
-        if form == Form::Rest && super::calls::rest_packing_of(&declared).is_none() {
+        // (D-315). One of a type parameter's holds the array or the tuple
+        // the call instantiates it with (INT-050).
+        if form == Form::Rest && !self.is_rest_slot_of(declared_id, &declared) {
             let text = self.type_text(declared_id);
             let construct = format!("a rest parameter of the type `{text}`");
             return Err(self.refuse(parameter, &construct));

@@ -1426,7 +1426,10 @@ fn defaults_name(name: &str) -> contract::MangledName {
 
 /// `@acme/defaults` (INT-037): functions whose parameter's default is an
 /// empty array (`list`), an empty object (`configure`), an enum member
-/// (`level`, of `Level`) and a constant (`limit`, `LIMIT`).
+/// (`level`, of `Level`) and a constant (`limit`, `LIMIT`); and an empty
+/// array of a generic function's slot that names its type parameter
+/// (`collect<T>(xs: T[] = [])`, INT-050); and a rest parameter of a type
+/// parameter's type (`gather<T extends unknown[]>(...xs: T)`, INT-050).
 fn defaults() -> contract::PackageDeclaration {
     let mut declaration = contract::PackageDeclaration::with_package(DEFAULTS);
     let value_of = |name: &str, kind: contract::ValueKind| contract::ValueSymbol {
@@ -1494,6 +1497,46 @@ fn defaults() -> contract::PackageDeclaration {
             )]),
         ),
         (
+            "collect",
+            contract::ValueKind::Function {
+                generics: contract::GenericParameters::unconstrained(vec!["T".to_string()]),
+                params: vec![contract::Param::with_default(
+                    "xs",
+                    contract::Type::Array(Box::new(contract::Type::TypeVar("T".to_string()))),
+                    contract::DefaultValue::EmptyArray,
+                )],
+                ret: contract::Type::Number,
+                type_predicate: None,
+                doc: None,
+            },
+        ),
+        (
+            "gather",
+            contract::ValueKind::Function {
+                generics: contract::GenericParameters {
+                    names: vec!["T".to_string()],
+                    constraints: Box::new(
+                        [(
+                            "T".to_string(),
+                            contract::Type::Array(Box::new(contract::Type::Unknown)),
+                        )]
+                        .into_iter()
+                        .collect(),
+                    ),
+                },
+                params: vec![contract::Param {
+                    name: "xs".to_string(),
+                    ty: contract::Type::TypeVar("T".to_string()),
+                    optional: false,
+                    rest: true,
+                    default: None,
+                }],
+                ret: contract::Type::Number,
+                type_predicate: None,
+                doc: None,
+            },
+        ),
+        (
             "LIMIT",
             contract::ValueKind::Const {
                 ty: contract::Type::Number,
@@ -1525,12 +1568,24 @@ fn defaults() -> contract::PackageDeclaration {
 fn a_callers_defaults_are_spliced_and_load() {
     // A call that leaves out an argument whose default is no literal
     // passes the default (INT-037): `[]`, `{}`, the enum member, the
-    // constant's read. The engine compiles the tree and loads its module.
+    // constant's read; a generic function's `[]` of its slot `T[]`, at
+    // the type argument TypeScript infers or the call writes (INT-050).
+    // The engine compiles the tree and loads its module.
     on_big_stack(|| {
         let engine = Runtime::new();
         let declarations = stdlib();
         let package = defaults();
-        for call in ["d.list()", "d.configure()", "d.level()", "d.limit()"] {
+        for call in [
+            "d.list()",
+            "d.configure()",
+            "d.level()",
+            "d.limit()",
+            "d.collect()",
+            "d.collect<string>()",
+            "d.gather(1, \"a\")",
+            "d.gather()",
+            "d.gather(...[1, 2])",
+        ] {
             let source = format!(
                 "import * as d from \"@acme/defaults\";\nfunction main(): number {{\n  return {call};\n}}\n"
             );

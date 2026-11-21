@@ -100,6 +100,10 @@ impl From<MemberKey<'_>> for MethodKey {
 pub(super) struct Externals {
     pub(super) values: BTreeSet<MangledName>,
     pub(super) functions: BTreeMap<MangledName, BTreeSet<Arity>>,
+    /// Of a generic function of the global scope, the declared slots of its
+    /// `[]` defaults that name its type parameters (INT-050): a call that
+    /// leaves one out splices `[]` of that slot.
+    pub(super) generic_defaults: BTreeMap<MangledName, Vec<Option<Type>>>,
     /// By declaring interface and member.
     pub(super) methods: BTreeMap<(MangledName, MethodKey), BTreeSet<Arity>>,
     /// The properties read through a getter, by declaring interface and
@@ -185,9 +189,13 @@ struct Callee {
 
 /// What a call into the global scope passes beside its arguments.
 #[derive(Clone, Copy)]
-struct Passed {
+struct Passed<'t> {
     type_arguments: usize,
     predicate: bool,
+    /// The declared slots of the callee's `[]` defaults that name its type
+    /// parameters (a generic function of a package, INT-050), by position:
+    /// what a spliced default of a call that leaves one out is of.
+    generic_defaults: &'t [Option<Type>],
 }
 
 /// Checks the tree `typed_ast`, which names `externals` outside itself
@@ -1544,6 +1552,7 @@ impl<'t> Validator<'t> {
                         let passed = Passed {
                             type_arguments: 0,
                             predicate,
+                            generic_defaults: &[],
                         };
                         self.external_arguments(id, arities, passed, args.iter().copied())?;
                     }
@@ -1590,6 +1599,11 @@ impl<'t> Validator<'t> {
                         let passed = Passed {
                             type_arguments: type_args.len(),
                             predicate,
+                            generic_defaults: self
+                                .externals
+                                .generic_defaults
+                                .get(mangled)
+                                .map_or(&[], Vec::as_slice),
                         };
                         self.external_arguments(
                             id,
@@ -1756,6 +1770,7 @@ impl<'t> Validator<'t> {
                 let passed = Passed {
                     type_arguments: 0,
                     predicate: self.predicate(type_predicate.as_deref(), args.len())?,
+                    generic_defaults: &[],
                 };
                 self.expression_at(*receiver, Some(id), Place::Receiver)?;
                 let arities = self.method(iface, member)?;
@@ -1773,6 +1788,7 @@ impl<'t> Validator<'t> {
                 let passed = Passed {
                     type_arguments: type_args.len(),
                     predicate: self.predicate(type_predicate.as_deref(), args.len())?,
+                    generic_defaults: &[],
                 };
                 // A call that boxes nothing and passes no type argument is
                 // a `MethodCall`.
@@ -1859,6 +1875,13 @@ impl<'t> Validator<'t> {
                 let typed = match &expression.ty {
                     Type::Array(element) => **element == *element_ty,
                     Type::Tuple(_) => spreads && *element_ty == Type::Unknown,
+                    // The copy of a spread of a value of a generic rest
+                    // parameter's type that the call does not instantiate
+                    // (`spreads`' `Packing::Generic`, INT-050).
+                    generic if is_generic_value(generic) => {
+                        matches!(elements.as_slice(), [TypedArrayElement::Spread(_)])
+                            && *element_ty == Type::Unknown
+                    }
                     _ => false,
                 };
                 if !typed {
@@ -1969,7 +1992,7 @@ impl<'t> Validator<'t> {
                     {
                         return Err(invalid("a cast that is no view of an update's read"));
                     }
-                } else if place == Place::Callee && is_union_of_functions(&viewed.ty) {
+                } else if place == Place::Callee && is_union_of_callables(&viewed.ty) {
                     // The view of a value of a union of function types as
                     // the function type of the call's signature (`callees`,
                     // INT-042): with no check, as upstream casts it. Its
@@ -2477,6 +2500,19 @@ impl<'t> Validator<'t> {
         {
             return self.expression(packed, Some(call));
         }
+        // A rest slot of a type parameter's type (`...xs: T`, INT-050)
+        // takes the array or the tuple of the type the call instantiates
+        // it with, the caller's, which the back end boxes as it boxes any
+        // argument of that slot.
+        if super::calls::is_generic_rest(rest) {
+            if !matches!(
+                array.kind,
+                TypedExprKind::ArrayLiteral { .. } | TypedExprKind::TupleLiteral { .. }
+            ) {
+                return Err(invalid("a generic call's rest argument is no packed array"));
+            }
+            return self.expression(packed, Some(call));
+        }
         if packed.0 >= call.0 {
             return Err(invalid("an expression does not come before its parent"));
         }
@@ -2574,7 +2610,7 @@ impl<'t> Validator<'t> {
         &mut self,
         call: ExprId,
         arities: &BTreeSet<Arity>,
-        passed: Passed,
+        passed: Passed<'t>,
         args: impl ExactSizeIterator<Item = ExprId> + Clone,
     ) -> Result<(), CompilerFailure> {
         let count = args.len();
@@ -2639,7 +2675,16 @@ impl<'t> Validator<'t> {
             return self.discarded_arguments(call);
         }
         let last = count.saturating_sub(1);
+        let written = authored.map_or(count, Vec::len);
         for (index, arg) in args.enumerate() {
+            // A generic callee's spliced default of a slot that names its
+            // type parameters (`xs: T[] = []`) is of that declared slot
+            // (INT-050).
+            if passed.type_arguments > 0 && index >= written && self.is_generic_default(arg)? {
+                let slot = passed.generic_defaults.get(index).and_then(Option::as_ref);
+                self.generic_default(arg, call, slot)?;
+                continue;
+            }
             let place = if packed && index == last {
                 Place::RestArgument
             } else {
@@ -2647,6 +2692,63 @@ impl<'t> Validator<'t> {
             };
             self.expression_at(arg, Some(call), place)?;
         }
+        Ok(())
+    }
+
+    /// Whether `arg`, an argument a generic call splices for a parameter
+    /// it leaves out, is a default of a slot that names the callee's type
+    /// parameters: an empty array literal (`[]`) whose type names a type
+    /// parameter out of the caller's scope. (A spliced `{}` is of the
+    /// empty object type, which names none.)
+    fn is_generic_default(&self, arg: ExprId) -> Result<bool, CompilerFailure> {
+        let expression = self.typed_ast.try_expr(arg).map_err(arena)?;
+        let empty = matches!(
+            &expression.kind,
+            TypedExprKind::ArrayLiteral { elements, .. } if elements.is_empty()
+        );
+        let out_of_scope = submilli_front_end::type_size::free_type_vars(&expression.ty)
+            .iter()
+            .any(|name| !self.type_parameters.contains(name.as_str()));
+        Ok(empty && out_of_scope)
+    }
+
+    /// The default `arg` of the call `call` ([`Self::is_generic_default`]):
+    /// of the callee's declared slot, as upstream's `fill_omitted_defaults`
+    /// writes it, which the back end holds as the callee's slot holds it:
+    /// an array of its element type, of the callee's declared `slot` at its
+    /// position, with a runtime test of its type, as any expression has.
+    fn generic_default(
+        &mut self,
+        arg: ExprId,
+        call: ExprId,
+        slot: Option<&Type>,
+    ) -> Result<(), CompilerFailure> {
+        if arg.0 >= call.0 {
+            return Err(invalid("an expression does not come before its parent"));
+        }
+        // A level of the tree, as any expression is (`node`), of a type
+        // with its runtime test and its shape; only its type parameters are
+        // the callee's.
+        self.enter()?;
+        once(&mut self.seen_exprs, arg.0)?;
+        let expression = self.typed_ast.try_expr(arg).map_err(arena)?;
+        let typed = matches!(
+            (&expression.kind, &expression.ty),
+            (TypedExprKind::ArrayLiteral { element_ty, .. }, Type::Array(element))
+                if **element == *element_ty
+        ) && slot == Some(&expression.ty);
+        if !typed {
+            return Err(invalid("a spliced default is not of its parameter's slot"));
+        }
+        if !self
+            .typed_ast
+            .runtime_type_tests
+            .contains_key(expression.ty.peel())
+        {
+            return Err(invalid("an expression's type has no runtime test"));
+        }
+        self.shaped(&expression.ty, "an expression's type has no shape")?;
+        self.depth = self.depth.saturating_sub(1);
         Ok(())
     }
 
@@ -3730,6 +3832,9 @@ impl<'t> Validator<'t> {
                                 "an object literal's field is of no value it holds",
                             ));
                         }
+                        // The value is held at its field's type (INT-050's
+                        // review, round 5).
+                        self.converted_into(&field.ty, [*value])?;
                         None
                     }
                     TypedObjectFieldSource::Spread {
@@ -3792,7 +3897,9 @@ fn rest_holds(ty: &Type) -> bool {
 
 /// The parameters `params` of a function or a closure, as the lowering
 /// writes them (`parameters`, INT-037): none boxed (the capture pass's); a
-/// rest parameter last, of an array or a tuple ([`rest_holds`], INT-044),
+/// rest parameter last, of an array or a tuple ([`rest_holds`], INT-044)
+/// or a type parameter's type, which a call instantiates with one
+/// (INT-050),
 /// neither optional nor defaulted; an optional one's slot holding
 /// `undefined` (or `unknown`); a default only `undefined`'s, of an
 /// optional parameter, which its function's prologue replaces.
@@ -3801,7 +3908,9 @@ fn parameters(params: &[TypedParam]) -> Result<(), CompilerFailure> {
     for (index, param) in params.iter().enumerate() {
         // (An optional or defaulted rest parameter holds no `undefined`
         // in its array: the checks below find it.)
-        let rest_fits = !param.rest || (index == last && rest_holds(&param.ty));
+        let rest_fits = !param.rest
+            || (index == last
+                && (rest_holds(&param.ty) || super::calls::is_generic_rest(&param.ty)));
         // An optional slot may hold `undefined` (`unknown` takes it in:
         // `unknown | undefined` is it, and so does the error type of a
         // declaration the checker could not resolve, `d?: Nope`, a
@@ -3945,13 +4054,18 @@ fn is_numeric_operator(op: BinOp) -> bool {
     )
 }
 
-/// Whether a value of `ty` is a union's every member of which is a
-/// function type (aliases' labels and a type parameter's refinement by
-/// its bound aside). (The lowering's own test, `callees`, is kept apart:
-/// the validator checks the tree on its own.)
-fn is_union_of_functions(ty: &Type) -> bool {
+/// Whether a value of `ty` is a union each member of which is a function
+/// type or a generic value ([`is_generic_value`]; aliases' labels and a
+/// type parameter's refinement by its bound aside): a callee viewed as the
+/// function type of its call's union signature (`callees`'
+/// `view_as_signature`; a dispatch group's field of `F | G`, INT-050).
+/// (The lowering's own test, `callees`, is kept apart: the validator
+/// checks the tree on its own.)
+fn is_union_of_callables(ty: &Type) -> bool {
     matches!(ty.peel(), Type::Union(members)
-        if members.iter().all(|member| matches!(member.peel(), Type::Function { .. })))
+    if members.iter().all(|member| {
+        matches!(member.peel(), Type::Function { .. }) || is_generic_value(member)
+    }))
 }
 
 /// Whether a value of `ty` is a type parameter's or a generic
@@ -3963,6 +4077,11 @@ fn is_union_of_functions(ty: &Type) -> bool {
 pub(super) fn is_generic_value(ty: &Type) -> bool {
     match unlabeled(ty) {
         Type::TypeVar(_) => true,
+        // The prelude's `NonNullable<T>` (`T & {}`) of a generic value: the
+        // type of `t!` of a `T` (I-213).
+        Type::AliasRef { mangled, args, .. } if *mangled == mangle::prelude("NonNullable") => {
+            matches!(args.as_slice(), [arg] if is_generic_value(arg))
+        }
         Type::Refined { original, .. } => matches!(unlabeled(original), Type::TypeVar(_)),
         Type::Intersection(parts) => parts
             .iter()

@@ -521,9 +521,10 @@ impl Lowerer<'_, '_> {
     /// signature with type parameters has a generic function type
     /// (`Type::Function`'s `generics`, `generic_values`, INT-038,
     /// INT-049), which [`Self::lower_function_type_with`] writes; here one
-    /// is written with none, as the caller asks. One with a `this`
-    /// parameter (INT-039) or a rest parameter of a type parameter's type
-    /// (INT-050) is outside the subset.
+    /// is written with none, as the caller asks. A rest parameter of a
+    /// type parameter's type (or a generic value's) is that rest
+    /// parameter, of the type, which a call instantiates (INT-050). One
+    /// with a `this` parameter (INT-039) is outside the subset.
     pub(super) fn lower_function_type(
         &mut self,
         signature: SignatureId,
@@ -619,8 +620,11 @@ impl Lowerer<'_, '_> {
         match rest {
             Some(RestParameter::Array(array)) => {
                 let lowered = self.lower_type_within(array, below, walk)?;
-                // A rest parameter of a type parameter's type.
-                if !matches!(lowered.peel(), Type::Array(_)) {
+                // An array, or a type built from a type parameter (INT-050),
+                // which a call instantiates with an array or a tuple.
+                if !matches!(lowered.peel(), Type::Array(_))
+                    && !self.is_rest_slot_of(array, &lowered)
+                {
                     return Err(Outside::Unexpressed.into());
                 }
                 params.push(lowered);

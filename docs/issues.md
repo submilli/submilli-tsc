@@ -3104,55 +3104,6 @@ INT-030.
   the dispatch's held callee asserted where `!` asserts it.
 
 
-## I-212 — A failed generic call with a closure argument gives records of two checks
-
-- Program (the pin's `compiler/typeArgInferenceWithNull.ts`, found by
-  INT-042's sweep of the pin's single-file cases through `TscFrontEnd`,
-  2026-11-19; the base `a8c1fc748` gives the same):
-  ```ts
-  function fn6<T extends { x: string }>(n: T, fun: (x: T) => void, n2: T) { }
-  fn6({ x: null }, y => { }, { x: "" });
-  ```
-- The pin: one error, "Type 'null' is not assignable to type 'string'".
-- Ours: that error and an internal failure, "lowering: the record of the
-  expression at 75..113 is of another check than its operand's at
-  92..101": the checker recorded the call and its closure argument in two
-  checks (the failed resolution checks the arguments again), which the
-  records' audit (D-230) refuses to mix. The same call with no closure, or
-  with a closure and an argument of another type (`g<number>("a", (y) => {
-  })`), lowers with the checker's error alone.
-- Owner: INT-050 (D-322 moved it from INT-038, D-327 from INT-049: the
-  calls of values of types built from a type parameter), which lowers
-  such a call's closure;
-  the record of a failed call's closure is a placeholder's (INT-026)
-  until then.
-
-## I-213 — A call of a value of `NonNullable<F>` is refused
-
-- Program: `function f<F extends ((x: number) => number) | undefined>(g:
-  F): number { return g!(3); }` (found by INT-042's review, round 1,
-  2026-11-19; the base refuses it the same way).
-- TypeScript: accepted (`g!` is `NonNullable<F>`, `F & {}`); JavaScript
-  `6` for `f((x) => x * 2)`.
-- Ours: STC0025 "a call of a value of type `NonNullable<F>`": the callee is
-  an intersection over a type parameter, neither a union nor a type
-  parameter, which `callees` reads through a bound; `lower_receiver` views
-  only a type parameter and a generic intersection whose values are a
-  primitive's.
-- The same class (review round 2): a callee of a generic intersection
-  (`g(1)` of a `F & { tag?: 1 }`, `F extends (x: number) => number`,
-  JavaScript `21` for a `g` of `x * 21`) is "a call of a value of type `F &
-  { tag?: 1 | undefined; }`"; and an operand of `NonNullable<T>` (`t! + 1`,
-  `n += t!` of a `T extends number | undefined`) is refused by the
-  operator (as the base refused it; INT-042's first candidate gave an
-  internal failure there, fixed), while `t! < 3` is lowered with the value
-  as it is, which the back end does not load (`type mismatch: expected
-  f64`), as at the base: `NonNullable<T>` lowers to its alias, which no
-  view through a bound refines (`is_generic_value`).
-- Owner: INT-050 (D-322 moved it from INT-038, D-327 from INT-049: values of generic types
-  called and operated on, a value of a type built from a type parameter,
-  viewed through its base constraint).
-
 ## I-214 — An arithmetic operator on two values of a type parameter whose bound holds numbers and bigints
 
 - Program: `function f<T extends number | bigint>(a: T, b: T) { return a *
@@ -3165,21 +3116,6 @@ INT-030.
   is, I-189's `typeof` test) and JavaScript's `TypeError` where they differ.
 - Owner: INT-025 (the close of the full lowering: an operator whose
   operands' kind the run decides).
-
-## I-215 — A dispatch's field of a type parameter's bounded function type is refused
-
-- Program: `function f<F extends () => string>(x: string | { trim: F }):
-  string { return x.trim(); }` (found by INT-042's review, round 2,
-  2026-11-19).
-- TypeScript: accepted; JavaScript calls `String#trim` or the object's
-  function.
-- Ours: STC0025 "a call of the property `trim` of type `F | (() =>
-  string)`": the objects' held callee is a type parameter's value, which the
-  branch's call does not view through its bound. One group's field of such a
-  type lowers since INT-042 (`o.g(3)` of a `{ g: F }`, through
-  `lower_receiver`).
-- Owner: INT-050 (values of generic types called; D-322 moved it from
-  INT-038, D-327 from INT-049).
 
 ## I-216 — An operand of a union holding a type parameter's value is refused
 
@@ -3267,13 +3203,24 @@ INT-030.
   number` and called `f(5, 6)`: JavaScript `5`, the back end `[5,6]`; at a
   tuple's rest (`pair<A, B>(a, b)` at `(...xs: [number, string]) =>
   number`), `cast failure`. The same adapter fixes them.
+- Also (INT-050, D-342, 2026-11-21): a closure of fixed parameters passed
+  where a function of a rest parameter of a type parameter's type is
+  taken, the type parameter the tuple of the arguments: `call((a: number,
+  b: string) => a + b.length, 1, "ab")` of a `call<T extends
+  unknown[]>(f: (...args: T) => number, ...args: T)`, and the common
+  `wrap<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R
+  { return (...args) => fn(...args); }` of a `wrap(add)(1, 2)`:
+  JavaScript `3`, the back end `cast failure` (the instance of the
+  function type is the tuple's rest, D-316). The same adapter fixes it.
 - Upstream issue: SUB-1828 (Backlog), which names the adapter. Records:
   row `fixed-function-at-rest-type` (§12); parity scripts
   `tests/lowering/382_fixed_function_at_a_rest_type.ts`,
   `386_fixed_function_in_a_dispatched_rest_field.ts`,
   `423_fixed_closure_at_a_tuple_rest_type.ts`,
-  `424_fixed_function_in_a_dispatched_tuple_rest_field.ts` and
-  `432_generic_function_at_a_rest_type.ts`, in the ledger.
+  `424_fixed_function_in_a_dispatched_tuple_rest_field.ts`,
+  `432_generic_function_at_a_rest_type.ts` and
+  `461_fixed_closure_at_an_instantiated_rest_type_parameter.ts`, in the
+  ledger.
 
 ## I-221 — Upstream note: a call through a function type passes `undefined` for an omitted argument
 
@@ -3303,6 +3250,14 @@ INT-030.
   return args.length; } const g: (a: number, b?: string) => number = k;
   g(1)`: JavaScript `1`, the back end `2` (the `undefined` as the tuple's
   second element). Passing the written arguments alone fixes it too.
+- Also (INT-050's review, round 13, 2026-11-21): a function of a rest
+  parameter of a type parameter's type converted to a function type of
+  an optional parameter, `const f: (a: number, b?: number) => number =
+  count; f(1)` of a `count<T extends unknown[]>(...a: T): number { return
+  a.length; }` (and `run(count)` of a `run(f: (a: number, b?: number) =>
+  number)`): JavaScript `1`, the back end `2` (the call passes
+  `undefined` for the omitted argument, as for a tuple's rest, parity
+  420).
 - Upstream issue: SUB-2115 (Backlog). Records: row
   `omitted-argument-through-a-function-type` (§12); parity scripts
   `tests/lowering/383_omitted_argument_through_a_function_type.ts`,
@@ -3827,26 +3782,6 @@ INT-030.
 - Owner: INT-047 (erased instances run such a call as JavaScript does).
 
 
-## I-247 — A conditional of a generic and a plain function at a union type is an internal failure
-
-- Program (found by INT-045, 2026-11-21, probing a union tag with a
-  generic member): `function g<T>(s: readonly string[], x: T): T { return
-  x; } function h(s: readonly string[], x: number): number { return x; }
-  function pick(c: boolean): typeof g | typeof h { return c ? g : h; }`
-  (and `const f: typeof g | typeof h = c ? g : h;`). The base has it:
-  INT-045 does not touch the conditional's lowering.
-- TypeScript (`tsc --strict`): no error; JavaScript gives the function the
-  condition takes.
-- Ours: one internal diagnostic, "internal compiler failure during Infer:
-  lowering: the typed AST is invalid: a value of a generic function type
-  is held at a plain function type": the validator's check of held
-  generic values (`held_generics`) finds the conditional's generic branch
-  at the union's plain member, where the lowering writes it as it is. No
-  panic; the process stays alive. The lowering should hold the branch at
-  the union's generic member (`typeof g`), as it holds a generic value
-  assigned to such a union directly, or refuse it with the rule's reading.
-- Owner: INT-050, the next row of the generic values' area (D-327).
-
 ## I-248 — Upstream note: a function of a trailing optional parameter held at a type of fewer parameters fails its call
 
 - Programs (found by INT-045's review, round 1, 2026-11-21, through
@@ -3875,3 +3810,222 @@ INT-030.
   `tests/lowering/<n>_optional_function_at_fewer_parameters.ts` with the
   first program (`// result: x`) and its ledger entry `<issue>	throws
   cast failure	(nothing)`.
+
+## I-249 — A call of a value of an intersection of a function type and an object type is refused
+
+- Programs (found by INT-050, 2026-11-21): `function f(k: ((x: number)
+  => number) & { tag?: 1 }): number { return k(1); }`, and a value of a
+  generic intersection whose type parameter's bound is a union, which
+  TypeScript reads as its constraint at a call
+  (`getNarrowableTypeForReference`): `h(1)` of an `h: F & { tag?: 1 }`,
+  `F extends ((x: number) => number) | undefined`.
+- TypeScript: accepted; JavaScript `2` for `f((x) => x * 2)`.
+- Ours: STC0025 "a call of a value of type `((x: number) => number) & {
+  tag?: 1 | undefined; }`": the callee is no function type, no union and
+  no generic value; INT-050 calls a generic intersection's value through
+  its base constraint's call signature (`callees`'
+  `intersection_callee_view`), a view the validator admits of a generic
+  value only.
+- Owner: INT-039 (callables read as values, with I-131's interface of a
+  call signature): the call through the intersection's one call
+  signature, a view of a plain value.
+
+## I-250 — A rest parameter of `Readonly<T>`, `Parameters<F>`, or of a type parameter whose instance is no array or tuple
+
+- Programs (found by INT-050 and its review, round 1, 2026-11-21):
+  `function f<T extends number[]>(...xs: T & { tag?: 1 }): number {
+  return xs.length; }` called `f(1, 2)`; `function f<T extends
+  unknown[]>(...xs: Readonly<T>): number` called `f(1, "a")`; `function
+  f<T extends [number] | [string, string]>(...xs: T): number` called
+  `f<[number] | [string, string]>("a", "b")` (`f(1)` lowers); and the
+  common `function call<F extends (...a: any[]) => number>(fn: F,
+  ...args: Parameters<F>)`.
+- TypeScript: accepted; JavaScript `2` (and `2`, `2`).
+- Ours: STC0025 "a call that packs its arguments into `[1, 2] & { tag?:
+  1 }`" and "… into `[number] | [string, string]`" (the call's instance
+  of the rest parameter is an intersection of a tuple or a union of
+  tuples, which no packing of the contract writes), and "a rest parameter
+  of the type `Readonly<T>`" and "… `Parameters<F>`" (a prelude alias
+  over a type parameter, no generic value). INT-050 lowers a rest parameter of a type parameter's
+  type and of a generic value's (`calls::is_generic_rest`).
+- Also (INT-050's review, round 11): in `T`'s scope, a spread of a
+  value of a subtype of the rest's type (`f(...xs)` of an `xs: U`, `U
+  extends T`, at an `f: (...ys: T) => number`; JavaScript `2`) is
+  refused "a call that packs its arguments into `T`" (the defence takes
+  a spread of the rest's own type only), and so is a tuple's spread at a
+  fixed position before such a rest (`f(...pair, ...xs)`).
+- Owner: INT-025 (the close of the full lowering).
+
+## I-251 — A matched call's own literal error reads as a failed call where a closure is beside it
+
+- Programs (found by INT-050's review, round 2, 2026-11-21), with
+  `function f<T>(o: { a: T }, k: (x: T) => number): number` and a closure
+  argument that holds a construct the lowering refuses (`const q = <U
+  extends unknown[]>(...r: Readonly<U>): number => 1;`): `f({ a: 1, a: 2
+  }, (x) => {…})` (TS1117 at the second name), `f({ a }, (x) => {…})`
+  with no `a` in scope (TS18004 at the shorthand name), and `f([1, 2 as
+  string], (x) => {…})` of an `f<T>(o: T[], …)` (TS2352 at the element).
+- TypeScript: the one error; the call matched its signature.
+- Ours: the error alone, where the lowering's STC0025 of the closure's
+  construct belongs beside it (INT-026): I-212's test
+  (`expressions::is_elaborated_into`, INT-050, D-342), fail-safe since
+  D-343, reads any error within an argument, but at an expression of the
+  error type (an unresolved name) or in a call the argument holds, as the
+  pin's elaboration of a failed argument, and so the call as one that
+  matched no signature, a placeholder whose closure is searched for its
+  syntax alone. Nothing runs (the program has errors).
+- Proposed fix: tell an elaborated assignability error from the
+  literal's own by its code (the covering keeps the errors' spans only),
+  or ask the checker whether the call's resolution failed.
+- Owner: INT-025 (the close of the full lowering).
+
+## I-252 — I-212's failed call under a suppression directive is an internal failure
+
+- Program (found by INT-050's review, round 2, 2026-11-21): I-212's
+  `fn6({ x: null }, y => { }, { x: "" })` of a `fn6<T extends { x:
+  string }>(n: T, fun: (x: T) => void, n2: T)`, the call under `//
+  @ts-ignore` (or `// @ts-expect-error`).
+- TypeScript: no error shown; JavaScript runs `fn6`.
+- Ours (with `test-support`, the records' audit): "internal compiler
+  failure during Infer: lowering: the record of the expression at …
+  is of another check than its operand's at …": the directive hides the
+  error that tells the lowering the call matched no signature
+  (`matched_no_signature`, INT-050's elaboration test), so the call is
+  lowered from records of two checks; the base has it too. Without the
+  directive the checker's error alone (INT-050).
+- Owner: PRF-002 (row `suppression-directives`: a suppression
+  suppresses nothing in `submilli` mode, so the error shows and covers
+  the call), or a checker query that tells a failed resolution.
+
+## I-253 — A call of a value of `F | (F & { tag?: 1 })` is refused
+
+- Programs (found by INT-050's review, round 2, 2026-11-21), `F extends
+  (x: number) => number`: `g(1)` of a `g: F | (F & { tag?: 1 })`, and
+  `o.m(1)` of an `o: { m: F; a: 1 } | { m: F & { tag?: 1 }; b: 2 }`.
+- TypeScript: accepted; JavaScript `2` for a `(x) => x * 2`.
+- Ours: STC0025 "a call of a value of type `F | (F & { tag?: 1 |
+  undefined; })`" and "a call of the property `m` of type …": the union
+  of a type parameter and a generic intersection over it has no one
+  signature the lowering casts it to (INT-050 calls `F | G` and `F | (()
+  => R)` through the union signature, and `F & { tag?: 1 }` through its
+  constraint).
+- Owner: INT-025 (the close of the full lowering).
+
+## I-254 — A callee of a generic intersection whose constraint's one call signature is generic is refused
+
+- Program (found by INT-050's review, round 3, 2026-11-21): `function
+  k<F extends (<U>(x: U) => U) & { tag?: 1 }>(g: F & {}): string { return
+  g("a"); }`.
+- TypeScript: accepted; JavaScript `"a"` for an identity function.
+- Ours: STC0025 "a call of a value of type `F & {}`":
+  `callees::intersection_callee_view` views a generic intersection's
+  callee through its constraint where that lowers to a function type, or
+  through the function type of its one call signature, which a generic
+  signature has none of (`lower_signature_type`). `g!(3)` of an `F
+  extends (<U>(x: U) => U) | undefined` lowers (the constraint is the
+  generic function type).
+- Owner: INT-039 (callables read as values, beside I-249): the view by a
+  generic function type of the signature, called at the call's type
+  arguments.
+
+## I-255 — A generic and a plain function reduced away where a reference narrows is refused
+
+- Programs (found by INT-050's review, round 4, 2026-11-21), with
+  `function load<T>(key: string): T | undefined` and `function plain(key:
+  string): number | undefined`: `const r: typeof load | typeof plain = c ?
+  load : plain`, `r = c ? load : plain`, `o.f = c ? load : plain`, `const
+  r: … = m ?? plain`, `(l ??= load)` of an `l` of the inline union, `{
+  f: c ? load : plain }` (an object literal keeps the checker's field
+  type), a closure's `return c ? load : plain` of an inferred return
+  type, and an array literal `[load, plain]` at an object literal's
+  property (INT-050's review, round 5).
+- TypeScript: accepted; JavaScript calls the function the value holds
+  (`r("s")` reads the stored value through `load`).
+- Ours: STC0025 "a conditional of the type `(arg0: string) => number |
+  undefined`" (and "the operator `??`/`??=` of the type …", D-344):
+  TypeScript types the expression as the plain function type it reduces
+  `load` into, and narrows the reference by that, so `r("s")` is a call
+  of a plain function; holding `load` as it is would run it with no type
+  arguments, and converting it (`InstantiateFunction`) would lose its
+  identity (I-230). As an argument, a value returned from a function of
+  a written return type or an array literal's element it lowers (parity
+  466, 470).
+- Owner: INT-047 (a generic value run as an erased instance, which needs
+  no type arguments where the checker's reads drop them).
+
+## I-256 — A generic callee's declared slot spliced in a caller of a type parameter of the same name
+
+- Programs (found by INT-050's review, round 6, 2026-11-21), with a
+  package's `generic<T>(xs: T[] = [])` (and, at the base, any generic
+  call's packed rest arguments, `count<T>(...items: T[])`): `function
+  w<T>(x: T): number { return d.generic<string>(); }`.
+- TypeScript: accepted; JavaScript passes `[]`.
+- Ours: the spliced `[]: T[]` (and the packed `[…]: T[]`) is of the
+  callee's declared slot (upstream's `fill_omitted_defaults` and
+  `pack_rest_tail`), whose `T` the caller's tree names as its own type
+  parameter; the validator's slot check (`is_generic_default`) admits it
+  as an ordinary argument there. Whether the back end reads the slot by
+  the callee's or the caller's binding of `T` is not tested.
+- Owner: INT-047 (generic values and erased instances at the back end),
+  with a run of each form; until then the convention is the base's.
+
+## I-257 — A generic value passed to a member of a union is refused
+
+- Programs (found by INT-050's review, round 8, 2026-11-21; the base ran
+  them poisoned), with `function load<T>(key: string): T | undefined {
+  return get<T>(key); }`, `function plain(key: string): number |
+  undefined`, `function a(f: typeof load | typeof plain)` and `function
+  b(f: typeof plain)`: `k(load)` of a `k: typeof a | typeof b` holding
+  `b`, and `o.f = load` of an `o: { f: typeof load | typeof plain } | {
+  f: typeof plain }` holding a `{ f: typeof plain }`.
+- TypeScript: accepted; JavaScript calls `load` from `b` (`b`'s `f("s")`
+  reads the stored value).
+- Ours: STC0025 "a value of the type `<T>(key: string) => T | undefined`,
+  which may hold a generic function, passed to a member of a union": the
+  call goes through the union signature, whose parameter takes `load` as
+  it is, but the member held may take a plain function type there (the
+  base ran `load` with no type arguments: `session.get` failed). A
+  conversion at the union signature (`InstantiateFunction`) lowers.
+- Also refused (INT-050's review, round 9; minor over-refusals the
+  fail-safe reading makes, TypeScript accepts them and the base ran them
+  right): a value of a type parameter's type, or that holds one, at such a
+  place where every member's slot is that type, `u(t)` of a `u: ((x: T)
+  => number) | ((x: T) => string)`, `u(ts)` of a `ts: T[]`, `o.p = t` of
+  an `o: A<T> | B<T>` whose members' `p` are `T`; and a call of a union
+  with a member of a type parameter bounded by a generic function type
+  (`f("n")` of an `f: F | P`, `F extends <T>(key: string) => T |
+  undefined`, which the base ran with no type arguments), or of another
+  type built from one (an indexed access `O["f"]`, a conditional type;
+  review round 10).
+- Owner: INT-047 (a generic value run as an erased instance, which needs
+  no type arguments).
+
+## I-258 — A method of a generic intersection over an array or an object bound does not load
+
+- Programs (found by INT-050's review, round 13, 2026-11-21; the base
+  writes the same trees): `t!.indexOf(3)`, `t!.push(4)`, `t!.map(…)` of a
+  `t: T`, `T extends number[] | undefined`; `t!.includes("b")` of `T
+  extends string[] | undefined`; `(t as T & {}).indexOf(3)` of `T extends
+  number[]`; `t!.m()` of `T extends M | undefined`, `M` the script's
+  interface.
+- TypeScript: accepted; JavaScript `2`, `4`, `3`, `1`, `2`, `7`.
+- Ours: the receiver is written as it is, with no view
+  (`dispatch::is_primitive_generic_intersection` views only a primitive's
+  generic intersection), so the back end does not load it (`type
+  mismatch: expected (ref $type), found (ref null $type)`) or rejects the
+  method dispatch (`method dispatch was not registered for main#M.m`). A
+  plain `T` receiver (`t.indexOf(3)`) is viewed through its bound and
+  runs.
+- Owner: INT-025 (the close of the full lowering), with I-217's family:
+  a generic intersection's receiver viewed through its constraint.
+
+## I-259 — STC0036's bound text names a union bound whose generic member takes type arguments
+
+- Program (found by INT-050's review, round 13, 2026-11-21): `function
+  call<F extends L | P>(f: F)` called `call<typeof load | typeof
+  plain>(load)`, `L` a generic and `P` a plain function type.
+- Ours: "… is used as `F`, whose bound `L | P` takes no type arguments",
+  though `L` does: the rejection prints the declared bound, where the
+  member that receives the value is `P`.
+- Owner: DIA-004 (the repairs of the STC diagnostics): name the plain
+  member, as the nested rejections do.

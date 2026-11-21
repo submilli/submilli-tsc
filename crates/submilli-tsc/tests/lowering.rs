@@ -896,12 +896,13 @@ const GUARDS: [(&str, &str, &str); 57] = [
         "",
         "",
     ),
-    // A rest parameter of a type parameter's type holds the arguments the
-    // call's type argument says (INT-050, D-327).
+    // A rest parameter of a type parameter's type holds the array or the
+    // tuple the call instantiates it with (INT-050,
+    // `tests/lowering_spread_arguments.rs`).
     (
         "function f<T extends unknown[]>(...a: T): number {\n  return 1;\n}\n",
-        "...a: T",
-        "a rest parameter of the type `T`",
+        "",
+        "",
     ),
     (
         "function f(this: void): number {\n  return 1;\n}\n",

@@ -741,9 +741,13 @@ pub(super) enum RestParameter {
     /// The last parameter, of a tuple's type: the written arguments a
     /// call packs into a tuple (INT-044).
     Tuple,
+    /// The last parameter, of a type parameter's type (`...xs: T` of a
+    /// `T extends unknown[]`): a call packs what the type the call
+    /// instantiates it with holds, an array or a tuple (INT-050).
+    Generic,
     /// One a call cannot pack: a declaration that misplaces its rest
-    /// parameter, or gives it a type that is neither an array nor a tuple
-    /// (a type parameter's, INT-050), is read by the checker as an array
+    /// parameter, or gives it a type that is neither an array, a tuple
+    /// nor a type parameter, is read by the checker as an array
     /// parameter, which is no rest to pack.
     Unpacked,
 }
@@ -755,7 +759,10 @@ impl ParameterFacts {
     pub(super) fn arity(&self, params: &[Param], type_arguments: usize, predicate: bool) -> Arity {
         Arity {
             params: params.len(),
-            packs_rest: matches!(self.rest, RestParameter::Packed | RestParameter::Tuple),
+            packs_rest: matches!(
+                self.rest,
+                RestParameter::Packed | RestParameter::Tuple | RestParameter::Generic
+            ),
             type_arguments,
             predicate,
             defaults_to_array: params.last().is_some_and(|param| {
@@ -774,6 +781,7 @@ impl ParameterFacts {
                 match rest.ty.peel() {
                     Type::Array(_) if last => RestParameter::Packed,
                     Type::Tuple(_) if last => RestParameter::Tuple,
+                    _ if last && super::calls::is_generic_rest(&rest.ty) => RestParameter::Generic,
                     _ => RestParameter::Unpacked,
                 }
             }

@@ -59,3 +59,4 @@ limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too dee
 423_fixed_closure_at_a_tuple_rest_type.ts	SUB-1828	throws	cast failure	(nothing)
 424_fixed_function_in_a_dispatched_tuple_rest_field.ts	SUB-1828	throws	TypeError: type mismatch: expected (...arg0: [number, number]) => number, got function	(nothing)
 432_generic_function_at_a_rest_type.ts	SUB-1828	result	[5,6]	(nothing)
+461_fixed_closure_at_an_instantiated_rest_type_parameter.ts	SUB-1828	throws	cast failure	(nothing)

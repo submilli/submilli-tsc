@@ -832,6 +832,58 @@ const CASES: &[(&str, &str, &[&str])] = &[
             "tag`g${4}`",
         ],
     ),
+    // A rest parameter of a type parameter's type (INT-050): an error in
+    // an argument, a result of another type, and written arguments for a
+    // rest of `T` the call does not instantiate (TS2345, the call
+    // matched no signature).
+    (
+        "rest_of_a_type_parameter_with_error",
+        "function f<T extends unknown[]>(...xs: T): number {\n  return xs.length;\n}\nfunction g<T extends number[]>(...xs: T): number {\n  const h = (...ys: T): number => ys.length;\n  return h(...xs) + h(1);\n}\nfunction main(): number {\n  const a = f(missing, 1);\n  const b: string = f(1, 2);\n  return g(1);\n}\n",
+        &["missing", "h(1)"],
+    ),
+    // Calls of generic intersections' values and a dispatched field of a
+    // type parameter's type (I-213, I-215, INT-050).
+    (
+        "generic_intersection_call_with_error",
+        "function f<F extends ((x: number) => number) | undefined, G extends (x: number) => number>(g: F, h: G & { tag?: 1 }): number {\n  const a = g!(missing);\n  const b: string = g!(1);\n  const c = h(nope);\n  return 0;\n}\nfunction t<F extends () => string>(x: string | { trim: F }): number {\n  const a: number = x.trim();\n  return x.trim(other).length;\n}\n",
+        &["missing", "nope", "other"],
+    ),
+    // A conditional and an array literal of a generic and a plain function
+    // at a union of their types (I-247, INT-050).
+    (
+        "generic_and_plain_functions_with_error",
+        "function g<T>(s: readonly string[], x: T): T {\n  return x;\n}\nfunction h(s: readonly string[], x: number): number {\n  return x;\n}\nfunction main(c: boolean): number {\n  const f: typeof g | typeof h = c ? g : missing;\n  const a: (typeof g | typeof h)[] = [g, h, nope];\n  const n: string = c ? g : h;\n  return 0;\n}\n",
+        &["c ? g : missing", "nope"],
+    ),
+    // A failed generic call with a closure argument, the failure
+    // elaborated into an object literal argument (I-212, the pin's
+    // `compiler/typeArgInferenceWithNull.ts`): the call matched no
+    // signature.
+    (
+        "failed_call_with_a_closure_argument",
+        "function fn6<T extends { x: string }>(n: T, fun: (x: T) => void, n2: T): number {\n  return 1;\n}\nfunction main(): number {\n  return fn6({ x: null }, (y) => {}, { x: \"\" });\n}\n",
+        &["fn6({ x: null }, (y) => {}, { x: \"\" })"],
+    ),
+    // The failure elaborated at an array literal's element that is a
+    // literal itself (INT-050's review, round 3): the call matched no
+    // signature.
+    (
+        "failed_call_elaborated_at_a_literal_element",
+        "function fn<T extends [string]>(n: T, fun: (x: T) => number): number {\n  return fun(n);\n}\nfunction gn<T extends string[]>(n: T, fun: (x: T) => number): number {\n  return fun(n);\n}\nfunction main(): number {\n  return fn([[1]], (y) => 1) + fn([{ a: 1 }], (y) => 1) + gn([[1], \"a\"], (y) => 1);\n}\n",
+        &[
+            "fn([[1]], (y) => 1)",
+            "fn([{ a: 1 }], (y) => 1)",
+            "gn([[1], \"a\"], (y) => 1)",
+        ],
+    ),
+    // A call that matched, the error a literal argument's own (an
+    // unresolved name): its closure is lowered, and what it refuses is
+    // reported beside the error (INT-050's review, round 1).
+    (
+        "matched_call_with_a_literal_arguments_error",
+        "function f<T>(o: { a: T }, k: (x: T) => number): number {\n  return k(o.a);\n}\nfunction main(): number {\n  const v = f({ a: missing }, (x) => {\n    const q = <U extends unknown[]>(...r: Readonly<U>): number => 1;\n    return 1;\n  });\n  return 0;\n}\n",
+        &["missing"],
+    ),
     (
         "union_new_with_error",
         "function main(c: typeof TextEncoder | typeof TextDecoder, r: typeof RegExp | typeof TextEncoder): number {\n  const a: string = new c();\n  const b = new c(missing, 1, 2);\n  const d = new r(nope);\n  return 0;\n}\n",
@@ -874,6 +926,15 @@ const CASES: &[(&str, &str, &[&str])] = &[
 /// The cases with a construct the lowering does not take, whose error
 /// comes beside the checker's: (case, construct).
 const BESIDE: &[(&str, &str)] = &[
+    // (A conditional a narrowing reference takes, refused, INT-050.)
+    (
+        "generic_and_plain_functions_with_error",
+        "a conditional of the type `(arg0: readonly string[], arg1: number) => number`",
+    ),
+    (
+        "matched_call_with_a_literal_arguments_error",
+        "the type `<U extends unknown[]>(...r: Readonly<U>) => number`",
+    ),
     // (The comma, `++n` and `+=` lower since INT-020, beside the
     // checker's errors in their values.)
     ("operators_not_lowered_beside", "the operator `==`"),

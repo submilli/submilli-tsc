@@ -402,7 +402,25 @@ impl Lowerer<'_, '_> {
         self.enter(node)?;
         let kind = self.lower_operation(write, op, &ty);
         self.leave();
-        let id = self.push_expr(kind?, span, ty.clone())?;
+        let kind = kind?;
+        // A `??=` of a generic and a plain function, at a union of their
+        // types, holds its operands as they are where the checker's type
+        // reduced the generic one away (I-247's kind, INT-050).
+        let ty = match (&write.kind, &kind) {
+            (WriteKind::Coalesce { value }, TypedExprKind::NullishCoalesce { lhs, rhs }) => {
+                self.held_parts_type((node, *value), ty, &[*lhs, *rhs], "the operator `??=`")?
+            }
+            // (And `||=` and `&&=`, review round 8.)
+            (
+                WriteKind::Compound {
+                    op: BinOp::Or | BinOp::And,
+                    value,
+                },
+                TypedExprKind::Binary { lhs, rhs, .. },
+            ) => self.held_parts_type((node, *value), ty, &[*lhs, *rhs], "a logical assignment")?,
+            _ => ty,
+        };
+        let id = self.push_expr(kind, span, ty.clone())?;
         Ok((id, ty))
     }
 

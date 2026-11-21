@@ -796,6 +796,26 @@ fn a_packages_rest_parameters_take_the_written_and_the_spread_arguments() {
 }
 
 #[test]
+fn a_generic_packages_default_is_of_its_declared_slot() {
+    // `generic<T>(xs: T[] = [])`: the spliced `[]` is of the callee's slot,
+    // `T[]`, as upstream's `fill_omitted_defaults` writes it and as a
+    // generic call packs its rest arguments (INT-050), at the type
+    // argument inferred or written.
+    let source = format!(
+        "{IMPORT}function main(): number {{\n  return d.generic() + d.generic<string>();\n}}\n"
+    );
+    let (t, diagnostics) = with_defaults(&source);
+    assert_eq!(diagnostics, []);
+    assert_eq!(
+        calls(&t, "@acme/defaults#generic"),
+        [
+            "@acme/defaults#generic<generic>([]: T[])",
+            "@acme/defaults#generic<generic>([]: T[])",
+        ]
+    );
+}
+
+#[test]
 fn a_packages_default_that_does_not_fit_is_refused_at_the_call() {
     for (call, name) in [
         ("d.unfit()", "n"),
@@ -804,7 +824,6 @@ fn a_packages_default_that_does_not_fit_is_refused_at_the_call() {
         ("d.notObject()", "n"),
         ("d.otherConstant()", "s"),
         ("d.unknown()", "n"),
-        ("d.generic()", "xs"),
     ] {
         let source = format!("{IMPORT}function main(): number {{\n  return {call};\n}}\n");
         let (_, diagnostics) = with_defaults(&source);
@@ -826,17 +845,26 @@ fn a_packages_default_that_does_not_fit_is_refused_at_the_call() {
 #[test]
 fn a_parameter_the_lowering_does_not_take_is_refused_where_it_is() {
     for (source, at, construct) in [
-        // A rest parameter of a type parameter's type (INT-038), of a
-        // function and of a closure. (One of a tuple's type lowers since
-        // INT-044, `tests/lowering_spread_arguments.rs`.)
+        // A rest parameter of a type that is no array, tuple or generic
+        // value: the prelude's `Readonly<T>` (I-250). (One of a tuple's
+        // type lowers since INT-044, and of a type parameter's since
+        // INT-050, `tests/lowering_spread_arguments.rs`.)
         (
-            "function f<T extends number[]>(...xs: T): number {\n  return 1;\n}\n",
+            "function f<T extends unknown[]>(...xs: Readonly<T>): number {\n  return xs.length;\n}\n",
+            "...xs: Readonly<T>",
+            "a rest parameter of the type `Readonly<T>`",
+        ),
+        // One of a type parameter that is no array (the pin's TS2370,
+        // here under a directive), of a function and of a closure: a call
+        // would pack an array where the type says a string.
+        (
+            "// @ts-ignore\nfunction f<T extends string>(...xs: T): number {\n  return 1;\n}\n",
             "...xs: T",
             "a rest parameter of the type `T`",
         ),
         (
-            "function f<T extends [number]>(): number {\n  const g = (...xs: T): number => 1;\n  return 1;\n}\n",
-            "...xs: T",
+            "function f<T extends string>(): number {\n  // @ts-ignore\n  const g = (...a: T): number => 1;\n  return 1;\n}\n",
+            "...a: T",
             "a rest parameter of the type `T`",
         ),
         // A pattern (INT-022), with a default too.
@@ -866,12 +894,12 @@ fn a_parameter_the_lowering_does_not_take_is_refused_where_it_is() {
     );
     // A call of a function so refused is no second error, as for any
     // function whose signature the lowering refuses (I-113).
-    let source = "function f<T extends number[]>(...xs: T): number {\n  return 1;\n}\nfunction main(): number {\n  return f(1, 2);\n}\n";
+    let source = "function f({ a }: { a: number }): number {\n  return a;\n}\nfunction main(): number {\n  return f({ a: 1 });\n}\n";
     assert_eq!(
         located(source),
         [(
-            "...xs: T".to_string(),
-            not_lowered("a rest parameter of the type `T`")
+            "{ a }: { a: number }".to_string(),
+            not_lowered("a `Parameter`")
         )]
     );
     // A construct the lowering does not take in a default is refused

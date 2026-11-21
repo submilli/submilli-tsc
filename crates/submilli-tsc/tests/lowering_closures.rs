@@ -1245,10 +1245,10 @@ fn each_form_of_closure_the_lowering_does_not_take_is_refused_at_it() {
         // (A generic closure lowers since INT-038,
         // `tests/lowering_generic_values.rs`.)
         // A parameter that is no name (a pattern INT-022, `this` INT-039),
-        // each one of a function; a rest parameter of a type parameter's
-        // type (INT-050). (Optional, defaulted and rest parameters lower
-        // since INT-037, `tests/lowering_parameters.rs`, a rest parameter
-        // of a tuple's type since INT-044, `tests/lowering_spread_arguments.rs`.)
+        // each one of a function. (Optional, defaulted and rest parameters
+        // lower since INT-037, `tests/lowering_parameters.rs`, a rest
+        // parameter of a tuple's type since INT-044 and of a type
+        // parameter's since INT-050, `tests/lowering_spread_arguments.rs`.)
         (
             "function main(): number { const f = (x = 1): number => x; function g({ a }: { a: number }): number { return a; } return f() + g({ a: 1 }); }",
             vec![not_lowered("a `Parameter`")],
@@ -1256,10 +1256,6 @@ fn each_form_of_closure_the_lowering_does_not_take_is_refused_at_it() {
         (
             "type O = { v: number };\nfunction main(): number { const f = function (this: O, x: number): number { return x; }; return 0; }",
             vec![not_lowered("a `Parameter`")],
-        ),
-        (
-            "function run<T extends number[]>(): number { const f = (...xs: T): number => 1; return 0; }\nfunction main(): number { return run(); }",
-            vec![not_lowered("a rest parameter of the type `T`")],
         ),
         // A function's own type that is more than its signature: a
         // property. (A type guard's and an assertion's have their
@@ -2551,13 +2547,6 @@ fn each_refusal_of_closures_is_at_the_construct_it_names() {
             "function main(): number { function f(): number { return E.A; } const y = f() + 1; enum E { A = 1 } return y; }".to_string(),
             "f",
             "a use of `f` before `E`, which it needs, is declared",
-        ),
-        // A rest parameter of a type parameter's type (INT-038): the
-        // parameter.
-        (
-            "function run<T extends number[]>(): number { const f = (...xs: T): number => 1; return 0; }\nfunction main(): number { return run(); }".to_string(),
-            "...xs: T",
-            "a rest parameter of the type `T`",
         ),
         // A closure whose own type is more than its signature: the whole
         // closure.

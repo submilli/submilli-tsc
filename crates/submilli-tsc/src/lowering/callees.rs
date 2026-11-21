@@ -59,11 +59,37 @@ impl Lowerer<'_, '_> {
         if self.checker.ty(apparent).flags.intersects(TypeFlags::UNION) {
             return Some(ByType::Union);
         }
+        self.is_generic_callee_type(ty).then_some(ByType::Bound)
+    }
+
+    /// Whether the checker's type `ty` of a callee is a type parameter's
+    /// or a generic intersection's (`F & {}`, `NonNullable<F>`, the type of
+    /// `g!`; `F & { tag?: 1 }`), which TypeScript calls through its
+    /// apparent type, its base constraint's (I-213).
+    pub(super) fn is_generic_callee_type(&mut self, ty: TypeId) -> bool {
         self.checker
             .ty(ty)
             .flags
             .intersects(TypeFlags::TYPE_PARAMETER)
-            .then_some(ByType::Bound)
+            || self.is_generic_intersection(ty)
+    }
+
+    /// The view of `value_ty`, the lowered type of a callee `at` of the
+    /// checker's type `ty`, a generic callee's
+    /// ([`Self::is_generic_callee_type`]): a type parameter's refinement by
+    /// its bound, a generic intersection's
+    /// ([`Self::intersection_callee_view`]).
+    pub(super) fn generic_callee_view(
+        &mut self,
+        at: Node,
+        ty: TypeId,
+        value_ty: Type,
+    ) -> Step<Type> {
+        if self.is_generic_intersection(ty) {
+            self.intersection_callee_view(at, ty, value_ty)
+        } else {
+            self.refined_by_bound(at, ty, value_ty)
+        }
     }
 
     /// The call `node` of the value `callee`, which its type decides (see
@@ -89,6 +115,13 @@ impl Lowerer<'_, '_> {
         // it. (A union of function types the contract does not tell apart
         // is one function type: `((x: number) => number) | ((y: number) =>
         // number)`.)
+        // A defence: a union with a member of a type parameter bounded by a
+        // generic function type is called through its plain union
+        // signature, which would call that member with no type arguments
+        // (INT-050's review, round 9; the base ran it so).
+        if self.has_generic_bounded_member(callee) {
+            return Err(self.refuse_union_call(node, callee));
+        }
         if let Some(callee_ty) = self.callee_type(callee)
             && matches!(callee_ty.peel(), Type::Union(_))
             && !is_union_of_functions(&callee_ty)
@@ -108,7 +141,10 @@ impl Lowerer<'_, '_> {
         // checker typed through its error recovery, a placeholder, INT-026,
         // has no function type: its refusal is covered by its error.)
         let registered = self.conditional_callee(node, callee, resolved);
-        let lowered = self.reach(|lowerer| lowerer.lower_receiver(callee));
+        let lowered = match self.generic_intersection_callee(callee) {
+            Some(ty) => self.reach(|lowerer| lowerer.lower_intersection_callee(callee, ty)),
+            None => self.reach(|lowerer| lowerer.lower_receiver(callee)),
+        };
         for registered in registered.iter().flatten() {
             self.callee_instances.remove(registered);
             self.retyped.remove(registered);
@@ -264,6 +300,92 @@ impl Lowerer<'_, '_> {
         Some(registered)
     }
 
+    /// The checker's type of the callee `callee` (in parentheses or not)
+    /// where it is a generic intersection's (I-213).
+    pub(super) fn generic_intersection_callee(&mut self, callee: Node) -> Option<TypeId> {
+        let callee = super::expressions::skip_parentheses(self.ast, callee);
+        let ty = self.checker.typed_facts().expression(callee)?.ty;
+        self.is_generic_intersection(ty).then_some(ty)
+    }
+
+    /// The callee `callee` (in parentheses or not), a value of the generic
+    /// intersection `ty` (`F & {}`, `NonNullable<F>`, the type of `g!` of
+    /// an `F extends ((x: number) => number) | undefined`; `F & { tag?: 1
+    /// }`; I-213), viewed through its base constraint, as TypeScript calls
+    /// it through its apparent type: a `Cast` with no check, a level of the
+    /// tree above the value, to the value's refinement by the constraint,
+    /// as a type parameter's value is viewed through its bound
+    /// (`lower_receiver`).
+    pub(super) fn lower_intersection_callee(
+        &mut self,
+        callee: Node,
+        ty: TypeId,
+    ) -> Step<(ExprId, Type)> {
+        let callee = super::expressions::skip_parentheses(self.ast, callee);
+        self.enter(callee)?;
+        let viewed = self.lower_expression(callee).and_then(|(value, value_ty)| {
+            covered_view(&value_ty)?;
+            let refined = self.intersection_callee_view(callee, ty, value_ty)?;
+            let span = self.span(callee)?;
+            let cast = self.push_expr(
+                TypedExprKind::Cast {
+                    value,
+                    target_ty: refined.clone(),
+                    check: None,
+                },
+                span,
+                refined.clone(),
+            )?;
+            Ok((cast, refined))
+        });
+        self.leave();
+        viewed
+    }
+
+    /// The view of `value_ty`, the lowered type of the callee `callee` of
+    /// the generic intersection `ty`: its refinement by the base
+    /// constraint where that lowers to a function type (`F & {}` of an `F
+    /// extends ((x: number) => number) | undefined`, whose constraint is
+    /// the function type); otherwise by the function type of the
+    /// constraint's one call signature, through which TypeScript calls it
+    /// (`F & { tag?: 1 }`, whose constraint is the function type's
+    /// intersection with the object type).
+    pub(super) fn intersection_callee_view(
+        &mut self,
+        callee: Node,
+        ty: TypeId,
+        value_ty: Type,
+    ) -> Step<Type> {
+        let refined = self.refined_by_bound(callee, ty, value_ty.clone())?;
+        if matches!(refined.peel(), Type::Function { .. }) {
+            return Ok(refined);
+        }
+        let signature = self
+            .generic_constraint(ty)
+            .and_then(|constraint| self.only_call_signature(constraint));
+        let function = match signature {
+            Some(signature) => self.lower_signature_type(signature, callee)?,
+            None => None,
+        };
+        let Some(function) = function else {
+            // (The intersection's own text: of a dispatch group's field,
+            // `callee` is the call, review round 10.)
+            let construct = format!("a call of a value of type `{}`", self.type_text(ty));
+            return Err(self.refuse(callee, &construct));
+        };
+        let refined = Type::Refined {
+            original: Box::new(value_ty),
+            ty: Box::new(function),
+        };
+        if let Err(exceeded) = submilli_front_end::type_size::check(&refined) {
+            let span = self.span(callee)?;
+            return Err(super::script::Stop::Failed(
+                super::types::TypeLimit::from(exceeded).into_failure(Some(span)),
+            ));
+        }
+        Ok(refined)
+    }
+
     /// The value `value` of the callee `callee`, of the lowered type
     /// `value_ty`, which the call `node` calls: where it is a union of
     /// function types, cast with no
@@ -278,8 +400,18 @@ impl Lowerer<'_, '_> {
         (value, value_ty, reached): (ExprId, Type, u32),
         signature: Option<SignatureId>,
     ) -> Step<(ExprId, Type)> {
-        if !is_union_of_functions(&value_ty) {
+        // (A union with a type parameter's member, `F | G` or `F | (() =>
+        // R)` of a dispatch group's field, is called so too, INT-050.)
+        if !is_union_of_callables(&value_ty) {
             return Ok((value, value_ty));
+        }
+        // A defence: a member of a type parameter's type whose bound has a
+        // generic call signature is a generic function, which the union's
+        // plain signature would call with no type arguments (INT-050's
+        // review, round 9; the rule's `generic_member` reads the members'
+        // own types).
+        if self.has_generic_bounded_member(callee) {
+            return Err(self.refuse_union_call(node, callee));
         }
         let lowered = match signature {
             Some(signature) => self.lower_signature_type(signature, node)?,
@@ -301,6 +433,63 @@ impl Lowerer<'_, '_> {
             lowered.clone(),
         )?;
         Ok((cast, lowered))
+    }
+
+    /// Whether the checker's type of the callee `callee` is a union with a
+    /// member of a type parameter's (or a generic intersection's) type
+    /// whose base constraint has a call signature with type parameters, or
+    /// is a union that has one.
+    fn has_generic_bounded_member(&mut self, callee: Node) -> bool {
+        let callee = super::expressions::skip_parentheses(self.ast, callee);
+        let Some(ty) = self
+            .checker
+            .typed_facts()
+            .expression(callee)
+            .map(|facts| facts.ty)
+        else {
+            // A defence: an unrecorded callee may be anything.
+            return true;
+        };
+        // (A type parameter's value alone is called through its bound at the
+        // call's type arguments, INT-049.)
+        let members = match &self.checker.ty(ty).data {
+            crate::prelude::TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
+            _ => return false,
+        };
+        for member in members {
+            // (Any type built from a type parameter: an indexed access, a
+            // conditional type, read by its base constraint, review round
+            // 10.)
+            let instantiable = self
+                .checker
+                .ty(member)
+                .flags
+                .intersects(TypeFlags::INSTANTIABLE);
+            if !instantiable && !self.is_generic_callee_type(member) {
+                continue;
+            }
+            let constraint = self.checker.get_base_constraint_of_type(member);
+            if constraint.is_nil() {
+                return true;
+            }
+            let parts = match &self.checker.ty(constraint).data {
+                crate::prelude::TypeData::Union(union) => {
+                    union.union_or_intersection.types.to_vec()
+                }
+                _ => vec![constraint],
+            };
+            for part in parts {
+                let generic = self
+                    .checker
+                    .get_signatures_of_type_exported(part, SignatureKind::CALL)
+                    .iter()
+                    .any(|signature| !self.checker.sig(*signature).type_parameters.is_empty());
+                if generic {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// The one call signature of the checker's type `ty`, which for a
@@ -503,4 +692,15 @@ impl Lowerer<'_, '_> {
 fn is_union_of_functions(ty: &Type) -> bool {
     matches!(ty.peel(), Type::Union(members)
         if members.iter().all(|member| matches!(member.peel(), Type::Function { .. })))
+}
+
+/// Whether `ty` is a union each member of which is a function type or a
+/// generic value whose bound gives its calls (`F | G`, `F | (() => R)`,
+/// INT-050): called through the call's union signature.
+fn is_union_of_callables(ty: &Type) -> bool {
+    matches!(ty.peel(), Type::Union(members)
+    if members.iter().all(|member| {
+        matches!(member.peel(), Type::Function { .. })
+            || super::validate::is_generic_value(member)
+    }))
 }

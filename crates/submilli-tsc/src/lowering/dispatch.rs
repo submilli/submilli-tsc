@@ -48,6 +48,7 @@ use super::calls::{HeldArguments, Method};
 use super::declared::{InterfaceMember, MemberKind};
 use super::members::{NotOneInterface, PropertyRead};
 use super::script::{Lowerer, Step};
+use super::spreads::GenericDefaults;
 use super::templates::Argument;
 use crate::prelude::{Node, SignatureId, SignatureKind, TypeData, TypeFlags, TypeId};
 
@@ -453,10 +454,10 @@ impl<'l> Lowerer<'l, '_> {
         else {
             return false;
         };
-        // (Its view refines the value's lowered type, a type parameter's
-        // refinement or an intersection with one: `NonNullable<T>`, which
-        // lowers to its alias, has none to refine, as the validator says,
-        // `is_generic_value`.)
+        // (Its view refines the value's lowered type, a generic value's,
+        // as the validator says, `is_generic_value`: a type parameter's
+        // refinement, an intersection with one, or the prelude's
+        // `NonNullable<T>` of one, INT-050.)
         self.is_generic_intersection(ty)
             && self.tag_of(ty) != Tag::Object
             && matches!(self.lower_type(ty), Ok(Some(lowered)) if super::validate::is_generic_value(&lowered))
@@ -1077,7 +1078,13 @@ impl<'l> Lowerer<'l, '_> {
                     }
                     let (receiver, _) = self.lower_receiver(left)?;
                     let facts = self.parameter_facts(&method.sig.params);
-                    let args = self.bind_arguments(node, &method.sig.params, &facts, None)?;
+                    let args = self.bind_arguments(
+                        node,
+                        &method.sig.params,
+                        &facts,
+                        None,
+                        GenericDefaults::Refused,
+                    )?;
                     let signature = self.resolved_signature(node);
                     // (Before the call's type, as `lower_method_call`
                     // has them. No program tells the order here: the one
@@ -1103,9 +1110,16 @@ impl<'l> Lowerer<'l, '_> {
                 // then its call.
                 GroupCall::Field => {
                     // (A field of a type parameter's type, viewed through its
-                    // bound, as `lower_receiver` views such a value.)
+                    // bound, as `lower_receiver` views such a value; of a
+                    // generic intersection's, through its constraint, as a
+                    // callee of one is, `callees`.)
                     let ((callee_read, callee_ty), reached) =
-                        self.reach(|lowerer| lowerer.lower_receiver(callee))?;
+                        match self.generic_intersection_callee(callee) {
+                            Some(ty) => {
+                                self.reach(|lowerer| lowerer.lower_intersection_callee(callee, ty))?
+                            }
+                            None => self.reach(|lowerer| lowerer.lower_receiver(callee))?,
+                        };
                     // A union of function types is called through the
                     // call's signature (`callees`, INT-042).
                     let signature = self.resolved_signature(node);
@@ -1173,8 +1187,13 @@ impl<'l> Lowerer<'l, '_> {
                         signature,
                     };
                     let facts = lowerer.parameter_facts(&method.sig.params);
-                    let args =
-                        lowerer.bind_arguments(node, &method.sig.params, &facts, Some(&held))?;
+                    let args = lowerer.bind_arguments(
+                        node,
+                        &method.sig.params,
+                        &facts,
+                        Some(&held),
+                        GenericDefaults::Refused,
+                    )?;
                     let type_args = lowerer.method_type_arguments(node, method, Some(signature))?;
                     let call_ty = lowerer.checker.get_return_type_of_signature(signature);
                     let call_ty = lowerer.lower_type_at(call_ty, node)?;
@@ -1195,6 +1214,14 @@ impl<'l> Lowerer<'l, '_> {
                     let field_ty = lowerer.lower_type_at(member, node)?;
                     let (callee, reached) =
                         lowerer.reach(|lowerer| lowerer.held_callee(node, &field_ty))?;
+                    // A field of a type parameter's type (or a generic
+                    // intersection's) is called through its bound, as
+                    // `lower_receiver` views such a value (I-215).
+                    let (callee, field_ty, reached) = lowerer.held_callee_through_bound(
+                        node,
+                        (callee, field_ty, reached),
+                        member,
+                    )?;
                     // A union of function types is called through the
                     // signature of the group's member (`callees`, INT-042).
                     let signature = lowerer.only_call_signature(member);
@@ -1383,6 +1410,38 @@ impl<'l> Lowerer<'l, '_> {
         });
         self.leave();
         asserted
+    }
+
+    /// The held callee `callee` of a group's call `node` of a field of the
+    /// checker's type `member`, of the lowered type `field_ty`, built at
+    /// the current level and entered `reached` levels below it: where
+    /// `member` is a type parameter's (or a generic intersection's), viewed
+    /// through its bound, a `Cast` with no check a level above it, as
+    /// `lower_receiver` views a type parameter's value (I-215); as it is
+    /// otherwise. Gives the callee, its type and the levels it reaches.
+    fn held_callee_through_bound(
+        &mut self,
+        node: Node,
+        (callee, field_ty, reached): (ExprId, Type, u32),
+        member: TypeId,
+    ) -> Step<(ExprId, Type, u32)> {
+        if !self.is_generic_callee_type(member) {
+            return Ok((callee, field_ty, reached));
+        }
+        let refined = self.generic_callee_view(node, member, field_ty)?;
+        let span = self.span(node)?;
+        // The value sinks a level below the view.
+        self.sink(node, reached, 1)?;
+        let cast = self.push_expr(
+            TypedExprKind::Cast {
+                value: callee,
+                target_ty: refined.clone(),
+                check: None,
+            },
+            span,
+            refined.clone(),
+        )?;
+        Ok((cast, refined, reached.saturating_add(1)))
     }
 
     /// The call `node` of `callee`, the read of the property `name`, which

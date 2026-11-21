@@ -48,7 +48,7 @@ use super::declared::{
 };
 use super::members::shortened;
 use super::script::{GenericSignature, Lowerer, Step, Stop};
-use super::spreads::{Callee, Packing};
+use super::spreads::{Callee, GenericDefaults, Packing};
 use super::structures::SignaturePredicate;
 use super::types::TypeLimit;
 use super::validate::MethodKey;
@@ -566,7 +566,12 @@ impl<'l> Lowerer<'l, '_> {
         if callee.type_parameters == 0 {
             self.refuse_type_arguments(node)?;
         }
-        let args = self.bind_arguments(node, callee.params, facts, None)?;
+        let generic_defaults = if callee.type_parameters > 0 {
+            GenericDefaults::Spliced
+        } else {
+            GenericDefaults::Refused
+        };
+        let args = self.bind_arguments(node, callee.params, facts, None, generic_defaults)?;
         let signature = self.resolved_signature(node);
         let type_args = match callee.type_parameters {
             0 => Vec::new(),
@@ -587,6 +592,25 @@ impl<'l> Lowerer<'l, '_> {
                 callee.type_parameters,
                 type_predicate.is_some(),
             ));
+        if callee.type_parameters > 0 {
+            // By position: the declared slot of each `[]` default that
+            // names a type parameter.
+            let slots: Vec<Option<Type>> = callee
+                .params
+                .iter()
+                .map(|param| {
+                    (param.default == Some(DefaultValue::EmptyArray)
+                        && super::interfaces::names_type_parameter(&param.ty))
+                    .then(|| param.ty.clone())
+                })
+                .collect();
+            if slots.iter().any(Option::is_some) {
+                self.externals
+                    .generic_defaults
+                    .entry(callee.mangled.clone())
+                    .or_insert(slots);
+            }
+        }
         if callee.type_parameters == 0 {
             let call = TypedExprKind::Call {
                 mangled: callee.mangled.clone(),
@@ -752,7 +776,13 @@ impl<'l> Lowerer<'l, '_> {
         }
         let (receiver, _) = self.lower_receiver(receiver)?;
         let facts = self.parameter_facts(&method.sig.params);
-        let args = self.bind_arguments(node, &method.sig.params, &facts, None)?;
+        let args = self.bind_arguments(
+            node,
+            &method.sig.params,
+            &facts,
+            None,
+            GenericDefaults::Refused,
+        )?;
         let signature = self.resolved_signature(node);
         let type_args = self.method_type_arguments(node, method, signature)?;
         let ty = self.recorded_type(node)?;
@@ -937,7 +967,8 @@ impl<'l> Lowerer<'l, '_> {
             // An intrinsic's parameters are the contract's, one or two.
             Intrinsic::Assert | Intrinsic::JsonParse | Intrinsic::BigIntFromString => {
                 let params = intrinsic.params();
-                self.bind_arguments(node, &params, &ParameterFacts::of(&params), None)?
+                let facts = ParameterFacts::of(&params);
+                self.bind_arguments(node, &params, &facts, None, GenericDefaults::Refused)?
             }
             Intrinsic::JsonStringify => {
                 // The written arguments, as the back end reads them
@@ -1257,6 +1288,7 @@ impl<'l> Lowerer<'l, '_> {
         params: &[Param],
         facts: &ParameterFacts,
         held: Option<&HeldArguments<'_>>,
+        generic_defaults: GenericDefaults,
     ) -> Step<Vec<ExprId>> {
         let fixed = facts.fixed;
         // The signature the call resolved to, whose types are the
@@ -1271,6 +1303,7 @@ impl<'l> Lowerer<'l, '_> {
             RestParameter::Packed | RestParameter::Tuple => {
                 self.rest_packing(node, signature, fixed)?
             }
+            RestParameter::Generic => self.generic_rest_packing(node, signature, fixed)?,
             RestParameter::Unpacked => {
                 let construct = format!(
                     "a call that packs its arguments into `{}`",
@@ -1284,6 +1317,7 @@ impl<'l> Lowerer<'l, '_> {
             facts,
             packing,
             signature,
+            generic_defaults,
         };
         self.bind_packing(node, &callee, held.map(|held| held.temps))
     }
@@ -1304,6 +1338,17 @@ impl<'l> Lowerer<'l, '_> {
         let arguments = self.call_arguments(node);
         let (params, facts, packing) = (callee.params, callee.facts, &callee.packing);
         let fixed = facts.fixed;
+        // A defence: TypeScript passes a rest parameter of a type
+        // parameter's type the call does not instantiate only the spread of
+        // a value of that type (TS2345): one spread, past the fixed
+        // arguments, of an operand of the rest parameter's own type
+        // (INT-050's review, round 10: under a directive, anything else).
+        if let Packing::Generic(rest) = packing
+            && !self.spreads_the_rest_alone(node, callee.signature, fixed)
+        {
+            let construct = format!("a call that packs its arguments into `{rest}`");
+            return Err(self.refuse(node, &construct));
+        }
         if let Some(first) = arguments.iter().position(|argument| {
             argument
                 .written()
@@ -1358,12 +1403,17 @@ impl<'l> Lowerer<'l, '_> {
             .take(fixed)
             .skip(args.len());
         for (param, undefined_when_omitted) in omitted {
-            let (kind, ty) = self.default_argument(node, param, *undefined_when_omitted)?;
+            let (kind, ty) = self.default_argument(
+                node,
+                param,
+                *undefined_when_omitted,
+                callee.generic_defaults,
+            )?;
             args.push(self.push_spliced(node, kind, ty)?);
         }
         let rest: Vec<ExprId> = args.iter().skip(fixed).copied().collect();
         match packing.clone() {
-            Packing::None => {}
+            Packing::None | Packing::Generic(_) => {}
             Packing::Array(element) => {
                 // The array keeps its element type beside its own.
                 args.truncate(fixed);
@@ -1432,9 +1482,11 @@ impl<'l> Lowerer<'l, '_> {
                 }
             }
             // A rest parameter of a type parameter's type (`(...xs: T) =>
-            // number`), whose arguments are what the call's type argument
-            // says: INT-050's (D-327), as a function's own rest parameter
-            // of that type is.
+            // number`) takes what the call instantiates it with.
+            RestParameter::Generic => {
+                let signature = self.resolved_signature(node);
+                self.generic_rest_packing(node, signature, facts.fixed)?
+            }
             RestParameter::Unpacked => {
                 let rest = declared
                     .last()
@@ -1449,6 +1501,7 @@ impl<'l> Lowerer<'l, '_> {
             facts: &facts,
             packing,
             signature: self.resolved_signature(node),
+            generic_defaults: GenericDefaults::Refused,
         };
         self.bind_packing(node, &callee, held)
     }
@@ -1494,18 +1547,133 @@ impl<'l> Lowerer<'l, '_> {
         signature: Option<SignatureId>,
         index: usize,
     ) -> Step<Packing> {
+        let rest = self.rest_parameter_type(node, signature, index)?;
+        match rest_packing_of(&rest) {
+            Some(packing) => Ok(packing),
+            None => Err(self.refuse_kind(node)),
+        }
+    }
+
+    /// Whether the call `node` writes, past its `fixed` arguments, one
+    /// argument, the spread of a value of the type the checker gives the
+    /// rest parameter, the parameter `fixed` of `signature`.
+    fn spreads_the_rest_alone(
+        &mut self,
+        node: Node,
+        signature: Option<SignatureId>,
+        fixed: usize,
+    ) -> bool {
+        let ast = self.ast;
+        let arguments: Vec<Node> = node.arguments(ast).iter().collect();
+        let (Some(spread), true) = (
+            arguments.get(fixed),
+            arguments.len() == fixed.saturating_add(1),
+        ) else {
+            return false;
+        };
+        if spread.kind(ast) != SyntaxKind::SpreadElement {
+            return false;
+        }
+        let Some(parameter) = signature
+            .and_then(|signature| self.checker.sig(signature).parameters.get(fixed).copied())
+        else {
+            return false;
+        };
+        let rest = self.checker.get_type_of_symbol(parameter);
+        let operand = super::expressions::skip_parentheses(ast, spread.expression(ast));
+        self.checker
+            .typed_facts()
+            .expression(operand)
+            .is_some_and(|facts| facts.ty == rest)
+    }
+
+    /// What the rest parameter of a type parameter's type, the parameter
+    /// `index` of `signature`, takes at the call `node`: what the type
+    /// the call instantiates it with holds ([`Self::rest_packing`]), an
+    /// array's elements or a tuple; where the call does not instantiate
+    /// it (in its scope), the value of that type ([`Packing::Generic`]).
+    fn generic_rest_packing(
+        &mut self,
+        node: Node,
+        signature: Option<SignatureId>,
+        index: usize,
+    ) -> Step<Packing> {
+        let rest = self.rest_parameter_type(node, signature, index)?;
+        // A defence: a generic function packed into a rest parameter whose
+        // bound holds a function type is called through the bound with no
+        // type arguments (INT-050's review, round 10; the rule's
+        // `through_bounds` reads a type argument that is a generic function
+        // type, not one that holds one).
+        // (Fail-safe: any part that may hold one, a named type's too,
+        // `generic_values`' `may_hold_generic`, review round 12. Not of a
+        // call in `T`'s scope, which passes the copy of a value of `T`
+        // itself, whose own call's check guards what it holds, round 13.)
+        if !is_generic_rest(&rest)
+            && self.may_hold_generic(&rest)
+            && self.declared_rest_bound_holds_a_function(signature, index)?
+        {
+            let construct = format!(
+                "a value of the type `{rest}`, which may hold a generic function, packed into a rest parameter whose bound holds a function type"
+            );
+            return Err(self.refuse(node, &construct));
+        }
+        match rest_packing_of(&rest) {
+            Some(packing) => Ok(packing),
+            None if is_generic_rest(&rest) => Ok(Packing::Generic(rest)),
+            None => {
+                let construct = format!("a call that packs its arguments into `{rest}`");
+                Err(self.refuse(node, &construct))
+            }
+        }
+    }
+
+    /// Whether the bound of the type parameter that the rest parameter, the
+    /// parameter `index` of `signature`'s declaration, is of may hold a
+    /// function (its lowering is no plain data; one past the limits or of
+    /// no lowering counts as holding one).
+    fn declared_rest_bound_holds_a_function(
+        &mut self,
+        signature: Option<SignatureId>,
+        index: usize,
+    ) -> Step<bool> {
+        let Some(signature) = signature else {
+            return Ok(true);
+        };
+        let target = self.checker.sig(signature).target;
+        let declared = if target.is_nil() { signature } else { target };
+        let Some(parameter) = self.checker.sig(declared).parameters.get(index).copied() else {
+            return Ok(true);
+        };
+        let rest = self.checker.get_type_of_symbol(parameter);
+        let bound = self.checker.get_base_constraint_of_type(rest);
+        if bound.is_nil() {
+            return Ok(false);
+        }
+        // (Fail-safe: anything but plain data may hold a function, a named
+        // type's member too, `generic_values::is_plain_data`.)
+        Ok(match self.lower_type(bound) {
+            Ok(Some(lowered)) => !super::generic_values::is_plain_data(&lowered),
+            Ok(None) | Err(_) => true,
+        })
+    }
+
+    /// The checker's type of the parameter `index` of `signature`, the
+    /// signature the call `node` resolved to (or reads its held arguments
+    /// as), lowered; a defence: a call's signature has the parameters its
+    /// declaration renders.
+    fn rest_parameter_type(
+        &mut self,
+        node: Node,
+        signature: Option<SignatureId>,
+        index: usize,
+    ) -> Step<Type> {
         let parameter = signature
             .and_then(|signature| self.checker.sig(signature).parameters.get(index).copied());
-        // A defence: a call's signature has the parameters its
-        // declaration renders, the rest parameter an array or a tuple.
         let Some(parameter) = parameter else {
             return Err(self.refuse_kind(node));
         };
         let rest = self.checker.get_type_of_symbol(parameter);
-        match rest_packing_of(&self.lower_type_at(rest, node)?) {
-            Some(packing) => Ok(packing),
-            None => Err(self.refuse_kind(node)),
-        }
+        self.lower_type_at(rest, node)
     }
 
     /// The value an omitted argument of `param` has (upstream's
@@ -1520,6 +1688,7 @@ impl<'l> Lowerer<'l, '_> {
         node: Node,
         param: &Param,
         undefined_when_omitted: bool,
+        generic_defaults: GenericDefaults,
     ) -> Step<(TypedExprKind, Type)> {
         Ok(match &param.default {
             Some(DefaultValue::Number(number))
@@ -1538,7 +1707,7 @@ impl<'l> Lowerer<'l, '_> {
                 | DefaultValue::EmptyObject
                 | DefaultValue::GlobalConst(_)
                 | DefaultValue::EnumVariant { .. }),
-            ) => match self.declared_default(node, param, default)? {
+            ) => match self.declared_default(node, param, default, generic_defaults)? {
                 Some(spliced) => spliced,
                 None => {
                     let construct = format!(
@@ -1560,15 +1729,25 @@ impl<'l> Lowerer<'l, '_> {
     /// member of an enum, at the parameter's enum type, or the constant of
     /// the global scope that the default names, at its declared type.
     /// `None` where the declaration's default does not fit its parameter
-    /// (upstream checks it where it builds the declaration), or names a
-    /// type parameter, which no caller's tree names (INT-050, D-327).
+    /// (upstream checks it where it builds the declaration). Of a generic
+    /// function's parameter whose type names its type parameters (`xs:
+    /// T[] = []`), the value is of that declared slot, as upstream's
+    /// `fill_omitted_defaults` writes it and as a generic call packs its
+    /// rest arguments into the declared elements: the back end holds it as
+    /// the callee's slot holds it (INT-050).
     fn declared_default(
         &mut self,
         node: Node,
         param: &Param,
         default: &DefaultValue,
+        generic_defaults: GenericDefaults,
     ) -> Step<Option<(TypedExprKind, Type)>> {
-        if super::interfaces::names_type_parameter(&param.ty) {
+        // (Only `[]` is spliced at a slot that names type parameters, as
+        // the generic call's rest arguments are packed; another default
+        // there stays refused.)
+        let spliced =
+            generic_defaults == GenericDefaults::Spliced && *default == DefaultValue::EmptyArray;
+        if !spliced && super::interfaces::names_type_parameter(&param.ty) {
             return Ok(None);
         }
         Ok(match default {
@@ -1723,6 +1902,36 @@ pub(super) fn rest_packing_of(ty: &Type) -> Option<Packing> {
         Type::Tuple(tuple) => Some(Packing::Tuple(tuple.clone())),
         _ => None,
     }
+}
+
+impl Lowerer<'_, '_> {
+    /// Whether a rest parameter of the checker's type `t`, lowered to
+    /// `lowered`, is one a call packs its arguments for: an array's or a
+    /// tuple's ([`rest_packing_of`]), or a generic one ([`is_generic_rest`])
+    /// only where TypeScript takes it as a rest parameter's
+    /// type (`checkParameter`: its reduced type assignable to `readonly
+    /// any[]`, TS2370; `...a: T` of a `T extends string` is the pin's
+    /// error, reached under a suppression directive only).
+    pub(super) fn is_rest_slot_of(&mut self, t: TypeId, lowered: &Type) -> bool {
+        if rest_packing_of(lowered).is_some() {
+            return true;
+        }
+        if !is_generic_rest(lowered) {
+            return false;
+        }
+        let reduced = self.checker.get_reduced_type(t);
+        let any_readonly_array = self.checker.any_readonly_array_type;
+        self.checker
+            .is_type_assignable_to(reduced, any_readonly_array)
+    }
+}
+
+/// Whether a rest parameter of the type `ty` is of a type built from a
+/// type parameter that is no array or tuple (`...xs: T`, `...xs: T & {
+/// tag?: 1 }`; `validate::is_generic_value`), which a call instantiates
+/// with an array or a tuple (INT-050).
+pub(super) fn is_generic_rest(ty: &Type) -> bool {
+    rest_packing_of(ty).is_none() && super::validate::is_generic_value(ty)
 }
 
 /// The parameters of a function type, as a declaration of them (none

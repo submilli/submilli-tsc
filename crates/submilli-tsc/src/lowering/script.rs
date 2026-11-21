@@ -835,9 +835,7 @@ impl Lowerer<'_, '_> {
                     let form = super::parameters::parameter_form(ast, parameter);
                     let rest = form == Some(super::parameters::Form::Rest);
                     let initialized = parameter.initializer(ast).is_some();
-                    if rest
-                        && (!last || initialized || super::calls::rest_packing_of(&ty).is_none())
-                    {
+                    if rest && (!last || initialized || !self.is_rest_slot_of(declared, &ty)) {
                         lowerable = false;
                     }
                     let omittable = form.is_some_and(super::parameters::Form::is_omittable);

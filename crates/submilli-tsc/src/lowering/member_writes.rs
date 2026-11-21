@@ -125,12 +125,12 @@ impl Lowerer<'_, '_> {
                 value,
             } => {
                 let ty = self.recorded_type(node)?;
-                let result = self.conditional_write(write, op, value, &ty, span)?;
+                let (result, ty) = self.conditional_write(write, op, value, &ty, span)?;
                 Ok((stmts, result, ty))
             }
             WriteKind::Coalesce { value } => {
                 let ty = self.recorded_type(node)?;
-                let result =
+                let (result, ty) =
                     self.conditional_write(write, BinOp::NullishCoalesce, value, &ty, span)?;
                 Ok((stmts, result, ty))
             }
@@ -241,7 +241,10 @@ impl Lowerer<'_, '_> {
     /// TypeScript's type `ty`, at the current level: the operator on the
     /// target's read and `Sequence { const #assigned_n = value; <the
     /// write>; } #assigned_n`, its operands a level below it, which writes
-    /// only where the operator evaluates its right operand.
+    /// only where the operator evaluates its right operand. Gives the node
+    /// and its type: a `??=` of a generic and a plain function at a union
+    /// of their types holds its operands as they are (`held_parts_type`,
+    /// I-247's kind, INT-050).
     fn conditional_write(
         &mut self,
         write: Write,
@@ -249,7 +252,7 @@ impl Lowerer<'_, '_> {
         value: Node,
         ty: &Type,
         span: Span,
-    ) -> Step<ExprId> {
+    ) -> Step<(ExprId, Type)> {
         let node = write.node;
         let (lhs, _) = self.lower_expression(write.target)?;
         self.enter(node)?;
@@ -264,11 +267,29 @@ impl Lowerer<'_, '_> {
         let rhs = self.push_expr(TypedExprKind::Sequence { stmts, result }, span, value_ty);
         self.leave();
         let rhs = rhs?;
-        let kind = match op {
-            BinOp::NullishCoalesce => TypedExprKind::NullishCoalesce { lhs, rhs },
-            op => TypedExprKind::Binary { op, lhs, rhs },
+        let (kind, ty) = match op {
+            BinOp::NullishCoalesce => {
+                let ty = self.held_parts_type(
+                    (node, value),
+                    ty.clone(),
+                    &[lhs, rhs],
+                    "the operator `??=`",
+                )?;
+                (TypedExprKind::NullishCoalesce { lhs, rhs }, ty)
+            }
+            // (`||=` and `&&=`, review round 8.)
+            op => {
+                let ty = self.held_parts_type(
+                    (node, value),
+                    ty.clone(),
+                    &[lhs, rhs],
+                    "a logical assignment",
+                )?;
+                (TypedExprKind::Binary { op, lhs, rhs }, ty)
+            }
         };
-        self.push_expr(kind, span, ty.clone())
+        let id = self.push_expr(kind, span, ty.clone())?;
+        Ok((id, ty))
     }
 
     /// The statements and the value of the sequence that writes the right

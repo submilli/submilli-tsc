@@ -515,27 +515,97 @@ fn a_rest_parameter_through_an_alias_packs_its_array() {
 }
 
 #[test]
-fn a_rest_parameter_of_a_type_parameters_type_is_refused_for_its_owner() {
-    // It holds what the call's type argument says: INT-038's.
-    for (source, at) in [
-        (
-            "function f<T extends number[]>(...xs: T): number {\n  return xs.length;\n}\nfunction main(): number {\n  return f(1, 2);\n}\n",
-            "...xs: T",
-        ),
-        (
-            "function f<T extends [number]>(): number {\n  const g = (...xs: T): number => 1;\n  return 1;\n}\nfunction main(): number {\n  return f();\n}\n",
-            "...xs: T",
-        ),
-    ] {
-        assert_eq!(
-            located(source),
-            [(
-                at.to_string(),
-                not_lowered("a rest parameter of the type `T`")
-            )],
-            "{source}"
-        );
-    }
+fn a_rest_parameter_of_a_type_parameters_type_holds_what_the_call_instantiates_it_with() {
+    // INT-050: the parameter keeps its type, `T`; a call packs the tuple
+    // of its written arguments where TypeScript infers or the call writes a
+    // tuple, the array of them where an array, and a spread of a value of
+    // `T` where the call is in `T`'s scope (a copy, as JavaScript packs
+    // it); a function type of such a rest parameter is one of `T`.
+    let source = "function f<T extends unknown[]>(...xs: T): number {\n  return xs.length;\n}\nfunction g<T extends number[]>(n: number, ...xs: T): number {\n  const h = (...ys: T): number => ys.length;\n  return h(...xs) + n;\n}\nfunction main(a: number[]): number {\n  return f(1, \"a\") + f() + f<[string]>(\"b\") + g(1, ...a) + g(2, 3, 4);\n}\n";
+    let t = lowered(source);
+    let f = t
+        .functions
+        .iter()
+        .find(|function| function.mangled_name.as_str().ends_with("#f"))
+        .unwrap();
+    assert!(
+        matches!(f.params.as_slice(), [param] if param.rest && param.ty == Type::TypeVar("T".to_string())),
+        "{:?}",
+        f.params
+    );
+    assert_eq!(
+        calls(&t, "f"),
+        ["f<>(<1, \"a\">)", "f<>(<>)", "f<>(<\"b\">)"]
+    );
+    assert_eq!(calls(&t, "g"), ["g<>(1, [...a])", "g<>(2, <3, 4>)"]);
+    // (The spread of a value of `T` is collected by `Array.from`, as any
+    // iterable that is no array or tuple is, `literals`.)
+    let h = calls(&t, "h");
+    assert!(
+        matches!(h.as_slice(), [call] if call.starts_with("h([...Array.") && call.contains("(xs, undefined)])")),
+        "{h:?}"
+    );
+    let packed: Vec<Type> = expressions(&t)
+        .filter(|expression| matches!(&expression.kind, TypedExprKind::ArrayLiteral { elements, .. } if elements.len() == 1 && matches!(elements[0], TypedArrayElement::Spread(_))))
+        .map(|expression| expression.ty.clone())
+        .collect();
+    assert!(
+        packed.contains(&Type::TypeVar("T".to_string())),
+        "{packed:?}"
+    );
+}
+
+/// Every expression of `t`.
+fn expressions(t: &TypedAst) -> impl Iterator<Item = &submilli_front_end::typed_ast::TypedExpr> {
+    (0..t.exprs_len()).map(|index| t.try_expr(ExprId(u32::try_from(index).unwrap())).unwrap())
+}
+
+#[test]
+fn a_call_through_a_function_type_of_a_rest_parameter_of_t() {
+    // INT-050: a function type of such a rest parameter has it last, of
+    // `T`; a call through it spreads a value of `T`; a generic function
+    // value of one is called at the call's type arguments, its written
+    // arguments packed into the tuple of them.
+    let source = "function call<T extends unknown[]>(f: (...args: T) => number, ...args: T): number {\n  return f(...args);\n}\nfunction main(): number {\n  const g: <T extends unknown[]>(...a: T) => number = (...a) => a.length;\n  return call((...xs: [number]): number => xs[0], 1) + g(1, \"x\");\n}\n";
+    let t = lowered(source);
+    let call = t
+        .functions
+        .iter()
+        .find(|function| function.mangled_name.as_str().ends_with("#call"))
+        .unwrap();
+    assert!(
+        matches!(&call.params[0].ty, Type::Function { params, has_rest: true, .. } if params.last() == Some(&Type::TypeVar("T".to_string()))),
+        "{:?}",
+        call.params
+    );
+    let tuples = expressions(&t)
+        .filter(|expression| matches!(&expression.kind, TypedExprKind::TupleLiteral { elements, .. } if elements.len() == 2))
+        .count();
+    assert_eq!(tuples, 1);
+}
+
+#[test]
+fn a_call_that_writes_arguments_for_an_uninstantiated_rest_of_t_is_the_pins_error() {
+    // TypeScript passes a rest parameter of `T` that the call does not
+    // instantiate only a spread of a value of `T` (TS2345): the pin's
+    // error covers the call (INT-026), and the lowering adds nothing.
+    let source = "function g<T extends [number, number]>(f: (...args: T) => number): number {\n  return f(1, 2);\n}\n";
+    let (_, diagnostics) = typecheck_to_typed_ast(source, FileId(4));
+    let messages: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        ["Argument of type '[1, 2]' is not assignable to parameter of type 'T'."],
+        "{diagnostics:#?}"
+    );
+    // Hidden by a directive, the call is refused (a defence).
+    let source = "function g<T extends [number, number]>(f: (...args: T) => number): number {\n  // @ts-ignore\n  return f(1, 2);\n}\n";
+    assert_eq!(
+        located(source),
+        [(
+            "f(1, 2)".to_string(),
+            not_lowered("a call that packs its arguments into `T`")
+        )]
+    );
 }
 
 // ---------------------------------------------------------------------
@@ -802,4 +872,69 @@ fn many_spread_arguments_lower_in_linear_work() {
         large < small * 10 + std::time::Duration::from_millis(200),
         "{small:?} -> {large:?}"
     );
+}
+
+#[test]
+fn a_generic_function_packed_into_a_rest_whose_bound_holds_a_function_is_refused() {
+    // INT-050's review, round 10: the callee calls the element through the
+    // bound with no type arguments; a bound of plain data takes it
+    // (`tests/lowering/468_*`).
+    let header = "function load<T>(key: string): T | undefined {\n  return undefined;\n}\ntype P = (key: string) => number | undefined;\n";
+    for (decl, call) in [
+        (
+            "function first<T extends [P]>(...a: T): number {\n  return a[0](\"n\") ?? -1;\n}\n",
+            "first(load)",
+        ),
+        (
+            "function first<T extends P[]>(...a: T): number {\n  return a.length;\n}\n",
+            "first(load)",
+        ),
+        (
+            "function first<T extends P[]>(...a: T): number {\n  return a.length;\n}\n",
+            "first<[typeof load]>(load)",
+        ),
+    ] {
+        let source = format!("{header}{decl}function main(): number {{\n  return {call};\n}}\n");
+        let found = located(&source);
+        assert!(
+            matches!(found.as_slice(), [(at, message)] if at == call && message.contains("packed into a rest parameter whose bound holds a function type")),
+            "{source}\n{found:#?}"
+        );
+    }
+    let source = format!(
+        "{header}function count<T extends unknown[]>(...a: T): number {{\n  return a.length;\n}}\nfunction main(): number {{\n  return count(load, 1);\n}}\n"
+    );
+    lowered(&source);
+    // In `T`'s scope, the copy of a value of `T` (review round 13).
+    lowered(&format!(
+        "{header}function run<T extends P[]>(f: (...a: T) => number, ...xs: T): number {{\n  return f(...xs);\n}}\nfunction twice<T extends P[]>(...xs: T): number {{\n  const f = (...a: T): number => a.length;\n  return f(...xs);\n}}\n"
+    ));
+}
+
+#[test]
+fn a_rest_of_t_in_its_scope_takes_the_spread_of_a_value_of_t_alone() {
+    // INT-050's review, round 10: under a directive, a spread with more
+    // arguments, or of another array, is no `T`: refused.
+    // A tuple's spread at a fixed position before it (review round 11).
+    let source = "function f<T extends unknown[]>(a: number, ...r: T): number {\n  return a + r.length;\n}\nfunction g<T extends unknown[]>(...xs: T): number {\n  const pair: [number] = [2];\n  return f(...pair, ...xs);\n}\n";
+    assert_eq!(
+        located(source),
+        [(
+            "f(...pair, ...xs)".to_string(),
+            not_lowered("a call that packs its arguments into `T`")
+        )]
+    );
+    for call in ["f(...xs, 1, 2)", "f(1, ...xs)", "f(...zs)"] {
+        let source = format!(
+            "function outer<T extends [number]>(...xs: T): number {{\n  const zs: number[] = [1, 2];\n  const f = (...ys: T): number => ys.length;\n  // @ts-ignore\n  return {call};\n}}\n"
+        );
+        assert_eq!(
+            located(&source),
+            [(
+                call.to_string(),
+                not_lowered("a call that packs its arguments into `T`")
+            )],
+            "{source}"
+        );
+    }
 }

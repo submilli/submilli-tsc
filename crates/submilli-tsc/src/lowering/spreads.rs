@@ -56,6 +56,12 @@ pub(super) enum Packing {
     /// The tuple a rest parameter of a tuple's type holds: the written
     /// arguments a tuple of their positions' element types.
     Tuple(TupleType),
+    /// The value of a type parameter's type (`T`), which a rest parameter
+    /// of that type takes where the call does not instantiate it (a call
+    /// in `T`'s scope, through a function type of the rest parameter `T`):
+    /// TypeScript accepts only the spread of a value of that type there,
+    /// which the call passes as a copy, as JavaScript packs it (INT-050).
+    Generic(Type),
 }
 
 impl Packing {
@@ -69,7 +75,7 @@ impl Packing {
     fn rest_arity(&self) -> (usize, Option<usize>) {
         match self {
             Packing::None => (0, Some(0)),
-            Packing::Array(_) => (0, None),
+            Packing::Array(_) | Packing::Generic(_) => (0, None),
             Packing::Tuple(tuple) => (tuple.required_len(), Some(tuple.elements.len())),
         }
     }
@@ -84,6 +90,7 @@ impl Packing {
                 Some((element.clone(), Type::Array(Box::new(element.clone()))))
             }
             Packing::Tuple(tuple) => Some((Type::Unknown, Type::Tuple(tuple.clone()))),
+            Packing::Generic(ty) => Some((Type::Unknown, ty.clone())),
         }
     }
 }
@@ -107,6 +114,19 @@ pub(super) struct Callee<'c> {
     pub(super) facts: &'c ParameterFacts,
     pub(super) packing: Packing,
     pub(super) signature: Option<SignatureId>,
+    pub(super) generic_defaults: GenericDefaults,
+}
+
+/// What a call that leaves out an argument of a default `[]` whose slot
+/// names the callee's type parameters (`xs: T[] = []`) does with it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum GenericDefaults {
+    /// Splices `[]` of that declared slot (a generic function or a generic
+    /// class's constructor of a package, `GenericCall`, INT-050).
+    Spliced,
+    /// Refuses the call (a method, whose calls pass no such slot's type
+    /// arguments as a function's do).
+    Refused,
 }
 
 /// How many arguments TypeScript reads a spread's value as
@@ -381,6 +401,14 @@ impl<'l> Lowerer<'l, '_> {
             let declared = self.parameter_at(node, callee.signature, position, &param.ty)?;
             let slot = ObjectField::widen_optional(param.is_omittable(), declared);
             args.push(self.spread_read(node, collected, position, slot)?);
+        }
+        // A spread at a fixed position before a rest parameter of a type
+        // parameter's type the call does not instantiate (`f(...pair,
+        // ...xs)`): the tail of `T` has no form of the contract's (I-250,
+        // INT-050's review, round 11).
+        if let Packing::Generic(rest) = &callee.packing {
+            let construct = format!("a call that packs its arguments into `{rest}`");
+            return Err(self.refuse(node, &construct));
         }
         if callee.packing.has_rest() {
             let packing = match callee.signature {

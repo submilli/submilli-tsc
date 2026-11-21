@@ -14,6 +14,7 @@ use submilli_front_end::{ExprId, Span, Type, UnOp};
 
 use super::dispatch::Temporary;
 use super::expressions::skip_parentheses;
+use super::held_generics::{HeldGenerics, held_generics};
 use super::script::{Lowerer, Step};
 use crate::prelude::{Node, SyntaxKind, TypeFacts};
 use crate::sources::literal_text;
@@ -82,7 +83,132 @@ impl Lowerer<'_, '_> {
             return Err(super::script::Stop::Refused);
         };
         let ty = self.recorded_type(node)?;
+        let ty = self.held_parts_type((node, node), ty, &[then_, else_], "a conditional")?;
         Ok((TypedExprKind::Ternary { cond, then_, else_ }, ty))
+    }
+
+    /// The type of the expression `node`, a conditional or a `??`, that
+    /// holds its parts `parts` (the branches, the operands) as they are:
+    /// the checker's type of it, `recorded`; or, where that one holds a
+    /// generic function type of a part as a plain one (TypeScript's union
+    /// of the parts reduces a generic function to a plain one it is a
+    /// subtype of, `c ? g : h` and `m ?? h` of a generic `g`, I-247), the
+    /// contextual type the parts were each taken at and the value flows
+    /// to (`slot_type` of `context`: the expression itself, or a `??=`'s
+    /// right operand, whose contextual type is its target's), where it
+    /// holds them (the union `typeof g | typeof h`). A defence, `what`
+    /// naming the expression: a part is lowered at the contextual type, so
+    /// one of them holds it.
+    pub(super) fn held_parts_type(
+        &mut self,
+        (node, context): (Node, Node),
+        recorded: Type,
+        parts: &[ExprId],
+        what: &str,
+    ) -> Step<Type> {
+        let mut held = Vec::with_capacity(parts.len());
+        for part in parts {
+            held.push(self.expression_type(*part)?);
+        }
+        // Only a part whose type holds a generic function type can be held
+        // otherwise than the checker's type says.
+        let generic =
+            |ty: &Type| submilli_front_end::type_size::any_node(ty, &Type::is_generic_function);
+        if !held.iter().any(generic) {
+            return Ok(recorded);
+        }
+        let holds = |slot: &Type| {
+            held.iter()
+                .all(|part| held_generics(part, slot) == HeldGenerics::Converted)
+        };
+        if holds(&recorded) {
+            return Ok(recorded);
+        }
+        // Only where no reference the checker narrows by the value takes
+        // it: a variable, a property or a `??=` target the value is
+        // assigned to reads as the checker's reduced type, a plain function
+        // type a generic function would run at with no type arguments
+        // (INT-050's review, round 4). Fail-safe (D-339): at any other flow,
+        // refused (INT-047, which converts such a value).
+        let contextual = crate::generic_conversions::slot_type(self.checker, self.ast, context);
+        if self.flows_to_declared_slot(node, false)
+            && let Some(contextual) = contextual
+            && let Ok(Some(slot)) = self.lower_type(contextual)
+            && holds(&slot)
+        {
+            return Ok(slot);
+        }
+        let construct = format!("{what} of the type `{recorded}`");
+        Err(self.refuse(node, &construct))
+    }
+
+    /// Whether the value of the expression `node` flows only to a slot no
+    /// reference narrows by it, held at that declared slot: an argument of
+    /// a call or a `new`, a value returned from a function whose return
+    /// type is written (a `return`, an arrow's expression body; an inferred
+    /// one is the checker's reduced type), or an element of an array literal
+    /// that so flows itself, through parentheses and the branches of a
+    /// conditional. Of an array literal (`array`), also the initializer of
+    /// a variable of a written type and the value of an `=` a statement
+    /// discards: a reference
+    /// narrows by an array to the declared member the checker relates it
+    /// to, which `literals` holds it at. Anywhere else (an object literal's
+    /// property, which keeps the checker's field type; a variable or a
+    /// property a function value is assigned to, which reads as the reduced
+    /// plain type) it is not (INT-050's review, rounds 4 to 6, D-344).
+    pub(super) fn flows_to_declared_slot(&mut self, node: Node, array: bool) -> bool {
+        let ast = self.ast;
+        let mut at = node;
+        let mut array = array;
+        loop {
+            let parent = at.parent(ast);
+            match parent.kind(ast) {
+                SyntaxKind::ParenthesizedExpression => at = parent,
+                SyntaxKind::ConditionalExpression if parent.condition(ast) != at => at = parent,
+                // (The literal is held at its own contextual member.)
+                SyntaxKind::ArrayLiteralExpression => {
+                    at = parent;
+                    array = true;
+                }
+                // An argument of a callee of one signature: a union's
+                // (the call's union signature, which no member's own
+                // parameter is) is not (review round 8).
+                SyntaxKind::CallExpression | SyntaxKind::NewExpression => {
+                    return parent.arguments(ast).iter().any(|argument| argument == at)
+                        && !self.reaches_union_member_slot(at);
+                }
+                SyntaxKind::ReturnStatement => {
+                    let function = crate::ast::get_containing_function(ast, parent);
+                    return function.is_some() && function.type_(ast).is_some();
+                }
+                // An arrow's expression body, of a written return type.
+                SyntaxKind::ArrowFunction => {
+                    return parent.body(ast) == at && parent.type_(ast).is_some();
+                }
+                SyntaxKind::VariableDeclaration => {
+                    return array && parent.initializer(ast) == at && parent.type_(ast).is_some();
+                }
+                // An `=` whose value is discarded: the assignment is itself
+                // an expression of its right operand's checker type, which a
+                // read of it would take (review round 7).
+                SyntaxKind::BinaryExpression => {
+                    let mut holder = parent.parent(ast);
+                    while holder.kind(ast) == SyntaxKind::ParenthesizedExpression {
+                        holder = holder.parent(ast);
+                    }
+                    // (Of a variable: a property of a union's receiver
+                    // takes the union of its members' fields, review round
+                    // 8.)
+                    return array
+                        && parent.right(ast) == at
+                        && parent.operator_token(ast).kind(ast) == SyntaxKind::EqualsToken
+                        && holder.kind(ast) == SyntaxKind::ExpressionStatement
+                        && skip_parentheses(ast, parent.left(ast)).kind(ast)
+                            == SyntaxKind::Identifier;
+                }
+                _ => return false,
+            }
+        }
     }
 
     /// The left operand of `a && b`, `a || b` or `a ?? b`, when the
@@ -159,6 +285,7 @@ impl Lowerer<'_, '_> {
             return Err(super::script::Stop::Refused);
         };
         let ty = self.recorded_type(node)?;
+        let ty = self.held_parts_type((node, node), ty, &[lhs, rhs], "the operator `??`")?;
         Ok((TypedExprKind::NullishCoalesce { lhs, rhs }, ty))
     }
 

@@ -323,6 +323,92 @@ impl Lowerer<'_, '_> {
         })
     }
 
+    /// The type of the array literal `node` of no spread that holds its
+    /// elements `elements` as they are: `ty`, the checker's type of it
+    /// (converted where it holds a generic function type,
+    /// [`Self::converted_array_type`]); or, where that one holds a
+    /// generic function type of an element as a plain one (TypeScript's
+    /// union of the elements reduces a generic function to a plain one it
+    /// is a subtype of, `[g, h]` of a generic `g`, I-247), the contextual
+    /// type the elements were each taken at and the literal flows to
+    /// (`slot_type`), where it holds them (`(typeof g | typeof h)[]`). A
+    /// defence: an element is lowered at its contextual type, so one of
+    /// them holds it.
+    fn array_literal_type(
+        &mut self,
+        node: Node,
+        ty: Type,
+        elements: &[TypedArrayElement],
+    ) -> Step<Type> {
+        // Only an element whose type holds a generic function type can be
+        // held otherwise than the checker's type says (each element's type
+        // walked once); a spread's are its source's elements.
+        let mut held = Vec::with_capacity(elements.len());
+        let mut spread = false;
+        for element in elements {
+            let element_ty = self.expression_type(element.expr_id())?;
+            let element_ty = match element {
+                TypedArrayElement::Value(_) => element_ty,
+                TypedArrayElement::Spread(_) => {
+                    spread = true;
+                    match element_ty.peel() {
+                        Type::Array(inner) => (**inner).clone(),
+                        Type::Tuple(tuple) => Type::union(tuple.elements.clone()),
+                        _ => element_ty,
+                    }
+                }
+            };
+            held.push(holds_generic_function(&element_ty).then_some(element_ty));
+        }
+        let holds = |slot: &Type| holds_elements(slot, &held, spread);
+        if held.iter().all(Option::is_none) || holds(&ty) {
+            return Ok(ty);
+        }
+        // (Only where the literal flows to a declared slot no reference
+        // reads otherwise, `flows_to_declared_slot`: an object literal's
+        // property keeps the checker's field type, a closure of an inferred
+        // return type its reduced result; INT-050's review, rounds 5, 6.)
+        let contextual = crate::generic_conversions::slot_type(self.checker, self.ast, node)
+            .filter(|_| self.flows_to_declared_slot(node, true));
+        if let Some(contextual) = contextual {
+            // Of a union, its one array or tuple member that holds them and
+            // that the checker relates the literal to (`(typeof g | typeof
+            // h)[] | number`, `… | number[]`: `isTypeAssignableTo` of the
+            // literal's type).
+            let members = match &self.checker.ty(contextual).data {
+                crate::prelude::TypeData::Union(union) => {
+                    union.union_or_intersection.types.to_vec()
+                }
+                _ => vec![contextual],
+            };
+            let literal = self
+                .checker
+                .typed_facts()
+                .expression(node)
+                .map(|facts| facts.ty);
+            let mut fitting = Vec::new();
+            for member in members {
+                if let Some(literal) = literal
+                    && !self.checker.is_type_assignable_to(literal, member)
+                {
+                    continue;
+                }
+                if let Ok(Some(lowered)) = self.lower_type(member)
+                    && holds(&lowered)
+                {
+                    fitting.push(lowered);
+                }
+            }
+            // (The literal's own type, the array or the tuple: one of a
+            // readonly or an alias's slot is held there as it is.)
+            if let [fits] = fitting.as_slice() {
+                return Ok(fits.peel().clone());
+            }
+        }
+        let construct = format!("an array literal of type `{ty}`");
+        Err(self.refuse(node, &construct))
+    }
+
     /// The members of the object literal `node`, as written; a member of
     /// a kind no literal of the lowering holds is refused for its syntax.
     fn written_members(&mut self, node: Node) -> Step<Vec<Written>> {
@@ -752,6 +838,7 @@ impl Lowerer<'_, '_> {
             .iter()
             .any(|element| matches!(element, TypedArrayElement::Spread(_)));
         let ty = self.converted_array_type(ty, (&elements, written), has_spread)?;
+        let ty = self.array_literal_type(node, ty, &elements)?;
         let kind = match ty.peel() {
             Type::Array(element_ty) => TypedExprKind::ArrayLiteral {
                 elements,
@@ -984,4 +1071,32 @@ fn value_levels(
 /// Whether `ty` holds a function type of its own type parameters. Iterative.
 fn holds_generic_function(ty: &Type) -> bool {
     submilli_front_end::type_size::any_node(ty, &Type::is_generic_function)
+}
+
+/// Whether an array literal of the type `ty` holds elements of the types
+/// `held` as they are (`held_generics`): an array's each at its element
+/// type, a tuple's each at its position's (as many as it has, and no
+/// `spread` among them); an element
+/// of no type in `held` holds no generic function type. A type that is no
+/// array or tuple holds none.
+fn holds_elements(ty: &Type, held: &[Option<Type>], spread: bool) -> bool {
+    use super::held_generics::{HeldGenerics, held_generics};
+    let fits = |value: &Option<Type>, slot: &Type| {
+        value
+            .as_ref()
+            .is_none_or(|value| held_generics(value, slot) == HeldGenerics::Converted)
+    };
+    match ty.peel() {
+        Type::Array(element) => held.iter().all(|value| fits(value, element)),
+        // (With a spread, the elements' positions are the run's.)
+        Type::Tuple(tuple) => {
+            !spread
+                && held.len() == tuple.elements.len()
+                && held
+                    .iter()
+                    .zip(&tuple.elements)
+                    .all(|(value, slot)| fits(value, slot))
+        }
+        _ => false,
+    }
 }

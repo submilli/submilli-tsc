@@ -731,3 +731,28 @@ fn an_override_or_implementation_is_read_against_the_owners_own_members() {
         )]
     );
 }
+
+#[test]
+fn a_generic_function_at_a_bound_through_a_union_type_argument_is_rejected() {
+    // G1 through a bound where the type argument is a union with a member
+    // of a generic function type (INT-050's review, round 11): the value
+    // reaches the plain bound there too.
+    let header = "function load<T>(key: string): T | undefined {\n  return undefined;\n}\nfunction plain(key: string): number | undefined {\n  return 1;\n}\ntype P = (k: string) => number | undefined;\n";
+    for (decl, call) in [
+        (
+            "function call<F extends P>(f: F): number {\n  return f(\"s\") ?? -100;\n}\n",
+            "call<typeof load | typeof plain>(load)",
+        ),
+        (
+            "function call<F extends P | undefined>(f: F): number {\n  return f!(\"s\") ?? -100;\n}\n",
+            "call<typeof load | typeof plain>(load)",
+        ),
+    ] {
+        let source = format!("{header}{decl}function main(): number {{\n  return {call};\n}}\n");
+        let found = rejected(&source);
+        assert!(
+            matches!(found.as_slice(), [(at, message)] if at == "load" && message.contains("whose bound")),
+            "{source}\n{found:#?}"
+        );
+    }
+}

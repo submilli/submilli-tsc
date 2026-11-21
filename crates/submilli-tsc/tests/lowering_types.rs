@@ -798,23 +798,23 @@ fn a_type_parameters_refinement_and_what_stays_generic() {
     ] {
         assert_eq!(annotated(generics, annotation), expected, "{annotation}");
     }
-    // A rest parameter of a type parameter's type, and of a tuple that
-    // spreads one, have no form in the contract.
-    for (generics, annotation, text) in [
-        (
-            "<A extends unknown[]>",
-            "(...rest: A) => void",
-            "(...rest: A) => void",
+    // A rest parameter of a type parameter's type is that rest parameter,
+    // which a call instantiates with an array or a tuple (INT-050).
+    assert!(
+        matches!(
+            annotated("<A extends unknown[]>", "(...rest: A) => void"),
+            Type::Function { params, has_rest: true, optional: 0, .. }
+                if params == vec![var("A")]
         ),
-        (
-            "<A extends unknown[]>",
-            "(...rest: [number, ...A]) => void",
-            "(rest_0: number, ...rest: A) => void",
-        ),
-    ] {
-        let source = format!("function f{generics}(x: {annotation}): void {{}}\n");
-        assert_eq!(refused(&source), [no_type(text)], "{annotation}");
-    }
+        "(...rest: A) => void"
+    );
+    // A tuple that spreads one has no form in the contract.
+    let source = "function f<A extends unknown[]>(x: (...rest: [number, ...A]) => void): void {}\n";
+    assert_eq!(
+        refused(source),
+        [no_type("(rest_0: number, ...rest: A) => void")],
+        "{source}"
+    );
 }
 
 #[test]
