@@ -219,6 +219,13 @@ do not build mutants or report survivors. A missing test is found by
 reading the code and by writing adversarial programs that probe its
 edges; it is a finding only with the program the tests miss.
 
+Rust review's scope beside a behavior reviewer (the operator, D-346): the
+code (panic, unsafe, leak, stack overflow, unbounded work, an internal
+failure, the refactor boundary, ownership, clean code, tests of the code's
+own guards). A lowering's meaning (a wrong tree or result, a form left out)
+is the behavior review's: a rust reviewer that meets one reports it as
+minor, fixed if small or recorded with an owner, and it starts no round.
+
 The rust perspective has no round cap. Recurring findings mean the cause was not found: re-audit
 before the next round. After three full rounds on one issue, decide again
 (continue, split, redesign) and record the decision; then continue. Keep the

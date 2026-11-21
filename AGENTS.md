@@ -335,7 +335,17 @@ its second full round, a behavior finding starts no new full round:
   exception to "do not shrink acceptance" for such findings.
 
 The rust perspective has no cap: after a rust major, one more full round with
-a fresh `rust.md` reviewer. There is no mutation testing, by the
+a fresh `rust.md` reviewer. Where a behavior reviewer runs beside it (FND,
+PRF, INT, DIA), the rust review's scope is the code (the operator, D-346):
+panic, unsafe, leak, stack overflow, unbounded work, an internal failure
+(a tree the validator rejects, a program that publishes nothing), the
+refactor boundary, ownership, clean code and the tests of the code's own
+guards. Whether a lowering means what the program means (a wrong tree, a
+wrong result, a form left out) is the behavior review's; a rust reviewer
+that meets such a defect reports it as minor: it is fixed if small, or
+recorded in `docs/issues.md` with its program and an owner row, and starts
+no round. For a mechanical issue, where `rust.md` is the sole reviewer,
+behavior preservation stays its own and a changed result stays major. There is no mutation testing, by the
 implementer or a reviewer (the operator, D-307, superseding D-286): tests
 are positive and negative tests of behavior, and reviewers find missing
 tests and defects by reading the code and by writing adversarial programs

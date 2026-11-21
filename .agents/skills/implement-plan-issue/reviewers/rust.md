@@ -20,6 +20,17 @@ boundary", "No panic, no unsafe, no leak"), docs/refactor-rules.md,
 docs/clean-code.md, lints/README.md when it exists. Reference checkouts
 (read-only): {{REFS_DIR}}/typescript (Go source under tsc/internal).
 
+Scope (the operator, D-346): when you are not the sole reviewer, review the
+code, not the lowering's meaning. Your majors are a panic, unsafe, a leak, a
+stack overflow, unbounded work on source input, an internal failure (a tree
+the validator rejects, nothing published), a change outside the refactor
+boundary, a missing test of the code's own guards, and the boundary items
+below. Do not hunt for programs the lowering gets wrong (a wrong tree or
+result, an expression form left out): that is the behavior review's. If you
+meet one, report it as **minor** with its program; it starts no round. When
+you are the sole reviewer (a mechanical issue), behavior preservation stays
+yours, and a changed result is major.
+
 Check, in this order:
 0. Refactor boundary: every change is one of the six permitted kinds and its
    change-map row says which. A changed algorithm of retained behavior (a
