@@ -422,7 +422,18 @@ fn a_call_of_a_union_typed_value_with_a_generic_member_is_rejected_with_its_repa
             [(at.to_string(), message.to_string())],
             "{statement}"
         );
+        // The rule's error alone: it covers the call, and the lowering
+        // adds nothing (the tagged form below is held to the same).
+        assert_eq!(located(&program).len(), 1, "{statement}");
     }
+    // The same of a tagged template, the call of its tag (INT-045).
+    let program = format!(
+        "{header}function tag(u: (<T>(s: readonly string[], x: T) => T) | ((s: readonly string[], x: string) => number)): number {{\n  const r = u`a${{\"abc\"}}`;\n  return 0;\n}}\n"
+    );
+    let found = located(&program);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].0, "u`a${\"abc\"}`");
+    assert!(is_rule(&found[0].1), "{found:#?}");
     // The repair: choose the function in the call itself.
     repair_compiles(
         &format!(

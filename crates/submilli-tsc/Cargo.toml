@@ -12,7 +12,7 @@ submilli-tsc-program = { path = "../submilli-tsc-program" }
 submilli-tsc-checker = { path = "../submilli-tsc-checker" }
 # The runtime contract: upstream's crate at the contract pin, `CONTRACT_PIN`
 # of scripts/fetch-references.sh (D-224; the `contract` stage checks `rev`).
-submilli-front-end = { git = "https://github.com/submilli/submilli-runtime", rev = "fe70ef28c20a341da577d08be30e952ec3e44f22" }
+submilli-front-end = { git = "https://github.com/submilli/submilli-runtime", rev = "15a099b1506e7280bbe656ced1ea3b4b6170389f" }
 rustc-hash = "=2.1.2"
 indexmap = "=2.14.0"
 # global_scope: the runtime's declarations, embedded as serde JSON (INT-002).

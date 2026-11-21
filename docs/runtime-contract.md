@@ -8,12 +8,13 @@ docs/contract-divergences.md. Moving the pin to a newer upstream commit is
 its own change: re-survey, update this file and the `rev`s that
 `scripts/check-contract.py` holds to CONTRACT_PIN, and propose a row for
 anything that cannot follow upstream.
-PIN: fe70ef28 (upstream main, 2026-11-19, "Fix Wasm lowering for
-alternate TypeScript front ends (#440)"), upstream main at the start of
-INT-043 (D-308, D-309). Section 13 lists every contract change from b13b1727 to
+PIN: 15a099b1 (upstream main, 2026-11-20, "SUB-2417: Add TypedAst
+TemplateObject for tagged templates (#447)"), upstream main at the start of
+INT-045 (D-340, D-341). Section 13 lists every contract change from b13b1727 to
 aa40a204 and is the description of the API (§13.1); section 14 lists every
 change from aa40a204 to 3f7ba121, section 15 every change from 3f7ba121
-to 00c48549, and section 16 every change from 00c48549 to the pin. Sections 1 to 7 and 9 were
+to 00c48549, section 16 every change from 00c48549 to fe70ef28, and
+section 17 every change from fe70ef28 to the pin. Sections 1 to 7 and 9 were
 surveyed at b13b1727 (first at e983a4f3, re-surveyed at ecfff0c7 for
 INT-001, moved to 88625380 for INT-012 and to b13b1727 for INT-017, §10 to
 §12) and hold at the pin except where §13 and §14 say otherwise; their
@@ -21,16 +22,17 @@ citations of the contract's files are at b13b1727 (`git show
 b13b1727:<path>`), whose files aa40a204 moved to
 `crates/submilli-front-end/src/` (§13). Section 8 is history.
 -->
-# Submilli compiler/runtime contract (submilli-public, pin fe70ef28)
+# Submilli compiler/runtime contract (submilli-public, pin 15a099b1)
 
-Read-only survey. Repository: `~/git/submilli-public` at the pin `fe70ef28`
-(2026-11-19, "Fix Wasm lowering for alternate TypeScript front ends
-(#440)"). The original survey (2026-10-28) was at
+Read-only survey. Repository: `~/git/submilli-public` at the pin `15a099b1`
+(2026-11-20, "SUB-2417: Add TypedAst TemplateObject for tagged templates
+(#447)"). The original survey (2026-10-28) was at
 `e983a4f3`; sections 1 to 9 were re-surveyed at `ecfff0c7` on 2026-11-07
 for INT-001, moved to `88625380` on 2026-11-09 for INT-012 (§11.10), to
 `b13b1727` on 2026-11-13 for INT-017 (§12.9), their changes to `aa40a204`
 are §13 (INT-018), those to `3f7ba121` §14 (INT-029), those to `00c48549`
-§15 (INT-041), and those to the pin §16 (INT-043). Paths below are under `crates/interpreter/src/` unless
+§15 (INT-041), those to `fe70ef28` §16 (INT-043), and those to the pin
+§17 (INT-045). Paths below are under `crates/interpreter/src/` unless
 they name another crate; sections 1 to 7 cite lines at `b13b1727`.
 Signatures are abbreviated (`PD` = `PackageDeclaration`).
 
@@ -726,6 +728,17 @@ Codegen "never re-infers". The producer must supply all of the following.
   of `Object`'s `Member::ConstructSignature` on the value, which the run
   time constructs through the value's own constructor since `5014b100`
   (CD-015, SUB-2394, §16.2); the lowering writes it since INT-043 (D-309).
+- Tagged templates (CD-016, §17.1): `` tag`a${x}b` `` is the call node its
+  tag takes (each of the above), whose first argument is the site's
+  `TemplateObject { cooked, raw }` of the type `readonly string[]` and
+  whose other arguments are the substitutions, bound to the tag's
+  parameters as written arguments are. The lowering writes it since
+  INT-045 (D-341): one node a site (a dispatch holds it as an argument),
+  the cooked strings the template's values (`None` for a part with an
+  escape no string holds), the raw strings its source text with `\r\n`
+  and `\r` as `\n`, both as `literal_text` writes literal text; a value
+  of the type `TemplateStringsArray` (a generic tag's type argument) is
+  refused (EXT-001).
 - `delete` of an optional property (CD-009, §15.1): `DeleteField {
   receiver, name }` of `Type::Boolean`, the receiver the value as it is
   (never a view through a bound: codegen boxes it and calls
@@ -3142,3 +3155,65 @@ value of a union of constructor types as 16.2's `MethodCall` (CD-015
 `Implemented`), and each signature of a caller's overloaded method with
 its modifiers (`static`, the visibility: a base defect found by the
 review, round 1). No contract row is needed.
+
+## 17. Drift, fe70ef28 to 15a099b1 (surveyed 2026-11-21)
+
+`fe70ef28` is an ancestor of `15a099b1` (2026-11-20, upstream main at the
+start of INT-045, D-340): 4 commits, no merges, 55203c82 (SUB-2405, #444),
+7e3563dc (#443), 8502faea (#445) and 15a099b1 (SUB-2417, #447). Method as
+in §16: `git diff fe70ef28 15a099b1 -- crates/submilli-front-end`, one file
+(`typed_ast.rs`), 24 lines added, read whole; the engine's side read where
+the commits touch codegen, the run time, `capture`, the tree's height and
+the rules, and the commits' messages. The workspace version stays 0.6.4,
+`ARTIFACT_SCHEMA_VERSION` stays 22, and the `FrontEnd` trait, its requests
+and results and `PackageDeclaration` are unchanged.
+
+**17.1 `TypedExprKind::TemplateObject`** (15a099b1, SUB-2417, #447; CD-016,
+approved, D-320). `TemplateObject { cooked: Vec<Option<String>>, raw:
+Vec<String> }` (`typed_ast.rs:32-55`): the template object of one tagged
+template site, the first argument of the call node its tag takes, the
+substitutions after it. Its elements are `cooked` (`None` is `undefined`),
+its property `raw` the array of `raw` (each part's source text, escapes
+unprocessed, line terminators normalized to `\n`); both arrays frozen, a
+write throwing `TypeError`; `raw` non-enumerable, non-writable and
+non-configurable; `cooked.len() == raw.len()`, one more than the
+substitutions; the strings encoded as `String`'s (`literal_units`'s marker
+for a lone surrogate); `TypedExpr.ty` is `readonly string[]`. Every
+evaluation of one node gives the same object, and two nodes two objects:
+codegen gives each node a global that its first evaluation fills
+(`codegen/template_objects.rs`), the object a `$FrozenArray` whose stores
+are guarded (`emit_write_guard`) and whose host mutators check it
+(`runtime/array_storage.rs`, `FROZEN_ARRAY_WRITE`); `capture` and the
+tree's height take it as a leaf. The engine's own typechecker does not
+produce it, and its parser still takes no tagged template. The variant is
+unconditional: upstream built no Cargo feature of `submilli-front-end` for
+it (CD-016's alternative), so the gate of O-55's feature
+`tagged-templates` is this compiler's alone (PRF-001).
+
+**17.2 The engine's own front end** (7e3563dc, #443; 8502faea, #445). An
+import that combines a namespace and named specifiers
+(`ImportKind::NamespaceAndNamed`, `crates/interpreter/src/ast.rs`, the
+engine's AST, not the contract's), and a run-time check of a type guard
+whose body narrows its parameter only to `object` (`typechecker/infer/
+type_predicate.rs`). Both are the engine's parser and inference, which no
+tree of this compiler passes through: no change to the contract.
+
+**17.3 The declarations** (regenerated at the pin; 55203c82, SUB-2405).
+The prelude, the host packages and every standard-library package but
+`submilli:git` are byte-equal. `submilli:git`'s `Repository` changes its
+documentation only: each method's doc names the capability it needs
+(`git.open`, `git.read`, `git.write`; `DocComment.capabilities`, one entry
+each) and the class's and `open`'s summaries say what a denial reveals.
+No type, member or signature changes; the global scope's entries stay
+284.
+
+**17.4 Back end, the ledger** (D-190). The re-run of the parity crate at
+the pin: every script and caller case as before, the ledger unchanged (no
+entry fixed, none failing otherwise), no new failure.
+
+**Effect on this repository** (D-341). INT-045 moves the git dependency to
+the pin; the build needs no change (no match of the lowering's names
+every `TypedExprKind`). The lowering writes a tagged template
+as the call of its tag with 17.1's `TemplateObject` first (CD-016
+`Implemented`; `lowering/templates.rs`), and the validator holds its form
+and one node a site. No contract row is needed.

@@ -48,6 +48,7 @@ use super::calls::{HeldArguments, Method};
 use super::declared::{InterfaceMember, MemberKind};
 use super::members::{NotOneInterface, PropertyRead};
 use super::script::{Lowerer, Step};
+use super::templates::Argument;
 use crate::prelude::{Node, SignatureId, SignatureKind, TypeData, TypeFlags, TypeId};
 
 /// What a member is used for.
@@ -1143,7 +1144,7 @@ impl<'l> Lowerer<'l, '_> {
         let site = Site {
             node,
             left,
-            arguments: node.arguments(ast).iter().collect(),
+            arguments: self.call_arguments(node),
             used: Use::Call,
             ty,
             callee: callee_field,
@@ -1473,7 +1474,7 @@ impl<'l> Lowerer<'l, '_> {
     fn refuse_property_call(&mut self, node: Node, name: &str) -> super::script::Stop {
         let construct = format!(
             "a call of the property `{name}` of type `{}`",
-            self.recorded_text(node.expression(self.ast))
+            self.recorded_text(self.callee_of(node))
         );
         self.refuse(node, &construct)
     }
@@ -1829,21 +1830,24 @@ impl<'l> Lowerer<'l, '_> {
     /// argument's temporary and type.
     fn hold_arguments(
         &mut self,
-        arguments: &[Node],
+        arguments: &[Argument],
         stmts: &mut Vec<StmtId>,
     ) -> Step<Vec<Temporary>> {
         let mut held = Vec::with_capacity(arguments.len());
         for argument in arguments {
             // A spread's elements, iterated where JavaScript iterates them
             // (`spreads`): a copy of an array, so that an argument after it
-            // that writes the array writes none of the elements spread.
-            let (value, value_ty) =
-                if argument.kind(self.ast) == crate::prelude::SyntaxKind::SpreadElement {
-                    self.held_spread(*argument)?
-                } else {
-                    self.lower_expression(*argument)?
-                };
-            let argument_span = self.span(*argument)?;
+            // that writes the array writes none of the elements spread. A
+            // tagged template's template object is held as a written
+            // argument is: each group reads the one object of the site.
+            let spread = argument.written().filter(|written| {
+                written.kind(self.ast) == crate::prelude::SyntaxKind::SpreadElement
+            });
+            let (value, value_ty) = match spread {
+                Some(spread) => self.held_spread(spread)?,
+                None => self.lower_argument(*argument)?,
+            };
+            let argument_span = self.span(argument.node())?;
             let temp = self.temporary(ARGUMENT_TEMPORARY, argument_span);
             stmts.push(self.push_stmt(
                 TypedStmtKind::Const {
@@ -2440,7 +2444,7 @@ pub(super) const KEY_TEMPORARY: &str = "key";
 pub(super) struct Site {
     pub(super) node: Node,
     pub(super) left: Node,
-    pub(super) arguments: Vec<Node>,
+    pub(super) arguments: Vec<Argument>,
     pub(super) used: Use,
     pub(super) ty: Type,
     pub(super) callee: Option<Ident>,

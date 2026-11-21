@@ -55,6 +55,7 @@
 
 mod bindings;
 pub mod boundary;
+mod call_like;
 #[cfg(any(test, feature = "test-support"))]
 pub mod causes;
 pub mod command_line;

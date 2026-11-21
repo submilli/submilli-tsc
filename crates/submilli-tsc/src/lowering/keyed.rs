@@ -600,7 +600,7 @@ impl<'l> Lowerer<'l, '_> {
         let site = Site {
             node,
             left,
-            arguments: vec![key],
+            arguments: vec![super::templates::Argument::Written(key)],
             used: Use::Read,
             ty,
             callee: None,

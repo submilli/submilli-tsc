@@ -1,10 +1,9 @@
-//! The `arguments` object and tagged templates through the API (INT-045,
-//! D-319). In `submilli` mode the operator rejects the `arguments` object
-//! (O-59, row `arguments`): the lowering refuses each read of it and each
-//! type of it, with the repair, until PRF-001's rule reports the row's own
-//! diagnostic. A tagged template needs a node for its template object that
-//! the contract lacks (CD-016, proposed): the lowering refuses it for its
-//! syntax until the operator decides the row and its build is pinned.
+//! The `arguments` object through the API (INT-045, D-319). In `submilli`
+//! mode the operator rejects it (O-59, row `arguments`): the lowering
+//! refuses each read of it and each type of it, with the repair, until
+//! PRF-001's rule reports the row's own diagnostic. (Tagged templates,
+//! refused here until CD-016's node was pinned, are lowered since:
+//! `lowering_templates.rs`.)
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
@@ -17,11 +16,6 @@ const FILE: FileId = FileId(4);
 
 const ARGUMENTS_NOTE: &str = "Submilli rejects the `arguments` object (the operator's O-59, \
      row `arguments`): declare a rest parameter (`...args: T[]`) and read it instead";
-
-const TEMPLATE_NOTE: &str = "a tagged template passes its tag a template object (the strings, \
-     frozen, with their raw text), which the runtime's typed AST has no node for until the \
-     operator decides CD-016; call the tag with an array of the strings and the values \
-     instead (`tag([\"a\", \"b\"], x)`)";
 
 /// One diagnostic as a test reads it: the source text it is at, its
 /// message, and the texts of its notes.
@@ -72,10 +66,6 @@ fn refused(at: &str, construct: &str, note: &str) -> Located {
 
 fn arguments_at(at: &str) -> Located {
     refused(at, "the `arguments` object", ARGUMENTS_NOTE)
-}
-
-fn template_at(at: &str) -> Located {
-    refused(at, "a tagged template", TEMPLATE_NOTE)
 }
 
 fn error(at: &str, message: &str) -> Located {
@@ -242,91 +232,4 @@ fn a_name_arguments_that_is_no_arguments_object_lowers() {
         let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
         assert!(diagnostics.is_empty(), "{source}\n{diagnostics:#?}");
     }
-}
-
-#[test]
-fn a_tagged_template_is_refused_with_the_call_of_its_parts_as_the_repair() {
-    let source = "function tag(s: readonly string[], ...v: number[]): string {\n  return s.join(\"|\");\n}\nfunction main(): number {\n  return tag`a${1}b${2}c`.length;\n}\n";
-    assert_eq!(located(source), vec![template_at("tag`a${1}b${2}c`")]);
-    assert_eq!(helps(source), vec![vec![CLEAN.to_string()]]);
-    // Without substitutions, as a statement, at the top level, and with
-    // an invalid escape (whose cooked string is `undefined`, row
-    // `template-invalid-escape`).
-    for (source, at) in [
-        (
-            "function tag(s: readonly string[]): number {\n  return s.length;\n}\nfunction main(): number {\n  tag`a`;\n  return 0;\n}\n",
-            "tag`a`",
-        ),
-        (
-            "function tag(s: readonly string[], ...v: number[]): string {\n  return s.join(\"|\");\n}\nconst x = tag`a${1}b`;\nfunction main(): number {\n  return x.length;\n}\n",
-            "tag`a${1}b`",
-        ),
-        (
-            "function tag(s: readonly string[]): number {\n  return s.length;\n}\nfunction main(): number {\n  return tag`a\\unicode`;\n}\n",
-            "tag`a\\unicode`",
-        ),
-    ] {
-        assert_eq!(located(source), vec![template_at(at)], "{source}");
-    }
-    // One tagged template inside another: the outer one is refused, and
-    // the walk stops there.
-    let nested = "function tag(s: readonly string[], ...v: unknown[]): readonly string[] {\n  return s;\n}\nfunction main(): number {\n  return tag`a${tag`b`}c`.length;\n}\n";
-    assert_eq!(located(nested), vec![template_at("tag`a${tag`b`}c`")]);
-}
-
-#[test]
-fn a_tagged_template_is_refused_beside_the_errors_in_it() {
-    // An error in it, at a substitution, at the template, in the tag: the
-    // construct stays unlowerable once each is fixed.
-    for (source, first, message) in [
-        (
-            "function tag(s: readonly string[], v: number): string {\n  return s[0];\n}\nfunction main(): number {\n  return tag`a${\"x\"}`.length;\n}\n",
-            "\"x\"",
-            "Argument of type 'string' is not assignable to parameter of type 'number'.",
-        ),
-        (
-            "function tag(s: number): string {\n  return \"\";\n}\nfunction main(): number {\n  return tag`a`.length;\n}\n",
-            "`a`",
-            "Argument of type 'TemplateStringsArray' is not assignable to parameter of type 'number'.",
-        ),
-        (
-            "function main(): number {\n  return String.raw`a`.length;\n}\n",
-            "raw",
-            "Property 'raw' does not exist on type 'StringConstructor'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2015' or later.",
-        ),
-    ] {
-        let found = located(source);
-        assert_eq!(found.len(), 2, "{source}\n{found:#?}");
-        assert_eq!(found[0], error(first, message), "{source}");
-        assert_eq!(
-            found[1].message,
-            not_lowered("a tagged template"),
-            "{source}"
-        );
-        assert_eq!(found[1].notes, vec![TEMPLATE_NOTE.to_string()], "{source}");
-        assert_eq!(helps(source)[1], vec![WITH_ERRORS.to_string()], "{source}");
-    }
-}
-
-#[test]
-fn a_tagged_template_under_a_placeholder_is_reported_once() {
-    // The call of an unresolved name is a placeholder; its argument is
-    // walked for its refusals, an error in it or not.
-    let clean = "function tag(s: readonly string[], v: number): string {\n  return s[0];\n}\nfunction main(): number {\n  return nope(tag`a${1}`);\n}\n";
-    assert_eq!(
-        located(clean),
-        vec![
-            error("nope", "Cannot find name 'nope'."),
-            template_at("tag`a${1}`")
-        ]
-    );
-    let erroneous = "function tag(s: readonly string[], v: number): string {\n  return s[0];\n}\nfunction main(): number {\n  return nope(tag`a${nope2}`);\n}\n";
-    assert_eq!(
-        located(erroneous),
-        vec![
-            error("nope", "Cannot find name 'nope'."),
-            error("nope2", "Cannot find name 'nope2'."),
-            template_at("tag`a${nope2}`")
-        ]
-    );
 }

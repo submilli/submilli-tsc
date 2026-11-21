@@ -59,6 +59,15 @@ use crate::scanner_util::get_token_pos_of_node;
 use crate::sources::Files;
 use crate::syntax_tree::SyntaxTree;
 
+/// Whether `kind` is a call's that runs a function: a call or a tagged
+/// template.
+fn is_call(kind: SyntaxKind) -> bool {
+    matches!(
+        kind,
+        SyntaxKind::CallExpression | SyntaxKind::TaggedTemplateExpression
+    )
+}
+
 /// A cause of `docs/divergences.md` §7, by its row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Cause {

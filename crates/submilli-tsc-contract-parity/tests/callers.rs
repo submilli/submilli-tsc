@@ -347,7 +347,7 @@ fn shapes() -> contract::PackageDeclaration {
 
 /// The run tests over `@acme/shapes`: a name (the ledger's, as
 /// `callers/<name>`) and a script, which states JavaScript's result.
-const RUNS: [(&str, &str); 10] = [
+const RUNS: [(&str, &str); 11] = [
     (
         "a function at a callable interface",
         "// result: 8\nimport * as shapes from \"@acme/shapes\";\nfunction twice(n: number): number {\n  return n * 2;\n}\nconst c: shapes.Callable = twice;\nfunction main(): number {\n  return c(4);\n}\n",
@@ -385,6 +385,13 @@ const RUNS: [(&str, &str); 10] = [
         // INT-035 (CD-009): the property removed from the value.
         "a delete of a caller's optional property",
         "// result: 0\nimport * as shapes from \"@acme/shapes\";\nfunction clear(s: shapes.Settings): boolean {\n  return delete s.retries;\n}\nfunction main(): number {\n  const s: shapes.Settings = { retries: 3 };\n  if (!clear(s)) return 1;\n  if (\"retries\" in s || s.retries !== undefined) return 2;\n  s.retries = 1;\n  if (s.retries !== 1 || !(\"retries\" in s)) return 3;\n  return 0;\n}\n",
+    ),
+    (
+        // INT-045 (CD-016): a caller's interface's method as a tag, its
+        // rest parameter packing the template object and the
+        // substitution.
+        "a tagged template of a callers method",
+        "// result: 0\nimport * as shapes from \"@acme/shapes\";\nconst seen: string[] = [];\nconst lg: shapes.Logger = { log: (...rest: unknown[]): void => { seen.push(JSON.stringify(rest)); } };\nfunction main(): number {\n  lg.log`a${1}b`;\n  lg.log``;\n  if (seen.length !== 2) return 1;\n  if (seen[0] !== \"[[\\\"a\\\",\\\"b\\\"],1]\") return 2;\n  if (seen[1] !== \"[[\\\"\\\"]]\") return 3;\n  return 0;\n}\n",
     ),
     (
         "a host writer at a method interface",

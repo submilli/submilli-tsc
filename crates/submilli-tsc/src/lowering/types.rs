@@ -75,6 +75,10 @@ pub(super) enum Outside {
     /// It is or holds the type of the `arguments` object (`IArguments`),
     /// which `submilli` mode rejects (O-59, `refused`).
     ArgumentsObject,
+    /// It is or holds the type of a tagged template's strings
+    /// (`TemplateStringsArray`), which the contract has no type for
+    /// (CD-016, `templates`).
+    TemplateStrings,
 }
 
 /// Why the lowering of a type stopped.

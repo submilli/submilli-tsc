@@ -3826,3 +3826,52 @@ INT-030.
   `452_plain_to_string_beside_a_generic_member.ts`).
 - Owner: INT-047 (erased instances run such a call as JavaScript does).
 
+
+## I-247 — A conditional of a generic and a plain function at a union type is an internal failure
+
+- Program (found by INT-045, 2026-11-21, probing a union tag with a
+  generic member): `function g<T>(s: readonly string[], x: T): T { return
+  x; } function h(s: readonly string[], x: number): number { return x; }
+  function pick(c: boolean): typeof g | typeof h { return c ? g : h; }`
+  (and `const f: typeof g | typeof h = c ? g : h;`). The base has it:
+  INT-045 does not touch the conditional's lowering.
+- TypeScript (`tsc --strict`): no error; JavaScript gives the function the
+  condition takes.
+- Ours: one internal diagnostic, "internal compiler failure during Infer:
+  lowering: the typed AST is invalid: a value of a generic function type
+  is held at a plain function type": the validator's check of held
+  generic values (`held_generics`) finds the conditional's generic branch
+  at the union's plain member, where the lowering writes it as it is. No
+  panic; the process stays alive. The lowering should hold the branch at
+  the union's generic member (`typeof g`), as it holds a generic value
+  assigned to such a union directly, or refuse it with the rule's reading.
+- Owner: INT-050, the next row of the generic values' area (D-327).
+
+## I-248 — Upstream note: a function of a trailing optional parameter held at a type of fewer parameters fails its call
+
+- Programs (found by INT-045's review, round 1, 2026-11-21, through
+  upstream's back end at `15a099b1`): `function call(f: (s: number) =>
+  string): string { return f(1); } const g: (s: number, n?: number) =>
+  string = (s, n) => "x"; call(g)`; a dispatched field of a union whose
+  members are `(s: readonly string[]) => string` and `(s: readonly
+  string[], n?: number) => string`, holding the latter: `v.f(["x"])`, and
+  the same as a tagged template, `` v.f`x` `` (the base has the call's
+  form; with `number` parameters the dispatched form runs).
+- JavaScript: `"x"` (the extra parameter is `undefined`).
+- The back end: `cast failure` (the plain form) and `TypeError: type
+  mismatch: expected (arg0: readonly string[]) => string, got function`
+  (the dispatched form). Our tree holds the closure at its own type,
+  `(arg0: number, arg1?: number) => string`, passed to the parameter of
+  the fewer-parameter type, or cast with no check to the union's
+  signature (`cast_up_to_union_signature`), as TypeScript relates the
+  types (a trailing optional parameter is assignable away).
+- Proposed fix (a runtime change): the closure coercion between function
+  types that differ by trailing optional parameters (an adapter that
+  passes `undefined` for them, or a function-type check that admits
+  them), in the family of SUB-1828's adapters (I-219) and I-228's.
+- Upstream issue: to file (INT-045's session has no Linear access).
+  Records: row `optional-function-at-fewer-parameters` (§12). The parity
+  script waits for the issue's id (D-219):
+  `tests/lowering/<n>_optional_function_at_fewer_parameters.ts` with the
+  first program (`// result: x`) and its ledger entry `<issue>	throws
+  cast failure	(nothing)`.

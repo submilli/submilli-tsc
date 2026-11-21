@@ -42,7 +42,8 @@
 //! union, a member called by a literal key, a brand's method, a method
 //! through a generic intersection's constraint and an operator on a type
 //! parameter's value; INT-035 `delete` of an optional property
-//! (`deletes`, CD-009's `DeleteField`, D-310).
+//! (`deletes`, CD-009's `DeleteField`, D-310); INT-045 tagged templates
+//! (`templates`, CD-016's `TemplateObject`, D-341).
 //! Everything else is a lowering error
 //! at the construct (STC0025, row `not-lowered`, D-157), whose place in
 //! the tree is a placeholder. A program with errors is lowered too
@@ -107,6 +108,7 @@ mod strings;
 mod structures;
 #[cfg(test)]
 mod sweep_tests;
+mod templates;
 #[cfg(test)]
 mod tests;
 mod types;

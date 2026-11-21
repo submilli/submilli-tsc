@@ -49,12 +49,48 @@
                 "span": {
                   "file": 4294967276,
                   "start": 0,
-                  "end": 92
+                  "end": 135
                 },
                 "summary": "Stage explicit files or directories, including deletions. Use . for the working tree.",
                 "params": [],
                 "returns": null,
-                "capabilities": [],
+                "capabilities": [
+                  {
+                    "tag_span": {
+                      "file": 4294967276,
+                      "start": 93,
+                      "end": 104
+                    },
+                    "capability": "git.write",
+                    "capability_span": {
+                      "file": 4294967276,
+                      "start": 105,
+                      "end": 114
+                    },
+                    "bindings": [
+                      {
+                        "field": "path",
+                        "field_span": {
+                          "file": 4294967276,
+                          "start": 117,
+                          "end": 121
+                        },
+                        "kind": {
+                          "Type": {
+                            "name": "string",
+                            "span": {
+                              "file": 4294967276,
+                              "start": 123,
+                              "end": 129
+                            }
+                          }
+                        }
+                      }
+                    ],
+                    "description": "",
+                    "diagnostics": []
+                  }
+                ],
                 "throws": [],
                 "deprecated": null,
                 "examples": [],
@@ -89,12 +125,48 @@
                 "span": {
                   "file": 4294967276,
                   "start": 0,
-                  "end": 64
+                  "end": 107
                 },
                 "summary": "Add a named HTTPS remote, for example origin or upstream.",
                 "params": [],
                 "returns": null,
-                "capabilities": [],
+                "capabilities": [
+                  {
+                    "tag_span": {
+                      "file": 4294967276,
+                      "start": 65,
+                      "end": 76
+                    },
+                    "capability": "git.write",
+                    "capability_span": {
+                      "file": 4294967276,
+                      "start": 77,
+                      "end": 86
+                    },
+                    "bindings": [
+                      {
+                        "field": "path",
+                        "field_span": {
+                          "file": 4294967276,
+                          "start": 89,
+                          "end": 93
+                        },
+                        "kind": {
+                          "Type": {
+                            "name": "string",
+                            "span": {
+                              "file": 4294967276,
+                              "start": 95,
+                              "end": 101
+                            }
+                          }
+                        }
+                      }
+                    ],
+                    "description": "",
+                    "diagnostics": []
+                  }
+                ],
                 "throws": [],
                 "deprecated": null,
                 "examples": [],
@@ -140,12 +212,48 @@
                 "span": {
                   "file": 4294967276,
                   "start": 0,
-                  "end": 27
+                  "end": 69
                 },
                 "summary": "List local branches.",
                 "params": [],
                 "returns": null,
-                "capabilities": [],
+                "capabilities": [
+                  {
+                    "tag_span": {
+                      "file": 4294967276,
+                      "start": 28,
+                      "end": 39
+                    },
+                    "capability": "git.read",
+                    "capability_span": {
+                      "file": 4294967276,
+                      "start": 40,
+                      "end": 48
+                    },
+                    "bindings": [
+                      {
+                        "field": "path",
+                        "field_span": {
+                          "file": 4294967276,
+                          "start": 51,
+                          "end": 55
+                        },
+                        "kind": {
+                          "Type": {
+                            "name": "string",
+                            "span": {
+                              "file": 4294967276,
+                              "start": 57,
+                              "end": 63
+                            }
+                          }
+                        }
+                      }
+                    ],
+                    "description": "",
+                    "diagnostics": []
+                  }
+                ],
                 "throws": [],
                 "deprecated": null,
                 "examples": [],
@@ -269,12 +377,48 @@
                 "span": {
                   "file": 4294967276,
                   "start": 0,
-                  "end": 62
+                  "end": 105
                 },
                 "summary": "Create a branch without overwriting an existing branch.",
                 "params": [],
                 "returns": null,
-                "capabilities": [],
+                "capabilities": [
+                  {
+                    "tag_span": {
+                      "file": 4294967276,
+                      "start": 63,
+                      "end": 74
+                    },
+                    "capability": "git.write",
+                    "capability_span": {
+                      "file": 4294967276,
+                      "start": 75,
+                      "end": 84
+                    },
+                    "bindings": [
+                      {
+                        "field": "path",
+                        "field_span": {
+                          "file": 4294967276,
+                          "start": 87,
+                          "end": 91
+                        },
+                        "kind": {
+                          "Type": {
+                            "name": "string",
+                            "span": {
+                              "file": 4294967276,
+                              "start": 93,
+                              "end": 99
+                            }
+                          }
+                        }
+                      }
+                    ],
+                    "description": "",
+                    "diagnostics": []
+                  }
+                ],
                 "throws": [],
                 "deprecated": null,
                 "examples": [],
@@ -351,12 +495,48 @@
                 "span": {
                   "file": 4294967276,
                   "start": 0,
-                  "end": 114
+                  "end": 156
                 },
                 "summary": "Compare working (default), staged, or refs (requires from and to). Bounded patches and binary path markers.",
                 "params": [],
                 "returns": null,
-                "capabilities": [],
+                "capabilities": [
+                  {
+                    "tag_span": {
+                      "file": 4294967276,
+                      "start": 115,
+                      "end": 126
+                    },
+                    "capability": "git.read",
+                    "capability_span": {
+                      "file": 4294967276,
+                      "start": 127,
+                      "end": 135
+                    },
+                    "bindings": [
+                      {
+                        "field": "path",
+                        "field_span": {
+                          "file": 4294967276,
+                          "start": 138,
+                          "end": 142
+                        },
+                        "kind": {
+                          "Type": {
+                            "name": "string",
+                            "span": {
+                              "file": 4294967276,
+                              "start": 144,
+                              "end": 150
+                            }
+                          }
+                        }
+                      }
+                    ],
+                    "description": "",
+                    "diagnostics": []
+                  }
+                ],
                 "throws": [],
                 "deprecated": null,
                 "examples": [],
@@ -618,12 +798,48 @@
                 "span": {
                   "file": 4294967276,
                   "start": 0,
-                  "end": 197
+                  "end": 239
                 },
                 "summary": "Read history, default 50 commits from HEAD; limit 1..1000, nonnegative integer offset; path keeps commits that changed that file and ref starts at that commit. Traversal is resource-bounded.",
                 "params": [],
                 "returns": null,
-                "capabilities": [],
+                "capabilities": [
+                  {
+                    "tag_span": {
+                      "file": 4294967276,
+                      "start": 198,
+                      "end": 209
+                    },
+                    "capability": "git.read",
+                    "capability_span": {
+                      "file": 4294967276,
+                      "start": 210,
+                      "end": 218
+                    },
+                    "bindings": [
+                      {
+                        "field": "path",
+                        "field_span": {
+                          "file": 4294967276,
+                          "start": 221,
+                          "end": 225
+                        },
+                        "kind": {
+                          "Type": {
+                            "name": "string",
+                            "span": {
+                              "file": 4294967276,
+                              "start": 227,
+                              "end": 233
+                            }
+                          }
+                        }
+                      }
+                    ],
+                    "description": "",
+                    "diagnostics": []
+                  }
+                ],
                 "throws": [],
                 "deprecated": null,
                 "examples": [],
@@ -680,12 +896,48 @@
                 "span": {
                   "file": 4294967276,
                   "start": 0,
-                  "end": 217
+                  "end": 259
                 },
                 "summary": "List files and directories in a repository-relative directory at a commit. Omit path for the root. kind is file or directory; a file path can be passed to show. Working-tree and staged changes are not included.",
                 "params": [],
                 "returns": null,
-                "capabilities": [],
+                "capabilities": [
+                  {
+                    "tag_span": {
+                      "file": 4294967276,
+                      "start": 218,
+                      "end": 229
+                    },
+                    "capability": "git.read",
+                    "capability_span": {
+                      "file": 4294967276,
+                      "start": 230,
+                      "end": 238
+                    },
+                    "bindings": [
+                      {
+                        "field": "path",
+                        "field_span": {
+                          "file": 4294967276,
+                          "start": 241,
+                          "end": 245
+                        },
+                        "kind": {
+                          "Type": {
+                            "name": "string",
+                            "span": {
+                              "file": 4294967276,
+                              "start": 247,
+                              "end": 253
+                            }
+                          }
+                        }
+                      }
+                    ],
+                    "description": "",
+                    "diagnostics": []
+                  }
+                ],
                 "throws": [],
                 "deprecated": null,
                 "examples": [],
@@ -878,12 +1130,48 @@
                 "span": {
                   "file": 4294967276,
                   "start": 0,
-                  "end": 46
+                  "end": 88
                 },
                 "summary": "List named remotes without credentials.",
                 "params": [],
                 "returns": null,
-                "capabilities": [],
+                "capabilities": [
+                  {
+                    "tag_span": {
+                      "file": 4294967276,
+                      "start": 47,
+                      "end": 58
+                    },
+                    "capability": "git.read",
+                    "capability_span": {
+                      "file": 4294967276,
+                      "start": 59,
+                      "end": 67
+                    },
+                    "bindings": [
+                      {
+                        "field": "path",
+                        "field_span": {
+                          "file": 4294967276,
+                          "start": 70,
+                          "end": 74
+                        },
+                        "kind": {
+                          "Type": {
+                            "name": "string",
+                            "span": {
+                              "file": 4294967276,
+                              "start": 76,
+                              "end": 82
+                            }
+                          }
+                        }
+                      }
+                    ],
+                    "description": "",
+                    "diagnostics": []
+                  }
+                ],
                 "throws": [],
                 "deprecated": null,
                 "examples": [],
@@ -918,12 +1206,48 @@
                 "span": {
                   "file": 4294967276,
                   "start": 0,
-                  "end": 45
+                  "end": 88
                 },
                 "summary": "Update an existing remote's HTTPS URL.",
                 "params": [],
                 "returns": null,
-                "capabilities": [],
+                "capabilities": [
+                  {
+                    "tag_span": {
+                      "file": 4294967276,
+                      "start": 46,
+                      "end": 57
+                    },
+                    "capability": "git.write",
+                    "capability_span": {
+                      "file": 4294967276,
+                      "start": 58,
+                      "end": 67
+                    },
+                    "bindings": [
+                      {
+                        "field": "path",
+                        "field_span": {
+                          "file": 4294967276,
+                          "start": 70,
+                          "end": 74
+                        },
+                        "kind": {
+                          "Type": {
+                            "name": "string",
+                            "span": {
+                              "file": 4294967276,
+                              "start": 76,
+                              "end": 82
+                            }
+                          }
+                        }
+                      }
+                    ],
+                    "description": "",
+                    "diagnostics": []
+                  }
+                ],
                 "throws": [],
                 "deprecated": null,
                 "examples": [],
@@ -958,12 +1282,48 @@
                 "span": {
                   "file": 4294967276,
                   "start": 0,
-                  "end": 37
+                  "end": 79
                 },
                 "summary": "Read file bytes from a commit.",
                 "params": [],
                 "returns": null,
-                "capabilities": [],
+                "capabilities": [
+                  {
+                    "tag_span": {
+                      "file": 4294967276,
+                      "start": 38,
+                      "end": 49
+                    },
+                    "capability": "git.read",
+                    "capability_span": {
+                      "file": 4294967276,
+                      "start": 50,
+                      "end": 58
+                    },
+                    "bindings": [
+                      {
+                        "field": "path",
+                        "field_span": {
+                          "file": 4294967276,
+                          "start": 61,
+                          "end": 65
+                        },
+                        "kind": {
+                          "Type": {
+                            "name": "string",
+                            "span": {
+                              "file": 4294967276,
+                              "start": 67,
+                              "end": 73
+                            }
+                          }
+                        }
+                      }
+                    ],
+                    "description": "",
+                    "diagnostics": []
+                  }
+                ],
                 "throws": [],
                 "deprecated": null,
                 "examples": [],
@@ -1039,12 +1399,48 @@
                 "span": {
                   "file": 4294967276,
                   "start": 0,
-                  "end": 52
+                  "end": 94
                 },
                 "summary": "Inspect staged, unstaged and untracked paths.",
                 "params": [],
                 "returns": null,
-                "capabilities": [],
+                "capabilities": [
+                  {
+                    "tag_span": {
+                      "file": 4294967276,
+                      "start": 53,
+                      "end": 64
+                    },
+                    "capability": "git.read",
+                    "capability_span": {
+                      "file": 4294967276,
+                      "start": 65,
+                      "end": 73
+                    },
+                    "bindings": [
+                      {
+                        "field": "path",
+                        "field_span": {
+                          "file": 4294967276,
+                          "start": 76,
+                          "end": 80
+                        },
+                        "kind": {
+                          "Type": {
+                            "name": "string",
+                            "span": {
+                              "file": 4294967276,
+                              "start": 82,
+                              "end": 88
+                            }
+                          }
+                        }
+                      }
+                    ],
+                    "description": "",
+                    "diagnostics": []
+                  }
+                ],
                 "throws": [],
                 "deprecated": null,
                 "examples": [],
@@ -1072,12 +1468,48 @@
                 "span": {
                   "file": 4294967276,
                   "start": 0,
-                  "end": 71
+                  "end": 114
                 },
                 "summary": "Switch local branches; requires a completely clean working tree.",
                 "params": [],
                 "returns": null,
-                "capabilities": [],
+                "capabilities": [
+                  {
+                    "tag_span": {
+                      "file": 4294967276,
+                      "start": 72,
+                      "end": 83
+                    },
+                    "capability": "git.write",
+                    "capability_span": {
+                      "file": 4294967276,
+                      "start": 84,
+                      "end": 93
+                    },
+                    "bindings": [
+                      {
+                        "field": "path",
+                        "field_span": {
+                          "file": 4294967276,
+                          "start": 96,
+                          "end": 100
+                        },
+                        "kind": {
+                          "Type": {
+                            "name": "string",
+                            "span": {
+                              "file": 4294967276,
+                              "start": 102,
+                              "end": 108
+                            }
+                          }
+                        }
+                      }
+                    ],
+                    "description": "",
+                    "diagnostics": []
+                  }
+                ],
                 "throws": [],
                 "deprecated": null,
                 "examples": [],
@@ -1391,12 +1823,49 @@
                 "span": {
                   "file": 4294967276,
                   "start": 0,
-                  "end": 106
+                  "end": 188
                 },
-                "summary": "Open an ordinary repository under the VFS root. Gated operations check the current caller's grants.",
+                "summary": "Open an ordinary repository under the VFS root. A denial does not reveal whether the repository exists. Later calls check the current caller again.",
                 "params": [],
                 "returns": null,
-                "capabilities": [],
+                "capabilities": [
+                  {
+                    "tag_span": {
+                      "file": 4294967276,
+                      "start": 155,
+                      "end": 166
+                    },
+                    "capability": "git.open",
+                    "capability_span": {
+                      "file": 4294967276,
+                      "start": 167,
+                      "end": 175
+                    },
+                    "bindings": [
+                      {
+                        "field": "path",
+                        "field_span": {
+                          "file": 4294967276,
+                          "start": 178,
+                          "end": 182
+                        },
+                        "kind": {
+                          "Parameter": {
+                            "param": "path",
+                            "path": [],
+                            "span": {
+                              "file": 4294967276,
+                              "start": 178,
+                              "end": 182
+                            }
+                          }
+                        }
+                      }
+                    ],
+                    "description": "",
+                    "diagnostics": []
+                  }
+                ],
                 "throws": [],
                 "deprecated": null,
                 "examples": [],
@@ -1412,9 +1881,9 @@
             "span": {
               "file": 4294967276,
               "start": 0,
-              "end": 142
+              "end": 197
             },
-            "summary": "A repository under the VFS root. Construct to open an existing repository, or use Repository.open, Repository.init or Repository.clone.",
+            "summary": "A repository under the VFS root. Construct or use Repository.open to open an existing repository; both check git.open for the current caller. Repository.init and Repository.clone create one.",
             "params": [],
             "returns": null,
             "capabilities": [],

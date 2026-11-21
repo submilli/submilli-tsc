@@ -1899,31 +1899,13 @@ impl Lowerer<'_, '_> {
     /// beside the program's errors, never covered by an error inside it,
     /// only by one reported at the construct itself.
     pub(super) fn refuse_syntax(&mut self, node: Node, construct: &str) -> Stop {
-        self.refuse_syntax_noted(node, construct, None)
-    }
-
-    /// [`refuse_syntax`](Self::refuse_syntax) with a `note`, at the
-    /// construct, of why and of the repair.
-    pub(super) fn refuse_syntax_with_note(
-        &mut self,
-        node: Node,
-        construct: &str,
-        note: String,
-    ) -> Stop {
-        self.refuse_syntax_noted(node, construct, Some(note))
-    }
-
-    fn refuse_syntax_noted(&mut self, node: Node, construct: &str, note: Option<String>) -> Stop {
         match self.is_reported_at_construct(node) {
             Ok(true) => return Stop::Covered,
             Ok(false) => {}
             Err(failure) => return Stop::Failed(failure),
         }
         match super::not_lowered(self.files, self.root, node, construct, self.checked()) {
-            Ok(mut diagnostic) => {
-                if let Some(note) = note {
-                    diagnostic.notes.push((diagnostic.span, note));
-                }
+            Ok(diagnostic) => {
                 self.refusals.push(diagnostic);
                 Stop::Refused
             }
@@ -2034,13 +2016,18 @@ impl Lowerer<'_, '_> {
             SyntaxKind::CallExpression | SyntaxKind::NewExpression => {
                 node.arguments(ast).iter().collect()
             }
+            // A tagged template's arguments are its template and what is
+            // in it (`templates`).
+            SyntaxKind::TaggedTemplateExpression => vec![node.template(ast)],
             SyntaxKind::BinaryExpression => vec![node.left(ast), node.right(ast)],
             SyntaxKind::PrefixUnaryExpression => vec![node.operand(ast)],
             _ => return Ok(self.covering.is_within(span)),
         };
         let operator = !matches!(
             node.kind(ast),
-            SyntaxKind::CallExpression | SyntaxKind::NewExpression
+            SyntaxKind::CallExpression
+                | SyntaxKind::NewExpression
+                | SyntaxKind::TaggedTemplateExpression
         );
         let mut holes = Vec::with_capacity(operands.len());
         for operand in operands {
@@ -2118,6 +2105,9 @@ impl Lowerer<'_, '_> {
                 }
             }
             super::types::Outside::ArgumentsObject => return self.refuse_arguments_object(node),
+            super::types::Outside::TemplateStrings => {
+                return self.refuse_template_strings_type(node);
+            }
             super::types::Outside::Unexpressed => {}
         }
         let construct = format!("the type `{}`", self.type_text(t));

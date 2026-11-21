@@ -818,6 +818,20 @@ const CASES: &[(&str, &str, &[&str])] = &[
         "function main<F extends (x: number) => number>(f: F): number {\n  const a = f(missing);\n  const b: string = f(1);\n  return f();\n}\n",
         &["missing"],
     ),
+    // A tagged template (INT-045): an error in a substitution, at the
+    // template object the tag rejects (TS2345), at a substitution too
+    // many (TS2554) and at an unresolved tag.
+    (
+        "tagged_template_with_error",
+        "function tag(s: readonly string[], v: number): string {\n  return s[0];\n}\nfunction one(s: number): number {\n  return s;\n}\nfunction main(): number {\n  const a = tag`a${missing}b`;\n  const b = one`c`;\n  const c = tag`d${1}e${2}`;\n  const d = nope`f${3}`;\n  const e: number = tag`g${4}`;\n  return 0;\n}\n",
+        &[
+            "missing",
+            "one`c`",
+            "tag`d${1}e${2}`",
+            "nope`f${3}`",
+            "tag`g${4}`",
+        ],
+    ),
     (
         "union_new_with_error",
         "function main(c: typeof TextEncoder | typeof TextDecoder, r: typeof RegExp | typeof TextEncoder): number {\n  const a: string = new c();\n  const b = new c(missing, 1, 2);\n  const d = new r(nope);\n  return 0;\n}\n",

@@ -266,6 +266,25 @@ fn a_generic_value_at_a_type_parameter_bounded_by_a_plain_function_type_is_rejec
         ],
         "{source}"
     );
+    // The same given to a tag, a tagged template's substitution, the
+    // argument after the template object (INT-045), and to a tag's rest
+    // parameter of such elements.
+    for tagged in [
+        format!(
+            "{ID}function f<F extends (x: number) => number>(s: readonly string[], g: F): number {{\n  return g(1);\n}}\nfunction main(): number {{\n  return f`a${{id}}b`;\n}}\n"
+        ),
+        format!(
+            "{ID}function f<F extends (x: number) => number>(s: readonly string[], ...g: F[]): number {{\n  return g.length;\n}}\nfunction main(): number {{\n  return f`a${{id}}b`;\n}}\n"
+        ),
+    ] {
+        assert_eq!(
+            messages(&tagged),
+            [
+                "a value of the type `<T>(x: T) => T` is used as `F`, whose bound `(x: number) => number` takes no type arguments"
+            ],
+            "{tagged}"
+        );
+    }
     // The repair: a function of the bound's type that calls the generic one.
     let repair = format!(
         "{ID}function f<F extends (x: number) => number>(g: F): number {{\n  return g(1);\n}}\nfunction main(): number {{\n  return f((x: number) => id(x));\n}}\n"

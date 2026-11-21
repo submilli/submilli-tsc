@@ -610,7 +610,8 @@ impl Rule<'_, '_, '_> {
     fn finding(&mut self, node: Node) -> Option<(Node, Finding)> {
         let ast = self.ast;
         match node.kind(ast) {
-            SyntaxKind::CallExpression => {
+            // (A tagged template is the call of its tag, INT-045.)
+            SyntaxKind::CallExpression | SyntaxKind::TaggedTemplateExpression => {
                 if let Some(finding) = self.call_finding(node) {
                     return Some((node, finding));
                 }
@@ -1184,7 +1185,7 @@ impl Rule<'_, '_, '_> {
     /// type with a generic member.
     fn call_finding(&mut self, node: Node) -> Option<Finding> {
         let ast = self.ast;
-        let callee = skip_parentheses(ast, node.expression(ast));
+        let callee = skip_parentheses(ast, crate::call_like::callee_of(ast, node));
         if crate::ast::is_optional_chain(ast, node) && !self.is_method(callee) {
             let ty = self.checker.typed_facts().expression(callee)?.ty;
             let ty = self.checker.get_non_nullable_type(ty);
@@ -2106,6 +2107,19 @@ pub(crate) fn argument_site(
         child = parent;
         parent = parent.parent(ast);
     }
+    // A substitution of a tagged template, the call of its tag (INT-045):
+    // its position is after the template object's and the substitutions
+    // before it (`getEffectiveCallArguments`).
+    if parent.kind(ast) == SyntaxKind::TemplateSpan {
+        let template = parent.parent(ast);
+        let tagged = template.parent(ast);
+        if tagged.kind(ast) != SyntaxKind::TaggedTemplateExpression {
+            return None;
+        }
+        let index = index_in(ast, template.template_spans(ast).nodes(ast), parent)?;
+        let position = i32::try_from(index).ok()?.checked_add(1)?;
+        return site_at(checker, tagged, position);
+    }
     // An element of an array literal spread as arguments: its position
     // is the spread's and its index in a tuple literal.
     let mut element = None;
@@ -2130,7 +2144,21 @@ pub(crate) fn argument_site(
     ) {
         return None;
     }
-    let resolved = checker.typed_facts().expression(parent)?.signature?;
+    // (Its signature first: a call of no generic declaration reads no
+    // positions.)
+    let site = site_at(checker, parent, 0)?;
+    let index = index_in(ast, parent.arguments(ast), child)?;
+    let start = positions.of(checker, ast, parent, index)?;
+    Some(ArgumentSite {
+        position: start.saturating_add(element.unwrap_or(0)),
+        ..site
+    })
+}
+
+/// The site at the effective argument `position` of the call-like `call`,
+/// where it resolves to an instance of a declaration of type parameters.
+fn site_at(checker: &mut Checker<'_>, call: Node, position: i32) -> Option<ArgumentSite> {
+    let resolved = checker.typed_facts().expression(call)?.signature?;
     let target = checker.sig(resolved).target;
     if target.is_nil() {
         return None;
@@ -2143,11 +2171,9 @@ pub(crate) fn argument_site(
         .resolved_type_arguments(resolved)
         .filter(|arguments| arguments.len() == parameters.len())?
         .to_vec();
-    let index = index_in(ast, parent.arguments(ast), child)?;
-    let start = positions.of(checker, ast, parent, index)?;
     Some(ArgumentSite {
         target,
-        position: start.saturating_add(element.unwrap_or(0)),
+        position,
         parameters,
         arguments,
     })

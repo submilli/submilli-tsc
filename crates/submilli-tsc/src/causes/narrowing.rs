@@ -136,17 +136,20 @@ impl Scan<'_, '_> {
                 continue;
             };
             let parent = node.parent(self.ast);
-            let callee = parent.kind(self.ast) == SyntaxKind::CallExpression
-                && parent.expression(self.ast) == node;
+            let callee = super::is_call(parent.kind(self.ast))
+                && crate::call_like::callee_of(self.ast, parent) == node;
             // (A declaration's own name records no facts, so it names none.)
             if !callee {
                 used_as_values.insert(function);
             }
         }
         let mut calls: FxHashMap<Node, FxHashSet<Node>> = FxHashMap::default();
-        for call in self.of_kind(SyntaxKind::CallExpression) {
+        let mut every_call = self.of_kind(SyntaxKind::CallExpression);
+        every_call.extend(self.of_kind(SyntaxKind::TaggedTemplateExpression));
+        for call in every_call {
             let caller = self.checker.get_control_flow_container(call);
-            let callee = crate::ast::skip_parentheses(self.ast, call.expression(self.ast));
+            let callee =
+                crate::ast::skip_parentheses(self.ast, crate::call_like::callee_of(self.ast, call));
             let declaration = self
                 .recorded_symbol(callee)
                 .map(|symbol| self.checker.sym(symbol).value_declaration)
@@ -176,7 +179,7 @@ impl Scan<'_, '_> {
                     // parameter) may run any function the script uses as
                     // a value.
                     let mut runs = Vec::new();
-                    for argument in call.arguments(self.ast).iter() {
+                    for (_, argument) in crate::call_like::written_arguments(self.ast, call) {
                         let argument = crate::ast::skip_parentheses(self.ast, argument);
                         if let Some(function) = self.function_named_by(argument, &in_script) {
                             runs.push(function);
@@ -401,7 +404,9 @@ impl Scan<'_, '_> {
             .filter(|node| {
                 matches!(
                     node.kind(self.ast),
-                    SyntaxKind::CallExpression | SyntaxKind::NewExpression
+                    SyntaxKind::CallExpression
+                        | SyntaxKind::NewExpression
+                        | SyntaxKind::TaggedTemplateExpression
                 )
             })
             .collect();

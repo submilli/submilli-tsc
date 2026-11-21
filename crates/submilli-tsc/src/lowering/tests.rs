@@ -9977,3 +9977,61 @@ fn every_place_a_value_flows_is_one_the_lowering_recognizes_or_unrecognized() {
         "{exported:?}"
     );
 }
+
+#[test]
+fn a_template_object_is_valid_and_each_defect_found() {
+    // A tagged template's template object (CD-016, INT-045): as many
+    // cooked strings as raw ones, one at least, `None` where an escape is
+    // invalid, of the type `readonly string[]`.
+    let object = |cooked: Vec<Option<&str>>, raw: Vec<&str>| TypedExprKind::TemplateObject {
+        cooked: cooked
+            .into_iter()
+            .map(|text| text.map(str::to_owned))
+            .collect(),
+        raw: raw.into_iter().map(str::to_owned).collect(),
+    };
+    let strings = super::templates::template_object_type();
+    assert_eq!(
+        defect_of_value(|t| expr(
+            t,
+            object(vec![Some("a"), None], vec!["a", "\\u"]),
+            strings.clone()
+        )),
+        "valid"
+    );
+    for (cooked, raw) in [
+        (vec![Some("a")], vec!["a", "b"]),
+        (vec![Some("a"), Some("b")], vec!["a"]),
+        (vec![], vec![]),
+    ] {
+        assert_eq!(
+            defect_of_value(|t| expr(t, object(cooked.clone(), raw.clone()), strings.clone())),
+            "a template object's cooked and raw strings do not match",
+            "{cooked:?} {raw:?}"
+        );
+    }
+    for ty in [
+        Type::Array(Box::new(Type::String)),
+        Type::Readonly(Box::new(Type::Array(Box::new(Type::Unknown)))),
+        Type::Unknown,
+    ] {
+        assert_eq!(
+            defect_of_value(|t| expr(t, object(vec![Some("a")], vec!["a"]), ty.clone())),
+            "a template object is not of the type `readonly string[]`",
+            "{ty}"
+        );
+    }
+    // Two nodes of one site (the back end makes one object a node).
+    let twice = tree(|t| {
+        (0..2)
+            .map(|_| {
+                let value = expr(t, object(vec![Some("a")], vec!["a"]), strings.clone());
+                stmt(t, TypedStmtKind::Expr(value))
+            })
+            .collect()
+    });
+    assert_eq!(
+        defect(&twice),
+        "a tagged template's site has two template objects"
+    );
+}

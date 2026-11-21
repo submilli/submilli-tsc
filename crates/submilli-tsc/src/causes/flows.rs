@@ -148,12 +148,11 @@ impl Scan<'_, '_> {
                         held.push((node, declared));
                     }
                 }
-                SyntaxKind::CallExpression => {
+                SyntaxKind::CallExpression | SyntaxKind::TaggedTemplateExpression => {
                     let Some(signature) = self.facts(node).and_then(|facts| facts.signature) else {
                         continue;
                     };
-                    let arguments: Vec<Node> = node.arguments(self.ast).iter().collect();
-                    for (index, argument) in arguments.into_iter().enumerate() {
+                    for (index, argument) in crate::call_like::written_arguments(self.ast, node) {
                         let Ok(position) = i32::try_from(index) else {
                             continue;
                         };
@@ -227,14 +226,18 @@ impl Scan<'_, '_> {
                 | SyntaxKind::TrueKeyword
                 | SyntaxKind::FalseKeyword
                 | SyntaxKind::NullKeyword => {}
-                SyntaxKind::CallExpression if self.calls_the_script(node) => return true,
-                SyntaxKind::CallExpression => {
-                    let callee = node.expression(self.ast);
+                kind if super::is_call(kind) && self.calls_the_script(node) => return true,
+                kind if super::is_call(kind) => {
+                    let callee = crate::call_like::callee_of(self.ast, node);
                     let receiver = (callee.kind(self.ast) == SyntaxKind::PropertyAccessExpression)
                         .then(|| callee.expression(self.ast));
                     let operands: Vec<Node> = receiver
                         .into_iter()
-                        .chain(node.arguments(self.ast).iter())
+                        .chain(
+                            crate::call_like::written_arguments(self.ast, node)
+                                .into_iter()
+                                .map(|(_, argument)| argument),
+                        )
                         .filter(|&operand| operand.is_some() && self.may_be_an_array(operand))
                         .collect();
                     pending.extend(operands);
@@ -248,7 +251,7 @@ impl Scan<'_, '_> {
     /// Whether the call `node` runs a function the script declares, which
     /// may give back an array another place holds (a global one too).
     fn calls_the_script(&self, node: Node) -> bool {
-        self.recorded_symbol(node.expression(self.ast))
+        self.recorded_symbol(crate::call_like::callee_of(self.ast, node))
             .map(|symbol| self.checker.sym(symbol).value_declaration)
             .is_some_and(|declaration| {
                 declaration.is_some() && get_source_file_of_node(self.ast, declaration) == self.root

@@ -254,6 +254,7 @@ pub(super) fn validate(
         proven_tags: Vec::new(),
         narrow_bindings: BTreeSet::new(),
         updated: BTreeSet::new(),
+        template_sites: BTreeSet::new(),
         seen_exprs: vec![false; typed_ast.exprs_len()],
         seen_stmts: vec![false; typed_ast.stmts_len()],
         loops: 0,
@@ -920,6 +921,10 @@ struct Validator<'t> {
     /// The spans of the names the postfix updates the walk reached update
     /// (INT-020), which key `postfix_operand_types`.
     updated: BTreeSet<(u32, u32, u32)>,
+    /// The spans of the template objects the walk reached: one node a
+    /// tagged template's site (CD-016, `templates`), as the back end makes
+    /// one object a node.
+    template_sites: BTreeSet<(u32, u32, u32)>,
     /// The nodes the walk reached.
     seen_exprs: Vec<bool>,
     seen_stmts: Vec<bool>,
@@ -1388,6 +1393,27 @@ impl<'t> Validator<'t> {
                 if !matches!(expression.ty.peel(), Type::InterfaceRef { mangled, .. } if *mangled == regexp)
                 {
                     return Err(invalid("a regular expression is not of the type `RegExp`"));
+                }
+            }
+            // A tagged template's template object (CD-016, INT-045): as
+            // many cooked strings as raw ones, one at least, of the type
+            // `readonly string[]`, and one node a site.
+            TypedExprKind::TemplateObject { cooked, raw } => {
+                if cooked.is_empty() || cooked.len() != raw.len() {
+                    return Err(invalid(
+                        "a template object's cooked and raw strings do not match",
+                    ));
+                }
+                if expression.ty != super::templates::template_object_type() {
+                    return Err(invalid(
+                        "a template object is not of the type `readonly string[]`",
+                    ));
+                }
+                if !self
+                    .template_sites
+                    .insert(super::script::span_key(expression.span))
+                {
+                    return Err(invalid("a tagged template's site has two template objects"));
                 }
             }
             // A postfix update of a local or a global (INT-020), of a

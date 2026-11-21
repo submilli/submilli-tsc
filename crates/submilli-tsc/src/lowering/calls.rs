@@ -947,11 +947,12 @@ impl<'l> Lowerer<'l, '_> {
                 // JavaScript gives `undefined` for a function and for
                 // `undefined`, at the type `string` TypeScript gives the
                 // call (row `json-stringify-undefined`).
-                let arguments = node.arguments(ast);
-                if arguments
-                    .iter()
-                    .any(|argument| argument.kind(ast) == SyntaxKind::SpreadElement)
-                {
+                let arguments = self.call_arguments(node);
+                if arguments.iter().any(|argument| {
+                    argument
+                        .written()
+                        .is_some_and(|written| written.kind(ast) == SyntaxKind::SpreadElement)
+                }) {
                     let args = self.stringify_spread_arguments(node)?;
                     let ty = self.recorded_type(node)?;
                     return Ok((
@@ -968,8 +969,8 @@ impl<'l> Lowerer<'l, '_> {
                     return Err(self.refuse_arity(node));
                 }
                 let mut args = Vec::with_capacity(arguments.len());
-                for argument in arguments.iter() {
-                    args.push(self.lower_expression(argument)?.0);
+                for argument in arguments {
+                    args.push(self.lower_argument(argument)?.0);
                 }
                 args
             }
@@ -1291,7 +1292,8 @@ impl<'l> Lowerer<'l, '_> {
     /// one, takes the arguments past the fixed ones as `packing` says;
     /// `held` the temporaries of its written arguments, where they are
     /// held. A call with a spread argument is bound by its positions at
-    /// run time (`spreads`).
+    /// run time (`spreads`). A tagged template's arguments are its template
+    /// object and its substitutions (`templates`), none of them a spread.
     fn bind_packing(
         &mut self,
         node: Node,
@@ -1299,13 +1301,14 @@ impl<'l> Lowerer<'l, '_> {
         held: Option<&[super::dispatch::Temporary]>,
     ) -> Step<Vec<ExprId>> {
         let ast = self.ast;
-        let arguments = node.arguments(ast);
+        let arguments = self.call_arguments(node);
         let (params, facts, packing) = (callee.params, callee.facts, &callee.packing);
         let fixed = facts.fixed;
-        if let Some(first) = arguments
-            .iter()
-            .position(|argument| argument.kind(ast) == SyntaxKind::SpreadElement)
-        {
+        if let Some(first) = arguments.iter().position(|argument| {
+            argument
+                .written()
+                .is_some_and(|written| written.kind(ast) == SyntaxKind::SpreadElement)
+        }) {
             return self.bind_spread(node, callee, held, first);
         }
         // A defence: the pin rejects a call of another arity (TS2554,
@@ -1332,12 +1335,12 @@ impl<'l> Lowerer<'l, '_> {
             // An argument of the rest parameter is below its array.
             let packed = index >= fixed;
             if packed {
-                self.enter(argument)?;
+                self.enter(argument.node())?;
             }
             let lowered = match held {
                 // A held argument is read from its temporary.
-                Some(held) => self.read_held(argument, held.get(index)),
-                None => self.lower_expression(argument).map(|(id, _)| id),
+                Some(held) => self.read_held(argument.node(), held.get(index)),
+                None => self.lower_argument(*argument).map(|(id, _)| id),
             };
             if packed {
                 self.leave();

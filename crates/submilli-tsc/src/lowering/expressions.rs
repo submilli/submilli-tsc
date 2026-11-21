@@ -288,11 +288,18 @@ impl Lowerer<'_, '_> {
                     pending.push((next.expression(ast), true));
                     None
                 }
+                // A tagged template is a call of its tag (`templates`):
+                // its substitutions are its arguments, its tag the callee.
+                // (One in an optional chain is the pin's TS1358.)
                 SyntaxKind::TaggedTemplateExpression => {
-                    if self.unlowered_reported.insert(next) {
-                        if let Stop::Failed(failure) = self.refuse_tagged_template(next) {
-                            return Err(Stop::Failed(failure));
-                        }
+                    if !self.is_in_optional_chain(next) {
+                        self.argument_operands(next, &mut pending)?;
+                        pending.push((next.tag(ast), false));
+                    } else if self.unlowered_reported.insert(next)
+                        && let Some(Stop::Failed(failure)) =
+                            self.stop_of_tagged_template_chain(next)?
+                    {
+                        return Err(Stop::Failed(failure));
                     }
                     None
                 }
@@ -315,20 +322,28 @@ impl Lowerer<'_, '_> {
     fn argument_operands(&mut self, node: Node, pending: &mut Vec<(Node, bool)>) -> Step<()> {
         let ast = self.ast;
         let failed =
-            !self.is_error_typed(node.expression(ast)) && self.matched_no_signature(node)?;
-        pending.extend(node.arguments(ast).iter().rev().map(|argument| {
-            // A spread's source is walked as a value (`spreads`).
-            let argument = if argument.kind(ast) == SyntaxKind::SpreadElement {
-                argument.expression(ast)
-            } else {
-                argument
-            };
-            let closure = crate::ast::is_function_expression_or_arrow_function(
-                ast,
-                skip_parentheses(ast, argument),
-            );
-            (argument, !(failed && closure))
-        }));
+            !self.is_error_typed(self.callee_of(node)) && self.matched_no_signature(node)?;
+        // (A tagged template's template object has no operand.)
+        let arguments = self.call_arguments(node);
+        pending.extend(
+            arguments
+                .iter()
+                .rev()
+                .filter_map(|argument| argument.written())
+                .map(|argument| {
+                    // A spread's source is walked as a value (`spreads`).
+                    let argument = if argument.kind(ast) == SyntaxKind::SpreadElement {
+                        argument.expression(ast)
+                    } else {
+                        argument
+                    };
+                    let closure = crate::ast::is_function_expression_or_arrow_function(
+                        ast,
+                        skip_parentheses(ast, argument),
+                    );
+                    (argument, !(failed && closure))
+                }),
+        );
         Ok(())
     }
 
@@ -495,7 +510,9 @@ impl Lowerer<'_, '_> {
         }
         if matches!(
             node.kind(self.ast),
-            SyntaxKind::CallExpression | SyntaxKind::NewExpression
+            SyntaxKind::CallExpression
+                | SyntaxKind::NewExpression
+                | SyntaxKind::TaggedTemplateExpression
         ) {
             return self.matched_no_signature(node);
         }
@@ -524,7 +541,7 @@ impl Lowerer<'_, '_> {
     /// lowering's own arity checks refuse it, and the error covers that.)
     fn matched_no_signature(&self, node: Node) -> Step<bool> {
         let ast = self.ast;
-        let callee = skip_parentheses(ast, node.expression(ast));
+        let callee = skip_parentheses(ast, self.callee_of(node));
         let at_callee = if callee.kind(ast) == SyntaxKind::PropertyAccessExpression {
             self.is_reported_at(callee.name(ast))?
         } else {
@@ -535,8 +552,11 @@ impl Lowerer<'_, '_> {
         if at_callee || self.is_reported_at(callee)? {
             return Ok(true);
         }
-        for argument in node.arguments(ast).iter() {
-            if self.is_reported_at(argument)? && !self.is_error_typed(argument) {
+        // (A tagged template's template object, which the pin rejects at
+        // the template: TS2345.)
+        for argument in self.call_arguments(node) {
+            let at = argument.node();
+            if self.is_reported_at(at)? && !self.is_error_typed(at) {
                 return Ok(true);
             }
         }
@@ -636,7 +656,8 @@ impl Lowerer<'_, '_> {
             SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression => {
                 return self.lower_closure_expression(node);
             }
-            SyntaxKind::TaggedTemplateExpression => return Err(self.refuse_tagged_template(node)),
+            // A tagged template is a call of its tag (`templates`).
+            SyntaxKind::TaggedTemplateExpression => self.lower_call(node)?,
             // A cast of a generic function value to the function type it
             // is converted to (INT-048); any other cast is INT-023's.
             SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression => {
@@ -1116,12 +1137,17 @@ impl Lowerer<'_, '_> {
     /// A call: of a script's function (`Call`, or `GenericCall` for a
     /// generic one) or of a function value (`CallClosure`), with one
     /// argument per parameter; or of a name or member of the global scope
-    /// (`calls`).
+    /// (`calls`). A tagged template is the call of its tag (`templates`).
     fn lower_call(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
         // A callee in parentheses is the callee (`(f)(1)`, `(o.m)(1)`:
         // JavaScript calls what the parentheses hold, with its receiver).
-        let callee = skip_parentheses(ast, node.expression(ast));
+        let callee = skip_parentheses(ast, self.callee_of(node));
+        if node.kind(ast) == SyntaxKind::TaggedTemplateExpression
+            && let Some(stop) = self.stop_of_tagged_template_chain(node)?
+        {
+            return Err(stop);
+        }
         if node.question_dot_token(ast).is_some() {
             return Err(self.refuse_syntax(node, "an optional call"));
         }
