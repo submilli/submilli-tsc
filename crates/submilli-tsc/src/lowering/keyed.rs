@@ -903,7 +903,8 @@ impl<'l> Lowerer<'l, '_> {
     /// values read it (`dispatch`'s groups and views on the held receiver,
     /// a union's decided by its tag in the branch). Every member is decided
     /// before anything is lowered: one that is no read the lowering knows
-    /// (a method, read as a value: INT-052) is refused.
+    /// is refused, and a method read off a value where the read is more
+    /// than tested (`function_values`, INT-052; INT-054).
     pub(super) fn lower_member_or_element(
         &mut self,
         node: Node,
@@ -939,6 +940,18 @@ impl<'l> Lowerer<'l, '_> {
                 groups,
                 ty: read_ty,
             });
+        }
+        // A method read as a value (`xs[k]`, `k: "length" | "push"`) is
+        // lowered where the read is only tested (`function_values`,
+        // INT-052).
+        if members.iter().any(|member| {
+            member
+                .groups
+                .iter()
+                .any(|group| matches!(group.reading, Reading::Method(_)))
+        }) && !self.is_only_tested(node)
+        {
+            return Err(self.refuse_method_value(node, None));
         }
         let element = if names.elements.is_empty() {
             None
@@ -1459,8 +1472,9 @@ impl<'l> Lowerer<'l, '_> {
 
     /// The refusal of the element access `node` by a key one of whose
     /// values names the member `name`, which the receiver's values read in
-    /// no way the lowering knows: a method, read as a value (INT-052), or
-    /// any other.
+    /// no way the lowering knows (a required brand's member, row
+    /// `brand-member`; a method some objects read off their prototype and
+    /// others hold in a field, which `typeof` does not tell apart).
     fn refuse_named_member(&mut self, node: Node, name: &str) -> Stop {
         let construct = format!(
             "the member `{name}` of `{}` read by a key",

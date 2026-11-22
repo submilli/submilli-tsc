@@ -756,6 +756,25 @@ Codegen "never re-infers". The producer must supply all of the following.
   type (CD-012's `PredicateKind`). An optional method (`MethodSig.
   optional`) called by a plain `MethodCall` throws `TypeError: Value is
   not callable` where it is absent (measured at the pin, INT-036).
+- Callables read as values: a top-level function, of the program or of a
+  package, is `FunctionRef { mangled }` at its declared signature, whose
+  closure codegen builds once per function and caches in a global
+  (`emit_function_ref`), so every read is one value; a non-generic method
+  of an interface of `Dispatch::Static` read off a namespace's or a
+  class's value is the `FunctionRef` of `<iface>#<name>`, which takes the
+  method's parameters with no receiver (`namespace_method_as_value`,
+  `infer_class_static_access`). An intrinsic has no function to refer to
+  (`JSON.stringify` is "only the call form"), and "method values cannot be
+  extracted" (`infer_optional_chain`): upstream's front end refuses both.
+  The lowering writes the first two since INT-052 (D-353), the second
+  only off the built-in itself (a name of the global scope), a generic one
+  too (codegen binds its type arguments at an `InstantiateFunction`, the
+  runtime-generic `session.get` its descriptor; where the conversion packs
+  fixed arguments into a host generic function's rest parameter,
+  `[[1], [2]].map(Array.of)`, the back end misruns it, I-273), an intrinsic as a
+  function of the tree that calls it, and a method read off a value as a
+  `Closure` that throws `TypeError` (`Throw` of the `Call` of
+  `TypeError#constructor`) where the read is only tested.
 - Template literals lowered to concatenation with `IntrinsicCall(ToString)`.
 - `new` lowered to `Call` of `#constructor`.
 - Destructuring already lowered (by `lower_patterns` on the AST), and

@@ -881,18 +881,26 @@ fn a_string_key_of_an_element_is_its_number_where_it_names_one() {
         ),
         Vec::<String>::new()
     );
-    // A method read as a value by its name waits with the calls (INT-052).
+    // A method named by a literal key is read as its property access is
+    // (INT-052): off the value's prototype (`Object#toString`), lowered
+    // where the read is only tested, refused where its value is kept.
     for (source, construct) in [
         (
             "interface I { a: number }\nfunction main(): number { const i: I = { a: 1 }; const f = i[\"toString\"]; return 0; }",
-            "an `ElementAccessExpression`",
+            "the method `i[\"toString\"]` read as a value",
         ),
         (
             "function main(): number { const o = { a: 1 }; const f = o[\"toString\"]; return 0; }",
-            "an `ElementAccessExpression`",
+            "the method `o[\"toString\"]` read as a value",
         ),
     ] {
         assert_eq!(messages(source), [not_lowered(construct)], "{source}");
+    }
+    for source in [
+        "interface I { a: number }\nfunction main(): string { const i: I = { a: 1 }; return typeof i[\"toString\"]; }",
+        "function main(): string { const o = { a: 1 }; return typeof o[\"toString\"]; }",
+    ] {
+        assert_eq!(messages(source), Vec::<String>::new(), "{source}");
     }
 }
 
@@ -1752,31 +1760,39 @@ fn an_element_narrowed_by_a_key_of_a_union_of_literals_is_a_narrowed_read() {
 }
 
 #[test]
-fn a_field_a_primitive_value_reads_in_no_known_way_is_refused_as_its_union_form() {
+fn a_field_a_primitive_value_reads_as_a_method_is_lowered_where_it_is_tested() {
     // A number is a value of `HasFixed` (D-234), whose `toFixed` it reads
-    // as a method: read as a value, no group knows its reading, so the
-    // read is refused by name as its union form is (INT-052's, a method
-    // read as a value), not read as the objects' field (INT-030, review
-    // round 6).
+    // off its prototype, as a method: read as a value, only tested, it is
+    // the function that throws if called (INT-052), and the objects' field
+    // is read by name; where its value is kept, the read is refused as a
+    // method read as a value, not read as the objects' field (INT-030,
+    // review round 6).
     for (source, construct) in [
         (
             "interface HasFixed { toFixed: (d: number) => string }\nfunction f(h: HasFixed): number { return typeof h.toFixed === \"function\" ? 1 : 0; }\nfunction main(): number { return f(1.5); }",
-            "the member `h.toFixed` of an object type",
+            "the method `h.toFixed` read as a value",
         ),
         (
             "function f(h: { toFixed: (d: number) => string }): number { return typeof h.toFixed === \"function\" ? 1 : 0; }\nfunction main(): number { return f(1.5); }",
-            "the member `h.toFixed` of an object type",
+            "the method `h.toFixed` read as a value",
         ),
         (
             "interface HasAt { at: (i: number) => string | undefined }\nfunction f(h: HasAt): number { return typeof h[\"at\"] === \"function\" ? 1 : 0; }\nfunction main(): number { return f(\"abc\"); }",
-            "the member `h[\"at\"]` of an object type",
+            "the method `h[\"at\"]` read as a value",
         ),
         (
             "function f(h: { toFixed: (d: number) => string } & { k?: number }): number { return typeof h.toFixed === \"function\" ? 1 : 0; }\nfunction main(): number { return f(1.5); }",
-            "the member `h.toFixed` of an intersection of types",
+            "the method `h.toFixed` read as a value",
         ),
     ] {
-        assert_eq!(messages(source), [not_lowered(construct)], "{source}");
+        assert_eq!(messages(source), Vec::<String>::new(), "{source}");
+        // Kept: `const g = h.toFixed`.
+        let kept = source.replacen("return typeof ", "const g = ", 1).replacen(
+            " === \"function\" ? 1 : 0;",
+            "; return 0;",
+            1,
+        );
+        assert_eq!(messages(&kept), [not_lowered(construct)], "{kept}");
     }
 }
 

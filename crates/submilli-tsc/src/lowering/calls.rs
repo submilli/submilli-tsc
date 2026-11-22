@@ -112,21 +112,29 @@ impl<'l> Lowerer<'l, '_> {
             return self.lower_call_by_value(node, callee, None);
         };
         // A member of a namespace or of a package's namespace binding is
-        // named, not read: its left side has no value and no effect.
-        let named = is_entity_name_expression(ast, left);
-        if let Some(intrinsic) = self.intrinsic(member)
-            && named
-        {
-            return self.lower_intrinsic_call(node, intrinsic);
-        }
-        if let Some(value) = self.declared_value(member) {
-            if !named {
+        // named, not read: its left side has no value and no effect. A
+        // member of a value of the script whose type takes their
+        // declarations (`m.abs(1)` of a `m: Pick<typeof Math, "abs">`, a
+        // `j: typeof JSON`) is the value's own field, called below (INT-052).
+        let named = self.names_the_global_scope(left);
+        if let Some(intrinsic) = self.intrinsic(member) {
+            if named {
+                return self.lower_intrinsic_call(node, intrinsic);
+            }
+            if !is_entity_name_expression(ast, left) {
                 return Err(self.refuse(node, "a call of a callee that is not a name"));
             }
-            return match value.kind {
-                ValueKind::Function { .. } => self.lower_function_call(node, value),
-                _ => self.lower_value_call(node, callee),
-            };
+        }
+        if let Some(value) = self.declared_value(member) {
+            if !is_entity_name_expression(ast, left) {
+                return Err(self.refuse(node, "a call of a callee that is not a name"));
+            }
+            if named {
+                return match value.kind {
+                    ValueKind::Function { .. } => self.lower_function_call(node, value),
+                    _ => self.lower_value_call(node, callee),
+                };
+            }
         }
         let found = match self.member_of_one_interface(left, member) {
             Ok(found) => found,

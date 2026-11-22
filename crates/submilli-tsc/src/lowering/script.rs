@@ -126,6 +126,10 @@ enum Kept {
     CallSpreadValue(ExprId),
     TupleCallSpreadSource(ExprId),
     CallSpreadIndexRead(ExprId),
+    /// The function of the tree of an intrinsic read as a value
+    /// (`function_values`, INT-052), the latest in `intrinsic_values`:
+    /// a placeholder's walk reads none.
+    IntrinsicValue,
 }
 
 /// The state of the walk of one script.
@@ -171,6 +175,9 @@ pub(super) struct Lowerer<'l, 'a> {
     generic_valued_functions: FxHashMap<SymbolId, Rc<GenericSignature>>,
     /// What the tree names outside itself, for the validator.
     pub(super) externals: Externals,
+    /// The intrinsics read as values so far, each the function of the
+    /// tree that calls it (`function_values`, INT-052).
+    pub(super) intrinsic_values: Vec<super::function_values::IntrinsicValue>,
     /// The mangled names of the tree's globals and functions so far, which
     /// share one namespace: a declaration the pin reports as a
     /// redeclaration (TS2451, TS2393, TS2300) is not a second of its name
@@ -516,6 +523,9 @@ impl Lowerer<'_, '_> {
                 Err(Stop::Failed(failure)) => return Err(failure),
             }
         }
+        // The functions of the intrinsics read as values, after the
+        // script's own, and before the runtime tests of their types.
+        self.go_on(Lowerer::declare_intrinsic_values)?;
         if self.left_out_main
             && !self
                 .typed_ast
@@ -657,6 +667,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             tuple_rest_functions: FxHashMap::default(),
             generic_valued_functions: FxHashMap::default(),
             externals: Externals::default(),
+            intrinsic_values: Vec::new(),
             declared_values: FxHashMap::default(),
             left_out_main: false,
             kept: Vec::new(),
@@ -1681,8 +1692,18 @@ impl Lowerer<'_, '_> {
                 Kept::CallSpreadIndexRead(read) => {
                     self.typed_ast.call_spread_index_reads.remove(&read);
                 }
+                Kept::IntrinsicValue => {
+                    self.intrinsic_values.pop();
+                }
             }
         }
+    }
+
+    /// The function of the tree of an intrinsic read as a value, `value`,
+    /// kept until a placeholder takes back the walk that reads it.
+    pub(super) fn keep_intrinsic_value(&mut self, value: super::function_values::IntrinsicValue) {
+        self.intrinsic_values.push(value);
+        self.kept.push(Kept::IntrinsicValue);
     }
 
     /// The written arguments of the call at `span`, kept by its span.

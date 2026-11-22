@@ -904,23 +904,32 @@ fn an_optional_method_under_a_non_null_assertion_is_called_as_the_method() {
         .filter(|expr| matches!(expr.kind, TypedExprKind::NonNullAssert { .. }))
         .count();
     assert_eq!(checks, 2);
-    // What is no method of one interface under the assertion is read as
-    // before: a function of a namespace or of a package and an intrinsic
-    // are named, not read; a member an index signature reads is called as
-    // its value is read.
-    assert_eq!(
-        messages("function f(): number {\n  return Math.floor!(1.5);\n}\n"),
-        [not_lowered("the reference to `Math.floor`")]
-    );
-    assert_eq!(
-        messages(
-            "import * as session from \"submilli:session\";\nfunction f(): number {\n  return JSON.parse!(\"1\") === 1 ? session.get!<number>(\"k\") ?? 0 : 0;\n}\n"
-        ),
-        [
-            not_lowered("the reference to `JSON.parse`"),
-            not_lowered("the reference to `session.get`")
-        ]
-    );
+    // What is no method of one interface under the assertion is called as
+    // its value is read: a function of a namespace or of a package and an
+    // intrinsic are read as values (INT-052), asserted and called; a
+    // member an index signature reads is called as its value is read.
+    for source in [
+        "function f(): number {\n  return Math.floor!(1.5);\n}\n",
+        "import * as session from \"submilli:session\";\nfunction f(): number {\n  return JSON.parse!(\"1\") === 1 ? session.get!<number>(\"k\") ?? 0 : 0;\n}\n",
+    ] {
+        let typed_ast = lowered(source);
+        assert_eq!(described_calls(&typed_ast), [] as [&str; 0], "{source}");
+        assert!(
+            expressions(&typed_ast).into_iter().any(|expr| matches!(
+                &expr.kind,
+                TypedExprKind::CallClosure { callee, .. }
+                    if matches!(
+                        &typed_ast.try_expr(*callee).unwrap().kind,
+                        TypedExprKind::NonNullAssert { value }
+                            if matches!(
+                                typed_ast.try_expr(*value).unwrap().kind,
+                                TypedExprKind::FunctionRef { .. }
+                            )
+                    )
+            )),
+            "{source}"
+        );
+    }
     // A method named by a literal key under the assertion is its call too
     // (INT-042).
     assert_eq!(

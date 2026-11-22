@@ -1030,6 +1030,38 @@ fn each_defect_is_found() {
         })),
         "a function reference names no function of the tree"
     );
+    // A function of the global scope the lowering read as a value
+    // (INT-052) is one it names outside itself.
+    let read_outside = tree(|t| {
+        let read = expr(
+            t,
+            TypedExprKind::FunctionRef {
+                mangled: name("h"),
+                name: ident("h"),
+            },
+            function_type(0),
+        );
+        vec![stmt(t, TypedStmtKind::Expr(read))]
+    });
+    let mut outside = Externals::default();
+    outside.function_values.insert(name("h"));
+    assert_eq!(defect_with(&read_outside, &outside), "valid");
+    // Of its function type (a narrowed read is refused, I-269).
+    let read_otherwise = tree(|t| {
+        let read = expr(
+            t,
+            TypedExprKind::FunctionRef {
+                mangled: name("h"),
+                name: ident("h"),
+            },
+            Type::Number,
+        );
+        vec![stmt(t, TypedStmtKind::Expr(read))]
+    });
+    assert_eq!(
+        defect_with(&read_otherwise, &outside),
+        "a function reference of no function type"
+    );
     for args in [0, 2] {
         assert_eq!(
             defect(&tree(|t| {
@@ -1155,10 +1187,41 @@ fn each_defect_is_found() {
         })),
         "an expression of a kind the lowering does not produce"
     );
+    // (A `throw` is the unbound method's, INT-052: valid where its value
+    // is, and its value is checked; a `try` is INT-022's.)
+    assert_eq!(
+        defect(&tree(|t| {
+            let value = expr(
+                t,
+                TypedExprKind::FunctionRef {
+                    mangled: name("h"),
+                    name: ident("h"),
+                },
+                function_type(0),
+            );
+            vec![stmt(t, TypedStmtKind::Throw { value })]
+        })),
+        "a function reference names no function of the tree"
+    );
+    // A valid value that is no `TypeError` the lowering builds.
     assert_eq!(
         defect(&tree(|t| {
             let value = number(t);
             vec![stmt(t, TypedStmtKind::Throw { value })]
+        })),
+        "a throw of no `TypeError`"
+    );
+    assert_eq!(
+        defect(&tree(|t| {
+            let body = stmt(t, TypedStmtKind::Block(Vec::new()));
+            vec![stmt(
+                t,
+                TypedStmtKind::Try {
+                    body,
+                    catches: Vec::new(),
+                    finally: None,
+                },
+            )]
         })),
         "a statement of a kind the lowering does not produce"
     );
@@ -1906,6 +1969,11 @@ fn the_top_level_and_the_bodies_are_checked_too() {
             doc: None,
         }),
         "a local declaration outside a function"
+    );
+    // (INT-052) A `throw` is an unbound method's closure's.
+    assert_eq!(
+        top_level(|value| TypedStmtKind::Throw { value }),
+        "a throw outside a function"
     );
     assert_eq!(top_level(TypedStmtKind::Expr), "valid");
     // A function's body must be a block.
@@ -7948,6 +8016,64 @@ fn a_narrowed_read_of_a_held_target_reads_its_path_through_the_held_receiver() {
             }
         }),
         "a narrowed read's path is not the reference its source reads"
+    );
+}
+
+#[test]
+fn the_view_of_an_unbound_methods_closure_is_valid_and_each_defect_found() {
+    // (INT-052) `typeof xs.push` of a `string[] | number[]`: the closure of
+    // the first member's method type viewed as the union, with no check
+    // and of its target's type.
+    let source =
+        "function f(xs: string[] | number[]): boolean { return typeof xs.push === \"function\"; }";
+    let views = |t: &TypedAst| {
+        expression_ids(t, |e| {
+            matches!(&e.kind, TypedExprKind::Cast { value, .. }
+                if matches!(t.try_expr(*value).map(|v| &v.kind), Ok(TypedExprKind::Closure { .. })))
+        })
+    };
+    let (typed_ast, _) = lowered_tree(source);
+    assert_eq!(views(&typed_ast).len(), 1);
+    assert_eq!(
+        defect_after(source, |t| {
+            let view = views(t)[0];
+            if let TypedExprKind::Cast { check, .. } = &mut t.try_expr_mut(view).unwrap().kind {
+                *check = Some(Box::new(Type::Number));
+            }
+        }),
+        "a cast that is no view of an unbound method"
+    );
+    assert_eq!(
+        defect_after(source, |t| {
+            let view = views(t)[0];
+            // A target that holds the closure's type, other than the
+            // view's own type.
+            if let TypedExprKind::Cast { target_ty, .. } = &mut t.try_expr_mut(view).unwrap().kind
+                && let Type::Union(members) = target_ty.clone()
+            {
+                let mut wider = members;
+                wider.push(Type::Number);
+                *target_ty = Type::union(wider);
+            }
+        }),
+        "a cast that is no view of an unbound method"
+    );
+    // A target that does not hold the closure's type is no such view.
+    assert_ne!(
+        defect_after(source, |t| {
+            let view = views(t)[0];
+            let e = t.try_expr_mut(view).unwrap();
+            let TypedExprKind::Cast { target_ty, .. } = &mut e.kind else {
+                return;
+            };
+            let Type::Union(members) = target_ty.clone() else {
+                return;
+            };
+            let other = Type::union(members[1..].to_vec());
+            *target_ty = other.clone();
+            e.ty = other;
+        }),
+        "valid"
     );
 }
 

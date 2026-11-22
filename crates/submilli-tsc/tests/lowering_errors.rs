@@ -921,6 +921,15 @@ const CASES: &[(&str, &str, &[&str])] = &[
         "function main<T extends number>(t: T, o: { n: T }): number {\n  const a = t * missing;\n  const b: string = t + 1;\n  let n = 1;\n  n += nope;\n  o.n++;\n  return t < oops ? 1 : 0;\n}\n",
         &["t * missing", "t + 1", "n += nope;", "oops"],
     ),
+    // Callables read as values (INT-052): a function, a static method and
+    // an intrinsic of the global scope, a method read off a value and
+    // tested, one the value decides, and a method under `!` of mixed
+    // groups (I-211), beside the checker's errors in their operands.
+    (
+        "callables_as_values_with_error",
+        "function f(x: string | { at?: (i: number) => string }, y: number | { toFixed?: (n: number) => string }): string {\n  if (x.at) {\n    return y.toFixed!(missing);\n  }\n  return \"\";\n}\nfunction main(): number {\n  const p = parseInt;\n  const l = console.log;\n  const j = JSON.parse;\n  const t = typeof \"a\".charAt;\n  const n: string = p(\"1\");\n  return nope;\n}\n",
+        &["missing", "p(\"1\")", "nope"],
+    ),
 ];
 
 /// The cases with a construct the lowering does not take, whose error
@@ -943,8 +952,12 @@ const BESIDE: &[(&str, &str)] = &[
     ("computed_key_searched", "an `AsExpression`"),
     ("array_spread_searched", "an `AsExpression`"),
     ("proto_searched", "a `__proto__` property"),
-    // (A method read as a value is INT-052's.)
-    ("non_null_method_value_with_error", "the method `xs.map`"),
+    // (A method read off a value whose value is more than tested has no
+    // form yet, INT-054; INT-052.)
+    (
+        "non_null_method_value_with_error",
+        "the method `xs.map` read as a value",
+    ),
     // (A `new` of a union lowers since INT-043, CD-015.)
     // (`other.x = 1` lowers since INT-019: its unresolved receiver is the
     // error's placeholder; `o.a += 1` since INT-034.)
@@ -1125,6 +1138,9 @@ fn each_construct_with_an_error_keeps_the_checkers_diagnostics_and_adds_none() {
             "predicate_that_names_no_parameter" => 1,
             _ => source.matches("function ").count(),
         };
+        // (An intrinsic read as a value adds the function of the tree that
+        // calls it, of a name no declaration spells, INT-052.)
+        let declared = declared + usize::from(source.contains("= JSON.parse;"));
         if checked.typed_ast.functions.len() != declared {
             failures.push(format!(
                 "{name}: {} functions of {declared}",

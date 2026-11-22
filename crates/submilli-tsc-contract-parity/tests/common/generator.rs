@@ -27,7 +27,10 @@
 //! from array literals (tuples) into `f`'s fixed and defaulted parameters,
 //! and into a rest parameter's helpers, after fixed ones too (profile
 //! `spreads`); since INT-039, a value computed in an object literal's
-//! method, computed or not, called where it is written.
+//! method, computed or not, called where it is written; since INT-052, a
+//! function, a static method and an intrinsic of the global scope read as
+//! values, and a method read off a value under `typeof` (profile
+//! `callees`).
 //!
 //! What it stays away from, as no cause of §7 and no defect to find here:
 //! a value node and the back end print differently (no fractions, no
@@ -1001,7 +1004,17 @@ impl Script {
     fn callee_value(&mut self, depth: usize) -> String {
         let inner = self.value(depth + 1);
         let condition = format!("!!({})", self.condition(depth + 1));
-        match self.rng.below(15) {
+        match self.rng.below(20) {
+            // Callables read as values (INT-052): a function, a static
+            // method and an intrinsic of the global scope, passed, picked
+            // and called; a method read off a value, only tested.
+            15 => format!("[String({inner})].map(String)[0]"),
+            16 => format!("vcApply(JSON.stringify, String({inner}))"),
+            17 => format!("(typeof String({inner}).charAt)"),
+            18 => format!("String([String({inner})].map(parseFloat)[0])"),
+            19 => format!(
+                "String(({condition} ? Number.isInteger : Number.isFinite)(String({inner}).length))"
+            ),
             // A call whose generic result TypeScript infers from a generic
             // argument, called at once (INT-051): at that call's type
             // arguments, of a generic function, a generic closure and a

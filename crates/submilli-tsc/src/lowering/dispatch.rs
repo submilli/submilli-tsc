@@ -42,7 +42,7 @@
 use submilli_front_end::typed_ast::{
     TypedArrayElement, TypedExprKind, TypedStmtKind, TypeofTagKind,
 };
-use submilli_front_end::{ExprId, Ident, Span, StmtId, Type, TypeSymbol};
+use submilli_front_end::{ExprId, Ident, Span, StmtId, Type, TypeSymbol, mangle};
 
 use super::calls::{HeldArguments, Method};
 use super::declared::{InterfaceMember, MemberKind};
@@ -51,6 +51,10 @@ use super::script::{Lowerer, Step};
 use super::spreads::GenericDefaults;
 use super::templates::Argument;
 use crate::prelude::{Node, SignatureId, SignatureKind, TypeData, TypeFlags, TypeId};
+
+/// The levels the view of a held receiver takes in the tree (`view`): the
+/// `Cast` and the read under it.
+const VIEW_LEVELS: u32 = 2;
 
 /// What a member is used for.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -114,6 +118,10 @@ pub(super) enum Reading<'l> {
         member: InterfaceMember<'l>,
         part: TypeId,
     },
+    /// A method the value reads off its prototype, read as a value
+    /// (`function_values`, INT-052): where the read is only tested, the
+    /// function of its type that throws if called.
+    Method(InterfaceMember<'l>),
     /// By name, as a field of the value viewed as `part`, the base
     /// constraint of its generic intersection, which declares it where
     /// the intersection itself does not (`a` of a `T & { extra?: number }`,
@@ -141,6 +149,9 @@ impl Reading<'_> {
                 },
             ) => {
                 this_part == that_part && Reading::Interface(*this).same(&Reading::Interface(*that))
+            }
+            (Reading::Method(this), Reading::Method(that)) => {
+                Reading::Interface(*this).same(&Reading::Interface(*that))
             }
             (Reading::Interface(this), Reading::Interface(that)) => {
                 this.owner.mangled_name == that.owner.mangled_name
@@ -291,7 +302,18 @@ impl<'l> Lowerer<'l, '_> {
                 }),
                 Some(group) => {
                     group.types.push(value);
+                    // A method read as a value off the prototypes of two
+                    // interfaces (`has` of a `Map<…> | Set<…>`), only tested
+                    // (`read_by_groups`), is either's closure, of the
+                    // group's type; one read off one value and a field off
+                    // another, which `typeof` does not tell apart (an
+                    // array's `push` and an object's), has no read by name.
                     if !group.reading.same(&reading) {
+                        match (&group.reading, &reading) {
+                            (Reading::Method(_), Reading::Method(_)) => continue,
+                            (Reading::Method(_), _) | (_, Reading::Method(_)) => return None,
+                            _ => {}
+                        }
                         // Objects of two readings are read by name, as
                         // a field of whatever object the value is; a
                         // call names one method, or calls the function
@@ -632,6 +654,30 @@ impl<'l> Lowerer<'l, '_> {
                 ),
                 Use::Call,
             ) => Some(Reading::Interface(found)),
+            // A method read as a value (INT-052): of an interface dispatched
+            // through a vtable (the script's, a caller's), the function its
+            // object holds, by name, as a property of one is read; of any
+            // other, off the value's prototype, where the read is only
+            // tested (`read_by_groups`, `keyed`).
+            (
+                Some(
+                    found @ InterfaceMember {
+                        kind: MemberKind::Method(submilli_front_end::MemberKey::Named(_), _),
+                        owner,
+                    },
+                ),
+                Use::Read,
+            ) => match PropertyRead::of(owner)? {
+                PropertyRead::Field if !mangle::is_builtin(&owner.mangled_name) => {
+                    Some(Reading::Field)
+                }
+                // Of Submilli's own (`Object#toString`, a host object's):
+                // off the prototype, as a getter's interface's.
+                PropertyRead::Field | PropertyRead::Getter => Some(Reading::Method(found)),
+                // A method of an interface of static dispatch is a
+                // namespace's, which no union holds.
+                PropertyRead::Constant => None,
+            },
             // A property of the script's interface that holds a function
             // is called as the field's value.
             (
@@ -642,14 +688,6 @@ impl<'l> Lowerer<'l, '_> {
                 Use::Call,
             ) if PropertyRead::of(owner) == Some(PropertyRead::Field) => Some(Reading::Field),
             (Some(_), _) => None,
-            // A function or a value of a namespace (`Math.floor`) and an
-            // intrinsic (`JSON.parse`) are named, never read as a field.
-            (None, _)
-                if self.intrinsic(property).is_some()
-                    || self.declared_value(property).is_some() =>
-            {
-                None
-            }
             // A property of a value that holds its properties by name (an
             // object type's, the script's interface's), read as the plain
             // read reads it (`reads_by_name`); a type parameter's values
@@ -853,6 +891,26 @@ impl<'l> Lowerer<'l, '_> {
         ty: Option<Type>,
     ) -> Step<(TypedExprKind, Type)> {
         let groups = groups.0;
+        // A method read as a value off a value's prototype is lowered where
+        // the read is only tested (`function_values`, INT-052).
+        if groups
+            .iter()
+            .any(|group| matches!(group.reading, Reading::Method(_)))
+            && !self.is_only_tested(node)
+        {
+            // The callee of a call that is not dispatched as one (`x.m!(…)`
+            // whose values call no one way, a group with no such member
+            // among them): the member, as its call is refused.
+            if self.is_called(node) {
+                let why = if self.is_union_receiver(left) {
+                    NotOneInterface::Union
+                } else {
+                    NotOneInterface::ObjectType
+                };
+                return Err(self.refuse_member_not_of_one_interface(node, why));
+            }
+            return Err(self.refuse_method_value(node, None));
+        }
         let ty = self.access_type(node, ty)?;
         if let [group] = groups.as_slice() {
             return match group.reading {
@@ -881,7 +939,9 @@ impl<'l> Lowerer<'l, '_> {
                 // A branded primitive's brand, which its primitive has not
                 // (`undefined`) or holds as an element (I-170): the receiver
                 // held for its effect, and the one group's branch.
-                Reading::Absent | Reading::Element(_) => {
+                // A method read as a value too: the receiver held for its
+                // effect.
+                Reading::Absent | Reading::Element(_) | Reading::Method(_) => {
                     self.read_dispatched(node, left, &name, &groups, ty)
                 }
                 // A defence: an element's groups are `keyed`'s.
@@ -946,6 +1006,15 @@ impl<'l> Lowerer<'l, '_> {
                     Type::String,
                 ));
             }
+            // A method read off the value's prototype, only tested
+            // (`read_by_groups`, `keyed`): the function of its type that
+            // throws if called; the held receiver has no effect.
+            Reading::Method(found) => {
+                let read_ty = self.group_member_type(node, &group.types, &name.name)?;
+                let kind =
+                    self.unbound_method_of_read(node, &read_ty, &found.owner.name, &name.name)?;
+                return Ok((kind, read_ty));
+            }
             Reading::Field
             | Reading::ConstraintField { .. }
             | Reading::Interface(_)
@@ -970,7 +1039,9 @@ impl<'l> Lowerer<'l, '_> {
                 self.interface_read(receiver, found.owner, name.clone())
             }
             Reading::Absent => TypedExprKind::Undefined,
-            Reading::Element(_) | Reading::Indexed(_) => return Err(self.refuse_kind(node)),
+            Reading::Element(_) | Reading::Indexed(_) | Reading::Method(_) => {
+                return Err(self.refuse_kind(node));
+            }
         };
         Ok((kind, read_ty))
     }
@@ -1048,7 +1119,8 @@ impl<'l> Lowerer<'l, '_> {
                 Reading::Interface(_)
                 | Reading::Part { .. }
                 | Reading::Element(_)
-                | Reading::Indexed(_) => {
+                | Reading::Indexed(_)
+                | Reading::Method(_) => {
                     return Err(self.refuse_kind(node));
                 }
             });
@@ -1209,8 +1281,13 @@ impl<'l> Lowerer<'l, '_> {
                     Ok((call, call_ty))
                 }
                 (GroupCall::Field, None) => {
+                    // An optional field's function, which TypeScript is
+                    // told is present (`x.m!(…)`, a narrowed `x.m(…)`;
+                    // TS2722 otherwise), is of the type it holds: the held
+                    // callee is asserted present (I-211, INT-052).
                     let member =
                         lowerer.group_member_checker_type(node, &group.types, &name.name)?;
+                    let member = lowerer.checker.get_non_nullable_type(member);
                     let field_ty = lowerer.lower_type_at(member, node)?;
                     let (callee, reached) =
                         lowerer.reach(|lowerer| lowerer.held_callee(node, &field_ty))?;
@@ -1277,6 +1354,52 @@ impl<'l> Lowerer<'l, '_> {
                 }
             )
         })
+    }
+
+    /// Whether the values of the receiver of the member `callee` (`x.m`)
+    /// call it as a method of an interface (one group at least) or as the
+    /// function a field holds (one group at least), by the groups a call of
+    /// it is dispatched over: under a non-null assertion, a method some
+    /// values have and others hold in an optional field (`x.toFixed!(1)`
+    /// of a `number | { toFixed?: … }`, I-211), whose field the call
+    /// asserts present where it reads it (`hold_callee`).
+    pub(super) fn groups_call_methods_and_fields(&mut self, callee: Node) -> bool {
+        let ast = self.ast;
+        let name = crate::sources::text_of(self.member_name(callee).text(ast));
+        let Some(groups) = self.member_groups(callee.expression(ast), &name, Use::Call) else {
+            return false;
+        };
+        let method = |reading: &Reading<'l>| {
+            matches!(
+                reading,
+                Reading::Interface(InterfaceMember {
+                    kind: MemberKind::Method(..),
+                    ..
+                }) | Reading::Part {
+                    member: InterfaceMember {
+                        kind: MemberKind::Method(..),
+                        ..
+                    },
+                    ..
+                }
+            )
+        };
+        let field = |reading: &Reading<'l>| {
+            matches!(reading, Reading::Field | Reading::ConstraintField { .. })
+        };
+        groups
+            .iter()
+            .all(|group| method(&group.reading) || field(&group.reading))
+            && groups.iter().any(|group| method(&group.reading))
+            && groups.iter().any(|group| field(&group.reading))
+    }
+
+    /// Whether the callee of the call `node` is under a non-null assertion
+    /// (`x.m!(…)`), which asserts the field it reads present, where it reads
+    /// it (O-42).
+    fn asserts_callee(&self, node: Node) -> bool {
+        let callee = super::expressions::skip_parentheses(self.ast, self.callee_of(node));
+        callee.kind(self.ast) == crate::prelude::SyntaxKind::NonNullExpression
     }
 
     /// The branch of the call `node` of the member `name` for the values
@@ -1632,6 +1755,11 @@ impl<'l> Lowerer<'l, '_> {
         let member = self
             .checker
             .get_type_of_property_of_type_exported(group, name);
+        // An optional method, which TypeScript calls where it is told the
+        // method is present (`h.m!(…)`, a narrowed `h.m(…)`; TS2722
+        // otherwise), is called by the signatures of the method it holds
+        // (INT-052).
+        let member = self.checker.get_non_nullable_type(member);
         let signatures = self
             .checker
             .get_signatures_of_type_exported(member, SignatureKind::CALL);
@@ -1836,6 +1964,12 @@ impl<'l> Lowerer<'l, '_> {
             return Err(self.refuse_kind(node));
         };
         let field_ty = self.group_member_type(node, &field_group.types, &name.name)?;
+        let asserted = self.asserts_callee(node);
+        let field_ty = if asserted {
+            super::structures::without_undefined(field_ty)
+        } else {
+            field_ty
+        };
         let ty = Type::union(vec![field_ty, Type::Undefined]);
         let callee_site = Site {
             node,
@@ -1857,13 +1991,25 @@ impl<'l> Lowerer<'l, '_> {
                     (Reading::Field | Reading::ConstraintField { .. }, Some(viewed)) => {
                         let read_ty = lowerer.group_member_type(node, &group.types, &name.name)?;
                         lowerer.externals.fields.insert(name.name.clone());
-                        Ok((
-                            TypedExprKind::FieldAccess {
-                                receiver: viewed,
-                                name: name.clone(),
-                            },
-                            read_ty,
-                        ))
+                        let read = TypedExprKind::FieldAccess {
+                            receiver: viewed,
+                            name: name.clone(),
+                        };
+                        if !asserted {
+                            return Ok((read, read_ty));
+                        }
+                        // Under `x.m!(…)`, asserted present where it is
+                        // read, before the arguments (O-42, I-211). The
+                        // view `branch` built for a read at this level
+                        // (`view`'s levels) sits a level deeper, under the
+                        // assertion.
+                        lowerer.sink(node, VIEW_LEVELS, 1)?;
+                        let span = lowerer.span(node)?;
+                        lowerer.enter(node)?;
+                        let read = lowerer.push_expr(read, span, read_ty.clone());
+                        lowerer.leave();
+                        let present = super::structures::without_undefined(read_ty);
+                        Ok((TypedExprKind::NonNullAssert { value: read? }, present))
                     }
                     // A value that holds no field's function gives none.
                     _ => Ok((TypedExprKind::Undefined, Type::Undefined)),
@@ -2150,8 +2296,9 @@ impl<'l> Lowerer<'l, '_> {
         let absent = matches!(group.reading, Reading::Absent);
         let needs_view = match site.used {
             // A primitive that has no such property gives `undefined` and
-            // views nothing.
-            Use::Read => !absent,
+            // views nothing; nor does a method read off the prototype, whose
+            // closure reads no receiver (`function_values`).
+            Use::Read => !absent && !matches!(group.reading, Reading::Method(_)),
             Use::Call => !field && !absent,
             Use::Callee => field,
         };
@@ -2388,7 +2535,7 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// The held receiver viewed as `viewed_ty`, a level below the current
-    /// one, its read one below the view.
+    /// one, its read one below the view: [`VIEW_LEVELS`] levels.
     fn view(
         &mut self,
         node: Node,

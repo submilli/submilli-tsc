@@ -1239,29 +1239,16 @@ fn a_property_read_from_a_computed_value_keeps_the_value() {
 /// which type checks: the source, the refused construct's text and its
 /// phrase (an empty needle: the program lowers).
 const GUARDS: [(&str, &str, &str); 42] = [
-    // A function, a namespace and an intrinsic are named, not read.
-    (
-        "const f = parseInt;\n",
-        "parseInt",
-        "the reference to `parseInt`",
-    ),
-    ("const a = assert;\n", "assert", "the reference to `assert`"),
+    // A function and an intrinsic are read as values (INT-052); the
+    // intrinsics' object is no value; a method read off a value is lowered
+    // where it is only tested.
+    ("const f = parseInt;\n", "", ""),
+    ("const a = assert;\n", "", ""),
     ("const j = JSON;\n", "JSON", "the reference to `JSON`"),
-    (
-        "const f = Math.floor;\n",
-        "Math.floor",
-        "the reference to `Math.floor`",
-    ),
-    (
-        "const f = \"a\".toUpperCase;\n",
-        "\"a\".toUpperCase",
-        "the method `\"a\".toUpperCase`",
-    ),
-    (
-        "const p = JSON.parse;\n",
-        "JSON.parse",
-        "the reference to `JSON.parse`",
-    ),
+    ("const f = Math.floor;\n", "", ""),
+    // (Elsewhere it is refused with a note: `lowering_function_values`.)
+    ("const f = typeof \"a\".toUpperCase;\n", "", ""),
+    ("const p = JSON.parse;\n", "", ""),
     // A namespace's member is named by a name: any other left side would
     // not be evaluated.
     (

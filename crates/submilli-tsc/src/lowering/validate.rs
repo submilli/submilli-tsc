@@ -101,6 +101,11 @@ impl From<MemberKey<'_>> for MethodKey {
 pub(super) struct Externals {
     pub(super) values: BTreeSet<MangledName>,
     pub(super) functions: BTreeMap<MangledName, BTreeSet<Arity>>,
+    /// The functions of the global scope read as values (`FunctionRef`,
+    /// INT-052): a package's function, a namespace's, and a method of an
+    /// interface of static dispatch (`<iface>#<name>`, upstream's
+    /// `namespace_method_as_value`).
+    pub(super) function_values: BTreeSet<MangledName>,
     /// Of a generic function of the global scope, the declared slots of its
     /// `[]` defaults that name its type parameters (INT-050): a call that
     /// leaves one out splices `[]` of that slot.
@@ -1046,6 +1051,20 @@ impl<'t> Validator<'t> {
                 self.declare(&name.name)?;
             }
             TypedStmtKind::Expr(value) => self.expression(*value, None)?,
+            // The `throw new TypeError(…)` of a method read off a value
+            // (`function_values`, INT-052), in its closure's body.
+            TypedStmtKind::Throw { value } => {
+                self.expression(*value, None)?;
+                if self.scopes.is_empty() {
+                    return Err(invalid("a throw outside a function"));
+                }
+                let constructor = mangle::extend(&mangle::prelude("TypeError"), "constructor");
+                let thrown = self.typed_ast.try_expr(*value).map_err(arena)?;
+                if !matches!(&thrown.kind, TypedExprKind::Call { mangled, .. } if *mangled == constructor)
+                {
+                    return Err(invalid("a throw of no `TypeError`"));
+                }
+            }
             TypedStmtKind::If {
                 condition,
                 then_block,
@@ -1506,7 +1525,13 @@ impl<'t> Validator<'t> {
             }
             TypedExprKind::GlobalRef { mangled, .. } => self.global(mangled)?,
             TypedExprKind::FunctionRef { mangled, .. } => {
-                self.function(mangled)?;
+                if !self.externals.function_values.contains(mangled) {
+                    self.function(mangled)?;
+                } else if !matches!(unlabeled(&expression.ty), Type::Function { .. }) {
+                    // A function of the global scope read as a value is of
+                    // its function type (`function_values`, INT-052).
+                    return Err(invalid("a function reference of no function type"));
+                }
             }
             TypedExprKind::Unary { operand, .. } => self.expression(*operand, Some(id))?,
             TypedExprKind::Binary { op, lhs, rhs } => {
@@ -2002,6 +2027,16 @@ impl<'t> Validator<'t> {
                         || !admitted
                     {
                         return Err(invalid("a cast that is no view of an update's read"));
+                    }
+                } else if matches!(viewed.kind, TypedExprKind::Closure { .. })
+                    && matches!(target_ty, Type::Union(members) if members.contains(&viewed.ty))
+                {
+                    // The view of an unbound method's closure, read off a
+                    // union's values of one interface, as the union of the
+                    // method's types at each (`function_values`, INT-052):
+                    // with no check, as one of the union's.
+                    if check.is_some() || *target_ty != expression.ty {
+                        return Err(invalid("a cast that is no view of an unbound method"));
                     }
                 } else if place == Place::Callee && is_union_of_callables(&viewed.ty) {
                     // The view of a value of a union of function types as

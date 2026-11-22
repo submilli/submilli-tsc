@@ -23,14 +23,14 @@
 //! chain INT-023's.
 
 use submilli_front_end::typed_ast::{Intrinsic, TypedExprKind, TypedStmtKind};
-use submilli_front_end::{ExprId, Ident, Type};
+use submilli_front_end::{ExprId, Ident, MemberKey, Type, ValueKind, mangle};
 
 use super::declared::{InterfaceMember, MemberKind};
 use super::dispatch::FieldRead;
 use super::keyed::{is_number_key, is_string_key};
-use super::members::NotOneInterface;
+use super::members::{NotOneInterface, PropertyRead};
 use super::script::{Lowerer, Step};
-use crate::prelude::{Node, SymbolId, SyntaxKind};
+use crate::prelude::{Node, SymbolId, SyntaxKind, is_entity_name_expression};
 
 /// The lowered receiver of an element access
 /// ([`Lowerer::lower_element_receiver`]).
@@ -286,6 +286,24 @@ impl Lowerer<'_, '_> {
             && let Some((name, key)) = self.member_key(node)?
         {
             let left = node.expression(ast);
+            // A namespace's member or an intrinsic named by a literal key
+            // (`Math["abs"]`, `Math["PI"]`, `JSON["parse"]`), read as its
+            // property access is: a function or an intrinsic as a value
+            // (`function_values`, INT-052), a value as itself.
+            if key.is_none() && self.names_the_global_scope(left) {
+                if let Some(value) = self.declared_value(property) {
+                    return match &value.kind {
+                        ValueKind::Function { .. } => self.lower_function_value(node, name, value),
+                        ValueKind::Let { ty: declared, .. }
+                        | ValueKind::Const { ty: declared, .. } => {
+                            self.lower_value_read(node, name, property, value, declared)
+                        }
+                    };
+                }
+                if let Some(intrinsic) = self.intrinsic(property) {
+                    return self.lower_intrinsic_value(node, name, intrinsic);
+                }
+            }
             match self.field_read_groups(left, &name.name) {
                 FieldRead::ByValue(groups) => {
                     return self.holding_key(left, key, |lowerer| {
@@ -315,6 +333,28 @@ impl Lowerer<'_, '_> {
                 return self.holding_key(left, key, |lowerer| {
                     lowerer.read_by_groups(node, left, name, groups, ty)
                 });
+            }
+            // A method named by a literal key (`console["log"]`,
+            // `s["charAt"]`), read as a value as its property access is
+            // (`function_values`, INT-052).
+            if key.is_none()
+                && let Ok(Some(InterfaceMember {
+                    owner,
+                    kind: MemberKind::Method(MemberKey::Named(_), _),
+                })) = self.member_of_one_interface(left, property)
+            {
+                // Of the script's interface or a caller's: the function its
+                // object holds, by name (no primitive is a value of the
+                // receiver: its read is plain, above).
+                if PropertyRead::of(owner) == Some(PropertyRead::Field)
+                    && !mangle::is_builtin(&owner.mangled_name)
+                {
+                    let ty = self.access_type(node, ty)?;
+                    let (receiver, _) = self.lower_receiver(left)?;
+                    self.externals.fields.insert(name.name.clone());
+                    return Ok((TypedExprKind::FieldAccess { receiver, name }, ty));
+                }
+                return self.lower_method_read(node, left, owner, name);
             }
         }
         // A literal key a union's values read through an index signature
@@ -464,8 +504,7 @@ impl Lowerer<'_, '_> {
     /// receiver may hold reads in no way the lowering knows
     /// (`FieldRead::Unread`): a branded primitive's brand (`b.__brand`,
     /// which no value has at run time; row `intersections`), or, as the
-    /// union form, the member of an object type (INT-052, a method read as
-    /// a value).
+    /// union form, the member of an object type.
     pub(super) fn refuse_unread_field(&mut self, node: Node) -> super::script::Stop {
         let receiver = super::expressions::skip_parentheses(self.ast, node.expression(self.ast));
         let branded = self

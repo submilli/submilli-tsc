@@ -116,7 +116,12 @@ as the checker's type; INT-032, D-269; a method a property that holds its
 closure, the literal built with upstream's layout, whose shape the tree
 collects; INT-039, D-351), `receivers` (`this` outside a class and `this`
 parameters, which O-60 rejects, refused with the repair until PRF-008;
-INT-039, D-351), `elements` (fields and elements read and written:
+INT-039, D-351), `function_values` (callables read as values: a function
+of the global scope and a method of an interface of static dispatch as
+their `FunctionRef`s, an intrinsic as the function of the tree that calls
+it, a method read off a value's prototype as the closure that throws
+JavaScript's `TypeError` where the read is only tested; INT-052, D-353),
+`elements` (fields and elements read and written:
 `FieldAccess`, `IndexAccess`, `AssignField`, `AssignIndex`, a key of an
 object type by its property name; a read the flow walk narrowed, which the
 checker's record tells by the type it asked the walk with, is a

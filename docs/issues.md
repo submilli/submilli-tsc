@@ -2371,7 +2371,7 @@ INT-030.
   refuses it alike since INT-031's review round 1.
 - Done by INT-033 (D-270): the receiver held, the key by its name, the
   name tested and the member or the element read, on every route by index
-  (parity 292); a key of a method is refused for INT-052 (D-350; INT-039 by D-280); a write by such a
+  (parity 292); a key of a method lowers where the read is only tested since INT-052 (D-353), and is refused where its value is kept, for INT-054 (I-266); a write by such a
   key is I-181's (INT-034, D-273), a key of no literals beside an index signature
   I-185's (INT-024).
 
@@ -3116,6 +3116,10 @@ INT-030.
   before the arguments, and the number's method in its branch.
 - Owner: INT-052 (D-350; INT-039 before) (callables read as values), with
   the dispatch's held callee asserted where `!` asserts it.
+- Done by INT-052 (D-353): the number's group calls `Number#toFixed`, the
+  objects' field is held asserted present before the arguments (O-42),
+  and a field group's call is of the type the field holds (parity 492,
+  493).
 
 
 ## I-214 — An arithmetic operator on two values of a type parameter whose bound holds numbers and bigints
@@ -3421,6 +3425,17 @@ INT-030.
   `tests/lowering/<n>_rest_function_at_as_many_parameters.ts` with the
   first program (`// result: 101`) and its ledger entry `<issue>	throws
   TypeError: type mismatch: expected unknown[], got number	(nothing)`.
+- More programs (INT-052, 2026-11-22, at `15a099b1`): a function of the
+  global scope of a rest parameter read as a value is one too: `const l:
+  (s: string) => void = console.log; l("x")` throws `TypeError: type
+  mismatch: expected unknown[], got string` where JavaScript prints `x`.
+  And a string argument is taken as the rest array itself, a wrong
+  result with no error: `function once(f: (s: string) => void) {
+  f("two"); } function logAll(...xs: unknown[]) { got = String(xs.length);
+  } once(logAll)` gives `got === "3"` (the string's length) where
+  JavaScript gives `"1"`; the closure's form `once((...xs: unknown[]) =>
+  …)` too. Parity 487 keeps `console.log` at a type of a rest parameter
+  for that reason.
 
 ## I-229 — Upstream note: a closure of an object-typed parameter given an array fails reading its `length`
 
@@ -4147,3 +4162,261 @@ INT-030.
   refused by its name (O-60, D-351).
 - Owner: PRF-002 (row `suppression-directives`, which makes a suppression
   suppress nothing).
+
+## I-266 — A method read off a value whose value is kept has no form
+
+- Programs (INT-052, 2026-11-22): `const m = s.charAt` of a `string`,
+  `xs.map(s.trim)`, `const push = xs.push`, `return xs[k]` of a `k:
+  "length" | "push"`, `const o = { f: "".charAt }; o.f(0)`.
+- TypeScript: accepted, the methods' function types. JavaScript reads the
+  prototype's built-in, unbound: a call of it runs the built-in on the
+  receiver the call gives. With none, most built-ins throw `TypeError`
+  (`String.prototype.charAt called on null or undefined`), but not all:
+  `Object.prototype.toString` gives `"[object Undefined]"` (`const m = ({
+  a: 1 }).toString; m()`, INT-052's review, round 2). A call through
+  another object runs the built-in on that object (`o.f(0)` is `"["`,
+  `String(o).charAt(0)`), and `Function#call` (INT-053) gives it a
+  receiver.
+- Ours: STC0025 "the method `<x>` read as a value", with a note naming the
+  unbound method and the repair (D-353). Where the read's value is only
+  tested (`typeof`, a condition, `!`, a comparison with `undefined`) it
+  lowers, as a closure of its type whose body throws the `TypeError` of a
+  call with no receiver (nothing calls it, so the body, which for
+  `Object#toString` is not JavaScript's result, is never run). The gap
+  (INT-052's review, round 2): the contract does pass a call's receiver to
+  a function expression's `Closure` (`closure_this`, since INT-039), so a
+  closure that reads `this` could be built; what no form expresses is
+  running the built-in method on whatever receiver the call passes, which
+  for a receiver of another interface (`Array.prototype.push` on an
+  array-like, `Map#get`'s receiver test) needs INT-024's run-time test of
+  a value's interface or a new shape. (`String(this).charAt(…)` alone
+  could be built.)
+- Owner: INT-054 (D-353): a `Proposed` row of
+  `docs/contract-divergences.md` (an unbound method value, `<iface>#<m>`
+  called with the call's receiver, and through `Function#call`), with its
+  zero-divergence alternative, lowered once the operator approves it.
+
+## I-267 — Upstream note: an object at an interface of static dispatch is called as the built-in
+
+- Program (found by INT-052's review, round 1, 2026-11-22, through
+  upstream's back end at `15a099b1`): `function main(): number { let got
+  = 0; const c: Console = { log: (...d: unknown[]) => { got = got + 1; }
+  }; c.log("x"); return got; }`.
+- JavaScript: `1`, nothing printed (the object's function runs).
+- The back end: `0`, and `x` printed: the built-in `console.log` runs.
+- Our tree: `MethodCall { receiver: c, iface: Console, name: log }`, the
+  contract's call of a member of an interface on a receiver, as
+  upstream's front end builds it; codegen calls `Console#log` without the
+  receiver (a value of `Dispatch::Static` is not carried,
+  `emit_static_value`). Since `b13b1727` (row `static-interface-value`) a
+  function or a constructor of another type in such a place is itself;
+  an object with members is not.
+- Proposed fix (a runtime change): carry a value of a static interface
+  where its static type admits an object of the script (or dispatch the
+  member through the value where it is no built-in), as the re-pin did
+  for functions.
+- Ours: the call form as above (the base's too); the value read of such a
+  member (`const l = c.log`) is refused, "the method `c.log` of a value
+  of the interface `Console` read as a value" (D-353, owner INT-024).
+- Upstream issue: to file (INT-052's session has no Linear access).
+  Records: row `static-interface-object` (§12). The parity script waits
+  for the issue's id (D-219): `tests/lowering/<n>_static_interface_object.ts`
+  with the program (`// result: 1`) and its ledger entry `<issue>	result
+  0	x\n`.
+
+## I-268 — Upstream note: a function that calls the BigInt intrinsic read as a value does not load
+
+- Programs (found by INT-052's review, round 1, 2026-11-22, through
+  upstream's back end at `15a099b1`): `function g(s: string): bigint {
+  return BigInt.fromString(s); } function main(): string { const f = g;
+  return String(f("12")); }`; and `const f = BigInt.fromString;
+  String(f("12"))`, which INT-052 lowers as the `FunctionRef` of a
+  function of the tree that calls the intrinsic (D-353), and `typeof
+  BigInt.fromString`.
+- JavaScript (with Submilli's `BigInt.fromString` a decimal parse):
+  `"12"`, `"12"`, `"function"`.
+- The back end: the module does not load, `type mismatch: expected (ref
+  null $type), found (ref null $type)`. A call of `g` or of
+  `BigInt.fromString` runs; a function of a `bigint` result that calls no
+  intrinsic read as a value runs.
+- Cause, as observed: the closure adapter codegen builds for a function
+  read as a value (`emit_function_ref`, `adapter_func_idx`) and the
+  intrinsic `BigIntFromString` in its body give two types the validator
+  of the module does not take as one.
+- Proposed fix (a runtime change): emit the adapter of such a function
+  with the type the intrinsic's call has.
+- Upstream issue: to file (INT-052's session has no Linear access).
+  Records: row `big-int-intrinsic-function-value` (§12). The parity
+  script waits for the issue's id (D-219):
+  `tests/lowering/<n>_big_int_from_string_as_a_value.ts` with the first
+  program (`// result: 12`) and its ledger entry `<issue>	unloaded	type
+  mismatch`.
+
+
+## I-269 — A read of a callable of the global scope that a type guard narrowed has no binding to narrow
+
+- Program (found by INT-052's review, round 2, 2026-11-22): `function
+  isP(x: unknown): x is (text: string, extra?: number) => string { return
+  typeof x === "function"; } function main(): number { if
+  (isP(JSON.parse)) { const p = JSON.parse; return p("1", 2).length; }
+  return 0; }`.
+- TypeScript: accepted; inside the branch the read `JSON.parse` (a
+  property of the internal file's intrinsics' object) is of the guard's
+  type. JavaScript: `p` is `JSON.parse`.
+- Ours since INT-052's fix: STC0025 "the narrowing of `JSON.parse`", as
+  the element route refuses `JSON["parse"]` there (the base refused the
+  read as "the reference to `JSON.parse`"). The round-2 candidate gave an
+  internal failure where the narrowed read was the first lowered, or a
+  `FunctionRef` typed as the narrowed function of a tree function
+  declared at the intrinsic's type (the engine rejected the module); now
+  the intrinsic's function and each read of it are of the declared type
+  (`lower_narrowable_access`), and the narrowing, whose `Narrowed` path
+  needs a binding the tree has none of for the intrinsics' object, is
+  refused. Tests: `lowering_function_values`
+  (`an_intrinsic_read_the_checker_narrowed_is_refused_and_its_function_keeps_its_type`).
+- Also (INT-052's review, round 3): a package's function by a named
+  import, `import { v4 } from "submilli:uuid"`, read in the branch of a
+  guard `x is { tag: string }` (the pin narrows it to `(() => string) & {
+  tag: string }`): the round-3 candidate gave a `FunctionRef` of
+  `submilli:uuid#v4` at that type, which the engine rejected ("closure
+  classification requires a function type"); now every `FunctionRef` of a
+  function or a static method of the global scope is of its symbol's
+  type, and a read the checker narrowed otherwise is refused, "the
+  narrowing of `v4`" (`function_values::callable_read_type`), and the
+  validator holds a function of the global scope read as a value to a
+  function type. A namespace's or a package's function by a literal key
+  under such a guard (`Math["abs"]`, `uuid["v4"]` of `import * as uuid`,
+  in a guard `x is (a: string) => string`) is refused by the element
+  route's narrowing, "the narrowing of `Math["abs"]`", where the same read
+  by a dot (`Math.abs`, `uuid.v4`, which the pin does not narrow) lowers.
+  The base refused each read ("the reference to `v4`", `Math`). Tests:
+  `lowering_function_values` (`a_function_read_the_checker_narrowed_is_refused`).
+- Owner: INT-054 (a construct whose meaning needs a contract shape: a
+  narrowing path rooted at the intrinsics' object or at a function of the
+  global scope, or the read viewed as the narrowed type with a run-time
+  check), with its zero-divergence alternative.
+
+## I-270 — A key of a literal type that names a static method, a namespace's function or a host object's member
+
+- Programs (found by INT-052's review, round 2, 2026-11-22): `function
+  main(): string { const n = "isInteger"; const f = Number[n]; return
+  String(f(2)); }`; `function g(k: "isInteger" | "isFinite"): boolean {
+  return Number[k](2.5); }`; `const l = "log"; typeof console[l]`; `const
+  k = "abs"; Math[k]`, `JSON[k]`.
+- TypeScript: accepted (`"true"`, `false`, `"function"`).
+- Ours (the base's too): STC0025 "an `ElementAccessExpression`", or "the
+  reference to `Math`" (`JSON`). INT-052 reads a member of the global
+  scope named by a written literal key as its property access
+  (`elements::element_read`, `key.is_none()`); a key expression of a
+  literal type or a union of them, whose value the read evaluates, is not
+  taken (`typeof s[k]` of a `const k = "charAt"` lowers, as the key's
+  route of a value's member does).
+- Also (INT-052's review, round 4; the base's too): a key of a union of
+  literal names of a host interface's members that reads no element by
+  index, `typeof m[k]` of a `m: Map<string, number>`, `k: "get" | "has"`
+  (node `"function"`), `"size" | "clear"`, a `Set`'s `"size" | "has"`, a
+  `RegExp`'s `"test" | "source"`, a `Temporal.PlainDate`'s `"add" |
+  "year"`, and kept (`const v = m[k]`): STC0025 "an
+  `ElementAccessExpression`" (a defence's phrase), as
+  `keyed::member_key_names` takes only a receiver of a group read by index
+  (an array's, a string's, a `Uint8Array`'s keys lower); a literal key
+  (`typeof m["get"]`) lowers.
+- Owner: INT-025 (the close of the full lowering: every construct of the
+  rows before it lowered or a recorded refusal), unless an earlier row's
+  area takes it; the key evaluated for its effect, then the member its
+  value names (a union of names decided by the key's value, as INT-033's
+  keys are).
+
+## I-271 — A built-in method held at an object type, called as the field's function
+
+- Programs (found by INT-052's review, round 2, 2026-11-22, through
+  upstream's back end at `15a099b1`):
+  - (a) `type At = { at: (i: number) => unknown }; function t(x: At):
+    string { return String(x.at(1)); } function main(): string { const
+    arr: At = [5, 6]; return t(arr) + t({ at: (i: number) => "o" }); }`:
+    JavaScript `"6o"`; the back end `TypeError: Cannot read property of
+    null or undefined` (the base's too).
+  - (b) `interface HasPush { push(x: number): number } function main():
+    number { const h: HasPush = [1]; return h.push(2); }`: JavaScript
+    `2`; the back end `TypeError: Invalid method argument` (the base's).
+  - (c) `type At2 = { at?: (i: number) => unknown }; function t2(x:
+    string | At2): string { if (x.at) { return String(x.at(0)); } return
+    "none"; }` with `const arr: At2 = [5, 6]; return t2("ab") + t2(arr) +
+    t2({});`: JavaScript `"a5none"`; ours `TypeError: Cannot read
+    property of null or undefined`. The base refused it; INT-052's
+    narrowed call of a field group (the field's non-nullable type) lowers
+    it. `x.at!(1)` of `string | At2` and of `At2` alike. The base's `x.at(1)`
+    of a `string | { at: … }` holding an array fails the same way.
+- Two parts. The back end (a, b): the tree is a `CallClosure` whose
+  callee is the `FieldAccess` (or the interface's member call), with the
+  receiver in the access, and a built-in method of an array reached so
+  does not run on it (row `interface-carriers` says such an object is
+  read and called through the interface; `push` with an argument does
+  not run). The lowering (c, the base's INT-030 held callee, D-248): in
+  the dispatched form the field's function is held (`#callee_n`) and then
+  called with no receiver (`dispatch`'s `held_callee`, `closure_call`),
+  which drops JavaScript's `this`; `closure_call`'s reason, that no
+  function the lowering builds reads `this`, does not cover a built-in
+  method an array holds at an object type.
+- Proposed fix (a runtime change, a, b): call a built-in method reached
+  as an object's field on that object. Upstream issue: to file
+  (INT-052's session has no Linear access); records: row
+  `builtin-method-as-field` (§12); the parity script waits for the
+  issue's id (D-219): `tests/lowering/<n>_builtin_method_as_field.ts`
+  with program (a) (`// result: 6o`) and its ledger entry.
+- Owner of the lowering's part: INT-053 (functions as objects: a function
+  value whose call passes the receiver it was read off, `closure_this`,
+  where the held callee may be a built-in method), with INT-024's run-time
+  test of a value's interface if the receiver must be told apart.
+
+## I-272 — Upstream note: `Object.groupBy` orders its keys by name
+
+- Program (found by INT-052's review, round 2, 2026-11-22, probing
+  beyond what the issue lowers, D-195): `function main(): string { return
+  JSON.stringify(Object.groupBy([1, 2, 3], (x: number) => (x > 1 ? "big"
+  : "small"))); }`; also through the value `const g = Object.groupBy`.
+- JavaScript: `{"small":[1],"big":[2,3]}` (keys in the order first
+  inserted). The back end (the base's too): `{"big":[2,3],"small":[1]}`.
+- Proposed fix (a runtime change): build the result's keys in the order
+  the callback first returns them.
+- Upstream issue: to file (INT-052's session has no Linear access).
+  Records: row `object-group-by-order` (§12). The parity script waits for
+  the issue's id (D-219): `tests/lowering/<n>_object_group_by_order.ts`
+  with the program (`// result: {"small":[1],"big":[2,3]}`) and its
+  ledger entry.
+
+## I-273 — Upstream note: a generic static method read as a value at more fixed parameters than its rest
+
+- Programs (found by INT-052's review, round 4, 2026-11-22, through
+  upstream's back end at `15a099b1`): `function main(): number { const xs
+  = [[1], [2]].map(Array.of); return xs[0].length; }`; `function main():
+  number { const f: (a: number, b: number) => number[] = Array.of; return
+  f(7, 8).length; }`; also `[1, 2].map(Array.of)` and `const of =
+  Array.of; const f: (a: number, b: number) => number[] = of;`.
+- JavaScript: `3` (`map` passes the element, the index and the array to
+  `Array.of`) and `2`.
+- The back end: `1` (a silently wrong result) and `TypeError: type
+  mismatch: expected T[], got number`.
+- Our tree: the `FunctionRef` of `ArrayConstructor#of` (INT-052, D-353),
+  converted to the target function type by `InstantiateFunction` with the
+  type arguments the checker instantiates it at (INT-038), the
+  conversion packing the fixed arguments into the rest parameter. The
+  script's own generic function of the same shape (`function myOf<T>(...
+  items: T[]): T[]`) in the same places runs as JavaScript (`3`, `2`); a
+  non-generic static method of a rest parameter at more fixed parameters
+  (`String.fromCodePoint` at `(a: number, b: number) => string`) runs, and
+  `Array.of` at `(...a: number[]) => number[]` runs. Upstream's own front
+  end makes no `FunctionRef` of a generic static method
+  (`namespace_method_as_value` returns `None` for a generic signature,
+  `crates/interpreter/src/typechecker/infer/namespace_symbol.rs:533` at
+  `15a099b`), so its codegen has not met the form.
+- Proposed fix (a runtime change): pack the arguments of an
+  `InstantiateFunction` of a host generic function's `FunctionRef` into
+  its rest parameter at the instantiated element type, as the script's
+  generic functions' adapter does.
+- Upstream issue: to file (INT-052's session has no Linear access).
+  Records: row `generic-host-function-rest-packing` (§12). The parity
+  script waits for the issue's id (D-219):
+  `tests/lowering/<n>_generic_static_method_packed.ts` with the second
+  program (`// result: 2`) and its ledger entry `<issue>	result
+  TypeError: type mismatch`.

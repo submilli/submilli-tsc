@@ -89,6 +89,7 @@ mod deletes;
 mod dispatch;
 mod elements;
 mod expressions;
+mod function_values;
 mod generic_values;
 mod held_generics;
 mod higher_order;

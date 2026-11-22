@@ -1910,10 +1910,13 @@ fn the_search_under_a_closure_leaves_the_search_after_it_as_it_was() {
     // first is searched without a walk; the second's refusal, found by a
     // walk, is still reported.
     let found = messages(
-        "function main(): number { const a: string = 1 + ((): number => { return missing; })(); const b: string = 2 + [parseInt].length; return 0; }",
+        "function main(): number { const a: string = 1 + ((): number => { return missing; })(); const b: string = 2 + [\"ab\".charAt].length; return 0; }",
     );
     assert_eq!(found.len(), 4, "{found:#?}");
-    assert_eq!(found[3], not_lowered("the reference to `parseInt`"));
+    assert_eq!(
+        found[3],
+        not_lowered("the method `\"ab\".charAt` read as a value")
+    );
 }
 
 #[test]
@@ -2787,13 +2790,13 @@ fn a_function_of_an_inner_block_waits_with_the_functions_of_its_own_block() {
 #[test]
 fn a_closure_argument_of_a_call_that_matched_is_walked() {
     // The call matched its signature (the errors are its operands'): what
-    // the walk of the closure refuses is still reported, a read of a name
-    // of the global scope the lowering does not take.
+    // the walk of the closure refuses is still reported, a method read off
+    // a value whose value is more than tested (INT-052).
     let found = messages(
-        "function apply2(n: number, f: () => number): number { return f() + n; }\nfunction main(): number {\n  const v: number = wrong2 + apply2(wrong, (): number => [parseInt].length);\n  return v;\n}",
+        "function apply2(n: number, f: () => number): number { return f() + n; }\nfunction main(): number {\n  const v: number = wrong2 + apply2(wrong, (): number => [\"ab\".charAt].length);\n  return v;\n}",
     );
     assert!(
-        found.contains(&not_lowered("the reference to `parseInt`")),
+        found.contains(&not_lowered("the method `\"ab\".charAt` read as a value")),
         "{found:#?}"
     );
 }

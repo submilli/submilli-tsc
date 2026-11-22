@@ -26,7 +26,9 @@
 //! is a narrowed property (INT-030).
 
 use submilli_front_end::typed_ast::{TypedChainPart, TypedExprKind};
-use submilli_front_end::{Dispatch, MemberKey, Type, TypeKind, TypeSymbol, ValueKind, ValueSymbol};
+use submilli_front_end::{
+    Dispatch, MemberKey, Type, TypeKind, TypeSymbol, ValueKind, ValueSymbol, mangle,
+};
 
 use super::declared::{InterfaceMember, Kept, MemberKind, TypeDeclaration};
 use super::script::{Lowerer, Step};
@@ -66,14 +68,24 @@ impl<'l> Lowerer<'l, '_> {
         // An intrinsic is the internal file's, which no declaration
         // stands behind.
         let Some(value) = self.declared_value(symbol) else {
+            // An intrinsic read as a value (`assert`, INT-052).
+            if let Some(intrinsic) = self.intrinsic(symbol) {
+                let name = self.ident(node)?;
+                return self.lower_intrinsic_value(node, name, intrinsic);
+            }
             return Err(self.refuse_reference(node));
         };
-        let (ValueKind::Let { ty: declared, .. } | ValueKind::Const { ty: declared, .. }) =
-            &value.kind
-        else {
-            return Err(self.refuse_reference(node));
-        };
-        self.lower_value_read(node, node, symbol, value, declared)
+        match &value.kind {
+            ValueKind::Let { ty: declared, .. } | ValueKind::Const { ty: declared, .. } => {
+                let name = self.ident(node)?;
+                self.lower_value_read(node, name, symbol, value, declared)
+            }
+            // A function read as a value (`function_values`, INT-052).
+            ValueKind::Function { .. } => {
+                let name = self.ident(node)?;
+                self.lower_function_value(node, name, value)
+            }
+        }
     }
 
     /// The read `node` of the `let` or `const` `value` of the global
@@ -81,10 +93,10 @@ impl<'l> Lowerer<'l, '_> {
     /// and is named by `name`: a `GlobalRef` at the value's type, or,
     /// where the checker narrowed the read, the `Narrowed` around it
     /// (`narrowing`).
-    fn lower_value_read(
+    pub(super) fn lower_value_read(
         &mut self,
         node: Node,
-        name: Node,
+        name: submilli_front_end::Ident,
         symbol: SymbolId,
         value: &'l ValueSymbol,
         declared: &'l Type,
@@ -111,10 +123,9 @@ impl<'l> Lowerer<'l, '_> {
     fn global_reference(
         &mut self,
         value: &ValueSymbol,
-        name: Node,
+        name: submilli_front_end::Ident,
         ty: Type,
     ) -> Step<(TypedExprKind, Type)> {
-        let name = self.ident(name)?;
         self.externals.values.insert(value.mangled_name.clone());
         Ok((
             TypedExprKind::GlobalRef {
@@ -154,8 +165,8 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// Whether the member read `node` (`a.b`) names a method of one
-    /// interface for every value of its receiver: what a read of it
-    /// refuses ("the method `a.b`", INT-052) and a call of it calls. (A
+    /// interface for every value of its receiver: what a call of it calls
+    /// (a read of it is the method read as a value, `function_values`). (A
     /// member of a namespace or of a package's binding is a value or a
     /// function, which no interface declares: the lookup finds none.)
     pub(super) fn names_interface_method(&mut self, node: Node) -> bool {
@@ -212,15 +223,29 @@ impl<'l> Lowerer<'l, '_> {
             let variant = self.ident(name)?;
             return self.lower_enum_member(node, member, variant);
         }
-        if let Some(value) = self.declared_value(member) {
-            // A member of a namespace or of a package's namespace binding
-            // is named: its left side has no value and no effect.
-            let (true, ValueKind::Let { ty: declared, .. } | ValueKind::Const { ty: declared, .. }) =
-                (is_entity_name_expression(ast, left), &value.kind)
-            else {
-                return Err(self.refuse_member(node, "the reference to"));
+        // A member of a namespace or of a package's namespace binding is
+        // named: its left side has no value and no effect. (A member of a
+        // value of the script whose type takes the namespace's declarations,
+        // `m.abs` of a `m: Pick<typeof Math, "abs">`, is the value's own
+        // field, read below.)
+        if self.declared_value(member).is_some() && !is_entity_name_expression(ast, left) {
+            return Err(self.refuse_member(node, "the reference to"));
+        }
+        if let Some(value) = self
+            .declared_value(member)
+            .filter(|_| self.names_the_global_scope(left))
+        {
+            return match &value.kind {
+                ValueKind::Let { ty: declared, .. } | ValueKind::Const { ty: declared, .. } => {
+                    let name = self.ident(name)?;
+                    self.lower_value_read(node, name, member, value, declared)
+                }
+                // A namespace's function read as a value (INT-052).
+                ValueKind::Function { .. } => {
+                    let name = self.ident(name)?;
+                    self.lower_function_value(node, name, value)
+                }
             };
-            return self.lower_value_read(node, name, member, value, declared);
         }
         let found = match self.member_of_one_interface(left, member) {
             Ok(found) => found,
@@ -236,13 +261,41 @@ impl<'l> Lowerer<'l, '_> {
                 owner,
                 kind: MemberKind::Property(_),
             }) => self.lower_interface_property(node, owner),
-            // A method is called, not read (INT-052 lowers a bound method).
+            // A method of an interface dispatched through a vtable (the
+            // script's, a caller's) read as a value: the function its object
+            // holds, read by name as a property of one is (INT-052).
+            Some(InterfaceMember {
+                owner,
+                kind: MemberKind::Method(MemberKey::Named(_), _),
+            }) if PropertyRead::of(owner) == Some(PropertyRead::Field)
+                && !mangle::is_builtin(&owner.mangled_name) =>
+            {
+                self.lower_interface_property(node, owner)
+            }
+            // Any other method read as a value (`function_values`, INT-052).
+            Some(InterfaceMember {
+                owner,
+                kind: MemberKind::Method(MemberKey::Named(_), _),
+            }) => {
+                let ident = self.ident(name)?;
+                self.lower_method_read(node, left, owner, ident)
+            }
+            // A defence: the member a name reads is a named one.
             Some(InterfaceMember {
                 kind: MemberKind::Method(..),
                 ..
-            }) => Err(self.refuse_member(node, "the method")),
-            // An intrinsic (`JSON.parse`) is named by a call, not read.
-            None if self.intrinsic(member).is_some() => {
+            }) => Err(self.refuse_kind(node)),
+            // An intrinsic read as a value (`JSON.parse`, INT-052), off the
+            // intrinsics' object by its name; off a value of the script of
+            // its type (`j.parse` of a `j: typeof JSON`), the value's own
+            // field, below.
+            None if let Some(intrinsic) = self.intrinsic(member)
+                && self.names_the_global_scope(left) =>
+            {
+                let name = self.ident(name)?;
+                self.lower_intrinsic_value(node, name, intrinsic)
+            }
+            None if self.intrinsic(member).is_some() && !is_entity_name_expression(ast, left) => {
                 Err(self.refuse_member(node, "the reference to"))
             }
             // A tuple's `length` is `Array`'s (INT-019).

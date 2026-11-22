@@ -1320,8 +1320,11 @@ impl Lowerer<'_, '_> {
             // absent one throws the `TypeError` the assertion would
             // (O-42). So are the methods a receiver's values decide, each
             // of which its values have (`v.toString!()` of a `string |
-            // number`, INT-042). Any other value under one is called as it
-            // is read.
+            // number`, INT-042), and those whose values call it as a method
+            // or as a field's function (`x.toFixed!(1)` of a `number | {
+            // toFixed?: … }`, I-211, INT-052), the field asserted present
+            // where it is read, before the arguments (O-42, `dispatch`).
+            // Any other value under one is called as it is read.
             SyntaxKind::NonNullExpression => {
                 let mut member = callee;
                 while member.kind(ast) == SyntaxKind::NonNullExpression {
@@ -1331,7 +1334,9 @@ impl Lowerer<'_, '_> {
                     || (member.kind(ast) == SyntaxKind::ElementAccessExpression
                         && self.names_member_by_key(member));
                 if named
-                    && (self.names_interface_method(member) || self.groups_call_methods(member))
+                    && (self.names_interface_method(member)
+                        || self.groups_call_methods(member)
+                        || self.groups_call_methods_and_fields(member))
                 {
                     return self.lower_member_call(node, member);
                 }
