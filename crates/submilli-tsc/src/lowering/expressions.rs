@@ -22,6 +22,7 @@ use submilli_front_end::narrowing::BindingId;
 use submilli_front_end::typed_ast::TypedExprKind;
 use submilli_front_end::{BinOp, ExprId, GenericParameters, Ident, MangledName, Type, UnOp};
 
+use super::higher_order::FreeCall;
 use super::script::{Binding, Lowerer, Step, Stop};
 use crate::prelude::{LiteralValue, Node, SymbolId, SyntaxKind, TypeData, TypeFlags};
 use crate::scanner_util::token_to_string;
@@ -61,19 +62,43 @@ impl Lowerer<'_, '_> {
                 || self.is_reported_at_parentheses(left)?;
             node = skip_parentheses(self.ast, left);
         }
+        // A call whose generic result TypeScript infers from a generic
+        // argument, instantiated once where it is used, is lowered at that
+        // instance; one whose result is held (with its type arguments free
+        // at it) is refused (`higher_order`, INT-051), the error of row
+        // `generic-value-conversions` (STC0036): a placeholder, with
+        // nothing inside it searched, whose types name those type
+        // arguments.
+        let higher_order = self.higher_order_call(node);
         // What the checker typed through its error recovery is a
         // placeholder, with nothing under it walked (INT-026).
         if reported_around || self.is_erroneous(node)? {
+            if matches!(higher_order, Some(FreeCall::Held)) {
+                return self.held_placeholder(node);
+            }
             return self.unwalked_placeholder(node);
         }
         let mark = self.kept_mark();
         let lowered = self.reach(|lowerer| {
             lowerer.enter(node)?;
-            let lowered = lowerer.lower_expression_kind(node);
+            let lowered = match &higher_order {
+                Some(FreeCall::At(instance)) => {
+                    lowerer.lower_at_instance(node, instance, |lowerer| {
+                        lowerer.lower_expression_kind(node)
+                    })
+                }
+                Some(FreeCall::Held) => Err(lowerer.refuse_held_higher_order_result(node)),
+                None => lowerer.lower_expression_kind(node),
+            };
             lowerer.leave();
             lowered
         });
         match lowered {
+            // (So is a held call an error inside covers.)
+            Err(super::script::Stop::Covered) if matches!(higher_order, Some(FreeCall::Held)) => {
+                self.discard_since(mark);
+                self.held_placeholder(node)
+            }
             // A refusal for its facts inside an expression an error covers
             // is no error: the expression is a placeholder, and what its
             // walk kept is taken back.
@@ -100,6 +125,24 @@ impl Lowerer<'_, '_> {
             }
             Err(stop) => Err(stop),
         }
+    }
+
+    /// The placeholder of a held call whose type arguments are free at it,
+    /// the error of row `generic-value-conversions` (STC0036): what is
+    /// inside it is searched for its syntax alone, as its types name those
+    /// type arguments.
+    fn held_placeholder(&mut self, node: Node) -> Step<(ExprId, Type)> {
+        self.search_syntax_under(node)?;
+        self.expression_placeholder(node)
+    }
+
+    /// [`Self::search_under`] of `node` for its syntax alone: no operand
+    /// walked as a value.
+    fn search_syntax_under(&mut self, node: Node) -> Step<()> {
+        let walks = std::mem::replace(&mut self.search_walks, false);
+        let searched = self.search_under(node, false);
+        self.search_walks = walks;
+        searched
     }
 
     /// The placeholder of the expression `node`, with the STC0025 errors of
@@ -144,6 +187,14 @@ impl Lowerer<'_, '_> {
         let mut pending = vec![(node, walk_root)];
         while let Some((written, value)) = pending.pop() {
             let next = skip_parentheses(ast, written);
+            // A call whose type arguments are free at it (a higher-order
+            // call, held or at its instance; one held at a generic type) is
+            // searched for its syntax alone: a walk of its operands out of
+            // the call's instance would meet those type arguments.
+            if self.search_walks && self.has_free_type_arguments(next) {
+                self.search_syntax_under(next)?;
+                continue;
+            }
             // An expression no error is in (an error at its parentheses is
             // in it) is walked for its refusals alone, nothing of it kept:
             // what the walk refuses there, for its syntax or its facts, no

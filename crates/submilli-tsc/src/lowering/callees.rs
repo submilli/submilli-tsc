@@ -27,6 +27,7 @@ use submilli_front_end::{ExprId, Member, Span, Type};
 use super::calls::covered_view;
 use super::script::{Lowerer, Step};
 use super::validate::{Arity, MethodKey};
+use crate::generic_conversions::ConditionalCallee;
 use crate::prelude::{
     FxHashMap, Node, SignatureId, SignatureKind, SyntaxKind, TypeFlags, TypeId, UnionReduction,
 };
@@ -140,7 +141,7 @@ impl Lowerer<'_, '_> {
         // above that where it holds a union of function types. (A callee the
         // checker typed through its error recovery, a placeholder, INT-026,
         // has no function type: its refusal is covered by its error.)
-        let registered = self.conditional_callee(node, callee, resolved);
+        let registered = self.conditional_callee(callee, resolved);
         let lowered = match self.generic_intersection_callee(callee) {
             Some(ty) => self.reach(|lowerer| lowerer.lower_intersection_callee(callee, ty)),
             None => self.reach(|lowerer| lowerer.lower_receiver(callee)),
@@ -190,103 +191,28 @@ impl Lowerer<'_, '_> {
         ))
     }
 
-    /// The conditional callee `callee` of the call `node` (in parentheses
-    /// or not), a branch of which is a value of a generic function type
-    /// (INT-048, row `generic-value-conversions`): JavaScript calls the
-    /// function of the branch the condition takes, at what TypeScript's
-    /// union signature takes (`getUnionSignatures`: the generic members'
-    /// type parameters, identical by position, `compareTypeParametersIdentical`),
-    /// the call's `resolved`. So each generic branch is instantiated where
-    /// it is at the call's type arguments, the checker's instance of its
-    /// signature at them (`getSignatureInstantiation`, as
-    /// `generic_values` builds it), and each conditional is of the union of
-    /// its branches' types, as TypeScript types a conditional
-    /// (`checkConditionalExpression`, by subtype reduction), which the
-    /// call views as its signature as any union of function types. Records
-    /// them for the callee's lowering and gives the nodes recorded, which
-    /// the caller removes after it; `None` for any other callee, and where
-    /// the call has no type arguments a generic branch takes (the callee
-    /// is then a value of a union type with a generic member, row
-    /// `generic-value-conversions`' STC0036).
+    /// The conditional callee `callee` of a call that resolved to
+    /// `resolved`, a branch of which is a value of a generic function type
+    /// (INT-048, row `generic-value-conversions`), instantiated as
+    /// `generic_conversions::conditional_callee` reads it: records each
+    /// conditional's type and each generic branch's instance for the
+    /// callee's lowering and gives the nodes recorded, which the caller
+    /// removes after it; `None` for any other callee.
     fn conditional_callee(
         &mut self,
-        node: Node,
         callee: Node,
         resolved: Option<SignatureId>,
     ) -> Option<Vec<Node>> {
-        let ast = self.ast;
-        let root = super::expressions::skip_parentheses(ast, callee);
-        if root.kind(ast) != SyntaxKind::ConditionalExpression {
-            return None;
-        }
-        // The conditionals, each before its branches, and the branches.
-        let mut conditionals = Vec::new();
-        let mut branches = Vec::new();
-        let mut pending = vec![root];
-        while let Some(part) = pending.pop() {
-            let part = super::expressions::skip_parentheses(ast, part);
-            if part.kind(ast) == SyntaxKind::ConditionalExpression {
-                conditionals.push(part);
-                pending.push(part.when_false(ast));
-                pending.push(part.when_true(ast));
-            } else {
-                branches.push(part);
-            }
-        }
-        let type_args: Vec<TypeId> = self
-            .checker
-            .resolved_type_arguments(resolved?)?
-            .iter()
-            .copied()
-            .collect();
-        let mut types: FxHashMap<Node, TypeId> = FxHashMap::default();
-        let mut instances = Vec::new();
-        for branch in branches {
-            let ty = self.checker.typed_facts().expression(branch)?.ty;
-            if !crate::generic_conversions::is_generic_function_type(self.checker, ty) {
-                types.insert(branch, ty);
-                continue;
-            }
-            let signature = match self
-                .checker
-                .get_signatures_of_type(ty, SignatureKind::CALL)
-                .as_ref()
-            {
-                [signature] => *signature,
-                _ => return None,
-            };
-            if self.checker.sig(signature).type_parameters.len() != type_args.len() {
-                return None;
-            }
-            let instance = self
-                .checker
-                .get_signature_instantiation(signature, &type_args, &[], 0);
-            let instance = self.checker.get_or_create_type_from_signature(instance);
-            types.insert(branch, instance);
-            instances.push((branch, instance));
-        }
-        if instances.is_empty() {
-            return None;
-        }
-        // Every union first, so that nothing is recorded where one fails.
-        let mut unions = Vec::with_capacity(conditionals.len());
-        for conditional in conditionals.into_iter().rev() {
-            let branch_type = |types: &FxHashMap<Node, TypeId>, branch: Node| {
-                types
-                    .get(&super::expressions::skip_parentheses(ast, branch))
-                    .copied()
-            };
-            let when_true = branch_type(&types, conditional.when_true(ast))?;
-            let when_false = branch_type(&types, conditional.when_false(ast))?;
-            let union = self.checker.get_union_type_ex(
-                &[when_true, when_false],
-                UnionReduction::SUBTYPE,
-                None,
-                TypeId::NIL,
-            );
-            types.insert(conditional, union);
-            unions.push((conditional, union));
-        }
+        let ConditionalCallee {
+            type_args,
+            unions,
+            instances,
+        } = crate::generic_conversions::conditional_callee(
+            self.checker,
+            self.ast,
+            callee,
+            resolved,
+        )?;
         let mut registered = Vec::with_capacity(unions.len().saturating_add(instances.len()));
         for (conditional, union) in unions {
             self.retyped.insert(conditional, union);

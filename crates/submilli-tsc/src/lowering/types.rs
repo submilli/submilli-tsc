@@ -301,6 +301,7 @@ impl Lowerer<'_, '_> {
     ///
     /// [`lower_type_within`]: Self::lower_type_within
     pub(super) fn outside(&mut self, t: TypeId) -> Outside {
+        let t = self.at_instance(t);
         let outside = match self.lowered_types.get(&t) {
             Some(Err(outside)) => *outside,
             // A failure left to an alias of the script, not kept
@@ -327,6 +328,9 @@ impl Lowerer<'_, '_> {
         if depth > MAX_TYPE_DEPTH {
             return Err(TypeTooLarge::Depth.into());
         }
+        // Inside a higher-order call lowered at its instance, the checker's
+        // instance of the type (`higher_order`).
+        let t = self.at_instance(t);
         // Before the memo: inside an alias's body, a type the alias names
         // again is the back-edge, whatever was lowered before.
         if let Some(back_edge) = self.alias_back_edge(t, depth, walk)? {

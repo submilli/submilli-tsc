@@ -20,7 +20,7 @@ use submilli_front_end::{Diagnostic, FileId};
 
 const FILE: FileId = FileId(4);
 
-const STC0036_EXPLANATIONS: [&str; 8] = [
+const STC0036_EXPLANATIONS: [&str; 9] = [
     "a value given to a type parameter is used through its bound: the callee's body calls a generic function it holds as the bound's function type, with no type arguments, and the runtime gives a generic function its type arguments at each call",
     "a generic function becomes a function type without type parameters only where it is assigned, passed, returned or cast itself, which fixes its type arguments there; inside an object, an array, a union or a function's parameter or result it keeps its own, and the runtime would call it without them",
     "a generic function takes its type arguments by position: a call through the other type would pass them in its order, count and bounds",
@@ -29,6 +29,7 @@ const STC0036_EXPLANATIONS: [&str; 8] = [
     "an optional chain calls a function value with no type arguments, and the runtime gives a generic function its type arguments at each call",
     "the runtime cannot pass the call's type arguments to whichever function the value holds",
     "a spread or an array pattern iterates the value with no type arguments, and the runtime gives a generic method its type arguments at each call",
+    "TypeScript infers this call's type arguments from a generic function's own type parameters, so they are free at the call",
 ];
 
 /// Each diagnostic of `source`, with the text it is at.
@@ -754,5 +755,359 @@ fn a_generic_function_at_a_bound_through_a_union_type_argument_is_rejected() {
             matches!(found.as_slice(), [(at, message)] if at == "load" && message.contains("whose bound")),
             "{source}\n{found:#?}"
         );
+    }
+}
+
+const PIPE: &str = "function pipe<A, B>(f: (a: A) => B): (a: A) => B {\n  return f;\n}\n";
+
+#[test]
+fn a_held_result_of_higher_order_inference_is_rejected_with_its_repair() {
+    // The operator's D-347: `pipe(id)` is `<T>(a: T) => T`, its type
+    // arguments `id`'s own `T`, free at the call; held as a value (a
+    // variable, a statement, an element, a property, an operand of `!`, a
+    // branch of a conditional held, a generic function's local), each
+    // call of it would instantiate it again while the call ran once.
+    let held = "a call whose generic result `<T>(a: T) => T` TypeScript infers from a generic argument is held as a value";
+    for (body, count) in [
+        ("  const h = pipe(id);\n  return h(3);", 1),
+        (
+            "  const h = pipe(id);\n  return h(3) + (h(\"s\") === \"s\" ? 1 : 0);",
+            1,
+        ),
+        ("  pipe(id);\n  return 0;", 1),
+        ("  const hs = [pipe(id)];\n  return hs.length;", 1),
+        ("  const o = { f: pipe(id) };\n  return o.f(3);", 1),
+        ("  const h = pipe(id)!;\n  return h(3);", 1),
+        (
+            "  const flag = Math.random() < 2;\n  const h = flag ? pipe(id) : pipe(id);\n  return h(3);",
+            2,
+        ),
+    ] {
+        let program = format!("{ID}{PIPE}function main(): number {{\n{body}\n}}\n");
+        let expected = vec![("pipe(id)".to_string(), held.to_string()); count];
+        assert_eq!(located_messages(&program), expected, "{body}");
+    }
+    // The outer call where one higher-order call is given to another: the
+    // inner is instantiated where it flows, at the outer's parameter.
+    let program = format!(
+        "{ID}{PIPE}function main(): number {{\n  const h = pipe(pipe(id));\n  return h(2);\n}}\n"
+    );
+    assert_eq!(
+        located_messages(&program),
+        [("pipe(pipe(id))".to_string(), held.to_string())]
+    );
+    // In a generic function of a type parameter of the argument's name.
+    let program = format!(
+        "{ID}{PIPE}function outer<T>(v: T): number {{\n  const g = pipe(id);\n  return g<string>(\"s\") === \"s\" ? 1 : 0;\n}}\nfunction main(): number {{\n  return outer(5);\n}}\n"
+    );
+    assert_eq!(
+        located_messages(&program),
+        [("pipe(id)".to_string(), held.to_string())]
+    );
+    // Its help: why, and the repair.
+    let program = format!(
+        "{ID}{PIPE}function main(): number {{\n  const h = pipe(id);\n  return h(3);\n}}\n"
+    );
+    let (_, diagnostic) = located(&program).into_iter().next().unwrap();
+    assert_eq!(
+        diagnostic.help,
+        [
+            "TypeScript infers this call's type arguments from a generic function's own type parameters, so they are free at the call: each call of the held value would instantiate it again, while the call runs once, and the runtime passes a call its type arguments where it runs",
+            "declare the place with the function type it is called at, without type parameters (an instance of `<T>(a: T) => T`), from which TypeScript then infers the call's type arguments, or call the result where the call makes it (`f(g)(x)`)",
+        ]
+    );
+    // The repairs compile: the place declared with the function type it
+    // is called at (one for each instance), or the result called where
+    // the call makes it.
+    for body in [
+        "  const h: (a: number) => number = pipe(id);\n  return h(3);",
+        "  const hn: (a: number) => number = pipe(id);\n  const hs: (a: string) => string = pipe(id);\n  return hn(3) + (hs(\"s\") === \"s\" ? 1 : 0);",
+        "  return pipe(id)(3);",
+        "  const o: { f: (a: number) => number } = { f: pipe(id) };\n  return o.f(3);",
+        "  const hs: ((a: number) => number)[] = [pipe(id)];\n  return hs.length;",
+        "  const flag = Math.random() < 2;\n  return (flag ? pipe(id) : pipe(id))(3);",
+        "  return pipe(id)!(3);",
+        "  return (Math.random(), pipe(id))(3);",
+        "  const flag = Math.random() < 2;\n  return (flag ? pipe(id) : pipe(id))!(3);",
+        "  const flag = Math.random() < 2;\n  return (Math.random(), flag ? pipe(id) : pipe(id))(3);",
+        "  const flag = Math.random() < 2;\n  return (flag ? (Math.random(), pipe(id)) : pipe(id))(3);",
+        "  const flag = Math.random() < 2;\n  return (flag ? pipe(id)! : pipe(id))(3);",
+        "  const flag = Math.random() < 2;\n  return (flag ? pipe(id)! : pipe(id)!)(3);",
+        "  const flag = Math.random() < 2;\n  return (flag ? (Math.random(), pipe(id)) : (Math.random(), pipe(id)))(3);",
+    ] {
+        repair_compiles(
+            &format!("{ID}{PIPE}function main(): number {{\n{body}\n}}\n"),
+            &[],
+        );
+    }
+}
+
+#[test]
+fn a_call_held_at_a_generic_type_whose_type_parameters_it_infers_is_rejected_with_its_repair() {
+    // `const g: <U>(u: U) => U = pipe(id)` is `pipe<U, U>(id)`: TypeScript
+    // infers from the contextual generic signature's own `U`, which no
+    // scope of the call declares (D-347). At an initializer, in
+    // parentheses, at a return, at an arrow's declared result, at a cast.
+    let at = |generic: &str| {
+        format!(
+            "a call whose type arguments TypeScript infers from the type parameters of the generic function type `{generic}` is held at that type"
+        )
+    };
+    for (program, at_text, generic) in [
+        (
+            format!(
+                "{ID}{PIPE}function main(): number {{\n  const g: <U>(u: U) => U = pipe(id);\n  return g(1);\n}}\n"
+            ),
+            "pipe(id)",
+            "<U>(u: U) => U",
+        ),
+        (
+            format!(
+                "{ID}{PIPE}function main(): number {{\n  const g: <U>(u: U) => U = (pipe(id));\n  return g(1);\n}}\n"
+            ),
+            "pipe(id)",
+            "<U>(u: U) => U",
+        ),
+        (
+            format!(
+                "{ID}{PIPE}function mk(): <U>(u: U) => U {{\n  return pipe(id);\n}}\nfunction main(): number {{\n  return mk()(2);\n}}\n"
+            ),
+            "pipe(id)",
+            "<U>(u: U) => U",
+        ),
+        (
+            format!(
+                "{ID}{PIPE}function main(): number {{\n  const mk = (): (<U>(u: U) => U) => pipe(id);\n  return mk()(4);\n}}\n"
+            ),
+            "pipe(id)",
+            "<U>(u: U) => U",
+        ),
+        // (A contextually typed closure as the type argument: `T` of `id`
+        // is `(u: U) => U`, its parameter the contextual `U`.)
+        (
+            format!(
+                "{ID}function main(): number {{\n  const g: <U>(u: U) => U = id((u) => u);\n  return g(4);\n}}\n"
+            ),
+            "id((u) => u)",
+            "<U>(u: U) => U",
+        ),
+    ] {
+        assert_eq!(
+            located_messages(&program),
+            [(at_text.to_string(), at(generic))],
+            "{program}"
+        );
+    }
+    for body in [
+        "  const g: (u: number) => number = pipe(id);\n  return g(1);",
+        "  const mk = (): ((u: number) => number) => pipe(id);\n  return mk()(4);",
+    ] {
+        repair_compiles(
+            &format!("{ID}{PIPE}function main(): number {{\n{body}\n}}\n"),
+            &[],
+        );
+    }
+    // A generic contextual type the call's type arguments do not name is
+    // no such call, a deferred conditional type of a type parameter in
+    // scope among them too (its instantiation is identical to it).
+    let program = "function konst<A>(): (u: unknown) => number {\n  return (u) => 0;\n}\nfunction f<T>(t: T): number {\n  const g: <U>(u: U) => number = konst<T extends string ? 1 : 2>();\n  return g(t);\n}\nfunction main(): number {\n  return f(1);\n}\n";
+    assert_eq!(rejected(program), [], "{program}");
+    // Nor is a type argument that is the generic function type the place is
+    // declared with (its own type parameters bound inside it, by a
+    // declaration, an arrow or a local alias, at an initializer or an
+    // argument), or a generic value at a type parameter's bound (that
+    // row's G1 through a bound alone, no higher-order inference).
+    for body in [
+        "  const g: typeof ident = id(ident);\n  return g(3);",
+        "  const g: typeof ident = memo(ident);\n  return g(3);",
+        "  const g: typeof arrow = id(arrow);\n  return g(3);",
+        "  return use(id(ident));",
+        "  type Id2 = <T>(x: T) => T;\n  const myId: Id2 = (x) => x;\n  const g: Id2 = id(myId);\n  return g(3);",
+    ] {
+        repair_compiles(
+            &format!(
+                "{ID}function ident<T>(x: T): T {{\n  return x;\n}}\nconst arrow = <T,>(x: T): T => x;\nfunction memo<F>(f: F): F {{\n  return f;\n}}\nfunction use(f: typeof ident): number {{\n  return f(1);\n}}\nfunction main(): number {{\n{body}\n}}\n"
+            ),
+            &[],
+        );
+    }
+    let program = "function ident<T>(x: T): T {\n  return x;\n}\nfunction once<F extends (...a: never[]) => unknown>(f: F): F {\n  return f;\n}\nfunction main(): number {\n  const g: typeof ident = once(ident);\n  return g(3);\n}\n";
+    assert_eq!(
+        located_messages(program),
+        [(
+            "ident".to_string(),
+            "a value of the type `<T>(x: T) => T` is used as `F`, whose bound `(...a: never[]) => unknown` takes no type arguments".to_string()
+        )]
+    );
+    // An instantiation expression fixes the instance (`pipe(id)<number>`):
+    // no held call; the lowering refuses the construct for its syntax.
+    let program = format!(
+        "{ID}{PIPE}function main(): number {{\n  const f = pipe(id)<number>;\n  return f(3);\n}}\n"
+    );
+    assert_eq!(
+        located_messages(&program),
+        [(
+            "pipe(id)<number>".to_string(),
+            not_lowered("an `ExpressionWithTypeArguments`")
+        )]
+    );
+    // (`wrap(5)` infers `number` from its argument.)
+    repair_compiles(
+        &format!(
+            "{ID}function wrap<A>(a: A): () => A {{\n  return () => a;\n}}\nfunction main(): number {{\n  const g: <U>() => number = wrap(5);\n  return g();\n}}\n"
+        ),
+        &[],
+    );
+}
+
+/// Every diagnostic of `source`, by the text it is at and its message.
+fn located_messages(source: &str) -> Vec<(String, String)> {
+    located(source)
+        .into_iter()
+        .map(|(at, diagnostic)| (at, diagnostic.message))
+        .collect()
+}
+
+#[test]
+fn the_walk_of_a_held_calls_type_arguments_is_bounded_by_the_programs_budget() {
+    // `id((b, u) => u)` at `<U>(b: { … }, u: U) => U` names the contextual
+    // `U` in its closure's second parameter, found by a walk of its parts
+    // (`higher_order::Names`) after the first's. Within the program's
+    // budget it is the held call.
+    let held = |members: usize| {
+        // (`u` after `b`: the walk looks into `b`'s type literal first, which
+        // may name `U`.)
+        let mut big = String::from("{");
+        for i in 0..members {
+            let _ = write!(big, " m{i}: {{ n: number }};");
+        }
+        format!(
+            "{ID}function main(): number {{\n  const g: <U>(b: {big} }}, u: U) => U = id((b, u) => u);\n  return 0;\n}}\n"
+        )
+    };
+    let found = located_messages(&held(100));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].1.contains("is held at that type"), "{found:?}");
+    // Past it the walk is undecided: the rule reports nothing, and the
+    // lowering refuses the call as held (fail-safe).
+    let undecided = not_lowered(
+        "a call whose type arguments TypeScript infers from a generic function type's own type parameters",
+    );
+    let found = located_messages(&held(18_000));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].1, undecided, "{found:?}");
+    // A call after it whose type arguments hold no type parameter is
+    // decided without the budget (`wrap(5)` at `<U>(u: U) => U`).
+    let after = held(18_000).replace(
+        "  return 0;\n}\n",
+        "  const k: <U>(u: U) => U = wrap(5);\n  return 0;\n}\nfunction wrap<T>(x: T): <U>(u: U) => U {\n  return (u) => u;\n}\n",
+    );
+    let found = located_messages(&after);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].1, undecided, "{found:?}");
+    // So where a closure around binds the same `U` (the lowering would
+    // write the call's type argument as that closure's): the call is no
+    // tree either way.
+    let shared = |members: usize| {
+        let mut big = String::from("{");
+        for i in 0..members {
+            let _ = write!(big, " m{i}: {{ n: number }};");
+        }
+        format!(
+            "{ID}type G = <U>(b: {big} }}, u: U) => U;\nfunction main(): number {{\n  const g: G = (b, u) => {{\n    const inner: G = id((c, v) => v);\n    return inner(b, u);\n  }};\n  return 0;\n}}\n"
+        )
+    };
+    let found = located_messages(&shared(100));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].1.contains("is held at that type"), "{found:?}");
+    let found = located_messages(&shared(18_000));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].1, undecided, "{found:?}");
+    // A part past the walk's depth leaves it undecided too: `U` 70 levels
+    // down is refused, 10 levels down rejected.
+    let deep = |levels: usize| {
+        let nested = format!("{}U{}", "{ a: ".repeat(levels), " }".repeat(levels));
+        format!(
+            "{ID}type D = <U>(w: {nested}) => {nested};\nfunction main(): number {{\n  const g: D = (w) => {{\n    const inner: D = id((x) => x);\n    return inner(w);\n  }};\n  return 0;\n}}\n"
+        )
+    };
+    let found = located_messages(&deep(10));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].1.contains("is held at that type"), "{found:?}");
+    let found = located_messages(&deep(70));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].1, undecided, "{found:?}");
+    // A type found closed (no type parameter in it) is looked into once in
+    // the program: three hundred calls of one large value spend no budget
+    // after the first, and a held call after them is still found.
+    let mut source = String::from(
+        "function wrap<T>(x: T): <U>(u: U) => U {\n  return (u) => u;\n}\nconst big = {",
+    );
+    for i in 0..500 {
+        let _ = write!(source, " m{i}: (x: number): number => x,");
+    }
+    let _ = write!(source, " }};\n{ID}function main(): number {{\n");
+    for i in 0..300 {
+        let _ = writeln!(source, "  const g{i}: <U>(u: U) => U = wrap(big);");
+    }
+    source.push_str("  const h: <U>(u: U) => U = id((u) => u);\n  return 0;\n}\n");
+    let found = located_messages(&source);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, "id((u) => u)", "{found:?}");
+    assert!(found[0].1.contains("is held at that type"), "{found:?}");
+}
+
+#[test]
+fn the_walks_of_many_calls_held_at_generic_types_share_one_budget() {
+    use std::time::{Duration, Instant};
+    // 1,000 calls at a generic contextual type, each of a type argument of
+    // 500 members that names none of its type parameters: the walks of
+    // one program are bounded together, not once per call.
+    let mut source = String::from(
+        "function wrap<T>(x: T): <U>(u: U) => U {\n  return (u) => u;\n}\nconst big = {",
+    );
+    for i in 0..500 {
+        let _ = write!(source, " m{i}: (x: number): number => x,");
+    }
+    source.push_str(" };\nfunction main(): number {\n");
+    for i in 0..1_000 {
+        let _ = writeln!(source, "  const g{i}: <U>(u: U) => U = wrap(big);");
+    }
+    source.push_str("  return g0(1);\n}\n");
+    let started = Instant::now();
+    let found = rejected(&source);
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(found, []);
+}
+
+#[test]
+fn the_walk_of_a_held_calls_type_arguments_stops_at_an_expanding_alias() {
+    use std::time::{Duration, Instant};
+    // `F<W>` expands at each level (`F<[X]>`, `F<{ a: X }>`, `F<X[]>`, one
+    // of twenty properties each): it names no `U` of the contextual type,
+    // and the walk stops where TypeScript's relation does
+    // (`isDeeplyNestedType`), with no finding.
+    for alias in [
+        "type F<X> = { inner: F<[X]>; v: X };",
+        "type F<X> = { inner: F<{ a: X }>; v: X };",
+        "type F<X> = { inner: F<X[]>; v: X };",
+        "type F<X> = { a: F<[X]>; b: F<{ x: X }>; v: X };",
+        "type F<X> = { p0: F<[X, 0]>; p1: F<[X, 1]>; p2: F<[X, 2]>; p3: F<[X, 3]>; p4: F<[X, 4]>; p5: F<[X, 5]>; p6: F<[X, 6]>; p7: F<[X, 7]>; p8: F<[X, 8]>; p9: F<[X, 9]>; p10: F<[X, 10]>; p11: F<[X, 11]>; p12: F<[X, 12]>; p13: F<[X, 13]>; p14: F<[X, 14]>; p15: F<[X, 15]>; p16: F<[X, 16]>; p17: F<[X, 17]>; p18: F<[X, 18]>; p19: F<[X, 19]>; v: X };",
+    ] {
+        let program = format!(
+            "function wrap<T>(x: T): <U>(u: U) => U {{\n  return (u) => u;\n}}\n{alias}\nfunction outer<W>(f: F<W>): number {{\n  const g: <U>(u: U) => U = wrap(f);\n  return g(1);\n}}\nfunction main(): number {{\n  return 0;\n}}\n"
+        );
+        let started = Instant::now();
+        let found = rejected(&program);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{alias}: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(found, [], "{alias}");
     }
 }

@@ -4029,3 +4029,40 @@ INT-030.
   member that receives the value is `P`.
 - Owner: DIA-004 (the repairs of the STC diagnostics): name the plain
   member, as the nested rejections do.
+
+## I-260 — A call at a contextual generic type an outer inference instantiates gives an extra STC0025
+
+- Program (found by INT-051's review, round 2, 2026-11-22; the base has
+  it): `function lift<A, B, C>(f: (a: A, b: B) => C): (a: A, b: B) => C`,
+  `function first<T, S>(t: T, s: S): T`, `function app<R>(f: <U>(u: U, r:
+  R) => U, r: R): R`, then `app(lift(first), 1)`.
+- TypeScript: TS2345 ("Two different types with this name exist").
+- Ours: TS2345 and STC0025 "this compiler cannot lower the type `(a: U,
+  b: number) => U`": the contextual generic signature is the outer
+  inference's instance, whose `U` is a clone of the one
+  `get_contextual_type` gives, so `free_contextual_type` does not see the
+  call's type arguments name it, and the lowering refuses the type
+  (INT-026: an error covers what the lowering refuses for its facts only
+  inside it). TypeScript rejects every such program; only the extra
+  diagnostic shows.
+- Owner: INT-047, with the held calls of row
+  `generic-value-conversions` (the reading of a contextual signature's
+  type parameters through an outer mapper).
+
+## I-261 — A conditional callee nested in a comma branch is rejected as held
+
+- Program (found by INT-051's review, round 3, 2026-11-22): `(flag ?
+  pipe(id) : (tick(), flag ? pipe(id) : pipe(id)))(1)` of `pipe<A,
+  B>(f: (a: A) => B): (a: A) => B` and `id<T>(x: T): T`.
+- TypeScript: accepted; JavaScript `1`.
+- Ours: STC0036 "a call whose generic result `<T>(a: T) => T` TypeScript
+  infers from a generic argument is held as a value" at the inner calls:
+  a conditional callee's branches are read through parentheses only
+  (`generic_conversions::conditional_callee`, `has_higher_order_branch`),
+  so the comma is one branch, of a generic value, and the conditional in
+  it gets no instance. A branch that is a higher-order call through a `!`
+  or a comma (`(flag ? (tick(), pipe(id)) : pipe(id))(3)`, `(flag ?
+  pipe(id)! : pipe(id)!)(3)`) is called at once (parity 479).
+- Owner: INT-047 (the forms of row `generic-value-conversions`): read a
+  conditional callee's branches through a `!` and a comma, with the
+  wrapper's own type retyped as the branch's instance.

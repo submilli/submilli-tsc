@@ -84,6 +84,8 @@
     clippy::cast_precision_loss
 )]
 
+pub(crate) mod higher_order;
+
 use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -93,11 +95,13 @@ use submilli_front_end::{Diagnostic, Severity};
 use crate::ast::Ast;
 use crate::prelude::{
     Checker, ContextFlags, Node, ObjectFlags, SignatureId, SignatureKind, SymbolFlags, SymbolId,
-    SyntaxKind, TypeData, TypeFlags, TypeId, VarianceFlags, get_containing_function,
+    SyntaxKind, TypeData, TypeFlags, TypeId, UnionReduction, VarianceFlags,
+    get_containing_function,
 };
 use crate::program::{CheckerPool, Program};
 use crate::scanner_util::{get_text_of_node, get_token_pos_of_node};
 use crate::sources::{Files, text_of};
+use higher_order::BranchInstances;
 
 /// How deep a walk goes in a type, at most.
 const MAX_DEPTH: usize = 64;
@@ -223,6 +227,13 @@ enum Finding {
     /// The iterator of a value of the type `iterated` is generic, and the
     /// host reads it.
     HostIterator { iterated: TypeId },
+    /// A call whose generic result `result` TypeScript infers from a
+    /// generic argument is held as a generic value: its type arguments
+    /// are free at the call (`higher_order`, D-347).
+    HeldResult { result: TypeId },
+    /// A call held at the generic function type `generic`, whose own type
+    /// parameters its type arguments name (D-347).
+    HeldAtGeneric { generic: TypeId },
 }
 
 /// Whether a generic method overrides or implements the method it
@@ -328,6 +339,8 @@ impl<'c, 'a, 's> Rule<'c, 'a, 's> {
             budget: memo.budget,
             positions: memo.positions,
             cut: false,
+            branches: BranchInstances::default(),
+            held_walks: higher_order::HeldWalks::default(),
         }
     }
 
@@ -462,6 +475,12 @@ struct Rule<'c, 'a, 's> {
     positions: ArgumentPositions,
     /// Whether the current walk was cut by its depth or the budget.
     cut: bool,
+    /// The instances of the generic branches of the conditional callees
+    /// met so far (a call is met before its callee's branches).
+    branches: BranchInstances,
+    /// What the walks of calls held at generic types may still look at,
+    /// and the types they found closed (`higher_order::HeldWalks`).
+    held_walks: higher_order::HeldWalks,
 }
 
 impl Rule<'_, '_, '_> {
@@ -612,6 +631,7 @@ impl Rule<'_, '_, '_> {
         match node.kind(ast) {
             // (A tagged template is the call of its tag, INT-045.)
             SyntaxKind::CallExpression | SyntaxKind::TaggedTemplateExpression => {
+                self.note_conditional_callee(node);
                 if let Some(finding) = self.call_finding(node) {
                     return Some((node, finding));
                 }
@@ -643,7 +663,82 @@ impl Rule<'_, '_, '_> {
         }
         self.flow_finding(node)
             .or_else(|| self.bound_finding(node))
+            .or_else(|| self.held_finding(node))
             .map(|finding| (node, finding))
+    }
+
+    /// Records the instances of the generic branches of the conditional
+    /// callee of the call `node`, if it has one with a higher-order branch,
+    /// for [`Self::held_finding`] of its branches, as the lowering
+    /// instantiates them ([`conditional_callee`]).
+    fn note_conditional_callee(&mut self, node: Node) {
+        let callee = crate::call_like::callee_of(self.ast, node);
+        if !higher_order::has_higher_order_branch(self.checker, self.ast, callee) {
+            return;
+        }
+        let Some(resolved) = self
+            .checker
+            .typed_facts()
+            .expression(node)
+            .and_then(|facts| facts.signature)
+        else {
+            return;
+        };
+        if let Some(ConditionalCallee {
+            type_args,
+            instances,
+            ..
+        }) = conditional_callee(self.checker, self.ast, callee, Some(resolved))
+        {
+            for (branch, instance) in instances {
+                self.branches.insert(branch, (type_args.clone(), instance));
+            }
+        }
+    }
+
+    /// The finding of the call `node` whose type arguments are free at it
+    /// and whose result is held (`higher_order`): a call whose
+    /// generic result TypeScript infers from a generic argument, given no
+    /// instance where it is used, or a call held at a generic function
+    /// type whose own type parameters its type arguments name.
+    fn held_finding(&mut self, node: Node) -> Option<Finding> {
+        let ast = self.ast;
+        if !matches!(
+            node.kind(ast),
+            SyntaxKind::CallExpression | SyntaxKind::TaggedTemplateExpression
+        ) {
+            return None;
+        }
+        // An instantiation expression of the result fixes its instance
+        // there (`pipe(id)<number>`), a construct the lowering refuses for
+        // its syntax (STC0025) until it lowers one.
+        let mut parent = node.parent(ast);
+        while parent.kind(ast) == SyntaxKind::ParenthesizedExpression {
+            parent = parent.parent(ast);
+        }
+        if parent.kind(ast) == SyntaxKind::ExpressionWithTypeArguments {
+            return None;
+        }
+        if let Some(result) = higher_order::generic_result(self.checker, ast, node) {
+            let instance = higher_order::instance(
+                self.checker,
+                ast,
+                &mut self.positions,
+                &self.branches,
+                node,
+                result,
+            );
+            if instance.is_some() {
+                return None;
+            }
+            let result = self.checker.typed_facts().expression(node)?.ty;
+            return Some(Finding::HeldResult { result });
+        }
+        // (An undecided walk is the lowering's refusal, `higher_order::Held`.)
+        match higher_order::free_contextual_type(self.checker, ast, node, &mut self.held_walks)? {
+            higher_order::Held::Named(generic) => Some(Finding::HeldAtGeneric { generic }),
+            higher_order::Held::Undecided => None,
+        }
     }
 
     /// The finding of the argument `node`, of a type that holds a generic
@@ -1472,6 +1567,24 @@ impl Rule<'_, '_, '_> {
                         "the runtime cannot pass the call's type arguments to whichever function the value holds".to_string(),
                         "choose between the functions in the call itself, `(flag ? f : g)(x)`, which instantiates the generic one there, or call each function where it is known".to_string(),
                     ],
+                )
+            }
+            Finding::HeldResult { result } => {
+                let result = self.checker.type_to_string(result);
+                (
+                    format!(
+                        "a call whose generic result `{result}` TypeScript infers from a generic argument is held as a value"
+                    ),
+                    held_help(&result),
+                )
+            }
+            Finding::HeldAtGeneric { generic } => {
+                let generic = self.checker.type_to_string(generic);
+                (
+                    format!(
+                        "a call whose type arguments TypeScript infers from the type parameters of the generic function type `{generic}` is held at that type"
+                    ),
+                    held_help(&generic),
                 )
             }
             Finding::HostIterator { iterated } => {
@@ -2982,6 +3095,142 @@ fn is_assignment_pattern(ast: &Ast, node: Node) -> bool {
     parent.kind(ast) == SyntaxKind::BinaryExpression
         && parent.left(ast) == node
         && parent.operator_token(ast).kind(ast) == SyntaxKind::EqualsToken
+}
+
+/// The help of a call whose type arguments are free at it and whose
+/// result is held, as a generic value or at the generic function type
+/// `generic` (`higher_order`, D-347).
+fn held_help(generic: &str) -> Vec<String> {
+    vec![
+        "TypeScript infers this call's type arguments from a generic function's own type parameters, so they are free at the call: each call of the held value would instantiate it again, while the call runs once, and the runtime passes a call its type arguments where it runs".to_string(),
+        format!(
+            "declare the place with the function type it is called at, without type parameters (an instance of `{generic}`), from which TypeScript then infers the call's type arguments, or call the result where the call makes it (`f(g)(x)`)"
+        ),
+    ]
+}
+
+/// A conditional callee of a call, a branch of which is a value of a
+/// generic function type (INT-048), as the lowering instantiates it
+/// ([`conditional_callee`]).
+pub(crate) struct ConditionalCallee {
+    /// The call's type arguments.
+    pub(crate) type_args: Vec<TypeId>,
+    /// Each conditional, outer ones last, with the union of its branches'
+    /// types.
+    pub(crate) unions: Vec<(Node, TypeId)>,
+    /// Each generic branch, with the checker's type of its instance.
+    pub(crate) instances: Vec<(Node, TypeId)>,
+}
+
+/// The conditional callee `callee` (through parentheses, a `!` or a comma
+/// or not, [`skip_passing`]; its branches through parentheses) of a call that
+/// resolved to `resolved`, a branch of which is a value of a generic
+/// function type: JavaScript calls the function of the branch the
+/// condition takes, at what TypeScript's union signature takes
+/// (`getUnionSignatures`: the generic members' type parameters, identical
+/// by position, `compareTypeParametersIdentical`), the call's `resolved`.
+/// So each generic branch is instantiated where it is at the call's type
+/// arguments, the checker's instance of its signature at them
+/// (`getSignatureInstantiation`, as the lowering's `generic_values`
+/// builds it), and each conditional is of the union of its branches'
+/// types, as TypeScript types a conditional (`checkConditionalExpression`,
+/// by subtype reduction), which the call views as its signature as any
+/// union of function types. `None` for any other callee, and where the
+/// call has no type arguments a generic branch takes (the callee is then
+/// a value of a union type with a generic member, STC0036, or one generic
+/// value whose branches are held, [`higher_order`]).
+pub(crate) fn conditional_callee(
+    checker: &mut Checker<'_>,
+    ast: &Ast,
+    callee: Node,
+    resolved: Option<SignatureId>,
+) -> Option<ConditionalCallee> {
+    let root = skip_passing(ast, callee);
+    if root.kind(ast) != SyntaxKind::ConditionalExpression {
+        return None;
+    }
+    // The conditionals, each before its branches, and the branches.
+    let mut conditionals = Vec::new();
+    let mut branches = Vec::new();
+    let mut pending = vec![root];
+    while let Some(part) = pending.pop() {
+        let part = skip_parentheses(ast, part);
+        if part.kind(ast) == SyntaxKind::ConditionalExpression {
+            conditionals.push(part);
+            pending.push(part.when_false(ast));
+            pending.push(part.when_true(ast));
+        } else {
+            branches.push(part);
+        }
+    }
+    let type_args: Vec<TypeId> = checker.resolved_type_arguments(resolved?)?.to_vec();
+    let mut types: FxHashMap<Node, TypeId> = FxHashMap::default();
+    let mut instances = Vec::new();
+    for branch in branches {
+        let ty = checker.typed_facts().expression(branch)?.ty;
+        if !is_generic_function_type(checker, ty) {
+            types.insert(branch, ty);
+            continue;
+        }
+        let signature = match checker
+            .get_signatures_of_type(ty, SignatureKind::CALL)
+            .as_ref()
+        {
+            [signature] => *signature,
+            _ => return None,
+        };
+        if checker.sig(signature).type_parameters.len() != type_args.len() {
+            return None;
+        }
+        let instance = checker.get_signature_instantiation(signature, &type_args, &[], 0);
+        let instance = checker.get_or_create_type_from_signature(instance);
+        types.insert(branch, instance);
+        instances.push((branch, instance));
+    }
+    if instances.is_empty() {
+        return None;
+    }
+    // Every union first, so that nothing is recorded where one fails.
+    let mut unions = Vec::with_capacity(conditionals.len());
+    for conditional in conditionals.into_iter().rev() {
+        let branch_type = |types: &FxHashMap<Node, TypeId>, branch: Node| {
+            types.get(&skip_parentheses(ast, branch)).copied()
+        };
+        let when_true = branch_type(&types, conditional.when_true(ast))?;
+        let when_false = branch_type(&types, conditional.when_false(ast))?;
+        let union = checker.get_union_type_ex(
+            &[when_true, when_false],
+            UnionReduction::SUBTYPE,
+            None,
+            TypeId::NIL,
+        );
+        types.insert(conditional, union);
+        unions.push((conditional, union));
+    }
+    Some(ConditionalCallee {
+        type_args,
+        unions,
+        instances,
+    })
+}
+
+/// `node` out of what passes a value on as it is: parentheses, a `!`, a
+/// comma (to its right operand), as a callee or a conditional callee's
+/// branch is called through them.
+pub(crate) fn skip_passing(ast: &Ast, mut node: Node) -> Node {
+    loop {
+        node = match node.kind(ast) {
+            SyntaxKind::ParenthesizedExpression | SyntaxKind::NonNullExpression => {
+                node.expression(ast)
+            }
+            SyntaxKind::BinaryExpression
+                if node.operator_token(ast).kind(ast) == SyntaxKind::CommaToken =>
+            {
+                node.right(ast)
+            }
+            _ => return node,
+        };
+    }
 }
 
 /// `node` out of its parentheses.

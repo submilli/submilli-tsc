@@ -299,7 +299,10 @@ impl<'l> Lowerer<'l, '_> {
             .expression(callee)
             .map(|facts| facts.ty);
         let by_type = callee_ty.and_then(|ty| self.call_by_type(ty));
-        if by_type == Some(ByType::Union) {
+        // (So is a conditional callee of one generic type with a branch of
+        // higher-order inference, each instantiated at the call's type
+        // arguments, `callees::conditional_callee`.)
+        if by_type == Some(ByType::Union) || self.has_higher_order_branch(callee) {
             return self.lower_call_by_type(node, callee);
         }
         let declaration = self
@@ -387,8 +390,12 @@ impl<'l> Lowerer<'l, '_> {
         };
         // Type arguments to a function of none are the pin's error
         // (TS2558); where a suppression directive hides it the call is
-        // refused.
-        if generics.is_empty() && !node.type_arguments(ast).is_empty() {
+        // refused. (Those of a higher-order call's generic result
+        // instantiated the call, which is of its instance, `higher_order`.)
+        if generics.is_empty()
+            && !node.type_arguments(ast).is_empty()
+            && !self.is_higher_order_callee(callee)
+        {
             return Err(self.refuse_kind(node));
         }
         let args = self.bind_by_function_type(node, &params, optional, has_rest, None)?;
@@ -655,7 +662,11 @@ impl<'l> Lowerer<'l, '_> {
         count: usize,
     ) -> Step<Vec<Type>> {
         if let Some(resolved) = signature
-            && self.infers_a_generic_result(resolved)
+            && !self.instantiated_calls.contains(&node)
+            && crate::generic_conversions::higher_order::infers_a_generic_result(
+                self.checker,
+                resolved,
+            )
         {
             return Err(self.refuse(
                 node,

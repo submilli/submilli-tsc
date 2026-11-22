@@ -7,7 +7,8 @@
 //! the checker instantiates it at. The parity crate runs such trees
 //! through upstream's back end (`submilli-tsc-contract-parity/tests/
 //! lowering/425_*.ts` to `430_*.ts`); these tests hold the tree's form
-//! and the refusals of what the row leaves to INT-051. INT-048's exact
+//! and that a higher-order result held as a generic value is rejected
+//! (INT-051, D-347, `lowering_higher_order.rs`). INT-048's exact
 //! forms are here too (a conditional callee with a generic branch, an
 //! assignment whose value is read, an interface of one call signature, a
 //! union of function types, a cast; parity `433_*.ts` to `437_*.ts`); the
@@ -115,6 +116,10 @@ fn plain(params: Vec<Type>, ret: Type) -> Type {
 }
 
 const ID: &str = "function id<T>(x: T): T {\n  return x;\n}\n";
+
+/// The error of row `generic-value-conversions` (STC0036) at a held
+/// higher-order call of `id` (INT-051, D-347).
+const HELD: &str = "a call whose generic result `<T>(a: T) => T` TypeScript infers from a generic argument is held as a value";
 
 #[test]
 fn a_generic_function_read_as_a_value_is_of_its_generic_type_and_called_at_its_type_arguments() {
@@ -553,16 +558,17 @@ fn a_local_of_a_generic_function_type_read_before_its_declaration_lowers() {
 }
 
 #[test]
-fn a_call_at_another_generic_functions_type_parameters_is_refused() {
+fn a_call_at_another_generic_functions_type_parameters_is_rejected_where_its_result_is_held() {
     // Higher-order inference passes `id`'s own type parameter to `pipe`
-    // (`pipe(id)` is `<T>(a: T) => T`), which no tree names outside `id`
-    // (INT-051, D-327).
+    // (`pipe(id)` is `<T>(a: T) => T`), free at the call: where the result
+    // is held as a generic value, row `generic-value-conversions` rejects
+    // it (STC0036, the operator's D-347), and the lowering reports nothing
+    // of its own inside it; `lowering_higher_order.rs` lowers it where it
+    // is instantiated once.
     let source = format!(
         "{ID}function pipe<A, B>(f: (a: A) => B): (a: A) => B {{\n  return f;\n}}\nfunction main(): number {{\n  const h = pipe(id);\n  return h(3);\n}}\n"
     );
-    // (The argument's conversion at `pipe`'s parameter names `id`'s `T`
-    // first.)
-    assert_eq!(messages(&source), [not_lowered("the type `T`")]);
+    assert_eq!(messages(&source), [HELD]);
 }
 
 #[test]
@@ -591,19 +597,15 @@ fn an_assignment_on_the_left_of_a_comma_is_no_value_read() {
 }
 
 #[test]
-fn a_call_whose_result_typescript_infers_generic_is_refused_in_a_generic_function_too() {
+fn a_call_whose_result_typescript_infers_generic_is_rejected_in_a_generic_function_too() {
     // Higher-order inference inside a generic function of a type parameter
-    // of the same name as the argument's (`T` of `outer` and of `id`): the
-    // call is refused, not given `outer`'s `T` (INT-051, D-327).
+    // of the same name as the argument's (`T` of `outer` and of `id`),
+    // whose result is held: the call is rejected (D-347), not given
+    // `outer`'s `T`.
     let source = format!(
         "{ID}function pipe<A, B>(f: (a: A) => B): (a: A) => B {{\n  return f;\n}}\nfunction outer<T>(v: T): number {{\n  const g = pipe(id);\n  return g<string>(\"s\") === \"s\" ? 1 : 0;\n}}\nfunction main(): number {{\n  return outer(5);\n}}\n"
     );
-    assert_eq!(
-        messages(&source),
-        [not_lowered(
-            "a call whose generic result TypeScript infers from a generic argument"
-        )]
-    );
+    assert_eq!(messages(&source), [HELD]);
 }
 
 /// Each `Ternary` with the types of its branches and its own.

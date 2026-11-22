@@ -90,6 +90,7 @@ mod elements;
 mod expressions;
 mod generic_values;
 mod held_generics;
+mod higher_order;
 mod interfaces;
 mod keyed;
 mod literals;

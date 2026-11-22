@@ -259,6 +259,27 @@ pub(super) struct Lowerer<'l, 'a> {
     /// The names a declaration that renames the type parameters it lifts
     /// writes them by, while it is built (`declarations`).
     pub(super) renamed_type_parameters: FxHashMap<TypeId, String>,
+    /// While higher-order calls are lowered at their instances
+    /// (`higher_order`, INT-051): each type parameter of their generic
+    /// results with its type argument (the innermost call's first), and
+    /// the checker's mapper of them, which instantiates every type the
+    /// lowering meets there (`types::lower_type_within`).
+    pub(super) instance_mapping: Vec<(TypeId, TypeId)>,
+    pub(super) instance_mapper: Option<crate::prelude::MapperId>,
+    /// The mappers of `instance_mapping` without the type parameters a
+    /// generic function type or closure inside the call binds again, by
+    /// those (`higher_order::at_instance`).
+    pub(super) bound_instance_mappers: FxHashMap<Vec<TypeId>, Option<crate::prelude::MapperId>>,
+    /// Whether each call asked about is held at a generic function type
+    /// whose own type parameters its type arguments name
+    /// (`crate::generic_conversions::higher_order::free_contextual_type`), asked once.
+    pub(super) free_contextual_calls: FxHashMap<Node, bool>,
+    /// What those questions may still look at, and the types they found
+    /// closed (`generic_conversions::higher_order::HeldWalks`).
+    pub(super) held_walks: crate::generic_conversions::higher_order::HeldWalks,
+    /// The higher-order calls being lowered at their instances, whose type
+    /// arguments name no type parameter free there (`higher_order`).
+    pub(super) instantiated_calls: FxHashSet<Node>,
     /// The fresh name of each type parameter of a generic function type
     /// or a generic closure, once given (`generic_values`).
     pub(super) generic_parameter_names: FxHashMap<TypeId, String>,
@@ -651,6 +672,12 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             synthesized: Vec::new(),
             synthesized_by_type: FxHashMap::default(),
             renamed_type_parameters: FxHashMap::default(),
+            instance_mapping: Vec::new(),
+            instance_mapper: None,
+            bound_instance_mappers: FxHashMap::default(),
+            free_contextual_calls: FxHashMap::default(),
+            held_walks: crate::generic_conversions::higher_order::HeldWalks::default(),
+            instantiated_calls: FxHashSet::default(),
             generic_parameter_names: FxHashMap::default(),
             argument_positions: crate::generic_conversions::ArgumentPositions::default(),
             rule_memo: crate::generic_conversions::WalkMemo::default(),

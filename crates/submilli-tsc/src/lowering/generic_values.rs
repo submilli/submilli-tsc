@@ -140,7 +140,14 @@ impl Lowerer<'_, '_> {
         // generic closures, one inside the other, share their contextual
         // signature's, `assignContextualParameterTypes`, I-231) is named
         // afresh, so that the inner binds no name in scope.
-        if self.renamed_type_parameters.contains_key(&parameter) {
+        // So is one a higher-order call's instance writes as a type around
+        // this place (`higher_order`), whose name may be bound there.
+        if self.renamed_type_parameters.contains_key(&parameter)
+            || self
+                .instance_mapping
+                .iter()
+                .any(|(mapped, _)| *mapped == parameter)
+        {
             return self.new_type_parameter_name(parameter);
         }
         if let Some(name) = self.generic_parameter_names.get(&parameter) {
@@ -861,32 +868,6 @@ impl Lowerer<'_, '_> {
             return Ok(());
         }
         Err(self.refuse_type(node, argument))
-    }
-
-    /// Whether the call that resolved to `resolved` has a generic result
-    /// where its callee's declared one is plain: TypeScript's higher-order
-    /// inference (`pipe(id)` is `<T>(a: T) => T`, `getSignatureInstantiation`
-    /// with inferred type parameters), whose type arguments are the
-    /// argument's own type parameters, free at the call (D-323). No tree
-    /// passes them there: refused (INT-051, D-327).
-    pub(super) fn infers_a_generic_result(&mut self, resolved: SignatureId) -> bool {
-        let target = self.checker.sig(resolved).target;
-        if target.is_nil() {
-            return false;
-        }
-        let result = self.checker.get_return_type_of_signature(resolved);
-        let declared = self.checker.get_return_type_of_signature(target);
-        // (A declared result of a type parameter instantiated at a generic
-        // function type, `id(id)`, is that type argument's, no inference's.)
-        let declared_plain = match self
-            .checker
-            .get_signatures_of_type(declared, SignatureKind::CALL)
-            .as_ref()
-        {
-            [signature] => self.checker.sig(*signature).type_parameters.is_empty(),
-            _ => false,
-        };
-        declared_plain && self.is_generic_function_type(result)
     }
 
     /// The type arguments of the call `node` of a value of a function type

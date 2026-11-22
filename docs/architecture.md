@@ -67,7 +67,10 @@ every other import and export binds what TypeScript binds), the generic
 function values whose type arguments cannot reach them (`generic_conversions`,
 INT-048, D-326: STC0036 for the forms of row `generic-value-conversions`,
 O-141, with the reading of a generic value's root conversion and its slot
-that the lowering shares), projects the pin's
+that the lowering shares; and its `higher_order`, INT-051, D-347, the
+reading of a call whose type arguments are free at it, where its result is
+given one instance or held, which the rule and the lowering share),
+projects the pin's
 diagnostics onto the contract's `Diagnostic` with the caller's file ids
 (D-096), and lowers the checked program (`lowering`). A
 program failure is one `CompileError`.
@@ -165,7 +168,7 @@ so the target's read and write are the routes' own; a `Sequence` in every
 position; INT-034, D-277), `deletes` (`delete` of an optional
 property: a `DeleteField` of the receiver as it is, by the checker's
 `Optional` flag of the resolved property, a key of one literal type run
-after the receiver while it is held; INT-035, CD-009, D-310), `refused` (what of INT-045 no tree holds, D-319: a read or a type of the `arguments` object, which O-59 rejects, refused with the rest parameter's repair until PRF-001; a value of the type of a tagged template's strings, `TemplateStringsArray`, which the contract has no type for, owner EXT-001, D-341), `templates` (tagged templates, INT-045, CD-016, D-341: the call of the tag with the site's `TemplateObject` first and the substitutions after it, through every call path by the call's arguments, `Argument`, `call_arguments`, and its callee, `callee_of`; one node a site, which the validator holds), `generic_values` (generic function values, INT-038, D-323: a
+after the receiver while it is held; INT-035, CD-009, D-310), `refused` (what of INT-045 no tree holds, D-319: a read or a type of the `arguments` object, which O-59 rejects, refused with the rest parameter's repair until PRF-001; a value of the type of a tagged template's strings, `TemplateStringsArray`, which the contract has no type for, owner EXT-001, D-341), `templates` (tagged templates, INT-045, CD-016, D-341: the call of the tag with the site's `TemplateObject` first and the substitutions after it, through every call path by the call's arguments, `Argument`, `call_arguments`, and its callee, `callee_of`; one node a site, which the validator holds), `higher_order` (higher-order inference, INT-051, D-345, D-347: a call whose generic result TypeScript infers from a generic argument, `pipe(id)`, lowered at the one instance its result is given where it is used, a call's callee through parentheses, a `!` or a comma, a conditional callee's branch or a flow to a plain function type, with every type inside the call the checker's instance at the instance's type arguments, `at_instance` with a mapper of the result's type parameters, `instance_mapping`, but those a generic function type or closure inside binds again, and memos of its own; held as a generic value, or at a generic type whose own type parameters it infers, the defence of row `generic-value-conversions`' STC0036, whose reading it shares, `generic_conversions::higher_order`), `generic_values` (generic function values, INT-038, D-323: a
 generic function type written, by fresh names (one per type parameter,
 `generic_parameter_names`), wherever it is since INT-049 (D-328: inside
 other types, declarations, type arguments and runtime tests; a flow of a
