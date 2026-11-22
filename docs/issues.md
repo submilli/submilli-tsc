@@ -3755,7 +3755,11 @@ INT-030.
   and gives `2`.
 - Proposed fix (a runtime change): `JSON.stringify` calls a value's
   `toJSON` member where it has one, as JavaScript does.
-- Upstream issue: to file (INT-049's session had no Linear access).
+- Upstream issue: SUB-2423 (filed 2026-11-21, the Submilli team's
+  `interpreter` project; upstream's own hook is `toJson`, with `(): string`
+  appended as raw JSON text, so the fix is JavaScript's `toJSON(key)`, its
+  result serialized). The parity script and its ledger entry are the next
+  row's in this area.
   Records: row `json-to-json` (§12). The parity script waits for the
   issue's id (D-219): `tests/lowering/<n>_json_stringify_to_json.ts` with
   the program above, `// result: 5`, and its ledger entry `<issue>
