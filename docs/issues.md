@@ -453,10 +453,14 @@ fixes an entry removes it in the same change. IDs are never reused.
   meaning needs a shape the contract lacks, the extension is proposed (a
   `Proposed` row of `docs/contract-divergences.md`) and the construct is
   `not-lowered` until it is approved and built.
-- Owner: INT-054 (D-350; INT-039 by D-280, INT-021 by D-227, INT-006 before) (a namespace read as a value, and `import.meta`): propose the
-  extensions. Since INT-014 a namespace read as a value is STC0025, "the
-  reference to `<x>`" (row `not-lowered`; its members lower: `Math.PI`,
-  `Math.floor(…)`).
+- Owner: INT-054 (D-350; INT-039 by D-280, INT-021 by D-227, INT-006 before) (a namespace read as a value, and `import.meta`): the
+  extensions are `Proposed`, CD-018 (`NamespaceObject`) and CD-019
+  (`ImportMeta`), D-357; INT-054 is `Blocked` on them. Since INT-014 a
+  namespace read as a value is STC0025, "the reference to `<x>`", and
+  `import.meta` "a `MetaProperty`" (row `not-lowered`); its members lower
+  (`Math.PI`, `Math.floor(…)`), and since INT-054 so do members named
+  through parentheses and after the operands of commas (`(g(),
+  Math).floor(1.5)` is `g()` then `Math.floor(1.5)`, D-357).
 
 ## I-042 — A chain of type aliases checks in quadratic time
 
@@ -3060,9 +3064,12 @@ INT-030.
   inherits; INT-036 only names the cause at the clause (a predicate of
   `this`, or the type the predicate asserts).
 - Both errors are true and name their constructs; one root would do.
-- Owner: INT-054 (D-350; INT-039 before), which lowers a predicate of `this` (the program above);
-  the general case, a refused member inherited through such a cycle, ends
-  as its constructs lower, and INT-025's audit lists what is left.
+- The program above lowers since INT-054 (a predicate of `this` is none
+  the tree writes, D-357), with no error; so does the call signature's.
+- Owner: INT-025 (D-357; INT-054 before): the general case, a refused
+  member inherited through such a cycle (the second program, `x is
+  symbol`), ends as its constructs lower, and INT-025's audit lists what
+  is left.
 
 ## I-207 — An element by a literal index of an interface whose base is a tuple is refused
 
@@ -3186,18 +3193,6 @@ INT-030.
   view the receiver's path writes for a primitive generic intersection only.
 - Owner: INT-025 (operators on values a type parameter's bound decides),
   with I-216.
-
-## I-218 — A namespace's member called by a literal key is refused by the namespace's name
-
-- Program: `import * as kit from "@acme/kit"; const n = kit["fnc"](1);`
-  with `@acme/kit`'s `const fnc: (arg0: number) => number` (found by
-  INT-042's review, round 2, 2026-11-19).
-- TypeScript: accepted; JavaScript calls the namespace's function.
-- Ours: STC0025 "the reference to `kit`": the literal key's call takes the
-  member route, where a namespace named through an element access is a
-  value, which a namespace binding has none of. `kit.fnc(1)` lowers.
-- Owner: INT-054 (D-350; INT-039 before) (members named through a value, with I-041's
-  `(g(), Math).floor(1.5)`).
 
 ## I-219 — Upstream note: a function of fixed parameters held at a rest parameter's function type gets the packed array
 
@@ -4229,10 +4224,10 @@ INT-030.
   array-like, `Map#get`'s receiver test) needs INT-024's run-time test of
   a value's interface or a new shape. (`String(this).charAt(…)` alone
   could be built.)
-- Owner: INT-054 (D-353): a `Proposed` row of
-  `docs/contract-divergences.md` (an unbound method value, `<iface>#<m>`
-  called with the call's receiver, and through `Function#call`), with its
-  zero-divergence alternative, lowered once the operator approves it.
+- Owner: INT-054 (D-353, D-357): `Proposed` row CD-020 (a value of the
+  built-in method, `BuiltinMethod`, whose call takes `this` from the
+  call), with its zero-divergence alternatives, lowered once the operator
+  approves it and upstream builds it; INT-054 is `Blocked` on it.
 
 ## I-267 — Upstream note: an object at an interface of static dispatch is called as the built-in
 
@@ -4290,49 +4285,6 @@ INT-030.
   program (`// result: 12`) and its ledger entry `<issue>	unloaded	type
   mismatch`.
 
-
-## I-269 — A read of a callable of the global scope that a type guard narrowed has no binding to narrow
-
-- Program (found by INT-052's review, round 2, 2026-11-22): `function
-  isP(x: unknown): x is (text: string, extra?: number) => string { return
-  typeof x === "function"; } function main(): number { if
-  (isP(JSON.parse)) { const p = JSON.parse; return p("1", 2).length; }
-  return 0; }`.
-- TypeScript: accepted; inside the branch the read `JSON.parse` (a
-  property of the internal file's intrinsics' object) is of the guard's
-  type. JavaScript: `p` is `JSON.parse`.
-- Ours since INT-052's fix: STC0025 "the narrowing of `JSON.parse`", as
-  the element route refuses `JSON["parse"]` there (the base refused the
-  read as "the reference to `JSON.parse`"). The round-2 candidate gave an
-  internal failure where the narrowed read was the first lowered, or a
-  `FunctionRef` typed as the narrowed function of a tree function
-  declared at the intrinsic's type (the engine rejected the module); now
-  the intrinsic's function and each read of it are of the declared type
-  (`lower_narrowable_access`), and the narrowing, whose `Narrowed` path
-  needs a binding the tree has none of for the intrinsics' object, is
-  refused. Tests: `lowering_function_values`
-  (`an_intrinsic_read_the_checker_narrowed_is_refused_and_its_function_keeps_its_type`).
-- Also (INT-052's review, round 3): a package's function by a named
-  import, `import { v4 } from "submilli:uuid"`, read in the branch of a
-  guard `x is { tag: string }` (the pin narrows it to `(() => string) & {
-  tag: string }`): the round-3 candidate gave a `FunctionRef` of
-  `submilli:uuid#v4` at that type, which the engine rejected ("closure
-  classification requires a function type"); now every `FunctionRef` of a
-  function or a static method of the global scope is of its symbol's
-  type, and a read the checker narrowed otherwise is refused, "the
-  narrowing of `v4`" (`function_values::callable_read_type`), and the
-  validator holds a function of the global scope read as a value to a
-  function type. A namespace's or a package's function by a literal key
-  under such a guard (`Math["abs"]`, `uuid["v4"]` of `import * as uuid`,
-  in a guard `x is (a: string) => string`) is refused by the element
-  route's narrowing, "the narrowing of `Math["abs"]`", where the same read
-  by a dot (`Math.abs`, `uuid.v4`, which the pin does not narrow) lowers.
-  The base refused each read ("the reference to `v4`", `Math`). Tests:
-  `lowering_function_values` (`a_function_read_the_checker_narrowed_is_refused`).
-- Owner: INT-054 (a construct whose meaning needs a contract shape: a
-  narrowing path rooted at the intrinsics' object or at a function of the
-  global scope, or the read viewed as the narrowed type with a run-time
-  check), with its zero-divergence alternative.
 
 ## I-270 — A key of a literal type that names a static method, a namespace's function or a host object's member
 
@@ -4411,12 +4363,10 @@ INT-030.
   + t2("ab") + t2(arr)`: JavaScript `"6a5"`; the back end `TypeError:
   Cannot read property of null or undefined`, for `t` alone (the back
   end's part) and `t2` alone (the lowering's part).
-- Owner of the lowering's part: INT-054 (D-356; INT-053 before): a
-  function value whose call passes the receiver it was read off, where
-  the held callee may be a built-in method, is the form INT-054 proposes
-  for JavaScript's unbound method (a call that takes `this` from the
-  call, I-266), with INT-024's run-time test of a value's interface if
-  the receiver must be told apart.
+- Owner of the lowering's part: INT-054 (D-356, D-357; INT-053 before):
+  `Proposed` row CD-020's `CallClosure.receiver`, the receiver a held
+  callee is called with (beside its `BuiltinMethod`, a call that takes
+  `this` from the call, I-266); INT-054 is `Blocked` on it.
 
 ## I-272 — Upstream note: `Object.groupBy` orders its keys by name
 

@@ -917,7 +917,7 @@ impl Lowerer<'_, '_> {
                     lowerable = false;
                 }
             }
-            SignaturePredicate::OfThis | SignaturePredicate::Malformed => lowerable = false,
+            SignaturePredicate::Malformed => lowerable = false,
         }
         Ok(match ret {
             Some(ret) if lowerable => Some((params, ret)),
@@ -931,13 +931,12 @@ impl Lowerer<'_, '_> {
     /// (CD-012), written or inferred by TypeScript (`(x) => x === 2`),
     /// whose asserted type is located at `site`. A predicate of `this`
     /// (`function f(x: unknown): this is string`, which TypeScript takes
-    /// on any function) has no form in the contract: the function's type
-    /// `own` is refused at `at`, as a type outside the subset (INT-054).
-    /// One that names no parameter is the pin's error (TS1225) at the
+    /// on any function) is none the tree writes (D-357). One that names
+    /// no parameter is the pin's error (TS1225) at the
     /// predicate: the type is refused there, under that error (no error
     /// of the lowering's beside it, INT-026), and so reported only where
-    /// a directive hides it. Either way the function is no function of
-    /// the tree, and its reads and calls have that refusal as their root.
+    /// a directive hides it. Such a function is no function of the tree,
+    /// and its reads and calls have that refusal as their root.
     pub(super) fn function_predicate(
         &mut self,
         declaration: Node,
@@ -947,7 +946,6 @@ impl Lowerer<'_, '_> {
     ) -> Step<Option<TypePredicate>> {
         let (kind, parameter_index, asserted) = match self.signature_predicate(signature) {
             SignaturePredicate::Absent => return Ok(None),
-            SignaturePredicate::OfThis => return Err(self.refuse_type(at, own)),
             SignaturePredicate::Malformed => {
                 return Err(self.refuse_type(site.unwrap_or(at), own));
             }

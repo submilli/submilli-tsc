@@ -1098,88 +1098,127 @@ fn a_predicate_that_names_no_parameter_is_refused_where_a_directive_hides_the_pi
 }
 
 #[test]
-fn a_predicate_of_this_is_refused_as_the_functions_type() {
-    // TypeScript takes `this is T` and `asserts this is T` on any
-    // function (TS2526 is for a `this` type elsewhere); the contract's
-    // predicate names a parameter, so the function's own type is outside
-    // the subset until a receiver is passed (INT-054): refused at the
-    // function's name, or at the closure, once, a call being no second
-    // error.
-    for (source, at, construct) in [
-        (
-            "function g(x: unknown): this is string {\n  return true;\n}\nfunction main(u: unknown): number {\n  return g(u) ? 1 : 0;\n}\n",
-            "g",
-            "the type `(x: unknown) => this is string`",
-        ),
-        (
-            "function g(x: unknown): asserts this is string {}\nfunction main(u: unknown): number {\n  g(u);\n  return 0;\n}\n",
-            "g",
-            "the type `(x: unknown) => asserts this is string`",
-        ),
-        (
-            "function main(u: unknown): number {\n  const g = (x: unknown): this is string => true;\n  return 0;\n}\n",
-            "(x: unknown): this is string => true",
-            "the type `(x: unknown) => this is string`",
-        ),
-        (
-            "function main(u: unknown): number {\n  const g = function (x: unknown): asserts this is string {};\n  return 0;\n}\n",
-            "function (x: unknown): asserts this is string {}",
-            "the type `(x: unknown) => asserts this is string`",
-        ),
-        (
-            "function main(u: unknown): number {\n  function inner(x: unknown): this is number {\n    return true;\n  }\n  return inner(u) ? 1 : 0;\n}\n",
-            "inner",
-            "the type `(x: unknown) => this is number`",
-        ),
-    ] {
+fn a_predicate_of_this_is_none_the_tree_writes() {
+    // TypeScript takes `this is T`, `asserts this is T` and `asserts this`
+    // on any function (TS2526 is for a `this` type elsewhere). The
+    // contract's predicate names a parameter, and a predicate only
+    // narrows the reads after a call, which are the checker's: the
+    // function is the function of its result, `boolean` or `void`, with no
+    // predicate, and so is a call of it (D-357).
+    let typed_ast = lowered(
+        "function g(x: unknown): this is string {\n  return true;\n}\nfunction h(x: unknown): asserts this is string {}\nfunction k(): asserts this {}\nfunction main(u: unknown): number {\n  const a = (x: unknown): this is string => true;\n  const b = function (x: unknown): asserts this is string {};\n  function inner(x: unknown): this is number {\n    return true;\n  }\n  h(u);\n  k();\n  return g(u) && a(u) && inner(u) ? 1 : 0;\n}\n",
+    );
+    let functions: Vec<(&str, Option<&TypePredicate>, &Type)> = typed_ast
+        .functions
+        .iter()
+        .map(|function| {
+            (
+                function.name.name.as_str(),
+                function.type_predicate.as_ref(),
+                &function.return_type,
+            )
+        })
+        .collect();
+    assert_eq!(
+        functions,
+        [
+            ("g", None, &Type::Boolean),
+            ("h", None, &Type::Void),
+            ("k", None, &Type::Void),
+            ("main", None, &Type::Number),
+        ]
+    );
+    let guard = function_type(vec![Type::Unknown], Type::Boolean, None);
+    let assertion = function_type(vec![Type::Unknown], Type::Void, None);
+    let inner = function_type(vec![Type::Unknown], Type::Boolean, None);
+    // The nested function's closure is made first (its placeholder, then
+    // itself).
+    assert_eq!(
+        closure_types(&typed_ast),
+        [&inner, &inner, &guard, &assertion]
+    );
+    let calls: Vec<String> = described_calls(&typed_ast)
+        .into_iter()
+        .filter(|call| call.starts_with("main#"))
+        .collect();
+    assert_eq!(
+        calls,
+        ["main#h(1): void", "main#k(0): void", "main#g(1): boolean"]
+    );
+}
+
+#[test]
+fn a_predicate_of_this_lowers_beside_the_checkers_errors() {
+    // INT-026: the checker's errors alone, a function and a method with a
+    // predicate of `this` lowering beside them.
+    let source = "interface Tree {\n  isLeaf(): this is Leaf;\n}\ninterface Leaf extends Tree {\n  value: number;\n}\nfunction yes(): this is Leaf {\n  return true;\n}\nfunction f(t: Tree): number {\n  const n: number = missing;\n  return t.isLeaf() ? t.value : n;\n}\n";
+    let messages = messages(source);
+    assert_eq!(messages, ["Cannot find name 'missing'."], "{source}");
+}
+
+#[test]
+fn a_method_whose_predicate_is_of_this_narrows_its_receiver_by_the_checker() {
+    // `isLeaf(): this is Leaf`, TypeScript's own idiom, own and inherited:
+    // each interface's entry has the method of a `boolean` with no
+    // predicate, the call has none, and the reads of the receiver the
+    // call narrows (a name, a field's path, the false branch, after an
+    // assertion) are the checker's `Narrowed` reads (D-357).
+    let typed_ast = lowered(
+        "interface Tree {\n  size: number;\n  isLeaf(): this is Leaf;\n  must(): asserts this is Leaf;\n}\ninterface Leaf extends Tree {\n  value: number;\n}\ntype Holder = { t: Tree };\nfunction f(t: Tree, h: Holder, u: Tree): number {\n  const a = t.isLeaf() ? t.value : 0;\n  const b = !h.t.isLeaf() ? h.t.size : h.t.value;\n  u.must();\n  return a + b + u.value;\n}\n",
+    );
+    assert_eq!(
+        described_calls(&typed_ast),
+        [
+            "main#Tree.isLeaf(0): boolean",
+            "main#Tree.isLeaf(0): boolean",
+            "main#Tree.must(0): void",
+        ]
+    );
+    let narrowed: Vec<&Type> = expressions(&typed_ast)
+        .into_iter()
+        .filter(|expr| matches!(expr.kind, TypedExprKind::Narrowed { .. }))
+        .map(|expr| &expr.ty)
+        .collect();
+    assert_eq!(narrowed.len(), 3, "{narrowed:#?}");
+    assert!(
+        narrowed
+            .iter()
+            .all(|ty| matches!(ty, Type::InterfaceRef { name, .. } if name == "Leaf")),
+        "{narrowed:#?}"
+    );
+    for name in ["Tree", "Leaf"] {
+        let Some(FieldNarrowingTest::Interface(test)) = typed_ast
+            .runtime_type_tests
+            .iter()
+            .find(|(ty, _)| matches!(ty, Type::InterfaceRef { name: n, .. } if n == name))
+            .map(|(_, test)| test)
+        else {
+            panic!("{name}: {:#?}", typed_ast.runtime_type_tests);
+        };
         assert_eq!(
-            located(source),
-            [(at.to_string(), not_lowered(construct))],
-            "{source}"
+            test.members.get("isLeaf").map(|member| &member.ty),
+            Some(&function_type(Vec::new(), Type::Boolean, None)),
+            "{name}"
+        );
+        assert_eq!(
+            test.members.get("must").map(|member| &member.ty),
+            Some(&function_type(Vec::new(), Type::Void, None)),
+            "{name}"
         );
     }
 }
 
 #[test]
 fn an_inherited_predicate_outside_the_subset_is_refused_at_the_heritage_by_its_cause() {
-    // A base's method whose predicate is of `this` (`isLeaf(): this is
-    // Leaf`, TypeScript's own idiom): the base's method is refused where
-    // it is declared, and the interface that inherits it at its heritage,
-    // by the predicate (INT-054). (Two errors where the base names the
-    // interface that extends it, which is then declared first: I-206.)
-    let source = "interface Tree {\n  isLeaf(): this is Leaf;\n}\ninterface Leaf extends Tree {\n  value: number;\n}\nfunction f(x: Leaf): number {\n  return x.value;\n}\n";
-    assert_eq!(
-        located(source),
-        [
-            (
-                "isLeaf(): this is Leaf;".to_string(),
-                not_lowered("a `MethodSignature`")
-            ),
-            (
-                "extends Tree".to_string(),
-                not_lowered(
-                    "the predicate of `this` of the method `isLeaf` that the interface `Leaf` inherits"
-                )
-            ),
-        ]
-    );
-    // A call signature's.
-    let source = "interface Tree {\n  (): this is Leaf;\n  leaf: Leaf | undefined;\n}\ninterface Leaf extends Tree {\n  value: number;\n}\n";
-    assert_eq!(
-        located(source),
-        [
-            (
-                "(): this is Leaf;".to_string(),
-                not_lowered("a `CallSignature`")
-            ),
-            (
-                "extends Tree".to_string(),
-                not_lowered(
-                    "the predicate of `this` of the call signature that the interface `Leaf` inherits"
-                )
-            ),
-        ]
-    );
+    // A base's method or call signature whose predicate is of `this`
+    // lowers, inherited too, with none (D-357): no error where the base
+    // names the interface that extends it (I-206's program).
+    for source in [
+        "interface Tree {\n  isLeaf(): this is Leaf;\n}\ninterface Leaf extends Tree {\n  value: number;\n}\nfunction f(x: Leaf): number {\n  return x.isLeaf() ? x.value : 0;\n}\n",
+        "interface Tree {\n  (): this is Leaf;\n  leaf: Leaf | undefined;\n}\ninterface Leaf extends Tree {\n  value: number;\n}\nfunction f(x: Leaf): number {\n  return x() ? x.value : 0;\n}\n",
+    ] {
+        assert_eq!(located(source), [], "{source}");
+    }
     // One of a parameter that asserts a type the subset lacks: the type,
     // where the base's method writes it and at the heritage.
     let source = "interface Base {\n  isSym(x: unknown): x is symbol;\n  other(x: unknown): x is Derived;\n}\ninterface Derived extends Base {\n  n: number;\n}\n";
@@ -1710,9 +1749,20 @@ fn a_packages_value_is_called_by_its_type() {
             GenericParameters::default(),
         ),
     )]);
-    let source = "import * as dep from \"@acme/dep\";\nimport { fnc } from \"@acme/dep\";\nconst a = dep.fnc(1);\nconst b = fnc(2);\n";
+    // By a literal key (I-218) and through parentheses and after a comma
+    // (INT-054) too, the comma's operand before the read.
+    let source = "import * as dep from \"@acme/dep\";\nimport { fnc } from \"@acme/dep\";\nfunction g(): number {\n  return 1;\n}\nconst a = dep.fnc(1);\nconst b = fnc(2);\nconst c = dep[\"fnc\"](3);\nconst d = (dep).fnc(4);\nconst e = (g(), dep).fnc(5);\n";
     let (typed_ast, diagnostics) = inferred_with(source, std::slice::from_ref(&dep), &[]);
     assert_eq!(diagnostics, []);
+    let after_g = expressions(&typed_ast).into_iter().any(|expr| {
+        matches!(
+            &expr.kind,
+            TypedExprKind::EffectThen { effect, result }
+                if matches!(&typed_ast.try_expr(*effect).unwrap().kind, TypedExprKind::Call { mangled, .. } if mangled.as_str() == "main#g")
+                    && matches!(&typed_ast.try_expr(*result).unwrap().kind, TypedExprKind::GlobalRef { name, .. } if name.name == "fnc")
+        )
+    });
+    assert!(after_g, "{:#?}", expressions(&typed_ast));
     let callees: Vec<&TypedExprKind> = expressions(&typed_ast)
         .into_iter()
         .filter_map(|expr| match &expr.kind {
@@ -1722,11 +1772,12 @@ fn a_packages_value_is_called_by_its_type() {
             _ => None,
         })
         .collect();
-    assert_eq!(callees.len(), 2);
+    assert_eq!(callees.len(), 5);
     assert!(
-        callees.iter().all(
-            |callee| matches!(callee, TypedExprKind::GlobalRef { name, .. } if name.name == "fnc")
-        ),
+        callees.iter().all(|callee| matches!(
+            callee,
+            TypedExprKind::GlobalRef { name, .. } if name.name == "fnc"
+        ) || matches!(callee, TypedExprKind::EffectThen { .. })),
         "{callees:?}"
     );
     // A union of generic function types: the call of a value of it is

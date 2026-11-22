@@ -75,7 +75,11 @@ const NAMED: &[(&str, &[&str])] = &[
     // only way the subset makes a branded value without `as`; it runs as
     // JavaScript, its `TypeError`.)
     // (So is `isOptional` of the `delete` script (INT-035), which tells
-    // the truth for the parsed value it is given.)
+    // the truth for the parsed value it is given; and the guards of `this`
+    // of the predicates script, `yes` and `no`, which TypeScript infers
+    // from no body, and those of the narrowed callables script, which test
+    // only that a value is a function, which each argument is, and whose
+    // `tag` no read reads (INT-054).)
     (
         "guard-false-branch",
         &[
@@ -83,6 +87,8 @@ const NAMED: &[(&str, &[&str])] = &[
             "371_call_of_a_brands_method.ts",
             "372_call_of_a_brands_method_in_a_union.ts",
             "389_delete_optional_property.ts",
+            "501_predicates_of_this.ts",
+            "503_narrowed_callables_of_the_global_scope.ts",
         ],
     ),
     // (Its read after `delete o["a"]` is converted by `String(…)`, which
@@ -408,9 +414,9 @@ fn a_written_guard_is_a_site_unless_it_is_the_test_of_its_body() {
             "const truthy = (x: unknown): asserts x => {};",
             Some(Cause::AssertionPredicates),
         ),
-        // Predicates of `this` (the lowering refuses such a function
-        // until INT-054): an assertion, and a guard, which TypeScript
-        // infers from no body.
+        // Predicates of `this` (the lowering writes such a function with
+        // none, D-357): an assertion, and a guard, which TypeScript infers
+        // from no body.
         (
             "function assertsThis(this: unknown, x: number): asserts this is string {}",
             Some(Cause::AssertionPredicates),

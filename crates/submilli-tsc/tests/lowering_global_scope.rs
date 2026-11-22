@@ -1238,7 +1238,7 @@ fn a_property_read_from_a_computed_value_keeps_the_value() {
 /// One program per refusal guard of the global scope's lowering, each of
 /// which type checks: the source, the refused construct's text and its
 /// phrase (an empty needle: the program lowers).
-const GUARDS: [(&str, &str, &str); 42] = [
+const GUARDS: [(&str, &str, &str); 43] = [
     // A function and an intrinsic are read as values (INT-052); the
     // intrinsics' object is no value; a method read off a value is lowered
     // where it is only tested.
@@ -1249,21 +1249,28 @@ const GUARDS: [(&str, &str, &str); 42] = [
     // (Elsewhere it is refused with a note: `lowering_function_values`.)
     ("const f = typeof \"a\".toUpperCase;\n", "", ""),
     ("const p = JSON.parse;\n", "", ""),
-    // A namespace's member is named by a name: any other left side would
-    // not be evaluated.
+    // A namespace's member is named by a name, also inside parentheses and
+    // after the operands of commas, which run first (INT-054); any other
+    // left side is a value of the namespace, which the contract has none
+    // of (CD-018).
     (
         "function g(): number {\n  return 1;\n}\nconst x = (g(), Math).floor(1.5);\n",
-        "(g(), Math).floor(1.5)",
-        "a call of a callee that is not a name",
+        "",
+        "",
     ),
     (
         "function g(): number {\n  return 1;\n}\nconst x = (g(), Math).PI;\n",
-        "(g(), Math).PI",
-        "the reference to `(g(), Math).PI`",
+        "",
+        "",
     ),
     (
         "function g(): number {\n  return 1;\n}\nconst x = (g(), JSON).parse(\"1\");\n",
-        "(g(), JSON).parse(\"1\")",
+        "",
+        "",
+    ),
+    (
+        "const b = true;\nconst x = (b ? Math : Math).floor(1.5);\n",
+        "(b ? Math : Math).floor(1.5)",
         "a call of a callee that is not a name",
     ),
     // A callee in parentheses is the callee, called with its receiver
@@ -2378,12 +2385,6 @@ fn each_declaration_beside_the_lowering_is_refused_at_its_call() {
             "kit.odd([1], 2)",
             "a call that packs its arguments into `number[]`",
         ),
-        // A value of a package is named by a name.
-        (
-            "const n = (kit.one(), kit).tool.level;",
-            "(kit.one(), kit).tool",
-            "the reference to `(kit.one(), kit).tool`",
-        ),
     ] {
         let source = format!("{IMPORT}{statement}\n");
         let (typed_ast, diagnostics) = with_kit(&source);
@@ -2396,6 +2397,11 @@ fn each_declaration_beside_the_lowering_is_refused_at_its_call() {
     }
     // An optional method that is called plainly is the pin's error
     // (TS2722), and a call through `?.` an optional chain.
+    // A value of a package named after the operand of a comma: the
+    // operand first, then the value's member (INT-054).
+    let source = format!("{IMPORT}const n = (kit.one(), kit).tool.level;\n");
+    let (_, diagnostics) = with_kit(&source);
+    assert_eq!(diagnostics, [], "{source}");
 }
 
 #[test]

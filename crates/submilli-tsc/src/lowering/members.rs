@@ -225,28 +225,31 @@ impl<'l> Lowerer<'l, '_> {
             return self.lower_enum_member(node, member, variant);
         }
         // A member of a namespace or of a package's namespace binding is
-        // named: its left side has no value and no effect. (A member of a
-        // value of the script whose type takes the namespace's declarations,
-        // `m.abs` of a `m: Pick<typeof Math, "abs">`, is the value's own
-        // field, read below.)
-        if self.declared_value(member).is_some() && !is_entity_name_expression(ast, left) {
-            return Err(self.refuse_member(node, "the reference to"));
-        }
-        if let Some(value) = self
-            .declared_value(member)
-            .filter(|_| self.names_the_global_scope(left))
-        {
-            return match &value.kind {
-                ValueKind::Let { ty: declared, .. } | ValueKind::Const { ty: declared, .. } => {
-                    let name = self.ident(name)?;
-                    self.lower_value_read(node, name, member, value, declared)
-                }
-                // A namespace's function read as a value (INT-052).
-                ValueKind::Function { .. } => {
-                    let name = self.ident(name)?;
-                    self.lower_function_value(node, name, value)
-                }
-            };
+        // named: its left side has no value, and no effect but that of the
+        // operands of commas before the name (`(g(), Math).PI`, INT-054).
+        // (A member of a value of the script whose type takes the
+        // namespace's declarations, `m.abs` of a `m: Pick<typeof Math,
+        // "abs">`, is the value's own field, read below.)
+        let named = self.named_receiver(left);
+        if let Some(value) = self.declared_value(member) {
+            if let Some(named) = &named {
+                let name = self.ident(name)?;
+                return self.after_receiver_effects(node, &named.effects, |lowerer| {
+                    match &value.kind {
+                        ValueKind::Let { ty: declared, .. }
+                        | ValueKind::Const { ty: declared, .. } => {
+                            lowerer.lower_value_read(node, name, member, value, declared)
+                        }
+                        // A namespace's function read as a value (INT-052).
+                        ValueKind::Function { .. } => {
+                            lowerer.lower_function_value(node, name, value)
+                        }
+                    }
+                });
+            }
+            if !is_entity_name_expression(ast, left) {
+                return Err(self.refuse_member(node, "the reference to"));
+            }
         }
         let found = match self.member_of_one_interface(left, member) {
             Ok(found) => found,
@@ -291,10 +294,12 @@ impl<'l> Lowerer<'l, '_> {
             // its type (`j.parse` of a `j: typeof JSON`), the value's own
             // field, below.
             None if let Some(intrinsic) = self.intrinsic(member)
-                && self.names_the_global_scope(left) =>
+                && let Some(named) = &named =>
             {
                 let name = self.ident(name)?;
-                self.lower_intrinsic_value(node, name, intrinsic)
+                self.after_receiver_effects(node, &named.effects, |lowerer| {
+                    lowerer.lower_intrinsic_value(node, name, intrinsic)
+                })
             }
             None if self.intrinsic(member).is_some() && !is_entity_name_expression(ast, left) => {
                 Err(self.refuse_member(node, "the reference to"))

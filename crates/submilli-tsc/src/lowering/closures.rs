@@ -362,7 +362,7 @@ impl Lowerer<'_, '_> {
     /// signature: INT-038). A form the lowering does not take is refused
     /// at it: `async` (its modifier), a generator (its `*`), a parameter
     /// that is no required name (INT-037; a pattern INT-022; `this`, which
-    /// O-60 rejects, `receivers`), a predicate of `this` (INT-054).
+    /// O-60 rejects, `receivers`).
     fn closure_header(&mut self, node: Node) -> Step<ClosureHeader> {
         let ast = self.ast;
         let is_declaration = node.kind(ast) == SyntaxKind::FunctionDeclaration;

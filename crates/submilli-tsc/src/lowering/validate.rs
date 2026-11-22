@@ -4350,6 +4350,7 @@ fn is_temporary(name: &str) -> bool {
         super::conditions::TYPEOF_TEMPORARY,
         super::member_writes::OBJECT_TEMPORARY,
         super::member_writes::PROPERTY_TEMPORARY,
+        super::narrowing::NARROWED_TEMPORARY,
     ]
     .iter()
     .any(|role| is_role(name, role))

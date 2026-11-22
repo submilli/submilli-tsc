@@ -1997,10 +1997,11 @@ impl Lowerer<'_, '_> {
             // One that names no parameter (the pin's error, TS1225): the
             // base's method is refused where it is declared, the root.
             (None, SignaturePredicate::Malformed) => return Err(self.refused_elsewhere()),
-            // A predicate of `this` (`isLeaf(): this is Leaf`; INT-054).
+            // A defence: every other predicate lowers (one of `this` as
+            // none, D-357).
             (None, _) => {
                 let construct = format!(
-                    "the predicate of `this` of {member} that the interface `{}` inherits",
+                    "the predicate of {member} that the interface `{}` inherits",
                     script_type.name
                 );
                 return Err(self.refuse(heritage, &construct));
@@ -2129,8 +2130,8 @@ impl Lowerer<'_, '_> {
             .lower_part(|lowerer, walk| lowerer.lower_type_predicate(signature, 1, walk))
         {
             Ok(Some(predicate)) => predicate,
-            // The type it asserts is outside the subset, or it is a
-            // predicate of `this` (INT-054).
+            // The type it asserts is outside the subset (or, a defence,
+            // it names no parameter: the pin's error, TS1225).
             Ok(None) => {
                 return Err(match self.asserted_type(signature) {
                     Some(asserted) => {

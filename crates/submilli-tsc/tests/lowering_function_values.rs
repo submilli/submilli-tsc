@@ -719,65 +719,135 @@ fn a_member_of_a_value_typed_by_the_global_scope_is_the_values_own_field() {
     assert_eq!(function_refs(&typed_ast).len(), 2);
 }
 
+/// The narrowed reads of `typed_ast` whose reference no binding of the
+/// tree roots (I-269, INT-054): each the type its held value is
+/// declared at, the held value's kind, and the narrowed type.
+fn held_narrowings(typed_ast: &TypedAst) -> Vec<(Type, String, Type)> {
+    expressions(typed_ast)
+        .into_iter()
+        .filter_map(|(_, e)| {
+            let TypedExprKind::Sequence { stmts, result } = &e.kind else {
+                return None;
+            };
+            let [stmt] = stmts.as_slice() else {
+                return None;
+            };
+            let TypedStmtKind::Const { name, ty, value, .. } = &typed_ast.try_stmt(*stmt).ok()?.kind
+            else {
+                return None;
+            };
+            if !name.name.starts_with("#narrowed_") {
+                return None;
+            }
+            let narrowed = expr(typed_ast, *result);
+            let TypedExprKind::Narrowed { source, .. } = &narrowed.kind else {
+                panic!("{narrowed:#?}");
+            };
+            assert!(
+                matches!(&expr(typed_ast, *source).kind, TypedExprKind::LocalRef { ident, .. } if ident.name == name.name)
+            );
+            assert_eq!(&e.ty, &narrowed.ty);
+            let held = match &expr(typed_ast, *value).kind {
+                TypedExprKind::FunctionRef { mangled, .. } => mangled.as_str().to_string(),
+                other => format!("{other:?}"),
+            };
+            Some((ty.clone(), held, narrowed.ty.clone()))
+        })
+        .collect()
+}
+
 #[test]
-fn an_intrinsic_read_the_checker_narrowed_is_refused_and_its_function_keeps_its_type() {
+fn an_intrinsic_read_the_checker_narrowed_is_its_held_function_narrowed() {
     // A type guard narrows the read `JSON.parse`, a property of the
     // intrinsics' object, which no binding of the tree roots (I-269): the
-    // narrowing is refused, bare, under a suppression directive and beside
-    // an unrelated error, and the first read lowered, when narrowed, gives
-    // the tree's function no other type than the intrinsic's.
+    // read is the tree's function of the intrinsic's type, held, and the
+    // held value narrowed (INT-054), bare, under a suppression directive
+    // and beside an unrelated error, and the first read lowered, when
+    // narrowed, gives the tree's function no other type than the
+    // intrinsic's.
     let guard = "function isP(x: unknown): x is (text: string, extra?: number) => string {\n  return typeof x === \"function\";\n}\n";
-    let narrowing = Located {
-        at: "JSON.parse".to_string(),
-        message: not_lowered("the narrowing of `JSON.parse`"),
-        notes: Vec::new(),
-    };
-    for prelude in ["", "    // @ts-ignore\n", "    const n: number = \"x\";\n"] {
+    for (prelude, errors) in [
+        ("", 0),
+        ("    // @ts-ignore\n    const m: number = \"x\";\n", 0),
+        ("    const n: number = \"x\";\n", 1),
+    ] {
         let source = format!(
             "{guard}function main(): number {{\n  if (isP(JSON.parse)) {{\n{prelude}    const p = JSON.parse;\n    return p(\"1\", 2).length;\n  }}\n  return 0;\n}}\n"
         );
-        let found = located(&source);
-        assert_eq!(found.last(), Some(&narrowing), "{source}\n{found:#?}");
+        let (typed_ast, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+        assert_eq!(diagnostics.len(), errors, "{source}\n{diagnostics:#?}");
+        let held = held_narrowings(&typed_ast);
+        assert_eq!(held.len(), 1, "{held:#?}");
+        let (declared, function, narrowed) = &held[0];
+        assert_eq!(function, "main##JSON.parse");
+        assert_ne!(declared, narrowed);
+        assert!(matches!(narrowed, Type::Function { .. }), "{narrowed:?}");
+        // The tree's function is of the intrinsic's declared type.
+        let function = typed_ast
+            .functions
+            .iter()
+            .find(|f| f.name.name == "#JSON.parse")
+            .unwrap();
         assert!(
-            found.iter().all(|d| !d.message.contains("internal")),
-            "{found:#?}"
+            matches!(declared, Type::Function { ret, .. } if **ret == function.return_type),
+            "{declared:?} {function:#?}"
         );
     }
+    // By a literal key, which the element route narrows, once (an
+    // intrinsic, and a namespace's function narrowed to an intersection).
+    let typed_ast = lowered(&format!(
+        "{guard}function isT(x: unknown): x is {{ tag: string }} {{\n  return typeof x === \"function\";\n}}\nfunction main(): number {{\n  if (isP(JSON[\"parse\"])) {{\n    const p = JSON[\"parse\"];\n    if (isT(Math[\"abs\"])) {{\n      const a = Math[\"abs\"];\n      return String(p(\"1\", 2)).length + a(-1);\n    }}\n  }}\n  return 0;\n}}\n"
+    ));
+    let held: Vec<String> = held_narrowings(&typed_ast)
+        .into_iter()
+        .map(|(_, function, narrowed)| {
+            format!("{function}: {}", matches!(narrowed, Type::Intersection(_)))
+        })
+        .collect();
+    assert_eq!(
+        held,
+        ["main##JSON.parse: false", "submilli:prelude#Math#abs: true"]
+    );
     // The guard's argument refused (`==`), the narrowed read is the first
-    // lowered: no internal failure.
+    // lowered: no internal failure, the refusal alone.
     let source = format!(
         "{guard}function main(): number {{\n  if (isP(JSON.parse) == true) {{\n    const p = JSON.parse;\n    return p(\"1\", 2).length;\n  }}\n  return 0;\n}}\n"
     );
     let found = located(&source);
-    assert_eq!(found.len(), 2, "{found:#?}");
-    assert_eq!(found[1], narrowing);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].message, not_lowered("the operator `==`"));
     // Outside the guard's branch, the read is the function at its type.
     let typed_ast = lowered(&format!(
         "{guard}function main(): number {{\n  const p = JSON.parse;\n  return isP(p) ? 1 : 0;\n}}\n"
     ));
     assert_eq!(function_refs(&typed_ast).len(), 1);
+    assert!(held_narrowings(&typed_ast).is_empty());
 }
 
 #[test]
-fn a_function_read_the_checker_narrowed_is_refused() {
-    // A named import of a package's function is narrowed by a type guard
-    // (`isS(v4)`): the `FunctionRef` names a `() => string`, which the
-    // narrowed read is not; refused (I-269), bare, under a suppression
-    // directive, beside an unrelated error and as the first read.
+fn a_function_read_the_checker_narrowed_is_its_held_reference_narrowed() {
+    // A named import of a package's function narrowed by a type guard
+    // (`isS(v4)`): the `FunctionRef` names a `() => string`, held, and the
+    // held value is narrowed to the guard's type (I-269, INT-054), bare,
+    // under a suppression directive, beside an unrelated error and as the
+    // first read.
     let guard = "import { v4 } from \"submilli:uuid\";\nfunction isS(x: unknown): x is { tag: string } {\n  return false;\n}\n";
-    let narrowing = Located {
-        at: "v4".to_string(),
-        message: not_lowered("the narrowing of `v4`"),
-        notes: Vec::new(),
-    };
-    for prelude in ["", "    // @ts-ignore\n", "    const n: number = \"x\";\n"] {
-        for test in ["isS(v4)", "isS(v4) == true"] {
-            let source = format!(
-                "{guard}function main(): number {{\n  if ({test}) {{\n{prelude}    const t = typeof v4;\n    return 4;\n  }}\n  return 0;\n}}\n"
-            );
-            let found = located(&source);
-            assert_eq!(found.last(), Some(&narrowing), "{source}\n{found:#?}");
-        }
+    for (prelude, errors) in [
+        ("", 0),
+        ("    // @ts-ignore\n    const m: number = \"x\";\n", 0),
+        ("    const n: number = \"x\";\n", 1),
+    ] {
+        let source = format!(
+            "{guard}function main(): number {{\n  if (isS(v4)) {{\n{prelude}    const t = typeof v4;\n    return 4;\n  }}\n  return 0;\n}}\n"
+        );
+        let (typed_ast, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+        assert_eq!(diagnostics.len(), errors, "{source}\n{diagnostics:#?}");
+        let held = held_narrowings(&typed_ast);
+        assert_eq!(held.len(), 1, "{held:#?}");
+        let (declared, function, narrowed) = &held[0];
+        assert_eq!(function, "submilli:uuid#v4");
+        assert!(matches!(declared, Type::Function { .. }), "{declared:?}");
+        assert!(!matches!(narrowed, Type::Function { .. }), "{narrowed:?}");
     }
     // Outside the branch, and in it under a guard of its own type, the
     // read is the function.
@@ -785,6 +855,7 @@ fn a_function_read_the_checker_narrowed_is_refused() {
         "{guard}function isF(x: unknown): x is () => string {{\n  return true;\n}}\nfunction main(): number {{\n  const f = v4;\n  if (isF(v4)) {{\n    const g = v4;\n    return g().length;\n  }}\n  return f().length;\n}}\n"
     ));
     assert_eq!(function_refs(&typed_ast).len(), 3);
+    assert!(held_narrowings(&typed_ast).is_empty());
 }
 
 #[test]
@@ -821,6 +892,15 @@ fn in_a_program_with_errors_the_values_lower_beside_the_errors() {
     let found = located(source);
     assert_eq!(found.len(), 1, "{found:#?}");
     assert_eq!(found[0].message, "Cannot find name 'missing'.");
+    // A member named after commas (INT-054), an operand of which has the
+    // error, and beside one.
+    let source = "function main(): number {\n  const a = (missing(), Math).floor(1.5);\n  const b = (main(), Math).PI;\n  const n: number = other;\n  return a + b;\n}\n";
+    let found: Vec<String> = located(source).into_iter().map(|l| l.message).collect();
+    assert_eq!(
+        found,
+        ["Cannot find name 'missing'.", "Cannot find name 'other'."],
+        "{source}"
+    );
     let source = "function main(): number {\n  // @ts-ignore\n  const a: string = parseInt;\n  const b: string = JSON.parse;\n  return 0;\n}\n";
     let found = located(source);
     assert_eq!(found.len(), 1, "{found:#?}");
@@ -845,9 +925,21 @@ fn many_reads_are_linear() {
     for _ in 0..200 {
         nested = format!("({nested})");
     }
-    let source = program(&format!(
-        "  const s = \"ab\";\n{body}  const deep = typeof {nested};\n  return 0;"
-    ));
+    // A name of the global scope after many commas, and a long chain of
+    // members named through parentheses (INT-054).
+    let mut commas = String::from("Math");
+    for _ in 0..400 {
+        commas = format!("(k(), {commas})");
+    }
+    for i in 0..3_000 {
+        let _ = writeln!(body, "  const e{i} = (Temporal).Now.instant;");
+    }
+    let source = format!(
+        "function k(): number {{\n  return 1;\n}}\n{}",
+        program(&format!(
+            "  const s = \"ab\";\n{body}  const deep = typeof {nested};\n  const pi = {commas}.PI;\n  return 0;"
+        ))
+    );
     let started = Instant::now();
     let typed_ast = lowered(&source);
     assert!(
@@ -855,8 +947,9 @@ fn many_reads_are_linear() {
         "{:?}",
         started.elapsed()
     );
-    // One function of the tree for every read of `JSON.parse`.
-    assert_eq!(typed_ast.functions.len(), 2);
+    // One function of the tree for every read of `JSON.parse` (beside `k`
+    // and `main`).
+    assert_eq!(typed_ast.functions.len(), 3);
 }
 
 #[test]
@@ -871,6 +964,40 @@ fn the_tables_are_the_same_in_any_order_of_reads() {
     let tables = |order: &[usize]| {
         let body: Vec<&str> = order.iter().map(|index| reads[*index]).collect();
         let typed_ast = lowered(&program(&format!("  {}\n  return 0;", body.join("\n  "))));
+        let mut shapes = typed_ast.shapes.clone();
+        shapes.sort_by_key(|shape| format!("{shape:?}"));
+        (typed_ast.runtime_type_tests, shapes)
+    };
+    let first = tables(&[0, 1, 2, 3, 4]);
+    for order in [
+        [4, 3, 2, 1, 0],
+        [1, 0, 3, 2, 4],
+        [2, 4, 0, 1, 3],
+        [3, 1, 4, 0, 2],
+    ] {
+        assert_eq!(tables(&order), first, "{order:?}");
+    }
+}
+
+#[test]
+fn the_tables_are_the_same_in_any_order_of_int_054s_reads() {
+    // INT-054's forms (D-357): a member named after a comma's operand, a
+    // narrowed read held, a method whose predicate is of `this`, through a
+    // receiver of its interface and of the one that inherits it.
+    let prelude = "interface Tree {\n  size: number;\n  isLeaf(): this is Leaf;\n}\ninterface Leaf extends Tree {\n  value: number;\n}\nfunction k(): number {\n  return 1;\n}\nfunction isP(x: unknown): x is (text: string, extra?: number) => string {\n  return typeof x === \"function\";\n}\n";
+    let reads = [
+        "const a = (k(), Math).floor(1.5);",
+        "const b = isP(JSON.parse) ? JSON.parse : undefined;",
+        "const c = t.isLeaf() ? t.value : t.size;",
+        "const d = l.isLeaf() ? l.value : 0;",
+        "const e = (k(), JSON).stringify([t.size]);",
+    ];
+    let tables = |order: &[usize]| {
+        let body: Vec<&str> = order.iter().map(|index| reads[*index]).collect();
+        let typed_ast = lowered(&format!(
+            "{prelude}function main(t: Tree, l: Leaf): number {{\n  {}\n  return 0;\n}}\n",
+            body.join("\n  ")
+        ));
         let mut shapes = typed_ast.shapes.clone();
         shapes.sort_by_key(|shape| format!("{shape:?}"));
         (typed_ast.runtime_type_tests, shapes)
@@ -908,6 +1035,95 @@ fn no_interface_of_the_runtime_read_off_a_value_has_an_optional_method_or_a_type
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------
+// Members named through parentheses and commas (INT-054, I-041)
+// ---------------------------------------------------------------------
+
+/// The `EffectThen`s of the tree that are no operand of another, each as
+/// the chain of its effects' callees (`g`, `h`) and what it ends in.
+fn effect_chains(typed_ast: &TypedAst) -> Vec<String> {
+    let inner: Vec<ExprId> = expressions(typed_ast)
+        .into_iter()
+        .filter_map(|(_, e)| match &e.kind {
+            TypedExprKind::EffectThen { result, .. } => Some(*result),
+            _ => None,
+        })
+        .collect();
+    expressions(typed_ast)
+        .into_iter()
+        .filter(|(id, e)| matches!(e.kind, TypedExprKind::EffectThen { .. }) && !inner.contains(id))
+        .map(|(id, _)| {
+            let mut parts = Vec::new();
+            let mut at = id;
+            while let TypedExprKind::EffectThen { effect, result } = &expr(typed_ast, at).kind {
+                parts.push(match &expr(typed_ast, *effect).kind {
+                    TypedExprKind::Call { mangled, .. } => mangled.as_str().to_string(),
+                    other => format!("{other:?}"),
+                });
+                at = *result;
+            }
+            parts.push(match &expr(typed_ast, at).kind {
+                TypedExprKind::Call { mangled, .. } => format!("call {}", mangled.as_str()),
+                TypedExprKind::FunctionRef { mangled, .. } => format!("ref {}", mangled.as_str()),
+                TypedExprKind::IntrinsicCall { kind, .. } => format!("intrinsic {kind:?}"),
+                TypedExprKind::GlobalRef { mangled, .. } => format!("global {}", mangled.as_str()),
+                other => format!("{other:?}"),
+            });
+            parts.join(" ; ")
+        })
+        .collect()
+}
+
+#[test]
+fn a_member_of_the_global_scope_named_after_commas_is_read_after_their_operands() {
+    // JavaScript evaluates the operands of the commas before the name,
+    // drops their values and reads the name's member: the member's own
+    // form, below an `EffectThen` per operand, in order; in parentheses
+    // alone, the member's form itself.
+    let typed_ast = lowered(&program(
+        "  const a = (g(), Math).floor(2.5);\n  const b = (g(), (h(), Math))[\"abs\"](-3);\n  const c = (g(), JSON).stringify([1]);\n  const d = (g(), Number).isInteger;\n  const e = (g(), Temporal).Now.instant();\n  const f = (Math).floor(1.5) + (Math)[\"PI\"];\n  return a + b + c.length + f;",
+    )
+    .replace("function main", "function g(): number {\n  return 1;\n}\nfunction h(): number {\n  return 2;\n}\nfunction main"));
+    assert_eq!(
+        effect_chains(&typed_ast),
+        [
+            "main#g ; call submilli:prelude#Math#floor",
+            "main#g ; main#h ; call submilli:prelude#Math#abs",
+            "main#g ; intrinsic JsonStringify",
+            "main#g ; ref submilli:prelude#NumberConstructor#isInteger",
+            "main#g ; call submilli:prelude#Temporal#Now#instant",
+        ]
+    );
+}
+
+#[test]
+fn a_receiver_that_is_no_name_of_the_global_scope_is_not_named() {
+    // A conditional or a comma whose value is a namespace is the
+    // namespace's object, a value the contract has no form of (CD-018):
+    // its member, called or read, is refused as before.
+    let source = format!(
+        "function g(): number {{\n  return 1;\n}}\n{}",
+        program(
+            "  const n = 1;\n  const a = (n > 0 ? Math : Math).floor(1.5);\n  const m = (g(), Math);\n  return a;"
+        )
+    );
+    assert_eq!(
+        located(&source),
+        [
+            Located {
+                at: "(n > 0 ? Math : Math).floor(1.5)".to_string(),
+                message: not_lowered("a call of a callee that is not a name"),
+                notes: Vec::new(),
+            },
+            Located {
+                at: "Math".to_string(),
+                message: not_lowered("the reference to `Math`"),
+                notes: Vec::new(),
+            },
+        ]
+    );
 }
 
 // ---------------------------------------------------------------------
@@ -969,6 +1185,25 @@ fn each_node_the_lowering_makes_counts_to_the_trees_height() {
             "{read}"
         );
     }
+    // A member of the global scope named after commas: an `EffectThen` a
+    // level for each operand, in parentheses alone none (INT-054).
+    let g = "function g(): number { return 1; }";
+    let plain = height_threshold(g, " const v = Math.PI; ");
+    assert_eq!(height_threshold(g, " const v = (Math).PI; "), plain);
+    assert_eq!(
+        height_threshold(g, " const v = (g(), Math).PI; "),
+        plain - 1
+    );
+    assert_eq!(
+        height_threshold(g, " const v = (g(), (g(), Math)).floor(1); "),
+        height_threshold(g, " const v = Math.floor(1); ") - 2
+    );
+    // A narrowed read with no binding to narrow (I-269): the held value a
+    // level below the narrowing of a local's read (INT-054).
+    let guard = "function isP(x: unknown): x is (text: string, extra?: number) => string { return typeof x === \"function\"; }\nconst j = JSON.parse;";
+    let local = height_threshold(guard, " if (isP(j)) { const v = j; } ");
+    let held = height_threshold(guard, " if (isP(JSON.parse)) { const v = JSON.parse; } ");
+    assert_eq!(held, local - 1);
     // I-211: the objects' field asserted where the callee is held is a
     // level above the field's read, which holds the group's view.
     let required = height_threshold(PICK, " const v = must(true).toFixed(1); ");

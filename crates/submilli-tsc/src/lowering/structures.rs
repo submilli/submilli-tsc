@@ -28,7 +28,14 @@ use crate::sources::{literal_text, text_of};
 /// The predicate of a signature as the checker reads it.
 #[derive(Clone, Copy)]
 pub(super) enum SignaturePredicate {
-    /// The signature has none.
+    /// The signature has none the tree writes: none, or a predicate of
+    /// `this` (`this is T`, `asserts this is T`, which TypeScript takes on
+    /// any function or method). The contract's predicate is of a
+    /// parameter, and a predicate only narrows the reads after a call,
+    /// which are the checker's (`narrowing`), not the value: the back end
+    /// ignores it (`typed_ast.rs:107` at the pin). So a function with a
+    /// predicate of `this` is the function of its result, `boolean` or
+    /// `void`, with none (D-357).
     Absent,
     /// `x is T`, `asserts x is T` or `asserts x` (which asserts no type:
     /// `asserted` is none), of the parameter at `parameter_index`.
@@ -37,10 +44,6 @@ pub(super) enum SignaturePredicate {
         parameter_index: u32,
         asserted: Option<TypeId>,
     },
-    /// A predicate of `this` (`this is T`, `asserts this is T`, which
-    /// TypeScript takes on any function or method), which the contract
-    /// has no form of (INT-054).
-    OfThis,
     /// A predicate of a parameter that names none (the pin's error,
     /// TS1225, which a suppression directive hides), or (a defence) a
     /// guard that asserts no type: no form in the contract either.
@@ -697,10 +700,10 @@ impl Lowerer<'_, '_> {
         RestTuple::Elements(fixed, tail)
     }
 
-    /// The predicate of `signature`, if it has one: a type guard (`x is
-    /// T`) or an assertion (`asserts x is T`, `asserts x`; CD-012), of the
-    /// parameter it names. A predicate of `this` has no form in the
-    /// contract, as a `this` parameter has none.
+    /// The predicate of `signature`, if it has one the tree writes: a
+    /// type guard (`x is T`) or an assertion (`asserts x is T`, `asserts
+    /// x`; CD-012), of the parameter it names (a predicate of `this` is
+    /// none, [`SignaturePredicate::Absent`]).
     pub(super) fn lower_type_predicate(
         &mut self,
         signature: SignatureId,
@@ -709,9 +712,7 @@ impl Lowerer<'_, '_> {
     ) -> Result<Option<TypePredicate>, NotLowered> {
         let (kind, parameter_index, asserted) = match self.signature_predicate(signature) {
             SignaturePredicate::Absent => return Ok(None),
-            SignaturePredicate::OfThis | SignaturePredicate::Malformed => {
-                return Err(Outside::Unexpressed.into());
-            }
+            SignaturePredicate::Malformed => return Err(Outside::Unexpressed.into()),
             SignaturePredicate::OfParameter {
                 kind,
                 parameter_index,
@@ -751,7 +752,8 @@ impl Lowerer<'_, '_> {
                 None => PredicateKind::AssertsTruthy,
             }
         } else {
-            return SignaturePredicate::OfThis;
+            // `this is T`, `asserts this is T` or `asserts this`.
+            return SignaturePredicate::Absent;
         };
         // (A predicate of a parameter names one, and a guard asserts a
         // type.)
@@ -771,9 +773,7 @@ impl Lowerer<'_, '_> {
     pub(super) fn asserted_type(&mut self, signature: SignatureId) -> Option<TypeId> {
         match self.signature_predicate(signature) {
             SignaturePredicate::OfParameter { asserted, .. } => asserted,
-            SignaturePredicate::Absent
-            | SignaturePredicate::OfThis
-            | SignaturePredicate::Malformed => None,
+            SignaturePredicate::Absent | SignaturePredicate::Malformed => None,
         }
     }
 

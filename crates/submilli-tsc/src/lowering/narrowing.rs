@@ -33,12 +33,16 @@
 use submilli_front_end::narrowing::{
     BindingId, KeyKind, LiteralValue, PathElem, ReferencePath, ScopeId, cast_info_for,
 };
-use submilli_front_end::typed_ast::TypedExprKind;
+use submilli_front_end::typed_ast::{TypedExprKind, TypedStmtKind};
 use submilli_front_end::types::LiteralF64;
-use submilli_front_end::{Ident, Type};
+use submilli_front_end::{ExprId, Ident, Span, Type};
 
 use super::script::{Binding, Lowerer, Step};
 use crate::prelude::{Node, SyntaxKind, TypeFlags, TypeId};
+
+/// The role of a narrowed read's held value, whose temporaries are
+/// `#narrowed_<n>` ([`Lowerer::narrow_held`]).
+pub(super) const NARROWED_TEMPORARY: &str = "narrowed";
 
 /// The state of the narrowed reads of one script.
 #[derive(Default)]
@@ -221,16 +225,13 @@ impl Lowerer<'_, '_> {
             return read(self, None);
         };
         let Some(path) = self.reference_path(node) else {
-            // A defence: the flow walk narrows a reference only
-            // (`isMatchingReference`), which has a path. A reference whose
-            // root's declaration was refused has none here: the plain
-            // read stops at that root, whose error is the one.
-            self.enter(node)?;
-            let plain = read(self, Some(declared));
-            self.leave();
-            plain?;
-            let text = self.source_text(node);
-            return Err(self.refuse(node, &format!("the narrowing of `{text}`")));
+            // The flow walk narrows a reference only (`isMatchingReference`),
+            // whose root may be no binding of the tree: the intrinsics'
+            // object (`JSON.parse`, I-269). Its read is held and the held
+            // value narrowed ([`Self::narrow_held`]). (A reference whose
+            // root's declaration was refused has none either: the plain
+            // read stops at that root, whose error is the one.)
+            return self.narrow_held(node, declared, narrowed, read);
         };
         self.enter(node)?;
         let wrapped = read(self, Some(declared))
@@ -276,6 +277,80 @@ impl Lowerer<'_, '_> {
             },
             narrowed,
         ))
+    }
+
+    /// The read `node`, which `read` builds at the type `declared`, at the
+    /// type `narrowed` the checker narrowed it to, where the reference has
+    /// no binding of the tree to narrow (a function of the global scope,
+    /// `v4` of a named import; a property of the intrinsics' object,
+    /// `JSON.parse`; I-269, INT-054): the read held in a temporary of its
+    /// own (`#narrowed_<n>`), whose read is narrowed, `Sequence { const
+    /// #narrowed_n = read; Narrowed(#narrowed_n) }`. The value is the
+    /// read's, at the checker's type, as every narrowed read's is (D-357).
+    /// The declaration and the `Narrowed` are a level below the node, the
+    /// read and the binding's read two.
+    pub(super) fn narrow_held(
+        &mut self,
+        node: Node,
+        declared: Type,
+        narrowed: Type,
+        read: impl FnOnce(&mut Self, Option<Type>) -> Step<(TypedExprKind, Type)>,
+    ) -> Step<(TypedExprKind, Type)> {
+        let span = self.span(node)?;
+        self.enter(node)?;
+        let held = self.enter(node).and_then(|()| {
+            let parts = self.held_and_narrowed(node, span, declared, narrowed, read);
+            self.leave();
+            parts
+        });
+        let built = held.and_then(|(name, held_ty, value, narrowed_kind, ty)| {
+            let stmt = self.push_stmt(
+                TypedStmtKind::Const {
+                    name,
+                    ty: held_ty,
+                    value,
+                    doc: None,
+                },
+                span,
+            )?;
+            let result = self.push_expr(narrowed_kind, span, ty.clone())?;
+            Ok((
+                TypedExprKind::Sequence {
+                    stmts: vec![stmt],
+                    result,
+                },
+                ty,
+            ))
+        });
+        self.leave();
+        built
+    }
+
+    /// The parts of [`Self::narrow_held`] two levels below its node: the
+    /// temporary, its type, the read it holds, and the `Narrowed` of its
+    /// read.
+    fn held_and_narrowed(
+        &mut self,
+        node: Node,
+        span: Span,
+        declared: Type,
+        narrowed: Type,
+        read: impl FnOnce(&mut Self, Option<Type>) -> Step<(TypedExprKind, Type)>,
+    ) -> Step<(Ident, Type, ExprId, TypedExprKind, Type)> {
+        let (kind, held_ty) = read(self, Some(declared))?;
+        let value = self.push_expr(kind, span, held_ty.clone())?;
+        let name = self.temporary(NARROWED_TEMPORARY, span);
+        let path = ReferencePath::root(BindingId::Local {
+            name: name.name.clone(),
+            decl_scope: self.current_scope(),
+        });
+        let local = TypedExprKind::LocalRef {
+            ident: name.clone(),
+            boxed: false,
+        };
+        let (narrowed_kind, ty) =
+            self.wrap_narrowed(node, local, held_ty.clone(), narrowed, path)?;
+        Ok((name, held_ty, value, narrowed_kind, ty))
     }
 
     /// The path of the reference the expression `node` reads, as

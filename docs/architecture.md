@@ -102,7 +102,10 @@ end checks), `statements`, `expressions` (each with the type the checker
 recorded), `narrowing` (a read the checker narrowed: the contract's
 `Narrowed` around the plain read, cast to the type the checker recorded at
 that read, with a binding of its own; no region is built, since the flow
-walk says read by read where a narrowing holds; INT-006, D-228),
+walk says read by read where a narrowing holds; INT-006, D-228; a read
+whose reference no binding of the tree roots, a callable of the global
+scope, held in a `#narrowed_<n>` temporary and the held value narrowed;
+INT-054, D-357),
 `conditions` (`? :`, `??`, `typeof` beside a tag and as a value, `x!`,
 and a `&&`, `||` or `??` (or a logical assignment) whose right operand
 TypeScript leaves out of its type, which is its left operand, but a `??`
@@ -120,7 +123,9 @@ INT-039, D-351), `function_values` (callables read as values: a function
 of the global scope and a method of an interface of static dispatch as
 their `FunctionRef`s, an intrinsic as the function of the tree that calls
 it, a method read off a value's prototype as the closure that throws
-JavaScript's `TypeError` where the read is only tested; INT-052, D-353),
+JavaScript's `TypeError` where the read is only tested; INT-052, D-353;
+a member of the global scope named inside parentheses and after the
+operands of commas, read after those operands; INT-054, D-357),
 `elements` (fields and elements read and written:
 `FieldAccess`, `IndexAccess`, `AssignField`, `AssignIndex`, a key of an
 object type by its property name; a read the flow walk narrowed, which the

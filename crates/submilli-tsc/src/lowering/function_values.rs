@@ -49,6 +49,13 @@ use super::members::PropertyRead;
 use super::script::{Lowerer, Step, Stop};
 use crate::prelude::{Node, SyntaxKind, is_entity_name_expression};
 
+/// A receiver that names the global scope after operands of commas
+/// ([`Lowerer::named_receiver`]).
+pub(super) struct NamedReceiver {
+    /// The operands JavaScript evaluates first and drops, in order.
+    pub(super) effects: Vec<Node>,
+}
+
 /// An intrinsic read as a value: the function of the tree that calls it,
 /// declared once the script's own functions are
 /// ([`Lowerer::declare_intrinsic_values`]).
@@ -134,21 +141,36 @@ impl<'l> Lowerer<'l, '_> {
         name: Ident,
         value: &'l ValueSymbol,
     ) -> Step<(TypedExprKind, Type)> {
+        self.lower_function_value_at(node, name, value, None)
+    }
+
+    /// [`Self::lower_function_value`], of the type `declared` where an
+    /// enclosing narrowable access gives it (`None`: the read's own, held
+    /// and narrowed where the checker narrowed it, [`Self::callable_read`]).
+    pub(super) fn lower_function_value_at(
+        &mut self,
+        node: Node,
+        name: Ident,
+        value: &'l ValueSymbol,
+        declared: Option<Type>,
+    ) -> Step<(TypedExprKind, Type)> {
         // A defence: the callers pass a function.
         if !matches!(value.kind, ValueKind::Function { .. }) {
             return Err(self.refuse_kind(node));
         }
-        let ty = self.callable_read_type(node)?;
         self.externals
             .function_values
             .insert(value.mangled_name.clone());
-        Ok((
-            TypedExprKind::FunctionRef {
-                mangled: value.mangled_name.clone(),
-                name,
-            },
-            ty,
-        ))
+        let reference = TypedExprKind::FunctionRef {
+            mangled: value.mangled_name.clone(),
+            name,
+        };
+        match declared {
+            // An enclosing narrowable access narrows the read (an element
+            // by a literal key, `Math["abs"]`: `lower_narrowable_access`).
+            Some(declared) => Ok((reference, declared)),
+            None => self.callable_read(node, reference),
+        }
     }
 
     /// The read `node` (`r.m`, `r["m"]`) of the method `name` of the
@@ -164,13 +186,29 @@ impl<'l> Lowerer<'l, '_> {
         owner: &'l TypeSymbol,
         name: Ident,
     ) -> Step<(TypedExprKind, Type)> {
-        let receiver = super::expressions::skip_parentheses(self.ast, left);
-        if PropertyRead::of(owner) != Some(PropertyRead::Constant)
-            || reads_its_receiver(owner, &name.name)
-            || !self.names_the_global_scope(receiver)
-        {
+        // (Named inside parentheses or after commas too, after the commas'
+        // operands: `(g(), console).log`, INT-054.)
+        let named = self.named_receiver(left);
+        let Some(named) = named.filter(|_| {
+            PropertyRead::of(owner) == Some(PropertyRead::Constant)
+                && !reads_its_receiver(owner, &name.name)
+        }) else {
             return self.lower_method_value(node, left, owner, &name.name);
-        }
+        };
+        self.after_receiver_effects(node, &named.effects, |lowerer| {
+            lowerer.lower_static_method_value(node, owner, name)
+        })
+    }
+
+    /// The method `name` of the interface of static dispatch `owner` read
+    /// as a value off the built-in itself ([`Self::lower_method_read`]):
+    /// its function, or its intrinsic's.
+    fn lower_static_method_value(
+        &mut self,
+        node: Node,
+        owner: &'l TypeSymbol,
+        name: Ident,
+    ) -> Step<(TypedExprKind, Type)> {
         if is_big_int_from_string(owner, &name.name) {
             return self.lower_intrinsic_value(node, name, Intrinsic::BigIntFromString);
         }
@@ -179,31 +217,37 @@ impl<'l> Lowerer<'l, '_> {
         {
             return self.lower_function_value(node, name, value);
         }
-        let ty = self.callable_read_type(node)?;
         let mangled = mangle::extend(&owner.mangled_name, &name.name);
         self.externals.function_values.insert(mangled.clone());
-        Ok((TypedExprKind::FunctionRef { mangled, name }, ty))
+        self.callable_read(node, TypedExprKind::FunctionRef { mangled, name })
     }
 
-    /// The type of the read `node` of a function or a static method of
-    /// the global scope, which a `FunctionRef` names: the checker's type of
-    /// the read, which is its symbol's. A read the checker narrowed (a type
-    /// guard's branch, `isS(v4)` of a named import) is of another type than
-    /// the function the reference names, and its narrowing has no binding
-    /// of the tree to narrow: refused, "the narrowing of `<x>`" (I-269).
-    fn callable_read_type(&mut self, node: Node) -> Step<Type> {
+    /// The read `node` of a function or a static method of the global
+    /// scope, the `FunctionRef` `reference`: of its symbol's type, the
+    /// function the reference names. A read the checker narrowed (a type
+    /// guard's branch, `isS(v4)` of a named import) is of another type,
+    /// and the reference has no binding of the tree to narrow: the
+    /// reference held and the held value narrowed (`narrow_held`, I-269).
+    fn callable_read(
+        &mut self,
+        node: Node,
+        reference: TypedExprKind,
+    ) -> Step<(TypedExprKind, Type)> {
         let Some(facts) = self.checker.typed_facts().expression(node).copied() else {
             return Err(self.refuse_kind(node));
         };
         let ty = self.recorded_type(node)?;
         if let Some(symbol) = facts.symbol {
             let declared = self.checker.get_type_of_symbol(symbol);
-            if declared != facts.ty && self.lower_type_at(declared, node)? != ty {
-                let text = self.source_text(node);
-                return Err(self.refuse(node, &format!("the narrowing of `{text}`")));
+            if declared != facts.ty {
+                let declared = self.lower_type_at(declared, node)?;
+                if declared != ty {
+                    return self
+                        .narrow_held(node, declared.clone(), ty, |_, _| Ok((reference, declared)));
+                }
             }
         }
-        Ok(ty)
+        Ok((reference, ty))
     }
 
     /// Whether `node` is a name of the global scope or a member of one
@@ -223,6 +267,97 @@ impl<'l> Lowerer<'l, '_> {
             root = root.expression(ast);
         }
         root.kind(ast) == SyntaxKind::Identifier && self.unbound_symbol(root).is_some()
+    }
+
+    /// The receiver `node` of a member, where it names the global scope
+    /// as [`Self::names_the_global_scope`] does, but for parentheses and
+    /// commas around a name or a member of one (`(Math).floor`,
+    /// `(g(), Math).PI`, `(g(), Temporal).Now.instant`; I-041, INT-054):
+    /// the operands of the commas, which JavaScript evaluates before the
+    /// name and whose values it drops, in order, and the name. A member
+    /// named so is read as the name's member, after those operands
+    /// ([`Self::after_receiver_effects`]). `None` where it names none.
+    pub(super) fn named_receiver(&self, node: Node) -> Option<NamedReceiver> {
+        let ast = self.ast;
+        let mut effects = Vec::new();
+        let mut at = node;
+        // Down the source, one step per member, parenthesis or comma:
+        // bounded by its size. An outer comma's operand is evaluated
+        // before an inner one's, so the effects are in that order.
+        let root = loop {
+            match at.kind(ast) {
+                SyntaxKind::ParenthesizedExpression => at = at.expression(ast),
+                SyntaxKind::PropertyAccessExpression
+                    if !at.question_dot_token(ast).is_some()
+                        && at.name(ast).kind(ast) == SyntaxKind::Identifier =>
+                {
+                    at = at.expression(ast);
+                }
+                SyntaxKind::BinaryExpression
+                    if at.operator_token(ast).kind(ast) == SyntaxKind::CommaToken =>
+                {
+                    effects.push(at.left(ast));
+                    at = at.right(ast);
+                }
+                SyntaxKind::Identifier => break at,
+                _ => return None,
+            }
+        };
+        self.unbound_symbol(root)
+            .is_some()
+            .then_some(NamedReceiver { effects })
+    }
+
+    /// `route`'s lowering of the member `node`, whose receiver names the
+    /// global scope after `effects` ([`Self::named_receiver`]): each
+    /// effect, in order, then the member (`EffectThen`, a level of the
+    /// tree per effect, the member below them all), of the member's type.
+    /// JavaScript evaluates the receiver before the member's read and the
+    /// call's arguments, so the effects come first.
+    pub(super) fn after_receiver_effects(
+        &mut self,
+        node: Node,
+        effects: &[Node],
+        route: impl FnOnce(&mut Self) -> Step<(TypedExprKind, Type)>,
+    ) -> Step<(TypedExprKind, Type)> {
+        if effects.is_empty() {
+            return route(self);
+        }
+        let span = self.span(node)?;
+        let mut lowered = Vec::with_capacity(effects.len());
+        let mut entered = 0_usize;
+        let outcome = self.effects_then(node, effects, route, &mut lowered, &mut entered);
+        for _ in 0..entered {
+            self.leave();
+        }
+        let (kind, ty) = outcome?;
+        let mut kind = kind;
+        // From the innermost level out: the member, then each effect's
+        // `EffectThen` around what follows it.
+        for effect in lowered.into_iter().rev() {
+            let result = self.push_expr(kind, span, ty.clone())?;
+            kind = TypedExprKind::EffectThen { effect, result };
+        }
+        Ok((kind, ty))
+    }
+
+    /// The effects of [`Self::after_receiver_effects`], each a level below
+    /// the one before (`entered` counts the levels entered), then the
+    /// member, below them all.
+    fn effects_then(
+        &mut self,
+        node: Node,
+        effects: &[Node],
+        route: impl FnOnce(&mut Self) -> Step<(TypedExprKind, Type)>,
+        lowered: &mut Vec<submilli_front_end::ExprId>,
+        entered: &mut usize,
+    ) -> Step<(TypedExprKind, Type)> {
+        for effect in effects {
+            lowered.push(self.lower_expression(*effect)?.0);
+            self.enter(node)?;
+            *entered = entered.saturating_add(1);
+        }
+        route(self)
     }
 
     /// The read `node` of the intrinsic `intrinsic`, named `name`: the
@@ -245,7 +380,7 @@ impl<'l> Lowerer<'l, '_> {
     /// The `FunctionRef` of the intrinsic `intrinsic` read at `node`, of
     /// the type `declared` (`None`: the checker's type of the read, which
     /// no narrowing changed).
-    fn intrinsic_value_at(
+    pub(super) fn intrinsic_value_at(
         &mut self,
         node: Node,
         name: Ident,

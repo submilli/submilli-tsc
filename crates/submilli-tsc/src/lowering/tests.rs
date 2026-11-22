@@ -1046,7 +1046,8 @@ fn each_defect_is_found() {
     let mut outside = Externals::default();
     outside.function_values.insert(name("h"));
     assert_eq!(defect_with(&read_outside, &outside), "valid");
-    // Of its function type (a narrowed read is refused, I-269).
+    // Of its function type (a narrowed read is held and its held value
+    // narrowed, I-269, INT-054).
     let read_otherwise = tree(|t| {
         let read = expr(
             t,
@@ -1456,6 +1457,46 @@ fn defect_of_value(value: impl FnOnce(&mut TypedAst) -> ExprId) -> String {
         let value = value(t);
         vec![stmt(t, TypedStmtKind::Expr(value))]
     }))
+}
+
+#[test]
+fn a_narrowed_read_of_a_held_value_is_valid_in_its_role() {
+    // A read with no binding of the tree to narrow (a callable of the
+    // global scope, I-269, INT-054): the value held in a `#narrowed_<n>`
+    // temporary, whose read the `Narrowed` narrows. Another name is no
+    // temporary of the lowering's.
+    let held = |name: &'static str| {
+        move |t: &mut TypedAst| {
+            held_sequence(
+                t,
+                name,
+                Type::union(vec![Type::Number, Type::Null]),
+                |t, name| {
+                    let path = ReferencePath::root(BindingId::Local {
+                        name: name.to_string(),
+                        decl_scope: ScopeId(1),
+                    });
+                    narrowed_read(
+                        t,
+                        NarrowedParts {
+                            path: path.clone(),
+                            source_kind: TypedExprKind::LocalRef {
+                                ident: ident(name),
+                                boxed: false,
+                            },
+                            inner_path: path,
+                            ..narrowed_parts()
+                        },
+                    )
+                },
+            )
+        }
+    };
+    assert_eq!(defect_of_value(held("#narrowed_0")), "valid");
+    assert_eq!(
+        defect_of_value(held("#narrowing_0")),
+        "a sequence declares no temporary"
+    );
 }
 
 #[test]

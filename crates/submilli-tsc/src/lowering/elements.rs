@@ -290,18 +290,32 @@ impl Lowerer<'_, '_> {
             // (`Math["abs"]`, `Math["PI"]`, `JSON["parse"]`), read as its
             // property access is: a function or an intrinsic as a value
             // (`function_values`, INT-052), a value as itself.
-            if key.is_none() && self.names_the_global_scope(left) {
+            // (Named inside parentheses or after commas too, after the
+            // commas' operands: `(g(), Math)["abs"]`, INT-054.)
+            if key.is_none()
+                && let Some(named) = self.named_receiver(left)
+            {
+                // (Of the type `ty` where the access is narrowed: the
+                // read is held and narrowed around this one, I-269.)
                 if let Some(value) = self.declared_value(property) {
-                    return match &value.kind {
-                        ValueKind::Function { .. } => self.lower_function_value(node, name, value),
-                        ValueKind::Let { ty: declared, .. }
-                        | ValueKind::Const { ty: declared, .. } => {
-                            self.lower_value_read(node, name, property, value, declared)
-                        }
-                    };
+                    return self.after_receiver_effects(
+                        node,
+                        &named.effects,
+                        |lowerer| match &value.kind {
+                            ValueKind::Function { .. } => {
+                                lowerer.lower_function_value_at(node, name, value, ty)
+                            }
+                            ValueKind::Let { ty: declared, .. }
+                            | ValueKind::Const { ty: declared, .. } => {
+                                lowerer.lower_value_read(node, name, property, value, declared)
+                            }
+                        },
+                    );
                 }
                 if let Some(intrinsic) = self.intrinsic(property) {
-                    return self.lower_intrinsic_value(node, name, intrinsic);
+                    return self.after_receiver_effects(node, &named.effects, |lowerer| {
+                        lowerer.intrinsic_value_at(node, name, intrinsic, ty)
+                    });
                 }
             }
             match self.field_read_groups(left, &name.name) {
