@@ -1031,15 +1031,7 @@ impl Lowerer<'_, '_> {
         if self.checker.sig(signature).type_parameters.is_empty() {
             return Ok(None);
         }
-        match self
-            .lower_part(|lowerer, walk| lowerer.lower_generic_function_type(signature, 1, walk))
-        {
-            Ok(lowered) => Ok(lowered),
-            Err(exceeded) => {
-                let span = self.span(node)?;
-                Err(Stop::Failed(exceeded.into_failure(Some(span))))
-            }
-        }
+        self.lower_generic_signature_type(signature, node)
     }
 }
 

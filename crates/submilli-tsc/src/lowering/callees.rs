@@ -290,6 +290,11 @@ impl Lowerer<'_, '_> {
             .generic_constraint(ty)
             .and_then(|constraint| self.only_call_signature(constraint));
         let function = match signature {
+            // A generic one (`<U>(x: U) => U`, I-254) is the generic
+            // function type of it, called at the call's type arguments.
+            Some(signature) if !self.checker.sig(signature).type_parameters.is_empty() => {
+                self.lower_generic_signature_type(signature, callee)?
+            }
             Some(signature) => self.lower_signature_type(signature, callee)?,
             None => None,
         };
@@ -326,9 +331,22 @@ impl Lowerer<'_, '_> {
         (value, value_ty, reached): (ExprId, Type, u32),
         signature: Option<SignatureId>,
     ) -> Step<(ExprId, Type)> {
+        // A value of an intersection of one function type and object types
+        // (a property's, I-249), or of a type parameter viewed through
+        // such a bound, is called as its function.
+        if function_part(value_ty.peel()).is_some() {
+            return self.view_function_part(node, callee, (value, value_ty, reached));
+        }
         // (A union with a type parameter's member, `F | G` or `F | (() =>
-        // R)` of a dispatch group's field, is called so too, INT-050.)
-        if !is_union_of_callables(&value_ty) {
+        // R)` of a dispatch group's field, is called so too, INT-050; and
+        // one the contract's union reduces to a type parameter, `F | (F &
+        // { tag?: 1 })` to `F`, I-253, viewed as the signature's function
+        // type through its bound.)
+        // (Only a type parameter's own value: one viewed through its bound
+        // already, `lower_receiver`, is called by what the bound is.)
+        let union = is_union_of_callables(&value_ty);
+        let collapsed = !union && matches!(super::elements::unlabeled(&value_ty), Type::TypeVar(_));
+        if !union && !collapsed {
             return Ok((value, value_ty));
         }
         // A defence: a member of a type parameter's type whose bound has a
@@ -346,6 +364,14 @@ impl Lowerer<'_, '_> {
         let Some(lowered) = lowered else {
             return Err(self.refuse_union_call(node, callee));
         };
+        let lowered = if collapsed {
+            Type::Refined {
+                original: Box::new(value_ty),
+                ty: Box::new(lowered),
+            }
+        } else {
+            lowered
+        };
         let span = self.span(callee)?;
         // The value sinks a level below the cast.
         self.sink(node, reached, 1)?;
@@ -359,6 +385,70 @@ impl Lowerer<'_, '_> {
             lowered.clone(),
         )?;
         Ok((cast, lowered))
+    }
+
+    /// The value `value` of the callee `callee`, of the lowered type
+    /// `value_ty`, which the call `node` calls: where it is an
+    /// intersection of one function type and object types
+    /// ([`function_part`]: `((x: number) => number) & { tag?: 1 }`,
+    /// I-249), viewed as its function, through which TypeScript calls it:
+    /// a `Cast` with no check to the intersection's refinement by that
+    /// part, a level of the tree above the value, which was built at the
+    /// current level and entered `reached` levels below it (the back end
+    /// calls a hybrid as the closure it holds); as it is otherwise.
+    pub(super) fn view_function_part(
+        &mut self,
+        node: Node,
+        callee: Node,
+        (value, value_ty, reached): (ExprId, Type, u32),
+    ) -> Step<(ExprId, Type)> {
+        let Some(function) = function_part(value_ty.peel()) else {
+            return Ok((value, value_ty));
+        };
+        let function = function.clone();
+        // TypeScript calls it through that part only where the callee's
+        // type has one call signature: another part with one (an
+        // interface's, `F & StrFn`) makes overloads, called by whichever
+        // the arguments fit (refused, INT-025).
+        if !self.has_one_call_signature(callee) {
+            return Ok((value, value_ty));
+        }
+        let viewed = Type::Refined {
+            original: Box::new(value_ty.clone()),
+            ty: Box::new(function),
+        };
+        let span = self.span(callee)?;
+        self.sink(node, reached, 1)?;
+        let cast = self.push_expr(
+            TypedExprKind::Cast {
+                value,
+                target_ty: viewed.clone(),
+                check: None,
+            },
+            span,
+            viewed.clone(),
+        )?;
+        Ok((cast, viewed))
+    }
+
+    /// Whether the checker's type of the callee `callee` (in parentheses
+    /// or not) has exactly one call signature (`getSignaturesOfType` of
+    /// its apparent type).
+    fn has_one_call_signature(&mut self, callee: Node) -> bool {
+        let callee = super::expressions::skip_parentheses(self.ast, callee);
+        let Some(ty) = self
+            .checker
+            .typed_facts()
+            .expression(callee)
+            .map(|facts| facts.ty)
+        else {
+            return false;
+        };
+        let apparent = self.checker.get_apparent_type(ty);
+        self.checker
+            .get_signatures_of_type(apparent, SignatureKind::CALL)
+            .len()
+            == 1
     }
 
     /// Whether the checker's type of the callee `callee` is a union with a
@@ -599,6 +689,27 @@ impl Lowerer<'_, '_> {
         }
     }
 
+    /// The generic function type of `signature`, a call signature with
+    /// type parameters (`generic_values`), its type limit failing at
+    /// `node`; `None` where it has no lowering.
+    pub(super) fn lower_generic_signature_type(
+        &mut self,
+        signature: SignatureId,
+        node: Node,
+    ) -> Step<Option<Type>> {
+        let lowered = self
+            .lower_part(|lowerer, walk| lowerer.lower_generic_function_type(signature, 1, walk));
+        match lowered {
+            Ok(lowered) => Ok(lowered),
+            Err(exceeded) => {
+                let span = self.span(node)?;
+                Err(super::script::Stop::Failed(
+                    exceeded.into_failure(Some(span)),
+                ))
+            }
+        }
+    }
+
     /// The refusal of the call `node` of a value of a union type whose
     /// signature has no function type in the contract. A defence: the
     /// call resolves to an instantiated signature, and a member type with
@@ -620,13 +731,35 @@ fn is_union_of_functions(ty: &Type) -> bool {
         if members.iter().all(|member| matches!(member.peel(), Type::Function { .. })))
 }
 
-/// Whether `ty` is a union each member of which is a function type or a
+/// Whether `ty` is a union each member of which is a function type, a
 /// generic value whose bound gives its calls (`F | G`, `F | (() => R)`,
-/// INT-050): called through the call's union signature.
+/// INT-050) or an intersection with one function part (INT-053): called
+/// through the call's union signature.
 fn is_union_of_callables(ty: &Type) -> bool {
     matches!(ty.peel(), Type::Union(members)
     if members.iter().all(|member| {
         matches!(member.peel(), Type::Function { .. })
             || super::validate::is_generic_value(member)
+            || function_part(member.peel()).is_some()
     }))
+}
+
+/// The function part of `ty`, an intersection (aliases' labels aside) of
+/// exactly one function type and parts that are neither a function type
+/// nor a generic value (`((x: number) => number) & { tag?: 1 }`, I-249): a
+/// value of it is called as that function. `None` for any other type (a
+/// generic intersection is viewed through its constraint,
+/// `intersection_callee_view`).
+pub(super) fn function_part(ty: &Type) -> Option<&Type> {
+    let Type::Intersection(parts) = super::elements::unlabeled(ty) else {
+        return None;
+    };
+    let mut functions = parts
+        .iter()
+        .filter(|part| matches!(part.peel(), Type::Function { .. }));
+    let function = functions.next()?;
+    let plain = parts
+        .iter()
+        .all(|part| !super::validate::is_generic_value(part));
+    (functions.next().is_none() && plain).then_some(function)
 }

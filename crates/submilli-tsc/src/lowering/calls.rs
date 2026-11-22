@@ -376,10 +376,13 @@ impl<'l> Lowerer<'l, '_> {
         callee: Node,
     ) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
-        let (value, value_ty) = self.lower_expression(callee)?;
+        let ((value, value_ty), reached) =
+            self.reach(|lowerer| lowerer.lower_expression(callee))?;
         // A callee the checker typed through its error recovery (a
         // placeholder, INT-026) has no value to call.
         covered_view(&value_ty)?;
+        let (value, value_ty) =
+            self.view_function_part(node, callee, (value, value_ty, reached))?;
         let (generics, params, optional, has_rest) = match self.read_type(callee, value_ty)? {
             Type::Function {
                 generics,

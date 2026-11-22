@@ -1357,17 +1357,17 @@ fn a_refused_construct_in_a_default_leaves_its_function_in_the_tree() {
     // stays one of the tree, and a call or a read of it is no second
     // error; of a plain and of a generic function.
     for source in [
-        "function g(): number {\n  return 2;\n}\nfunction f(a: number = g.length): number {\n  return a;\n}\nfunction main(): number {\n  return f();\n}\n",
-        "function g(): number {\n  return 2;\n}\nfunction f(a: number = g.length): number {\n  return a;\n}\nfunction main(): number {\n  const h = f;\n  return h();\n}\n",
-        "function g(): number {\n  return 2;\n}\nfunction f<T>(t: T, a: number = g.length): number {\n  return a;\n}\nfunction main(): number {\n  return f(1);\n}\n",
+        "function g(): number {\n  return 2;\n}\nfunction f(a: number = g?.()): number {\n  return a;\n}\nfunction main(): number {\n  return f();\n}\n",
+        "function g(): number {\n  return 2;\n}\nfunction f(a: number = g?.()): number {\n  return a;\n}\nfunction main(): number {\n  const h = f;\n  return h();\n}\n",
+        "function g(): number {\n  return 2;\n}\nfunction f<T>(t: T, a: number = g?.()): number {\n  return a;\n}\nfunction main(): number {\n  return f(1);\n}\n",
         // What the default's walk kept before the refusal (a closure's own
         // parameters' tables) is taken back.
-        "function g(): number {\n  return 2;\n}\nfunction f(a: number = ((x: number = 1): number => x)(g.length)): number {\n  return a;\n}\nfunction main(): number {\n  return f();\n}\n",
+        "function g(): number {\n  return 2;\n}\nfunction f(a: number = ((x: number = 1): number => x)(g?.())): number {\n  return a;\n}\nfunction main(): number {\n  return f();\n}\n",
     ] {
         let (t, diagnostics) = typecheck_to_typed_ast(source, FILE);
         let found = at_texts(source, &diagnostics);
         assert_eq!(found.len(), 1, "{source}\n{found:#?}");
-        assert_eq!(found[0].0, "g.length", "{source}");
+        assert_eq!(found[0].0, "g?.()", "{source}");
         assert!(
             t.functions.iter().any(|function| function.name.name == "f"),
             "{source}"

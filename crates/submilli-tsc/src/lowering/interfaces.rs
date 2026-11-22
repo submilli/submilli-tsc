@@ -297,7 +297,24 @@ impl<'l> Lowerer<'l, '_> {
         let (members, call, seeds) = self.interface_members(entry, &bindings, instance)?;
         let (index, more_indexes) =
             self.interface_indexes(index, more_indexes, &bindings, instance)?;
-        let non_shape_carriers = self.interface_carriers(entry, package, args, instance, seeds)?;
+        let mut non_shape_carriers =
+            self.interface_carriers(entry, package, args, instance, seeds)?;
+        // A function satisfies an interface with a call signature where
+        // the signature's function type is assignable to the instance
+        // (`interface NumFn { (x: number): number }`, one with optional
+        // members or `length` beside it; upstream's
+        // `non_shape_interface_carriers`, I-131, INT-053): a closure is
+        // tested through the `Function` carrier of its function type.
+        // A constructor of the global scope (an interface of static
+        // dispatch with a call signature, `StringConstructor`) has a
+        // function for its value too: the built-in (`String`).
+        let constructor = *dispatch == Dispatch::Static;
+        if let (Some(call_ty), Some(instance)) = (&call, instance)
+            && matches!(call_ty.peel(), Type::Function { .. })
+            && (constructor || self.function_satisfies(instance))
+        {
+            non_shape_carriers.insert(InterfaceCarrier::Function(call_ty.clone()));
+        }
         Ok(Some(InterfaceNarrowingTest {
             index,
             more_indexes,
@@ -740,6 +757,21 @@ impl<'l> Lowerer<'l, '_> {
         let elements = self.type_arguments_of(element)?;
         let (key, value) = (*elements.first()?, *elements.get(1)?);
         Some(((key, value), (lowered_key.clone(), lowered_value.clone())))
+    }
+
+    /// Whether a function of the one call signature of the checker's
+    /// interface instance `instance` is assignable to it (TypeScript's
+    /// relation of the signature's function type to the instance): its
+    /// other members are a function's own or optional.
+    fn function_satisfies(&mut self, instance: TypeId) -> bool {
+        let signatures = self
+            .checker
+            .get_signatures_of_type(instance, crate::prelude::SignatureKind::CALL);
+        let [signature] = &*signatures else {
+            return false;
+        };
+        let function = self.checker.get_or_create_type_from_signature(*signature);
+        self.is_related(function, instance)
     }
 
     /// Whether the checker relates `source` to `target` as assignable.

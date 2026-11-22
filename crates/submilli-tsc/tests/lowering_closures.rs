@@ -1259,12 +1259,12 @@ fn each_form_of_closure_the_lowering_does_not_take_is_refused_at_it() {
             vec![not_lowered("a `this` parameter")],
         ),
         // A function's own type that is more than its signature: a
-        // property. (A type guard's and an assertion's have their
+        // property, which O-84 rejects (INT-053). (A type guard's and an assertion's have their
         // predicate, INT-036; a `void` parameter a call may leave out
         // lowers, INT-037.)
         (
             "function main(): number { function f(): number { return 1; } f.extra = 2; return f(); }",
-            vec![not_lowered("the type `{ (): number; extra: number; }`")],
+            vec![not_lowered("a function with properties")],
         ),
         // A documentation comment of a nested function.
         (
@@ -2552,12 +2552,12 @@ fn each_refusal_of_closures_is_at_the_construct_it_names() {
             "f",
             "a use of `f` before `E`, which it needs, is declared",
         ),
-        // A closure whose own type is more than its signature: the whole
-        // closure.
+        // A closure whose own type is more than its signature (a property,
+        // O-84): the whole closure.
         (
             "function main(): number { const g = (): number => 1; g.x = 1; return 1; }".to_string(),
             "(): number => 1",
-            "the type `{ (): number; x: number; }`",
+            "a function with properties",
         ),
         // The search of a covered function: the modifier, the `*`, the
         // parameter.

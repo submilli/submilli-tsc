@@ -591,7 +591,7 @@ const SPREAD_HELPERS: &str = "function rest(...xs: unknown[]): string {\n  retur
 /// of a union of constructors and of a type parameter bounded by one
 /// (INT-043; `typeof` of what it makes, as `String` of a `TextEncoder` is
 /// row `host-object-tag`).
-const CALLEE_HELPERS: &str = "function vcPick(c: boolean): ((v: unknown) => string) | ((v: unknown) => number) {\n  return c ? (v: unknown) => \"p\" + String(v) : (v: unknown) => 7;\n}\nfunction vcMixed(c: boolean): StringConstructor | ((v: unknown) => string) {\n  return c ? String : (v: unknown) => \"m\" + String(v);\n}\nfunction vcApply<F extends (v: unknown) => string>(f: F, v: unknown): string {\n  return f(v);\n}\nfunction vcSN(c: boolean): string | number {\n  return c ? \"s\" : 3;\n}\nfunction vcTwice<T extends number>(t: T): number {\n  return t * 2 + (t < 3 ? 1 : 0);\n}\nfunction vcMake(c: boolean): typeof RegExp | typeof TextEncoder {\n  return c ? RegExp : TextEncoder;\n}\nfunction vcBuild<C extends typeof RegExp | typeof TextEncoder>(c: C, s: string): string {\n  return typeof new c(s);\n}\nfunction vcTag(s: readonly string[], ...v: unknown[]): string {\n  return s.join(\"|\") + \":\" + String(v.length) + v.map((x) => typeof x).join(\",\");\n}\nfunction vcTags(c: boolean): ((s: readonly string[], v: unknown) => string) | ((s: readonly string[], v: unknown) => number) {\n  return c ? (s: readonly string[], v: unknown) => s[0] + typeof v : (s: readonly string[], v: unknown) => s.length;\n}\nfunction vcSite(v: unknown): readonly string[] {\n  return ((s: readonly string[], w: unknown): readonly string[] => s)`site${v}`;\n}\nfunction vcId<T>(x: T): T {\n  return x;\n}\nfunction vcPipe<A, B>(f: (a: A) => B): (a: A) => B {\n  return f;\n}\nfunction vcPipe2<A, B, C>(f: (a: A) => B, g: (b: B) => C): (a: A) => C {\n  return (a) => g(f(a));\n}\n";
+const CALLEE_HELPERS: &str = "function vcPick(c: boolean): ((v: unknown) => string) | ((v: unknown) => number) {\n  return c ? (v: unknown) => \"p\" + String(v) : (v: unknown) => 7;\n}\nfunction vcMixed(c: boolean): StringConstructor | ((v: unknown) => string) {\n  return c ? String : (v: unknown) => \"m\" + String(v);\n}\nfunction vcApply<F extends (v: unknown) => string>(f: F, v: unknown): string {\n  return f(v);\n}\nfunction vcSN(c: boolean): string | number {\n  return c ? \"s\" : 3;\n}\nfunction vcTwice<T extends number>(t: T): number {\n  return t * 2 + (t < 3 ? 1 : 0);\n}\nfunction vcMake(c: boolean): typeof RegExp | typeof TextEncoder {\n  return c ? RegExp : TextEncoder;\n}\nfunction vcBuild<C extends typeof RegExp | typeof TextEncoder>(c: C, s: string): string {\n  return typeof new c(s);\n}\nfunction vcTag(s: readonly string[], ...v: unknown[]): string {\n  return s.join(\"|\") + \":\" + String(v.length) + v.map((x) => typeof x).join(\",\");\n}\nfunction vcTags(c: boolean): ((s: readonly string[], v: unknown) => string) | ((s: readonly string[], v: unknown) => number) {\n  return c ? (s: readonly string[], v: unknown) => s[0] + typeof v : (s: readonly string[], v: unknown) => s.length;\n}\nfunction vcSite(v: unknown): readonly string[] {\n  return ((s: readonly string[], w: unknown): readonly string[] => s)`site${v}`;\n}\nfunction vcId<T>(x: T): T {\n  return x;\n}\nfunction vcPipe<A, B>(f: (a: A) => B): (a: A) => B {\n  return f;\n}\nfunction vcPipe2<A, B, C>(f: (a: A) => B, g: (b: B) => C): (a: A) => C {\n  return (a) => g(f(a));\n}\nfunction vcTagged(k: ((v: unknown) => string) & { tag?: 1 }, v: unknown): string {\n  return k(v);\n}\ninterface VcFn {\n  (v: unknown): string;\n}\nfunction vcHeld(h: { f: VcFn }, v: unknown): string {\n  return h.f(v);\n}\n";
 
 const PARAMETERS: [&str; 3] = ["a", "b", "c"];
 const LOCAL_NAMES: [&str; 3] = ["x", "y", "z"];
@@ -1004,7 +1004,14 @@ impl Script {
     fn callee_value(&mut self, depth: usize) -> String {
         let inner = self.value(depth + 1);
         let condition = format!("!!({})", self.condition(depth + 1));
-        match self.rng.below(20) {
+        match self.rng.below(23) {
+            // Functions as objects (INT-053): a value of an intersection
+            // of a function type and an object type called, a function's
+            // `length`, a property of an interface with a call signature
+            // called through it.
+            20 => format!("vcTagged((v: unknown) => \"t\" + String(v), {inner})"),
+            21 => "String(vcApply.length + ((a: unknown, b: unknown) => a).length)".to_string(),
+            22 => format!("vcHeld({{ f: (v: unknown) => \"h\" + String(v) }}, {inner})"),
             // Callables read as values (INT-052): a function, a static
             // method and an intrinsic of the global scope, passed, picked
             // and called; a method read off a value, only tested.

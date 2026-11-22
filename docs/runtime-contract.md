@@ -775,6 +775,15 @@ Codegen "never re-infers". The producer must supply all of the following.
   function of the tree that calls it, and a method read off a value as a
   `Closure` that throws `TypeError` (`Throw` of the `Call` of
   `TypeError#constructor`) where the read is only tested.
+- A function's `length` is `InterfacePropertyAccess { iface:
+  submilli:prelude#Function, name: length }` of type `number` (upstream's
+  `infer_field_access`, "A function's `length`", whose getter is
+  `Function#length`); the lowering writes it since INT-053 (D-355). A
+  value of an intersection of a function type and object types (a
+  hybrid, `assignable::hybrid_parts`) is called through its function part,
+  which codegen unwraps where the value is a callable shape
+  (`emit_unwrap_hybrid`); the lowering views it with a `Cast` to the
+  intersection's refinement by the part.
 - Template literals lowered to concatenation with `IntrinsicCall(ToString)`.
 - `new` lowered to `Call` of `#constructor`.
 - Destructuring already lowered (by `lower_patterns` on the AST), and

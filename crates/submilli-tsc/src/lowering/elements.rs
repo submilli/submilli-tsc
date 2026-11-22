@@ -1179,7 +1179,10 @@ impl Lowerer<'_, '_> {
             (Type::Intersection(_), peeled) if !matches!(peeled, Type::Intersection(_)) => {
                 "a branded primitive's brand"
             }
-            // `Function`'s members (INT-053, row `absent-globals`).
+            // A member no type declares (`f.size` under a suppression
+            // directive): a function's member is `Function`'s `length`,
+            // read by its getter (INT-053, D-355), and the prelude
+            // declares no other (O-112).
             (_, Type::Function { .. }) => "a function",
             // A class's instance of the global scope (INT-024).
             (_, Type::ClassRef { .. }) => "an instance of a class",

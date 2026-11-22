@@ -36,7 +36,8 @@ use submilli_front_end::narrowing::BindingId;
 use submilli_front_end::types::{EnumValue, LiteralF64};
 
 use crate::prelude::{
-    Node, SymbolFlags, SymbolId, SyntaxKind, TypeData, TypeFlags, TypeId, is_entity_name_expression,
+    Node, SignatureKind, SymbolFlags, SymbolId, SyntaxKind, TypeData, TypeFlags, TypeId,
+    is_entity_name_expression,
 };
 use crate::sources::text_of;
 
@@ -606,6 +607,15 @@ impl<'l> Lowerer<'l, '_> {
         if owner.mangled_name == submilli_front_end::mangle::prelude("Object") {
             return true;
         }
+        // A type that is called or constructed has the members of the
+        // prelude's `Function` (TypeScript's `getPropertyOfType` reads them
+        // from the global `Function` type for a type with a call or a
+        // construct signature; INT-053).
+        if owner.mangled_name == submilli_front_end::mangle::prelude("Function")
+            && self.is_callable_type(apparent)
+        {
+            return true;
+        }
         let mut pending = vec![apparent];
         let mut seen: rustc_hash::FxHashSet<TypeId> = rustc_hash::FxHashSet::default();
         while let Some(t) = pending.pop() {
@@ -623,6 +633,18 @@ impl<'l> Lowerer<'l, '_> {
             pending.extend(self.checker.get_base_types(t));
         }
         false
+    }
+
+    /// Whether the checker's type `t` has a call or a construct signature.
+    fn is_callable_type(&mut self, t: TypeId) -> bool {
+        !self
+            .checker
+            .get_signatures_of_type(t, SignatureKind::CALL)
+            .is_empty()
+            || !self
+                .checker
+                .get_signatures_of_type(t, SignatureKind::CONSTRUCT)
+                .is_empty()
     }
 
     /// Whether `t` is declared as the interface `owner`, or as the

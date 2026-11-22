@@ -678,6 +678,9 @@ fn is_refined_declaration(ty: &Type) -> bool {
 /// members of too.
 const ARRAY: &str = "Array";
 
+/// The name of the prelude's interface of every function.
+const FUNCTION: &str = "Function";
+
 /// A parameter list of the global scope's declarations as the key of
 /// what is kept about it: the list itself, not its content. Two keys are
 /// one when they are the same list of the same declaration, which the
@@ -1206,12 +1209,17 @@ impl<'l> Lowerer<'l, '_> {
     /// declares it, `global_scope::internal`) is the prelude's method of
     /// that name, whatever value it is read from (an array, or an
     /// interface that extends one, INT-036).
-    fn viewed_collection(&self, holder: Node) -> Option<&'l TypeSymbol> {
+    fn viewed_collection(&mut self, holder: Node) -> Option<&'l TypeSymbol> {
         let ast = self.ast;
         if self.library_file(holder)? != INTERNAL_INDEX
             || holder.kind(ast) != SyntaxKind::InterfaceDeclaration
         {
             return None;
+        }
+        // A member of the internal file's `Function` is the prelude's
+        // (`length`, INT-053).
+        if let Some(entry) = self.function_interface(holder) {
+            return Some(entry);
         }
         let name = holder.name(ast);
         if name.kind(ast) != SyntaxKind::Identifier {
@@ -1223,6 +1231,22 @@ impl<'l> Lowerer<'l, '_> {
             None => return None,
         };
         self.library.prelude_type(collection)
+    }
+
+    /// The prelude's `Function` where `holder`, an interface of the
+    /// internal file, is its `Function`, which stands in its place
+    /// (`global_scope::internal`), and the prelude declares one (since
+    /// SUB-2202); `None` otherwise.
+    fn function_interface(&mut self, holder: Node) -> Option<&'l TypeSymbol> {
+        let name = holder.name(self.ast);
+        if name.kind(self.ast) != SyntaxKind::Identifier || text_of(name.text(self.ast)) != FUNCTION
+        {
+            return None;
+        }
+        self.library
+            .type_by_mangled(&submilli_front_end::mangle::prelude(FUNCTION))
+            .map(|(entry, _)| entry)
+            .filter(|entry| matches!(entry.kind, TypeKind::Interface { .. }))
     }
 
     /// What a call binds its arguments by, of the parameters `params` of a

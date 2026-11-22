@@ -424,9 +424,12 @@ impl Lowerer<'_, '_> {
     /// The closure's own type, `own` (the checker's), lowered: refused at
     /// `at` where it is outside the subset.
     fn lower_closure_own_type(&mut self, at: Node, own: TypeId) -> Step<Type> {
+        // A function with properties (`g.x = 1`) is O-84's refusal
+        // (`refused`, INT-053).
+        if self.has_function_properties(own) {
+            return Err(self.refuse_function_with_properties(at, own));
+        }
         match self.lower_type(own) {
-            // (A type with a property has no function type in the subset:
-            // `lower_type` gives none for it.)
             Ok(Some(lowered)) => Ok(lowered),
             Ok(_) => Err(self.refuse_type(at, own)),
             Err(exceeded) => {

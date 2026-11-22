@@ -1774,6 +1774,20 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Owner: INT-053 (D-350; INT-039 by D-280, INT-021 by D-227, INT-006 before) (the interfaces' runtime tests with every value that
   satisfies them), with a parity script that holds a function at such an
   interface.
+- Done by INT-053 (D-355): the interface's runtime test holds the
+  `Function` carrier of its call signature's function type where that is
+  assignable to the instance (`interfaces::function_satisfies`, as
+  upstream's `non_shape_interface_carriers`; a constructor of the global
+  scope's interface, `StringConstructor`, for the built-in), so a closure
+  read back from a `Record` of such an interface passes the test the back
+  end runs there (review round 1: `type mismatch: expected NumFn, got
+  function` before); parity
+  `499_function_held_at_a_call_signature_interface.ts`; a property of
+  such an interface's type is called through the interface's call
+  signature (`dispatch::interface_signature_call`; `h.f(2)` of an `f:
+  NumFn`, of one receiver or a union's). The operator rejects an
+  interface with a call signature plus fields in `submilli` mode (O-84,
+  row `function-expando`, PRF-001's rule).
 
 ## I-132 — An interface that extends `Iterable` is not iterable
 
@@ -2017,7 +2031,15 @@ fixes an entry removes it in the same change. IDs are never reused.
   the prelude's utility, as the lowering already writes `flat`'s declared
   result, `lowering::sweep_tests`).
 - Owner: INT-053 (D-350; INT-039 before) for `Function` (a function's own members), which decides
-  it with the `absent-globals` row. `FlatArray` is done (INT-036, D-291):
+  it with the `absent-globals` row.
+- Decided by INT-053 (D-355): the operator rejects the `Function` type
+  (O-18, row `no-function-type`), so the name stays STC0027 and a value
+  the checker narrows to it (`typeof x === "function"` of an `unknown`)
+  is refused as "the type `Function`", until PRF-003's rule (owner of
+  what remains). A function's own member, `length`, lowers: the
+  prelude's `Function#length`, read off any value of a type with a call
+  or a construct signature; `name`, `call`, `apply` and `bind` are the
+  pin's TS2339, the prelude declaring `length` only (O-112). `FlatArray` is done (INT-036, D-291):
   the name left `CHECKER_ONLY`, so a script names the prelude's utility;
   an application lowers as the type TypeScript evaluates it to, as the
   conditional type it defers over a type parameter, or, where both its
@@ -3862,6 +3884,12 @@ INT-030.
 - Owner: INT-053 (D-350; INT-039 before) (functions as objects, with I-131's interface of a
   call signature): the call through the intersection's one call
   signature, a view of a plain value.
+- Done by INT-053 (D-355): the callee viewed as its one function part
+  (`callees::view_function_part`, a `Cast` to the intersection's
+  refinement by the part, which the validator admits as a callee's
+  view), of a parameter, an alias's value, a property, an element and
+  under `!` (parity `496_intersection_callees.ts`). An intersection of
+  two function types (overloads) stays refused (INT-025).
 
 ## I-250 — A rest parameter of `Readonly<T>`, `Parameters<F>`, or of a type parameter whose instance is no array or tuple
 
@@ -3943,6 +3971,11 @@ INT-030.
   => R)` through the union signature, and `F & { tag?: 1 }` through its
   constraint).
 - Owner: INT-025 (the close of the full lowering).
+- Done by INT-053 (D-350 names it with I-249; D-355): the contract's
+  union of `F` and `F & { tag?: 1 }` is `F`, which the call views through
+  its bound at the call's signature (`callees::view_as_signature`), and
+  the property of a union of objects that holds both is called so in
+  each group (parity `496_intersection_callees.ts`).
 
 ## I-254 — A callee of a generic intersection whose constraint's one call signature is generic is refused
 
@@ -3960,6 +3993,10 @@ INT-030.
 - Owner: INT-053 (D-350; INT-039 before) (functions as objects, beside I-249): the view by a
   generic function type of the signature, called at the call's type
   arguments.
+- Done by INT-053 (D-355): `callees::intersection_callee_view` views
+  the callee by the generic function type of the constraint's one call
+  signature, called at the call's type arguments (parity
+  `496_intersection_callees.ts`).
 
 ## I-255 — A generic and a plain function reduced away where a reference narrows is refused
 
@@ -4175,8 +4212,9 @@ INT-030.
   `Object.prototype.toString` gives `"[object Undefined]"` (`const m = ({
   a: 1 }).toString; m()`, INT-052's review, round 2). A call through
   another object runs the built-in on that object (`o.f(0)` is `"["`,
-  `String(o).charAt(0)`), and `Function#call` (INT-053) gives it a
-  receiver.
+  `String(o).charAt(0)`), and `Function#call` gives it a receiver (the
+  prelude's `Function` declares no `call`, D-355; row
+  `runtime-evaluation`).
 - Ours: STC0025 "the method `<x>` read as a value", with a note naming the
   unbound method and the repair (D-353). Where the read's value is only
   tested (`typeof`, a condition, `!`, a comparison with `undefined`) it
@@ -4364,10 +4402,21 @@ INT-030.
   `builtin-method-as-field` (§12); the parity script waits for the
   issue's id (D-219): `tests/lowering/<n>_builtin_method_as_field.ts`
   with program (a) (`// result: 6o`) and its ledger entry.
-- Owner of the lowering's part: INT-053 (functions as objects: a function
-  value whose call passes the receiver it was read off, `closure_this`,
-  where the held callee may be a built-in method), with INT-024's run-time
-  test of a value's interface if the receiver must be told apart.
+- The same through an interface with a call signature (INT-053 lowers
+  such a field's call through the interface's call signature, where the
+  base refused it, review round 2): `interface AtFn { (i: number):
+  unknown } function t(x: { at: AtFn }): string { return String(x.at(1));
+  } function t2(x: string | { at: AtFn }): string { return
+  String(x.at(0)); }` with `const arr: { at: AtFn } = [5, 6]` and `t(arr)
+  + t2("ab") + t2(arr)`: JavaScript `"6a5"`; the back end `TypeError:
+  Cannot read property of null or undefined`, for `t` alone (the back
+  end's part) and `t2` alone (the lowering's part).
+- Owner of the lowering's part: INT-054 (D-356; INT-053 before): a
+  function value whose call passes the receiver it was read off, where
+  the held callee may be a built-in method, is the form INT-054 proposes
+  for JavaScript's unbound method (a call that takes `this` from the
+  call, I-266), with INT-024's run-time test of a value's interface if
+  the receiver must be told apart.
 
 ## I-272 — Upstream note: `Object.groupBy` orders its keys by name
 
@@ -4420,3 +4469,109 @@ INT-030.
   `tests/lowering/<n>_generic_static_method_packed.ts` with the second
   program (`// result: 2`) and its ledger entry `<issue>	result
   TypeError: type mismatch`.
+
+## I-274 — Upstream note: a function's `length` stops at an optional parameter, and a built-in's is its declaration's
+
+- Programs (found by INT-053, 2026-11-22, through upstream's back end at
+  `15a099b1`): `function opt(a: number, b?: number): number { return a;
+  }`, then `opt.length`; `const mixed = (a?: number, b: number = 1):
+  number => b`, then `mixed.length`; `parseInt.length`,
+  `Math.max.length`, `String.length`.
+- JavaScript: `2` and `1` (TypeScript erases `?`, so the function has
+  the parameter, and `length` counts those before the first defaulted or
+  rest one); ECMA-262's `2`, `2` and `1`.
+- The back end: `1` and `0`; `1`, `0` and `0`. Its argument metadata
+  records `x?` as `x = undefined` (`codegen/call_arguments.rs`
+  `typed_metadata`), and `Function#length` counts the parameters before
+  the first of either (`runtime/prelude/closure.rs` `length`); a host
+  function's `length` is its declaration's count. The tree writes `b?` as
+  an optional parameter with no default (`TypedParam { optional: true,
+  default: None }`) and `b = 1` with `DefaultValue::Undefined`, so the
+  two are apart in it.
+- Proposed fix (a runtime change): count a function's `length` up to its
+  first parameter with a default or a rest (`TypedParam::default`,
+  `rest`), not its first optional one; give each host function
+  ECMA-262's `length`.
+- Upstream issue: SUB-1829, which upstream's fixtures name for the
+  optional parameter (`tests/fixtures/function_length.ts`: "Submilli
+  stops at it (SUB-1829)") and for a native constructor's `length`
+  (`constructor_interface_members.ts`: "Native-constructor length
+  metadata itself is tracked separately in SUB-1829"; the `String`
+  check of script 500). That it also covers `parseInt` and `Math.max`,
+  which are no constructors, is unverified (this session has no Linear
+  access to read the issue): file them apart if it does not. Records: row
+  `function-length` (§12); parity `498_function_length_of_optional_parameters.ts`
+  and `500_built_in_function_length.ts`, in the ledger.
+
+## I-275 — Upstream note: a closure fails the test of a type parameter refined by an intersection whose object part has a test
+
+- Program (found by INT-053's review round 1's fixes, 2026-11-22, through
+  upstream's back end at `15a099b1`):
+
+  ```ts
+  function f<F extends (x: number) => number>(o: { m: F; a: 1 } | { m: F & { tag?: 1 }; b: 2 }): number { return o.m(9); }
+  function g<G extends ((x: number) => number) & { tag?: 1 }>(o: { g: G; a: 1 } | { g: G; b: 2 }): number { return o.g(4); }
+  function main(): number { const double = (x: number): number => x * 2; return g({ g: double, a: 1 }) + g({ g: double, b: 2 }); }
+  ```
+
+- JavaScript: `16`.
+- The back end: `TypeError: type mismatch: expected G & ((arg0: number)
+  => number) & { tag?: 1 }, got function`. The tree's runtime tests hold
+  `{ tag?: 1 }`'s structural test (from `f`'s field), and the back end
+  tests the dispatch's held callee of `G`'s refinement by its bound by
+  each part's test, the object part's on a closure, which no object test
+  admits; without `f` (no test of `{ tag?: 1 }` in the tree) it runs as
+  JavaScript. A plain intersection fails so too where the back end tests
+  it (review round 2): `type Part = { tag?: 1 }; type Tagged = ((x:
+  number) => number) & Part; function tests(x: Part | number): number {
+  return typeof x === "number" ? x : 1; }` and, in `main`, `tests({});
+  const r: Record<string, Tagged> = { d: (x: number): number => x * 2 };
+  const d = r.d; return d !== undefined ? d(5) : -1;`: JavaScript `10`,
+  the back end `TypeError: type mismatch: expected Tagged, got function`
+  (`10` without `tests`).
+- Proposed fix (a runtime change): test an intersection with a function
+  part as upstream's own hybrid (`assignable::hybrid_parts`): its function
+  part on the value, its object parts only on a callable shape, a closure
+  passing an object part of optional fields.
+- Upstream issue: to file (no Linear access in this session, D-219).
+  Records: row `closure-at-function-intersection` (§12); the tree-level
+  test `a_closure_at_a_bound_intersection_with_a_tested_object_part_lowers`
+  in `crates/submilli-tsc/tests/lowering_functions_as_objects.rs`. The
+  parity script (the program above, `// result: 16`) and its ledger entry
+  (`result`, failing with the `TypeError` above as `throws`) wait for the
+  issue's id.
+
+## I-276 — A wrong argument a suppression directive hides traps in a dispatch
+
+- Program (found by INT-053's review, round 1, 2026-11-22): `function
+  g(x: string | { charAt: (i: number) => string }): string { // @ts-ignore
+  return x.charAt("q"); }` called with `"ab"` and with `{ charAt: (i) =>
+  "o" + i }`; the same with the object's `charAt` of an interface with a
+  call signature (INT-053).
+- TypeScript: the error the directive hides (TS2345); JavaScript `"aoq"`.
+- Ours: the run stops with `cast failure`: the held `"q"` is passed to
+  `String#charAt`'s number parameter. The base has it (the dispatch of
+  INT-030).
+- Owner: PRF-002 (row `suppression-directives`, O-10: the directive is
+  ignored in `submilli` mode, so the error shows and nothing runs).
+
+## I-277 — A write of a function's `length` a suppression directive hides
+
+- Program (found by INT-053's rust review, rounds 1 and 2, 2026-11-22,
+  through upstream's back end at `15a099b1`): `function f(g: () =>
+  number): number { // @ts-ignore
+  g.length = 3; return 0; }`; the same of a `k: ((x: number) => number) &
+  { tag?: 1 }`, a `k: NumFn` (an interface with a call signature) or a
+  `k: string | ((x: number) => number)`.
+- TypeScript: TS2540 (`length` is read-only), which the directive hides;
+  JavaScript (a module is strict) throws `TypeError` at the write.
+- Ours: the tree writes the field by name (`AssignField`, as the base
+  does); the back end does not load the module of a plain function's
+  (`type mismatch: expected (ref $type), found (ref $type)`) and throws
+  `TypeError: Cannot set property 'length' of a built-in value` for the
+  others, JavaScript's result.
+- Owner: PRF-002 (row `suppression-directives`, O-10: the error shows in
+  `submilli` mode and nothing runs); the back end's load failure is
+  upstream's (D-190), its issue to file, once a program reaches the write
+  without a hidden error (none does: `length` is read-only).
+

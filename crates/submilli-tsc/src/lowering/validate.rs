@@ -2054,14 +2054,23 @@ impl<'t> Validator<'t> {
                 } else if place == Place::Callee {
                     // A callee's view through its bound (`callees`): the
                     // refinement of a type parameter's or a generic
-                    // intersection's own type, with no check.
+                    // intersection's own type, with no check; or of an
+                    // intersection by its function part (I-249).
                     let of_viewed = matches!(target_ty, Type::Refined { original, .. } if **original == viewed.ty);
+                    let as_function = views_part(&viewed.ty, target_ty)
+                        && matches!(target_ty.peel(), Type::Function { .. });
                     if check.is_some()
                         || !of_viewed
-                        || !is_generic_value(&viewed.ty)
+                        || !(is_generic_value(&viewed.ty) || as_function)
                         || *target_ty != expression.ty
                     {
                         return Err(invalid("a cast that is no callee's view"));
+                    }
+                    // A function part's view of a type parameter's value
+                    // viewed through its bound (`F extends T & { … }`,
+                    // INT-053): that value is the callee's view too.
+                    if matches!(viewed.kind, TypedExprKind::Cast { .. }) {
+                        value_place = Place::Callee;
                     }
                 } else if place != Place::Receiver {
                     return Err(invalid("a cast that is no receiver's view"));
@@ -3722,8 +3731,8 @@ impl<'t> Validator<'t> {
             {
                 Ok(())
             }
-            // A function holds no property by name: its members are
-            // `Function`'s (INT-053).
+            // A function holds no property by name: its member is
+            // `Function`'s `length`, read by its getter (INT-053, D-355).
             Type::Function { .. } => Err(invalid(
                 "a field read names no property of its receiver's type",
             )),
@@ -4101,16 +4110,23 @@ fn is_numeric_operator(op: BinOp) -> bool {
 }
 
 /// Whether a value of `ty` is a union each member of which is a function
-/// type or a generic value ([`is_generic_value`]; aliases' labels and a
-/// type parameter's refinement by its bound aside): a callee viewed as the
+/// type, a generic value ([`is_generic_value`]; aliases' labels and a
+/// type parameter's refinement by its bound aside) or an intersection of
+/// one function type and other parts (INT-053): a callee viewed as the
 /// function type of its call's union signature (`callees`'
 /// `view_as_signature`; a dispatch group's field of `F | G`, INT-050).
 /// (The lowering's own test, `callees`, is kept apart: the validator
 /// checks the tree on its own.)
 fn is_union_of_callables(ty: &Type) -> bool {
+    let has_function_part = |member: &Type| {
+        matches!(member.peel(), Type::Intersection(parts)
+            if parts.iter().filter(|part| matches!(part.peel(), Type::Function { .. })).count() == 1)
+    };
     matches!(ty.peel(), Type::Union(members)
     if members.iter().all(|member| {
-        matches!(member.peel(), Type::Function { .. }) || is_generic_value(member)
+        matches!(member.peel(), Type::Function { .. })
+            || is_generic_value(member)
+            || has_function_part(member)
     }))
 }
 

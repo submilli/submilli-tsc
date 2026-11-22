@@ -790,7 +790,7 @@ fn every_expression_has_the_type_the_checker_gave_it() {
 /// One program per refusal guard, each of which type checks: the source,
 /// the refused construct's text and its phrase (an empty needle: the
 /// program lowers).
-const GUARDS: [(&str, &str, &str); 56] = [
+const GUARDS: [(&str, &str, &str); 57] = [
     // An inferred return type of a generic function type, or that holds
     // one inside it, lowers (INT-038, INT-049).
     (
@@ -946,11 +946,18 @@ const GUARDS: [(&str, &str, &str); 56] = [
     // value.
     ("function f(): number {\n  return NaN;\n}\n", "", ""),
     ("const m = Math;\n", "Math", "the reference to `Math`"),
+    // A function's `length` is the prelude's `Function`'s (INT-053).
     (
         "function f(): number {\n  return 1;\n}\nfunction g(): number {\n  return f.length;\n}\n",
-        "f.length",
-        // `Function`'s members (INT-053).
-        "the member `f.length` of a function",
+        "",
+        "",
+    ),
+    // A member no type declares, read off a function under a suppression
+    // directive (TS2339): no field of a function's.
+    (
+        "function f(): number {\n  return 1;\n}\nfunction g(): number {\n  // @ts-ignore\n  return f.size;\n}\n",
+        "f.size",
+        "the member `f.size` of a function",
     ),
     (
         "function f(a: number): number;\nfunction f(a: number): number {\n  return a;\n}\n",
@@ -1194,7 +1201,8 @@ fn an_import_that_binds_nothing_imports_its_package() {
 #[test]
 fn a_function_whose_own_type_is_outside_the_subset_is_one_error_at_its_name() {
     // An expando: the signature's types lower, the function's own type
-    // does not; its reads and calls are no new error. (A `void` parameter,
+    // has a property, which O-84 rejects (INT-053, the repair in the
+    // note); its reads and calls are no new error. (A `void` parameter,
     // which a call may leave out, lowers since INT-037:
     // `tests/lowering_parameters.rs`.)
     let source = "function k(): number {\n  return 1;\n}\nk.x = 1;\nfunction main(): number {\n  const a = k();\n  return k();\n}\n";
@@ -1205,7 +1213,17 @@ fn a_function_whose_own_type_is_outside_the_subset_is_one_error_at_its_name() {
     assert!(
         diagnostics[0]
             .message
-            .contains("the type `{ (): number; x: number; }`")
+            .contains("cannot lower a function with properties"),
+        "{diagnostics:#?}"
+    );
+    assert!(
+        diagnostics[0].help.iter().any(|help| help.contains("O-84"))
+            && diagnostics[0]
+                .notes
+                .iter()
+                .any(|(_, note)| note.contains("`x` is written")
+                    && note.contains("a binding of its own")),
+        "{diagnostics:#?}"
     );
 }
 

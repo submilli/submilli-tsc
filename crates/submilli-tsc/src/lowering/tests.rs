@@ -6806,7 +6806,8 @@ fn an_element_steps_key_is_the_key_its_index_reads() {
 
 #[test]
 fn a_field_of_a_function_and_a_refinement_to_what_the_receiver_does_not_hold_are_found() {
-    // A function holds no property by name (`Function`'s, INT-053), even
+    // A function holds no property by name (its `length` is `Function`'s
+    // getter, INT-053), even
     // one some interface reads as a field (INT-030, review round 4).
     let field_of_function = |t: &mut TypedAst| {
         let receiver = expr(
@@ -8797,6 +8798,117 @@ fn a_callee_is_viewed_through_its_bound_or_as_its_unions_signature() {
         }),
         "a cast that is no receiver's view"
     );
+    // An intersection of a function type and an object type viewed as its
+    // function part (I-249, INT-053), with no check, of its target's
+    // type; not as a function type it does not hold, nor its object part.
+    let tag = || Type::Object {
+        fields: std::collections::BTreeMap::from([(
+            "tag".to_string(),
+            submilli_front_end::ObjectField {
+                ty: Type::Number,
+                optional: true,
+                readonly: false,
+                method: false,
+            },
+        )]),
+        index: None,
+        more_indexes: Vec::new(),
+    };
+    let tagged = || Type::Intersection(vec![unary_function(Type::Number), tag()]);
+    let part = |ty: Type| Type::Refined {
+        original: Box::new(tagged()),
+        ty: Box::new(ty),
+    };
+    assert_eq!(
+        defect_of(|t| {
+            let value = parameter_of(t, tagged());
+            let viewed = cast(
+                t,
+                value,
+                part(unary_function(Type::Number)),
+                None,
+                part(unary_function(Type::Number)),
+            );
+            called(t, viewed)
+        }),
+        "valid"
+    );
+    // A type parameter's value viewed through its bound, an intersection
+    // with a function part, then as that part (INT-053's review): the
+    // inner view is a callee's view too, held to its rules.
+    let bound_tagged = || Type::Refined {
+        original: Box::new(Type::TypeVar("T".to_string())),
+        ty: Box::new(tagged()),
+    };
+    let of_bound = || Type::Refined {
+        original: Box::new(bound_tagged()),
+        ty: Box::new(unary_function(Type::Number)),
+    };
+    assert_eq!(
+        defect_of(|t| {
+            let value = generic_value(t);
+            let bound = cast(t, value, bound_tagged(), None, bound_tagged());
+            let viewed = cast(t, bound, of_bound(), None, of_bound());
+            called(t, viewed)
+        }),
+        "valid"
+    );
+    for (inner_target, inner_check) in [
+        (bound_tagged(), Some(Box::new(Type::Number))),
+        (
+            Type::Refined {
+                original: Box::new(unary_function(Type::String)),
+                ty: Box::new(tagged()),
+            },
+            None,
+        ),
+    ] {
+        assert_eq!(
+            defect_of(|t| {
+                let value = generic_value(t);
+                let bound = cast(t, value, inner_target.clone(), inner_check, bound_tagged());
+                let viewed = cast(t, bound, of_bound(), None, of_bound());
+                called(t, viewed)
+            }),
+            "a cast that is no callee's view"
+        );
+    }
+    // A union with such a member is a union callee (INT-053's review).
+    assert_eq!(
+        defect_of(|t| {
+            let value = parameter_of(t, Type::union(vec![tagged(), unary_function(Type::String)]));
+            let viewed = cast(t, value, signature(), None, signature());
+            called(t, viewed)
+        }),
+        "valid"
+    );
+    for (target, check, ty) in [
+        (
+            part(unary_function(Type::Number)),
+            Some(Box::new(Type::Number)),
+            part(unary_function(Type::Number)),
+        ),
+        (
+            part(unary_function(Type::String)),
+            None,
+            part(unary_function(Type::String)),
+        ),
+        (part(tag()), None, part(tag())),
+        (
+            part(unary_function(Type::Number)),
+            None,
+            unary_function(Type::Number),
+        ),
+    ] {
+        assert_eq!(
+            defect_of(|t| {
+                let value = parameter_of(t, tagged());
+                let viewed = cast(t, value, target, check, ty);
+                called(t, viewed)
+            }),
+            "a cast that is no callee's view"
+        );
+    }
 }
 
 #[test]

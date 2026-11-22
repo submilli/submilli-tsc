@@ -1102,6 +1102,10 @@ impl Lowerer<'_, '_> {
         }
         self.refuse_documented(declaration)?;
         match self.refused_function_types.get(&symbol).copied() {
+            // A function with properties (O-84, `refused`).
+            Some(OwnType::Outside(own)) if self.has_function_properties(own) => {
+                return Err(self.refuse_function_with_properties(name, own));
+            }
             Some(OwnType::Outside(own)) => return Err(self.refuse_type(name, own)),
             None => {}
         }
@@ -2122,17 +2126,49 @@ impl Lowerer<'_, '_> {
     /// [`refuse`](Self::refuse) with a `note`, at the construct, of the facts
     /// behind it.
     pub(super) fn refuse_with_note(&mut self, node: Node, construct: &str, note: String) -> Stop {
+        self.refuse_noted(node, construct, None, (None, note))
+    }
+
+    /// [`refuse`](Self::refuse) with a `note` at `note_at` (the
+    /// construct's span where none), and `help` in the place of the
+    /// lowering's own where one is given.
+    fn refuse_noted(
+        &mut self,
+        node: Node,
+        construct: &str,
+        help: Option<String>,
+        (note_at, note): (Option<Span>, String),
+    ) -> Stop {
         if let Some(stop) = self.covered_stop(node) {
             return stop;
         }
         match super::not_lowered(self.files, self.root, node, construct, self.checked()) {
             Ok(mut diagnostic) => {
-                diagnostic.notes.push((diagnostic.span, note));
+                if let Some(help) = help {
+                    diagnostic.help = vec![help];
+                }
+                diagnostic
+                    .notes
+                    .push((note_at.unwrap_or(diagnostic.span), note));
                 self.refusals.push(diagnostic);
                 Stop::Refused
             }
             Err(failure) => Stop::Failed(failure),
         }
+    }
+
+    /// The STC0025 error of a construct the operator rejects in `submilli`
+    /// mode (an O-row whose rule is not built yet) at `node`, with the
+    /// row's `help` in the place of the lowering's own, and a `note` at
+    /// `note_at` (the place that makes the construct, its repair).
+    pub(super) fn refuse_rejected(
+        &mut self,
+        node: Node,
+        construct: &str,
+        help: String,
+        (note_at, note): (Span, String),
+    ) -> Stop {
+        self.refuse_noted(node, construct, Some(help), (Some(note_at), note))
     }
 
     /// [`refuse`](Self::refuse) naming `node`'s syntax kind.

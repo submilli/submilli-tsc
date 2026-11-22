@@ -1651,9 +1651,10 @@ fn a_member_is_read_by_name_only_of_a_value_that_holds_it_by_name() {
     // The plain read and a dispatch's group ask one question
     // (`reads_by_name`, INT-030, review round 4): an object type's, the
     // script's interface's, an intersection's object part's property is
-    // read by name; a function's (`Function`'s, INT-053), a class
-    // instance's of the global scope (INT-024) and a brand's (row
-    // `intersections`, O-50) is refused, named for its owner.
+    // read by name; a function's is the prelude's `Function`'s (INT-053),
+    // read by its getter; a class instance's of the global scope (INT-024)
+    // and a brand's (row `intersections`, O-50) is refused, named for its
+    // owner.
     let typed_ast = lowered(
         "function f(x: string[] & { extra: number }): number { return x.extra; }\n\
          function main(): number { return 0; }",
@@ -1662,11 +1663,22 @@ fn a_member_is_read_by_name_only_of_a_value_that_holds_it_by_name() {
         &e.kind,
         TypedExprKind::FieldAccess { name, .. } if name.name == "extra"
     )));
+    for source in [
+        "function f(x: () => number): number { return x.length; }\nfunction main(): number { return 0; }",
+        // A union that holds a function: each group reads its own.
+        "function f(x: string | (() => number)): number { return x.length; }\nfunction main(): number { return f(\"abc\"); }",
+    ] {
+        let typed_ast = lowered(source);
+        assert!(
+            expressions(&typed_ast).iter().any(|e| matches!(
+                &e.kind,
+                TypedExprKind::InterfacePropertyAccess { iface, name, .. }
+                    if *iface == submilli_front_end::mangle::prelude("Function") && name.name == "length"
+            )),
+            "{source}"
+        );
+    }
     for (source, construct) in [
-        (
-            "function f(x: () => number): number { return x.length; }\nfunction main(): number { return 0; }",
-            "the member `x.length` of a function",
-        ),
         (
             "function g(e: Error): string { return e.message; }\nfunction main(): number { return 0; }",
             "the member `e.message` of an instance of a class",
@@ -1676,10 +1688,6 @@ fn a_member_is_read_by_name_only_of_a_value_that_holds_it_by_name() {
             "the member `b.__brand` of a branded primitive's brand",
         ),
         // A union that holds such a value: no group reads it by name.
-        (
-            "function f(x: string | (() => number)): number { return x.length; }\nfunction main(): number { return f(\"abc\"); }",
-            "the member `x.length` of a union of types",
-        ),
         (
             "function r(o: Error | { message: string }): string { return o.message; }\nfunction main(): number { return 0; }",
             "the member `o.message` of a union of types",

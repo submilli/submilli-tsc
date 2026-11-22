@@ -692,7 +692,9 @@ impl<'l> Lowerer<'l, '_> {
             // object type's, the script's interface's), read as the plain
             // read reads it (`reads_by_name`); a type parameter's values
             // are its bound's. A function's or a class instance's member
-            // is no field (INT-053, INT-024).
+            // is no field: a function's `length` is `Function`'s getter
+            // (INT-053, D-355), its other members the pin's TS2339; a
+            // class instance's is INT-024's.
             (None, _) if tag == Tag::Object => {
                 let holder = if self
                     .checker
@@ -1201,6 +1203,17 @@ impl<'l> Lowerer<'l, '_> {
                         (callee_read, callee_ty, reached),
                         signature,
                     )?;
+                    // A value of an interface with a call signature (a
+                    // function held at it, INT-053): through that.
+                    if let Some(call) = self.interface_signature_call(
+                        node,
+                        callee_read,
+                        &callee_ty,
+                        signature,
+                        None,
+                    )? {
+                        return Ok(call);
+                    }
                     let kind =
                         self.closure_call(node, callee_read, &callee_ty, &name.name, None)?;
                     let ty = self.recorded_type(node)?;
@@ -1308,6 +1321,17 @@ impl<'l> Lowerer<'l, '_> {
                         (callee, field_ty, reached),
                         signature,
                     )?;
+                    // A value of an interface with a call signature (a
+                    // function held at it, INT-053): through the group's.
+                    if let Some(call) = lowerer.interface_signature_call(
+                        node,
+                        callee,
+                        &callee_ty,
+                        signature,
+                        Some(&held),
+                    )? {
+                        return Ok(call);
+                    }
                     let Type::Function { generics, ret, .. } = callee_ty.peel() else {
                         return Err(lowerer.refuse_property_call(node, &name.name));
                     };
@@ -1649,10 +1673,80 @@ impl<'l> Lowerer<'l, '_> {
         self.lower_type_at(result, node)
     }
 
+    /// The call `node` of `callee`, a property's value of the lowered type
+    /// `callee_ty`, through `signature` where that is a call signature an
+    /// interface declares and the value is no function type (`h.f(2)` of
+    /// an `f: NumFn`, a function held at the interface, INT-053): the
+    /// `MethodCall` of the interface's call signature on the value, as a
+    /// value of the interface itself is called (`calls`); the arguments
+    /// bound to its parameters (`held`: their temporaries in a dispatch),
+    /// with its type: the call's, or in a dispatch the group's signature's
+    /// result. `None` for any other.
+    fn interface_signature_call(
+        &mut self,
+        node: Node,
+        callee: ExprId,
+        callee_ty: &Type,
+        signature: Option<SignatureId>,
+        held: Option<&[Temporary]>,
+    ) -> Step<Option<(TypedExprKind, Type)>> {
+        let ast = self.ast;
+        let Some(signature) = signature else {
+            return Ok(None);
+        };
+        let declaration = self.checker.sig(signature).declaration;
+        if matches!(callee_ty.peel(), Type::Function { .. })
+            || declaration.is_nil()
+            || declaration.kind(ast) != crate::prelude::SyntaxKind::CallSignature
+        {
+            return Ok(None);
+        }
+        let Some(InterfaceMember {
+            owner,
+            kind: MemberKind::Method(key @ submilli_front_end::MemberKey::Call, sig),
+        }) = self.declared_member(declaration)
+        else {
+            return Ok(None);
+        };
+        let method = Method {
+            owner,
+            key,
+            sig,
+            at: self.callee_of(node),
+        };
+        let facts = self.parameter_facts(&sig.params);
+        let held = held.map(|temps| HeldArguments { temps, signature });
+        let args = self.bind_arguments(
+            node,
+            &sig.params,
+            &facts,
+            held.as_ref(),
+            GenericDefaults::Refused,
+        )?;
+        let type_args = self.method_type_arguments(node, &method, Some(signature))?;
+        let ty = match held {
+            Some(_) => {
+                let ret = self.checker.get_return_type_of_signature(signature);
+                self.lower_type_at(ret, node)?
+            }
+            None => self.recorded_type(node)?,
+        };
+        let call = self.method_call(
+            node,
+            &method,
+            Some(signature),
+            callee,
+            args,
+            &facts,
+            (type_args, ty.clone()),
+        )?;
+        Ok(Some((call, ty)))
+    }
+
     /// The refusal of the call `node` of the property `name`, whose type
-    /// is no function type: an interface's with a call signature (a
-    /// function held at an interface, INT-053, I-131; a union of function
-    /// types is called through its signature, `callees`).
+    /// is no function type and no interface's with a call signature (a
+    /// union of function types is called through its signature,
+    /// `callees`; an interface's through its call signature, INT-053).
     fn refuse_property_call(&mut self, node: Node, name: &str) -> super::script::Stop {
         let construct = format!(
             "a call of the property `{name}` of type `{}`",

@@ -1697,7 +1697,8 @@ fn an_overloaded_function_registers_its_implementation_as_before() {
     // The implementation after an overload's signatures is the symbol's
     // registration (review round 3): one whose parameter a call may leave
     // out is a function of the tree since INT-037, and one whose own type
-    // has a property is refused for it and is none, as before INT-026;
+    // has a property is refused for it (O-84, INT-053) and is none, as
+    // before INT-026;
     // only a second implementation (TS2393) registers nothing.
     let source = "function g(x: number): number;\nfunction g(x: void): number;\nfunction g(x: void | number): number {\n  return 1;\n}\nfunction main(): number {\n  return 0;\n}\n";
     let checked = check_script(source, FILE).unwrap();
@@ -1720,7 +1721,7 @@ fn an_overloaded_function_registers_its_implementation_as_before() {
     assert!(
         checked.diagnostics.iter().any(|diagnostic| diagnostic
             .message
-            .starts_with("this compiler cannot lower the type `")),
+            .starts_with("this compiler cannot lower a function with properties")),
         "{:#?}",
         checked.diagnostics
     );

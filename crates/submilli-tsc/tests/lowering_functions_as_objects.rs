@@ -1,0 +1,868 @@
+//! Functions as objects, through the API (INT-053, D-355): a value of an
+//! intersection of one function type and object types called through its
+//! function part (I-249), a generic intersection through its constraint's
+//! generic call signature at the call's type arguments (I-254), a union
+//! the contract reduces to a type parameter through its bound (I-253); a
+//! function's `length`, the prelude's `Function`'s; and a function with
+//! properties, which the operator rejects (O-84), refused with its repair.
+//! The parity crate runs such trees through upstream's back end
+//! (`submilli-tsc-contract-parity/tests/lowering/496_*.ts` to `500_*.ts`);
+//! these tests hold the tree's form.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+
+mod common;
+
+use std::fmt::Write as _;
+
+use common::typecheck_to_typed_ast;
+use submilli_front_end::typed_ast::{TypedExpr, TypedExprKind};
+use submilli_front_end::{Diagnostic, ExprId, FileId, Type, TypedAst, mangle};
+
+const FILE: FileId = FileId(4);
+
+/// The typed AST of `source`, which must lower.
+fn lowered(source: &str) -> TypedAst {
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    assert!(diagnostics.is_empty(), "{source}\n{diagnostics:#?}");
+    typed_ast
+}
+
+fn not_lowered(construct: &str) -> String {
+    format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
+}
+
+/// One diagnostic as a test reads it: the source text it is at, its
+/// message, and the texts of its notes.
+#[derive(Debug, PartialEq)]
+struct Located {
+    at: String,
+    message: String,
+    notes: Vec<String>,
+}
+
+fn located(source: &str) -> Vec<Located> {
+    let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    diagnostics
+        .iter()
+        .map(|diagnostic| at_text(source, diagnostic))
+        .collect()
+}
+
+fn at_text(source: &str, diagnostic: &Diagnostic) -> Located {
+    let text = |start: u32, end: u32| {
+        source[usize::try_from(start).unwrap()..usize::try_from(end).unwrap()].to_string()
+    };
+    Located {
+        at: text(diagnostic.span.start, diagnostic.span.end),
+        message: diagnostic.message.clone(),
+        notes: diagnostic
+            .notes
+            .iter()
+            .map(|(_, note)| note.clone())
+            .collect(),
+    }
+}
+
+fn expressions(typed_ast: &TypedAst) -> Vec<&TypedExpr> {
+    (0..typed_ast.exprs_len())
+        .map(|index| ExprId(u32::try_from(index).unwrap()))
+        .map(|id| typed_ast.try_expr(id).unwrap())
+        .collect()
+}
+
+fn expr(typed_ast: &TypedAst, id: ExprId) -> &TypedExpr {
+    typed_ast.try_expr(id).unwrap()
+}
+
+/// The callees of the tree's `CallClosure`s, each with the call's type
+/// arguments.
+fn closure_callees(typed_ast: &TypedAst) -> Vec<(&TypedExpr, &[Type])> {
+    expressions(typed_ast)
+        .into_iter()
+        .filter_map(|e| match &e.kind {
+            TypedExprKind::CallClosure {
+                callee, type_args, ..
+            } => Some((expr(typed_ast, *callee), type_args.as_slice())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The view of a callee through a part of its type: a `Cast` with no
+/// check to the refinement of the value's own type, `Some((original,
+/// viewed))`.
+fn view<'t>(typed_ast: &'t TypedAst, callee: &'t TypedExpr) -> Option<(&'t Type, &'t Type)> {
+    let TypedExprKind::Cast {
+        value,
+        target_ty: Type::Refined { original, ty },
+        check: None,
+    } = &callee.kind
+    else {
+        return None;
+    };
+    (**original == expr(typed_ast, *value).ty && callee.ty == callee_type(callee))
+        .then_some((&**original, &**ty))
+}
+
+fn callee_type(callee: &TypedExpr) -> Type {
+    match &callee.kind {
+        TypedExprKind::Cast { target_ty, .. } => target_ty.clone(),
+        _ => callee.ty.clone(),
+    }
+}
+
+fn number_function() -> Type {
+    Type::Function {
+        generics: submilli_front_end::GenericParameters::default(),
+        params: vec![Type::Number],
+        optional: 0,
+        ret: Box::new(Type::Number),
+        predicate: None,
+        has_rest: false,
+    }
+}
+
+// ---------------------------------------------------------------------
+// Intersections of a function type and object types (I-249, I-253, I-254)
+// ---------------------------------------------------------------------
+
+#[test]
+fn an_intersections_function_part_is_called_through_its_view() {
+    // I-249: a parameter, an alias's value, a property, in parentheses,
+    // under `!`, an element; each the `CallClosure` of the value viewed as
+    // its function part, a level above it.
+    for (source, calls) in [
+        (
+            "function f(k: ((x: number) => number) & { tag?: 1 }): number { return k(1); }",
+            1,
+        ),
+        (
+            "type Tagged = ((x: number) => number) & { tag?: string };\nfunction f(k: Tagged): number { return k(1) + (k)(2); }",
+            2,
+        ),
+        (
+            "type Tagged = ((x: number) => number) & { tag?: string };\ninterface H { k: Tagged }\nfunction f(h: H): number { return h.k(1); }",
+            1,
+        ),
+        (
+            "type Tagged = ((x: number) => number) & { tag?: string };\nfunction f(k: Tagged | undefined, xs: Tagged[]): number { return k!(1) + xs[0]!(2); }",
+            2,
+        ),
+        // The object part first.
+        (
+            "function f(k: { tag?: 1 } & ((x: number) => number)): number { return k(1); }",
+            1,
+        ),
+    ] {
+        let typed_ast = lowered(&format!(
+            "{source}\nfunction main(): number {{ return 0; }}"
+        ));
+        let callees = closure_callees(&typed_ast);
+        assert_eq!(callees.len(), calls, "{source}");
+        for (callee, type_args) in callees {
+            let (original, viewed) =
+                view(&typed_ast, callee).unwrap_or_else(|| panic!("{source}: {callee:#?}"));
+            assert!(
+                matches!(original.peel(), Type::Intersection(parts) if parts.contains(viewed))
+                    || matches!(original, Type::Alias { .. }),
+                "{source}: {original:?}"
+            );
+            assert_eq!(*viewed, number_function(), "{source}");
+            assert!(type_args.is_empty(), "{source}");
+        }
+    }
+}
+
+#[test]
+fn an_intersection_of_two_function_types_is_refused() {
+    // Overloads: the view takes one function part only; the call is refused
+    // as before (INT-025), bare and where a suppression directive hides an
+    // argument's error, and covered by an unrelated error's program too.
+    let callee = "((x: number) => number) & ((x: string) => string)";
+    for source in [
+        format!("function f(k: {callee}): number {{ return k(1); }}"),
+        format!("function f(k: {callee}): number {{\n  // @ts-ignore\n  return k(true);\n}}"),
+    ] {
+        let found = located(&format!(
+            "{source}\nfunction main(): number {{ return 0; }}"
+        ));
+        assert_eq!(found.len(), 1, "{source}\n{found:#?}");
+        assert!(
+            found[0].message.starts_with(
+                &not_lowered("a call of a value of type `")
+                    .replace(" to the runtime's typed AST yet", "")
+            ),
+            "{source}\n{found:#?}"
+        );
+        assert!(found[0].at.starts_with("k("), "{found:#?}");
+    }
+}
+
+#[test]
+fn an_intersection_with_an_interfaces_call_signature_is_called_by_the_one_it_resolved_to() {
+    // Overloads too, which the call takes by its arguments: `k("a")` is
+    // the interface's call signature, called on the value as a value of
+    // the interface is; `k(1)` the function type's, which is no
+    // declaration of an interface, so its call is refused where the
+    // callee has more than one signature (INT-025).
+    let source = "interface StrFn { (s: string): string }\nfunction f(k: ((x: number) => number) & StrFn): string { return k(\"a\"); }\nfunction main(): number { return 0; }";
+    let typed_ast = lowered(source);
+    assert_eq!(call_signature_calls(&typed_ast), ["local k"]);
+    assert!(closure_callees(&typed_ast).is_empty());
+    let source = "interface StrFn { (s: string): string }\nfunction f(k: ((x: number) => number) & StrFn): number { return k(1); }\nfunction main(): number { return 0; }";
+    let found = located(source);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(
+        found[0].message.contains("a call of a value of type `"),
+        "{found:#?}"
+    );
+}
+
+#[test]
+fn a_call_under_a_suppression_directive_or_beside_an_error_is_viewed_as_without() {
+    // An argument's error the directive hides: the call is still of the
+    // function part, no internal failure.
+    let source = "type T = ((x: number) => number) & { tag?: 1 };\nfunction f(k: T): number {\n  // @ts-ignore\n  return k(\"a\");\n}\nfunction main(): number { return 0; }";
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+    assert!(
+        closure_callees(&typed_ast)
+            .iter()
+            .any(|(callee, _)| view(&typed_ast, callee).is_some())
+    );
+    // A property of an interface with a call signature, so.
+    let source = "interface NumFn { (x: number): number }\ninterface H { f: NumFn }\nfunction g(h: H): number {\n  // @ts-ignore\n  return h.f(\"a\");\n}\nfunction main(): number { return 0; }";
+    let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+    // An unrelated error: the checker's alone.
+    let source = "const bad: number = \"s\";\nfunction f(k: ((x: number) => number) & { tag?: 1 }): number { return k(1); }\ninterface NumFn { (x: number): number }\nfunction g(h: { f: NumFn }): number { return h.f(2); }\nfunction main(): number { return 0; }";
+    let found = located(source);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(found[0].message.contains("not assignable"), "{found:#?}");
+}
+
+#[test]
+fn a_generic_intersections_generic_signature_is_called_at_the_calls_type_arguments() {
+    // I-254: the constraint's one call signature is generic; the view is
+    // its generic function type, called at the call's type arguments.
+    let source = "function k<F extends (<U>(x: U) => U) & { tag?: 1 }>(g: F & {}): string { return g(\"a\"); }\nfunction main(): number { return 0; }";
+    let typed_ast = lowered(source);
+    let callees = closure_callees(&typed_ast);
+    assert_eq!(callees.len(), 1);
+    let (callee, type_args) = callees[0];
+    let (_, viewed) = view(&typed_ast, callee).expect("a view");
+    assert!(
+        matches!(viewed.peel(), Type::Function { generics, .. } if generics.names.len() == 1),
+        "{viewed:?}"
+    );
+    assert_eq!(type_args, [Type::StringLiteral("a".to_string())]);
+    // The generic constraint alone, as before (INT-049).
+    lowered(
+        "function k<F extends (<U>(x: U) => U) | undefined>(g: F): number { return g!(3); }\nfunction main(): number { return 0; }",
+    );
+}
+
+#[test]
+fn a_union_the_contract_reduces_to_a_type_parameter_is_called_through_its_bound() {
+    // I-253: `F | (F & { tag?: 1 })` is `F` in the contract; its call is
+    // through the call's signature, viewed through `F`'s bound.
+    let source = "function h<F extends (x: number) => number>(g: F | (F & { tag?: 1 })): number { return g(1); }\nfunction main(): number { return 0; }";
+    let typed_ast = lowered(source);
+    let callees = closure_callees(&typed_ast);
+    assert_eq!(callees.len(), 1);
+    let (original, viewed) = view(&typed_ast, callees[0].0).expect("a view");
+    assert_eq!(*original, Type::TypeVar("F".to_string()));
+    assert_eq!(*viewed, number_function());
+    // A property of a union of objects that holds both.
+    lowered(
+        "function f<F extends (x: number) => number>(o: { m: F; a: 1 } | { m: F & { tag?: 1 }; b: 2 }): number { return o.m(1); }\nfunction main(): number { return 0; }",
+    );
+}
+
+#[test]
+fn a_value_viewed_through_its_bound_is_called_by_what_the_bound_is() {
+    // A type parameter bounded by an intersection with a function part, or
+    // by an interface with a call signature (a constructor of the global
+    // scope, a generic one), its value viewed through the bound first: by
+    // name, in parentheses, under `!`, as a property, in a union's groups,
+    // a dispatch group's held callee, under a suppression directive. Each
+    // lowers (no internal failure: review round 1).
+    for source in [
+        "type Tagged = ((x: number) => number) & { tag?: string };\nfunction call<F extends Tagged>(g: F): number { return g(9) + (g)(1) + g!(2); }",
+        "function call<F extends ((x: number) => number) & { tag?: 1 }>(o: { g: F }): number { return o.g(9); }",
+        "function call<F extends ((x: number) => number) & { tag?: 1 }>(o: { g: F; a: 1 } | { g: F; b: 2 }): number { return o.g(9); }",
+        "type Tagged = ((x: number) => number) & { tag?: string };\nfunction call<F extends Tagged>(g: F): number {\n  // @ts-ignore\n  return g(\"x\");\n}",
+        "interface NumFn { (x: number): number }\nfunction f<T extends NumFn>(o: { f: T }): number { return o.f(5); }",
+        "interface NumFn { (x: number): string }\nfunction g<F extends NumFn>(x: string | { charAt: F }): string { return x.charAt(1); }",
+        "function g<F extends StringConstructor>(h: { f: F }): string { return h.f(12); }",
+        "interface Id { <T>(x: T): T }\nfunction g<F extends Id>(h: { f: F }): number { return h.f(3); }",
+        "interface NumFn { (x: number): number }\nfunction f<T extends NumFn>(o: { f: T }): number {\n  // @ts-ignore\n  return o.f(\"a\");\n}",
+    ] {
+        lowered(&format!(
+            "{source}\nfunction main(): number {{ return 0; }}"
+        ));
+    }
+    // Beside an unrelated error: the checker's alone.
+    let found = located(
+        "const bad: number = \"s\";\ninterface NumFn { (x: number): number }\nfunction f<T extends NumFn>(o: { f: T }): number { return o.f(5); }\nfunction main(): number { return 0; }",
+    );
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(found[0].message.contains("not assignable"), "{found:#?}");
+}
+
+#[test]
+fn a_union_of_intersections_with_function_parts_is_called_through_its_signature() {
+    // Each member an intersection of one function type and an object
+    // type, or a function type beside one (a property of a union's
+    // objects).
+    for k in [
+        "(x: number) => number",
+        "((x: number) => number) & { b?: 1 }",
+    ] {
+        let source = format!(
+            "type A = {{ k: ((x: number) => number) & {{ a?: 1 }}; a: 1 }};\ntype B = {{ k: {k}; b: 2 }};\nfunction f(o: A | B): number {{ return o.k(3); }}\nfunction main(): number {{ return 0; }}"
+        );
+        let typed_ast = lowered(&source);
+        assert!(!closure_callees(&typed_ast).is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn an_interface_with_a_call_signature_a_function_satisfies_has_the_function_carrier() {
+    // I-131: the runtime test of an interface whose call signature's
+    // function type is assignable to it holds the `Function` carrier of
+    // that type, so a closure passes it (upstream's
+    // `non_shape_interface_carriers`); one with a member a function lacks
+    // has none (only a hybrid has it); a constructor of the global scope
+    // has it for the built-in.
+    let tests = |source: &str| {
+        let typed_ast = lowered(&format!(
+            "{source}\nfunction main(): number {{ return 0; }}"
+        ));
+        typed_ast
+            .runtime_type_tests
+            .iter()
+            .filter_map(|(ty, test)| match (ty, test) {
+                (
+                    Type::InterfaceRef { name, .. },
+                    submilli_front_end::FieldNarrowingTest::Interface(test),
+                ) => Some((
+                    name.clone(),
+                    test.non_shape_carriers.iter().any(|carrier| {
+                        matches!(carrier, submilli_front_end::InterfaceCarrier::Function(_))
+                    }),
+                )),
+                _ => None,
+            })
+            .collect::<Vec<(String, bool)>>()
+    };
+    for (source, name, carried) in [
+        (
+            "interface NumFn { (x: number): number }\nfunction f(r: Record<string, NumFn>): number { return r.a!(1); }",
+            "NumFn",
+            true,
+        ),
+        (
+            "interface WithLen { (x: number): number; readonly length: number }\nfunction f(r: Record<string, WithLen>): number { return r.a!(1); }",
+            "WithLen",
+            true,
+        ),
+        (
+            "interface Opt { (x: number): number; tag?: string }\nfunction f(r: Record<string, Opt>): number { return r.a!(1); }",
+            "Opt",
+            true,
+        ),
+        (
+            "interface Counter { (): number; count: number }\nfunction f(r: Record<string, Counter>): number { return r.a!(); }",
+            "Counter",
+            false,
+        ),
+        (
+            "function f(r: Record<string, StringConstructor>): string { return r.a!(1); }",
+            "StringConstructor",
+            true,
+        ),
+    ] {
+        let found = tests(source);
+        assert!(
+            found.contains(&(name.to_string(), carried)),
+            "{source}\n{found:?}"
+        );
+    }
+}
+
+#[test]
+fn a_dispatch_groups_interface_call_holds_its_arguments() {
+    // The object group of `x.charAt(n(1))` of a `string | { charAt: NumFn
+    // }` calls the held callee through `NumFn`'s call signature with the
+    // held argument, evaluated once before the dispatch, as the string
+    // group's `String#charAt` takes it.
+    let source = "interface NumFn { (x: number): string }\nlet log = \"\";\nfunction n(v: number): number { log = log + \"n\"; return v; }\nfunction g(x: string | { charAt: NumFn }): string { return x.charAt(n(1)); }\nfunction main(): number { return 0; }";
+    let typed_ast = lowered(source);
+    let calls = call_signature_calls(&typed_ast);
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    // (The held callee, asserted present as every group's field is.)
+    assert_eq!(calls, ["asserted"]);
+    assert!(expressions(&typed_ast).iter().any(|e| matches!(
+        &e.kind,
+        TypedExprKind::NonNullAssert { value }
+            if matches!(&expr(&typed_ast, *value).kind, TypedExprKind::LocalRef { ident, .. } if ident.name.starts_with("#callee"))
+    )));
+    let held_arguments = expressions(&typed_ast)
+        .into_iter()
+        .filter(|e| matches!(&e.kind, TypedExprKind::LocalRef { ident, .. } if ident.name.starts_with("#argument")))
+        .count();
+    assert!(
+        held_arguments >= 2,
+        "the argument held and read in each group"
+    );
+}
+
+#[test]
+fn a_closure_at_a_bound_intersection_with_a_tested_object_part_lowers() {
+    // I-275 (D-219: the parity script waits for its upstream issue): the
+    // tree lowers and the validator accepts it; the back end throws where
+    // the tree tests `{ tag?: 1 }` alone too.
+    lowered(
+        "function f<F extends (x: number) => number>(o: { m: F; a: 1 } | { m: F & { tag?: 1 }; b: 2 }): number { return o.m(9); }\nfunction g<G extends ((x: number) => number) & { tag?: 1 }>(o: { g: G; a: 1 } | { g: G; b: 2 }): number { return o.g(4); }\nfunction main(): number { const double = (x: number): number => x * 2; return g({ g: double, a: 1 }) + g({ g: double, b: 2 }); }",
+    );
+}
+
+// ---------------------------------------------------------------------
+// A function's `length`
+// ---------------------------------------------------------------------
+
+/// The receivers' types of the tree's reads of `Function`'s `length`.
+fn function_lengths(typed_ast: &TypedAst) -> Vec<Type> {
+    expressions(typed_ast)
+        .into_iter()
+        .filter_map(|e| match &e.kind {
+            TypedExprKind::InterfacePropertyAccess {
+                receiver,
+                iface,
+                name,
+            } if *iface == mangle::prelude("Function") && name.name == "length" => {
+                assert_eq!(e.ty, Type::Number);
+                Some(expr(typed_ast, *receiver).ty.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_functions_length_is_the_preludes_function_length() {
+    // A declaration's, an arrow function's, a method's, a parameter's of a
+    // function type, a type parameter's bounded by one, an interface's
+    // value with a call signature, a call's result, a global function's.
+    for (source, reads) in [
+        ("function f(a: number): number { return f.length; }", 1),
+        (
+            "const g = (a: number, b: string): number => a;\nconst n = g.length;",
+            1,
+        ),
+        (
+            "const o = { m(a: number): number { return a; } };\nconst n = o.m.length;",
+            1,
+        ),
+        (
+            "function f(g: () => number): number { return g.length; }",
+            1,
+        ),
+        (
+            "function f<G extends (x: number) => number>(g: G): number { return g.length; }",
+            1,
+        ),
+        (
+            "interface N { (x: number): number }\nfunction f(n: N): number { return n.length; }",
+            1,
+        ),
+        (
+            "function mk(): (a: number) => number { return (a: number) => a; }\nconst n = mk().length;",
+            1,
+        ),
+        ("const n = parseInt.length + Math.abs.length;", 2),
+        // A value of a construct signature only.
+        (
+            "function f(c: typeof TextEncoder): number { return c.length; }",
+            1,
+        ),
+    ] {
+        let typed_ast = lowered(&format!(
+            "{source}\nfunction main(): number {{ return 0; }}"
+        ));
+        assert_eq!(function_lengths(&typed_ast).len(), reads, "{source}");
+    }
+    // A union of a string and a function: each group reads its own.
+    let typed_ast = lowered(
+        "function f(x: string | (() => number)): number { return x.length; }\nfunction main(): number { return 0; }",
+    );
+    assert_eq!(function_lengths(&typed_ast).len(), 1);
+}
+
+#[test]
+fn a_functions_other_members_are_the_pins_errors() {
+    // The prelude's `Function` declares `length` only (O-112): `name`,
+    // `call`, `apply` and `bind` are TS2339, whose error alone covers the
+    // read; a member no type declares under a suppression directive is
+    // refused as no field of a function's.
+    for member in ["name", "call", "apply", "bind"] {
+        let source = format!(
+            "function f(): number {{ return 1; }}\nconst m = f.{member};\nfunction main(): number {{ return 0; }}"
+        );
+        let found = located(&source);
+        assert_eq!(found.len(), 1, "{source}\n{found:#?}");
+        assert!(
+            found[0]
+                .message
+                .contains(&format!("Property '{member}' does not exist")),
+            "{found:#?}"
+        );
+    }
+    // A write of `length` (read-only, TS2540) under a suppression
+    // directive lowers as the base lowers it, as any receiver's (I-277:
+    // PRF-002 shows the error; the back end's load of a plain function's).
+    // (By a literal key, the base's refusal, "the write of `…`".)
+    let write = |write: &str| {
+        format!(
+            "function f(g: () => number): number {{\n  // @ts-ignore\n  {write}\n  return 0;\n}}\nfunction main(): number {{ return 0; }}"
+        )
+    };
+    lowered(&write("g.length = 3;"));
+    let found = located(&write("g[\"length\"] = 3;"));
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(
+        found[0].message.contains("the write of `g[\"length\"]`"),
+        "{found:#?}"
+    );
+    let source = "function f(): number { return 1; }\n// @ts-ignore\nconst m = f.name;\nfunction main(): number { return 0; }";
+    let found = located(source);
+    assert_eq!(
+        found,
+        [Located {
+            at: "f.name".to_string(),
+            message: not_lowered("the member `f.name` of a function"),
+            notes: Vec::new(),
+        }]
+    );
+}
+
+#[test]
+fn the_function_type_is_the_checkers_and_o_18s() {
+    // O-18 rejects the `Function` type (row `no-function-type`, PRF-003):
+    // the name is the checker's (STC0027), and a value the checker narrows
+    // to it is refused as the type (INT-053, D-355).
+    let found = located("const f: Function = () => 1;\nfunction main(): number { return 0; }");
+    assert!(
+        found
+            .iter()
+            .any(|l| l.at == "Function" && l.message == "`Function` is not available in Submilli"),
+        "{found:#?}"
+    );
+    let found = located(
+        "function f(x: unknown): number {\n  if (typeof x === \"function\") {\n    return x.length;\n  }\n  return 0;\n}\nfunction main(): number { return 0; }",
+    );
+    assert!(
+        found
+            .iter()
+            .any(|l| l.message == not_lowered("the type `Function`")),
+        "{found:#?}"
+    );
+}
+
+// ---------------------------------------------------------------------
+// A function with properties (O-84)
+// ---------------------------------------------------------------------
+
+fn o84_note(property: &str) -> String {
+    format!(
+        "`{property}` is written onto the function here; keep the value in a binding of its own, or make an object that holds the function as a method beside the value"
+    )
+}
+
+fn with_properties_at(at: &str, property: &str) -> Located {
+    Located {
+        at: at.to_string(),
+        message: not_lowered("a function with properties"),
+        notes: vec![o84_note(property)],
+    }
+}
+
+#[test]
+fn a_function_with_properties_is_refused_with_its_repair() {
+    // A top-level function, a nested one, a `const` arrow function or
+    // function expression, a generic one: one error, at its name (a
+    // closure whole); its reads, calls and writes are that error's.
+    for (source, at, property, write) in [
+        (
+            "function counter(): number { counter.count += 1; return counter.count; }\ncounter.count = 0;\nfunction main(): number { counter(); return counter.count; }",
+            "counter",
+            "count",
+            "counter.count",
+        ),
+        (
+            "function main(): number {\n  function inner(): number { return inner.step; }\n  inner.step = 2;\n  return inner() + inner.step;\n}",
+            "inner",
+            "step",
+            "inner.step",
+        ),
+        (
+            "function main(): number {\n  const c = (): number => ++c.count;\n  c.count = 0;\n  return c();\n}",
+            "(): number => ++c.count",
+            "count",
+            "c.count",
+        ),
+        (
+            "function main(): number {\n  const f = function (): number { return f.bias; };\n  f.bias = 1;\n  return f();\n}",
+            "function (): number { return f.bias; }",
+            "bias",
+            "f.bias",
+        ),
+        (
+            "function id<T>(x: T): T { return x; }\nid.tag = \"t\";\nfunction main(): number { return id(1); }",
+            "id",
+            "tag",
+            "id.tag",
+        ),
+        // By a literal key; the first write in the source of two.
+        (
+            "function f(): number { return 1; }\nf[\"x\"] = 2;\nf.y = 3;\nfunction main(): number { return f.x; }",
+            "f",
+            "x",
+            "f[\"x\"]",
+        ),
+    ] {
+        assert_eq!(
+            located(source),
+            [with_properties_at(at, property)],
+            "{source}"
+        );
+        // The note is at the write, the help the row's.
+        let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+        let (span, _) = &diagnostics[0].notes[0];
+        let text =
+            &source[usize::try_from(span.start).unwrap()..usize::try_from(span.end).unwrap()];
+        assert_eq!(text, write, "{source}");
+        assert_eq!(
+            diagnostics[0].help,
+            [
+                "Submilli rejects properties on a function (the operator's O-84, row `function-expando`): the program must change, as the note says"
+            ]
+        );
+    }
+    // A property a namespace merged with the function declares: the note
+    // names the declaration, which writes nothing (beside the namespace's
+    // own refusal).
+    let source = "function f(): number { return 1; }\nnamespace f { export const x = 1; }\nfunction main(): number { return f() + f.x; }";
+    let found = located(source);
+    assert!(
+        found
+            .iter()
+            .any(|l| l.message == not_lowered("a function with properties")
+                && l.notes.iter().any(|note| note
+                    .starts_with("`x` is a property of the function by this declaration"))),
+        "{found:#?}"
+    );
+    // The write under a suppression directive: still a property.
+    let source = "function f(): number { return 1; }\n// @ts-ignore\nf.x = 1;\nfunction main(): number { return 0; }";
+    assert_eq!(located(source), [with_properties_at("f", "x")]);
+    // Beside an unrelated error: both.
+    let source = "const bad: number = \"s\";\nfunction f(): number { return 1; }\nf.x = 1;\nfunction main(): number { return 0; }";
+    let found = located(source);
+    assert_eq!(found.len(), 2, "{found:#?}");
+    assert!(found.contains(&with_properties_at("f", "x")), "{found:#?}");
+}
+
+#[test]
+fn an_interface_with_a_call_signature_and_members_holds_a_function_as_before() {
+    // I-131: lowered since INT-016; PRF-001's rule rejects such an
+    // interface (O-84). A function held at it is read and called.
+    let typed_ast = lowered(
+        "interface WithLen { (x: number): number; readonly length: number }\nfunction double(x: number): number { return x * 2; }\nfunction main(): number { const s: WithLen = double; return s.length + s(4); }",
+    );
+    assert!(!expressions(&typed_ast).is_empty());
+}
+
+/// The tree's calls of an interface's call signature: each receiver's
+/// kind.
+fn call_signature_calls(typed_ast: &TypedAst) -> Vec<String> {
+    expressions(typed_ast)
+        .into_iter()
+        .filter_map(|e| match &e.kind {
+            TypedExprKind::MethodCall {
+                receiver, member, ..
+            }
+            | TypedExprKind::GenericMethodCall {
+                receiver, member, ..
+            } if member.is_call_signature() => {
+                let receiver = expr(typed_ast, *receiver);
+                Some(match &receiver.kind {
+                    TypedExprKind::FieldAccess { name, .. } => format!("field {}", name.name),
+                    TypedExprKind::LocalRef { ident, .. } => format!("local {}", ident.name),
+                    TypedExprKind::NonNullAssert { .. } => "asserted".to_string(),
+                    other => format!("{other:?}").chars().take(12).collect(),
+                })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_property_of_an_interface_with_a_call_signature_is_called_through_it() {
+    // I-131's interface's value held by a property (`h.f(2)` of an `f:
+    // NumFn`): the `MethodCall` of the interface's call signature on the
+    // field's value, as a value of the interface is called; of a plain
+    // and a generic signature, with members beside it or not, of a
+    // constructor of the global scope.
+    for (source, calls) in [
+        (
+            "interface NumFn { (x: number): number }\ninterface H { f: NumFn }\nfunction g(h: H): number { return h.f(2); }",
+            vec!["field f"],
+        ),
+        (
+            "interface WithLen { (x: number): number; readonly length: number }\ninterface H { w: WithLen }\nfunction g(h: H): number { return h.w(2) + h.w.length; }",
+            vec!["field w"],
+        ),
+        (
+            "interface Id { <T>(x: T): T }\ninterface H { id: Id }\nfunction g(h: H): number { return h.id(3); }",
+            vec!["field id"],
+        ),
+        (
+            "interface H { s: StringConstructor }\nfunction g(h: H): string { return h.s(12); }",
+            vec!["field s"],
+        ),
+    ] {
+        let typed_ast = lowered(&format!(
+            "{source}\nfunction main(): number {{ return 0; }}"
+        ));
+        assert_eq!(call_signature_calls(&typed_ast), calls, "{source}");
+    }
+    // A union's objects that each hold one: each group's held callee.
+    let typed_ast = lowered(
+        "interface NumFn { (x: number): number }\nfunction g(o: { f: NumFn; a: 1 } | { f: NumFn; b: 2 }): number { return o.f(3); }\nfunction main(): number { return 0; }",
+    );
+    assert!(!call_signature_calls(&typed_ast).is_empty());
+    // A property of a function type is a closure's call, as before.
+    let typed_ast = lowered(
+        "interface H { f: (x: number) => number }\nfunction g(h: H): number { return h.f(2); }\nfunction main(): number { return 0; }",
+    );
+    assert!(call_signature_calls(&typed_ast).is_empty());
+    assert_eq!(closure_callees(&typed_ast).len(), 1);
+}
+
+// ---------------------------------------------------------------------
+// Bounds
+// ---------------------------------------------------------------------
+
+/// The fewest blocks around the statement `statement` of `main` (after
+/// `prelude`) at which the lowering reports the tree's height limit.
+fn height_threshold(prelude: &str, statement: &str) -> usize {
+    let height = "lowered expression nesting exceeds the compiler limit";
+    let mut first = None;
+    for count in 990..1_024 {
+        let source = format!(
+            "{prelude}\nfunction main(): number {{{}{statement}{} return 1; }}",
+            "{".repeat(count),
+            "}".repeat(count)
+        );
+        let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+        let messages: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
+        assert!(
+            messages.iter().all(|message| !message.contains("internal")),
+            "{count}: {messages:?}"
+        );
+        if messages.iter().any(|message| message.contains(height)) {
+            first.get_or_insert(count);
+        } else {
+            assert!(messages.is_empty(), "{count}: {messages:?}");
+            assert!(first.is_none(), "{count} lowers after {first:?} did not");
+        }
+    }
+    first.expect("a count that meets the limit")
+}
+
+#[test]
+fn each_node_the_lowering_makes_counts_to_the_trees_height() {
+    const VALUES: &str = "const p: (x: number) => number = (x: number) => x;\nconst k: ((x: number) => number) & { tag?: 1 } = (x: number) => x;";
+    // The intersection's view is a level above its value.
+    let plain = height_threshold(VALUES, " const v = p(1); ");
+    let viewed = height_threshold(VALUES, " const v = k(1); ");
+    assert_eq!(viewed, plain - 1);
+    // A function's `length` is a getter's read, as a string's is.
+    let string = height_threshold("const s = \"ab\";", " const v = s.length; ");
+    let function = height_threshold(VALUES, " const v = p.length; ");
+    assert_eq!(function, string);
+}
+
+/// [`height_threshold`] of a statement in the body of a generic function
+/// `h` of the parameters `parameters`.
+fn generic_height_threshold(parameters: &str, statement: &str) -> usize {
+    let height = "lowered expression nesting exceeds the compiler limit";
+    let mut first = None;
+    for count in 990..1_024 {
+        let source = format!(
+            "function h<F extends (x: number) => number>({parameters}): number {{{}{statement}{} return 1; }}\nfunction main(): number {{ return 0; }}",
+            "{".repeat(count),
+            "}".repeat(count)
+        );
+        let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+        let messages: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
+        assert!(
+            messages.iter().all(|message| !message.contains("internal")),
+            "{count}: {messages:?}"
+        );
+        if messages.iter().any(|message| message.contains(height)) {
+            first.get_or_insert(count);
+        } else {
+            assert!(messages.is_empty(), "{count}: {messages:?}");
+        }
+    }
+    first.expect("a count that meets the limit")
+}
+
+#[test]
+fn the_view_of_a_union_reduced_to_a_type_parameter_counts_to_the_height() {
+    // `F | (F & { tag?: 1 })` is `F`, viewed as the call's signature a
+    // level above the value, as `F` alone is through its bound.
+    const PARAMETERS: &str = "g: F | (F & { tag?: 1 }), p: F";
+    let reduced = generic_height_threshold(PARAMETERS, " const v = g(1); ");
+    let plain = generic_height_threshold(PARAMETERS, " const v = p(1); ");
+    assert_eq!(reduced, plain);
+}
+
+#[test]
+fn many_parts_and_many_properties_are_read_in_linear_time() {
+    // An intersection of a function type and 400 object types, called 200
+    // times; a function with 2,000 properties, refused once.
+    let mut parts = String::from("((x: number) => number)");
+    for index in 0..400 {
+        write!(parts, " & {{ p{index}?: {index} }}").unwrap();
+    }
+    let mut source = format!("type K = {parts};\nfunction f(k: K): number {{\n  let n = 0;\n");
+    for _ in 0..200 {
+        source.push_str("  n = n + k(1);\n");
+    }
+    source.push_str("  return n;\n}\nfunction main(): number { return 0; }\n");
+    let started = std::time::Instant::now();
+    let typed_ast = lowered(&source);
+    assert_eq!(closure_callees(&typed_ast).len(), 200);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
+    let mut source = String::from("function f(): number { return 1; }\n");
+    for index in 0..2_000 {
+        writeln!(source, "f.p{index} = {index};").unwrap();
+    }
+    source.push_str("function main(): number { return 0; }\n");
+    let started = std::time::Instant::now();
+    assert_eq!(located(&source), [with_properties_at("f", "p0")]);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
+}
