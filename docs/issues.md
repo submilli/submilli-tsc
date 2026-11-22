@@ -2732,7 +2732,7 @@ INT-030.
 - Proposed fix (a runtime change): pass the value to `Array#length`'s
   host setter as the `f64` the setter takes, unboxing it where codegen
   keeps the element read's value boxed.
-- Upstream issue: to file (no Linear access in this session, D-219): an
+- Upstream issue: SUB-2426 (filed 2026-11-22, the Submilli team's `interpreter` project): an
   issue in the Submilli team's `interpreter` project. Records: row
   `host-setter-element-value` (§12); the tree-level test
   `a_host_setters_value_from_an_element_read_lowers` in
@@ -3311,7 +3311,7 @@ INT-030.
 - Proposed fix (a runtime change): the run time's string conversion of a
   host object gives `[object <tag>]` with its interface's name, as a
   static constructor binding prints by its tag (`static_value_tag`).
-- Upstream issue: to file (INT-043's session had no Linear access).
+- Upstream issue: SUB-2427 (filed 2026-11-22, the Submilli team's `interpreter` project).
   Records: row `host-object-tag` (§12). The parity script waits for the
   issue's id (D-219): `tests/lowering/<n>_host_object_tag.ts` with the
   program above, `// result: [object TextEncoder]|[object TextDecoder]`,
@@ -3329,7 +3329,7 @@ INT-030.
 - Proposed fix (a runtime change): the run time's `RegExp#source` (and so
   its string) escapes a `/` that the pattern does not already escape, as
   ECMAScript's `EscapeRegExpPattern` does.
-- Upstream issue: to file (INT-043's session had no Linear access).
+- Upstream issue: SUB-2428 (filed 2026-11-22, the Submilli team's `interpreter` project).
   Records: row `regexp-source-escape` (§12). The parity script waits for
   the issue's id (D-219): `tests/lowering/<n>_regexp_source_escape.ts`
   with the program above, `// result: /\/y\//|a\/b`, and its ledger
@@ -3360,7 +3360,7 @@ INT-030.
   or throws where the runtime cannot represent a hole; the language side
   is PRF-004's (rows `writable-member-invariance`, `array-invariance`),
   which reject the assignment that makes the view.
-- Upstream issue: to file (INT-035's session had no Linear access).
+- Upstream issue: SUB-2429 (filed 2026-11-22, the Submilli team's `interpreter` project).
   Records: row `delete-builtin-element` (§12). The parity script waits for
   the issue's id (D-219): `tests/lowering/<n>_delete_of_an_arrays_element_through_an_object_view.ts`
   with the program above, `// result: true,3,false,undefined,-2-3`, and
@@ -3385,7 +3385,7 @@ INT-030.
   engines give (V8's default, about 10,000 frames of such a function),
   or a `RangeError` (JavaScript's "Maximum call stack size exceeded") at
   the limit, which a program can catch.
-- Upstream issue: to file (INT-046's session had no Linear access).
+- Upstream issue: SUB-2430 (filed 2026-11-22, the Submilli team's `interpreter` project).
   Records: row `call-depth` (§12). The parity script waits for the
   issue's id (D-219): `tests/lowering/<n>_deep_recursion_of_a_closure.ts`
   with the first program, `// result: 2000`, and its ledger entry
@@ -3407,7 +3407,7 @@ INT-030.
   read, which is in the erased slot of the array's `unknown` elements.
 - Proposed fix (a runtime change): convert the intrinsic's argument to
   its parameter's slot (`emit_cast_to`), as a call's argument is.
-- Upstream issue: to file (INT-044's session had no Linear access).
+- Upstream issue: SUB-2431 (filed 2026-11-22, the Submilli team's `interpreter` project).
   Records: row `bigint-from-string-spread` (§12). The parity script
   waits for the issue's id (D-219):
   `tests/lowering/<n>_bigint_from_string_spread.ts` with the program,
@@ -3436,7 +3436,7 @@ INT-030.
 - Proposed fix (a runtime change): build the packing adapter whenever the
   target's parameter at the rest's position is no rest parameter (or by
   the rest flags, not the counts).
-- Upstream issue: to file (INT-044's session had no Linear access).
+- Upstream issue: SUB-2432 (filed 2026-11-22, the Submilli team's `interpreter` project).
   Records: row `rest-function-at-as-many-parameters` (§12). The parity
   script waits for the issue's id (D-219):
   `tests/lowering/<n>_rest_function_at_as_many_parameters.ts` with the
@@ -3474,7 +3474,7 @@ INT-030.
   representation a function's parameter of the same type has (no cast of
   an array to the object's struct at the closure's boundary), or read
   the field of an array through its `length`.
-- Upstream issue: to file (INT-038's session had no Linear access).
+- Upstream issue: SUB-2433 (filed 2026-11-22, the Submilli team's `interpreter` project).
   Records: row `closure-object-parameter-array` (§12). The parity script
   waits for the issue's id (D-219):
   `tests/lowering/<n>_closure_of_an_object_type_given_an_array.ts` with
@@ -3498,7 +3498,7 @@ INT-030.
   it was instantiated from (the copy keeps its source, and `===` of two
   functions compares their sources), or bind the descriptors without a
   copy where identity is read.
-- Upstream issue: to file (INT-038's session had no Linear access).
+- Upstream issue: SUB-2406 (filed 2026-11-22, the Submilli team's `interpreter` project, its reified-generics design covers it).
   Records: row `instantiated-function-identity` (§12). The parity script
   waits for the issue's id (D-219):
   `tests/lowering/<n>_instantiated_function_identity.ts` with the program
@@ -3578,7 +3578,7 @@ INT-030.
 - Proposed fix (a runtime change): rebind the closure's generic
   environment with the call's type arguments in the call-signature path,
   as `emit_closure_call` does.
-- Upstream issue: to file (INT-049's session had no Linear access).
+- Upstream issue: SUB-2434 (filed 2026-11-22, the Submilli team's `interpreter` project).
   Records: row `call-signature-type-arguments` (§12). The parity script
   waits for the issue's id (D-219): `tests/lowering/<n>_call_signature_type_argument.ts`
   with the program above, `// result: 4`, and its ledger entry `<issue>
@@ -3620,7 +3620,7 @@ INT-030.
   base gives the same for the plain forms.
 - Proposed fix (a runtime change): `in` takes a function (a closure) as
   an object of no such property, as JavaScript does.
-- Upstream issue: to file (INT-049's session had no Linear access).
+- Upstream issue: SUB-2435 (filed 2026-11-22, the Submilli team's `interpreter` project).
   Records: row `in-function-value` (§12). The parity script waits for the
   issue's id (D-219): `tests/lowering/<n>_in_a_function_value.ts` with
   the program above, `// result: 2`, and its ledger entry `<issue>
@@ -3854,7 +3854,7 @@ INT-030.
   types that differ by trailing optional parameters (an adapter that
   passes `undefined` for them, or a function-type check that admits
   them), in the family of SUB-1828's adapters (I-219) and I-228's.
-- Upstream issue: to file (INT-045's session has no Linear access).
+- Upstream issue: SUB-2436 (filed 2026-11-22, the Submilli team's `interpreter` project).
   Records: row `optional-function-at-fewer-parameters` (§12). The parity
   script waits for the issue's id (D-219):
   `tests/lowering/<n>_optional_function_at_fewer_parameters.ts` with the
