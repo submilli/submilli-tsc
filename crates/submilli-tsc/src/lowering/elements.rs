@@ -464,7 +464,7 @@ impl Lowerer<'_, '_> {
     /// receiver may hold reads in no way the lowering knows
     /// (`FieldRead::Unread`): a branded primitive's brand (`b.__brand`,
     /// which no value has at run time; row `intersections`), or, as the
-    /// union form, the member of an object type (INT-039, a method read as
+    /// union form, the member of an object type (INT-052, a method read as
     /// a value).
     pub(super) fn refuse_unread_field(&mut self, node: Node) -> super::script::Stop {
         let receiver = super::expressions::skip_parentheses(self.ast, node.expression(self.ast));
@@ -917,10 +917,7 @@ impl Lowerer<'_, '_> {
                 // write), or a key an index signature reads by name; any
                 // other is the pin's error (TS2339 at the name), which
                 // covers it.
-                let written = match member {
-                    Some(member) => self.is_written_by_name(member),
-                    None => self.has_index_signature(node.expression(ast)),
-                };
+                let written = member.is_some() || self.has_index_signature(node.expression(ast));
                 if !written {
                     return Err(self.refuse_written(node));
                 }
@@ -975,7 +972,7 @@ impl Lowerer<'_, '_> {
                     // receiver's own (`xs["length"]`, `o["toString"]`) is
                     // written as its property access is.
                     None => match member {
-                        Some(member) if self.is_written_by_name(member) => {
+                        Some(_) => {
                             // A key that is a name runs after the receiver,
                             // held while it does.
                             let Some((name, key)) = self.member_key(node)? else {
@@ -996,6 +993,10 @@ impl Lowerer<'_, '_> {
                                     .written
                                     .insert((receiver_ty.clone(), name.name.clone()));
                             }
+                            // (As a property access's write, the script's
+                            // interface's property, a method too, is its
+                            // field: INT-039.)
+                            self.note_interface_field(&receiver_ty, &name);
                             Ok(Written::Field { receiver, name })
                         }
                         // A key an index signature reads by name (no
@@ -1046,35 +1047,23 @@ impl Lowerer<'_, '_> {
     }
 
     /// Whether the element access `node`, which resolved to `member`,
-    /// writes a member by name: one written so ([`Self::is_written_by_name`])
-    /// that a literal key or a name of one literal type names, and that is
-    /// no element at an array index.
+    /// writes a member by name: one that a literal key or a name of one
+    /// literal type names, and that is no element at an array index. A
+    /// property the write resolved to is written by name (`AssignField`),
+    /// as JavaScript writes any value's property: on an object, an
+    /// interface's value (whose writable property the back end writes
+    /// through its setter, `xs.length`; a method of the script's
+    /// interface, which its objects hold as a field, INT-039), an array, a
+    /// tuple, and on a primitive too (which throws a `TypeError` in strict
+    /// mode, as JavaScript's). The checker has decided that the property is
+    /// the receiver's and writable.
     fn writes_member_by_name(&mut self, node: Node, member: Option<SymbolId>) -> Step<bool> {
-        match member {
-            Some(member) if self.is_written_by_name(member) => {}
-            _ => return Ok(false),
+        if member.is_none() {
+            return Ok(false);
         }
         Ok(self
             .member_key(node)?
             .is_some_and(|(name, _)| array_index(&name.name).is_none()))
-    }
-
-    /// Whether the property `member` that a write resolved to is written
-    /// by name (`AssignField`), as JavaScript writes any value's property:
-    /// on an object, an interface's value (whose writable property the
-    /// back end writes through its setter, `xs.length`), an array, a
-    /// tuple, and on a primitive too (which throws a `TypeError` in strict
-    /// mode, as JavaScript's). The checker has decided that the property
-    /// is the receiver's and writable. A method of an interface the script
-    /// declares, in any declaration of the property (a union's too), is
-    /// INT-039's, which writes it with its closures (D-246).
-    pub(super) fn is_written_by_name(&mut self, member: SymbolId) -> bool {
-        let declarations = self.checker.sym(member).declarations.clone();
-        !declarations.iter().any(|declaration| {
-            declaration.kind(self.ast) == SyntaxKind::MethodSignature
-                && declaration.parent(self.ast).kind(self.ast) == SyntaxKind::InterfaceDeclaration
-                && self.is_script_declaration(*declaration)
-        })
     }
 
     /// Whether the interface entry `owner` is one the script declares (its
@@ -1151,7 +1140,7 @@ impl Lowerer<'_, '_> {
             (Type::Intersection(_), peeled) if !matches!(peeled, Type::Intersection(_)) => {
                 "a branded primitive's brand"
             }
-            // `Function`'s members (INT-039, row `absent-globals`).
+            // `Function`'s members (INT-053, row `absent-globals`).
             (_, Type::Function { .. }) => "a function",
             // A class's instance of the global scope (INT-024).
             (_, Type::ClassRef { .. }) => "an instance of a class",

@@ -38,9 +38,10 @@
 //! value's, `calls::is_generic_rest`) keeps its type: a call packs the
 //! array or the tuple it instantiates the type parameter with (INT-050).
 //!
-//! A parameter that is no name (a pattern, INT-022), `this` (INT-039), or
-//! a rest parameter of a type that is neither an array, a tuple nor a
-//! generic value (`Readonly<T>`, I-250) is refused where it is.
+//! A parameter that is no name (a pattern, INT-022), `this` (O-60's
+//! rejection, `receivers`), or a rest parameter of a type that is neither
+//! an array, a tuple nor a generic value (`Readonly<T>`, I-250) is refused
+//! where it is.
 
 use submilli_front_end::typed_ast::{TypedExprKind, TypedParam, TypedStmtKind};
 use submilli_front_end::{BinOp, DefaultValue, ExprId, Ident, StmtId, Type};
@@ -169,6 +170,10 @@ impl Lowerer<'_, '_> {
         last: bool,
     ) -> Step<Parameter> {
         let ast = self.ast;
+        // (A `this` parameter is O-60's rejection, `receivers`.)
+        if crate::ast::is_this_parameter(ast, parameter) {
+            return Err(self.refuse_this_parameter(parameter));
+        }
         let Some(form) = parameter_form(ast, parameter) else {
             return Err(self.refuse_syntax_kind(parameter));
         };

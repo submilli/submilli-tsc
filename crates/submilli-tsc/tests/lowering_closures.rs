@@ -237,8 +237,8 @@ fn a_function_expression_has_its_receiver_and_binds_its_own_name() {
     );
     let found = closures(&typed_ast);
     assert_eq!(found.len(), 2);
-    // Each function expression's receiver is `unknown` (nothing passes
-    // one until INT-039).
+    // Each function expression's receiver is `unknown` (nothing reads it:
+    // O-60 rejects `this` outside a class, INT-039).
     let receivers: Vec<(ExprId, Type)> = typed_ast
         .closure_this
         .iter()
@@ -1244,7 +1244,8 @@ fn each_form_of_closure_the_lowering_does_not_take_is_refused_at_it() {
     for (source, expected) in [
         // (A generic closure lowers since INT-038,
         // `tests/lowering_generic_values.rs`.)
-        // A parameter that is no name (a pattern INT-022, `this` INT-039),
+        // A parameter that is no name (a pattern INT-022; `this`, O-60's
+        // rejection, `tests/lowering_methods.rs`),
         // each one of a function. (Optional, defaulted and rest parameters
         // lower since INT-037, `tests/lowering_parameters.rs`, a rest
         // parameter of a tuple's type since INT-044 and of a type
@@ -1255,7 +1256,7 @@ fn each_form_of_closure_the_lowering_does_not_take_is_refused_at_it() {
         ),
         (
             "type O = { v: number };\nfunction main(): number { const f = function (this: O, x: number): number { return x; }; return 0; }",
-            vec![not_lowered("a `Parameter`")],
+            vec![not_lowered("a `this` parameter")],
         ),
         // A function's own type that is more than its signature: a
         // property. (A type guard's and an assertion's have their

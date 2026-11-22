@@ -1146,7 +1146,8 @@ fn each_defect_is_found() {
         vec![stmt(t, TypedStmtKind::Expr(sum))]
     });
     assert_eq!(defect(&typed_ast), "a node has two parents");
-    // A kind the lowering does not produce.
+    // A kind the lowering does not produce (`this`, which O-60 rejects
+    // outside a class, INT-039).
     assert_eq!(
         defect(&tree(|t| {
             let this = expr(t, TypedExprKind::This, Type::Number);
@@ -4095,8 +4096,9 @@ fn a_refusal_prints_a_type_once() {
     );
     let (lowered, work) = lowered_with_externals(&source, &[]);
     let refusals = lowered.unwrap().unwrap_err();
-    // (The declaration's `this` parameter, INT-039, and each read.)
-    assert_eq!(refusals.len(), 201);
+    // (The declaration's `this` parameter, which O-60 rejects, and each
+    // read.)
+    assert_eq!(refusals.len(), 201, "{refusals:#?}");
     assert_eq!(
         refusals
             .iter()
@@ -6736,7 +6738,7 @@ fn an_element_steps_key_is_the_key_its_index_reads() {
 
 #[test]
 fn a_field_of_a_function_and_a_refinement_to_what_the_receiver_does_not_hold_are_found() {
-    // A function holds no property by name (`Function`'s, INT-039), even
+    // A function holds no property by name (`Function`'s, INT-053), even
     // one some interface reads as a field (INT-030, review round 4).
     let field_of_function = |t: &mut TypedAst| {
         let receiver = expr(
@@ -8450,7 +8452,48 @@ fn a_nested_functions_binding_and_closure_are_valid_and_each_defect_found() {
                 t.closure_this.insert(closure, Type::Number);
             }
         ),
-        "a function expression has a receiver"
+        "a closure's receiver is not `unknown`"
+    );
+    // An object literal's method has a receiver too (INT-039).
+    assert_eq!(
+        defect_after(
+            "function f(): number { const o = { m(): number { return 1; } }; return o.m(); }",
+            |t| {
+                let closure = *t.closure_this.keys().next().unwrap();
+                t.closure_this.insert(closure, Type::Number);
+            }
+        ),
+        "a closure's receiver is not `unknown`"
+    );
+    // A literal of a method is built with its layout, whose field is no
+    // method, which has its shape (INT-039).
+    assert_eq!(
+        defect_after(
+            "function f(): number { const o = { m(): number { return 1; } }; return o.m(); }",
+            |t| {
+                let layout = Type::Object {
+                    fields: [(
+                        "m".to_string(),
+                        submilli_front_end::ObjectField::required(Type::Function {
+                            generics: GenericParameters::default(),
+                            params: Vec::new(),
+                            optional: 0,
+                            ret: Box::new(Type::Number),
+                            predicate: None,
+                            has_rest: false,
+                        }),
+                    )]
+                    .into_iter()
+                    .collect(),
+                    index: None,
+                    more_indexes: Vec::new(),
+                };
+                let shape = submilli_front_end::Shape::from_type(&layout).unwrap();
+                assert!(t.shapes.contains(&shape));
+                t.shapes.retain(|kept| *kept != shape);
+            }
+        ),
+        "an object literal's layout has no shape"
     );
 }
 

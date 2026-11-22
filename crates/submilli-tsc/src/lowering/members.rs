@@ -155,7 +155,7 @@ impl<'l> Lowerer<'l, '_> {
 
     /// Whether the member read `node` (`a.b`) names a method of one
     /// interface for every value of its receiver: what a read of it
-    /// refuses ("the method `a.b`", INT-039) and a call of it calls. (A
+    /// refuses ("the method `a.b`", INT-052) and a call of it calls. (A
     /// member of a namespace or of a package's binding is a value or a
     /// function, which no interface declares: the lookup finds none.)
     pub(super) fn names_interface_method(&mut self, node: Node) -> bool {
@@ -236,7 +236,7 @@ impl<'l> Lowerer<'l, '_> {
                 owner,
                 kind: MemberKind::Property(_),
             }) => self.lower_interface_property(node, owner),
-            // A method is called, not read (INT-039 lowers a bound method).
+            // A method is called, not read (INT-052 lowers a bound method).
             Some(InterfaceMember {
                 kind: MemberKind::Method(..),
                 ..

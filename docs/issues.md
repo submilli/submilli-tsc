@@ -453,7 +453,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   meaning needs a shape the contract lacks, the extension is proposed (a
   `Proposed` row of `docs/contract-divergences.md`) and the construct is
   `not-lowered` until it is approved and built.
-- Owner: INT-039 (D-280; was INT-021 by D-227, INT-006 before) (values read as values, and `import.meta`): propose the
+- Owner: INT-054 (D-350; INT-039 by D-280, INT-021 by D-227, INT-006 before) (a namespace read as a value, and `import.meta`): propose the
   extensions. Since INT-014 a namespace read as a value is STC0025, "the
   reference to `<x>`" (row `not-lowered`; its members lower: `Math.PI`,
   `Math.floor(…)`).
@@ -1771,7 +1771,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   (SUB-1524) the test carries the call signature as its `call`, which a
   shape satisfies only as a hybrid, and a closure only through the
   `Function(T)` carrier (upstream's `non_shape_interface_carriers`).
-- Owner: INT-039 (D-280; was INT-021 by D-227, INT-006 before) (the interfaces' runtime tests with every value that
+- Owner: INT-053 (D-350; INT-039 by D-280, INT-021 by D-227, INT-006 before) (the interfaces' runtime tests with every value that
   satisfies them), with a parity script that holds a function at such an
   interface.
 
@@ -2016,7 +2016,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   `FlatArray` that stays generic in a script's own types (an `AliasRef` of
   the prelude's utility, as the lowering already writes `flat`'s declared
   result, `lowering::sweep_tests`).
-- Owner: INT-039 for `Function` (a function's own members), which decides
+- Owner: INT-053 (D-350; INT-039 before) for `Function` (a function's own members), which decides
   it with the `absent-globals` row. `FlatArray` is done (INT-036, D-291):
   the name left `CHECKER_ONLY`, so a script names the prelude's utility;
   an application lowers as the type TypeScript evaluates it to, as the
@@ -2256,6 +2256,19 @@ fixes an entry removes it in the same change. IDs are never reused.
   Upstream issue: SUB-2391 (filed 2026-11-18, related to SUB-2357).
   Records: the row above; parity script
   `tests/lowering/366_object_assign_onto_an_array.ts`, in the ledger.
+- The same through a method of the script's interface that a built-in
+  value carries (found by INT-039's review, round 1, 2026-11-22, at
+  `15a099b1`; INT-039 writes such a method by name, D-351): `interface
+  Joins { join(sep: string): string }`, `const l: Joins = [1, 2]; l.join =
+  () => "x"; l.join(",")`, and `m.has = () => true` of a `Map` held at
+  `interface Sized { has(k: string): boolean }`, by a key of members' names
+  too. JavaScript (and tsc `--strict`): the write adds the value's own
+  property, which the call then calls (`"x"`, `true`). The back end throws
+  at the write, `TypeError: Cannot set property 'join' of a built-in
+  value` (the read alone runs, `1,2`). The same defect and fix as above
+  (SUB-2357). Records: the row above; parity script
+  `tests/lowering/485_written_method_of_a_built_in_at_the_script_interface.ts`,
+  in the ledger.
 
 ## I-163 — `Object`'s members of a primitive are TS2339 in `submilli` mode
 
@@ -2358,7 +2371,7 @@ INT-030.
   refuses it alike since INT-031's review round 1.
 - Done by INT-033 (D-270): the receiver held, the key by its name, the
   name tested and the member or the element read, on every route by index
-  (parity 292); a key of a method is refused for INT-039 (D-280); a write by such a
+  (parity 292); a key of a method is refused for INT-052 (D-350; INT-039 by D-280); a write by such a
   key is I-181's (INT-034, D-273), a key of no literals beside an index signature
   I-185's (INT-024).
 
@@ -2535,8 +2548,9 @@ INT-030.
 - Done by INT-034 (D-277): the key held by its name (`#key_n`) and the
   store chosen by `if (#key_n === "length") { x.length = v } else {
   x[i] = v }`, `i` the number whose canonical name the key's name is, in
-  every position; a method of the script's interface a key names is
-  refused as `=` of it is (INT-039, D-246). Tests:
+  every position; a method of the script's interface a key names was
+  refused as `=` of it was (D-246) until INT-039 wrote both by name
+  (D-351). Tests:
   `lowering_member_writes.rs`, `lowering_keys.rs`; parity
   `330_writes_by_key_names.ts`.
 
@@ -3024,7 +3038,7 @@ INT-030.
   inherits; INT-036 only names the cause at the clause (a predicate of
   `this`, or the type the predicate asserts).
 - Both errors are true and name their constructs; one root would do.
-- Owner: INT-039, which lowers a predicate of `this` (the program above);
+- Owner: INT-054 (D-350; INT-039 before), which lowers a predicate of `this` (the program above);
   the general case, a refused member inherited through such a cycle, ends
   as its constructs lower, and INT-025's audit lists what is left.
 
@@ -3096,11 +3110,11 @@ INT-030.
   without one (O-42 throws at the assertion, before the arguments).
 - Ours: STC0025 "the member `x.toFixed` of a union of types": the
   assertion is around the member, which is read as a value (a method's
-  read is INT-039's), as the base read it. A method under `!` whose groups
+  read is INT-052's, D-350), as the base read it. A method under `!` whose groups
   all call methods lowers since INT-042 (`v.toString!()`); this one would
   hold the objects' field asserted present in the dispatch's held callee,
   before the arguments, and the number's method in its branch.
-- Owner: INT-039 (methods, receivers and callables read as values), with
+- Owner: INT-052 (D-350; INT-039 before) (callables read as values), with
   the dispatch's held callee asserted where `!` asserts it.
 
 
@@ -3156,7 +3170,7 @@ INT-030.
 - Ours: STC0025 "the reference to `kit`": the literal key's call takes the
   member route, where a namespace named through an element access is a
   value, which a namespace binding has none of. `kit.fnc(1)` lowers.
-- Owner: INT-039 (members named through a value, with I-041's
+- Owner: INT-054 (D-350; INT-039 before) (members named through a value, with I-041's
   `(g(), Math).floor(1.5)`).
 
 ## I-219 — Upstream note: a function of fixed parameters held at a rest parameter's function type gets the packed array
@@ -3830,7 +3844,7 @@ INT-030.
   its base constraint's call signature (`callees`'
   `intersection_callee_view`), a view the validator admits of a generic
   value only.
-- Owner: INT-039 (callables read as values, with I-131's interface of a
+- Owner: INT-053 (D-350; INT-039 before) (functions as objects, with I-131's interface of a
   call signature): the call through the intersection's one call
   signature, a view of a plain value.
 
@@ -3928,7 +3942,7 @@ INT-030.
   signature has none of (`lower_signature_type`). `g!(3)` of an `F
   extends (<U>(x: U) => U) | undefined` lowers (the constraint is the
   generic function type).
-- Owner: INT-039 (callables read as values, beside I-249): the view by a
+- Owner: INT-053 (D-350; INT-039 before) (functions as objects, beside I-249): the view by a
   generic function type of the signature, called at the call's type
   arguments.
 
@@ -4070,3 +4084,66 @@ INT-030.
 - Owner: INT-047 (the forms of row `generic-value-conversions`): read a
   conditional callee's branches through a `!` and a comma, with the
   wrapper's own type retyped as the branch's instance.
+
+## I-262 — `super` in an object literal's method is refused by phrases of other owners
+
+- Program (found by INT-039's review, round 1, 2026-11-22; reachable since
+  INT-039 lowers an object literal's methods): `function main(): string {
+  const o = { m(): string { return super.toString(); } }; return o.m(); }`,
+  and `super.x` read in such a method.
+- TypeScript: accepted (`tsc --strict`); JavaScript reads `super` as the
+  literal's prototype (`Object.prototype`): `[object Object]`.
+- Ours: STC0025 "a call of a callee that is not a name" (a defence of
+  other owners) and "the member `super.x` of an object type": the contract
+  has `SuperMethodCall` for a class's parent only, no form of an object
+  literal's home object.
+- Owner: INT-024 (classes and `super`), which decides the form (a call of
+  `Object.prototype`'s member through the receiver, or a contract
+  proposal) and gives the refusal a phrase of its own until then.
+
+## I-263 — A computed generic method at a plain member is refused
+
+- Program (found by INT-039's review, round 3, 2026-11-22): `const k =
+  "z"; const o: { z(x: number): number } = { [k]<T>(x: T): T { return x;
+  } };`, and the same with `[k]: function <T>(x: T): T { … }`.
+- TypeScript: accepted; JavaScript holds the function at `z`.
+- Ours: STC0025 "a value of the type `{ z<T>(x: T): T; }` used as `{ z(x:
+  number): number; }`": a literal of a computed key is built by name
+  (`literals::lower_object_by_name`), with no field of its own to convert,
+  so its generic member reaches the plain slot unconverted, which the
+  fail-safe of row `generic-value-conversions` refuses (D-339). The same
+  for the function expression, so the limit is the computed literal's, not
+  the method's; the non-computed method is converted (INT-039).
+- Owner: INT-025 (the close of the full lowering): convert each computed
+  member's value at the contextual type's member its key names, as a
+  property's is.
+
+## I-264 — A read of a literal whose arrow function declares `this` gives a lowering error beside TS2730
+
+- Program (found by INT-039's review, round 3, 2026-11-22): `const o = { f:
+  (this: void) => 1 }; return o.f();`.
+- TypeScript: TS2730 ("An arrow function cannot have a 'this'
+  parameter"); fixed (`{ f: () => 1 }`), the program lowers and runs.
+- Ours: TS2730, and STC0025 "a `PropertyAccessExpression`" at `o.f` with
+  "even once the program's errors are fixed": the literal is covered by
+  the error inside it, but `o`'s declared type holds the function type of
+  a `this` parameter, which has no lowering, and the read of it is no
+  error the checker reports there (INT-026's reading of a value of a type
+  the error made).
+- Owner: INT-025 (the close of the full lowering, with INT-026's
+  placeholders): a read of a binding whose declaration is covered is
+  covered too.
+
+## I-265 — A written function type with a `this` parameter that is not first lowers under a suppression directive
+
+- Program (found by INT-039's review, round 3, 2026-11-22): `// @ts-ignore`
+  before `type F = (a: number, this: void) => number;`, `F` a parameter's
+  type.
+- TypeScript: TS2680 ("A 'this' parameter must be the first parameter"),
+  which the directive hides.
+- Ours: no diagnostic; the checker's signature has no `this` parameter
+  (it takes only the first), so the type lowers with a parameter named
+  `this`. A closure's and an interface's method's such parameter are
+  refused by its name (O-60, D-351).
+- Owner: PRF-002 (row `suppression-directives`, which makes a suppression
+  suppress nothing).

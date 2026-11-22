@@ -216,12 +216,16 @@ impl Lowerer<'_, '_> {
     /// ([`Conversion`]).
     /// `reached` is how many levels below the current one the value's
     /// lowering entered: an `InstantiateFunction` takes the value's level
-    /// and puts it a level below.
+    /// and puts it a level below. `walked_since` is the mark of the value's
+    /// own walk (`kept_mark`), where it is lowered here: a placeholder in
+    /// its place takes back what that walk kept (a closure's side tables
+    /// name no closure the tree holds then).
     pub(super) fn convert_generic_value(
         &mut self,
         node: Node,
         (value, ty): (ExprId, Type),
         reached: u32,
+        walked_since: Option<usize>,
     ) -> Step<(ExprId, Type)> {
         match self.conversion_of(node, &ty)? {
             // A value passed as it is to a member of a union (a union
@@ -245,7 +249,12 @@ impl Lowerer<'_, '_> {
                 )?;
                 Ok((id, target))
             }
-            Conversion::Placeholder => self.expression_placeholder(node),
+            Conversion::Placeholder => {
+                if let Some(mark) = walked_since {
+                    self.discard_since(mark);
+                }
+                self.expression_placeholder(node)
+            }
             Conversion::Unrecognized => Err(self.refuse_unrecognized(node)),
             Conversion::Ambiguous(slot) => {
                 let construct = format!(
@@ -402,11 +411,7 @@ impl Lowerer<'_, '_> {
         // rule's root reads) at a slot, or through a bound, of plain call
         // signatures only is called there with no type arguments (INT-050's
         // review, round 12; owner INT-047).
-        if let Some(own) = self
-            .checker
-            .typed_facts()
-            .expression(node)
-            .map(|facts| facts.ty)
+        if let Some(own) = crate::generic_conversions::value_type_of(self.checker, self.ast, node)
             && !crate::generic_conversions::is_generic_function_type(self.checker, own)
             && crate::generic_conversions::has_generic_call_signature(self.checker, own)
         {
@@ -888,10 +893,10 @@ impl Lowerer<'_, '_> {
 
     /// The one call signature of the checker's type of `node`.
     fn sole_call_signature(&mut self, node: Node) -> Option<SignatureId> {
-        let facts = self.checker.typed_facts().expression(node).copied()?;
+        let own = crate::generic_conversions::value_type_of(self.checker, self.ast, node)?;
         let signatures = self
             .checker
-            .get_signatures_of_type(facts.ty, SignatureKind::CALL);
+            .get_signatures_of_type(own, SignatureKind::CALL);
         match signatures.as_ref() {
             [signature] if !self.checker.sig(*signature).type_parameters.is_empty() => {
                 Some(*signature)

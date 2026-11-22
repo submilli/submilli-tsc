@@ -1,16 +1,18 @@
-//! Closures (INT-021, D-281): arrow functions, function expressions and
-//! the functions a block declares (nested functions), each the contract's
+//! Closures (INT-021, D-281): arrow functions, function expressions, the
+//! functions a block declares (nested functions) and an object literal's
+//! methods (INT-039), each the contract's
 //! `Closure` of the checker's type of the function, with a parameter per
 //! required name and the body lowered in a frame of its own. The capture
 //! pass of the back end finds what a closure captures; the lowering
 //! leaves `captured` and every `boxed` empty.
 //!
-//! A function expression has its receiver in `closure_this` (`unknown`:
-//! nothing passes one until INT-039), and binds its own name in its body
-//! (`closure_names`). So does a `const` whose initializer is the closure
-//! that reads it (`const fact = (n) => … fact(n - 1)`): whenever the body
-//! runs, the `const` holds that closure, which is what the name means
-//! there.
+//! A function expression and an object literal's method have a receiver
+//! of their own in `closure_this` (`unknown`: nothing reads it, as O-60
+//! rejects `this` outside a class, `receivers`). A function expression
+//! binds its own name in its body (`closure_names`), and so does a `const`
+//! whose initializer is the closure that reads it (`const fact = (n) => …
+//! fact(n - 1)`): whenever the body runs, the `const` holds that closure,
+//! which is what the name means there. A method binds no name.
 //!
 //! A closure uses a variable declared after it is created by its name: a
 //! global (the back end's guard throws until its declaration has run), or
@@ -49,6 +51,27 @@ use super::script::{
 use crate::ast::is_function_expression_or_arrow_function;
 use crate::prelude::{ModifierFlags, Node, SymbolId, SyntaxKind, TypeId};
 use crate::sources::text_of;
+
+/// The construct an object literal's method with no body is: the checker's
+/// grammar error (TS1005, `checkGrammarMethod`, which reports a method's
+/// first grammar error only) where it is reported within it, which covers
+/// it; one a suppression directive hides, or reported elsewhere, is
+/// refused so (INT-039).
+const BODILESS_METHOD: &str = "a method of an object literal with no body";
+
+/// Whether `node` is an object literal's method with no body, which the
+/// parser accepts and the checker's grammar check reports (TS1005).
+fn is_bodiless_literal_method(ast: &crate::ast::Ast, node: Node) -> bool {
+    node.body(ast).is_nil() && crate::ast::is_object_literal_method(ast, node)
+}
+
+/// Whether `modifier` of the function `node` is one an object literal's
+/// method cannot have (all but `async`: `public`, `readonly`, a decorator,
+/// TS1042, TS1184, TS1206), which only the pin's error at it lets through.
+fn is_misplaced_modifier(ast: &crate::ast::Ast, node: Node, modifier: Node) -> bool {
+    crate::ast::is_object_literal_method(ast, node)
+        && modifier.kind(ast) != SyntaxKind::AsyncKeyword
+}
 
 /// The state of the closures of one script's walk.
 #[derive(Default)]
@@ -255,8 +278,8 @@ impl Lowerer<'_, '_> {
     // Arrow functions and function expressions
     // ------------------------------------------------------------------
 
-    /// The arrow function or function expression `node`: its `Closure`,
-    /// of the checker's type of it.
+    /// The arrow function, function expression or object literal's method
+    /// `node`: its `Closure`, of the checker's type of it.
     pub(super) fn lower_closure_expression(&mut self, node: Node) -> Step<(ExprId, Type)> {
         let ast = self.ast;
         let header = self.closure_header(node)?;
@@ -267,8 +290,10 @@ impl Lowerer<'_, '_> {
         let own_name = (node.kind(ast) == SyntaxKind::FunctionExpression)
             .then(|| present(node.name(ast)))
             .flatten();
+        // (An object literal's method binds no name in its body.)
         let bound = match own_name {
             Some(name) => Some((self.checker.get_symbol_of_declaration(node), name, true)),
+            None if node.kind(ast) == SyntaxKind::MethodDeclaration => None,
             None => self
                 .initialized_const(node, &ty)
                 .map(|(symbol, name)| (symbol, name, false)),
@@ -276,7 +301,10 @@ impl Lowerer<'_, '_> {
         let (kind, name_used) = self.lower_closure(node, header, bound.map(|bound| bound.0))?;
         let span = self.span(node)?;
         let id = self.push_expr(kind, span, ty.clone())?;
-        if node.kind(ast) == SyntaxKind::FunctionExpression {
+        // A function expression and an object literal's method have a
+        // receiver of their own, which the back end binds at a call of a
+        // property (`receivers`); an arrow function has none.
+        if node.kind(ast) != SyntaxKind::ArrowFunction {
             self.keep_closure_this(id, Type::Unknown);
         }
         if let Some((_, name, always)) = bound
@@ -333,12 +361,17 @@ impl Lowerer<'_, '_> {
     /// parameters of its own (declared, or taken from its contextual
     /// signature: INT-038). A form the lowering does not take is refused
     /// at it: `async` (its modifier), a generator (its `*`), a parameter
-    /// that is no required name (INT-037; a pattern INT-022, `this`
-    /// INT-039), a predicate of `this` (INT-039).
+    /// that is no required name (INT-037; a pattern INT-022; `this`, which
+    /// O-60 rejects, `receivers`), a predicate of `this` (INT-054).
     fn closure_header(&mut self, node: Node) -> Step<ClosureHeader> {
         let ast = self.ast;
         let is_declaration = node.kind(ast) == SyntaxKind::FunctionDeclaration;
         if let Some(modifier) = node.modifiers(ast).nodes(ast).iter().next() {
+            // (One the language gives no object literal's method is the
+            // pin's error at it, which covers it.)
+            if is_misplaced_modifier(ast, node, modifier) {
+                return Err(self.refuse_kind(modifier));
+            }
             return Err(self.refuse_syntax_kind(modifier));
         }
         if let Some(asterisk) = present(node.asterisk_token(ast)) {
@@ -347,6 +380,11 @@ impl Lowerer<'_, '_> {
         // A nested function with no body is an overload's signature. (A
         // defence, the name: a function declaration of a block that has
         // none carries `export default`, a modifier, refused above.)
+        // An object literal's method with no body is the checker's grammar
+        // error (TS1005), which covers it where it is reported within it.
+        if is_bodiless_literal_method(ast, node) {
+            return Err(self.refuse(node, BODILESS_METHOD));
+        }
         if node.body(ast).is_nil() || (is_declaration && node.name(ast).is_nil()) {
             return Err(self.refuse_syntax_kind(node));
         }
@@ -1101,6 +1139,9 @@ impl Lowerer<'_, '_> {
         let ast = self.ast;
         let is_declaration = node.kind(ast) == SyntaxKind::FunctionDeclaration;
         if let Some(modifier) = node.modifiers(ast).nodes(ast).iter().next() {
+            if is_misplaced_modifier(ast, node, modifier) {
+                return self.report_once(modifier, |lowerer| lowerer.refuse_kind(modifier));
+            }
             return self.report_unlowered(modifier, &super::kind_phrase(modifier.kind(ast)));
         }
         if let Some(asterisk) = present(node.asterisk_token(ast)) {
@@ -1108,6 +1149,9 @@ impl Lowerer<'_, '_> {
         }
         // (A generic closure lowers since INT-038, as `closure_header`
         // writes it; INT-049 found this search still reported it.)
+        if is_bodiless_literal_method(ast, node) {
+            return self.report_once(node, |lowerer| lowerer.refuse(node, BODILESS_METHOD));
+        }
         // (A defence, the name: as in `closure_header`.)
         if node.body(ast).is_nil() || (is_declaration && node.name(ast).is_nil()) {
             return self.report_unlowered(node, &super::kind_phrase(node.kind(ast)));
@@ -1116,9 +1160,7 @@ impl Lowerer<'_, '_> {
             return self.report_unlowered(node, "a documentation comment");
         }
         for parameter in node.parameters(ast).iter() {
-            if !parameter_is_lowerable(ast, parameter) {
-                self.report_unlowered(parameter, &super::kind_phrase(parameter.kind(ast)))?;
-            }
+            self.report_unlowered_parameter(parameter)?;
         }
         Ok(())
     }

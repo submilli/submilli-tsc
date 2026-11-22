@@ -790,7 +790,7 @@ fn every_expression_has_the_type_the_checker_gave_it() {
 /// One program per refusal guard, each of which type checks: the source,
 /// the refused construct's text and its phrase (an empty needle: the
 /// program lowers).
-const GUARDS: [(&str, &str, &str); 57] = [
+const GUARDS: [(&str, &str, &str); 56] = [
     // An inferred return type of a generic function type, or that holds
     // one inside it, lowers (INT-038, INT-049).
     (
@@ -904,11 +904,8 @@ const GUARDS: [(&str, &str, &str); 57] = [
         "",
         "",
     ),
-    (
-        "function f(this: void): number {\n  return 1;\n}\n",
-        "this: void",
-        "a `Parameter`",
-    ),
+    // (A `this` parameter is O-60's refusal, with its repair note: INT-039,
+    // `tests/lowering_methods.rs`.)
     ("var x = 1;\n", "var x = 1;", "a `VariableStatement`"),
     (
         "function f(): number {\n  var x = 1;\n  return 1;\n}\n",
@@ -952,7 +949,7 @@ const GUARDS: [(&str, &str, &str); 57] = [
     (
         "function f(): number {\n  return 1;\n}\nfunction g(): number {\n  return f.length;\n}\n",
         "f.length",
-        // `Function`'s members (INT-039).
+        // `Function`'s members (INT-053).
         "the member `f.length` of a function",
     ),
     (

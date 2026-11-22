@@ -112,7 +112,11 @@ source order and its fields' origins in canonical order, a spread's
 properties as sources of their own, a computed key's literal built by
 name; INT-019, D-242; a spread's fields TypeScript's spread type of its
 value, and a literal of no object type built by name as `{}` and viewed
-as the checker's type; INT-032, D-269), `elements` (fields and elements read and written:
+as the checker's type; INT-032, D-269; a method a property that holds its
+closure, the literal built with upstream's layout, whose shape the tree
+collects; INT-039, D-351), `receivers` (`this` outside a class and `this`
+parameters, which O-60 rejects, refused with the repair until PRF-008;
+INT-039, D-351), `elements` (fields and elements read and written:
 `FieldAccess`, `IndexAccess`, `AssignField`, `AssignIndex`, a key of an
 object type by its property name; a read the flow walk narrowed, which the
 checker's record tells by the type it asked the walk with, is a

@@ -409,7 +409,7 @@ fn a_written_guard_is_a_site_unless_it_is_the_test_of_its_body() {
             Some(Cause::AssertionPredicates),
         ),
         // Predicates of `this` (the lowering refuses such a function
-        // until INT-039): an assertion, and a guard, which TypeScript
+        // until INT-054): an assertion, and a guard, which TypeScript
         // infers from no body.
         (
             "function assertsThis(this: unknown, x: number): asserts this is string {}",

@@ -1093,7 +1093,7 @@ fn a_predicate_of_this_is_refused_as_the_functions_type() {
     // TypeScript takes `this is T` and `asserts this is T` on any
     // function (TS2526 is for a `this` type elsewhere); the contract's
     // predicate names a parameter, so the function's own type is outside
-    // the subset until a receiver is passed (INT-039): refused at the
+    // the subset until a receiver is passed (INT-054): refused at the
     // function's name, or at the closure, once, a call being no second
     // error.
     for (source, at, construct) in [
@@ -1136,7 +1136,7 @@ fn an_inherited_predicate_outside_the_subset_is_refused_at_the_heritage_by_its_c
     // A base's method whose predicate is of `this` (`isLeaf(): this is
     // Leaf`, TypeScript's own idiom): the base's method is refused where
     // it is declared, and the interface that inherits it at its heritage,
-    // by the predicate (INT-039). (Two errors where the base names the
+    // by the predicate (INT-054). (Two errors where the base names the
     // interface that extends it, which is then declared first: I-206.)
     let source = "interface Tree {\n  isLeaf(): this is Leaf;\n}\ninterface Leaf extends Tree {\n  value: number;\n}\nfunction f(x: Leaf): number {\n  return x.value;\n}\n";
     assert_eq!(

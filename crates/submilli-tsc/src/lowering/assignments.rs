@@ -330,7 +330,7 @@ impl Lowerer<'_, '_> {
         let converted = self
             .reach(|lowerer| lowerer.read_temporary(span, held))
             .and_then(|(read, reached)| {
-                self.convert_generic_value(value, (read, held.ty.clone()), reached)
+                self.convert_generic_value(value, (read, held.ty.clone()), reached, None)
                     .map(|converted| (read, converted))
             });
         self.leave();

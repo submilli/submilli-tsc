@@ -60,3 +60,4 @@ limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too dee
 424_fixed_function_in_a_dispatched_tuple_rest_field.ts	SUB-1828	throws	TypeError: type mismatch: expected (...arg0: [number, number]) => number, got function	(nothing)
 432_generic_function_at_a_rest_type.ts	SUB-1828	result	[5,6]	(nothing)
 461_fixed_closure_at_an_instantiated_rest_type_parameter.ts	SUB-1828	throws	cast failure	(nothing)
+485_written_method_of_a_built_in_at_the_script_interface.ts	SUB-2357	throws	TypeError: Cannot set property 'join' of a built-in value	(nothing)

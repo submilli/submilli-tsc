@@ -524,12 +524,9 @@ fn a_narrowed_field_or_element_is_a_narrowed_read() {
 
 #[test]
 fn what_another_issue_lowers_is_refused() {
-    // (A spread of a union lowers since INT-032.)
-    let cases: [(&str, &str); 5] = [
-        (
-            "function main(): number { const o = { m() { return 1; } }; return 0; }",
-            "a method of an object literal",
-        ),
+    // (A spread of a union lowers since INT-032; an object literal's
+    // method since INT-039, `tests/lowering_methods.rs`.)
+    let cases: [(&str, &str); 4] = [
         (
             "function main(): number { const xs = [1, , 2]; return 0; }",
             "a hole in an array literal",
@@ -884,7 +881,7 @@ fn a_string_key_of_an_element_is_its_number_where_it_names_one() {
         ),
         Vec::<String>::new()
     );
-    // A method read as a value by its name waits with the calls (INT-039).
+    // A method read as a value by its name waits with the calls (INT-052).
     for (source, construct) in [
         (
             "interface I { a: number }\nfunction main(): number { const i: I = { a: 1 }; const f = i[\"toString\"]; return 0; }",
@@ -1323,19 +1320,24 @@ fn a_dispatch_reads_the_scripts_interface_by_name_and_calls_its_function_propert
 }
 
 #[test]
-fn what_int_030_leaves_of_members_is_refused_for_its_owner() {
-    // A write of the script's interface's method is INT-039's (D-246). (A
-    // field's function of an optional or a rest parameter binds its
+fn what_int_030_left_of_members_is_lowered_by_its_owner() {
+    // A write of the script's interface's method, INT-030's refusal for
+    // INT-039 (D-246), is written by name since (`tests/lowering_methods.rs`).
+    // (A field's function of an optional or a rest parameter binds its
     // arguments since INT-037, `tests/lowering_parameters.rs`.)
-    let cases = [(
-        "interface I { m(): number }\n\
+    let source = "interface I { m(): number }\n\
              function one(): number { return 1; }\n\
-             function main(): number { const i: I = { m: one }; i.m = one; return 0; }",
-        "the write of `i.m`",
-    )];
-    for (source, construct) in cases {
-        assert_eq!(messages(source), [not_lowered(construct)], "{source}");
-    }
+             function main(): number { const i: I = { m: one }; i.m = one; return 0; }";
+    assert_eq!(messages(source), Vec::<String>::new(), "{source}");
+    // A property the checker resolved none of (TS2339, which a
+    // suppression directive hides) is no write by name.
+    let source = "interface I { m(): number }\n\
+             function main(): number { const i: I = { m() { return 1; } };\n  // @ts-ignore\n  i.zz = 3; return 0; }";
+    assert_eq!(
+        messages(source),
+        [not_lowered("the write of `i.zz`")],
+        "{source}"
+    );
 }
 
 #[test]
@@ -1641,7 +1643,7 @@ fn a_member_is_read_by_name_only_of_a_value_that_holds_it_by_name() {
     // The plain read and a dispatch's group ask one question
     // (`reads_by_name`, INT-030, review round 4): an object type's, the
     // script's interface's, an intersection's object part's property is
-    // read by name; a function's (`Function`'s, INT-039), a class
+    // read by name; a function's (`Function`'s, INT-053), a class
     // instance's of the global scope (INT-024) and a brand's (row
     // `intersections`, O-50) is refused, named for its owner.
     let typed_ast = lowered(
@@ -1753,7 +1755,7 @@ fn an_element_narrowed_by_a_key_of_a_union_of_literals_is_a_narrowed_read() {
 fn a_field_a_primitive_value_reads_in_no_known_way_is_refused_as_its_union_form() {
     // A number is a value of `HasFixed` (D-234), whose `toFixed` it reads
     // as a method: read as a value, no group knows its reading, so the
-    // read is refused by name as its union form is (INT-039's, a method
+    // read is refused by name as its union form is (INT-052's, a method
     // read as a value), not read as the objects' field (INT-030, review
     // round 6).
     for (source, construct) in [
@@ -1967,31 +1969,22 @@ fn an_enums_group_is_viewed_as_its_primitives_tag() {
 }
 
 #[test]
-fn a_resolved_member_is_written_by_name_on_any_receiver_but_a_script_interfaces_method() {
+fn a_resolved_member_is_written_by_name_on_any_receiver() {
     // As JavaScript writes any value's property (INT-030, review round
     // 12): on a primitive, a branded primitive and a type parameter's
     // value too (a primitive's write throws in strict mode), and on a
     // union that holds one; a method of an interface the script declares
-    // is INT-039's in either order of a union (D-246).
+    // too, in either order of a union (INT-039; D-246 refused it until
+    // then).
     for source in [
         "function c(): string { return \"c\"; }\nfunction w(s: string): number { s.toString = c; return 0; }\nfunction main(): number { return 0; }",
         "function c(): string { return \"c\"; }\nfunction w(s: string & { __brand: \"id\" }): number { s.toString = c; return 0; }\nfunction main(): number { return 0; }",
         "function c(): string { return \"c\"; }\nfunction w<T extends string>(s: T): number { s.toString = c; return 0; }\nfunction main(): number { return 0; }",
         "function c(): string { return \"c\"; }\nfunction w(x: number | { toFixed(): string }): number { x.toFixed = c; x[\"toFixed\"] = c; return 0; }\nfunction main(): number { return 0; }",
+        "interface I { toString(): string; v: number }\nfunction c(): string { return \"c\"; }\nfunction w(x: I | string): number { x.toString = c; return 0; }\nfunction main(): number { return 0; }",
+        "interface I { toString(): string; v: number }\nfunction c(): string { return \"c\"; }\nfunction w(x: string | I): number { x.toString = c; return 0; }\nfunction main(): number { return 0; }",
     ] {
         assert_eq!(messages(source), Vec::<String>::new(), "{source}");
-    }
-    for (source, construct) in [
-        (
-            "interface I { toString(): string; v: number }\nfunction c(): string { return \"c\"; }\nfunction w(x: I | string): number { x.toString = c; return 0; }\nfunction main(): number { return 0; }",
-            "the write of `x.toString`",
-        ),
-        (
-            "interface I { toString(): string; v: number }\nfunction c(): string { return \"c\"; }\nfunction w(x: string | I): number { x.toString = c; return 0; }\nfunction main(): number { return 0; }",
-            "the write of `x.toString`",
-        ),
-    ] {
-        assert_eq!(messages(source), [not_lowered(construct)], "{source}");
     }
 }
 

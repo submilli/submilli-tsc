@@ -162,7 +162,7 @@ fn a_member_named_twice_by_a_key_is_tested_once() {
 #[test]
 fn a_key_of_a_method_is_refused_for_the_method_read_as_a_value() {
     // `xs[k]`, `k: "length" | "push"`: a method read as a value is
-    // INT-039's; the refusal names it.
+    // INT-052's; the refusal names it.
     assert_eq!(
         messages(
             "function f(xs: number[], k: \"length\" | \"push\"): unknown { return xs[k]; }\nfunction main(): number { return 0; }"

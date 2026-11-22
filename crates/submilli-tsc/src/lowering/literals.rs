@@ -36,9 +36,10 @@
 //! `Spread` element; of a tuple type it is a `TupleLiteral` of its
 //! elements' types, or with a spread of a tuple an `ArrayLiteral` whose
 //! element type is `unknown`, of the tuple type (upstream's form). A
-//! method or an accessor of an object literal is INT-039's and PRF-001's
-//! (row `object-literal-accessors`); a hole in an array literal is row
-//! `array-holes` (PRF-001).
+//! method of an object literal is a property whose value is its closure,
+//! a function with a receiver of its own (INT-039, `closures`,
+//! `receivers`); an accessor of one is row `object-literal-accessors` and
+//! a hole in an array literal row `array-holes` (PRF-001).
 
 use std::collections::BTreeMap;
 
@@ -76,6 +77,7 @@ struct Origin {
 impl Lowerer<'_, '_> {
     /// The object literal `node`.
     pub(super) fn lower_object_literal(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
+        self.refuse_written_this_parameter(node)?;
         let ty = self.recorded_type(node)?;
         let written = self.written_members(node)?;
         if written
@@ -455,13 +457,70 @@ impl Lowerer<'_, '_> {
                     return Err(self.refuse(member, "a shorthand property with a default"));
                 }
                 SyntaxKind::SpreadAssignment => Written::Spread(member.expression(ast)),
+                // A method marked optional or definitely assigned is the
+                // pin's error at its mark (TS1162, TS1255), which covers it:
+                // the checker types an optional one's value as possibly
+                // `undefined`, which no closure is. (Under a suppression
+                // directive the refusal is reported: row
+                // `suppression-directives`, PRF-002.)
+                SyntaxKind::MethodDeclaration if member.postfix_token(ast).is_some() => {
+                    return Err(
+                        self.refuse(member, "a method of an object literal marked `?` or `!`")
+                    );
+                }
+                // A method is a property whose value is its closure, with a
+                // receiver of its own (`closures`, `receivers`, INT-039).
                 SyntaxKind::MethodDeclaration => {
-                    return Err(self.refuse_syntax(member, "a method of an object literal"));
+                    let name = member.name(ast);
+                    if name.kind(ast) == SyntaxKind::ComputedPropertyName {
+                        Written::Computed {
+                            key: name.expression(ast),
+                            value: member,
+                        }
+                    } else {
+                        Written::Property {
+                            name: self.property_name(member, name)?,
+                            value: member,
+                        }
+                    }
                 }
                 kind => return Err(self.refuse_syntax(member, &super::kind_phrase(kind))),
             });
         }
         Ok(written)
+    }
+
+    /// O-60's refusal of a `this` parameter of a method of the object
+    /// literal `node`, or of a function expression or an arrow function (an
+    /// arrow's is the pin's TS2730 too, which covers it) a property of it
+    /// holds,
+    /// at the parameter, with its repair (`receivers`), before the
+    /// literal's type, which holds the parameter's function type and has
+    /// no lowering, would be refused without it.
+    fn refuse_written_this_parameter(&mut self, node: Node) -> Step<()> {
+        let ast = self.ast;
+        for member in node.properties(ast).iter() {
+            let function = match member.kind(ast) {
+                SyntaxKind::MethodDeclaration => member,
+                SyntaxKind::PropertyAssignment => {
+                    super::expressions::skip_parentheses(ast, member.initializer(ast))
+                }
+                _ => continue,
+            };
+            if !matches!(
+                function.kind(ast),
+                SyntaxKind::MethodDeclaration
+                    | SyntaxKind::FunctionExpression
+                    | SyntaxKind::ArrowFunction
+            ) {
+                continue;
+            }
+            let parameter = crate::ast::get_this_parameter(ast, function);
+            if parameter.is_some() {
+                return Err(self.refuse_this_parameter(parameter));
+            }
+        }
+        Ok(())
     }
 
     /// The name the property `member` of an object literal writes, as the

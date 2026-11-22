@@ -281,7 +281,7 @@ impl Lowerer<'_, '_> {
     /// The path of the reference the expression `node` reads, as
     /// TypeScript matches references (`isMatchingReference`): a binding
     /// (a variable of the script, a value of the global scope; `this` is a
-    /// class's, INT-024),
+    /// class's, INT-024, and O-60 rejects any other, `receivers`),
     /// through parentheses and `!`, then each property (`.p`, or a key
     /// that is a literal or an entity name of one literal type, by the
     /// property's name: a number's name is its `Index`; one of no literal

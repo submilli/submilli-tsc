@@ -903,7 +903,7 @@ impl<'l> Lowerer<'l, '_> {
     /// values read it (`dispatch`'s groups and views on the held receiver,
     /// a union's decided by its tag in the branch). Every member is decided
     /// before anything is lowered: one that is no read the lowering knows
-    /// (a method, read as a value: INT-039) is refused.
+    /// (a method, read as a value: INT-052) is refused.
     pub(super) fn lower_member_or_element(
         &mut self,
         node: Node,
@@ -1236,8 +1236,9 @@ impl<'l> Lowerer<'l, '_> {
     /// the number whose canonical name the key's name is (`NaN` for none).
     /// Every write is decided before anything is lowered: a receiver whose
     /// values write elements in more than one way is refused, as a write
-    /// by any key is (`lower_written_element_by_value`), and so is a member
-    /// that no write by name reaches (a method: INT-039's, D-246).
+    /// by any key is (`lower_written_element_by_value`), and so is a name
+    /// the receiver's apparent type has no property of, which the checker
+    /// rejects (TS7053) and only a suppression directive lets through.
     pub(super) fn write_by_key_name(
         &mut self,
         node: Node,
@@ -1273,7 +1274,7 @@ impl<'l> Lowerer<'l, '_> {
         let apparent = self.checker.get_apparent_type_exported(receiver_ty);
         for (name, _) in &names.members {
             let property = self.checker.get_property_of_type_exported(apparent, name);
-            if property.is_nil() || !self.is_written_by_name(property) {
+            if property.is_nil() {
                 let construct = format!(
                     "the member `{name}` of `{}` written by a key",
                     self.source_text(left)
@@ -1458,7 +1459,7 @@ impl<'l> Lowerer<'l, '_> {
 
     /// The refusal of the element access `node` by a key one of whose
     /// values names the member `name`, which the receiver's values read in
-    /// no way the lowering knows: a method, read as a value (INT-039), or
+    /// no way the lowering knows: a method, read as a value (INT-052), or
     /// any other.
     fn refuse_named_member(&mut self, node: Node, name: &str) -> Stop {
         let construct = format!(

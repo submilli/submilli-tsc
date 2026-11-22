@@ -429,15 +429,24 @@ fn a_write_by_a_key_that_may_name_a_member_chooses_the_write_by_the_keys_name() 
 }
 
 #[test]
-fn a_write_by_a_key_that_names_a_method_waits_for_its_row() {
-    // A method of the script's interface written by name is INT-039's
-    // (D-246), as `=` of it is; one of the global scope's is written by
-    // name, as `=` writes it.
+fn a_write_by_a_key_that_names_a_method_is_written_by_its_name() {
+    // A method of the script's interface is written by name since INT-039
+    // (D-246 refused it until then), as `=` of it is; one of the global
+    // scope's too, as `=` writes it.
     assert_eq!(
         messages(
             "interface I { m(): unknown }\nfunction w(x: unknown[] & I, k: \"m\" | 0, f: () => unknown): void { x[k] = f; }"
         ),
-        [not_lowered("the member `m` of `x` written by a key")]
+        Vec::<String>::new()
+    );
+    // A key's name the receiver has no property of, which the checker
+    // rejects (TS7053) and a suppression directive lets through, is
+    // refused by its name.
+    assert_eq!(
+        messages(
+            "function main(): number {\n  const xs = [1, 2];\n  const k: \"length\" | \"foo\" = Math.random() > 2 ? \"foo\" : \"length\";\n  // @ts-ignore\n  xs[k] = 1;\n  return 0;\n}\n"
+        ),
+        [not_lowered("the member `foo` of `xs` written by a key")]
     );
 }
 

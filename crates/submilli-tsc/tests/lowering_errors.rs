@@ -943,7 +943,7 @@ const BESIDE: &[(&str, &str)] = &[
     ("computed_key_searched", "an `AsExpression`"),
     ("array_spread_searched", "an `AsExpression`"),
     ("proto_searched", "a `__proto__` property"),
-    // (A method read as a value is INT-039's.)
+    // (A method read as a value is INT-052's.)
     ("non_null_method_value_with_error", "the method `xs.map`"),
     // (A `new` of a union lowers since INT-043, CD-015.)
     // (`other.x = 1` lowers since INT-019: its unresolved receiver is the

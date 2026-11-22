@@ -35,8 +35,9 @@
 //! expressions and the functions a block declares, a call of any
 //! expression of a function type and a local of a block at the top
 //! level (D-280 leaves the rest of functions as values to INT-036 to
-//! INT-039); INT-036 the generic and type-guard members of packages,
-//! the script's own type guards and assertion signatures (D-291);
+//! INT-039, and D-350 the rest of INT-039 to INT-052 to INT-054);
+//! INT-036 the generic and type-guard members of packages, the script's
+//! own type guards and assertion signatures (D-291);
 //! INT-042 the calls a value's type decides (`callees`, D-301): a value
 //! of a union of function types or of a type parameter, a `new` of a
 //! union, a member called by a literal key, a brand's method, a method
@@ -100,6 +101,7 @@ mod named;
 mod narrowing;
 mod operators;
 mod parameters;
+mod receivers;
 mod refused;
 mod runtime_tests;
 mod script;

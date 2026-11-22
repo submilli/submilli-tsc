@@ -20,7 +20,7 @@ use crate::prelude::{
 impl Scan<'_, '_> {
     /// `assertion-predicates` (`Proposed`): a function of the script
     /// whose signature is an assertion (`asserts x is T`, `asserts x`;
-    /// of `this` too, which the lowering refuses until INT-039).
+    /// of `this` too, which the lowering refuses until INT-054).
     /// TypeScript types the reads after a call of it by what it asserts,
     /// which nothing holds its body to; the row's rule would.
     ///
@@ -37,7 +37,7 @@ impl Scan<'_, '_> {
     /// test itself, and one a package declares is its declaration's, as
     /// every declared type is. (A guard of `this`, `this is T`, is none
     /// TypeScript infers: a site, of a function the lowering refuses
-    /// until INT-039.)
+    /// until INT-054.)
     ///
     /// The site is the predicate the function writes. A function
     /// TypeScript infers a guard for from a call of such a guard (`(x) =>

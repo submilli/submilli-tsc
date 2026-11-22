@@ -585,9 +585,22 @@ impl Lowerer<'_, '_> {
             return self.report_unlowered(declaration, "a documentation comment");
         }
         for parameter in declaration.parameters(ast).iter() {
-            if !parameter_is_lowerable(ast, parameter) {
-                self.report_unlowered(parameter, &super::kind_phrase(parameter.kind(ast)))?;
-            }
+            self.report_unlowered_parameter(parameter)?;
+        }
+        Ok(())
+    }
+
+    /// Reports the parameter `parameter` of a function's header that a
+    /// search meets, where the walk refuses it for its syntax: a `this`
+    /// parameter as O-60 rejects it (`receivers`), any other of a form the
+    /// lowering does not take by its kind.
+    pub(super) fn report_unlowered_parameter(&mut self, parameter: Node) -> Step<()> {
+        let ast = self.ast;
+        if crate::ast::is_this_parameter(ast, parameter) {
+            return self.report_this_parameter(parameter);
+        }
+        if !parameter_is_lowerable(ast, parameter) {
+            self.report_unlowered(parameter, &super::kind_phrase(parameter.kind(ast)))?;
         }
         Ok(())
     }
@@ -908,7 +921,7 @@ impl Lowerer<'_, '_> {
     /// whose asserted type is located at `site`. A predicate of `this`
     /// (`function f(x: unknown): this is string`, which TypeScript takes
     /// on any function) has no form in the contract: the function's type
-    /// `own` is refused at `at`, as a type outside the subset (INT-039).
+    /// `own` is refused at `at`, as a type outside the subset (INT-054).
     /// One that names no parameter is the pin's error (TS1225) at the
     /// predicate: the type is refused there, under that error (no error
     /// of the lowering's beside it, INT-026), and so reported only where
@@ -1815,6 +1828,15 @@ impl Lowerer<'_, '_> {
         // expression, which the back end reads where it tests a value.
         self.record_runtime_type_test(&ty, span)?;
         self.collect_shapes(&ty);
+        // An object literal is built with its layout, which its type need
+        // not be (a method's field is no method in it, INT-039), as
+        // upstream's `infer/shapes.rs` collects it.
+        if let TypedExprKind::ObjectLiteral { fields, .. } = &kind
+            && !fields.is_empty()
+        {
+            let layout = submilli_front_end::typed_ast::object_literal_layout(&ty, fields);
+            self.collect_shapes(&layout);
+        }
         self.typed_ast
             .try_push_expr(TypedExpr { kind, span, ty })
             .map_err(|error| Stop::Failed(error.into_compiler_failure(CompilerStage::Infer)))

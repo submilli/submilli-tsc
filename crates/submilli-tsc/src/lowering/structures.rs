@@ -39,7 +39,7 @@ pub(super) enum SignaturePredicate {
     },
     /// A predicate of `this` (`this is T`, `asserts this is T`, which
     /// TypeScript takes on any function or method), which the contract
-    /// has no form of (INT-039).
+    /// has no form of (INT-054).
     OfThis,
     /// A predicate of a parameter that names none (the pin's error,
     /// TS1225, which a suppression directive hides), or (a defence) a
@@ -524,7 +524,8 @@ impl Lowerer<'_, '_> {
     /// is written with none, as the caller asks. A rest parameter of a
     /// type parameter's type (or a generic value's) is that rest
     /// parameter, of the type, which a call instantiates (INT-050). One
-    /// with a `this` parameter (INT-039) is outside the subset.
+    /// with a `this` parameter is outside the subset: O-60 rejects the
+    /// script's (`receivers`), and a package declares none.
     pub(super) fn lower_function_type(
         &mut self,
         signature: SignatureId,

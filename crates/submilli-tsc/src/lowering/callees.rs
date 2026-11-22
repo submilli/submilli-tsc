@@ -602,8 +602,8 @@ impl Lowerer<'_, '_> {
     /// The refusal of the call `node` of a value of a union type whose
     /// signature has no function type in the contract. A defence: the
     /// call resolves to an instantiated signature, and a member type with
-    /// a `this` parameter (INT-039) is refused where the script writes it;
-    /// a package's function type has none.
+    /// a `this` parameter (O-60's rejection, `receivers`) is refused where
+    /// the script writes it; a package's function type has none.
     fn refuse_union_call(&mut self, node: Node, callee: Node) -> super::script::Stop {
         let construct = format!(
             "a call of a value of the union type `{}`",

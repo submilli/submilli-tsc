@@ -29,7 +29,8 @@
 //! - a closure is of the plain function type of its signature, its
 //!   parameters each a required name, with nothing captured yet; it
 //!   lists the type parameters in scope; its side tables name closures
-//!   of the tree: a function expression's receiver is `unknown`, a
+//!   of the tree: a function expression's or an object literal's
+//!   method's receiver is `unknown` (INT-039); a
 //!   nested function's closure is assigned to the `let` of its name, and
 //!   that `let` first holds a placeholder of an empty body
 //!   (`placeholder_closures`);
@@ -1928,6 +1929,16 @@ impl<'t> Validator<'t> {
             }
             TypedExprKind::ObjectLiteral { members, fields } => {
                 self.object_literal(&expression.ty, members, fields)?;
+                // One of fields is built with its layout, which its type
+                // need not be (a method's field, INT-039): upstream's
+                // `object_literal_layout`.
+                if !fields.is_empty() {
+                    let layout = submilli_front_end::typed_ast::object_literal_layout(
+                        &expression.ty,
+                        fields,
+                    );
+                    self.shaped(&layout, "an object literal's layout has no shape")?;
+                }
                 for member in members {
                     for child in member.expressions() {
                         self.expression(child, Some(id))?;
@@ -2932,7 +2943,7 @@ impl<'t> Validator<'t> {
             }
         }
         if tree.closure_this.values().any(|ty| *ty != Type::Unknown) {
-            return Err(invalid("a function expression has a receiver"));
+            return Err(invalid("a closure's receiver is not `unknown`"));
         }
         if tree
             .nested_function_names
@@ -3677,7 +3688,7 @@ impl<'t> Validator<'t> {
                 Ok(())
             }
             // A function holds no property by name: its members are
-            // `Function`'s (INT-039).
+            // `Function`'s (INT-053).
             Type::Function { .. } => Err(invalid(
                 "a field read names no property of its receiver's type",
             )),

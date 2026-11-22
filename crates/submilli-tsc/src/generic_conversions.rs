@@ -486,12 +486,7 @@ struct Rule<'c, 'a, 's> {
 impl Rule<'_, '_, '_> {
     /// [`root_outcome`] of the expression `node`.
     fn root_outcome(&mut self, node: Node) -> Walked {
-        let Some(own) = self
-            .checker
-            .typed_facts()
-            .expression(node)
-            .map(|facts| facts.ty)
-        else {
+        let Some(own) = value_type_of(self.checker, self.ast, node) else {
             return Walked::Clean;
         };
         match root_conversion(self.checker, self.ast, &mut self.positions, node) {
@@ -526,12 +521,7 @@ impl Rule<'_, '_, '_> {
         let ast = self.ast;
         // (A value of no recorded type is none the lowering knows the flow
         // of.)
-        let Some(own) = self
-            .checker
-            .typed_facts()
-            .expression(node)
-            .map(|facts| facts.ty)
-        else {
+        let Some(own) = value_type_of(self.checker, ast, node) else {
             return Walked::Cut;
         };
         // (Parentheses, and the operand of a `satisfies`, flow where the
@@ -636,7 +626,12 @@ impl Rule<'_, '_, '_> {
                     return Some((node, finding));
                 }
             }
-            SyntaxKind::MethodDeclaration if !node.type_parameters(ast).is_empty() => {
+            // (A generic method of an object literal is a value that flows
+            // into the literal's property, below.)
+            SyntaxKind::MethodDeclaration
+                if !node.type_parameters(ast).is_empty()
+                    && !crate::ast::is_object_literal_method(ast, node) =>
+            {
                 return self
                     .method_finding(node)
                     .map(|finding| (node.name(ast), finding));
@@ -919,13 +914,14 @@ impl Rule<'_, '_, '_> {
     }
 
     /// The type of the value of `node`, of the checker's type `own`: a
-    /// function literal's is its symbol's, as the lowering types the
-    /// closure (`closures`).
+    /// function literal's (an object literal's method's too) is its
+    /// symbol's, as the lowering types the closure (`closures`).
     fn value_type(&mut self, node: Node, own: TypeId) -> TypeId {
         if !matches!(
             node.kind(self.ast),
             SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression
-        ) {
+        ) && !crate::ast::is_object_literal_method(self.ast, node)
+        {
             let part = flowing_part(self.checker, self.ast, node, own);
             return spread_value(self.checker, self.ast, node, part);
         }
@@ -940,7 +936,7 @@ impl Rule<'_, '_, '_> {
     /// The finding of the value of the expression `node` where it flows.
     fn flow_finding(&mut self, node: Node) -> Option<Finding> {
         let ast = self.ast;
-        let own = self.checker.typed_facts().expression(node)?.ty;
+        let own = value_type_of(self.checker, ast, node)?;
         // (Parentheses, and the operand of a `satisfies`, flow where the
         // expression around them does, which is classified itself.)
         if node.kind(ast) == SyntaxKind::ParenthesizedExpression || is_satisfies_operand(ast, node)
@@ -2046,7 +2042,7 @@ pub(crate) fn root_conversion(
     node: Node,
 ) -> RootConversion {
     checker.begin_query();
-    let Some(own) = checker.typed_facts().expression(node).map(|facts| facts.ty) else {
+    let Some(own) = value_type_of(checker, ast, node) else {
         return RootConversion::None;
     };
     let Some(slot) = slot_type(checker, ast, node) else {
@@ -3260,6 +3256,18 @@ fn skip_parentheses(ast: &Ast, mut node: Node) -> Node {
 /// `satisfies` does, which TypeScript types as its operand. `None` where
 /// the value flows nowhere (a callee, an operand, a statement).
 pub(crate) fn slot_type(checker: &mut Checker<'_>, ast: &Ast, node: Node) -> Option<TypeId> {
+    // An object literal's method flows into the literal's property: the
+    // contextual type's (`getContextualTypeForObjectLiteralMethod`), else
+    // the property's own, as a property's value does (INT-039).
+    if crate::ast::is_object_literal_method(ast, node) {
+        let contextual =
+            checker.get_contextual_type_for_object_literal_method(node, ContextFlags::NONE);
+        if contextual.is_some() {
+            return Some(contextual);
+        }
+        let symbol = checker.get_symbol_of_declaration(node);
+        return (!symbol.is_nil()).then(|| checker.get_type_of_symbol(symbol));
+    }
     let mut child = node;
     let mut parent = node.parent(ast);
     while matches!(
@@ -3355,6 +3363,21 @@ pub(crate) fn slot_type(checker: &mut Checker<'_>, ast: &Ast, node: Node) -> Opt
         SyntaxKind::ArrowFunction if parent.body(ast) == child => result_type_of(checker, parent),
         _ => None,
     }
+}
+
+/// The checker's type of the value of `node`: an expression's recorded
+/// type, or an object literal's method's, its symbol's, which the check
+/// gives it (`checkObjectLiteralMethod`) and records no expression of
+/// (INT-039).
+pub(crate) fn value_type_of(checker: &mut Checker<'_>, ast: &Ast, node: Node) -> Option<TypeId> {
+    if let Some(facts) = checker.typed_facts().expression(node) {
+        return Some(facts.ty);
+    }
+    if !crate::ast::is_object_literal_method(ast, node) {
+        return None;
+    }
+    let symbol = checker.get_symbol_of_declaration(node);
+    (!symbol.is_nil()).then(|| checker.get_type_of_symbol(symbol))
 }
 
 /// The result's type of the function `function`, as the checker reads its

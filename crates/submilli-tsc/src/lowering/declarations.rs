@@ -1997,7 +1997,7 @@ impl Lowerer<'_, '_> {
             // One that names no parameter (the pin's error, TS1225): the
             // base's method is refused where it is declared, the root.
             (None, SignaturePredicate::Malformed) => return Err(self.refused_elsewhere()),
-            // A predicate of `this` (`isLeaf(): this is Leaf`; INT-039).
+            // A predicate of `this` (`isLeaf(): this is Leaf`; INT-054).
             (None, _) => {
                 let construct = format!(
                     "the predicate of `this` of {member} that the interface `{}` inherits",
@@ -2077,8 +2077,15 @@ impl Lowerer<'_, '_> {
     ) -> Step<(MethodSig, TypedInterfaceMember)> {
         let ast = self.ast;
         let signature = self.checker.get_signature_from_declaration(member);
-        if self.checker.sig(signature).this_parameter.is_some() {
-            return Err(self.refuse_kind(member));
+        // (A `this` parameter is O-60's rejection, `receivers`: by its
+        // name, as a closure's is, first or not; one not first, TS2680,
+        // only a suppression directive lets through.)
+        if let Some(parameter) = member
+            .parameters(ast)
+            .iter()
+            .find(|parameter| crate::ast::is_this_parameter(ast, *parameter))
+        {
+            return Err(self.refuse_this_parameter(parameter));
         }
         let generics = self.type_parameters_of(member)?;
         let mut params = Vec::new();
@@ -2123,7 +2130,7 @@ impl Lowerer<'_, '_> {
         {
             Ok(Some(predicate)) => predicate,
             // The type it asserts is outside the subset, or it is a
-            // predicate of `this` (INT-039).
+            // predicate of `this` (INT-054).
             Ok(None) => {
                 return Err(match self.asserted_type(signature) {
                     Some(asserted) => {

@@ -109,7 +109,7 @@ impl Lowerer<'_, '_> {
             // A value of a generic function type is converted where it
             // flows (`generic_values`, INT-038).
             Ok((lowered, reached)) if lowered.1.is_generic_function() => {
-                self.convert_generic_value(converted, lowered, reached)
+                self.convert_generic_value(converted, lowered, reached, Some(mark))
             }
             // One whose type holds a generic function type inside it flows
             // as it is, where its slots hold its type parameters there too
@@ -220,6 +220,11 @@ impl Lowerer<'_, '_> {
                 | SyntaxKind::BigIntLiteral
                 | SyntaxKind::RegularExpressionLiteral
                 | SyntaxKind::Identifier => None,
+                // `this`, which the walk refuses (`receivers`).
+                SyntaxKind::ThisKeyword => {
+                    self.report_this(next)?;
+                    None
+                }
                 SyntaxKind::PrefixUnaryExpression => match next.operator(ast) {
                     SyntaxKind::MinusToken
                     | SyntaxKind::PlusToken
@@ -326,7 +331,9 @@ impl Lowerer<'_, '_> {
                 }
                 // A closure an error is in, or of a function left out
                 // (`closures`): its header and its body.
-                SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression => {
+                SyntaxKind::ArrowFunction
+                | SyntaxKind::FunctionExpression
+                | SyntaxKind::MethodDeclaration => {
                     self.report_unlowered_in_closure(next)?;
                     None
                 }
@@ -428,8 +435,14 @@ impl Lowerer<'_, '_> {
                 // which the pin's TS1312 at it covers.
                 SyntaxKind::ShorthandPropertyAssignment => {}
                 SyntaxKind::SpreadAssignment => pending.push((member.expression(ast), true)),
+                // A method is a closure (`closures`), its computed key
+                // before it.
                 SyntaxKind::MethodDeclaration => {
-                    self.report_unlowered(member, "a method of an object literal")?;
+                    pending.push((member, true));
+                    let name = member.name(ast);
+                    if name.kind(ast) == SyntaxKind::ComputedPropertyName {
+                        pending.push((name.expression(ast), true));
+                    }
                 }
                 kind => self.report_unlowered(member, &super::kind_phrase(kind))?,
             }
@@ -440,8 +453,18 @@ impl Lowerer<'_, '_> {
     /// Reports `construct` at `node`, which no walk reaches, as its
     /// refusal for syntax, once.
     pub(super) fn report_unlowered(&mut self, node: Node, construct: &str) -> Step<()> {
+        self.report_once(node, |lowerer| lowerer.refuse_syntax(node, construct))
+    }
+
+    /// Reports the refusal `refuse` makes of `node`, which no walk reaches,
+    /// once: a failure stops the search, a refusal or a cover goes on.
+    pub(super) fn report_once(
+        &mut self,
+        node: Node,
+        refuse: impl FnOnce(&mut Self) -> Stop,
+    ) -> Step<()> {
         if self.unlowered_reported.insert(node) {
-            match self.refuse_syntax(node, construct) {
+            match refuse(self) {
                 Stop::Failed(failure) => return Err(Stop::Failed(failure)),
                 Stop::Refused | Stop::Covered => {}
             }
@@ -767,9 +790,15 @@ impl Lowerer<'_, '_> {
             SyntaxKind::ArrayLiteralExpression => self.lower_array_literal(node)?,
             // A closure's side tables are keyed by its expression
             // (`closures`).
-            SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression => {
+            // (An object literal's method is a closure of the literal's,
+            // `literals`.)
+            SyntaxKind::ArrowFunction
+            | SyntaxKind::FunctionExpression
+            | SyntaxKind::MethodDeclaration => {
                 return self.lower_closure_expression(node);
             }
+            // `this` outside a class, which O-60 rejects (`receivers`).
+            SyntaxKind::ThisKeyword => return Err(self.refuse_this(node)),
             // A tagged template is a call of its tag (`templates`).
             SyntaxKind::TaggedTemplateExpression => self.lower_call(node)?,
             // A cast of a generic function value to the function type it
@@ -1476,8 +1505,9 @@ impl Lowerer<'_, '_> {
     /// parentheses or not), for a refusal's phrase.
     pub(super) fn recorded_text(&mut self, node: Node) -> String {
         let node = skip_parentheses(self.ast, node);
-        match self.checker.typed_facts().expression(node).copied() {
-            Some(facts) => self.type_text(facts.ty),
+        // (An object literal's method has its symbol's type, INT-039.)
+        match crate::generic_conversions::value_type_of(self.checker, self.ast, node) {
+            Some(own) => self.type_text(own),
             // A defence: every lowered operand has its record.
             None => "?".to_string(),
         }

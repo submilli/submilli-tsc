@@ -26,7 +26,8 @@
 //! (profile `parameters`); since INT-044, calls whose arguments are spread
 //! from array literals (tuples) into `f`'s fixed and defaulted parameters,
 //! and into a rest parameter's helpers, after fixed ones too (profile
-//! `spreads`).
+//! `spreads`); since INT-039, a value computed in an object literal's
+//! method, computed or not, called where it is written.
 //!
 //! What it stays away from, as no cause of §7 and no defect to find here:
 //! a value node and the back end print differently (no fractions, no
@@ -963,13 +964,16 @@ impl Script {
 
     /// A value computed in a closure called where it is written (INT-021):
     /// an arrow function of an expression or of a block, a function
-    /// expression, or an arrow function that is given the value.
+    /// expression, an arrow function that is given the value, or an object
+    /// literal's method, computed or not (INT-039).
     fn closure_value(&mut self, depth: usize) -> String {
         let inner = self.value(depth + 1);
-        match self.rng.below(4) {
+        match self.rng.below(6) {
             0 => format!("(() => {inner})()"),
             1 => format!("(() => {{ return {inner}; }})()"),
             2 => format!("(function () {{ return {inner}; }})()"),
+            3 => format!("({{ m() {{ return {inner}; }} }}).m()"),
+            4 => format!("({{ [\"m\"]() {{ return {inner}; }} }}).m()"),
             _ => format!("((v: string) => v)(String({inner}))"),
         }
     }

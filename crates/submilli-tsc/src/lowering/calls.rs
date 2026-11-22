@@ -361,7 +361,7 @@ impl<'l> Lowerer<'l, '_> {
     /// generic one (INT-038); the callee first, then the arguments, as
     /// JavaScript runs them, bound to its parameters (INT-037).
     /// (JavaScript passes an element's receiver as `this`, which no
-    /// closure reads until INT-039.)
+    /// closure reads: O-60 rejects `this` outside a class, `receivers`.)
     fn lower_function_value_call(
         &mut self,
         node: Node,

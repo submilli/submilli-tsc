@@ -654,7 +654,7 @@ impl<'l> Lowerer<'l, '_> {
             // object type's, the script's interface's), read as the plain
             // read reads it (`reads_by_name`); a type parameter's values
             // are its bound's. A function's or a class instance's member
-            // is no field (INT-039, INT-024).
+            // is no field (INT-053, INT-024).
             (None, _) if tag == Tag::Object => {
                 let holder = if self
                     .checker
@@ -1448,8 +1448,8 @@ impl<'l> Lowerer<'l, '_> {
     /// holds a function of the type `callee_ty`, with the written
     /// arguments (or their temporaries, `held`): `CallClosure`. JavaScript
     /// calls it with the receiver as `this`, which no function the
-    /// lowering builds reads (`this` outside a class is refused; an object
-    /// literal's method is INT-039's, which passes it where it does). Its
+    /// lowering builds reads (`this` outside a class is O-60's refusal,
+    /// `receivers`; the back end binds the receiver all the same). Its
     /// parameters bind the arguments (INT-037); a function of a generic
     /// function type is called at the call's type arguments, as a value of
     /// one is (`CallClosure.type_args`, INT-049).
@@ -1528,7 +1528,7 @@ impl<'l> Lowerer<'l, '_> {
 
     /// The refusal of the call `node` of the property `name`, whose type
     /// is no function type: an interface's with a call signature (a
-    /// function held at an interface, INT-039, I-131; a union of function
+    /// function held at an interface, INT-053, I-131; a union of function
     /// types is called through its signature, `callees`).
     fn refuse_property_call(&mut self, node: Node, name: &str) -> super::script::Stop {
         let construct = format!(

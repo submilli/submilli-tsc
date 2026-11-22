@@ -872,10 +872,8 @@ fn an_interface_member_outside_the_contract_is_refused_at_it() {
             "interface I {\n  (a: number): number;\n  (a: string): string;\n}\nfunction f(x: I): void {}\n",
             "the overloads of the call signature of the interface `I`",
         ),
-        (
-            "interface I {\n  m(this: I): void;\n}\nfunction f(x: I): void {}\n",
-            "a `MethodSignature`",
-        ),
+        // (A `this` parameter is O-60's refusal, with its repair note:
+        // INT-039, `tests/lowering_methods.rs`.)
         // A predicate of `this` (an assertion signature has its
         // predicate, CD-012, INT-036).
         (
