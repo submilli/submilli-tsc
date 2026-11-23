@@ -9208,6 +9208,70 @@ fn initialized_value(t: &TypedAst, statement: StmtId) -> ExprId {
 }
 
 #[test]
+fn a_patterns_parameter_prologue_is_valid_and_each_defect_found() {
+    // Each parameter's initialization, a pattern's followed by its
+    // statements (INT-057): `a` and `b` of the two patterns.
+    let source = "function f({ a }: { a: number }, [b]: number[]): number { return a + b; }";
+    assert_eq!(defect_after(source, |_| {}), "valid");
+    // A pattern's parameter's function with no prologue.
+    assert_eq!(
+        defect_after(source, |t| {
+            t.parameter_default_prologues.clear();
+            t.parameter_initializations.clear();
+        }),
+        "a defaulted or a pattern's parameter's function runs no prologue"
+    );
+    let closure = "function f(): number { const g = ({ a }: { a: number }): number => a; return g({ a: 1 }); }";
+    assert_eq!(
+        defect_after(closure, |t| {
+            t.parameter_default_prologues.clear();
+            t.parameter_initializations.clear();
+        }),
+        "a defaulted or a pattern's parameter's function runs no prologue"
+    );
+    // A pattern's statement that is no initialization.
+    assert_eq!(
+        defect_after(source, |t| {
+            let (_, statements) = prologue_of(t);
+            t.parameter_initializations.remove(&statements[1]);
+        }),
+        "a parameter prologue's statement is no initialization"
+    );
+    // A statement past the last parameter's pattern: the body's block
+    // counted in the prologue.
+    assert_eq!(
+        defect_after(source, |t| {
+            let (body, statements) = prologue_of(t);
+            t.parameter_default_prologues.insert(body, statements.len());
+            t.parameter_initializations
+                .insert(*statements.last().unwrap());
+        }),
+        "a parameter prologue does not initialize its function's parameters"
+    );
+    // Fewer statements than parameters.
+    assert_eq!(
+        defect_after(source, |t| {
+            let (body, _) = prologue_of(t);
+            t.parameter_default_prologues.insert(body, 2);
+        }),
+        "a parameter prologue does not initialize its function's parameters"
+    );
+    // A pattern's statement after a parameter of no pattern: no
+    // initialization of the next parameter.
+    let defaulted = "function f(a: number = 1, { b }: { b: number }): number { return a + b; }";
+    assert_eq!(defect_after(defaulted, |_| {}), "valid");
+    assert_eq!(
+        defect_after(defaulted, |t| {
+            let (body, _) = prologue_of(t);
+            if let TypedStmtKind::Block(listed) = &mut t.try_stmt_mut(body).unwrap().kind {
+                listed.swap(1, 2);
+            }
+        }),
+        "a parameter's initialization is no assignment"
+    );
+}
+
+#[test]
 fn a_parameter_prologue_is_valid_and_each_defect_found() {
     use submilli_front_end::DefaultValue;
     // `a` is initialized from its argument, `b` from its default.
@@ -9299,7 +9363,7 @@ fn a_parameter_prologue_is_valid_and_each_defect_found() {
             t.parameter_initializations.clear();
             t.parameter_inputs.clear();
         }),
-        "a defaulted parameter's function runs no prologue"
+        "a defaulted or a pattern's parameter's function runs no prologue"
     );
     let closure = "function f(): number { const g = (a: number = 1): number => a; return g(); }";
     assert_eq!(
@@ -9308,7 +9372,7 @@ fn a_parameter_prologue_is_valid_and_each_defect_found() {
             t.parameter_initializations.clear();
             t.parameter_inputs.clear();
         }),
-        "a defaulted parameter's function runs no prologue"
+        "a defaulted or a pattern's parameter's function runs no prologue"
     );
     let plain = "function f(): number { const g = (a: number = 1): number => a; return g(); }";
     assert_eq!(
@@ -9321,7 +9385,7 @@ fn a_parameter_prologue_is_valid_and_each_defect_found() {
                 *body = submilli_front_end::typed_ast::ClosureBody::Expr(value);
             }
         }),
-        "a defaulted parameter's function runs no prologue"
+        "a defaulted or a pattern's parameter's function runs no prologue"
     );
     // A statement no initialization, or none of an assignment.
     assert_eq!(

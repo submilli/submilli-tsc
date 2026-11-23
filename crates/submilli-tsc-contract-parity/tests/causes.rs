@@ -1088,6 +1088,21 @@ fn the_detectors_walk_the_flow_of_a_try() {
 }
 
 #[test]
+fn the_detectors_walk_the_flow_of_a_pattern() {
+    // A pattern's names are assigned by the binder's flow at each element
+    // (INT-057): the walk of the flow before a narrowed read of one, in a
+    // declaration, a parameter's pattern and a loop's head, reaches only
+    // flow nodes, and the detectors run.
+    let sources = [
+        "function f(o: { a: number | string; b?: number }, xs: [string | number, number][]): number {\n  const { a, b = 1 } = o;\n  let t = typeof a === \"number\" ? a + b : a.length;\n  for (const [k, v] of xs) {\n    if (typeof k === \"string\") t += k.length + v;\n  }\n  return t;\n}\nfunction main(): number { return f({ a: 1 }, [[\"k\", 2]]); }\n",
+        "function g({ x, y = x }: { x: number | null; y?: number | null }): number {\n  if (x === null || y === null) return 0;\n  return x + y;\n}\nfunction main(): number { return g({ x: 1 }); }\n",
+    ];
+    for found in detected(sources.map(str::to_string).to_vec()) {
+        assert!(found.is_empty(), "{found:?}");
+    }
+}
+
+#[test]
 fn the_detectors_walk_the_flow_of_a_switch() {
     // A `switch` clause's flow node keeps its clause range where another
     // keeps its antecedents (INT-055's review, round 1): the walk of the

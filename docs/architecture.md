@@ -113,6 +113,11 @@ of a clause's name outside it refused, and `exhaustive_switches` and
 `exceptions` (`throw` of a value of any type and `try` with its catch
 clause, its variable of the checker's type in a scope around its block or
 a temporary `#catch_<n>`, and its `finally`; INT-056, D-370),
+`patterns` (binding patterns: the statements that take a value apart, held
+once in `#pattern_<n>` or in the parameter, the loop's `#element_<n>` or
+the catch clause's `#catch_<n>`, each element read as the plain read of it
+reads where the value's type reads it one way, defaults, holes, nested
+patterns and rests; INT-057, D-373),
 `expressions` (each with the type the checker
 recorded), `narrowing` (a read the checker narrowed: the contract's
 `Narrowed` around the plain read, cast to the type the checker recorded at

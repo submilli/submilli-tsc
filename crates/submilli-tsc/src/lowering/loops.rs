@@ -24,8 +24,9 @@
 //! a variable declared outside the loop (`for (x of xs)`) binds a fresh
 //! `const` (`#element_<n>`) that the body's first statement writes to the
 //! variable, after the next value is taken, as JavaScript evaluates such
-//! a head on each pass. A head that is a property, an element or a
-//! pattern is INT-057's (D-359).
+//! a head on each pass. A head that is a pattern binds a fresh `const`
+//! too, which the body's first statements take apart (`patterns`,
+//! INT-057, D-373); a property or an element is INT-059's (D-372).
 //!
 //! A `for…in` is as upstream's parser lowers it since `00868ded` (row
 //! `for-in`, the operator's O-57): the object held once in a `let`
@@ -72,6 +73,12 @@ enum Head {
     /// A variable declared outside the loop, `target`, which each pass
     /// writes.
     Outside { target: Node },
+    /// A `let` or `const` of a pattern (`for (const [k, v] of …)`), the
+    /// declaration `declaration`, whose names each pass binds (INT-057).
+    Pattern {
+        kind: BindingKind,
+        declaration: Node,
+    },
 }
 
 impl<'l> Lowerer<'l, '_> {
@@ -176,8 +183,8 @@ impl<'l> Lowerer<'l, '_> {
         let declarations = list.declarations(ast).nodes(ast);
         let mut lowered = Vec::with_capacity(declarations.len());
         for declaration in declarations.iter() {
-            lowered.push(self.below(declaration, 1, |lowerer| {
-                lowerer.lower_local(kind, declaration)
+            lowered.extend(self.below(declaration, 1, |lowerer| {
+                lowerer.lower_declared_locals(kind, declaration)
             })?);
         }
         Ok(lowered)
@@ -279,15 +286,12 @@ impl<'l> Lowerer<'l, '_> {
                 self.refuse_declarations(initializer);
                 return Err(self.refuse_kind(initializer));
             };
-            // A pattern (row `nested-destructuring`, INT-057); a `for…in`'s
-            // is the pin's error at it (TS2491), which covers it.
-            if declaration.name(ast).kind(ast) != SyntaxKind::Identifier {
+            // A `for…in`'s pattern is the pin's error at it (TS2491),
+            // which covers it.
+            let pattern = super::patterns::is_pattern(ast, declaration.name(ast));
+            if pattern && statement.kind(ast) == SyntaxKind::ForInStatement {
                 self.refuse_declarations(initializer);
-                return Err(if statement.kind(ast) == SyntaxKind::ForInStatement {
-                    self.refuse_kind(declaration)
-                } else {
-                    self.refuse_syntax_kind(declaration)
-                });
+                return Err(self.refuse_kind(declaration));
             }
             if declaration.initializer(ast).is_some() || declaration.type_(ast).is_some() {
                 self.refuse_declarations(initializer);
@@ -297,13 +301,17 @@ impl<'l> Lowerer<'l, '_> {
                 GlobalKind::Let => BindingKind::Let,
                 GlobalKind::Const => BindingKind::Const,
             };
+            // A pattern (row `nested-destructuring`, INT-057).
+            if pattern {
+                return Ok(Head::Pattern { kind, declaration });
+            }
             return Ok(Head::Declared { kind, declaration });
         }
         let target = skip_parentheses(ast, initializer);
         match target_form(ast, target) {
             TargetForm::Name => Ok(Head::Outside { target }),
             // A property or an element written each pass, and a pattern
-            // (INT-057, D-359).
+            // (INT-059, D-372).
             TargetForm::Member => {
                 let construct = member_head_phrase(statement.kind(ast));
                 Err(self.refuse_syntax(target, &construct))
@@ -503,6 +511,33 @@ impl<'l> Lowerer<'l, '_> {
                 }
                 self.fresh_loop_binding(target, ty)
             }
+            // The fresh `const` (`#element_<n>`) of TypeScript's type of
+            // the declaration (the iterated type), which the body's first
+            // statements take apart.
+            Head::Pattern { kind, declaration } => {
+                self.checker.begin_query();
+                let checked = self.checker.get_type_for_binding_element_parent(
+                    declaration,
+                    crate::prelude::CheckMode::NORMAL,
+                );
+                if checked.is_nil() {
+                    return Err(self.refuse_kind(declaration));
+                }
+                let ast = self.ast;
+                let ty = self.lower_head_type(statement, checked, declaration.name(ast))?;
+                let span = self.span(declaration.name(ast))?;
+                let name = self.temporary(ELEMENT_TEMPORARY, span);
+                Ok(LoopBinding {
+                    kind: BindingKind::Const,
+                    name,
+                    ty,
+                    variable: LoopVariable::Pattern {
+                        kind,
+                        declaration,
+                        checked,
+                    },
+                })
+            }
         }
     }
 
@@ -582,9 +617,27 @@ impl<'l> Lowerer<'l, '_> {
     ) -> Step<StmtId> {
         let ast = self.ast;
         let body = statement.statement(ast);
+        if let Some(
+            pattern @ LoopBinding {
+                variable:
+                    LoopVariable::Pattern {
+                        kind,
+                        declaration,
+                        checked,
+                    },
+                ..
+            },
+        ) = binding
+        {
+            return self.lower_pattern_head_and_body(
+                body,
+                pattern,
+                (*kind, *declaration, *checked),
+            );
+        }
         let Some((target, binding)) = binding.and_then(|binding| match binding.variable {
             LoopVariable::Outside(target) => Some((target, binding)),
-            LoopVariable::Declared(_) => None,
+            LoopVariable::Declared(_) | LoopVariable::Pattern { .. } => None,
         }) else {
             return self.lower_loop_body(body);
         };
@@ -598,6 +651,57 @@ impl<'l> Lowerer<'l, '_> {
                 return Err(Stop::Refused);
             };
             lowerer.push_stmt(TypedStmtKind::Block(vec![write, body]), span)
+        })
+    }
+
+    /// The body `body` of a `for…of` whose head is a pattern, `declaration`
+    /// of `kind`, of TypeScript's type `checked`: a block of the pattern's
+    /// statements, which take apart the fresh binding `binding` and bind
+    /// the names in the loop's scope, each pass (`patterns`), then the
+    /// body.
+    fn lower_pattern_head_and_body(
+        &mut self,
+        body: Node,
+        binding: &LoopBinding,
+        (kind, declaration, checked): (BindingKind, Node, TypeId),
+    ) -> Step<StmtId> {
+        let ast = self.ast;
+        let span = self.span(body)?;
+        let pattern = declaration.name(ast);
+        let held = super::patterns::Held {
+            name: binding.name.clone(),
+            slot: binding.ty.clone(),
+            ty: binding.ty.clone(),
+            checked,
+            global: None,
+            scope: self.current_scope(),
+        };
+        let kind = match kind {
+            BindingKind::Let => GlobalKind::Let,
+            BindingKind::Const => GlobalKind::Const,
+        };
+        // A closure of one element's default may read a later name.
+        self.note_pending_pattern(pattern);
+        self.below(body, 1, |lowerer| {
+            let mut statements = Vec::new();
+            let destructured = lowerer.below(declaration, 1, |lowerer| {
+                let mut into = super::patterns::Declared::Locals {
+                    kind,
+                    statements: &mut statements,
+                };
+                lowerer.destructure(pattern, &held, &mut into)
+            });
+            // A read of a name the pattern declares is its error.
+            if destructured.is_err() {
+                lowerer.refuse_declarations(declaration);
+            }
+            let destructured = sibling(destructured)?;
+            let body = sibling(lowerer.lower_loop_body(body))?;
+            let (Some(()), Some(body)) = (destructured, body) else {
+                return Err(Stop::Refused);
+            };
+            statements.push(body);
+            lowerer.push_stmt(TypedStmtKind::Block(statements), span)
         })
     }
 
@@ -752,6 +856,9 @@ impl<'l> Lowerer<'l, '_> {
                 })
             }
             Head::Outside { target } => self.fresh_loop_binding(target, Type::String),
+            // A defence: a `for…in`'s pattern is refused at its head
+            // (TS2491).
+            Head::Pattern { declaration, .. } => Err(self.refuse_kind(declaration)),
         }
     }
 
@@ -914,6 +1021,14 @@ enum LoopVariable {
     /// A fresh `const` that each pass writes to this variable declared
     /// outside the loop.
     Outside(Node),
+    /// A fresh `const` that each pass's first statements take apart, the
+    /// pattern of the declaration `declaration` of `kind`, of TypeScript's
+    /// type `checked` (INT-057).
+    Pattern {
+        kind: BindingKind,
+        declaration: Node,
+        checked: TypeId,
+    },
 }
 
 /// A `for…in`'s object, `node`, held in a `let`.
@@ -928,7 +1043,7 @@ struct HeldObject {
 }
 
 /// The construct a `for…of` or a `for…in` of the kind `kind` is whose
-/// head is a property or an element (INT-057, D-359).
+/// head is a property or an element (INT-059, D-372).
 pub(super) fn member_head_phrase(kind: SyntaxKind) -> String {
     format!(
         "{} whose head is a property or an element",

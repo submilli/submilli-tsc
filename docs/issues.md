@@ -513,6 +513,12 @@ fixes an entry removes it in the same change. IDs are never reused.
   reject (D-173, D-174); if the back end cannot run it, the lowering that
   reaches it (INT-057, D-227, D-359) records the upstream defect (a `runtime` row with
   its issue and ledger entry, D-190) and refuses nothing.
+- Lowered since INT-057 (D-373): an array pattern of a string, a `Set`,
+  a `Map` or another value TypeScript iterates takes its elements from
+  the array `Array.from` collects (as an array spread does), which the
+  back end runs as JavaScript (parity `526_destructuring_loop_heads.ts`);
+  a default in such a pattern is refused (INT-059): JavaScript evaluates
+  it between the iterator's steps.
 
 ## I-043 — `Object.assign`, `values` and `entries` keep the prelude's loose types
 
@@ -1933,6 +1939,12 @@ fixes an entry removes it in the same change. IDs are never reused.
   `submilli` mode's row turns them inert with STC0022, after which each
   program has its error. INT-026 refuses only what it cannot build (a
   second global or function of one name, a jump with no loop).
+- Members since INT-057 (its rust review, round 1, 2026-11-23): a name
+  declared twice through patterns under a directive (`for (const [a, a]
+  of [[1, 2]])`, `function f({ a }: { a: number }, a: number)`) lowers
+  and runs, giving 2, where JavaScript's early error is a `SyntaxError`
+  (TS2300 hidden); the plain form `function f(a: number, a: number)` is
+  rejected by the back end.
 - Two more members, found by INT-021's review (round 1, 2026-11-17). A
   write of a function expression's own name under a directive lowers
   (`const f = function me(): number { // @ts-ignore\n me = f; return 1;
@@ -4851,3 +4863,63 @@ INT-030.
   the lowering refuses a read it has no recorded type of.
 - Owner: PRF-002 (row `suppression-directives`, O-10), which makes the
   directives suppress nothing in `submilli` mode, so the file is checked.
+
+## I-290 — A default of an unannotated array pattern that reads an earlier name of it is refused as the type `any`
+
+- Program (found by INT-057, 2026-11-23): `function f(xs: number[]):
+  number { const [a, d = a + 1] = xs; return d; }`.
+- TypeScript at the pin (`tsc --strict`): no error; `a` and `d` are
+  `number` (`const t: string = a + 1` is TS2322 of `number`). JavaScript
+  gives `xs[0] + 1` where `xs[1]` is `undefined`.
+- Ours: "this compiler cannot lower the type `any` to the runtime's typed
+  AST yet", at the read `a` in the default. The checker checks the default
+  first while it computes the pattern's implied type, the contextual type
+  of the initializer, before `a`'s type is resolved, where the read of `a`
+  is `any`; the recording point keeps that check's record of the read
+  (D-230: a later check of a node already recorded records nothing). An
+  annotation (`const [a, d = a + 1]: number[] = xs`) or an object pattern
+  lowers.
+- An over-refusal (no unsound tree). Owner: INT-059 (destructuring's
+  second part), which may record the read's final check or read the
+  default's types from the symbol's.
+
+## I-291 — The check of a deeply nested binding pattern grows with the square of its depth
+
+- Program (found by INT-057, 2026-11-23): `interface R { a: R; v: number }
+  function f(r: R): number { const { a: { a: … { v } … } } = r; return v; }`
+  with the pattern nested 600 deep (a source of about 6 KB).
+- The pin's checker (at the base, the declaration refused by the lowering
+  too): about 6 s and 11 GB of resident memory at depth 600, 1.4 GB at
+  300; TypeScript's `getTypeForBindingElement` computes the parent's type
+  again up the whole pattern for each element, and `getFlowTypeOfDestructuring`
+  builds a synthetic element access up the whole pattern each time
+  (`getSyntheticElementAccess`), each a node of the program's store.
+- The lowering adds no work of its order: a nested pattern's type is
+  `getBindingElementTypeFromParentType` of the value it holds (D-373).
+- Owner: HRD-002 (budgets: work and memory end within a budget as a
+  limit). Until then, a test of the lowering stays at depth 300 or less.
+
+## I-292 — A generic function as a default of an unannotated declaration's pattern is refused as a use at the pattern's implied type
+
+- Program (found by INT-057's behavior review, round 1, 2026-11-23):
+  `const o: { f?: (x: number) => number } = {}; const { f = <T,>(x: T):
+  T => x } = o; console.log(f(4));`.
+- TypeScript at the pin: no error; node prints 4. The parameter form
+  (`function g({ f = <T,>(x: T): T => x }: { f?: (x: number) => number })`)
+  lowers and runs.
+- Ours: STC0036, "a value of the type `{ f?: ((x: number) => number) |
+  undefined; }` used as `{ f?: (<T>(x: T) => T) | undefined; }`", at the
+  initializer: the check of the initializer against the pattern's implied
+  type (its contextual type, which a default widens), which the
+  generic-value rule reads as a slot the value flows into
+  (`generic_values`).
+- An over-refusal (D-339's fail-safe). Fixed in INT-057's review, round
+  2 (D-376): a pattern's initializer flows into the value the pattern
+  takes apart, of TypeScript's `getTypeForBindingElementParent`
+  (`generic_conversions::slot_type`), which also lowers `const { a: [x,
+  y] } = r` of an interface `R`.
+- Left: a plain function default of an element of an array of generic
+  functions (`const [h = (x: number) => x] = xs`, `xs: (<T>(x: T) =>
+  T)[]`) is refused as "a value of the type `(x: number) => number` used
+  as `<T>(x: T) => T`": the default's contextual type is the element's.
+  Owner: INT-059.

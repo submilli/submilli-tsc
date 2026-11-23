@@ -503,10 +503,10 @@ fn a_definitely_assigned_let_is_read_as_typescript_types_it() {
 
 #[test]
 fn a_loop_head_the_lowering_takes_by_no_syntax_of_its_own_is_refused_at_it() {
-    // `var` (row `var`, PRF-001), a pattern (row `nested-destructuring`,
-    // INT-057), a property or an element written each pass (INT-057), and
-    // `for await` (row `async`, PRF-001); a read of a name the head
-    // declares is that error's.
+    // `var` (row `var`, PRF-001), a computed key in a pattern (a pattern
+    // lowers since INT-057, row `nested-destructuring`), a property or an
+    // element written each pass (INT-059), and `for await` (row `async`,
+    // PRF-001); a read of a name the head declares is that error's.
     for (statement, at, construct) in [
         (
             "for (var i = 0; i < 1; i++) {}",
@@ -524,14 +524,14 @@ fn a_loop_head_the_lowering_takes_by_no_syntax_of_its_own_is_refused_at_it() {
             "a `VariableDeclarationList`",
         ),
         (
-            "for (let [a] = [1]; a < 1; ) {}",
-            "[a] = [1]",
-            "a `VariableDeclaration`",
+            "for (let { [\"a\"]: a } = { a: 1 }; a < 1; ) {}",
+            "[\"a\"]",
+            "a computed key in a pattern",
         ),
         (
-            "for (const [a, b] of [[1, 2]]) { const c = a + b; }",
-            "[a, b]",
-            "a `VariableDeclaration`",
+            "for (const { [\"a\"]: a, b } of [{ a: 1, b: 2 }]) { const c = a + b; }",
+            "[\"a\"]",
+            "a computed key in a pattern",
         ),
         (
             "const o = { p: 0 };\n  for (o.p of [1]) {}",

@@ -869,13 +869,14 @@ fn a_local_read_ahead_whose_declaration_is_refused_is_still_a_local_of_the_tree(
         .collect();
     assert_eq!(globals, ["g", "x"]);
     // A declaration the lowering takes by no syntax of its own (a
-    // pattern) is the one error: the read is none. (A `let` of no value
-    // lowers since INT-022.)
+    // computed key in a pattern, INT-059) is the one error: the read is
+    // none. (A `let` of no value lowers since INT-022, a pattern since
+    // INT-057.)
     assert_eq!(
         messages(
-            "function main(): number { const g = (): number => x + y; const { x } = { x: 1 }; let y: number; y = 2; return g(); }"
+            "function main(): number { const g = (): number => x + y; const { [\"x\"]: x } = { x: 1 }; let y: number; y = 2; return g(); }"
         ),
-        [not_lowered("a `VariableDeclaration`")]
+        [not_lowered("a computed key in a pattern")]
     );
 }
 
@@ -1158,9 +1159,8 @@ fn a_parameter_declared_with_a_type_in_a_context_sensitive_closure_is_narrowed_f
 fn many_reads_of_a_parameter_declared_with_a_type_in_a_context_sensitive_closure_in_linear_work() {
     // Each read's record takes the type its check read (D-313), after a
     // walk up the binding pattern the parameter's element is in: a read
-    // of a plain parameter, which lowers, and of an element of a
-    // destructured one 30 patterns deep, whose pattern the lowering
-    // refuses after the check recorded every read.
+    // of a plain parameter, and of an element of a destructured one 30
+    // patterns deep (INT-057), each a read of its local.
     let time = |count: usize| {
         let reads = |name: &str| "t = t + ".to_string() + name + "; ";
         let plain = format!(
@@ -1179,11 +1179,8 @@ fn many_reads_of_a_parameter_declared_with_a_type_in_a_context_sensitive_closure
         let started = std::time::Instant::now();
         let typed_ast = lowered(&plain);
         assert_eq!(source_uses(&typed_ast, "x").len(), count);
-        assert_eq!(
-            messages(&deep),
-            [not_lowered("a `Parameter`")],
-            "the pattern's refusal"
-        );
+        let typed_ast = lowered(&deep);
+        assert_eq!(source_uses(&typed_ast, "v").len(), count);
         started.elapsed()
     };
     let small = time(500);
@@ -1242,15 +1239,16 @@ fn each_form_of_closure_the_lowering_does_not_take_is_refused_at_it() {
     for (source, expected) in [
         // (A generic closure lowers since INT-038,
         // `tests/lowering_generic_values.rs`.)
-        // A parameter that is no name (a pattern INT-057; `this`, O-60's
-        // rejection, `tests/lowering_methods.rs`),
+        // A parameter that is no name (a pattern lowers since INT-057, a
+        // computed key in it is INT-059's; `this`, O-60's rejection,
+        // `tests/lowering_methods.rs`),
         // each one of a function. (Optional, defaulted and rest parameters
         // lower since INT-037, `tests/lowering_parameters.rs`, a rest
         // parameter of a tuple's type since INT-044 and of a type
         // parameter's since INT-050, `tests/lowering_spread_arguments.rs`.)
         (
-            "function main(): number { const f = (x = 1): number => x; function g({ a }: { a: number }): number { return a; } return f() + g({ a: 1 }); }",
-            vec![not_lowered("a `Parameter`")],
+            "function main(): number { const f = (x = 1): number => x; function g({ [\"a\"]: a }: { a: number }): number { return a; } return f() + g({ a: 1 }); }",
+            vec![not_lowered("a computed key in a pattern")],
         ),
         (
             "type O = { v: number };\nfunction main(): number { const f = function (this: O, x: number): number { return x; }; return 0; }",
@@ -1366,13 +1364,13 @@ fn a_closure_in_a_program_with_errors_adds_no_error_of_the_lowerings() {
     // header's refusal and each statement's, no read's; and in a nested
     // function of it, likewise.
     let found = messages(
-        "function g<T>(a: T, b: T, c: (t: T) => T): T { return a; }\nfunction main(): number { g(\"\", 3, (x, { y } = { y: 1 }) => { l: {} }); return 0; }",
+        "function g<T>(a: T, b: T, c: (t: T) => T): T { return a; }\nfunction main(): number { g(\"\", 3, (x, { [\"y\"]: y } = { y: 1 }) => { l: {} }); return 0; }",
     );
     assert_eq!(
         found,
         [
             "Argument of type '3' is not assignable to parameter of type '\"\"'.".to_string(),
-            not_lowered("a `Parameter`"),
+            not_lowered("a computed key in a pattern"),
             not_lowered("a `LabeledStatement`"),
         ]
     );
@@ -1537,11 +1535,12 @@ fn a_variable_read_ahead_whose_declaration_the_lowering_refuses_is_one_error() {
             "function main(): number { const g = (): number => (typeof s === \"symbol\" ? 1 : 0); const s: symbol = Symbol(); return g(); }",
             not_lowered("the type `symbol`"),
         ),
-        // A name of a pattern, with a default too. (A `let` of no value
-        // lowers since INT-022.)
+        // A name of a pattern the lowering refuses for its syntax, with a
+        // default too (a computed key, INT-059). (A `let` of no value
+        // lowers since INT-022, a pattern since INT-057.)
         (
-            "function main(): number { const g = (): number => p; const { p = 1 } = { p: 2 }; return g(); }",
-            not_lowered("a `VariableDeclaration`"),
+            "function main(): number { const g = (): number => p; const { [\"p\"]: p = 1 } = { p: 2 }; return g(); }",
+            not_lowered("a computed key in a pattern"),
         ),
     ] {
         let found = messages(source);
@@ -2155,10 +2154,11 @@ fn refusals(source: &str) -> Vec<String> {
 
 #[test]
 fn a_pattern_with_a_hole_and_a_statement_that_declares_nothing_are_no_failure() {
-    // An omitted element of a pattern has no name to note.
+    // An omitted element of a pattern has no name to note (and reads
+    // nothing, INT-057).
     assert_eq!(
         messages("function main(xs: number[]): number { const [, a] = xs; return 0; }"),
-        [not_lowered("a `VariableDeclaration`")]
+        Vec::<String>::new()
     );
     // A refused statement of the top level that is no `let` or `const`,
     // after a closure read a global ahead, declares none.
@@ -2566,9 +2566,9 @@ fn each_refusal_of_closures_is_at_the_construct_it_names() {
             "an `AsteriskToken`",
         ),
         (
-            covered("const k = ({ b }: { b: number }) => 1;"),
-            "{ b }: { b: number }",
-            "a `Parameter`",
+            covered("const k = ({ [\"b\"]: b }: { b: number }) => 1;"),
+            "[\"b\"]",
+            "a computed key in a pattern",
         ),
     ] {
         let found = at_text(&source);
@@ -2590,7 +2590,7 @@ fn what_stands_for_a_variable_read_ahead_is_at_its_declarator() {
         (u64::from(span.start), u64::from(span.end))
     };
     // A local: its `let`'s placeholder value.
-    let source = "function main(): number { function f(): number { return g; } let g = 1, h = ({ x }: { x: number }): number => 1; return f(); }";
+    let source = "function main(): number { function f(): number { return g; } let g = 1, h = 1 as number; return f(); }";
     let (typed_ast, _) = typecheck_to_typed_ast(source, FILE);
     let values: Vec<(u64, u64)> = body_of(&typed_ast, "main")
         .iter()
@@ -2603,7 +2603,7 @@ fn what_stands_for_a_variable_read_ahead_is_at_its_declarator() {
         .collect();
     assert_eq!(values, [span_of(source, "g = 1")]);
     // A global: its assignment's.
-    let source = "const f = (): number => g; let g = 1, h = ({ x }: { x: number }): number => 1; function main(): number { return f(); }";
+    let source = "const f = (): number => g; let g = 1, h = 1 as number; function main(): number { return f(); }";
     let (typed_ast, _) = typecheck_to_typed_ast(source, FILE);
     let values: Vec<(u64, u64)> = typed_ast
         .top_level_statements
@@ -2637,7 +2637,7 @@ fn closures_and_variables_read_ahead_stand_in_the_order_of_their_declarations() 
     // The closures of functions that read a refused statement's
     // declarators.
     let (typed_ast, _) = typecheck_to_typed_ast(
-        "function main(): number { function f(): number { return a; } function g(): number { return b; } let a = 1, b = 2, c = ({ x }: { x: number }): number => 1; return f() + g(); }",
+        "function main(): number { function f(): number { return a; } function g(): number { return b; } let a = 1, b = 2, c = 1 as number; return f() + g(); }",
         FILE,
     );
     let assigned: Vec<String> = shapes(&typed_ast, "main")
@@ -2647,7 +2647,7 @@ fn closures_and_variables_read_ahead_stand_in_the_order_of_their_declarations() 
     assert_eq!(assigned, ["f = body", "g = body"]);
     // The globals read ahead of a refused statement.
     let (typed_ast, _) = typecheck_to_typed_ast(
-        "const f = (): number => g + k; let g = 1, k = 2, h = ({ x }: { x: number }): number => 1; function main(): number { return f(); }",
+        "const f = (): number => g + k; let g = 1, k = 2, h = 1 as number; function main(): number { return f(); }",
         FILE,
     );
     let globals: Vec<&str> = typed_ast

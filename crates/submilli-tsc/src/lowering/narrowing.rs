@@ -245,7 +245,7 @@ impl Lowerer<'_, '_> {
     /// `declared`, to `narrowed`, whose binding reads the reference
     /// `path`: the source and the binding's read are pushed here, a level
     /// below the node, which the caller has entered.
-    fn wrap_narrowed(
+    pub(super) fn wrap_narrowed(
         &mut self,
         node: Node,
         read: TypedExprKind,

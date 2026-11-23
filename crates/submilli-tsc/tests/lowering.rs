@@ -787,7 +787,7 @@ fn every_expression_has_the_type_the_checker_gave_it() {
 /// One program per refusal guard, each of which type checks: the source,
 /// the refused construct's text and its phrase (an empty needle: the
 /// program lowers).
-const GUARDS: [(&str, &str, &str); 58] = [
+const GUARDS: [(&str, &str, &str); 59] = [
     // An inferred return type of a generic function type, or that holds
     // one inside it, lowers (INT-038, INT-049).
     (
@@ -909,8 +909,8 @@ const GUARDS: [(&str, &str, &str); 58] = [
         "var x = 1;",
         "a `VariableStatement`",
     ),
-    // A `let` without an initializer lowers (INT-022); a pattern is
-    // INT-057's.
+    // A `let` without an initializer lowers (INT-022), and a pattern
+    // (INT-057) but a computed key in it (INT-059).
     (
         "function f(): number {\n  let x: number;\n  x = 1;\n  return x;\n}\n",
         "",
@@ -918,8 +918,13 @@ const GUARDS: [(&str, &str, &str); 58] = [
     ),
     (
         "function f(): number {\n  let [x] = [1];\n  return 1;\n}\n",
-        "[x] = [1]",
-        "a `VariableDeclaration`",
+        "",
+        "",
+    ),
+    (
+        "function f(): number {\n  const k = \"a\";\n  const { [k]: x } = { a: 1 };\n  return x;\n}\n",
+        "[k]",
+        "a computed key in a pattern",
     ),
     (
         "export function f(): number {\n  return 1;\n}\n",
@@ -968,11 +973,8 @@ const GUARDS: [(&str, &str, &str); 58] = [
         "function f(a: number): number;",
         "a `FunctionDeclaration`",
     ),
-    (
-        "function f({}: number): number {\n  return 1;\n}\n",
-        "{}: number",
-        "a `Parameter`",
-    ),
+    // An empty pattern takes nothing apart (INT-057).
+    ("function f({}: number): number {\n  return 1;\n}\n", "", ""),
     (
         "export const x = 1;\n",
         "export const x = 1;",
@@ -983,11 +985,11 @@ const GUARDS: [(&str, &str, &str); 58] = [
         "export let x = 1;",
         "a `VariableStatement`",
     ),
-    ("const {} = 1;\n", "{} = 1", "a `VariableDeclaration`"),
+    ("const {} = 1;\n", "", ""),
     (
         "function f(): number {\n  const {} = 1;\n  return 1;\n}\n",
-        "{} = 1",
-        "a `VariableDeclaration`",
+        "",
+        "",
     ),
     // A `let` of a block at the top level is a local of the top level's
     // frame (INT-021).
@@ -1098,10 +1100,11 @@ fn a_refused_declaration_is_the_one_error_of_its_reads() {
         refused(source),
         [not_lowered(source, "\"a\" as string", "an `AsExpression`")]
     );
-    let source = "function main(): number {\n  let [x] = [1];\n  x = 1;\n  return x;\n}\n";
+    let source =
+        "function main(): number {\n  let [x] = [1 as number];\n  x = 1;\n  return x;\n}\n";
     assert_eq!(
         refused(source),
-        [not_lowered(source, "[x] = [1]", "a `VariableDeclaration`")]
+        [not_lowered(source, "1 as number", "an `AsExpression`")]
     );
     // An assignment's target is lowered before its value, so a refused
     // target is the one error, whatever the value holds (`=` and `%=`).
@@ -1145,33 +1148,39 @@ fn a_call_of_a_refused_function_is_no_second_error() {
 #[test]
 fn a_refused_destructuring_is_the_one_error_of_its_names_reads() {
     // Each name a refused pattern declares, nested ones too, is read
-    // without a new error.
-    let source = "function main(): number {\n  const [a, b] = [1, 2];\n  const { length, at: { length: arity } } = \"abc\";\n  const c = a + length;\n  return a + b + arity;\n}\n";
+    // without a new error: a pattern whose initializer is refused, and
+    // one whose element is (a method read as a value, INT-059), whose
+    // other names are refused with it.
+    let source = "function main(): number {\n  const [a, b] = [1 as number, 2];\n  const { length, at: { length: arity } } = \"abc\";\n  const c = a + length;\n  return a + b + arity;\n}\n";
     assert_eq!(
         refused(source),
         [
-            not_lowered(source, "[a, b] = [1, 2]", "a `VariableDeclaration`"),
+            not_lowered(source, "1 as number", "an `AsExpression`"),
             not_lowered(
                 source,
-                "{ length, at: { length: arity } } = \"abc\"",
-                "a `VariableDeclaration`"
+                "at: { length: arity }",
+                "the read of `at` in a pattern, of a value of the type `\"abc\"`"
             ),
         ]
     );
     // At the top level too.
-    let source = "const [x] = [1];\nfunction main(): number {\n  return x;\n}\n";
+    let source = "const [x] = [1 as number];\nfunction main(): number {\n  return x;\n}\n";
     assert_eq!(
         refused(source),
-        [not_lowered(source, "[x] = [1]", "a `VariableDeclaration`")]
+        [not_lowered(source, "1 as number", "an `AsExpression`")]
     );
 }
 
 #[test]
 fn a_call_or_copy_of_a_refused_declaration_is_no_new_error() {
-    let source = "function g({ n }: { n: number }): number {\n  return 1;\n}\nfunction main(): number {\n  return g({ n: 1 });\n}\n";
+    let source = "function g({ [\"n\"]: n }: { n: number }): number {\n  return 1;\n}\nfunction main(): number {\n  return g({ n: 1 });\n}\n";
     assert_eq!(
         refused(source),
-        [not_lowered(source, "{ n }: { n: number }", "a `Parameter`")]
+        [not_lowered(
+            source,
+            "[\"n\"]",
+            "a computed key in a pattern"
+        )]
     );
     let source = "const a = [1] as number[];\nconst b = a;\nfunction main(): number {\n  const c = a;\n  return 1;\n}\n";
     assert_eq!(

@@ -956,31 +956,59 @@ impl Lowerer<'_, '_> {
             return Err(self.refuse_kind(source));
         };
         let (value, _) = self.lower_expression(source)?;
+        let span = self.span(node)?;
+        match self.collected(
+            source,
+            value,
+            recorded,
+            crate::prelude::IterationUse::SPREAD,
+            span,
+        )? {
+            Some((collected, _)) => Ok(collected),
+            // A defence: the pin rejects a spread of a value it cannot
+            // iterate (TS2488, TS2802).
+            None => Err(self.refuse_spread(source)),
+        }
+    }
+
+    /// The lowered value `value` of the checker's type `recorded`, which
+    /// TypeScript iterates for `use_` (a spread, an array pattern), at
+    /// `at`, collected into an array at the current level (`span`), its
+    /// parts a level below: the prelude's `Array.from(value, undefined)`
+    /// (see [`Self::lower_array_spread`]), of elements of the type
+    /// TypeScript iterates the value by, with that type. `None` where
+    /// TypeScript iterates no type of the value or the prelude has no
+    /// `Array.from`.
+    pub(super) fn collected(
+        &mut self,
+        at: Node,
+        value: ExprId,
+        recorded: crate::prelude::TypeId,
+        use_: crate::prelude::IterationUse,
+        span: Span,
+    ) -> Step<Option<(ExprId, crate::prelude::TypeId)>> {
         self.checker.begin_query();
         let undefined = self.checker.undefined_type;
         let iterated = self.checker.get_iterated_type_or_element_type(
-            crate::prelude::IterationUse::SPREAD,
+            use_,
             recorded,
             undefined,
             Node::NIL,
             false,
         );
-        // A defence: the pin rejects a spread of a value it cannot iterate
-        // (TS2488, TS2802).
         if iterated.is_nil() {
-            return Err(self.refuse_spread(source));
+            return Ok(None);
         }
-        let element = self.lower_type_at(iterated, source)?;
+        let element = self.lower_type_at(iterated, at)?;
         let (Some(constructor), Some(array)) = (
             self.library.prelude_type("ArrayConstructor"),
             self.library.prelude_value("Array"),
         ) else {
-            return Err(self.refuse_spread(source));
+            return Ok(None);
         };
         let submilli_front_end::ValueKind::Const { ty: array_ty, .. } = &array.kind else {
-            return Err(self.refuse_spread(source));
+            return Ok(None);
         };
-        let span = self.span(node)?;
         let iface = constructor.mangled_name.clone();
         let receiver = self.push_expr(
             TypedExprKind::GlobalRef {
@@ -1009,7 +1037,7 @@ impl Lowerer<'_, '_> {
                 predicate: false,
                 defaults_to_array: false,
             });
-        self.push_expr(
+        let collected = self.push_expr(
             TypedExprKind::MethodCall {
                 receiver,
                 iface,
@@ -1022,7 +1050,8 @@ impl Lowerer<'_, '_> {
             },
             span,
             Type::Array(Box::new(element)),
-        )
+        )?;
+        Ok(Some((collected, iterated)))
     }
 }
 

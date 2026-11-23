@@ -1277,10 +1277,12 @@ impl Script {
                     "{indent}if ({condition}) {{\n{inner}return acc.concat(\"R\");\n{indent}}}\n"
                 )
             }
-            25..=44 => {
+            25..=40 => {
                 let value = self.value(0);
                 self.accumulate(&value, indent)
             }
+            // (A pattern, INT-057.)
+            41..=44 => self.pattern_(indent),
             45..=52 => self.typed_use(indent),
             53..=57 => {
                 let value = self.value(0);
@@ -1427,6 +1429,53 @@ impl Script {
         }
         out.push('\n');
         out
+    }
+
+    /// A binding pattern (INT-057): of an object, with a default where the
+    /// property may be absent; of an array of one or two strings, read
+    /// past its end with a default, and its rest; nested in a tuple; an
+    /// object's rest; a closure's parameters; a `for…of`'s head. Each read
+    /// of a value of the script's, as a string.
+    fn pattern_(&mut self, indent: &str) -> String {
+        let n = self.constants;
+        self.constants += 1;
+        let inner = format!("{indent}  ");
+        let a = self.value(1);
+        let b = self.value(1);
+        match self.rng.below(6) {
+            0 => {
+                let q = if self.rng.chance(50) {
+                    format!(", q: String({b})")
+                } else {
+                    String::new()
+                };
+                format!(
+                    "{indent}const o{n}: {{ p: string; q?: string }} = {{ p: String({a}){q} }};\n{indent}const {{ p: x{n}, q: y{n} = \"d\" }} = o{n};\n{indent}acc = acc.concat(x{n}, y{n}, \",\");\n"
+                )
+            }
+            1 => {
+                let more = if self.rng.chance(50) {
+                    format!(", String({b})")
+                } else {
+                    String::new()
+                };
+                format!(
+                    "{indent}const t{n}: string[] = [String({a}){more}];\n{indent}const [a{n}, b{n} = \"z\", ...r{n}] = t{n};\n{indent}acc = acc.concat(a{n}, b{n}, String(r{n}.length), \",\");\n"
+                )
+            }
+            2 => format!(
+                "{indent}const [{{ p: z{n} }}, [w{n}, , v{n} = \"v\"]] = [{{ p: String({a}) }}, [String({b}), \"h\"]];\n{indent}acc = acc.concat(z{n}, w{n}, v{n}, \",\");\n"
+            ),
+            3 => format!(
+                "{indent}const {{ p: p{n}, ...rest{n} }} = {{ p: String({a}), q: String({b}), r: 2 }};\n{indent}acc = acc.concat(p{n}, rest{n}.q, String(rest{n}.r), \",\");\n"
+            ),
+            4 => format!(
+                "{indent}const f{n} = ({{ p, q = \"d\" }}: {{ p: string; q?: string }}, [r]: string[]): string => p + q + r;\n{indent}acc = acc.concat(f{n}({{ p: String({a}) }}, [String({b})]), \",\");\n"
+            ),
+            _ => format!(
+                "{indent}const e{n}: [string, string][] = [[\"k\", String({a})], [String({b}), \"v\"]];\n{indent}for (const [k{n}, v{n}] of e{n}) {{\n{inner}acc = acc.concat(k{n}, v{n}, \",\");\n{indent}}}\n"
+            ),
+        }
     }
 
     /// `acc` with `value` and a comma appended: by `concat`, or, with

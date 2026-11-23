@@ -1617,6 +1617,74 @@ const TRY_HEIGHTS: [LoopHeight<'_>; 4] = [
     ("a thrown value", nested_in_thrown, 1017, 1017),
 ];
 
+/// Binding patterns (INT-057): a chain of additions in an element's
+/// default, its test and its read a level below the choice (the default
+/// is the choice's branch), of a local's pattern, of a parameter's (its
+/// prologue a block around the body) and of a `for…of`'s head (its
+/// statements in a block of the body), which runs where upstream's
+/// `desugar` keeps the loop within the height (I-280).
+fn nested_in_pattern_default(k: usize) -> String {
+    format!(
+        "// result: 7\nfunction f(o: {{ a?: number }}): number {{\n  const {{ a = {}7{} }} = o;\n  return a;\n}}\nfunction main(): number {{\n  return f({{}});\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+fn nested_in_parameter_pattern(k: usize) -> String {
+    format!(
+        "// result: 7\nfunction f({{ a = {}7{} }}: {{ a?: number }}): number {{\n  return a;\n}}\nfunction main(): number {{\n  return f({{}});\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+fn nested_in_loop_pattern(k: usize) -> String {
+    format!(
+        "// result: 7\nfunction f(os: {{ a?: number }}[]): number {{\n  let t = 0;\n  for (const {{ a = {}7{} }} of os) {{\n    t = a;\n  }}\n  return t;\n}}\nfunction main(): number {{\n  return f([{{}}]);\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+const PATTERN_HEIGHTS: [LoopHeight<'_>; 3] = [
+    ("a local's pattern", nested_in_pattern_default, 1020, 1020),
+    (
+        "a parameter's pattern",
+        nested_in_parameter_pattern,
+        1020,
+        1020,
+    ),
+    // (The back end's `desugar` deepens the loop: I-280.)
+    ("a loop head's pattern", nested_in_loop_pattern, 1018, 1015),
+];
+
+#[test]
+fn a_pattern_is_within_the_contracts_height_and_runs_at_it() {
+    let failures = on_big_stack(move || {
+        let runtime = Runtime::new();
+        let stdlib = stdlib();
+        let mut failures = Vec::new();
+        for (name, shape, ours, runs) in PATTERN_HEIGHTS {
+            if !is_only(&refused(&shape(ours)), "Ok([])") {
+                failures.push(format!("{name}: ours refuses {ours}"));
+            }
+            if !is_only(&refused(&shape(ours + 1)), TYPED_HEIGHT) {
+                failures.push(format!("{name}: ours takes {}", ours + 1));
+            }
+            match run_ours(&shape(runs), "limit.ts", &runtime, &stdlib) {
+                Ok(run @ Run::Ran(_)) if run.value() == Some("7") => {}
+                other => failures.push(format!(
+                    "{name} at {runs}: {}",
+                    format!("{other:?}").chars().take(600).collect::<String>()
+                )),
+            }
+        }
+        failures
+    });
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
 #[test]
 fn a_try_is_within_the_contracts_height_and_runs_at_it() {
     let failures = on_big_stack(move || {

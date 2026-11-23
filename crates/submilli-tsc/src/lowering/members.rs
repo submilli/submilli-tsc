@@ -27,7 +27,7 @@
 
 use submilli_front_end::typed_ast::{TypedChainPart, TypedExprKind};
 use submilli_front_end::{
-    Dispatch, MemberKey, Type, TypeKind, TypeSymbol, ValueKind, ValueSymbol, mangle,
+    Dispatch, ExprId, Ident, MemberKey, Type, TypeKind, TypeSymbol, ValueKind, ValueSymbol, mangle,
 };
 
 use super::declared::{InterfaceMember, Kept, MemberKind, TypeDeclaration};
@@ -462,12 +462,29 @@ impl<'l> Lowerer<'l, '_> {
     ) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
         // A defence: a member's owner is an interface (`declared`).
-        let Some(read) = PropertyRead::of(owner) else {
+        if PropertyRead::of(owner).is_none() {
             return Err(self.refuse_kind(node));
-        };
+        }
         let (receiver, _) = self.lower_receiver(node.expression(ast))?;
         let name = self.ident(node.name(ast))?;
-        let kind = match read {
+        let Some(kind) = self.interface_property_of(receiver, owner, name) else {
+            return Err(self.refuse_kind(node));
+        };
+        Ok((kind, ty))
+    }
+
+    /// The read of the property `name` of the lowered value `receiver`
+    /// that the interface `owner` of the global scope declares, as the
+    /// interface is read (`PropertyRead`: a getter, a constant or a
+    /// field); `None` where `owner` is no interface.
+    pub(super) fn interface_property_of(
+        &mut self,
+        receiver: ExprId,
+        owner: &TypeSymbol,
+        name: Ident,
+    ) -> Option<TypedExprKind> {
+        let read = PropertyRead::of(owner)?;
+        Some(match read {
             PropertyRead::Getter | PropertyRead::Constant => {
                 let key = (owner.mangled_name.clone(), name.name.clone());
                 if read == PropertyRead::Constant {
@@ -485,8 +502,7 @@ impl<'l> Lowerer<'l, '_> {
                 self.externals.fields.insert(name.name.clone());
                 TypedExprKind::FieldAccess { receiver, name }
             }
-        };
-        Ok((kind, ty))
+        })
     }
 
     /// The member `member` of the entry of the interface the value

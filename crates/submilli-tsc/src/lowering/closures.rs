@@ -365,8 +365,8 @@ impl Lowerer<'_, '_> {
     /// parameters of its own (declared, or taken from its contextual
     /// signature: INT-038). A form the lowering does not take is refused
     /// at it: `async` (its modifier), a generator (its `*`), a parameter
-    /// that is no required name (INT-037; a pattern INT-057; `this`, which
-    /// O-60 rejects, `receivers`).
+    /// that is no required name (INT-037; a pattern lowers since INT-057,
+    /// `patterns`; `this`, which O-60 rejects, `receivers`).
     fn closure_header(&mut self, node: Node) -> Step<ClosureHeader> {
         let ast = self.ast;
         let is_declaration = node.kind(ast) == SyntaxKind::FunctionDeclaration;
@@ -779,6 +779,44 @@ impl Lowerer<'_, '_> {
         self.note_list(list, closures, lowerable, place);
     }
 
+    /// Notes the names the patterns of the parameters `params` declare as
+    /// pending in the parameters' scope, the current one, before the
+    /// prologue binds them: a closure of an earlier default, or of an
+    /// earlier element's, may read a later one (CD-014, INT-057), as a
+    /// block's closures read its later locals.
+    pub(super) fn note_pending_parameter_patterns(
+        &mut self,
+        params: &[super::parameters::Parameter],
+    ) {
+        for param in params {
+            if let Some(pattern) = param.pattern {
+                self.note_pending_pattern(pattern);
+            }
+        }
+    }
+
+    /// Notes the names the pattern `pattern` declares as pending in the
+    /// current scope, before its statements bind them: a closure of one
+    /// element's default may read a later one (a parameter's, a loop
+    /// head's; a declaration's are noted with its block's, `note_list`).
+    pub(super) fn note_pending_pattern(&mut self, pattern: Node) {
+        let ast = self.ast;
+        let place = PendingPlace::Local(self.current_scope());
+        let closures = self.closure_state.depth;
+        for element in super::patterns::pattern_names(ast, pattern) {
+            let symbol = self.checker.get_symbol_of_declaration(element);
+            self.closure_state.pending.insert(
+                symbol,
+                Pending {
+                    place,
+                    closures,
+                    form: PendingForm::Variable { lowerable: true },
+                    name: element.name(ast),
+                },
+            );
+        }
+    }
+
     /// [`Self::note_variables`] of a loop head's declaration list, which
     /// the lowering refuses (a `var`).
     fn note_declarations(&mut self, list: Node, closures: u32, place: PendingPlace) {
@@ -788,9 +826,16 @@ impl Lowerer<'_, '_> {
     fn note_list(&mut self, list: Node, closures: u32, lowerable: bool, place: PendingPlace) {
         let ast = self.ast;
         let declarators = list.declarations(ast).nodes(ast);
-        for declaration in declarators.iter() {
+        for declarator in declarators.iter() {
+            // (A `let` without an initializer lowers since INT-022; a
+            // `const` without one is the pin's TS1155, and a pattern without
+            // one TS1182. A pattern's names lower since INT-057.)
+            let lowerable = lowerable
+                && (declarator.initializer(ast).is_some()
+                    || (binding_kind(ast, list) == Some(GlobalKind::Let)
+                        && !super::patterns::is_pattern(ast, declarator.name(ast))));
             // A work list: a pattern nests as deep as the parser allows.
-            let mut pending = vec![declaration];
+            let mut pending = vec![declarator];
             while let Some(declaration) = pending.pop() {
                 let name = declaration.name(ast);
                 // An omitted element of a pattern (`[, a]`).
@@ -805,12 +850,6 @@ impl Lowerer<'_, '_> {
                     continue;
                 }
                 let symbol = self.checker.get_symbol_of_declaration(declaration);
-                // (A `let` without an initializer lowers since INT-022; a
-                // `const` without one is the pin's TS1155.)
-                let lowerable = lowerable
-                    && declaration.kind(ast) == SyntaxKind::VariableDeclaration
-                    && (declaration.initializer(ast).is_some()
-                        || binding_kind(ast, list) == Some(GlobalKind::Let));
                 self.closure_state.pending.insert(
                     symbol,
                     Pending {
@@ -1067,20 +1106,32 @@ impl Lowerer<'_, '_> {
     /// local of the tree.
     pub(super) fn declare_read_ahead(&mut self, statement: Node) -> Step<Vec<StmtId>> {
         let ast = self.ast;
-        let mut declared = Vec::new();
         // (The second test is a shortcut: nothing was read ahead.)
         if statement.kind(ast) != SyntaxKind::VariableStatement
             || self.closure_state.read_ahead.is_empty()
         {
-            return Ok(declared);
+            return Ok(Vec::new());
         }
         let list = statement.declaration_list(ast);
         let Some(kind) = binding_kind(ast, list) else {
-            return Ok(declared);
+            return Ok(Vec::new());
         };
-        for declaration in list.declarations(ast).nodes(ast).iter() {
+        // (Each name of a pattern too, `patterns`.)
+        self.declare_names_read_ahead(super::patterns::named_declarations(ast, list), kind)
+    }
+
+    /// [`Self::declare_read_ahead`] of the declarations `declarations` of
+    /// names of `kind`: of each a closure created before reads, the local,
+    /// holding a placeholder.
+    pub(super) fn declare_names_read_ahead(
+        &mut self,
+        declarations: Vec<Node>,
+        kind: GlobalKind,
+    ) -> Step<Vec<StmtId>> {
+        let ast = self.ast;
+        let mut declared = Vec::new();
+        for declaration in declarations {
             let name = declaration.name(ast);
-            // (None is a pattern's: its declaration has no symbol.)
             let symbol = self.checker.get_symbol_of_declaration(declaration);
             let Some(ty) = self.closure_state.read_ahead.get(&symbol).cloned() else {
                 continue;
@@ -1128,9 +1179,9 @@ impl Lowerer<'_, '_> {
         let Some(kind) = binding_kind(ast, list) else {
             return Ok(());
         };
-        for declaration in list.declarations(ast).nodes(ast).iter() {
+        // (Each name of a pattern too, `patterns`.)
+        for declaration in super::patterns::named_declarations(ast, list) {
             let name_node = declaration.name(ast);
-            // (None is a pattern's: its declaration has no symbol.)
             let symbol = self.checker.get_symbol_of_declaration(declaration);
             let Some(ty) = self.closure_state.read_ahead.get(&symbol).cloned() else {
                 continue;
@@ -1220,6 +1271,11 @@ impl Lowerer<'_, '_> {
             }
             if let Some(initializer) = present(parameter.initializer(ast)) {
                 self.report_unlowered_under(initializer)?;
+            }
+            // A pattern's defaults (`patterns`, INT-057).
+            let name = parameter.name(ast);
+            if super::patterns::is_pattern(ast, name) {
+                self.report_unlowered_in_pattern(name)?;
             }
         }
         Ok(())
@@ -1459,7 +1515,7 @@ impl Lowerer<'_, '_> {
         let span = name.span;
         let mut params = Vec::with_capacity(function.params.len());
         for param in &function.params {
-            params.push(typed_param(self.ident(param.node.name(ast))?, param));
+            params.push(typed_param(param.name.clone(), param));
         }
         // The `let`, its closure and the closure's body are each a level
         // of the tree. (A defence, both bounds: the assignment of the

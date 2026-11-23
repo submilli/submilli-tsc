@@ -38,10 +38,12 @@
 //! value's, `calls::is_generic_rest`) keeps its type: a call packs the
 //! array or the tuple it instantiates the type parameter with (INT-050).
 //!
-//! A parameter that is no name (a pattern, INT-057, D-359), `this` (O-60's
-//! rejection, `receivers`), or a rest parameter of a type that is neither
-//! an array, a tuple nor a generic value (`Readonly<T>`, I-250) is refused
-//! where it is.
+//! A parameter that is a pattern is a temporary of its own
+//! (`#pattern_<n>`), taken apart in the prologue after its initialization,
+//! so the prologue runs where a parameter is a pattern too (`patterns`,
+//! INT-057, D-373). `this` (O-60's rejection, `receivers`), or a rest
+//! parameter of a type that is neither an array, a tuple nor a generic
+//! value (`Readonly<T>`, I-250) is refused where it is.
 
 use submilli_front_end::typed_ast::{TypedExprKind, TypedParam, TypedStmtKind};
 use submilli_front_end::{BinOp, DefaultValue, ExprId, Ident, StmtId, Type};
@@ -56,6 +58,12 @@ use crate::prelude::{Node, SymbolId, SyntaxKind};
 #[derive(Clone)]
 pub(super) struct Parameter {
     pub(super) node: Node,
+    /// Its name: the source's, or, of a pattern, a temporary of its own
+    /// (`#pattern_<n>`), which the pattern's statements take apart in the
+    /// prologue (`patterns`).
+    pub(super) name: Ident,
+    /// Its pattern, where its name is one.
+    pub(super) pattern: Option<Node>,
     pub(super) symbol: SymbolId,
     /// The type TypeScript declares it with, lowered: the checker's type
     /// of its symbol, which its reads have before any narrowing.
@@ -93,15 +101,17 @@ impl Form {
     }
 }
 
-/// The form of `parameter`, where it is a name the lowering takes: no
-/// pattern, modifier or `this`.
+/// The form of `parameter`, where it is a parameter the lowering takes: a
+/// name or a pattern (INT-057), with no modifier, and no `this`.
 pub(super) fn parameter_form(ast: &Ast, parameter: Node) -> Option<Form> {
     let name = parameter.name(ast);
-    let lowerable = name.kind(ast) == SyntaxKind::Identifier
-        // A defence: a parameter property is the pin's error outside a
-        // constructor (TS2369).
-        && parameter.modifiers(ast).nodes(ast).is_empty()
-        && name.text(ast) != "this";
+    let named = match name.kind(ast) {
+        SyntaxKind::Identifier => name.text(ast) != "this",
+        _ => super::patterns::is_pattern(ast, name),
+    };
+    // A defence: a parameter property is the pin's error outside a
+    // constructor (TS2369).
+    let lowerable = named && parameter.modifiers(ast).nodes(ast).is_empty();
     if !lowerable {
         return None;
     }
@@ -191,8 +201,18 @@ impl Lowerer<'_, '_> {
         if form == Form::Rest && (!last || parameter.initializer(ast).is_some()) {
             return Err(self.refuse_kind(parameter));
         }
+        // (A pattern's parameter has a symbol of its own, `__<index>`.)
         let symbol = self.checker.get_symbol_of_declaration(parameter);
         let declared_id = self.checker.get_type_of_symbol(symbol);
+        let name_node = parameter.name(ast);
+        let pattern = super::patterns::is_pattern(ast, name_node).then_some(name_node);
+        let name = match pattern {
+            Some(pattern) => {
+                let span = self.span(pattern)?;
+                self.temporary(super::patterns::PATTERN_TEMPORARY, span)
+            }
+            None => self.ident(name_node)?,
+        };
         // (A generic function type is written as a parameter's type,
         // INT-038, as anywhere since INT-049.)
         let declared =
@@ -227,6 +247,8 @@ impl Lowerer<'_, '_> {
         };
         Ok(Parameter {
             node: parameter,
+            name,
+            pattern,
             symbol,
             declared,
             slot,
@@ -242,7 +264,7 @@ impl Lowerer<'_, '_> {
         let ast = self.ast;
         let mut typed = Vec::with_capacity(params.len());
         for param in params {
-            let name = self.ident(param.node.name(ast))?;
+            let name = param.name.clone();
             // As written, before the slot's `undefined` (upstream's
             // `authored_parameter_types`).
             self.keep_authored_parameter_type(name.span, param.declared.clone());
@@ -259,16 +281,21 @@ impl Lowerer<'_, '_> {
     }
 
     /// The initializations of `params` (bound) that run before the body
-    /// `body` of their function: none where no parameter is defaulted;
-    /// else one a parameter, in order, each a level below `body`'s
-    /// wrapping block, at whose level the walk is.
+    /// `body` of their function: none where no parameter is defaulted or
+    /// a pattern; else one a parameter, in order, each followed by the
+    /// statements of its pattern where it has one, which bind its names
+    /// (`let`s, as a parameter is one, upstream's `parameter_bindings`),
+    /// each a level below `body`'s wrapping block, at whose level the walk
+    /// is.
     pub(super) fn lower_parameter_prologue(&mut self, params: &[Parameter]) -> Step<Vec<StmtId>> {
         if !params
             .iter()
-            .any(|param| matches!(param.form, Form::Defaulted(_)))
+            .any(|param| matches!(param.form, Form::Defaulted(_)) || param.pattern.is_some())
         {
             return Ok(Vec::new());
         }
+        // A closure of a default may read a later pattern's name.
+        self.note_pending_parameter_patterns(params);
         let mut prologue = Vec::with_capacity(params.len());
         for param in params {
             // The assignment is a level below the block.
@@ -276,16 +303,104 @@ impl Lowerer<'_, '_> {
                 self.below(param.node, 1, |lowerer| lowerer.initialize_parameter(param))?;
             self.keep_parameter_initialization(statement);
             prologue.push(statement);
+            // A pattern refused (reported) or covered binds nothing: its
+            // names are refused with it, so that the function stays one
+            // of the tree and its calls name it, as a refused default's
+            // placeholder keeps it; what its walk kept is taken back.
+            if let Some(pattern) = param.pattern {
+                let mark = self.kept_mark();
+                let mut statements = Vec::new();
+                let destructured = self.below(param.node, 1, |lowerer| {
+                    lowerer.destructure_parameter(param, pattern, &mut statements)
+                });
+                match destructured {
+                    Ok(()) => {
+                        for statement in &statements {
+                            self.keep_parameter_initialization(*statement);
+                        }
+                        prologue.extend(statements);
+                    }
+                    Err(Stop::Refused | Stop::Covered) => {
+                        self.discard_since(mark);
+                        self.refuse_declarations(param.node);
+                        // A name a closure of an earlier default read
+                        // ahead is still a local of the tree, holding a
+                        // placeholder (`closures`).
+                        let names = super::patterns::pattern_names(self.ast, pattern);
+                        let declared = self.below(param.node, 1, |lowerer| {
+                            lowerer.declare_names_read_ahead(
+                                names,
+                                submilli_front_end::typed_ast::GlobalKind::Let,
+                            )
+                        })?;
+                        for statement in &declared {
+                            self.keep_parameter_initialization(*statement);
+                        }
+                        prologue.extend(declared);
+                    }
+                    Err(failure) => return Err(failure),
+                }
+            }
         }
         Ok(prologue)
+    }
+
+    /// The statements of the pattern `pattern` of `param`, initialized, in
+    /// `statements`, at the current level: its value is the parameter's,
+    /// at the type it holds once its default ran.
+    fn destructure_parameter(
+        &mut self,
+        param: &Parameter,
+        pattern: Node,
+        statements: &mut Vec<StmtId>,
+    ) -> Step<()> {
+        self.checker.begin_query();
+        let checked = self
+            .checker
+            .get_type_for_binding_element_parent(param.node, crate::prelude::CheckMode::NORMAL);
+        if checked.is_nil() {
+            return Err(self.refuse_kind(param.node));
+        }
+        // A defaulted parameter's value is its default's where the argument
+        // is `undefined`: where the default cannot be `undefined`, the
+        // pattern takes apart its declared type less `undefined`
+        // (TypeScript's `getBindingElementTypeFromParentType`, which
+        // filters the parent so for its elements), read at its slot less
+        // `undefined`.
+        let mut checked = checked;
+        let mut ty = param.initialized.clone();
+        if let Form::Defaulted(initializer) = param.form {
+            let initial = self.checker.get_type_of_initializer(initializer);
+            if !self
+                .checker
+                .has_type_facts(initial, crate::prelude::TypeFacts::EQ_UNDEFINED)
+            {
+                checked = self
+                    .checker
+                    .get_type_with_facts(checked, crate::prelude::TypeFacts::NE_UNDEFINED);
+                ty = without_undefined(param.slot.clone());
+            }
+        }
+        let held = super::patterns::Held {
+            name: param.name.clone(),
+            slot: param.slot.clone(),
+            ty,
+            checked,
+            global: None,
+            scope: self.current_scope(),
+        };
+        let mut into = super::patterns::Declared::Locals {
+            kind: submilli_front_end::typed_ast::GlobalKind::Let,
+            statements,
+        };
+        self.destructure(pattern, &held, &mut into)
     }
 
     /// The `AssignLocal` that initializes `param`, at the current level,
     /// its value a level below: from its default where the argument is
     /// `undefined`, else from the argument.
     fn initialize_parameter(&mut self, param: &Parameter) -> Step<StmtId> {
-        let ast = self.ast;
-        let ident = self.ident(param.node.name(ast))?;
+        let ident = param.name.clone();
         let span = ident.span;
         let value = self.below(param.node, 1, |lowerer| match param.form {
             Form::Defaulted(initializer) => lowerer.default_value(param, &ident, initializer),

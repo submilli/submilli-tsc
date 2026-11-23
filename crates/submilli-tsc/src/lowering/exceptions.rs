@@ -15,7 +15,10 @@
 //!   annotation of either), in a scope around its block. A clause with no
 //!   variable (`catch { … }`) binds a temporary `#catch_<n>`, of
 //!   `unknown`, which no source names (upstream's parser binds `#catch`
-//!   so). A destructuring pattern as the variable is INT-057's.
+//!   so). A destructuring pattern as the variable binds a temporary
+//!   (`#catch_<n>`) of the checker's type of the variable, which the
+//!   statements of the pattern take apart before the block (`patterns`,
+//!   INT-057).
 //!
 //! The jumps out of them (`return`, `break`, `continue`, a `throw`, through
 //! a `finally` or not) are the statements' own: the back end runs the
@@ -100,6 +103,11 @@ impl Lowerer<'_, '_> {
     fn lower_catch_in_scope(&mut self, clause: Node) -> Step<(Ident, Type, StmtId)> {
         let ast = self.ast;
         let variable = present(clause.variable_declaration(ast));
+        if let Some(declaration) = variable
+            && super::patterns::is_pattern(ast, declaration.name(ast))
+        {
+            return self.lower_catch_pattern(clause, declaration);
+        }
         let bound = match variable {
             // A variable refused (a pattern, a type the lowering lacks) is
             // refused with its names: a read of one is its error's.
@@ -124,12 +132,80 @@ impl Lowerer<'_, '_> {
         Ok((binding, ty, body))
     }
 
+    /// The catch clause `clause` whose variable `declaration` is a
+    /// pattern: a temporary (`#catch_<n>`) of the checker's type of the
+    /// variable, and a block of the pattern's statements, which take the
+    /// caught value apart and bind its names in the clause's scope, then
+    /// the clause's block, a level below it.
+    fn lower_catch_pattern(
+        &mut self,
+        clause: Node,
+        declaration: Node,
+    ) -> Step<(Ident, Type, StmtId)> {
+        let ast = self.ast;
+        let pattern = declaration.name(ast);
+        let block = clause.block(ast);
+        self.checker.begin_query();
+        let checked = self
+            .checker
+            .get_type_for_binding_element_parent(declaration, crate::prelude::CheckMode::NORMAL);
+        let annotation = present(declaration.type_(ast));
+        let ty = if checked.is_nil() {
+            Err(self.refuse_kind(declaration))
+        } else {
+            self.lower_annotated_type_at(checked, declaration, annotation)
+        };
+        let ty = sibling(ty)?;
+        let span = self.span(pattern)?;
+        let name = self.temporary(CATCH_TEMPORARY, span);
+        let span = self.span(block)?;
+        let lowered = self.below(block, 1, |lowerer| {
+            let mut statements = Vec::new();
+            let destructured = match &ty {
+                Some(ty) => {
+                    let held = super::patterns::Held {
+                        name: name.clone(),
+                        slot: ty.clone(),
+                        ty: ty.clone(),
+                        checked,
+                        global: None,
+                        scope: lowerer.current_scope(),
+                    };
+                    let mut into = super::patterns::Declared::Locals {
+                        kind: submilli_front_end::typed_ast::GlobalKind::Let,
+                        statements: &mut statements,
+                    };
+                    // The pattern's statements are the block's, a level
+                    // below it.
+                    sibling(lowerer.below(declaration, 1, |lowerer| {
+                        lowerer.destructure(pattern, &held, &mut into)
+                    }))?
+                }
+                None => None,
+            };
+            // A read of a name the pattern declares is its error.
+            if destructured.is_none() {
+                lowerer.refuse_declarations(declaration);
+            }
+            let body = sibling(lowerer.lower_body(block))?;
+            let (Some(()), Some(body)) = (destructured, body) else {
+                return Err(Stop::Refused);
+            };
+            statements.push(body);
+            lowerer.push_stmt(TypedStmtKind::Block(statements), span)
+        });
+        let (Some(ty), body) = (ty, lowered?) else {
+            return Err(Stop::Refused);
+        };
+        Ok((name, ty, body))
+    }
+
     /// The catch clause's variable `declaration`: a name, of the type the
-    /// checker gives it, bound as a local of the clause from here on. A
-    /// pattern is refused (destructuring, INT-057).
+    /// checker gives it, bound as a local of the clause from here on.
     fn bind_catch_variable(&mut self, declaration: Node) -> Step<(Ident, Type)> {
         let ast = self.ast;
         let name = declaration.name(ast);
+        // A defence: a pattern is `lower_catch_pattern`'s.
         if name.kind(ast) != SyntaxKind::Identifier {
             return Err(self.refuse_syntax_kind(declaration));
         }

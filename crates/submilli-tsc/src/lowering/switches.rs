@@ -945,17 +945,6 @@ enum ReadOff {
     Value,
 }
 
-/// Whether the declaration list `list` is a `let` or a `const` of names
-/// alone, which the lowering takes by its syntax.
-fn is_plain_declaration_list(ast: &Ast, list: Node) -> bool {
-    super::script::binding_kind(ast, list).is_some()
-        && list
-            .declarations(ast)
-            .nodes(ast)
-            .iter()
-            .all(|declaration| declaration.name(ast).kind(ast) == SyntaxKind::Identifier)
-}
-
 /// The place of the group `index`, as a number of the tree.
 fn place(index: usize) -> f64 {
     u32::try_from(index).map_or(f64::from(u32::MAX), f64::from)
@@ -980,21 +969,20 @@ impl Lowerer<'_, '_> {
             let (start, end) = (first.pos(ast), last.end(ast));
             for statement in statements.iter() {
                 // A `let` or `const` the lowering refuses for its syntax
-                // (`var`, a pattern) is refused with its names from the
+                // (`var`) is refused with its names from the
                 // start, as a block's are for its closures (`closures`'
                 // `note_pending`): a use from an earlier clause is that
                 // error's.
                 if statement.kind(ast) == SyntaxKind::VariableStatement
-                    && !is_plain_declaration_list(ast, statement.declaration_list(ast))
+                    && super::script::binding_kind(ast, statement.declaration_list(ast)).is_none()
                 {
                     self.refuse_declarations(statement);
                 }
                 let declarations: Vec<Node> = match statement.kind(ast) {
-                    SyntaxKind::VariableStatement => statement
-                        .declaration_list(ast)
-                        .declarations(ast)
-                        .nodes(ast)
-                        .to_vec(),
+                    // (Each name of a pattern too, `patterns`.)
+                    SyntaxKind::VariableStatement => {
+                        super::patterns::named_declarations(ast, statement.declaration_list(ast))
+                    }
                     SyntaxKind::EnumDeclaration
                         if statement
                             .modifier_flags(ast)

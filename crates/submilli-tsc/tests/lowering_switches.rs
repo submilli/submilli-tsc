@@ -817,8 +817,7 @@ fn a_call_of_a_function_another_clause_declares_is_refused() {
 fn a_use_of_a_later_clauses_name_is_its_refusal() {
     // Before the clause that declares it is lowered (round 3): a closure's
     // read of a `let`, a function read as a value, each the clause
-    // refusal; a pattern's names refused with its declaration, as in a
-    // block, so the read is no second error.
+    // refusal; a pattern's names too (INT-057).
     let outside = |name: &str| {
         not_lowered(&format!(
             "a use of `{name}` outside the `case` clause that declares it"
@@ -829,7 +828,5 @@ fn a_use_of_a_later_clauses_name_is_its_refusal() {
     let source = "function apply(g: () => number): number { return g(); }\nfunction f(n: number): number {\n  switch (n) {\n    case 1: return apply(h);\n    case 2: function h(): number { return 2; } return 0;\n  }\n  return -1;\n}\nfunction main(): number { return f(1); }\n";
     assert_eq!(located(source), [("h".to_string(), outside("h"))]);
     let source = "function f(n: number, o: { a: number }): number {\n  switch (n) {\n    case 1: const g = (): number => a; return g();\n    case 2: const { a } = o; return a;\n  }\n  return -1;\n}\nfunction main(): number { return f(2, { a: 3 }); }\n";
-    let found = located(source);
-    assert_eq!(found.len(), 1, "{found:#?}");
-    assert_eq!(found[0].1, not_lowered("a `VariableDeclaration`"));
+    assert_eq!(located(source), [("a".to_string(), outside("a"))]);
 }

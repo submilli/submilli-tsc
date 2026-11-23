@@ -337,14 +337,16 @@ pub(super) fn validate(
         if !matches!(body.kind, TypedStmtKind::Block(_)) {
             return Err(invalid("a function's body is no block"));
         }
-        // A defaulted parameter's function opens with the parameters'
-        // initializations.
-        if function.params.iter().any(|param| param.default.is_some())
+        // A defaulted parameter's function, or a pattern's (INT-057),
+        // opens with the parameters' initializations.
+        if function.params.iter().any(initializes_in_prologue)
             && !typed_ast
                 .parameter_default_prologues
                 .contains_key(&function.body)
         {
-            return Err(invalid("a defaulted parameter's function runs no prologue"));
+            return Err(invalid(
+                "a defaulted or a pattern's parameter's function runs no prologue",
+            ));
         }
         validator.body_of = Some(&function.params);
         validator.result_type = Some(&function.return_type);
@@ -1030,8 +1032,10 @@ impl<'t> Validator<'t> {
                     }
                     None => None,
                 };
-                // (A parameter prologue's statements declare no local:
-                // each is an initialization, `prologue_block`.)
+                // (A parameter prologue's statements are initializations,
+                // `prologue_block`; a pattern's `let`s and `const`s among
+                // them declare locals of the block, declared ahead with
+                // its others.)
                 let ahead = self.declare_ahead(statements)?;
                 self.scopes.push(Vec::new());
                 let walked = match prologue {
@@ -2947,7 +2951,9 @@ impl<'t> Validator<'t> {
     /// `AssignLocal` of each parameter in order, at its slot's type, of
     /// its argument's read, or, of a defaulted one, of `input ===
     /// undefined ? default : input` with the input cast to the slot less
-    /// `undefined`; then the body's statements.
+    /// `undefined`, each of a pattern's parameter followed by the `let`s
+    /// and `const`s that take it apart (INT-057); then the body's
+    /// statements.
     fn prologue_block(
         &mut self,
         id: StmtId,
@@ -2955,7 +2961,7 @@ impl<'t> Validator<'t> {
         params: &'t [TypedParam],
         count: usize,
     ) -> Result<(), CompilerFailure> {
-        if count != params.len() || !params.iter().any(|param| param.default.is_some()) {
+        if !params.iter().any(initializes_in_prologue) {
             return Err(invalid(
                 "a parameter prologue does not initialize its function's parameters",
             ));
@@ -2963,24 +2969,21 @@ impl<'t> Validator<'t> {
         let Some((prologue, body)) = statements.split_at_checked(count) else {
             return Err(invalid("a parameter prologue is longer than its block"));
         };
-        for (statement, param) in prologue.iter().zip(params) {
-            if statement.0 >= id.0 {
-                return Err(invalid("a statement does not come before its parent"));
-            }
-            once(&mut self.seen_stmts, statement.0)?;
-            if !self.typed_ast.parameter_initializations.contains(statement) {
+        let mut prologue = prologue.iter().copied().peekable();
+        for param in params {
+            let Some(statement) = prologue.next() else {
                 return Err(invalid(
-                    "a parameter prologue's statement is no initialization",
+                    "a parameter prologue does not initialize its function's parameters",
                 ));
-            }
-            self.prologue_statements.insert(*statement);
+            };
+            self.prologue_statement(id, statement)?;
             let TypedStmtKind::AssignLocal {
                 ident,
                 target_ty,
                 value,
                 boxed: false,
                 narrowed_shadow_ty: None,
-            } = &self.typed_ast.try_stmt(*statement).map_err(arena)?.kind
+            } = &self.typed_ast.try_stmt(statement).map_err(arena)?.kind
             else {
                 return Err(invalid("a parameter's initialization is no assignment"));
             };
@@ -2993,9 +2996,56 @@ impl<'t> Validator<'t> {
             let initialized = self.initialization(*value, param);
             self.depth = self.depth.saturating_sub(1);
             initialized?;
+            // A pattern's parameter (`patterns`, INT-057): the statements
+            // that take its value apart, each a declaration of the
+            // prologue's scope (a name, or a temporary), up to the next
+            // parameter's initialization.
+            if super::patterns::is_pattern_temporary(&param.name.name) {
+                while let Some(next) = prologue.next_if(|next| {
+                    self.typed_ast.try_stmt(*next).is_ok_and(|statement| {
+                        matches!(
+                            statement.kind,
+                            TypedStmtKind::Let { .. } | TypedStmtKind::Const { .. }
+                        )
+                    })
+                }) {
+                    if !self.typed_ast.parameter_initializations.contains(&next) {
+                        return Err(invalid(
+                            "a parameter prologue's statement is no initialization",
+                        ));
+                    }
+                    self.prologue_statements.insert(next);
+                    self.statement(next, Some(id))?;
+                }
+            }
+        }
+        if prologue.next().is_some() {
+            return Err(invalid(
+                "a parameter prologue does not initialize its function's parameters",
+            ));
         }
         body.iter()
             .try_for_each(|child| self.statement(*child, Some(id)))
+    }
+
+    /// The parameter initialization `statement` of the prologue of the
+    /// block `id`, seen once.
+    fn prologue_statement(&mut self, id: StmtId, statement: StmtId) -> Result<(), CompilerFailure> {
+        if statement.0 >= id.0 {
+            return Err(invalid("a statement does not come before its parent"));
+        }
+        once(&mut self.seen_stmts, statement.0)?;
+        if !self
+            .typed_ast
+            .parameter_initializations
+            .contains(&statement)
+        {
+            return Err(invalid(
+                "a parameter prologue's statement is no initialization",
+            ));
+        }
+        self.prologue_statements.insert(statement);
+        Ok(())
     }
 
     /// The value `value` that initializes `param` (`prologue_block`).
@@ -3490,11 +3540,13 @@ impl<'t> Validator<'t> {
         // A defaulted parameter's closure opens with the parameters'
         // initializations, but for a nested function's placeholder, which
         // runs nothing.
-        let defaulted = params.iter().any(|param| param.default.is_some())
+        let defaulted = params.iter().any(initializes_in_prologue)
             && !self.typed_ast.placeholder_closures.contains(&id);
         let block = match body {
             ClosureBody::Expr(_) if defaulted => {
-                return Err(invalid("a defaulted parameter's function runs no prologue"));
+                return Err(invalid(
+                    "a defaulted or a pattern's parameter's function runs no prologue",
+                ));
             }
             ClosureBody::Expr(value) => {
                 if let Some(result) = self.result_type {
@@ -3510,7 +3562,9 @@ impl<'t> Validator<'t> {
                 .parameter_default_prologues
                 .contains_key(&block)
         {
-            return Err(invalid("a defaulted parameter's function runs no prologue"));
+            return Err(invalid(
+                "a defaulted or a pattern's parameter's function runs no prologue",
+            ));
         }
         if !matches!(
             self.typed_ast.try_stmt(block).map_err(arena)?.kind,
@@ -4266,6 +4320,13 @@ impl<'t> Validator<'t> {
 /// through an alias), or a tuple (INT-044).
 fn rest_holds(ty: &Type) -> bool {
     matches!(ty.peel(), Type::Array(_) | Type::Tuple(_))
+}
+
+/// Whether the parameter `param` is initialized in its function's
+/// prologue: a defaulted one, and a pattern's (`#pattern_<n>`, INT-057),
+/// whose pattern is taken apart there.
+fn initializes_in_prologue(param: &TypedParam) -> bool {
+    param.default.is_some() || super::patterns::is_pattern_temporary(&param.name.name)
 }
 
 /// The parameters `params` of a function or a closure, as the lowering

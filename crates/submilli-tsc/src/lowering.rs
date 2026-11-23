@@ -109,6 +109,7 @@ mod named;
 mod narrowing;
 mod operators;
 mod parameters;
+mod patterns;
 mod receivers;
 mod refused;
 mod runtime_tests;

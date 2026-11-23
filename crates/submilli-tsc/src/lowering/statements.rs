@@ -13,6 +13,7 @@ use submilli_front_end::{ExprId, Span, StmtId};
 
 use super::assignments::TargetForm;
 use super::elements::WriteRoute;
+use super::patterns::{Declared, is_pattern};
 use super::script::{Lowerer, Step, Stop, binding_kind, present};
 use crate::prelude::{Node, SymbolId, SyntaxKind};
 
@@ -223,9 +224,30 @@ impl Lowerer<'_, '_> {
         let declarations = list.declarations(ast).nodes(ast);
         let mut lowered = Vec::with_capacity(declarations.len());
         for declaration in declarations.iter() {
-            lowered.push(self.lower_local(kind, declaration)?);
+            lowered.extend(self.lower_declared_locals(kind, declaration)?);
         }
         Ok(lowered)
+    }
+
+    /// The statements of the declarator `declaration` of a `let` or
+    /// `const` (`kind`): the local it declares, or, of a pattern, the
+    /// statements that take its value apart (`patterns`), each name bound
+    /// from there on.
+    pub(super) fn lower_declared_locals(
+        &mut self,
+        kind: GlobalKind,
+        declaration: Node,
+    ) -> Step<Vec<StmtId>> {
+        if is_pattern(self.ast, declaration.name(self.ast)) {
+            let mut statements = Vec::new();
+            let mut into = Declared::Locals {
+                kind,
+                statements: &mut statements,
+            };
+            self.lower_pattern_declaration(declaration, &mut into)?;
+            return Ok(statements);
+        }
+        Ok(vec![self.lower_local(kind, declaration)?])
     }
 
     /// The declaration of the local the declarator `declaration` of a
@@ -410,9 +432,9 @@ impl Lowerer<'_, '_> {
                         pending.push(clause.block(ast));
                         if let Some(variable) = present(clause.variable_declaration(ast)) {
                             self.refuse_declarations(variable);
-                            if variable.name(ast).kind(ast) != SyntaxKind::Identifier {
-                                let construct = super::kind_phrase(variable.kind(ast));
-                                self.report_unlowered(variable, &construct)?;
+                            let name = variable.name(ast);
+                            if is_pattern(ast, name) {
+                                self.report_unlowered_in_pattern(name)?;
                             }
                         }
                     }
@@ -472,7 +494,8 @@ impl Lowerer<'_, '_> {
     /// [`report_unlowered_in`](Self::report_unlowered_in) of a `let` or
     /// `const` statement: what `lower_locals`, `lower_globals` and
     /// `lower_declarator` refuse for its syntax (`var`, a modifier, a
-    /// documentation comment, a pattern), and the initializers' searches.
+    /// documentation comment), and the initializers' and the patterns'
+    /// searches.
     fn report_unlowered_in_variables(&mut self, statement: Node) -> Step<()> {
         let ast = self.ast;
         let list = statement.declaration_list(ast);
@@ -509,7 +532,7 @@ impl Lowerer<'_, '_> {
 
     /// [`report_unlowered_in`](Self::report_unlowered_in) of a `for…of`'s
     /// or a `for…in`'s head, as `loops`' `loop_head` refuses it: `for
-    /// await`, `var`, a pattern, a property or an element.
+    /// await`, `var`, a property or an element; a pattern's search.
     fn report_unlowered_in_loop_head(&mut self, statement: Node) -> Step<()> {
         let ast = self.ast;
         let modifier = statement.await_modifier(ast);
@@ -544,18 +567,21 @@ impl Lowerer<'_, '_> {
 
     /// What the walk refuses of a declaration list (a `let` or `const`
     /// statement's, a loop head's) for its syntax (`var`, `using`, a
-    /// pattern), and the initializers' searches.
+    /// computed key in a pattern), and the initializers' and the patterns'
+    /// defaults' searches.
     fn report_unlowered_in_list(&mut self, list: Node) -> Step<()> {
         let ast = self.ast;
         if binding_kind(ast, list).is_none() {
             return self.report_unlowered(list, &super::kind_phrase(list.kind(ast)));
         }
         for declaration in list.declarations(ast).nodes(ast).iter() {
-            let initializer = declaration.initializer(ast);
-            if declaration.name(ast).kind(ast) != SyntaxKind::Identifier {
-                self.report_unlowered(declaration, &super::kind_phrase(declaration.kind(ast)))?;
-            } else if !initializer.is_nil() {
+            // Its initializer, then a pattern's defaults (`patterns`).
+            if let Some(initializer) = present(declaration.initializer(ast)) {
                 self.report_unlowered_under(initializer)?;
+            }
+            let name = declaration.name(ast);
+            if is_pattern(ast, name) {
+                self.report_unlowered_in_pattern(name)?;
             }
         }
         Ok(())

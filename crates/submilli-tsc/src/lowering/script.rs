@@ -133,6 +133,9 @@ enum Kept {
     /// The discriminant of a `switch` that leaves nothing unmatched
     /// (`exhaustive_switches`, `switches`, INT-055).
     ExhaustiveSwitch(ExprId),
+    /// The source of an object rest (`patterns`, INT-057): its fields'
+    /// mask and the names it leaves out.
+    ObjectRestSource(ExprId),
 }
 
 /// The state of the walk of one script.
@@ -1233,7 +1236,8 @@ impl Lowerer<'_, '_> {
             return Err(stop);
         }
         for (global, assignment) in globals {
-            if kind == GlobalKind::Let {
+            // (A pattern's temporary is a `const`, `patterns`.)
+            if global.kind == GlobalKind::Let {
                 self.typed_ast
                     .rebindable_globals
                     .insert(global.mangled_name.clone(), global.name.name.clone());
@@ -1256,42 +1260,83 @@ impl Lowerer<'_, '_> {
     ) -> Step<()> {
         let ast = self.ast;
         for declaration in list.declarations(ast).nodes(ast).iter() {
+            // A pattern's statements take its value apart (`patterns`),
+            // each a level of the typed tree.
+            if super::patterns::is_pattern(ast, declaration.name(ast)) {
+                self.enter(declaration)?;
+                let mut into = super::patterns::Declared::Globals {
+                    kind,
+                    globals,
+                    bound,
+                };
+                let lowered = self.lower_pattern_declaration(declaration, &mut into);
+                self.leave();
+                lowered?;
+                continue;
+            }
             // The `AssignGlobal` is a level of the typed tree.
             self.enter(declaration)?;
             let lowered = self.lower_declarator(declaration);
             self.leave();
             let (name, symbol, ty, value) = lowered?;
             let span = self.span(declaration)?;
-            self.collect_shapes(&ty);
-            let mangled = mangle::package_symbol(self.package, &name.name);
-            // A second declaration of a name is the pin's error at it
-            // (TS2451, TS2300): the first is the tree's.
             let name_node = declaration.name(ast);
-            if let Some(first) = self.declare_value(&mangled, name_node)? {
-                return Err(self.redeclared(name_node, first));
-            }
-            bound.push((symbol, mangled.clone()));
-            let global = TypedGlobal {
-                name: name.clone(),
-                mangled_name: mangled.clone(),
-                ty: ty.clone(),
+            let mangled = self.declare_global(
                 kind,
-                doc: None,
+                (name, Some((symbol, name_node))),
+                (ty, value),
                 span,
-            };
-            let assignment = self.push_stmt(
-                TypedStmtKind::AssignGlobal {
-                    ident: name,
-                    mangled: mangled.clone(),
-                    target_ty: ty.clone(),
-                    value,
-                },
-                span,
+                globals,
             )?;
-            globals.push((global, assignment));
-            self.bindings.insert(symbol, Binding::Global(mangled, ty));
+            bound.push((symbol, mangled));
         }
         Ok(())
+    }
+
+    /// The global `name` of `kind` and the type `ty`, which the top-level
+    /// statement `AssignGlobal` gives `value`, in `globals`: of the source's
+    /// name `symbol` (at its node), bound from here on, or of a temporary
+    /// (a pattern's, `patterns`). Gives its mangled name.
+    pub(super) fn declare_global(
+        &mut self,
+        kind: GlobalKind,
+        (name, symbol): (Ident, Option<(SymbolId, Node)>),
+        (ty, value): (Type, ExprId),
+        span: Span,
+        globals: &mut Vec<(TypedGlobal, StmtId)>,
+    ) -> Step<MangledName> {
+        self.collect_shapes(&ty);
+        let mangled = mangle::package_symbol(self.package, &name.name);
+        // A second declaration of a name is the pin's error at it
+        // (TS2451, TS2300): the first is the tree's.
+        if let Some((_, name_node)) = symbol
+            && let Some(first) = self.declare_value(&mangled, name_node)?
+        {
+            return Err(self.redeclared(name_node, first));
+        }
+        let global = TypedGlobal {
+            name: name.clone(),
+            mangled_name: mangled.clone(),
+            ty: ty.clone(),
+            kind,
+            doc: None,
+            span,
+        };
+        let assignment = self.push_stmt(
+            TypedStmtKind::AssignGlobal {
+                ident: name,
+                mangled: mangled.clone(),
+                target_ty: ty.clone(),
+                value,
+            },
+            span,
+        )?;
+        globals.push((global, assignment));
+        if let Some((symbol, _)) = symbol {
+            self.bindings
+                .insert(symbol, Binding::Global(mangled.clone(), ty));
+        }
+        Ok(mangled)
     }
 
     /// A declarator of a `let` or `const`: an identifier, an initializer,
@@ -1760,6 +1805,10 @@ impl Lowerer<'_, '_> {
                 Kept::ExhaustiveSwitch(discriminant) => {
                     self.typed_ast.exhaustive_switches.remove(&discriminant);
                 }
+                Kept::ObjectRestSource(source) => {
+                    self.typed_ast.spread_mask_fields.remove(&source);
+                    self.typed_ast.spread_omitted_fields.remove(&source);
+                }
             }
         }
     }
@@ -1777,6 +1826,18 @@ impl Lowerer<'_, '_> {
     pub(super) fn keep_exhaustive_switch(&mut self, discriminant: ExprId) {
         self.typed_ast.exhaustive_switches.insert(discriminant);
         self.kept.push(Kept::ExhaustiveSwitch(discriminant));
+    }
+
+    /// The source `source` of an object rest, read by name, which checks
+    /// no field's value (`spread_mask_fields`, empty: one object type's
+    /// value) and leaves out the names `omitted` whatever their values
+    /// (`spread_omitted_fields`), as upstream's `object_rest` records it.
+    pub(super) fn keep_object_rest_source(&mut self, source: ExprId, omitted: BTreeSet<String>) {
+        self.typed_ast
+            .spread_mask_fields
+            .insert(source, std::collections::BTreeMap::new());
+        self.typed_ast.spread_omitted_fields.insert(source, omitted);
+        self.kept.push(Kept::ObjectRestSource(source));
     }
 
     /// The written arguments of the call at `span`, kept by its span.

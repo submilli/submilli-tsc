@@ -3296,6 +3296,29 @@ pub(crate) fn slot_type(checker: &mut Checker<'_>, ast: &Ast, node: Node) -> Opt
             .expression(literal)
             .map(|facts| facts.ty);
     }
+    // The initializer of a pattern's declaration (a declaration's, a
+    // parameter's default, a nested element's default) flows into the
+    // value the pattern takes apart, held at TypeScript's type of it
+    // (`getTypeForBindingElementParent`, the lowering's `patterns`): the
+    // pattern's implied type is only its contextual type, which a default
+    // widens (INT-057's review, round 2).
+    if matches!(
+        parent.kind(ast),
+        SyntaxKind::VariableDeclaration | SyntaxKind::Parameter | SyntaxKind::BindingElement
+    ) && parent.initializer(ast) == child
+        && matches!(
+            parent.name(ast).kind(ast),
+            SyntaxKind::ObjectBindingPattern | SyntaxKind::ArrayBindingPattern
+        )
+    {
+        checker.begin_query();
+        let held = if parent.kind(ast) == SyntaxKind::BindingElement {
+            checker.get_type_for_binding_element(parent)
+        } else {
+            checker.get_type_for_binding_element_parent(parent, crate::prelude::CheckMode::NORMAL)
+        };
+        return (!held.is_nil()).then_some(held);
+    }
     let contextual = checker.get_contextual_type(child, ContextFlags::NONE);
     if is_part_of(ast, parent, child) {
         let whole = checker.typed_facts().expression(parent)?.ty;

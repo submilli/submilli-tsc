@@ -201,6 +201,13 @@ impl<'l> Lowerer<'l, '_> {
             .typed_facts()
             .expression(super::expressions::skip_parentheses(self.ast, receiver))
             .map(|facts| facts.ty)?;
+        Some(self.values_of(receiver_ty))
+    }
+
+    /// [`Self::receiver_values`] of a receiver of the checker's type
+    /// `receiver_ty`, which no node of the source reads (a value a
+    /// pattern takes apart, `patterns`).
+    pub(super) fn values_of(&mut self, receiver_ty: TypeId) -> Vec<(TypeId, Tag)> {
         let apparent = self.checker.get_apparent_type_exported(receiver_ty);
         let constituents: Vec<TypeId> = match &self.checker.ty(apparent).data {
             TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
@@ -220,7 +227,7 @@ impl<'l> Lowerer<'l, '_> {
                 }
             }
         }
-        Some(values)
+        values
     }
 
     /// The checker's primitive types with their tags.
@@ -243,6 +250,27 @@ impl<'l> Lowerer<'l, '_> {
         used: Use,
     ) -> Option<Vec<Group<'l>>> {
         let values = self.receiver_values(receiver)?;
+        self.groups_of_values(values, name, used)
+    }
+
+    /// [`Self::member_groups`] of the values of a receiver of the
+    /// checker's type `receiver_ty` (a value a pattern takes apart).
+    pub(super) fn member_groups_of(
+        &mut self,
+        receiver_ty: TypeId,
+        name: &str,
+        used: Use,
+    ) -> Option<Vec<Group<'l>>> {
+        let values = self.values_of(receiver_ty);
+        self.groups_of_values(values, name, used)
+    }
+
+    fn groups_of_values(
+        &mut self,
+        values: Vec<(TypeId, Tag)>,
+        name: &str,
+        used: Use,
+    ) -> Option<Vec<Group<'l>>> {
         let primitives = self.primitive_tags();
         let mut groups: Vec<Group<'l>> = Vec::new();
         for (value, tag) in values {
@@ -1051,7 +1079,7 @@ impl<'l> Lowerer<'l, '_> {
     /// The read of the property `name` of `receiver` through the getter
     /// of the interface `owner` of the global scope (a group's reading is
     /// a getter's: a vtable interface's property is a field).
-    fn interface_read(
+    pub(super) fn interface_read(
         &mut self,
         receiver: ExprId,
         owner: &TypeSymbol,
@@ -1768,7 +1796,7 @@ impl<'l> Lowerer<'l, '_> {
 
     /// The checker's type of the member `name` of the values of `types`,
     /// unlowered ([`Self::group_member_type`]).
-    fn group_member_checker_type(
+    pub(super) fn group_member_checker_type(
         &mut self,
         node: Node,
         types: &[TypeId],
