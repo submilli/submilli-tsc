@@ -1295,11 +1295,11 @@ fn a_refused_nested_function_is_one_error_and_its_reads_none() {
     // A refusal in its body: the statement is a placeholder in the
     // function's closure, and its binding and its calls stay.
     let (typed_ast, diagnostics) = typecheck_to_typed_ast(
-        "function main(): number { function inner(): number { for (;;) { l: {} } } return inner() + inner(); }",
+        "function main(): number { function inner(): number { for (;;) { class L {} } } return inner() + inner(); }",
         FILE,
     );
     let found: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
-    assert_eq!(found, [not_lowered("a `LabeledStatement`")]);
+    assert_eq!(found, [not_lowered("a `ClassDeclaration`")]);
     assert_eq!(
         shapes(&typed_ast, "main"),
         ["let inner = empty", "inner = body", "return"]
@@ -1365,18 +1365,18 @@ fn a_closure_in_a_program_with_errors_adds_no_error_of_the_lowerings() {
     // header's refusal and each statement's, no read's; and in a nested
     // function of it, likewise.
     let found = messages(
-        "function g<T>(a: T, b: T, c: (t: T) => T): T { return a; }\nfunction main(): number { g(\"\", 3, (x, { [\"y\" as \"y\"]: y } = { y: 1 }) => { l: {} }); return 0; }",
+        "function g<T>(a: T, b: T, c: (t: T) => T): T { return a; }\nfunction main(): number { g(\"\", 3, (x, { [\"y\" as \"y\"]: y } = { y: 1 }) => { class L {} }); return 0; }",
     );
     assert_eq!(
         found,
         [
             "Argument of type '3' is not assignable to parameter of type '\"\"'.".to_string(),
             not_lowered("an `AsExpression`"),
-            not_lowered("a `LabeledStatement`"),
+            not_lowered("a `ClassDeclaration`"),
         ]
     );
     let found = messages(
-        "function g<T>(a: T, b: T, c: (t: T) => T): T { return a; }\nfunction main(): number { g(\"\", 3, (x) => { function inner<U>(u: U): U { for (;;) { l: {} } } const k = function* (): number { return x; }; return x; }); return 0; }",
+        "function g<T>(a: T, b: T, c: (t: T) => T): T { return a; }\nfunction main(): number { g(\"\", 3, (x) => { function inner<U>(u: U): U { for (;;) { class L {} } } const k = function* (): number { return x; }; return x; }); return 0; }",
     );
     assert_eq!(
         found
@@ -1387,7 +1387,7 @@ fn a_closure_in_a_program_with_errors_adds_no_error_of_the_lowerings() {
         // (A generic nested function lowers since INT-038: no refusal of its
         // own; INT-049 retired the search's.)
         [
-            not_lowered("a `LabeledStatement`"),
+            not_lowered("a `ClassDeclaration`"),
             not_lowered("an `AsteriskToken`"),
         ]
     );

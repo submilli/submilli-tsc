@@ -3029,9 +3029,16 @@ INT-030.
   that `var` statement's refusal alone (`note_pending` walks each `try`'s
   blocks). Tests: `crates/submilli-tsc/tests/lowering_exceptions.rs`
   (`a_var_of_a_try_read_by_an_earlier_closure_is_the_vars_error_alone`).
-- Left: `with`, which stays refused, needs its body's names noted; a
-  label's body (INT-058).
-- Owner: INT-058 (a label's body), PRF-001 (`with`, row `with`) (D-359).
+- Fixed in INT-058 (D-397): a label's body lowers, and a label of a
+  declaration (`here: const x = 1; return x;`, at the top level too, a
+  labeled function, labels on a label) is the binder's TS1344 alone: the
+  labeled statement is covered, and the names its declaration declares
+  are refused with it (`refuse_declarations` looks through labels; a
+  closure's read before it is noted through the label as before). Tests:
+  `crates/submilli-tsc/tests/lowering_labels.rs`
+  (`a_labels_declaration_is_the_binders_error_with_its_names`).
+- Left: `with`, which stays refused, needs its body's names noted.
+- Owner: PRF-001 (`with`, row `with`) (D-359).
 
 ## I-203 — Many statements with an unresolved name are quadratic
 
@@ -5194,3 +5201,39 @@ INT-030.
   tree past the contract's measure). Owner: HRD-002 (budgets at their
   edge), which measures each height row against the contract's own
   measure.
+
+## I-303 — The `coalesce-condition-narrowing` detector misses a read in a closure
+
+- Found by INT-058's long fuzz (seed `0x4058`, 2026-11-23; the generator's
+  new label forms changed its stream, the cause is not a label's).
+  Program: `function f(b: number, c: number): string { if (b ?? b) {
+  return "x"; } const g = function (): string { return String(b || c);
+  }; return g(); }`, `main` returning `f(0, 2) + "," + f(0 / 0, 3)`.
+- TypeScript: accepted; JavaScript `"2,3"`. The pin narrows `b` where
+  `b ?? b` is false as `null` (row `coalesce-condition-narrowing`, O-128),
+  and keeps that narrowing in the closure created after it (a parameter
+  never assigned), so `b || c` is lowered from that narrowing; the back
+  end gives `"0,NaN"`: the row's cause.
+- The detector (`causes::narrowing::coalesce_condition_narrowing`) walks
+  the read's flow back to its function's start (`Scan::flow_before`),
+  which for a read in a closure is the closure's: the `??` before the
+  closure is not reached, so the fuzz counts the run unexplained. A read
+  after the `??` in the same function is found (the fuzz's script also
+  ran explained once its label was replaced by a `return`, because such a
+  read fired). A detector miss is minor (D-295).
+- Owner: PRF-005 (the row's rule, which removes the cause); until then a
+  long fuzz run may meet it.
+
+## I-304 — A value of `String` beside a type parameter's value in `??` is refused
+
+- Found by INT-058's long fuzz (seed `0x4058`, 2026-11-23; not a label's).
+  Program: `let g0: String = "a"; function f<T>(a: T): number { return
+  [(a ?? g0), 1].length; }`, `main` returning `f("")`.
+- TypeScript: accepted; JavaScript `2`.
+- Ours: STC0025 "a value of the type `String` used as `T`" (the generic
+  conversion's fail-safe refusal, D-339): the `String` interface's value
+  converted to the slot of the type parameter in the `??`'s value. An
+  over-refusal (no unsound tree). The same run's other refusal, a `T`
+  passed to a callee of `StringConstructor | ((v: unknown) => string)`,
+  is I-257's.
+- Owner: INT-047 (the lift of row `generic-value-conversions`).

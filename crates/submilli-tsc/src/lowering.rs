@@ -102,6 +102,7 @@ mod held_generics;
 mod higher_order;
 mod interfaces;
 mod keyed;
+mod labels;
 mod literals;
 mod loops;
 mod member_writes;

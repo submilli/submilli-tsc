@@ -241,10 +241,7 @@ impl<'l> Lowerer<'l, '_> {
             _ => None,
         };
         // The labels and bodies, in the order of the source.
-        let switches = self.switches;
-        self.switches = switches.saturating_add(1);
         let lowered = self.lower_groups(statement, &groups, (form, inner), held.as_ref());
-        self.switches = switches;
         let (Some((discriminant, discriminant_ty)), Some(lowered)) = (discriminant, lowered?)
         else {
             return Err(Stop::Refused);

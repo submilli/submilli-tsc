@@ -514,8 +514,6 @@ impl Lowerer<'_, '_> {
         // The parameters' scope, around the body's.
         self.enter_scope();
         let in_function = std::mem::replace(&mut self.in_function, true);
-        let loops = std::mem::replace(&mut self.loops, 0);
-        let switches = std::mem::replace(&mut self.switches, 0);
         let state = &mut self.closure_state;
         state.depth = state.depth.saturating_add(1);
         // (Nothing binds the name before, and nothing reads it after the
@@ -547,8 +545,6 @@ impl Lowerer<'_, '_> {
             .unwrap_or(false);
         let state = &mut self.closure_state;
         state.depth = state.depth.saturating_sub(1);
-        self.loops = loops;
-        self.switches = switches;
         self.in_function = in_function;
         self.leave_scope();
         let (params, body) = lowered?;
@@ -1331,6 +1327,7 @@ impl Lowerer<'_, '_> {
     ) -> Step<OpenBlock> {
         let ast = self.ast;
         self.note_pending_locals(block)?;
+        self.refuse_labeled_declarations(block);
         let mut open = OpenBlock::default();
         // Every function's name first: any of them may name any other.
         let mut bound = Vec::new();

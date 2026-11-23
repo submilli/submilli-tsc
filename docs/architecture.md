@@ -113,6 +113,11 @@ of a clause's name outside it refused, and `exhaustive_switches` and
 `exceptions` (`throw` of a value of any type and `try` with its catch
 clause, its variable of the checker's type in a scope around its block or
 a temporary `#catch_<n>`, and its `finally`; INT-056, D-370),
+`labels` (labels and jumps, by the checker's targets: a labeled construct
+a `break` names in a frame `switch (0)`, a jump that leaves no frame as
+`Break` or `Continue`, any other by a flag `#break_<n>` or
+`#continue_<n>` tested after each frame it leaves and held in
+`#saved_<n>` through each `finally` it leaves through; INT-058, D-397),
 `patterns` (binding patterns: the statements that take a value apart, held
 once in `#pattern_<n>` or in the parameter, the loop's `#element_<n>` or
 the catch clause's `#catch_<n>`, each element read as the plain read of it

@@ -1177,10 +1177,10 @@ fn a_script_with_errors_in_several_functions_gives_every_error_of_each() {
 
 #[test]
 fn a_construct_not_lowered_is_reported_beside_the_errors_never_instead() {
-    // A label and an `as` wait for INT-058 and INT-023: their errors
+    // A class and an `as` wait for INT-024 and INT-023: their errors
     // come beside the checker's, and an error inside the `as` hides
     // neither. Their help says that fixing the errors is not enough.
-    let source = "interface P {\n  x: number;\n}\nfunction main(): number {\n  l: {}\n  const p: number = (1 - \"a\") as number;\n  return missing;\n}\n";
+    let source = "interface P {\n  x: number;\n}\nfunction main(): number {\n  class L {}\n  const p: number = (1 - \"a\") as number;\n  return missing;\n}\n";
     let checked = check_script(source, FILE).unwrap();
     let found: Vec<(&str, Span)> = checked
         .diagnostics
@@ -1196,8 +1196,8 @@ fn a_construct_not_lowered_is_reported_beside_the_errors_never_instead() {
             ),
             ("Cannot find name 'missing'.", span_of(source, "missing")),
             (
-                "this compiler cannot lower a `LabeledStatement` to the runtime's typed AST yet",
-                span_of(source, "l: {}")
+                "this compiler cannot lower a `ClassDeclaration` to the runtime's typed AST yet",
+                span_of(source, "class L {}")
             ),
             (
                 "this compiler cannot lower an `AsExpression` to the runtime's typed AST yet",

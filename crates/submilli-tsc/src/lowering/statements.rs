@@ -3,8 +3,8 @@
 //! (locals), a `let` without an initializer among them (INT-022),
 //! expression statements and assignments, `if`, the loops (`loops`),
 //! `switch` (`switches`, INT-055), `throw` and `try` (`exceptions`,
-//! INT-056), `break`, `continue` and `return`. A
-//! statement's span is its node's, from its first token to its end. A
+//! INT-056), `break`, `continue` and `return`, and labels (`labels`,
+//! INT-058). A statement's span is its node's, from its first token to its end. A
 //! function a block declares is `closures`' (INT-021): bound when its
 //! block opens, its closure assigned where `closures` says.
 
@@ -19,15 +19,18 @@ use crate::prelude::{Node, SymbolId, SyntaxKind};
 
 impl Lowerer<'_, '_> {
     /// The statement `statement`: one, or one per declarator of a `let` or
-    /// `const` (the contract's `Let` and `Const` declare one name each).
+    /// `const` (the contract's `Let` and `Const` declare one name each),
+    /// as its labels and jumps need it (`labels`).
     pub(super) fn lower_statement(&mut self, statement: Node) -> Step<Vec<StmtId>> {
         self.enter(statement)?;
-        let lowered = self.lower_statement_kind(statement);
+        let lowered = self.lower_labeled_or_plain(statement);
         self.leave();
         lowered
     }
 
-    fn lower_statement_kind(&mut self, statement: Node) -> Step<Vec<StmtId>> {
+    /// The statement `statement` of no label at the current level: one, or
+    /// one per declarator of a `let` or `const`.
+    pub(super) fn lower_statement_kind(&mut self, statement: Node) -> Step<Vec<StmtId>> {
         let ast = self.ast;
         let one = |id| Ok(vec![id]);
         match statement.kind(ast) {
@@ -85,27 +88,10 @@ impl Lowerer<'_, '_> {
                 let span = self.span(statement)?;
                 one(self.push_stmt(TypedStmtKind::Return(value), span)?)
             }
-            // One with no loop (or, for a `break`, no `switch`) of the
-            // lowering's to end: the pin's error at it (TS1104, TS1105)
-            // covers it, and where a suppression directive hides that error
-            // it is refused (INT-026).
-            SyntaxKind::BreakStatement if self.loops == 0 && self.switches == 0 => {
-                Err(self.refuse_syntax_kind(statement))
-            }
-            SyntaxKind::ContinueStatement if self.loops == 0 => {
-                Err(self.refuse_syntax_kind(statement))
-            }
-            SyntaxKind::BreakStatement | SyntaxKind::ContinueStatement
-                // A defence: a label's statement is refused first.
-                if statement.label(ast).is_nil() =>
-            {
-                let kind = if statement.kind(ast) == SyntaxKind::BreakStatement {
-                    TypedStmtKind::Break
-                } else {
-                    TypedStmtKind::Continue
-                };
-                let span = self.span(statement)?;
-                one(self.push_stmt(kind, span)?)
+            // `break` and `continue`, with a label or without (`labels`,
+            // INT-058).
+            SyntaxKind::BreakStatement | SyntaxKind::ContinueStatement => {
+                one(self.lower_jump(statement)?)
             }
             _ => Err(self.refuse_syntax_kind(statement)),
         }
@@ -449,6 +435,19 @@ impl Lowerer<'_, '_> {
                         }
                     }
                     pending.push(next.try_block(ast));
+                }
+                // A label (`labels`): its statement, or, where that is a
+                // declaration (the binder's TS1344), the refusal of the
+                // label, with the names the declaration declares.
+                SyntaxKind::LabeledStatement => {
+                    let construct = super::labels::construct_of(ast, next);
+                    if super::labels::is_labeled_declaration(ast, construct) {
+                        self.refuse_declarations(construct);
+                        let label = construct.parent(ast);
+                        self.report_unlowered(label, &super::kind_phrase(label.kind(ast)))?;
+                    } else {
+                        pending.push(construct);
+                    }
                 }
                 SyntaxKind::InterfaceDeclaration
                 | SyntaxKind::TypeAliasDeclaration

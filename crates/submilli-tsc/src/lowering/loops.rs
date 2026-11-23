@@ -93,7 +93,7 @@ impl<'l> Lowerer<'l, '_> {
     pub(super) fn lower_while(&mut self, statement: Node) -> Step<StmtId> {
         let ast = self.ast;
         let condition = sibling(self.lower_condition(statement.expression(ast)))?;
-        let body = sibling(self.lower_loop_body(statement.statement(ast)))?;
+        let body = sibling(self.lower_body(statement.statement(ast)))?;
         let (Some(condition), Some(body)) = (condition, body) else {
             return Err(Stop::Refused);
         };
@@ -104,22 +104,13 @@ impl<'l> Lowerer<'l, '_> {
     /// `do`…`while`: its body, then its condition, as the source has them.
     pub(super) fn lower_do(&mut self, statement: Node) -> Step<StmtId> {
         let ast = self.ast;
-        let body = sibling(self.lower_loop_body(statement.statement(ast)))?;
+        let body = sibling(self.lower_body(statement.statement(ast)))?;
         let condition = sibling(self.lower_condition(statement.expression(ast)))?;
         let (Some(body), Some(condition)) = (body, condition) else {
             return Err(Stop::Refused);
         };
         let span = self.span(statement)?;
         self.push_stmt(TypedStmtKind::DoWhile { body, condition }, span)
-    }
-
-    /// A loop's body, a block, in which `break` and `continue` end the loop
-    /// or its pass.
-    fn lower_loop_body(&mut self, body: Node) -> Step<StmtId> {
-        self.loops = self.loops.saturating_add(1);
-        let lowered = self.lower_body(body);
-        self.loops = self.loops.saturating_sub(1);
-        lowered
     }
 
     /// `for`: its head's declarations or expression, its condition, its
@@ -142,7 +133,7 @@ impl<'l> Lowerer<'l, '_> {
             Some(update) => sibling(self.lower_for_effect(update))?.map(Some),
             None => Some(None),
         };
-        let body = sibling(self.lower_loop_body(statement.statement(ast)))?;
+        let body = sibling(self.lower_body(statement.statement(ast)))?;
         let (Some(init), Some(condition), Some(update), Some(body)) =
             (init, condition, update, body)
         else {
@@ -681,14 +672,14 @@ impl<'l> Lowerer<'l, '_> {
             | LoopVariable::Pattern { .. }
             | LoopVariable::AssignedPattern { .. } => None,
         }) else {
-            return self.lower_loop_body(body);
+            return self.lower_body(body);
         };
         let span = self.span(body)?;
         self.below(body, 1, |lowerer| {
             let write = sibling(lowerer.below(target, 1, |lowerer| {
                 lowerer.write_loop_binding(target, binding)
             }))?;
-            let body = sibling(lowerer.lower_loop_body(body))?;
+            let body = sibling(lowerer.lower_body(body))?;
             let (Some(write), Some(body)) = (write, body) else {
                 return Err(Stop::Refused);
             };
@@ -738,7 +729,7 @@ impl<'l> Lowerer<'l, '_> {
                 lowerer.refuse_declarations(declaration);
             }
             let destructured = sibling(destructured)?;
-            let body = sibling(lowerer.lower_loop_body(body))?;
+            let body = sibling(lowerer.lower_body(body))?;
             let (Some(()), Some(body)) = (destructured, body) else {
                 return Err(Stop::Refused);
             };
@@ -776,7 +767,7 @@ impl<'l> Lowerer<'l, '_> {
                 lowerer.destructure_head(target, &held, &mut into)
             });
             let destructured = sibling(destructured)?;
-            let body = sibling(lowerer.lower_loop_body(body))?;
+            let body = sibling(lowerer.lower_body(body))?;
             let (Some(()), Some(body)) = (destructured, body) else {
                 return Err(Stop::Refused);
             };

@@ -579,6 +579,11 @@ struct Script {
     closures: usize,
     /// The locals' type, when the script has locals.
     local_ty: Option<Ty>,
+    /// The labels around the statement being made, innermost last, each
+    /// with whether it is a loop's (INT-058).
+    labels: Vec<(String, bool)>,
+    /// How many labels the script has.
+    labels_made: usize,
 }
 
 /// The helpers of profile `spreads` (INT-044): a rest parameter alone, and
@@ -656,6 +661,8 @@ pub fn script(seed: u64, index: u64, only: Option<&str>) -> String {
         constants: 0,
         closures: 0,
         local_ty,
+        labels: Vec::new(),
+        labels_made: 0,
     };
     script.render(&parameters, generic)
 }
@@ -1259,6 +1266,9 @@ impl Script {
         if self.profile.defaults && self.rng.chance(25) {
             return self.annotated_closure_statement(indent);
         }
+        if depth < 4 && self.rng.chance(3) {
+            return self.labeled_block(depth, loops, indent);
+        }
         match self.rng.below(100) {
             0..=19 if depth < 3 => {
                 let condition = self.condition(0);
@@ -1304,7 +1314,7 @@ impl Script {
             93..=94 if self.profile.holds => self.array_hold(indent),
             95..=97 if loops > 0 => {
                 let condition = self.condition(0);
-                let jump = self.rng.pick(&["break", "continue"]);
+                let jump = self.jump();
                 format!("{indent}if ({condition}) {{\n{inner}{jump};\n{indent}}}\n")
             }
             98..=99 if depth < 4 => self.switch_(depth, loops, indent),
@@ -1545,6 +1555,9 @@ impl Script {
     /// A statement of a script that keeps to locals and loops.
     fn loop_statement(&mut self, depth: usize, loops: usize, indent: &str) -> String {
         let inner = format!("{indent}  ");
+        if depth < 4 && self.rng.chance(4) {
+            return self.labeled_block(depth, loops, indent);
+        }
         match self.rng.below(100) {
             0..=29 => self.assignment(indent),
             30..=49 => {
@@ -1573,7 +1586,7 @@ impl Script {
             93..=94 if depth < 4 => self.try_(depth, loops, indent),
             89..=92 if loops > 0 => {
                 let condition = self.condition(0);
-                let jump = self.rng.pick(&["break", "continue"]);
+                let jump = self.jump();
                 format!("{indent}if ({condition}) {{\n{inner}{jump};\n{indent}}}\n")
             }
             _ => {
@@ -1581,6 +1594,45 @@ impl Script {
                 format!("{indent}acc = acc.concat(String({value}), \",\");\n")
             }
         }
+    }
+
+    /// A jump of a loop's body: `break` or `continue` of the innermost
+    /// loop, or, at times, with a label around it that it may name
+    /// (INT-058): any for a `break`, a loop's for a `continue`.
+    fn jump(&mut self) -> String {
+        let jump = self.rng.pick(&["break", "continue"]);
+        let named: Vec<String> = self
+            .labels
+            .iter()
+            .filter(|(_, is_loop)| jump == "break" || *is_loop)
+            .map(|(name, _)| name.clone())
+            .collect();
+        if named.is_empty() || !self.rng.chance(50) {
+            return jump.to_string();
+        }
+        let index = self.rng.below(named.len());
+        format!("{jump} {}", named[index])
+    }
+
+    /// A labeled block (INT-058): statements, a `break` of its label under
+    /// a condition, which leaves the block, and the statements it skips.
+    fn labeled_block(&mut self, depth: usize, loops: usize, indent: &str) -> String {
+        let inner = format!("{indent}  ");
+        let deeper = format!("{indent}    ");
+        let label = format!("B{}", self.labels_made);
+        self.labels_made += 1;
+        self.labels.push((label.clone(), false));
+        let mut out = format!("{indent}{label}: {{\n");
+        out.push_str(&self.statements(depth + 1, loops, &inner));
+        let condition = self.condition(0);
+        let _ = writeln!(
+            out,
+            "{inner}if ({condition}) {{\n{deeper}break {label};\n{inner}}}"
+        );
+        out.push_str(&self.statements(depth + 1, loops, &inner));
+        self.labels.pop();
+        let _ = writeln!(out, "{indent}}}");
+        out
     }
 
     /// A narrowed read used at the type it was narrowed to.
@@ -1623,30 +1675,44 @@ impl Script {
             format!("{counter} = {counter} + 1")
         };
         let form = self.rng.below(5);
+        // A label of the loop, at times, which its body's jumps may name
+        // (INT-058).
+        let label = self.rng.chance(30).then(|| {
+            let label = format!("L{}", self.labels_made);
+            self.labels_made += 1;
+            label
+        });
+        if let Some(label) = &label {
+            self.labels.push((label.clone(), true));
+        }
         let body = self.statements(depth + 1, loops + 1, &inner);
+        if label.is_some() {
+            self.labels.pop();
+        }
+        let named = label.map(|label| format!("{label}: ")).unwrap_or_default();
         match form {
             1 => format!(
-                "{indent}for (let {counter} = 0; {counter} < {bound}; {step}) {{\n{body}{indent}}}\n"
+                "{indent}{named}for (let {counter} = 0; {counter} < {bound}; {step}) {{\n{body}{indent}}}\n"
             ),
             2 => format!(
-                "{indent}let {counter}: number;\n{indent}{counter} = 0;\n{indent}do {{\n{inner}{step};\n{body}{indent}}} while ({counter} < {bound});\n"
+                "{indent}let {counter}: number;\n{indent}{counter} = 0;\n{indent}{named}do {{\n{inner}{step};\n{body}{indent}}} while ({counter} < {bound});\n"
             ),
             3 => {
                 let values: Vec<String> = (0..bound).map(|value| value.to_string()).collect();
                 format!(
-                    "{indent}for (const {counter} of [{}]) {{\n{body}{indent}}}\n",
+                    "{indent}{named}for (const {counter} of [{}]) {{\n{body}{indent}}}\n",
                     values.join(", ")
                 )
             }
             4 => {
                 let keys: Vec<String> = (0..bound).map(|key| format!("k{key}: {key}")).collect();
                 format!(
-                    "{indent}for (const {counter} in {{ {} }}) {{\n{body}{indent}}}\n",
+                    "{indent}{named}for (const {counter} in {{ {} }}) {{\n{body}{indent}}}\n",
                     keys.join(", ")
                 )
             }
             _ => format!(
-                "{indent}let {counter} = 0;\n{indent}while ({counter} < {bound}) {{\n{inner}{step};\n{body}{indent}}}\n"
+                "{indent}let {counter} = 0;\n{indent}{named}while ({counter} < {bound}) {{\n{inner}{step};\n{body}{indent}}}\n"
             ),
         }
     }

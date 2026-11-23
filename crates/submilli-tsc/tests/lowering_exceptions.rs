@@ -363,13 +363,22 @@ fn what_of_a_catch_clause_stays_refused_is_refused_with_its_owner() {
     );
     // Each refused part of a `try` is its own error, the others still
     // lowered: its block, its clause's and its `finally`.
-    let source = "function main(): number {\n  let t = 0;\n  try { l1: t; } catch (e) { l2: t; } finally { l3: t; }\n  throw (t as any);\n}\n";
+    let source = "function main(): number {\n  let t = 0;\n  try { class L1 {} } catch (e) { class L2 {} } finally { class L3 {} }\n  throw (t as any);\n}\n";
     assert_eq!(
         located(source),
         [
-            ("l1: t;".to_string(), not_lowered("a `LabeledStatement`")),
-            ("l2: t;".to_string(), not_lowered("a `LabeledStatement`")),
-            ("l3: t;".to_string(), not_lowered("a `LabeledStatement`")),
+            (
+                "class L1 {}".to_string(),
+                not_lowered("a `ClassDeclaration`")
+            ),
+            (
+                "class L2 {}".to_string(),
+                not_lowered("a `ClassDeclaration`")
+            ),
+            (
+                "class L3 {}".to_string(),
+                not_lowered("a `ClassDeclaration`")
+            ),
             ("t as any".to_string(), not_lowered("an `AsExpression`")),
         ]
     );
@@ -425,7 +434,7 @@ fn throw_and_try_in_a_program_with_errors_add_no_error_of_the_lowerings() {
     // A `try` an error covers whole is searched for what the walk refuses
     // for its syntax: in its block, its clause's variable and block, its
     // `finally` and a thrown value.
-    let source = "function main(): number {\n  let t = 0;\n  for (const z of 5) {\n    try { var v = 1; } catch ({ [\"a\" as \"a\"]: a, b = (t as any) }) { t = 3; } finally { l: t; }\n    throw (t as any);\n  }\n  return t;\n}\n";
+    let source = "function main(): number {\n  let t = 0;\n  for (const z of 5) {\n    try { var v = 1; } catch ({ [\"a\" as \"a\"]: a, b = (t as any) }) { t = 3; } finally { class L {} }\n    throw (t as any);\n  }\n  return t;\n}\n";
     let found = located(source);
     let refused: Vec<(String, String)> = found
         .into_iter()
@@ -443,7 +452,10 @@ fn throw_and_try_in_a_program_with_errors_add_no_error_of_the_lowerings() {
                 not_lowered("an `AsExpression`")
             ),
             ("t as any".to_string(), not_lowered("an `AsExpression`")),
-            ("l: t;".to_string(), not_lowered("a `LabeledStatement`")),
+            (
+                "class L {}".to_string(),
+                not_lowered("a `ClassDeclaration`")
+            ),
             ("t as any".to_string(), not_lowered("an `AsExpression`")),
         ]
     );

@@ -2286,6 +2286,13 @@ impl Lowerer<'_, '_> {
                 | SyntaxKind::CaseClause
                 | SyntaxKind::DefaultClause
         ) {
+            // A label's is the labeled statement's error (the binder's
+            // TS1344 at the label, which covers it, or its refusal under a
+            // suppression directive), reported where the statement is
+            // lowered (`labels`).
+            if declaration.parent(ast).kind(ast) == SyntaxKind::LabeledStatement {
+                return Err(self.refused_elsewhere());
+            }
             let construct = format!(
                 "the enum `{}` declared as the body of a statement",
                 script_type.name

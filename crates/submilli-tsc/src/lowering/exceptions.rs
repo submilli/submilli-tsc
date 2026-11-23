@@ -22,7 +22,9 @@
 //!
 //! The jumps out of them (`return`, `break`, `continue`, a `throw`, through
 //! a `finally` or not) are the statements' own: the back end runs the
-//! `finally` on every way out, as JavaScript does. Each read's narrowing
+//! `finally` on every way out, as JavaScript does; one that leaves through
+//! it with a flag set (`labels`, INT-058) finds the flag held while the
+//! `finally` runs. Each read's narrowing
 //! after a `try`, and in its clauses, is the checker's (`narrowing`).
 
 use submilli_front_end::typed_ast::TypedStmtKind;
@@ -63,7 +65,9 @@ impl Lowerer<'_, '_> {
             None => Some(Vec::new()),
         };
         let finally = match present(statement.finally_block(ast)) {
-            Some(block) => sibling(self.lower_body(block))?.map(Some),
+            // (Holding the flags of the jumps that leave through it,
+            // `labels`.)
+            Some(block) => sibling(self.lower_finally(statement, block))?.map(Some),
             None => Some(None),
         };
         let (Some(body), Some(catches), Some(finally)) = (body, catches, finally) else {

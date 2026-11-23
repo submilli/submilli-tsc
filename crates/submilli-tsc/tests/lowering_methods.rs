@@ -305,11 +305,11 @@ fn a_method_an_error_covers_is_searched_for_what_the_walk_refuses() {
     // beside the checker's errors, `this` too.
     let header = "function take(o: { a(x: number): number }): number {\n  return o.a(1);\n}\n";
     let source = format!(
-        "{header}function main(): number {{\n  return take({{ a(x: string) {{ const xs = [1]; for (const v of xs) {{ l: v; }} return x.length; }} }});\n}}\n"
+        "{header}function main(): number {{\n  return take({{ a(x: string) {{ const xs = [1]; for (const v of xs) {{ class L {{}} }} return x.length; }} }});\n}}\n"
     );
     let found = messages(&source);
     assert_eq!(found.len(), 2, "{found:#?}");
-    assert_eq!(found[1], not_lowered("a `LabeledStatement`"));
+    assert_eq!(found[1], not_lowered("a `ClassDeclaration`"));
     let source = format!(
         "{header}function main(): number {{\n  return take({{ a(x: string) {{ return this.length; }} }});\n}}\n"
     );

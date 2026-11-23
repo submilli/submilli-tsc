@@ -210,12 +210,11 @@ pub(super) struct Lowerer<'l, 'a> {
     deepest: u32,
     /// Whether the walk is in a function's body (not at the top level).
     pub(super) in_function: bool,
-    /// How many loops the walk is in: where a `break` or `continue` ends
-    /// one.
-    pub(super) loops: u32,
-    /// How many `switch`es the walk is in, of its function or closure:
-    /// where a `break` ends one (`switches`, INT-055).
-    pub(super) switches: u32,
+    /// What the script's jumps need of the tree, found at the first
+    /// statement that asks (`labels`, INT-058).
+    pub(super) jumps: Option<Rc<super::labels::Jumps>>,
+    /// The name of each flag of the jumps, once given (`labels`).
+    pub(super) flag_names: FxHashMap<super::labels::Flag, Ident>,
     /// The names the `case` clauses of the `switch`es lowered so far
     /// declare, with their clause's text (`switches`).
     pub(super) clause_scopes: super::switches::ClauseScopes,
@@ -499,6 +498,7 @@ impl Lowerer<'_, '_> {
         self.declare_types()?;
         self.declare_functions()?;
         self.note_pending_globals()?;
+        self.refuse_labeled_declarations(self.root);
         // The top-level statements but the functions first, in order, so
         // that a function's body, lowered after them, can read every
         // global wherever it is declared (the script's scope is one).
@@ -690,8 +690,8 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             depth: 0,
             deepest: 0,
             in_function: false,
-            loops: 0,
-            switches: 0,
+            jumps: None,
+            flag_names: FxHashMap::default(),
             clause_scopes: super::switches::ClauseScopes::default(),
             unlowered_reported: FxHashSet::default(),
             search_walks: true,
@@ -1620,9 +1620,11 @@ impl Lowerer<'_, '_> {
     /// Notes the names the refused `statement` declares: each declarator of
     /// a `let`, `const` or `var` (each name of a destructuring pattern), of
     /// a declaration list too (a loop's head), each binding of an import,
-    /// or the declaration's own name.
+    /// or the declaration's own name; of a labeled statement, its
+    /// statement's (`labels`).
     pub(super) fn refuse_declarations(&mut self, statement: Node) {
         let ast = self.ast;
+        let statement = super::labels::construct_of(ast, statement);
         let mut pending: Vec<Node> = match statement.kind(ast) {
             SyntaxKind::VariableStatement => statement
                 .declaration_list(ast)

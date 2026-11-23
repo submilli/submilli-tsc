@@ -1630,6 +1630,81 @@ const TRY_HEIGHTS: [LoopHeight<'_>; 4] = [
     ("a thrown value", nested_in_thrown, 1017, 1017),
 ];
 
+/// Labels (INT-058): a chain of additions returned from a labeled block's
+/// frame (the `switch`, its `default`'s block, the `return`), from a
+/// labeled `if`'s frame (a block of the `default` around the `if` and its
+/// block), after a flagged `break` (the block of the flag, the loop and its
+/// block), and from a `finally` that holds a flag (its block of the hold
+/// around the source's block).
+fn nested_in_labeled_block(k: usize) -> String {
+    format!(
+        "// result: 7\nfunction f(n: number): number {{\n  l: {{\n    if (n > 5) break l;\n    return {}7{};\n  }}\n  return 0;\n}}\nfunction main(): number {{\n  return f(1);\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+fn nested_in_labeled_if(k: usize) -> String {
+    format!(
+        "// result: 7\nfunction f(n: number): number {{\n  l: if (n > 0) {{\n    if (n > 5) break l;\n    return {}7{};\n  }}\n  return 0;\n}}\nfunction main(): number {{\n  return f(1);\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+fn nested_after_flagged_break(k: usize) -> String {
+    format!(
+        "// result: 7\nfunction f(n: number): number {{\n  o: for (;;) {{\n    for (;;) {{\n      if (n > 5) break o;\n      break;\n    }}\n    return {}7{};\n  }}\n  return 0;\n}}\nfunction main(): number {{\n  return f(1);\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+fn nested_in_holding_finally(k: usize) -> String {
+    format!(
+        "// result: 7\nfunction f(n: number): number {{\n  o: for (;;) {{\n    try {{\n      for (;;) {{\n        break o;\n      }}\n    }} finally {{\n      return {}7{};\n    }}\n  }}\n  return 0;\n}}\nfunction main(): number {{\n  return f(1);\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+/// The flagged jumps in `k` blocks: a `break` and a `continue` of an outer
+/// loop, the deepest path the jump's write of its flag.
+fn in_blocks_flagged_break(k: usize) -> String {
+    nested_blocks(
+        k,
+        "n: number",
+        "o: for (;;) {\nfor (;;) {\nbreak o;\n}\n}\nreturn 7;",
+        "f(1)",
+    )
+}
+
+fn in_blocks_flagged_continue(k: usize) -> String {
+    nested_blocks(
+        k,
+        "n: number",
+        "let t = 0;\no: for (let i = 0; i < 7; i++) {\nswitch (n) {\ncase 1:\nfor (;;) {\nt++;\ncontinue o;\n}\n}\n}\nreturn t;",
+        "f(1)",
+    )
+}
+
+/// The shape, the most additions (or blocks) our lowering takes, and the
+/// most the pinned back end runs: a frame reaches codegen as it is; a loop
+/// is made deeper by the back end's `desugar` (I-280), a level per loop.
+const LABEL_HEIGHTS: [LoopHeight<'_>; 6] = [
+    ("a labeled block", nested_in_labeled_block, 1019, 1019),
+    ("a labeled if", nested_in_labeled_if, 1017, 1017),
+    (
+        "after a flagged break",
+        nested_after_flagged_break,
+        1018,
+        1017,
+    ),
+    ("a holding finally", nested_in_holding_finally, 1015, 1014),
+    ("a flagged break", in_blocks_flagged_break, 1015, 1013),
+    ("a flagged continue", in_blocks_flagged_continue, 1013, 1009),
+];
+
 /// Binding patterns (INT-057): a chain of additions in an element's
 /// default, its test and its read a level below the choice (the default
 /// is the choice's branch), of a local's pattern, of a parameter's (its
@@ -2002,6 +2077,37 @@ fn a_try_is_within_the_contracts_height_and_runs_at_it() {
         for (name, shape, ours, runs) in TRY_HEIGHTS {
             if !is_only(&refused(&shape(ours)), "Ok([])") {
                 failures.push(format!("{name}: ours refuses {ours}"));
+            }
+            if !is_only(&refused(&shape(ours + 1)), TYPED_HEIGHT) {
+                failures.push(format!("{name}: ours takes {}", ours + 1));
+            }
+            match run_ours(&shape(runs), "limit.ts", &runtime, &stdlib) {
+                Ok(run @ Run::Ran(_)) if run.value() == Some("7") => {}
+                other => failures.push(format!(
+                    "{name} at {runs}: {}",
+                    format!("{other:?}").chars().take(600).collect::<String>()
+                )),
+            }
+        }
+        failures
+    });
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+#[test]
+fn a_label_is_within_the_contracts_height_and_runs_at_it() {
+    let failures = on_big_stack(move || {
+        let runtime = Runtime::new();
+        let stdlib = stdlib();
+        let mut failures = Vec::new();
+        for (name, shape, ours, runs) in LABEL_HEIGHTS {
+            if !is_only(&refused(&shape(ours)), "Ok([])") {
+                failures.push(format!("{name}: ours refuses {ours}"));
+            }
+            if let Some(measured) = contract_measure(&shape(ours)) {
+                failures.push(format!(
+                    "{name}: the contract's measure at {ours}: {measured}"
+                ));
             }
             if !is_only(&refused(&shape(ours + 1)), TYPED_HEIGHT) {
                 failures.push(format!("{name}: ours takes {}", ours + 1));
