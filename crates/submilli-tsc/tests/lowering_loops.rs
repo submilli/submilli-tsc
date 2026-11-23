@@ -504,9 +504,10 @@ fn a_definitely_assigned_let_is_read_as_typescript_types_it() {
 #[test]
 fn a_loop_head_the_lowering_takes_by_no_syntax_of_its_own_is_refused_at_it() {
     // `var` (row `var`, PRF-001), a computed key in a pattern (a pattern
-    // lowers since INT-057, row `nested-destructuring`), a property or an
-    // element written each pass (INT-059), and `for await` (row `async`,
-    // PRF-001); a read of a name the head declares is that error's.
+    // lowers since INT-057, row `nested-destructuring`; its computed key
+    // is INT-060's), and `for await` (row `async`, PRF-001); a read of a
+    // name the head declares is that error's. (A property or an element
+    // written each pass lowers since INT-059, `lowering_assignment_patterns`.)
     for (statement, at, construct) in [
         (
             "for (var i = 0; i < 1; i++) {}",
@@ -532,16 +533,6 @@ fn a_loop_head_the_lowering_takes_by_no_syntax_of_its_own_is_refused_at_it() {
             "for (const { [\"a\"]: a, b } of [{ a: 1, b: 2 }]) { const c = a + b; }",
             "[\"a\"]",
             "a computed key in a pattern",
-        ),
-        (
-            "const o = { p: 0 };\n  for (o.p of [1]) {}",
-            "o.p",
-            "a `ForOfStatement` whose head is a property or an element",
-        ),
-        (
-            "const o: Record<string, string> = {};\n  for (o[\"k\"] in { a: 1 }) {}",
-            "o[\"k\"]",
-            "a `ForInStatement` whose head is a property or an element",
         ),
     ] {
         let source = format!("function main(): number {{\n  {statement}\n  return 0;\n}}\n");

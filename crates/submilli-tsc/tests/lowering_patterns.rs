@@ -2,7 +2,7 @@
 //! pattern's value apart in a `let` or `const` (a local, a global), a
 //! parameter, a `for…of`'s head and a catch clause; each element's read
 //! by the plain read of it, defaults, holes, nested patterns and rests;
-//! what stays refused, with its owner (INT-059); patterns in programs with
+//! what stays refused, with its owner (INT-060, INT-061); patterns in programs with
 //! errors; and their bounds. The parity crate runs them through upstream's
 //! back end (`tests/lowering/524_*.ts` to `526_*.ts`).
 
@@ -497,11 +497,11 @@ fn a_loop_heads_and_a_catch_clauses_pattern_bind_their_names_in_a_block() {
 
 #[test]
 fn what_of_a_pattern_stays_refused_is_refused_with_its_owner() {
-    // Each INT-059's (D-372): a computed key, searched where the
-    // initializer is refused too; a read the value decides (a type
-    // parameter's value, an object type a string is a value of, D-234); a
-    // default in an array pattern of another iterable, which JavaScript
-    // runs between the iterator's steps; a rest of a tuple with optional
+    // INT-060's (D-377): a computed key, searched where the initializer
+    // is refused too; a read the value decides (a type parameter's value,
+    // an object type a string is a value of, D-234). INT-061's: a default
+    // in an array pattern of another iterable, which JavaScript runs
+    // between the iterator's steps; a rest of a tuple with optional
     // elements; an object rest of a union. Each is one error, its
     // statement's names refused with it: their reads are no second one.
     let source = "function f<T extends { a: number }>(t: T, s: Set<number>, u: [number, string?], o: { a: number } | { a: number; b: string }, w: { length: number }, k: string): number {\n  const { [k]: viaKey } = { a: 1 } as Record<string, number>;\n  const { a } = t;\n  const [x = 1] = s;\n  const [h, ...tail] = u;\n  const { a: oa, ...orest } = o;\n  const { length } = w;\n  const r = a + x + h + oa + length + viaKey;\n  return r + tail.length + JSON.stringify(orest).length;\n}\nfunction main(): number { return 0; }\n";
@@ -677,7 +677,7 @@ fn a_closure_of_a_default_reads_a_later_parameters_pattern_name() {
 #[test]
 fn a_default_between_an_iterators_steps_is_refused_at_any_depth() {
     // JavaScript runs a default of an element that takes a step before
-    // the next one, which a collection runs first (round 2, INT-059); a
+    // the next one, which a collection runs first (round 2, INT-061); a
     // rest's pattern takes the steps left, its defaults after them all.
     let source = "function f(s: Set<{ a?: number }>): number {\n  const [{ a = 1 }] = s;\n  return a;\n}\nfunction main(): number { return 0; }\n";
     assert_eq!(

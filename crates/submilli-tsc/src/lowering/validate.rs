@@ -3665,9 +3665,58 @@ impl<'t> Validator<'t> {
         // for a write by a key that may name a member).
         let mut assigned: Option<&str> = None;
         let mut held_key: Option<&str> = None;
+        // The value an assignment pattern used as a value takes apart
+        // (`assignment_patterns`, INT-059), which the next statement, a
+        // block of the pattern's statements, does.
+        let mut destructured = false;
         for stmt in stmts {
-            once(&mut self.seen_stmts, stmt.0)?;
             let statement = self.typed_ast.try_stmt(*stmt).map_err(arena)?;
+            if std::mem::take(&mut destructured) {
+                let TypedStmtKind::Block(writes) = &statement.kind else {
+                    return Err(invalid(
+                        "an assignment pattern used as a value takes nothing apart",
+                    ));
+                };
+                // Its statements hold and write (a temporary, a name's, a
+                // property's or an element's write, a write by a key's
+                // name, `keyed`, whose branches' blocks write too): no jump
+                // leaves the value. A work list.
+                let mut pending: Vec<(StmtId, StmtId)> =
+                    writes.iter().map(|write| (*write, *stmt)).collect();
+                while let Some((write, parent)) = pending.pop() {
+                    // (A child comes before its parent, as `statement`
+                    // holds: the walk ends.)
+                    if write.0 >= parent.0 {
+                        return Err(invalid("a statement does not come before its parent"));
+                    }
+                    match &self.typed_ast.try_stmt(write).map_err(arena)?.kind {
+                        TypedStmtKind::Const { .. }
+                        | TypedStmtKind::AssignLocal { .. }
+                        | TypedStmtKind::AssignGlobal { .. }
+                        | TypedStmtKind::AssignField { .. }
+                        | TypedStmtKind::AssignIndex { .. } => {}
+                        TypedStmtKind::If {
+                            then_block,
+                            else_block,
+                            ..
+                        } => {
+                            pending.push((*then_block, write));
+                            pending.extend(else_block.map(|otherwise| (otherwise, write)));
+                        }
+                        TypedStmtKind::Block(inner) => {
+                            pending.extend(inner.iter().map(|child| (*child, write)));
+                        }
+                        _ => {
+                            return Err(invalid(
+                                "an assignment pattern used as a value runs a statement that writes nothing",
+                            ));
+                        }
+                    }
+                }
+                self.statement(*stmt, None)?;
+                continue;
+            }
+            once(&mut self.seen_stmts, stmt.0)?;
             let declares = matches!(&statement.kind, TypedStmtKind::Const { name, .. }
                 if is_role(&name.name, super::dispatch::KEY_TEMPORARY));
             if let Some(held) = assigned.filter(|_| !declares) {
@@ -3706,8 +3755,10 @@ impl<'t> Validator<'t> {
                 return Err(invalid("a sequence declares no temporary"));
             };
             // A dispatch's held receiver, callee or argument
-            // (`dispatch`'s roles), each declared once.
-            if !is_temporary(&name.name) {
+            // (`dispatch`'s roles), each declared once; the value an
+            // assignment pattern takes apart.
+            destructured = super::patterns::is_pattern_temporary(&name.name);
+            if !is_temporary(&name.name) && !destructured {
                 return Err(invalid("a sequence declares no temporary"));
             }
             if self.temporaries.insert(&name.name, ty).is_some() {
@@ -3731,6 +3782,11 @@ impl<'t> Validator<'t> {
         }
         if assigned.is_some() {
             return Err(invalid("an assignment used as a value writes nothing"));
+        }
+        if destructured {
+            return Err(invalid(
+                "an assignment pattern used as a value takes nothing apart",
+            ));
         }
         Ok(())
     }

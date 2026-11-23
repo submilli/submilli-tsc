@@ -167,7 +167,7 @@ impl Lowerer<'_, '_> {
     /// lowering of the node reads until the write is lowered
     /// ([`Self::held_operand`]): JavaScript's order, the receiver, then the
     /// key.
-    fn hold_operands(&mut self, target: Node, stmts: &mut Vec<StmtId>) -> Step<()> {
+    pub(super) fn hold_operands(&mut self, target: Node, stmts: &mut Vec<StmtId>) -> Step<()> {
         let ast = self.ast;
         let receiver = super::expressions::skip_parentheses(ast, target.expression(ast));
         self.hold_operand(receiver, OBJECT_TEMPORARY, stmts)?;
@@ -193,7 +193,7 @@ impl Lowerer<'_, '_> {
     /// The write of the value held in `assigned` to the property or element
     /// `target`, as `=` writes it (`elements`' `lower_written_member`, on
     /// the held operands), after `stmts`, at the current level.
-    fn write_member(
+    pub(super) fn write_member(
         &mut self,
         target: Node,
         assigned: &Temporary,

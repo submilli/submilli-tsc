@@ -869,7 +869,7 @@ fn a_local_read_ahead_whose_declaration_is_refused_is_still_a_local_of_the_tree(
         .collect();
     assert_eq!(globals, ["g", "x"]);
     // A declaration the lowering takes by no syntax of its own (a
-    // computed key in a pattern, INT-059) is the one error: the read is
+    // computed key in a pattern, INT-060) is the one error: the read is
     // none. (A `let` of no value lowers since INT-022, a pattern since
     // INT-057.)
     assert_eq!(
@@ -1240,7 +1240,7 @@ fn each_form_of_closure_the_lowering_does_not_take_is_refused_at_it() {
         // (A generic closure lowers since INT-038,
         // `tests/lowering_generic_values.rs`.)
         // A parameter that is no name (a pattern lowers since INT-057, a
-        // computed key in it is INT-059's; `this`, O-60's rejection,
+        // computed key in it is INT-060's; `this`, O-60's rejection,
         // `tests/lowering_methods.rs`),
         // each one of a function. (Optional, defaulted and rest parameters
         // lower since INT-037, `tests/lowering_parameters.rs`, a rest
@@ -1536,7 +1536,7 @@ fn a_variable_read_ahead_whose_declaration_the_lowering_refuses_is_one_error() {
             not_lowered("the type `symbol`"),
         ),
         // A name of a pattern the lowering refuses for its syntax, with a
-        // default too (a computed key, INT-059). (A `let` of no value
+        // default too (a computed key, INT-060). (A `let` of no value
         // lowers since INT-022, a pattern since INT-057.)
         (
             "function main(): number { const g = (): number => p; const { [\"p\"]: p = 1 } = { p: 2 }; return g(); }",

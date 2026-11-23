@@ -510,9 +510,21 @@ impl Lowerer<'_, '_> {
                     self.member_target_operands(skip_parentheses(ast, target), pending);
                     return Ok(None);
                 }
+                // A pattern's targets' operands and defaults
+                // (`assignment_patterns`) and its value, each searched
+                // (refusals are reported by their spans).
+                super::assignments::TargetForm::Pattern => {
+                    pending.push((node.right(ast), true));
+                    let elements = super::patterns::pattern_elements(ast, target)
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                    let operands = self.pattern_operands(elements)?;
+                    pending.extend(operands.into_iter().rev().map(|operand| (operand, true)));
+                    return Ok(None);
+                }
                 super::assignments::TargetForm::Other => {
-                    let target = skip_parentheses(ast, target);
-                    self.report_unlowered(target, &super::kind_phrase(target.kind(ast)))?;
+                    self.report_unlowered_target(target)?;
                     return Ok(None);
                 }
             }
@@ -549,9 +561,9 @@ impl Lowerer<'_, '_> {
                 self.member_target_operands(skip_parentheses(ast, operand), pending);
                 Ok(None)
             }
-            super::assignments::TargetForm::Other => {
-                let operand = skip_parentheses(ast, operand);
-                self.report_unlowered(operand, &super::kind_phrase(operand.kind(ast)))?;
+            // (An update of a pattern is the pin's error, TS2357.)
+            super::assignments::TargetForm::Pattern | super::assignments::TargetForm::Other => {
+                self.report_unlowered_target(operand)?;
                 Ok(None)
             }
         }
@@ -1501,7 +1513,8 @@ impl Lowerer<'_, '_> {
     /// An assignment used as a value, `node`: of a name, the `Sequence`
     /// that holds and writes its value (`assignments`); of a property or an
     /// element, the one that holds its receiver and key too
-    /// (`member_writes`, INT-034); of a pattern, INT-059's (D-372).
+    /// (`member_writes`, INT-034); of a pattern, the `Sequence` that holds
+    /// its value and takes it apart (`assignment_patterns`, INT-059).
     fn lower_assignment_value(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         if let Some(write) = self.name_write(node) {
             return self.lower_write_value_sequence(write);
@@ -1509,7 +1522,45 @@ impl Lowerer<'_, '_> {
         if let Some(write) = self.member_write(node) {
             return self.lower_member_write(write);
         }
-        Err(self.refuse_syntax_kind(skip_parentheses(self.ast, node.left(self.ast))))
+        let ast = self.ast;
+        let target = node.left(ast);
+        if super::assignments::target_form(ast, target) == super::assignments::TargetForm::Pattern {
+            // A compound or a logical assignment of a pattern is the pin's
+            // error (TS2364).
+            if node.operator_token(ast).kind(ast) != SyntaxKind::EqualsToken {
+                return Err(self.refuse_kind(node));
+            }
+            return self.lower_pattern_assignment_value(node);
+        }
+        Err(self.refuse_target(target))
+    }
+
+    /// Refuses the target `target` of a write (in parentheses or not) of a
+    /// kind no write lowers. One TypeScript rejects as a target (TS2364,
+    /// TS2357, TS2487) is covered by that error, so it adds none of the
+    /// lowering's (INT-026), and one a directive hides is refused; one it
+    /// takes through its assertion (`checkReferenceExpression`'s
+    /// `skipOuterExpressions`: `x!`, `x as T`, `<T>x`, `x satisfies T`,
+    /// I-195, owner INT-023) is refused for its syntax, as the walk does
+    /// not lower it yet.
+    pub(super) fn refuse_target(&mut self, target: Node) -> Stop {
+        let kind = skip_parentheses(self.ast, target).kind(self.ast);
+        let construct = super::kind_phrase(kind);
+        if matches!(
+            kind,
+            SyntaxKind::NonNullExpression
+                | SyntaxKind::AsExpression
+                | SyntaxKind::TypeAssertionExpression
+                | SyntaxKind::SatisfiesExpression
+        ) {
+            return self.refuse_syntax(skip_parentheses(self.ast, target), &construct);
+        }
+        self.refuse(target, &construct)
+    }
+
+    /// [`Self::refuse_target`] in a search, once.
+    pub(super) fn report_unlowered_target(&mut self, target: Node) -> Step<()> {
+        self.report_once(target, |lowerer| lowerer.refuse_target(target))
     }
 
     /// The checker's text of the type it recorded for `node` (in

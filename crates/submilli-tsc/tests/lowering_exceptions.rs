@@ -336,7 +336,7 @@ fn jumps_out_of_a_try_are_the_statements_own() {
 #[test]
 fn what_of_a_catch_clause_stays_refused_is_refused_with_its_owner() {
     // A pattern as the catch variable lowers (INT-057), a computed key in
-    // it is INT-059's; an annotation `any` is the type `any`, refused
+    // it is INT-060's; an annotation `any` is the type `any`, refused
     // where it is written, a pattern's too.
     let source = "function f(): string {\n  try { throw new Error(\"m\"); } catch ({ message }: any) { return message; }\n}\nfunction main(): string { return f(); }\n";
     assert_eq!(

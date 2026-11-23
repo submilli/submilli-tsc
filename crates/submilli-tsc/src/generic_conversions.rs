@@ -3319,6 +3319,21 @@ pub(crate) fn slot_type(checker: &mut Checker<'_>, ast: &Ast, node: Node) -> Opt
         };
         return (!held.is_nil()).then_some(held);
     }
+    // The right operand of an assignment whose target is a pattern (a
+    // default of a nested one too) flows into the value the pattern takes
+    // apart, held at its own type (`checkDestructuringAssignment` of the
+    // operand's type, the lowering's `assignment_patterns`): the pattern's
+    // type is only its contextual type (INT-059).
+    if parent.kind(ast) == SyntaxKind::BinaryExpression
+        && parent.right(ast) == child
+        && parent.operator_token(ast).kind(ast) == SyntaxKind::EqualsToken
+        && matches!(
+            parent.left(ast).kind(ast),
+            SyntaxKind::ObjectLiteralExpression | SyntaxKind::ArrayLiteralExpression
+        )
+    {
+        return checker.typed_facts().expression(node).map(|facts| facts.ty);
+    }
     let contextual = checker.get_contextual_type(child, ContextFlags::NONE);
     if is_part_of(ast, parent, child) {
         let whole = checker.typed_facts().expression(parent)?.ty;

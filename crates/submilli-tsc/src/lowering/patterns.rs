@@ -1,7 +1,10 @@
 //! Binding patterns (INT-057, D-372, D-373): the names a destructuring
 //! pattern declares, in a `let` or `const` (a local or a global), a
 //! parameter, a `for…of`'s head or a catch clause's variable, each bound
-//! from the value the pattern takes apart, in TypeScript's order.
+//! from the value the pattern takes apart, in TypeScript's order; and the
+//! reads an assignment pattern shares with them (`assignment_patterns`,
+//! INT-059, D-378), whose elements [`PatternElement`] gives by the same
+//! syntax.
 //!
 //! The contract has no pattern (upstream's parser lowers them before
 //! inference, `lower_patterns`), so a pattern is the statements that
@@ -19,7 +22,7 @@
 //!   iterates (a string, a `Set`, a `Map`) is collected into an array
 //!   first, as an array spread collects it (`literals`' `collected`), and
 //!   its elements read from that array; a default there is refused, as
-//!   JavaScript runs it between the iterator's steps (INT-059);
+//!   JavaScript runs it between the iterator's steps (INT-061, D-377);
 //! - an element with a default holds its read (`#pattern_<n>`) and is
 //!   `read === undefined ? default : read`, the read viewed as TypeScript's
 //!   type of it less `undefined`, the default evaluated only where the
@@ -45,7 +48,9 @@
 //!
 //! A computed key and a read the value decides (more than one group: a
 //! union with primitives, a type parameter's value) are refused, owned by
-//! INT-059 (D-372). The reads, the defaults and the nested patterns are
+//! INT-060 (D-377); a rest of a tuple with optional elements or of a
+//! union, and an object rest of a union or with an index signature, by
+//! INT-061. The reads, the defaults and the nested patterns are
 //! statements of the declaration's own level: a pattern nested deeper
 //! makes no deeper tree, and its recursion takes a level of the tree's
 //! bound at each pattern (`enter`).
@@ -58,6 +63,7 @@ use submilli_front_end::typed_ast::{
 use submilli_front_end::types::TupleType;
 use submilli_front_end::{BinOp, ExprId, Ident, MangledName, ObjectField, Span, StmtId, Type};
 
+use super::assignments::TargetForm;
 use super::declared::MemberKind;
 use super::dispatch::{Reading, Tag, Use};
 use super::script::{Lowerer, Step, Stop, present};
@@ -106,10 +112,10 @@ pub(super) struct Held {
 
 /// A read of a pattern's element, unpushed: what it is, its type, and the
 /// checker's type of it.
-struct Read {
-    kind: TypedExprKind,
-    ty: Type,
-    checked: TypeId,
+pub(super) struct Read {
+    pub(super) kind: TypedExprKind,
+    pub(super) ty: Type,
+    pub(super) checked: TypeId,
 }
 
 impl Lowerer<'_, '_> {
@@ -196,6 +202,7 @@ impl Lowerer<'_, '_> {
         into: &mut Declared<'_>,
     ) -> Step<()> {
         let ast = self.ast;
+        let elements = pattern_elements(ast, pattern);
         // A value the checker typed by its error recovery (a name that
         // resolves to nothing, a part of one): what the error covers, with
         // no error of the lowering's at the pattern's reads (INT-026),
@@ -203,30 +210,32 @@ impl Lowerer<'_, '_> {
         // syntax is reported beside the error.
         if self.is_error_value(held) {
             self.report_unlowered_in_pattern(pattern)?;
-            for element in pattern.elements(ast).iter() {
-                self.refuse_declarations(element);
+            for element in elements.iter().flatten() {
+                self.refuse_element_names(element);
             }
             return Err(Stop::Covered);
         }
-        let elements = pattern.elements(ast);
         let mut stopped = false;
         let array = match pattern.kind(ast) {
-            SyntaxKind::ObjectBindingPattern => None,
-            SyntaxKind::ArrayBindingPattern => Some(self.indexed_value(pattern, held, into)?),
-            // A defence: a declaration's name is a name or a pattern.
+            SyntaxKind::ObjectBindingPattern | SyntaxKind::ObjectLiteralExpression => None,
+            SyntaxKind::ArrayBindingPattern | SyntaxKind::ArrayLiteralExpression => {
+                Some(self.indexed_value(pattern, held, into)?)
+            }
+            // A defence: a declaration's name is a name or a pattern, and
+            // an assignment's target a pattern here.
             _ => return Err(self.refuse_kind(pattern)),
         };
         for (index, element) in elements.iter().enumerate() {
-            // A hole (`[, b]`, an element of no name) reads nothing of an
-            // array.
-            if element.kind(ast) == SyntaxKind::OmittedExpression || element.name(ast).is_nil() {
+            // A hole (`[, b]`) reads nothing of an array.
+            let Some(element) = element else {
                 continue;
-            }
-            let rest = element.dot_dot_dot_token(ast).is_some();
+            };
             let bound = match &array {
-                None if rest => self.bind_object_rest(element, held, into),
+                None if element.rest => self.bind_object_rest(element, held, into),
                 None => self.bind_property(element, held, into),
-                Some(indexed) if rest => self.bind_array_rest(element, indexed, index, into),
+                Some(indexed) if element.rest => {
+                    self.bind_array_rest(element, indexed, index, into)
+                }
                 Some(indexed) => self.bind_array_element(element, indexed, index, into),
             };
             match bound {
@@ -237,9 +246,9 @@ impl Lowerer<'_, '_> {
                     // for its syntax (its default, its nested pattern),
                     // as a covered statement is.
                     if matches!(stop, Stop::Covered) {
-                        self.report_unlowered_in_elements(vec![element])?;
+                        self.report_unlowered_in_elements(vec![*element])?;
                     }
-                    self.refuse_declarations(element);
+                    self.refuse_element_names(element);
                     stopped = true;
                 }
                 Err(failure) => return Err(failure),
@@ -249,6 +258,15 @@ impl Lowerer<'_, '_> {
             return Err(Stop::Refused);
         }
         Ok(())
+    }
+
+    /// Notes the names a binding pattern's element `element` declares
+    /// refused: a read of one is the element's error. An assignment
+    /// pattern's element declares none.
+    fn refuse_element_names(&mut self, element: &PatternElement) {
+        if element.node.kind(self.ast) == SyntaxKind::BindingElement {
+            self.refuse_declarations(element.node);
+        }
     }
 
     /// Whether `held` is a value of the checker's error type, or a
@@ -261,19 +279,26 @@ impl Lowerer<'_, '_> {
     /// The value `held` as an array pattern `pattern` reads its elements by
     /// their index: itself, where it is an array or a tuple (or a union of
     /// them); any other value TypeScript iterates collected into an array
-    /// first, held (`literals`' `collected`), where no element of the
-    /// pattern has a default: JavaScript runs a default between the
-    /// iterator's steps, which the collection runs first (INT-059).
+    /// first, held (`literals`' `collected`), where nothing of the pattern
+    /// runs between the iterator's steps ([`between_steps`]: a default, an
+    /// assignment's property or element target), which the collection
+    /// runs first (INT-061).
     fn indexed_value(&mut self, pattern: Node, held: &Held, into: &mut Declared<'_>) -> Step<Held> {
         let ast = self.ast;
         if is_read_by_element(&held.ty) {
             return Ok(held.clone());
         }
-        if has_default_between_steps(ast, pattern) {
+        // (A string's steps observe nothing a default or a target runs:
+        // its code points are taken first as JavaScript takes them.)
+        if let Some(between) = between_steps(ast, pattern).filter(|_| !held.ty.is_string_shaped()) {
             let text = self.type_text(held.checked);
+            let construct = match between {
+                BetweenSteps::Default => "a default",
+                BetweenSteps::Target => "a property or an element as a target",
+            };
             return Err(self.refuse(
                 pattern,
-                &format!("a default in an array pattern of a value of the type `{text}`"),
+                &format!("{construct} in an array pattern of a value of the type `{text}`"),
             ));
         }
         let span = self.span(pattern)?;
@@ -301,15 +326,24 @@ impl Lowerer<'_, '_> {
 
     /// The element `element` of an object pattern: the read of its
     /// property of `held`, bound.
-    fn bind_property(&mut self, element: Node, held: &Held, into: &mut Declared<'_>) -> Step<()> {
+    fn bind_property(
+        &mut self,
+        element: &PatternElement,
+        held: &Held,
+        into: &mut Declared<'_>,
+    ) -> Step<()> {
         let ast = self.ast;
-        if let Some(key) = present(element.property_name(ast))
+        if let Some(key) = element.key
             && key.kind(ast) == SyntaxKind::ComputedPropertyName
         {
             return Err(self.refuse_syntax(key, "a computed key in a pattern"));
         }
-        let name = self.checker.get_property_name_from_binding_element(element);
-        let defaulted = element.initializer(ast).is_some();
+        // (A method or an accessor in an assignment pattern is the pin's
+        // TS1312, which covers it; under a directive, refused.)
+        let Some(name) = self.key_text(element) else {
+            return Err(self.refuse_kind(element.node));
+        };
+        let defaulted = element.default.is_some();
         // A key that names an array index, of an array or a tuple: its
         // element, as an array pattern reads it (`{ 0: first } = xs`).
         // (A string's too, by its UTF-16 unit, as `s[0]` reads it.)
@@ -317,10 +351,30 @@ impl Lowerer<'_, '_> {
             .filter(|_| is_read_by_element(&held.ty) || held.ty.is_string_shaped())
             .and_then(|_| name.parse::<usize>().ok());
         let read = match index {
-            Some(index) => self.pattern_element_read(element, held, index, defaulted)?,
-            None => self.property_read(element, held, &name, defaulted)?,
+            Some(index) => self.pattern_element_read(element.node, held, index, defaulted)?,
+            None => self.property_read(element.node, held, &name, defaulted)?,
         };
         self.bind_read(element, read, held.checked, into)
+    }
+
+    /// The text of the key of the object pattern's element `element`, as
+    /// TypeScript names the property it reads: a binding element's
+    /// (`getPropertyNameFromBindingElement`), or an assignment's, from the
+    /// literal type of its name (`checkObjectLiteralDestructuringPropertyAssignment`).
+    /// `None` for an assignment pattern's member of no key (a method or
+    /// an accessor, the pin's TS1312) or of a key that names no property.
+    fn key_text(&mut self, element: &PatternElement) -> Option<String> {
+        if element.node.kind(self.ast) == SyntaxKind::BindingElement {
+            return Some(
+                self.checker
+                    .get_property_name_from_binding_element(element.node),
+            );
+        }
+        let key = element.key?;
+        let key_type = self.checker.get_literal_type_from_property_name(key);
+        self.checker
+            .is_type_usable_as_property_name(key_type)
+            .then(|| self.checker.get_property_name_from_type(key_type))
     }
 
     /// The read of the property `name` of the value `held` at `at`, its
@@ -328,7 +382,7 @@ impl Lowerer<'_, '_> {
     /// as the plain read of it reads, where the value's values read it
     /// one way (`dispatch`'s one group): by name, as a field, or through
     /// the interface of the global scope that declares it. A read the
-    /// value decides is refused (INT-059).
+    /// value decides is refused (INT-060).
     fn property_read(&mut self, at: Node, held: &Held, name: &str, defaulted: bool) -> Step<Read> {
         self.checker.begin_query();
         let groups = self.member_groups_of(held.checked, name, Use::Read);
@@ -451,14 +505,13 @@ impl Lowerer<'_, '_> {
     /// bound.
     fn bind_array_element(
         &mut self,
-        element: Node,
+        element: &PatternElement,
         held: &Held,
         index: usize,
         into: &mut Declared<'_>,
     ) -> Step<()> {
-        let ast = self.ast;
-        let defaulted = element.initializer(ast).is_some();
-        let read = self.pattern_element_read(element, held, index, defaulted)?;
+        let defaulted = element.default.is_some();
+        let read = self.pattern_element_read(element.node, held, index, defaulted)?;
         self.bind_read(element, read, held.checked, into)
     }
 
@@ -591,11 +644,12 @@ impl Lowerer<'_, '_> {
     /// tuple literal, an array's as `slice` gives them.
     fn bind_array_rest(
         &mut self,
-        element: Node,
+        pattern_element: &PatternElement,
         held: &Held,
         index: usize,
         into: &mut Declared<'_>,
     ) -> Step<()> {
+        let element = pattern_element.node;
         let span = self.span(element)?;
         let read = match held.ty.peel() {
             // (A tuple's optional element past the value's own length is
@@ -633,7 +687,7 @@ impl Lowerer<'_, '_> {
                     elements: remaining.clone(),
                     optional: 0,
                 });
-                let checked = self.rest_type(element)?;
+                let checked = self.rest_type(pattern_element, held, index)?;
                 Read {
                     kind: TypedExprKind::TupleLiteral {
                         elements,
@@ -643,7 +697,10 @@ impl Lowerer<'_, '_> {
                     checked,
                 }
             }
-            Type::Array(_) => self.slice_read(element, held, index)?,
+            Type::Array(_) => {
+                let checked = self.rest_type(pattern_element, held, index)?;
+                self.slice_read(element, held, index, checked)?
+            }
             _ => {
                 let text = self.type_text(held.checked);
                 return Err(self.refuse(
@@ -652,15 +709,20 @@ impl Lowerer<'_, '_> {
                 ));
             }
         };
-        self.bind_read(element, read, held.checked, into)
+        self.bind_read(pattern_element, read, held.checked, into)
     }
 
-    /// TypeScript's type of the rest element `element` (`getTypeForBindingElement`).
-    fn rest_type(&mut self, element: Node) -> Step<TypeId> {
+    /// TypeScript's type of the rest element `element`, at `index` of a
+    /// pattern of `held`: a binding element's (`getTypeForBindingElement`),
+    /// or an assignment's (`assignment_patterns`).
+    fn rest_type(&mut self, element: &PatternElement, held: &Held, index: usize) -> Step<TypeId> {
+        if element.node.kind(self.ast) != SyntaxKind::BindingElement {
+            return self.assigned_rest_type(element, held, index);
+        }
         self.checker.begin_query();
-        let checked = self.checker.get_type_for_binding_element(element);
+        let checked = self.checker.get_type_for_binding_element(element.node);
         if checked.is_nil() {
-            return Err(self.refuse_kind(element));
+            return Err(self.refuse_kind(element.node));
         }
         Ok(checked)
     }
@@ -668,8 +730,8 @@ impl Lowerer<'_, '_> {
     /// `held.slice(index)` for the rest element `at`, its parts two levels
     /// below the current one: the prelude's `Array#slice`, called as a
     /// call of it in the source is (its `end` the declaration's default),
-    /// of TypeScript's type of the rest.
-    fn slice_read(&mut self, at: Node, held: &Held, index: usize) -> Step<Read> {
+    /// of TypeScript's type of the rest, `checked`.
+    fn slice_read(&mut self, at: Node, held: &Held, index: usize, checked: TypeId) -> Step<Read> {
         let position = u32::try_from(index).map_err(|_| self.refuse_kind(at))?;
         let span = self.span(at)?;
         let Some(owner) = self.library.prelude_type("Array") else {
@@ -702,7 +764,6 @@ impl Lowerer<'_, '_> {
             } => *number,
             _ => return Err(self.refuse_kind(at)),
         };
-        let checked = self.rest_type(at)?;
         let ty = self.lower_type_at(checked, at)?;
         let (receiver, args) = self.below(at, 2, |lowerer| {
             let receiver = lowerer.read_pattern_value(at, held)?;
@@ -738,12 +799,13 @@ impl Lowerer<'_, '_> {
     /// its fields copied by name from `held`.
     fn bind_object_rest(
         &mut self,
-        element: Node,
+        pattern_element: &PatternElement,
         held: &Held,
         into: &mut Declared<'_>,
     ) -> Step<()> {
+        let element = pattern_element.node;
         let span = self.span(element)?;
-        let checked = self.rest_type(element)?;
+        let checked = self.rest_type(pattern_element, held, 0)?;
         let ty = self.lower_type_at(checked, element)?;
         let Type::Object {
             fields,
@@ -765,7 +827,7 @@ impl Lowerer<'_, '_> {
             index: None,
             more_indexes: Vec::new(),
         };
-        let omitted = self.rest_omitted(element)?;
+        let omitted = self.rest_omitted(pattern_element)?;
         let source = self.below(element, 2, |lowerer| {
             lowerer.read_pattern_value(element, held)
         })?;
@@ -800,27 +862,34 @@ impl Lowerer<'_, '_> {
             ty: ty.clone(),
             checked,
         };
-        self.bind_read(element, read, held.checked, into)
+        self.bind_read(pattern_element, read, held.checked, into)
     }
 
     /// The names the object rest `element` leaves out: the property names
     /// of the pattern's other elements (TypeScript's `getRestType` of
     /// them), each whatever its value.
-    fn rest_omitted(&mut self, element: Node) -> Step<std::collections::BTreeSet<String>> {
+    fn rest_omitted(
+        &mut self,
+        element: &PatternElement,
+    ) -> Step<std::collections::BTreeSet<String>> {
         let ast = self.ast;
-        let pattern = element.parent(ast);
+        let pattern = element.node.parent(ast);
         let mut omitted = std::collections::BTreeSet::new();
-        for other in pattern.elements(ast).iter() {
-            if other == element || other.dot_dot_dot_token(ast).is_some() {
+        for other in pattern_elements(ast, pattern).iter().flatten() {
+            if other.node == element.node || other.rest {
                 continue;
             }
             // (A computed key is refused where it is.)
-            if let Some(key) = present(other.property_name(ast))
+            if let Some(key) = other.key
                 && key.kind(ast) == SyntaxKind::ComputedPropertyName
             {
                 return Err(self.refused_elsewhere());
             }
-            omitted.insert(self.checker.get_property_name_from_binding_element(other));
+            // (An element of no key is refused where it is.)
+            let Some(name) = self.key_text(other) else {
+                return Err(self.refused_elsewhere());
+            };
+            omitted.insert(name);
         }
         Ok(omitted)
     }
@@ -832,12 +901,17 @@ impl Lowerer<'_, '_> {
     /// TypeScript's type of the element, held and taken apart.
     fn bind_read(
         &mut self,
-        element: Node,
+        pattern_element: &PatternElement,
         read: Read,
         parent: TypeId,
         into: &mut Declared<'_>,
     ) -> Step<()> {
         let ast = self.ast;
+        // An assignment pattern's element writes what it reads.
+        if pattern_element.node.kind(ast) != SyntaxKind::BindingElement {
+            return self.write_read(pattern_element, read, into);
+        }
+        let element = pattern_element.node;
         let name = element.name(ast);
         let leaf = name.kind(ast) == SyntaxKind::Identifier;
         let symbol = leaf.then(|| self.checker.get_symbol_of_declaration(element));
@@ -860,9 +934,14 @@ impl Lowerer<'_, '_> {
         }
         let target = self.lower_type_at(target_checked, element)?;
         let value = match present(element.initializer(ast)) {
-            Some(default) => {
-                self.defaulted(element, read, default, (&target, target_checked), into)?
-            }
+            Some(default) => self.defaulted(
+                element,
+                read,
+                default,
+                (&target, target_checked),
+                None,
+                into,
+            )?,
             None => self.viewed(element, read, (&target, target_checked), into)?,
         };
         let span = self.span(element)?;
@@ -887,7 +966,7 @@ impl Lowerer<'_, '_> {
     /// read where it is of the binding's type or a value of it; else held
     /// and viewed as the binding's type (`Narrowed`, which TypeScript's
     /// type of it says it is).
-    fn viewed(
+    pub(super) fn viewed(
         &mut self,
         at: Node,
         read: Read,
@@ -895,7 +974,9 @@ impl Lowerer<'_, '_> {
         into: &mut Declared<'_>,
     ) -> Step<ExprId> {
         let span = self.span(at)?;
-        if read.ty == *target || self.is_value_of(at, &read, (target, target_checked))? {
+        if read.ty == *target
+            || self.is_value_of(at, (&read.ty, read.checked), (target, target_checked))?
+        {
             return self.below(at, 1, |lowerer| lowerer.push_expr(read.kind, span, read.ty));
         }
         let pushed = self.below(at, 1, |lowerer| {
@@ -907,48 +988,66 @@ impl Lowerer<'_, '_> {
         })
     }
 
-    /// Whether the read `read` is a value of the binding's type `target`
-    /// (the checker's relation), written there as it is; a value that may
-    /// hold a generic function, of another type than the binding's, is
-    /// refused: the write converts none (D-339).
-    fn is_value_of(
+    /// Whether a read of the type `ty` (the checker's `checked`) is a value
+    /// of the binding's type `target` (the checker's relation), written
+    /// there as it is; a value that may hold a generic function, of another
+    /// type than the binding's, is refused: the write converts none (D-339).
+    pub(super) fn is_value_of(
         &mut self,
         at: Node,
-        read: &Read,
+        (ty, checked): (&Type, TypeId),
         (target, target_checked): (&Type, TypeId),
     ) -> Step<bool> {
         self.checker.begin_query();
-        if !self
-            .checker
-            .is_type_assignable_to(read.checked, target_checked)
-        {
+        if !self.checker.is_type_assignable_to(checked, target_checked) {
             return Ok(false);
         }
-        // A defence (D-339's fail-safe): the read and the name are of one
-        // type wherever a function may be held in them (a name's type is
-        // its element's read, or that read narrowed, a view).
-        if read.ty != *target && self.may_hold_generic(&read.ty) {
-            let text = self.type_text(read.checked);
+        self.refuse_generic_flow(at, (ty, checked), target)?;
+        Ok(true)
+    }
+
+    /// Refuses a read of the type `ty` (the checker's `checked`) written to
+    /// a pattern's name or target of the type `target` where the two
+    /// differ and the read may hold a generic function: a defence
+    /// (D-339's fail-safe), as the write converts none (a name's type is
+    /// its element's read, or that read narrowed, a view).
+    pub(super) fn refuse_generic_flow(
+        &mut self,
+        at: Node,
+        (ty, checked): (&Type, TypeId),
+        target: &Type,
+    ) -> Step<()> {
+        if *ty != *target && self.may_hold_generic(ty) {
+            let text = self.type_text(checked);
+            // A binding pattern's element binds a name; an assignment
+            // pattern's writes a target (a name, a property, an element).
+            let slot = if at.kind(self.ast) == SyntaxKind::BindingElement {
+                "name"
+            } else {
+                "target"
+            };
             return Err(self.refuse(
                 at,
-                &format!("a value of the type `{text}`, which may hold a generic function, flowing into a pattern's name"),
+                &format!("a value of the type `{text}`, which may hold a generic function, flowing into a pattern's {slot}"),
             ));
         }
-        Ok(true)
+        Ok(())
     }
 
     /// `#pattern_n === undefined ? default : #pattern_n` of the element
     /// `at` whose read `read` is held in `#pattern_n` (declared in `into`),
     /// pushed at the value's level: the default where the read is
     /// `undefined`, else the read viewed as TypeScript's type of it less
-    /// `undefined` (or the binding's, where that is no type of it). The
-    /// choice is of the binding's type `target`.
-    fn defaulted(
+    /// `undefined` (`present`, where TypeScript gives it: an assignment's
+    /// flow type of the element; or the binding's, where that is no type
+    /// of it). The choice is of the binding's type `target`.
+    pub(super) fn defaulted(
         &mut self,
         at: Node,
         read: Read,
         default: Node,
         (target, target_checked): (&Type, TypeId),
+        present: Option<TypeId>,
         into: &mut Declared<'_>,
     ) -> Step<ExprId> {
         let span = self.span(at)?;
@@ -967,7 +1066,8 @@ impl Lowerer<'_, '_> {
         })?;
         let held = self.hold(at, pushed, read.ty.clone(), read.checked, into)?;
         self.checker.begin_query();
-        let present_checked = self.checker.get_non_undefined_type(read.checked);
+        let present_checked =
+            present.unwrap_or_else(|| self.checker.get_non_undefined_type(read.checked));
         let present_checked = if self
             .checker
             .is_type_assignable_to(present_checked, target_checked)
@@ -1019,7 +1119,7 @@ impl Lowerer<'_, '_> {
     /// Holds `value` (pushed a level below the current one), of the type
     /// `ty` and the checker's `checked`, in a temporary of its own,
     /// declared in `into` at `at`.
-    fn hold(
+    pub(super) fn hold(
         &mut self,
         at: Node,
         value: ExprId,
@@ -1169,58 +1269,278 @@ impl Lowerer<'_, '_> {
     /// over the patterns it nests.
     pub(super) fn report_unlowered_in_pattern(&mut self, pattern: Node) -> Step<()> {
         let ast = self.ast;
-        self.report_unlowered_in_elements(pattern.elements(ast).iter().collect())
+        self.report_unlowered_in_elements(
+            pattern_elements(ast, pattern)
+                .into_iter()
+                .flatten()
+                .collect(),
+        )
     }
 
     /// [`Self::report_unlowered_in_pattern`] of the elements `elements`, in
-    /// order, and of the patterns they nest: a work list.
-    fn report_unlowered_in_elements(&mut self, elements: Vec<Node>) -> Step<()> {
+    /// order, and of the patterns they nest: a work list. An assignment
+    /// pattern's target that is a property or an element has its receiver
+    /// and key searched, and one of another kind is reported, as the
+    /// search of an assignment's target does (`expressions`).
+    pub(super) fn report_unlowered_in_elements(
+        &mut self,
+        elements: Vec<PatternElement>,
+    ) -> Step<()> {
+        for operand in self.pattern_operands(elements)? {
+            self.report_unlowered_under(operand)?;
+        }
+        Ok(())
+    }
+
+    /// The operands the walk lowers as values of the pattern's elements
+    /// `elements` and of the patterns they nest, in the order it lowers
+    /// them: an assignment pattern's target's receiver and key
+    /// ([`Self::target_operands`]), then each default (a nested
+    /// pattern's before its own elements). What the walk refuses there
+    /// for its syntax, a computed key, is reported. A work list.
+    pub(super) fn pattern_operands(&mut self, elements: Vec<PatternElement>) -> Step<Vec<Node>> {
         let ast = self.ast;
-        let mut pending: Vec<Node> = elements.into_iter().rev().collect();
+        let mut operands = Vec::new();
+        let mut pending: Vec<PatternElement> = elements.into_iter().rev().collect();
         while let Some(element) = pending.pop() {
-            if element.kind(ast) != SyntaxKind::BindingElement || element.name(ast).is_nil() {
-                continue;
-            }
-            if let Some(key) = present(element.property_name(ast))
+            if let Some(key) = element.key
                 && key.kind(ast) == SyntaxKind::ComputedPropertyName
             {
                 self.report_unlowered(key, "a computed key in a pattern")?;
             }
-            if let Some(default) = present(element.initializer(ast)) {
-                self.report_unlowered_under(default)?;
+            let target = element.target;
+            if is_any_pattern(ast, target) {
+                operands.extend(element.default);
+                pending.extend(pattern_elements(ast, target).into_iter().flatten().rev());
+                continue;
             }
-            let name = element.name(ast);
-            if is_pattern(ast, name) {
-                pending.extend(name.elements(ast).iter().rev());
+            if element.node.kind(ast) != SyntaxKind::BindingElement {
+                operands.extend(self.target_operands(target)?);
+            }
+            operands.extend(element.default);
+        }
+        Ok(operands)
+    }
+
+    /// The operands of the assignment target `target` (a name, a property
+    /// or an element, in parentheses or not) that its write lowers as
+    /// values: a property's or an element's receiver and key
+    /// (`member_writes`); none of a name. A target of another kind, the
+    /// pin's error, is reported.
+    pub(super) fn target_operands(&mut self, target: Node) -> Step<Vec<Node>> {
+        let ast = self.ast;
+        match super::assignments::target_form(ast, target) {
+            TargetForm::Name => Ok(Vec::new()),
+            TargetForm::Member => {
+                let target = super::expressions::skip_parentheses(ast, target);
+                let mut operands = vec![target.expression(ast)];
+                if target.kind(ast) == SyntaxKind::ElementAccessExpression {
+                    operands.push(target.argument_expression(ast));
+                }
+                Ok(operands)
+            }
+            TargetForm::Pattern | TargetForm::Other => {
+                self.report_unlowered_target(target)?;
+                Ok(Vec::new())
             }
         }
-        Ok(())
     }
 }
 
-/// Whether an element of the array pattern `pattern` that takes an
-/// iterator's step has a default, at any depth of its own nested patterns
-/// (JavaScript runs it before the next step); a rest's pattern takes the
-/// steps left, so a default in it runs after them all. A work list.
-fn has_default_between_steps(ast: &Ast, pattern: Node) -> bool {
-    let mut pending: Vec<Node> = pattern
-        .elements(ast)
+/// An element of a pattern, by its syntax: a binding pattern's
+/// `BindingElement` (INT-057), or an assignment pattern's property or
+/// element (INT-059): the key it reads, what it binds or writes, its
+/// default, and whether it is a rest.
+#[derive(Clone, Copy)]
+pub(super) struct PatternElement {
+    /// The element: a `BindingElement`; an object literal's
+    /// `PropertyAssignment`, `ShorthandPropertyAssignment` or
+    /// `SpreadAssignment` (or a member TypeScript rejects there); an
+    /// array literal's element (its target, its target `=` its default,
+    /// or its `SpreadElement`).
+    pub(super) node: Node,
+    /// The key of an object pattern's element that is no rest.
+    pub(super) key: Option<Node>,
+    /// What it binds (a name, a nested pattern) or writes (a name, a
+    /// property, an element, a nested pattern; any other expression
+    /// TypeScript rejects there).
+    pub(super) target: Node,
+    pub(super) default: Option<Node>,
+    pub(super) rest: bool,
+}
+
+/// The elements of the pattern `pattern` (a binding pattern, or an object
+/// or an array literal that is an assignment's target), in order, `None`
+/// for a hole (a binding element of no name, an omitted expression).
+pub(super) fn pattern_elements(ast: &Ast, pattern: Node) -> Vec<Option<PatternElement>> {
+    match pattern.kind(ast) {
+        SyntaxKind::ObjectBindingPattern | SyntaxKind::ArrayBindingPattern => {
+            let object = pattern.kind(ast) == SyntaxKind::ObjectBindingPattern;
+            pattern
+                .elements(ast)
+                .iter()
+                .map(|element| {
+                    let name = element.name(ast);
+                    if element.kind(ast) != SyntaxKind::BindingElement || name.is_nil() {
+                        return None;
+                    }
+                    let rest = element.dot_dot_dot_token(ast).is_some();
+                    Some(PatternElement {
+                        node: element,
+                        key: (object && !rest).then(|| element.property_name_or_name(ast)),
+                        target: name,
+                        default: present(element.initializer(ast)),
+                        rest,
+                    })
+                })
+                .collect()
+        }
+        SyntaxKind::ObjectLiteralExpression => pattern
+            .properties(ast)
+            .iter()
+            .map(|property| Some(assigned_property(ast, property)))
+            .collect(),
+        SyntaxKind::ArrayLiteralExpression => pattern
+            .elements(ast)
+            .iter()
+            .map(|element| match element.kind(ast) {
+                SyntaxKind::OmittedExpression => None,
+                SyntaxKind::SpreadElement => Some(PatternElement {
+                    node: element,
+                    key: None,
+                    target: element.expression(ast),
+                    default: None,
+                    rest: true,
+                }),
+                _ => {
+                    let (target, default) = target_and_default(ast, element);
+                    Some(PatternElement {
+                        node: element,
+                        key: None,
+                        target,
+                        default,
+                        rest: false,
+                    })
+                }
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The element of an object assignment pattern that its property
+/// `property` is.
+fn assigned_property(ast: &Ast, property: Node) -> PatternElement {
+    match property.kind(ast) {
+        SyntaxKind::PropertyAssignment => {
+            let (target, default) = target_and_default(ast, property.initializer(ast));
+            PatternElement {
+                node: property,
+                key: Some(property.name(ast)),
+                target,
+                default,
+                rest: false,
+            }
+        }
+        SyntaxKind::ShorthandPropertyAssignment => PatternElement {
+            node: property,
+            key: Some(property.name(ast)),
+            target: property.name(ast),
+            default: present(property.object_assignment_initializer(ast)),
+            rest: false,
+        },
+        SyntaxKind::SpreadAssignment => PatternElement {
+            node: property,
+            key: None,
+            target: property.expression(ast),
+            default: None,
+            rest: true,
+        },
+        // A method or an accessor, which TypeScript rejects in a pattern
+        // (TS1312): a target of no kind the lowering writes.
+        _ => PatternElement {
+            node: property,
+            key: None,
+            target: property,
+            default: None,
+            rest: false,
+        },
+    }
+}
+
+/// The target and the default of an assignment pattern's element whose
+/// value is `value`: `target = default`, or the target alone.
+fn target_and_default(ast: &Ast, value: Node) -> (Node, Option<Node>) {
+    if value.kind(ast) == SyntaxKind::BinaryExpression
+        && value.operator_token(ast).kind(ast) == SyntaxKind::EqualsToken
+    {
+        return (value.left(ast), Some(value.right(ast)));
+    }
+    (value, None)
+}
+
+/// Whether `node` is an assignment's target that is a pattern: an object
+/// or an array literal (not in parentheses, which TypeScript rejects).
+pub(super) fn is_assignment_pattern(ast: &Ast, node: Node) -> bool {
+    matches!(
+        node.kind(ast),
+        SyntaxKind::ObjectLiteralExpression | SyntaxKind::ArrayLiteralExpression
+    )
+}
+
+/// Whether `node` is a binding pattern or an assignment pattern.
+fn is_any_pattern(ast: &Ast, node: Node) -> bool {
+    is_pattern(ast, node) || is_assignment_pattern(ast, node)
+}
+
+/// What of an array pattern runs between an iterator's steps, which a
+/// collection of the value runs first.
+enum BetweenSteps {
+    /// A default.
+    Default,
+    /// An assignment pattern's target that is a property or an element,
+    /// whose receiver and key run before its step.
+    Target,
+}
+
+/// What of the array pattern `pattern` JavaScript runs between the
+/// iterator's steps, if anything: of an element that takes a step, a
+/// default or a property or an element as its target, at any depth of its
+/// own nested patterns (each runs before the next step); of the rest, its
+/// own property or element target, whose reference runs before the steps
+/// left (a rest's pattern takes them all first, so what is in it runs
+/// after them). A work list.
+fn between_steps(ast: &Ast, pattern: Node) -> Option<BetweenSteps> {
+    let elements: Vec<PatternElement> = pattern_elements(ast, pattern)
+        .into_iter()
+        .flatten()
+        .collect();
+    let is_member = |element: &PatternElement| {
+        element.node.kind(ast) != SyntaxKind::BindingElement
+            && super::assignments::target_form(ast, element.target) == TargetForm::Member
+    };
+    if elements
         .iter()
-        .filter(|element| element.dot_dot_dot_token(ast).is_nil())
+        .any(|element| element.rest && is_member(element))
+    {
+        return Some(BetweenSteps::Target);
+    }
+    let mut pending: Vec<PatternElement> = elements
+        .into_iter()
+        .filter(|element| !element.rest)
         .collect();
     while let Some(element) = pending.pop() {
-        if element.kind(ast) != SyntaxKind::BindingElement || element.name(ast).is_nil() {
-            continue;
+        if element.default.is_some() {
+            return Some(BetweenSteps::Default);
         }
-        if element.initializer(ast).is_some() {
-            return true;
+        if is_member(&element) {
+            return Some(BetweenSteps::Target);
         }
-        let name = element.name(ast);
-        if is_pattern(ast, name) {
-            pending.extend(name.elements(ast).iter());
+        if is_any_pattern(ast, element.target) {
+            pending.extend(pattern_elements(ast, element.target).into_iter().flatten());
         }
     }
-    false
+    None
 }
 
 /// Whether a value of `ty` is read by its index as an array pattern reads

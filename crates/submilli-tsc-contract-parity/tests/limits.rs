@@ -1647,7 +1647,35 @@ fn nested_in_loop_pattern(k: usize) -> String {
     )
 }
 
-const PATTERN_HEIGHTS: [LoopHeight<'_>; 3] = [
+/// Assignment patterns (INT-059): the same chain in an element's default,
+/// of a statement's pattern (its statements in a block), of one used as a
+/// value (in a sequence's block) and of a `for…of`'s head (in a block of
+/// the body).
+fn nested_in_assigned_default(k: usize) -> String {
+    format!(
+        "// result: 7\nfunction f(o: {{ a?: number }}): number {{\n  let a = 0;\n  ({{ a = {}7{} }} = o);\n  return a;\n}}\nfunction main(): number {{\n  return f({{}});\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+fn nested_in_assigned_value(k: usize) -> String {
+    format!(
+        "// result: 7\nfunction f(o: {{ a?: number }}): number {{\n  let a = 0;\n  const r = ({{ a = {}7{} }} = o);\n  return a;\n}}\nfunction main(): number {{\n  return f({{}});\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+fn nested_in_assigned_loop_head(k: usize) -> String {
+    format!(
+        "// result: 7\nfunction f(os: {{ a?: number }}[]): number {{\n  let a = 0;\n  for ({{ a = {}7{} }} of os) {{}}\n  return a;\n}}\nfunction main(): number {{\n  return f([{{}}]);\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+const PATTERN_HEIGHTS: [LoopHeight<'_>; 6] = [
     ("a local's pattern", nested_in_pattern_default, 1020, 1020),
     (
         "a parameter's pattern",
@@ -1657,6 +1685,24 @@ const PATTERN_HEIGHTS: [LoopHeight<'_>; 3] = [
     ),
     // (The back end's `desugar` deepens the loop: I-280.)
     ("a loop head's pattern", nested_in_loop_pattern, 1018, 1015),
+    (
+        "an assignment's pattern",
+        nested_in_assigned_default,
+        1018,
+        1018,
+    ),
+    (
+        "an assignment's pattern as a value",
+        nested_in_assigned_value,
+        1016,
+        1016,
+    ),
+    (
+        "a loop head's assignment pattern",
+        nested_in_assigned_loop_head,
+        1017,
+        1015,
+    ),
 ];
 
 #[test]

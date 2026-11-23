@@ -2776,6 +2776,13 @@ INT-030.
   `skipOuterExpressions`); JavaScript writes `o.p` (`0`).
 - Ours: STC0025 "a `NonNullExpression`" at the target, for `=`, a
   compound or logical assignment and an update alike.
+- The same of an assignment pattern's target and a loop's head (found by
+  INT-059's behavior review, round 2): `[x!] = [1]`, `[o.p!] = [2]`, `({
+  p: o.p! } = { p: 3 })`, `for (x! of xs)`, each STC0025 "a
+  `NonNullExpression`"; and of a cast as a target, `[(a as number)] =
+  [4]` and `(a as number) = 4` ("an `AsExpression`", the latter at the base
+  too; `<number>a`, `a satisfies number` alike). TypeScript takes each
+  through `checkReferenceExpression`'s `skipOuterExpressions`.
 - What `!` means as a write target in `submilli` mode (row O-42 checks a
   read's `x!` at run time; a write's target reads nothing for `=`) needs
   its form decided with the assertions and casts: owner INT-023 (optional
@@ -4694,6 +4701,13 @@ INT-030.
   x = 0; // @ts-ignore\n for (x of [1]) {}`, TS2588 hidden): it runs and
   writes the `const`, where JavaScript throws `TypeError`, as the base's
   plain `x = 1` of a `const` under a directive does (round 5).
+- The same through an assignment pattern (found by INT-059's rust review,
+  round 2): `const y = 1; // @ts-ignore\n [y] = [2];` writes the `const`
+  (JavaScript throws `TypeError`); `// @ts-ignore\n [o?.p] = xs;` and `for
+  (o?.p of xs)` write `o.p` where JavaScript gives a `SyntaxError` (TS2779
+  hidden; the plain `o?.p = 1` under a directive at the base too); `//
+  @ts-ignore\n [a, ...r,] = xs` lowers where JavaScript gives a
+  `SyntaxError` (TS1013 hidden).
 - Owner: PRF-002 (row `suppression-directives`, O-10: the directive is
   ignored in `submilli` mode, so the error shows and nothing runs).
 
@@ -4879,9 +4893,9 @@ INT-030.
   (D-230: a later check of a node already recorded records nothing). An
   annotation (`const [a, d = a + 1]: number[] = xs`) or an object pattern
   lowers.
-- An over-refusal (no unsound tree). Owner: INT-059 (destructuring's
-  second part), which may record the read's final check or read the
-  default's types from the symbol's.
+- An over-refusal (no unsound tree). Owner: INT-060 (destructuring's
+  keys and reads, D-377; was INT-059), which may record the read's final
+  check or read the default's types from the symbol's.
 
 ## I-291 — The check of a deeply nested binding pattern grows with the square of its depth
 
@@ -4896,6 +4910,12 @@ INT-030.
   (`getSyntheticElementAccess`), each a node of the program's store.
 - The lowering adds no work of its order: a nested pattern's type is
   `getBindingElementTypeFromParentType` of the value it holds (D-373).
+- The assignment form (found by INT-059's rust review, round 1): the
+  pin's check of nested assignment-pattern defaults grows exponentially
+  with their depth (`type N = N[]; function f(xs: N): N { let a: N = [];
+  [[[a = []] = []] = []] = xs; return a; }` nested d deep: 0.01 s at 12,
+  0.11 s at 16, over 100 s and 10 GB at 50), the check alone (the CLI),
+  at the base too; the lowering adds nothing of its order.
 - Owner: HRD-002 (budgets: work and memory end within a budget as a
   limit). Until then, a test of the lowering stays at depth 300 or less.
 
@@ -4922,4 +4942,68 @@ INT-030.
   functions (`const [h = (x: number) => x] = xs`, `xs: (<T>(x: T) =>
   T)[]`) is refused as "a value of the type `(x: number) => number` used
   as `<T>(x: T) => T`": the default's contextual type is the element's.
-  Owner: INT-059.
+  Owner: INT-060 (D-377; was INT-059).
+
+## I-293 — A generic function written through an assignment pattern to a slot of another type is refused
+
+- Program (found by INT-059, 2026-11-23): `function main(): number {
+  const id = <T,>(x: T): T => x; const gs: (<T>(x: T) => T)[] = [id];
+  let g: <T>(x: T) => T = id; [g] = gs; return g(1); }`.
+- TypeScript at the pin: no error; JavaScript gives 1. The binding form
+  (`const [g2] = gs`) lowers, and so does `g = gs[0]`.
+- Ours: STC0025, "a value of the type `<T>(x: T) => T`, which may hold a
+  generic function, flowing into a pattern's name", at `g`: the element's
+  read and the target are two checker types, each written out as a
+  generic function type of its own type parameter (`T_2`, `T_3`), so the
+  lowered types differ, and D-339's fail-safe (a write converts no
+  generic function) refuses the write (`patterns`' `is_value_of`).
+- The same fail-safe refuses, as "… flowing into a pattern's target",
+  writes TypeScript accepts whose plain forms lower (INT-059's behavior
+  review, round 1): `const id = <T,>(x: T): T => x; let f: (x: number)
+  => number = (x) => x; [f] = [id];`, `({ g } = { g: id })` of a `let g:
+  (x: number) => number`, and `const o = { f: (x: number): number => x +
+  1 }; [o.f] = [id];` (each a generic function written at a plain
+  function type with no conversion; `f = id`, `o.f = id` and `const [f]:
+  [(x: number) => number] = [id]` lower). JavaScript gives each target
+  the function itself.
+- An over-refusal (no unsound tree), of the fail-safe that holds for a
+  binding pattern's name of an annotated pattern too. Owner: INT-047
+  (the conversion of generic values at writes, which D-339's defence
+  waits for).
+
+## I-294 — A deep pattern's initializer is refused as a generic value's use at its implied type
+
+- Program (found by INT-059's rust review, round 1; the base gives the
+  same of a binding pattern): `type N = N[]; function f(xs: N): N { let
+  v: N = []; ({ a: [[[ … [v] … ]]] } = { a: xs }); return v; }` with the
+  array pattern nested 600 or more deep (and `const { a: [[ … v … ]] } =
+  { a: xs }`).
+- TypeScript at the pin: no error; JavaScript takes the value apart.
+- Ours: STC0036, "a value of the type `N` used as `[[[[…`", at `xs`: the
+  object literal's contextual type is the pattern's implied type, which
+  the generic-value rule reads at the property past its depth budget as
+  undecided (D-339's fail-safe). At depth 300 it lowers.
+- An over-refusal at a depth the budgets own. Owner: HRD-002.
+
+## I-295 — A pattern as an object rest's target in an assignment
+
+- Program (found by INT-059's behavior review, round 2, 2026-11-23):
+  `function main(): void { const o = { g: 5, m: 1 }; let g = 0; ({ ...{ g
+  } } = o); console.log(g); }` (and `({ a: { ...{ b } } } = o)`, `for ({
+  ...{ g } } of [o]) {}`, `const v = ({ ...{ m } } = o)`).
+- TypeScript at the pin: no error where the right operand is no object
+  literal (TS2501, "A rest element cannot contain a binding pattern", is
+  reached only through `checkObjectLiteral` of the pattern, when the right
+  operand's contextual type is asked: `= { g: 1, m: 2 }` gives it); `tsc`
+  accepts it too. JavaScript: an early error, `SyntaxError: \`...\` must
+  be followed by an assignable reference in assignment contexts`.
+- Ours: it lowers as the tree's statements say and runs, `g` written 5 (the
+  rest's object, taken apart by the nested pattern), as D-371 lowers
+  TypeScript's meaning where JavaScript has an early error TypeScript does
+  not report (I-288).
+- A gap of TypeScript itself, not of the lowering (D-173). Never reported
+  to microsoft/TypeScript (AGENTS.md). Owner: PRF-001 (the syntax gate),
+  which may propose JavaScript's early error as a rule of the layer, a
+  `Proposed` row first (rule 4: a rejection TypeScript does not make needs
+  the operator).
+

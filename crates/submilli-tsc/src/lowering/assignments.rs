@@ -123,12 +123,19 @@ pub(super) enum TargetForm {
     /// A property or an element: `=` as a statement is `elements`'; any
     /// other write of one is `member_writes`'.
     Member,
-    /// Anything else (a pattern, INT-059's, D-372; what TypeScript rejects).
+    /// An object or an array literal, not in parentheses: an assignment
+    /// pattern (`assignment_patterns`, INT-059).
+    Pattern,
+    /// Anything else (what TypeScript rejects: a pattern in parentheses).
     Other,
 }
 
-/// The form of the target `target` (in parentheses or not).
+/// The form of the target `target` (in parentheses or not; a pattern in
+/// parentheses is the pin's error, TS2364).
 pub(super) fn target_form(ast: &crate::ast::Ast, target: Node) -> TargetForm {
+    if super::patterns::is_assignment_pattern(ast, target) {
+        return TargetForm::Pattern;
+    }
     match skip_parentheses(ast, target).kind(ast) {
         SyntaxKind::Identifier => TargetForm::Name,
         SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => {
@@ -184,7 +191,7 @@ impl Lowerer<'_, '_> {
             _ => return None,
         };
         let form = target_form(ast, target);
-        (form != TargetForm::Other).then(|| {
+        matches!(form, TargetForm::Name | TargetForm::Member).then(|| {
             (
                 Write {
                     node,

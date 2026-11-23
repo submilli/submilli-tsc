@@ -1434,15 +1434,18 @@ impl Script {
     /// A binding pattern (INT-057): of an object, with a default where the
     /// property may be absent; of an array of one or two strings, read
     /// past its end with a default, and its rest; nested in a tuple; an
-    /// object's rest; a closure's parameters; a `for…of`'s head. Each read
-    /// of a value of the script's, as a string.
+    /// object's rest; a closure's parameters; a `for…of`'s head. An
+    /// assignment pattern (INT-059): a swap, an object's with a default and
+    /// a rest, properties and elements as targets, a `for…of`'s head (a
+    /// pattern, a property), one used as a value. Each read of a value of
+    /// the script's, as a string.
     fn pattern_(&mut self, indent: &str) -> String {
         let n = self.constants;
         self.constants += 1;
         let inner = format!("{indent}  ");
         let a = self.value(1);
         let b = self.value(1);
-        match self.rng.below(6) {
+        match self.rng.below(11) {
             0 => {
                 let q = if self.rng.chance(50) {
                     format!(", q: String({b})")
@@ -1472,8 +1475,30 @@ impl Script {
             4 => format!(
                 "{indent}const f{n} = ({{ p, q = \"d\" }}: {{ p: string; q?: string }}, [r]: string[]): string => p + q + r;\n{indent}acc = acc.concat(f{n}({{ p: String({a}) }}, [String({b})]), \",\");\n"
             ),
-            _ => format!(
+            5 => format!(
                 "{indent}const e{n}: [string, string][] = [[\"k\", String({a})], [String({b}), \"v\"]];\n{indent}for (const [k{n}, v{n}] of e{n}) {{\n{inner}acc = acc.concat(k{n}, v{n}, \",\");\n{indent}}}\n"
+            ),
+            6 => format!(
+                "{indent}let s{n} = String({a});\n{indent}let t{n} = String({b});\n{indent}[s{n}, t{n}] = [t{n}, s{n}];\n{indent}acc = acc.concat(s{n}, t{n}, \",\");\n"
+            ),
+            7 => {
+                let q = if self.rng.chance(50) {
+                    format!(", q: String({b})")
+                } else {
+                    String::new()
+                };
+                format!(
+                    "{indent}let x{n} = \"\";\n{indent}let y{n} = \"\";\n{indent}let r{n}: {{ r: number }} = {{ r: 0 }};\n{indent}const o{n}: {{ p: string; q?: string; r: number }} = {{ p: String({a}){q}, r: 1 }};\n{indent}({{ p: x{n}, q: y{n} = \"d\", ...r{n} }} = o{n});\n{indent}acc = acc.concat(x{n}, y{n}, String(r{n}.r), \",\");\n"
+                )
+            }
+            8 => format!(
+                "{indent}const h{n} = {{ p: \"\", q: [\"\", \"\"] }};\n{indent}[h{n}.p, h{n}.q[1]] = [String({a}), String({b})];\n{indent}acc = acc.concat(h{n}.p, h{n}.q[0], h{n}.q[1], \",\");\n"
+            ),
+            9 => format!(
+                "{indent}let k{n} = \"\";\n{indent}let v{n} = \"\";\n{indent}const e{n}: [string, string][] = [[\"k\", String({a})], [String({b}), \"v\"]];\n{indent}for ([k{n}, v{n}] of e{n}) {{\n{inner}acc = acc.concat(k{n}, v{n}, \",\");\n{indent}}}\n{indent}const m{n} = {{ s: \"\" }};\n{indent}for (m{n}.s of [String({a}), String({b})]) {{\n{inner}acc = acc.concat(m{n}.s, \",\");\n{indent}}}\n"
+            ),
+            _ => format!(
+                "{indent}let u{n} = \"\";\n{indent}const w{n} = ([u{n}, , u{n} = \"z\"] = [String({a}), String({b})]);\n{indent}acc = acc.concat(u{n}, w{n}[1], String(w{n}.length), \",\");\n"
             ),
         }
     }

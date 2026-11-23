@@ -910,7 +910,7 @@ const GUARDS: [(&str, &str, &str); 59] = [
         "a `VariableStatement`",
     ),
     // A `let` without an initializer lowers (INT-022), and a pattern
-    // (INT-057) but a computed key in it (INT-059).
+    // (INT-057) but a computed key in it (INT-060).
     (
         "function f(): number {\n  let x: number;\n  x = 1;\n  return x;\n}\n",
         "",
@@ -1149,7 +1149,7 @@ fn a_call_of_a_refused_function_is_no_second_error() {
 fn a_refused_destructuring_is_the_one_error_of_its_names_reads() {
     // Each name a refused pattern declares, nested ones too, is read
     // without a new error: a pattern whose initializer is refused, and
-    // one whose element is (a method read as a value, INT-059), whose
+    // one whose element is (a method read as a value, INT-060), whose
     // other names are refused with it.
     let source = "function main(): number {\n  const [a, b] = [1 as number, 2];\n  const { length, at: { length: arity } } = \"abc\";\n  const c = a + length;\n  return a + b + arity;\n}\n";
     assert_eq!(

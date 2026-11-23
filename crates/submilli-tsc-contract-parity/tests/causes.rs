@@ -1090,12 +1090,15 @@ fn the_detectors_walk_the_flow_of_a_try() {
 #[test]
 fn the_detectors_walk_the_flow_of_a_pattern() {
     // A pattern's names are assigned by the binder's flow at each element
-    // (INT-057): the walk of the flow before a narrowed read of one, in a
-    // declaration, a parameter's pattern and a loop's head, reaches only
-    // flow nodes, and the detectors run.
+    // (INT-057, INT-059): the walk of the flow before a narrowed read of
+    // one, in a declaration, a parameter's pattern, an assignment's and a
+    // loop's head, reaches only flow nodes, and the detectors run.
     let sources = [
         "function f(o: { a: number | string; b?: number }, xs: [string | number, number][]): number {\n  const { a, b = 1 } = o;\n  let t = typeof a === \"number\" ? a + b : a.length;\n  for (const [k, v] of xs) {\n    if (typeof k === \"string\") t += k.length + v;\n  }\n  return t;\n}\nfunction main(): number { return f({ a: 1 }, [[\"k\", 2]]); }\n",
         "function g({ x, y = x }: { x: number | null; y?: number | null }): number {\n  if (x === null || y === null) return 0;\n  return x + y;\n}\nfunction main(): number { return g({ x: 1 }); }\n",
+        // (An assignment pattern's targets, INT-059: as a statement, as a
+        // value and as a loop's head, a property as one too.)
+        "function h(o: { a: number | string; b?: number }, xs: [string | number, number][]): number {\n  let a: number | string = 0;\n  let b = 0;\n  ({ a, b = 1 } = o);\n  let t = typeof a === \"number\" ? a + b : a.length;\n  let k: string | number = \"\";\n  let v = 0;\n  for ([k, v] of xs) {\n    if (typeof k === \"string\") t += k.length + v;\n  }\n  const r = ([k] = [\"s\"]);\n  const holder = { n: 0 };\n  for (holder.n of [1, 2]) t += holder.n;\n  return t + k.length + r.length;\n}\nfunction main(): number { return h({ a: 1 }, [[\"k\", 2]]); }\n",
     ];
     for found in detected(sources.map(str::to_string).to_vec()) {
         assert!(found.is_empty(), "{found:?}");

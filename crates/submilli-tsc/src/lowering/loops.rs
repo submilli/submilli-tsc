@@ -24,9 +24,13 @@
 //! a variable declared outside the loop (`for (x of xs)`) binds a fresh
 //! `const` (`#element_<n>`) that the body's first statement writes to the
 //! variable, after the next value is taken, as JavaScript evaluates such
-//! a head on each pass. A head that is a pattern binds a fresh `const`
-//! too, which the body's first statements take apart (`patterns`,
-//! INT-057, D-373); a property or an element is INT-059's (D-372).
+//! a head on each pass; one that names a property or an element
+//! (`for (o.p of xs)`) does so too, the target's receiver and key
+//! evaluated after the value is taken, each pass, as `=` writes it
+//! (`member_writes`' operands, INT-059). A head that is a pattern, a
+//! declaration's or an assignment's (`for ([a, b] of pairs)`), binds a
+//! fresh `const` too, which the body's first statements take apart
+//! (`patterns`, INT-057, D-373; `assignment_patterns`, INT-059, D-378).
 //!
 //! A `for…in` is as upstream's parser lowers it since `00868ded` (row
 //! `for-in`, the operator's O-57): the object held once in a `let`
@@ -70,9 +74,12 @@ enum Head {
         kind: BindingKind,
         declaration: Node,
     },
-    /// A variable declared outside the loop, `target`, which each pass
-    /// writes.
+    /// A variable declared outside the loop, or a property or an element,
+    /// `target`, which each pass writes.
     Outside { target: Node },
+    /// An assignment pattern, `target`, which each pass takes apart
+    /// (INT-059).
+    AssignedPattern { target: Node },
     /// A `let` or `const` of a pattern (`for (const [k, v] of …)`), the
     /// declaration `declaration`, whose names each pass binds (INT-057).
     Pattern {
@@ -307,16 +314,20 @@ impl<'l> Lowerer<'l, '_> {
             }
             return Ok(Head::Declared { kind, declaration });
         }
-        let target = skip_parentheses(ast, initializer);
-        match target_form(ast, target) {
-            TargetForm::Name => Ok(Head::Outside { target }),
-            // A property or an element written each pass, and a pattern
-            // (INT-059, D-372).
-            TargetForm::Member => {
-                let construct = member_head_phrase(statement.kind(ast));
-                Err(self.refuse_syntax(target, &construct))
+        match target_form(ast, initializer) {
+            // A variable, a property or an element written each pass.
+            TargetForm::Name | TargetForm::Member => Ok(Head::Outside {
+                target: skip_parentheses(ast, initializer),
+            }),
+            // A `for…in`'s pattern is the pin's error at it (TS2491),
+            // which covers it.
+            TargetForm::Pattern if statement.kind(ast) == SyntaxKind::ForInStatement => {
+                Err(self.refuse_kind(initializer))
             }
-            TargetForm::Other => Err(self.refuse_syntax_kind(target)),
+            TargetForm::Pattern => Ok(Head::AssignedPattern {
+                target: initializer,
+            }),
+            TargetForm::Other => Err(self.refuse_target(initializer)),
         }
     }
 
@@ -489,11 +500,15 @@ impl<'l> Lowerer<'l, '_> {
                 // write does not convert a generic function for: where the
                 // slot is of another type than the values and they may
                 // hold one, refused (D-339, I-278, INT-047).
-                let declared = self
-                    .checker
-                    .typed_facts()
-                    .expression(target)
-                    .and_then(|facts| facts.declared);
+                // (A property's or an element's record is of the type a
+                // write of it is checked against.)
+                let declared = self.checker.typed_facts().expression(target).map(|facts| {
+                    match target_form(self.ast, target) {
+                        TargetForm::Name => facts.declared,
+                        _ => Some(facts.ty),
+                    }
+                });
+                let declared = declared.flatten();
                 let same = declared.is_some_and(|declared| {
                     declared == iterated || self.checker.is_type_identical_to(iterated, declared)
                 });
@@ -510,6 +525,22 @@ impl<'l> Lowerer<'l, '_> {
                     return Err(self.refuse_with_note(target, &construct, note));
                 }
                 self.fresh_loop_binding(target, ty)
+            }
+            // The fresh `const` (`#element_<n>`) of the iterated type, which
+            // the body's first statements take apart (INT-059).
+            Head::AssignedPattern { target } => {
+                let iterated = self.iterated_type(statement)?;
+                let ty = self.lower_head_type(statement, iterated, target)?;
+                let span = self.span(target)?;
+                Ok(LoopBinding {
+                    kind: BindingKind::Const,
+                    name: self.temporary(ELEMENT_TEMPORARY, span),
+                    ty,
+                    variable: LoopVariable::AssignedPattern {
+                        target,
+                        checked: iterated,
+                    },
+                })
             }
             // The fresh `const` (`#element_<n>`) of TypeScript's type of
             // the declaration (the iterated type), which the body's first
@@ -635,9 +666,20 @@ impl<'l> Lowerer<'l, '_> {
                 (*kind, *declaration, *checked),
             );
         }
+        if let Some(
+            pattern @ LoopBinding {
+                variable: LoopVariable::AssignedPattern { target, checked },
+                ..
+            },
+        ) = binding
+        {
+            return self.lower_assigned_pattern_head_and_body(body, pattern, (*target, *checked));
+        }
         let Some((target, binding)) = binding.and_then(|binding| match binding.variable {
             LoopVariable::Outside(target) => Some((target, binding)),
-            LoopVariable::Declared(_) | LoopVariable::Pattern { .. } => None,
+            LoopVariable::Declared(_)
+            | LoopVariable::Pattern { .. }
+            | LoopVariable::AssignedPattern { .. } => None,
         }) else {
             return self.lower_loop_body(body);
         };
@@ -705,10 +747,53 @@ impl<'l> Lowerer<'l, '_> {
         })
     }
 
-    /// The write of the fresh binding `binding` to the variable `target`
-    /// declared outside the loop, at the current level, its value a level
-    /// below.
+    /// The body `body` of a `for…of` whose head is an assignment pattern,
+    /// `target`, of the iterated type `checked`: a block of the pattern's
+    /// statements, which take apart the fresh binding `binding` and write
+    /// its targets, each pass (`assignment_patterns`), then the body.
+    fn lower_assigned_pattern_head_and_body(
+        &mut self,
+        body: Node,
+        binding: &LoopBinding,
+        (target, checked): (Node, TypeId),
+    ) -> Step<StmtId> {
+        let span = self.span(body)?;
+        let held = super::patterns::Held {
+            name: binding.name.clone(),
+            slot: binding.ty.clone(),
+            ty: binding.ty.clone(),
+            checked,
+            global: None,
+            scope: self.current_scope(),
+        };
+        self.below(body, 1, |lowerer| {
+            let mut statements = Vec::new();
+            let destructured = lowerer.below(target, 1, |lowerer| {
+                let mut into = super::patterns::Declared::Locals {
+                    kind: GlobalKind::Const,
+                    statements: &mut statements,
+                };
+                lowerer.destructure_head(target, &held, &mut into)
+            });
+            let destructured = sibling(destructured)?;
+            let body = sibling(lowerer.lower_loop_body(body))?;
+            let (Some(()), Some(body)) = (destructured, body) else {
+                return Err(Stop::Refused);
+            };
+            statements.push(body);
+            lowerer.push_stmt(TypedStmtKind::Block(statements), span)
+        })
+    }
+
+    /// The write of the fresh binding `binding` to the variable, the
+    /// property or the element `target` the head names, at the current
+    /// level, its value a level below: a name's assignment; a property's
+    /// or an element's receiver and key held, then the write of the
+    /// binding as `=` writes it (`member_writes`), a block.
     fn write_loop_binding(&mut self, target: Node, binding: &LoopBinding) -> Step<StmtId> {
+        if target_form(self.ast, target) == TargetForm::Member {
+            return self.write_loop_member(target, binding);
+        }
         let (assigned, ident) = self.assignment_target(target)?;
         let span = self.span(target)?;
         let value = self.below(target, 1, |lowerer| {
@@ -722,6 +807,26 @@ impl<'l> Lowerer<'l, '_> {
             )
         })?;
         self.push_stmt(assigned.statement(ident, value), span)
+    }
+
+    /// [`Self::write_loop_binding`] of a property or an element `target`:
+    /// `{ const #object_n = o; [const #property_n = k;] o.p = #element_n }`,
+    /// at the current level, its statements a level below.
+    fn write_loop_member(&mut self, target: Node, binding: &LoopBinding) -> Step<StmtId> {
+        let span = self.span(target)?;
+        let mark = self.held_operands.len();
+        let written = self.below(target, 1, |lowerer| {
+            let mut statements = Vec::new();
+            lowerer.hold_operands(target, &mut statements)?;
+            let temporary = super::dispatch::Temporary {
+                name: binding.name.clone(),
+                ty: binding.ty.clone(),
+            };
+            lowerer.write_member(target, &temporary, span, &mut statements)?;
+            Ok(statements)
+        });
+        self.held_operands.truncate(mark);
+        self.push_stmt(TypedStmtKind::Block(written?), span)
     }
 
     /// `for…in` (row `for-in`): the block of its object held in a `let`
@@ -859,6 +964,7 @@ impl<'l> Lowerer<'l, '_> {
             // A defence: a `for…in`'s pattern is refused at its head
             // (TS2491).
             Head::Pattern { declaration, .. } => Err(self.refuse_kind(declaration)),
+            Head::AssignedPattern { target } => Err(self.refuse_kind(target)),
         }
     }
 
@@ -1029,6 +1135,10 @@ enum LoopVariable {
         declaration: Node,
         checked: TypeId,
     },
+    /// A fresh `const` that each pass's first statements take apart, the
+    /// assignment pattern `target`, of the iterated type `checked`
+    /// (INT-059).
+    AssignedPattern { target: Node, checked: TypeId },
 }
 
 /// A `for…in`'s object, `node`, held in a `let`.
@@ -1040,15 +1150,6 @@ struct HeldObject {
     checked: TypeId,
     span: Span,
     statement: StmtId,
-}
-
-/// The construct a `for…of` or a `for…in` of the kind `kind` is whose
-/// head is a property or an element (INT-059, D-372).
-pub(super) fn member_head_phrase(kind: SyntaxKind) -> String {
-    format!(
-        "{} whose head is a property or an element",
-        super::kind_phrase(kind)
-    )
 }
 
 /// Whether a `for…of` views a value of the lowered type `iterated`

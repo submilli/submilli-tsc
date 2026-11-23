@@ -296,6 +296,16 @@ impl Lowerer<'_, '_> {
         if let Some(write) = self.name_write(expression) {
             return self.lower_write_statement(write, span);
         }
+        // An assignment pattern (`[a, b] = [b, a]`, `({ a } = o)`, in
+        // parentheses as an object literal's must be): a block of its
+        // statements (`assignment_patterns`, INT-059).
+        let inner = super::expressions::skip_parentheses(ast, expression);
+        if inner.kind(ast) == SyntaxKind::BinaryExpression
+            && inner.operator_token(ast).kind(ast) == SyntaxKind::EqualsToken
+            && super::assignments::target_form(ast, inner.left(ast)) == TargetForm::Pattern
+        {
+            return self.lower_pattern_assignment(inner, span);
+        }
         let operator = (expression.kind(ast) == SyntaxKind::BinaryExpression)
             .then(|| expression.operator_token(ast).kind(ast))
             .filter(|token| super::assignments::is_assignment(*token));
@@ -338,11 +348,11 @@ impl Lowerer<'_, '_> {
                 let (value, _) = self.lower_expression(expression)?;
                 self.push_stmt(TypedStmtKind::Expr(value), span)
             }
-            // A defence: a name's write is lowered above.
-            TargetForm::Name => Err(self.refuse_kind(expression)),
-            TargetForm::Other => {
-                Err(self.refuse_syntax_kind(super::expressions::skip_parentheses(ast, target)))
-            }
+            // A defence: a name's write and a pattern's `=` are lowered
+            // above; a pattern's compound or logical assignment is the
+            // pin's error (TS2364).
+            TargetForm::Name | TargetForm::Pattern => Err(self.refuse_kind(expression)),
+            TargetForm::Other => Err(self.refuse_target(target)),
         }
     }
 }
@@ -472,7 +482,12 @@ impl Lowerer<'_, '_> {
         if self.sole_left_operand(expression).is_some() {
             return self.report_unlowered_under(expression);
         }
-        let target = super::expressions::skip_parentheses(ast, expression.left(ast));
+        let target = expression.left(ast);
+        if super::assignments::target_form(ast, target) == TargetForm::Pattern {
+            self.report_unlowered_in_pattern(target)?;
+            return self.report_unlowered_under(expression.right(ast));
+        }
+        let target = super::expressions::skip_parentheses(ast, target);
         match super::assignments::target_form(ast, target) {
             // A name's write reads (a compound one) and writes it.
             TargetForm::Name => {}
@@ -484,8 +499,9 @@ impl Lowerer<'_, '_> {
                     self.report_unlowered_under(target.argument_expression(ast))?;
                 }
             }
-            TargetForm::Other => {
-                self.report_unlowered(target, &super::kind_phrase(target.kind(ast)))?;
+            // (A pattern is searched above.)
+            TargetForm::Pattern | TargetForm::Other => {
+                self.report_unlowered_target(expression.left(ast))?;
             }
         }
         self.report_unlowered_under(expression.right(ast))
@@ -552,16 +568,20 @@ impl Lowerer<'_, '_> {
             }
             return self.report_unlowered_in_list(initializer);
         }
-        let target = super::expressions::skip_parentheses(ast, initializer);
-        match super::assignments::target_form(ast, target) {
+        match super::assignments::target_form(ast, initializer) {
             TargetForm::Name => Ok(()),
+            // A property's or an element's receiver and key, an assignment
+            // pattern's targets and defaults (INT-059); a `for…in`'s
+            // pattern is the pin's error (TS2491).
             TargetForm::Member => {
-                let construct = super::loops::member_head_phrase(statement.kind(ast));
-                self.report_unlowered(target, &construct)
+                for operand in self.target_operands(initializer)? {
+                    self.report_unlowered_under(operand)?;
+                }
+                Ok(())
             }
-            TargetForm::Other => {
-                self.report_unlowered(target, &super::kind_phrase(target.kind(ast)))
-            }
+            TargetForm::Pattern if statement.kind(ast) == SyntaxKind::ForInStatement => Ok(()),
+            TargetForm::Pattern => self.report_unlowered_in_pattern(initializer),
+            TargetForm::Other => self.report_unlowered_target(initializer),
         }
     }
 

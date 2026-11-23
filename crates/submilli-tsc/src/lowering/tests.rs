@@ -7981,6 +7981,143 @@ fn store_a_number(typed_ast: &mut TypedAst, id: StmtId) {
 }
 
 #[test]
+fn an_assignment_pattern_used_as_a_value_is_valid_and_each_defect_found() {
+    // `Sequence { const #pattern_0 = xs; { a = #pattern_0[0] } } #pattern_0`
+    // (INT-059): the held value, then the block of the pattern's
+    // statements, walked as statements are.
+    let source = "function f(xs: number[]): number { let a = 0; const n = ([a] = xs).length; return n + a; }";
+    let sequence =
+        |t: &TypedAst| expression_ids(t, |e| matches!(e.kind, TypedExprKind::Sequence { .. }))[0];
+    let stmts_of = |t: &mut TypedAst, id: ExprId| -> Vec<StmtId> {
+        match &t.try_expr(id).unwrap().kind {
+            TypedExprKind::Sequence { stmts, .. } => stmts.clone(),
+            other => panic!("no sequence: {other:?}"),
+        }
+    };
+    let set_stmts = |t: &mut TypedAst, id: ExprId, new: Vec<StmtId>| {
+        if let TypedExprKind::Sequence { stmts, .. } = &mut t.try_expr_mut(id).unwrap().kind {
+            *stmts = new;
+        }
+    };
+    // No block after the held value.
+    assert_eq!(
+        defect_after(source, |t| {
+            let id = sequence(t);
+            let mut stmts = stmts_of(t, id);
+            stmts.pop();
+            set_stmts(t, id, stmts);
+        }),
+        "an assignment pattern used as a value takes nothing apart"
+    );
+    // Another statement in its place.
+    assert_eq!(
+        defect_after(source, |t| {
+            let id = sequence(t);
+            let mut stmts = stmts_of(t, id);
+            let value = number(t);
+            let effect = stmt(t, TypedStmtKind::Expr(value));
+            stmts[1] = effect;
+            set_stmts(t, id, stmts);
+        }),
+        "an assignment pattern used as a value takes nothing apart"
+    );
+    // A held value of a name no temporary has.
+    assert_eq!(
+        defect_after(source, |t| {
+            let id = sequence(t);
+            let held = stmts_of(t, id)[0];
+            if let TypedStmtKind::Const { name, .. } = &mut t.try_stmt_mut(held).unwrap().kind {
+                name.name = "x".to_string();
+            }
+        }),
+        "a sequence declares no temporary"
+    );
+    // The block is walked as statements are: a write in it of a read of a
+    // name no scope declares.
+    assert_eq!(
+        defect_after(source, |t| {
+            let id = sequence(t);
+            let block = stmts_of(t, id)[1];
+            let TypedStmtKind::Block(writes) = &t.try_stmt(block).unwrap().kind else {
+                panic!("no block");
+            };
+            let write = writes[0];
+            let text = expr(
+                t,
+                TypedExprKind::LocalRef {
+                    ident: ident("#pattern_9"),
+                    boxed: false,
+                },
+                Type::Number,
+            );
+            if let TypedStmtKind::AssignLocal { value, .. } =
+                &mut t.try_stmt_mut(write).unwrap().kind
+            {
+                *value = text;
+            }
+        }),
+        "a local is used outside its scope"
+    );
+    // A statement of the block that writes nothing: a jump out of the
+    // value (review round 2), its write made one in place.
+    let looped = "function f(xs: number[]): number { for (const x of xs) { let a = 0; const n = ([a] = xs).length; } return 0; }";
+    let first_write = |t: &mut TypedAst| -> StmtId {
+        let id = sequence(t);
+        let block = stmts_of(t, id)[1];
+        match &t.try_stmt(block).unwrap().kind {
+            TypedStmtKind::Block(writes) => writes[0],
+            other => panic!("no block: {other:?}"),
+        }
+    };
+    for jump in [TypedStmtKind::Return(None), TypedStmtKind::Break] {
+        assert_eq!(
+            defect_after(looped, |t| {
+                let write = first_write(t);
+                t.try_stmt_mut(write).unwrap().kind = jump;
+            }),
+            "an assignment pattern used as a value runs a statement that writes nothing"
+        );
+    }
+    // A jump in a branch of a write by a key's name (`keyed`'s `If`): the
+    // branches are checked too (round 2's fix check). The write becomes an
+    // `If` whose branch is the loop's earlier `let`, made a `break`.
+    let earlier = |t: &TypedAst| {
+        statement_ids(
+            t,
+            |s| matches!(s, TypedStmtKind::Let { name, .. } if name.name == "a"),
+        )[0]
+    };
+    assert_eq!(
+        defect_after(looped, |t| {
+            let write = first_write(t);
+            let branch = earlier(t);
+            t.try_stmt_mut(branch).unwrap().kind = TypedStmtKind::Break;
+            let condition = expr(t, TypedExprKind::Boolean(true), Type::Boolean);
+            t.try_stmt_mut(write).unwrap().kind = TypedStmtKind::If {
+                condition,
+                then_block: branch,
+                else_block: None,
+            };
+        }),
+        "an assignment pattern used as a value runs a statement that writes nothing"
+    );
+    // A branch that comes after its `If` (a cycle, the `If` itself): no
+    // walk again.
+    assert_eq!(
+        defect_after(looped, |t| {
+            let write = first_write(t);
+            let condition = expr(t, TypedExprKind::Boolean(true), Type::Boolean);
+            t.try_stmt_mut(write).unwrap().kind = TypedStmtKind::If {
+                condition,
+                then_block: write,
+                else_block: None,
+            };
+        }),
+        "a statement does not come before its parent"
+    );
+}
+
+#[test]
 fn the_writes_of_members_are_valid_and_each_defect_found() {
     let source = "type O = { p: number }; function f(o: O, xs: number[], i: number): number { o.p += 1; xs[i]++; const v = (xs[i] = 2); return v; }";
     // A held value's store that writes another value; that is no store.

@@ -117,7 +117,13 @@ a temporary `#catch_<n>`, and its `finally`; INT-056, D-370),
 once in `#pattern_<n>` or in the parameter, the loop's `#element_<n>` or
 the catch clause's `#catch_<n>`, each element read as the plain read of it
 reads where the value's type reads it one way, defaults, holes, nested
-patterns and rests; INT-057, D-373),
+patterns and rests; INT-057, D-373; the elements of a binding and of an
+assignment pattern by their syntax, `PatternElement`),
+`assignment_patterns` (assignment patterns: the value held, each element
+written to its name, property or element, its receiver and key held
+first, or taken apart by a nested pattern; a block as a statement, a
+`Sequence` of the held value and the block as a value, a block of a
+`for…of`'s body as its head; INT-059, D-378),
 `expressions` (each with the type the checker
 recorded), `narrowing` (a read the checker narrowed: the contract's
 `Narrowed` around the plain read, cast to the type the checker recorded at

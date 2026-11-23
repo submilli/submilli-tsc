@@ -867,7 +867,7 @@ fn a_parameter_the_lowering_does_not_take_is_refused_where_it_is() {
             "...a: T",
             "a rest parameter of the type `T`",
         ),
-        // A computed key in a pattern (INT-059, D-372; a pattern lowers
+        // A computed key in a pattern (INT-060, D-377; a pattern lowers
         // since INT-057, with a default too).
         (
             "function f({ [\"a\"]: a }: { a: number } = { a: 1 }): number {\n  return a;\n}\n",
@@ -894,7 +894,7 @@ fn a_parameter_the_lowering_does_not_take_is_refused_where_it_is() {
         "{found:#?}"
     );
     // A call of a function whose pattern's parameter is refused (a
-    // computed key, INT-059) is no second error, nor a read of its names:
+    // computed key, INT-060) is no second error, nor a read of its names:
     // the function stays, its pattern's names refused with it.
     let source = "function f({ [\"a\"]: a }: { a: number }): number {\n  return a;\n}\nfunction main(): number {\n  return f({ a: 1 });\n}\n";
     assert_eq!(
