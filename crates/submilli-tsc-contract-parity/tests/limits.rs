@@ -1573,6 +1573,76 @@ const SWITCH_HEIGHTS: [LoopHeight<'_>; 4] = [
     ("an expression label", nested_in_switch_label, 1019, 1019),
 ];
 
+/// `throw` and `try` (INT-056): a chain of additions returned from a
+/// `try`'s block, from its catch clause and from its `finally`, each a
+/// level below the `try` (as a case's body is below its `switch`), and
+/// one in the value a `throw` throws (an `Error`'s message: two calls
+/// deeper).
+fn nested_in_try(k: usize) -> String {
+    format!(
+        "// result: 7\nfunction f(n: number): number {{\n  try {{\n    return {}7{};\n  }} catch {{\n    return 0;\n  }}\n}}\nfunction main(): number {{\n  return f(1);\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+fn nested_in_catch(k: usize) -> String {
+    format!(
+        "// result: 7\nfunction f(n: number): number {{\n  try {{\n    throw new Error(\"e\");\n  }} catch (e) {{\n    return {}7{};\n  }}\n}}\nfunction main(): number {{\n  return f(1);\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+fn nested_in_finally(k: usize) -> String {
+    format!(
+        "// result: 7\nfunction f(n: number): number {{\n  try {{\n    n = 0;\n  }} finally {{\n    return {}7{};\n  }}\n}}\nfunction main(): number {{\n  return f(1);\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+fn nested_in_thrown(k: usize) -> String {
+    format!(
+        "// result: 7\nfunction f(n: number): number {{\n  try {{\n    throw new Error(String({}7{}));\n  }} catch (e) {{\n    return String(e) === \"Error: 7\" ? 7 : 0;\n  }}\n}}\nfunction main(): number {{\n  return f(1);\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+const TRY_HEIGHTS: [LoopHeight<'_>; 4] = [
+    ("a try's block", nested_in_try, 1019, 1019),
+    ("a catch clause", nested_in_catch, 1019, 1019),
+    ("a finally", nested_in_finally, 1019, 1019),
+    ("a thrown value", nested_in_thrown, 1017, 1017),
+];
+
+#[test]
+fn a_try_is_within_the_contracts_height_and_runs_at_it() {
+    let failures = on_big_stack(move || {
+        let runtime = Runtime::new();
+        let stdlib = stdlib();
+        let mut failures = Vec::new();
+        for (name, shape, ours, runs) in TRY_HEIGHTS {
+            if !is_only(&refused(&shape(ours)), "Ok([])") {
+                failures.push(format!("{name}: ours refuses {ours}"));
+            }
+            if !is_only(&refused(&shape(ours + 1)), TYPED_HEIGHT) {
+                failures.push(format!("{name}: ours takes {}", ours + 1));
+            }
+            match run_ours(&shape(runs), "limit.ts", &runtime, &stdlib) {
+                Ok(run @ Run::Ran(_)) if run.value() == Some("7") => {}
+                other => failures.push(format!(
+                    "{name} at {runs}: {}",
+                    format!("{other:?}").chars().take(600).collect::<String>()
+                )),
+            }
+        }
+        failures
+    });
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
 #[test]
 fn a_switch_is_within_the_contracts_height_and_runs_at_it() {
     let failures = on_big_stack(move || {

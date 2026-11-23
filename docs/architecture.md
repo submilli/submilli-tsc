@@ -110,6 +110,9 @@ a clause that runs into the next as the dispatch of its place into
 `#case_<n>` and a run of the clauses from it in a frame of `break`, a use
 of a clause's name outside it refused, and `exhaustive_switches` and
 `unmatched` by TypeScript's criteria; INT-055, D-367),
+`exceptions` (`throw` of a value of any type and `try` with its catch
+clause, its variable of the checker's type in a scope around its block or
+a temporary `#catch_<n>`, and its `finally`; INT-056, D-370),
 `expressions` (each with the type the checker
 recorded), `narrowing` (a read the checker narrowed: the contract's
 `Narrowed` around the plain read, cast to the type the checker recorded at

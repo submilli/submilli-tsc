@@ -729,6 +729,16 @@ impl Lowerer<'_, '_> {
                                     );
                                 }
                             }
+                            // A `try`'s blocks (`exceptions`, INT-056).
+                            SyntaxKind::TryStatement => {
+                                bodies.push((next.try_block(ast), in_block));
+                                if let Some(clause) = present(next.catch_clause(ast)) {
+                                    bodies.push((clause.block(ast), in_block));
+                                }
+                                bodies.extend(
+                                    present(next.finally_block(ast)).map(|body| (body, in_block)),
+                                );
+                            }
                             SyntaxKind::VariableStatement
                                 if !in_block
                                     || binding_kind(ast, next.declaration_list(ast)).is_none() =>

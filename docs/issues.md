@@ -2996,6 +2996,11 @@ INT-030.
   `switch`'s clauses once). Tests:
   `crates/submilli-tsc/tests/lowering_closures.rs`
   (`a_closures_read_before_a_statement_body_declaration_is_that_errors`).
+- Fixed in INT-056 (D-370): a `var` in a `try`'s block, its catch
+  clause's or its `finally` read by a closure created before the `try` is
+  that `var` statement's refusal alone (`note_pending` walks each `try`'s
+  blocks). Tests: `crates/submilli-tsc/tests/lowering_exceptions.rs`
+  (`a_var_of_a_try_read_by_an_earlier_closure_is_the_vars_error_alone`).
 - Left: `with`, which stays refused, needs its body's names noted; a
   label's body (INT-058).
 - Owner: INT-058 (a label's body), PRF-001 (`with`, row `with`) (D-359).
@@ -3814,6 +3819,9 @@ INT-030.
   function type), and the call through the narrowing is the contract's
   stated route to poisoned type arguments (`Type::Function`: "reached
   anyway (through `unknown`), its type parameters are poisoned").
+- Since INT-056 a thrown value is held so too, at the catch variable's
+  `unknown` (`throw load;` … `catch (u) { if (isP(u)) … }`), the same
+  route.
 - Owner: INT-047 (erased instances run such a call as JavaScript does).
 
 ## I-245 — Upstream note: `JSON.stringify` does not call a value's `toJSON`
@@ -4749,3 +4757,97 @@ INT-030.
   program above, `// result: 2`) and its ledger entry (`load`, the message
   above) wait for the issue's id. The fuzz generator's `switch` labels
   leave `null` and `undefined` out until then.
+
+## I-286 — Upstream note: a `throw` of a value that is no `Error` traps or fails its module's load
+
+- Program (found by INT-056, 2026-11-23, through upstream's back end at
+  `15a099b1`): `function main(): string { try { throw "s"; } catch (e) {
+  return typeof e; } }`; the same of `throw 5`, `throw true`, `throw {
+  code: 1 }`, `throw [1, 2]`, `throw null`, `throw undefined`, `throw
+  5n` and `throw () => 1`.
+- JavaScript (TypeScript accepts each, `checkThrowStatement`): `"string"`
+  (`"number"`, `"boolean"`, `"object"`, `"object"`, `"object"`,
+  `"undefined"`, `"bigint"`, `"function"`): a `throw` throws any value,
+  and the catch clause binds it as it is.
+- The back end: our tree is the contract's `Throw` of the value and a
+  `Try` whose catch clause binds `unknown`; `emit_error_throw` casts the
+  value to `$Error` (`RefCastNonNull`) before the exception tag's `throw`,
+  so a reference value traps at run time ("cast failure", the run fails
+  where JavaScript's catch clause runs), and a value the back end keeps
+  unboxed fails the module's load ("type mismatch: expected anyref, found
+  f64" for a number, "… found i32" for a boolean). The catch dispatch
+  stashes the caught value in a `(ref null $Error)` local too.
+- Proposed fix (a runtime change): an exception tag that carries any
+  value (`anyref`, a primitive boxed as for an `unknown` slot), thrown
+  without the cast; a catch clause of no class (`unknown`, the untyped
+  one) binds it as it is, and a typed clause's brand test fails on a value
+  that is no `Error` (row `typed-multi-catch`'s dispatch, PRF-009). The
+  contract's comment "Value must be `Error`" is upstream's front end's
+  rule (O-19's), which row `throw-error-only` (PRF-003) will hold in
+  `submilli` mode; the tree's meaning is JavaScript's `throw` (D-370).
+- Reachable only until PRF-003: row `throw-error-only` (O-19, `strict`)
+  then reports every `throw` of a value that is no `Error` in `submilli`
+  mode, and a program with errors does not run. The note stays because
+  the tree is TypeScript's meaning (D-190) and the gap is real until then;
+  its filing is of low priority, and the note goes with PRF-003 if the
+  issue is still unfiled then.
+- Upstream issue: to file (no Linear access in this session, D-219).
+  Records: row `throw-non-error` (§12); the tree-level test
+  `a_throw_is_its_value_of_any_type` in
+  `crates/submilli-tsc/tests/lowering_exceptions.rs`. The parity script
+  (the program above of `throw "s"`, `// result: string`, its ledger entry
+  `throws` "cast failure", `(nothing)`; and of `throw 5`, its entry `load`
+  "type mismatch: expected anyref, found f64") waits for the issue's id.
+  The fuzz generator throws `Error`s only until then.
+
+## I-287 — A value of the type `any` reports the type at each read that writes it again
+
+- Program (found by INT-056's rust review, round 1, 2026-11-23; the base
+  gives the same of a local): `function main(): number { let x: any =
+  "ab"; const g = () => x; const n: number = x.length; return n; }`, and
+  of a catch variable `catch (e: any) { const g = () => e; const n:
+  number = e.length; … }`.
+- TypeScript: no error (`any`); JavaScript gives 2.
+- Ours: three errors, the type `any` at the annotation, again at the
+  closure (its result type is `any`) and "the member `x.length` of an
+  object type" at the read: a plain read of the refused name is no error
+  of its own (the name is refused with its declaration), but a type
+  written from the value's type, and a member of it, are refused where
+  each is.
+- Row `any-ban` (O-04, PRF-002) reports `any` in `submilli` mode; after
+  it, each such program has the rule's error and these refusals are
+  cascades of it.
+- Owner: PRF-002 (row `any-ban`), which decides whether a refusal of the
+  type `any` elsewhere is rooted in the rule's error.
+
+## I-288 — A function declared in a catch block of the catch variable's name
+
+- Program (found by INT-056's rust review, round 1, 2026-11-23):
+  `function main(): number { let t = 0; try { t = 1; } catch (e) {
+  function e() { return 2; } t = e(); } return t; }`.
+- TypeScript at the pin (`tsc --strict`): no error. JavaScript (a module,
+  strict code): `SyntaxError: Identifier 'e' has already been declared`,
+  an early error (ECMAScript's catch clause: a lexically declared name of
+  the block may not be the catch parameter's).
+- Ours: it lowers (the block's function shadows the catch variable in the
+  clause's block scope) and runs, giving 1 (the `try` throws nothing).
+- A gap of TypeScript itself (it reports no early error JavaScript makes
+  there), not of the lowering, which writes what TypeScript accepts
+  (D-173). Never reported to microsoft/TypeScript (AGENTS.md).
+- Owner: PRF-009, which owns the catch clause's rows (`typed-multi-catch`,
+  `catch-binding-error`) and may add JavaScript's early error as a rule of
+  the layer, a `Proposed` row first (rule 4: a rejection TypeScript does
+  not make needs the operator).
+
+## I-289 — Under `// @ts-nocheck` every read of a local is refused as "an `Identifier`"
+
+- Program (found by INT-056's rust review, round 2, 2026-11-23; the base
+  gives the same, no `try` needed): `// @ts-nocheck\nfunction main():
+  number { let t = 0; t = 1; return t; }`.
+- TypeScript: no error (the file is not checked); JavaScript gives 1.
+- Ours: two errors, "this compiler cannot lower an `Identifier` to the
+  runtime's typed AST yet", at the write and the read of `t`: with the
+  file unchecked, the checker records no facts of its expressions, and
+  the lowering refuses a read it has no recorded type of.
+- Owner: PRF-002 (row `suppression-directives`, O-10), which makes the
+  directives suppress nothing in `submilli` mode, so the file is checked.

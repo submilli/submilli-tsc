@@ -93,6 +93,7 @@ mod declared;
 mod deletes;
 mod dispatch;
 mod elements;
+mod exceptions;
 mod expressions;
 mod function_values;
 mod generic_values;

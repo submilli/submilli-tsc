@@ -1070,18 +1070,36 @@ impl<'t> Validator<'t> {
                 self.declare(&name.name)?;
             }
             TypedStmtKind::Expr(value) => self.expression(*value, None)?,
-            // The `throw new TypeError(…)` of a method read off a value
-            // (`function_values`, INT-052), in its closure's body.
-            TypedStmtKind::Throw { value } => {
-                self.expression(*value, None)?;
-                if self.scopes.is_empty() {
-                    return Err(invalid("a throw outside a function"));
+            // `throw` (`exceptions`, INT-056) of a value of any type, and
+            // the `throw new TypeError(…)` of a method read off a value
+            // (`function_values`, INT-052) in its closure's body.
+            TypedStmtKind::Throw { value } => self.expression(*value, None)?,
+            // `try` (`exceptions`): its block, its catch clause, whose
+            // variable is bound in a scope around the clause's block, and
+            // its `finally`.
+            TypedStmtKind::Try {
+                body,
+                catches,
+                finally,
+            } => {
+                self.try_block(*body, id)?;
+                // TypeScript's `try` has one catch clause at most; several
+                // typed ones are row `typed-multi-catch`'s (PRF-009).
+                if catches.len() > 1 {
+                    return Err(invalid("a `try` of more than one catch clause"));
                 }
-                let constructor = mangle::extend(&mangle::prelude("TypeError"), "constructor");
-                let thrown = self.typed_ast.try_expr(*value).map_err(arena)?;
-                if !matches!(&thrown.kind, TypedExprKind::Call { mangled, .. } if *mangled == constructor)
-                {
-                    return Err(invalid("a throw of no `TypeError`"));
+                for clause in catches {
+                    self.shaped(&clause.ty, "a catch variable's type has no shape")?;
+                    self.type_parameters_in_scope(&clause.ty)?;
+                    self.scopes.push(Vec::new());
+                    let walked = self
+                        .declare(&clause.binding.name)
+                        .and_then(|()| self.try_block(clause.body, id));
+                    self.leave_scope();
+                    walked?;
+                }
+                if let Some(finally) = finally {
+                    self.try_block(*finally, id)?;
                 }
             }
             TypedStmtKind::If {
@@ -3325,6 +3343,16 @@ impl<'t> Validator<'t> {
             return Err(invalid("a `switch`'s case body is no block"));
         }
         self.statement(body, Some(parent))
+    }
+
+    /// A block `block` of the `try` `parent`: its own, a catch clause's or
+    /// its `finally`.
+    fn try_block(&mut self, block: StmtId, parent: StmtId) -> Result<(), CompilerFailure> {
+        let statement = self.typed_ast.try_stmt(block).map_err(arena)?;
+        if !matches!(statement.kind, TypedStmtKind::Block(_)) {
+            return Err(invalid("a `try`'s block is no block"));
+        }
+        self.statement(block, Some(parent))
     }
 
     /// The body `body` of the loop `parent`, in which `break` and

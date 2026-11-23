@@ -2143,7 +2143,8 @@ const FLOWS: &[(&str, &str)] = &[
 /// (by `===`, or as a `switch`'s discriminant and label, held at its own
 /// type, INT-055), tested, made a string, or given to the global scope's
 /// `unknown` (I-244, I-070: row `generic-value-conversions`' forms do not
-/// cover a flow through `unknown`).
+/// cover a flow through `unknown`), or thrown, into a catch variable's
+/// `unknown` (INT-056).
 const NO_SLOT_OF_B0: &[&str] = &[
     "array_from",
     "console",
@@ -2153,6 +2154,7 @@ const NO_SLOT_OF_B0: &[&str] = &[
     "string_conv",
     "switch",
     "template",
+    "throw",
     "typeof",
     "unknown_slot",
 ];

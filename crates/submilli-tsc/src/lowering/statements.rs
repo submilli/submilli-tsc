@@ -2,7 +2,8 @@
 //! function's body, of a closure's or of a block at the top level
 //! (locals), a `let` without an initializer among them (INT-022),
 //! expression statements and assignments, `if`, the loops (`loops`),
-//! `switch` (`switches`, INT-055), `break`, `continue` and `return`. A
+//! `switch` (`switches`, INT-055), `throw` and `try` (`exceptions`,
+//! INT-056), `break`, `continue` and `return`. A
 //! statement's span is its node's, from its first token to its end. A
 //! function a block declares is `closures`' (INT-021): bound when its
 //! block opens, its closure assigned where `closures` says.
@@ -67,6 +68,9 @@ impl Lowerer<'_, '_> {
             SyntaxKind::ForOfStatement => one(self.lower_for_of(statement)?),
             SyntaxKind::ForInStatement => one(self.lower_for_in(statement)?),
             SyntaxKind::SwitchStatement => one(self.lower_switch(statement)?),
+            // `throw` and `try` (`exceptions`, INT-056).
+            SyntaxKind::ThrowStatement => one(self.lower_throw(statement)?),
+            SyntaxKind::TryStatement => one(self.lower_try(statement)?),
             // A defence: a top-level `return` is the pin's error (TS1108).
             SyntaxKind::ReturnStatement if self.in_function => {
                 let expression = statement.expression(ast);
@@ -390,6 +394,29 @@ impl Lowerer<'_, '_> {
                     for clause in clauses.iter().rev() {
                         pending.extend(clause.statements(ast).iter().rev());
                     }
+                }
+                // `throw` and `try` (`exceptions`): the thrown value; the
+                // block, the catch clause's variable (whose names are no
+                // names of the tree, as a loop head's: a read of one is the
+                // root error's) and block, then the `finally`.
+                SyntaxKind::ThrowStatement => {
+                    if let Some(expression) = present(next.expression(ast)) {
+                        self.report_unlowered_under(expression)?;
+                    }
+                }
+                SyntaxKind::TryStatement => {
+                    pending.extend(present(next.finally_block(ast)));
+                    if let Some(clause) = present(next.catch_clause(ast)) {
+                        pending.push(clause.block(ast));
+                        if let Some(variable) = present(clause.variable_declaration(ast)) {
+                            self.refuse_declarations(variable);
+                            if variable.name(ast).kind(ast) != SyntaxKind::Identifier {
+                                let construct = super::kind_phrase(variable.kind(ast));
+                                self.report_unlowered(variable, &construct)?;
+                            }
+                        }
+                    }
+                    pending.push(next.try_block(ast));
                 }
                 SyntaxKind::InterfaceDeclaration
                 | SyntaxKind::TypeAliasDeclaration

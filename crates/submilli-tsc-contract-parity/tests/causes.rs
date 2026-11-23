@@ -1073,6 +1073,21 @@ fn removing_a_detector_makes_the_fuzz_report_its_rows_programs() {
 }
 
 #[test]
+fn the_detectors_walk_the_flow_of_a_try() {
+    // A `finally`'s flow passes the binder's reduce label, which keeps the
+    // label it reduces among its antecedent words (INT-056): the walk of
+    // the flow before a narrowed read in and after a `try` reaches only
+    // flow nodes, and the detectors run.
+    let sources = [
+        "function f(x: number | string, xs: number[]): number {\n  let t = 0;\n  for (const v of xs) {\n    try {\n      if (v > 1) continue;\n      if (typeof x === \"number\") t += x;\n    } catch (e) {\n      if (typeof e === \"string\") t += e.length;\n    } finally {\n      if (typeof x === \"string\") t += x.length;\n    }\n  }\n  return typeof x === \"number\" ? t + x : t;\n}\nfunction main(): number { return f(1, [1, 3]); }\n",
+        "function g(): number { throw new Error(\"g\"); }\nfunction f(): number {\n  let y: number | undefined;\n  try {\n    try { y = g(); } finally { y = y ?? 2; }\n  } catch {\n    y = y === undefined ? 3 : y;\n  }\n  return y ?? 0;\n}\nfunction main(): number { return f(); }\n",
+    ];
+    for found in detected(sources.map(str::to_string).to_vec()) {
+        assert!(found.is_empty(), "{found:?}");
+    }
+}
+
+#[test]
 fn the_detectors_walk_the_flow_of_a_switch() {
     // A `switch` clause's flow node keeps its clause range where another
     // keeps its antecedents (INT-055's review, round 1): the walk of the

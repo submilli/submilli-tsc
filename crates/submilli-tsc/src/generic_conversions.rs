@@ -3366,6 +3366,15 @@ pub(crate) fn slot_type(checker: &mut Checker<'_>, ast: &Ast, node: Node) -> Opt
             result_type_of(checker, get_containing_function(ast, parent))
         }
         SyntaxKind::ArrowFunction if parent.body(ast) == child => result_type_of(checker, parent),
+        // A thrown value flows into the variable of whatever catch clause
+        // receives it, which the checker types `unknown`, or `any` without
+        // `useUnknownInCatchVariables` (`getTypeOfVariableOrParameterOrProperty`;
+        // an annotation may say either and nothing else, TS1196; INT-056).
+        SyntaxKind::ThrowStatement => Some(if checker.use_unknown_in_catch_variables {
+            checker.unknown_type
+        } else {
+            checker.any_type
+        }),
         _ => None,
     }
 }

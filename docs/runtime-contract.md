@@ -2977,7 +2977,7 @@ a cast and an assignment whose value is read, with the rule of row
 `generic-value-conversions`, STC0036, D-326; INT-049 the generic function
 types inside other types and the runtime test's, D-328, upstream's
 `method_value_type` and `interface_signature`, the latter's type
-parameters bound by the type as the contract asks of a type variable); `switch` and its `unmatched` (INT-055, D-359; was INT-022; lowered since INT-055, D-367); a construct
+parameters bound by the type as the contract asks of a type variable); `switch` and its `unmatched` (INT-055, D-359; was INT-022; lowered since INT-055, D-367); `throw` and `try` (INT-056, D-359; lowered since INT-056, D-370: `Throw` of any value TypeScript takes, whose back-end cast of a value that is no `Error` is I-286, and `Try` with one catch clause of the checker's `unknown`); a construct
 signature and `new` (INT-030, D-242, row `construct-signatures`); `BigInt.fromString`
 (INT-020); and a call of `Array#flat`, which the prelude declares generic
 since SUB-2203 (`flat<A, D extends number>`), so that a call of it is a

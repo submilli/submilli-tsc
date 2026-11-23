@@ -1306,6 +1306,8 @@ impl Script {
                 format!("{indent}if ({condition}) {{\n{inner}{jump};\n{indent}}}\n")
             }
             98..=99 if depth < 4 => self.switch_(depth, loops, indent),
+            // (`95..=97` where no loop is around: a `try`, INT-056.)
+            95..=97 if depth < 4 => self.try_(depth, loops, indent),
             _ => {
                 let value = self.value(0);
                 format!("{indent}acc = acc.concat(String({value}), \",\");\n")
@@ -1376,6 +1378,57 @@ impl Script {
         out
     }
 
+    /// A `try` (INT-056): statements that may `throw` an `Error` (one of
+    /// another value fails the pinned back end, I-286, row
+    /// `throw-non-error`), a catch clause with a variable or none, a
+    /// `finally`, or both; the statements inside it jump out as they do
+    /// anywhere (`return`, and in a loop `break` and `continue`), through
+    /// the `finally`.
+    fn try_(&mut self, depth: usize, loops: usize, indent: &str) -> String {
+        let inner = format!("{indent}  ");
+        let deeper = format!("{indent}    ");
+        let mut out = format!("{indent}try {{\n");
+        out.push_str(&self.statements(depth + 1, loops, &inner));
+        if self.rng.chance(60) {
+            let condition = self.condition(0);
+            let value = self.value(0);
+            let _ = writeln!(
+                out,
+                "{inner}if ({condition}) {{\n{deeper}throw new Error(String({value}));\n{inner}}}"
+            );
+            out.push_str(&self.statements(depth + 1, loops, &inner));
+        }
+        let _ = write!(out, "{indent}}}");
+        let (catch, finally) = match self.rng.below(3) {
+            0 => (true, false),
+            1 => (false, true),
+            _ => (true, true),
+        };
+        if catch {
+            if self.rng.chance(70) {
+                let name = format!("e{}", self.constants);
+                self.constants += 1;
+                let _ = writeln!(
+                    out,
+                    " catch ({name}) {{\n{inner}acc = acc.concat(\"c\", String({name}), \",\");"
+                );
+            } else {
+                let _ = writeln!(out, " catch {{\n{inner}acc = acc.concat(\"c,\");");
+            }
+            out.push_str(&self.statements(depth + 1, loops, &inner));
+            let _ = write!(out, "{indent}}}");
+        }
+        if finally {
+            let _ = writeln!(out, " finally {{\n{inner}acc = acc.concat(\"f,\");");
+            if self.rng.chance(40) {
+                out.push_str(&self.statements(depth + 1, loops, &inner));
+            }
+            let _ = write!(out, "{indent}}}");
+        }
+        out.push('\n');
+        out
+    }
+
     /// `acc` with `value` and a comma appended: by `concat`, or, with
     /// INT-020's forms, by `+=` or a template.
     fn accumulate(&mut self, value: &str, indent: &str) -> String {
@@ -1418,6 +1471,7 @@ impl Script {
             67..=78 if loops < 3 && depth < 5 => self.loop_(depth, loops, indent),
             79..=86 => self.typed_use(indent),
             87..=88 if depth < 4 => self.switch_(depth, loops, indent),
+            93..=94 if depth < 4 => self.try_(depth, loops, indent),
             89..=92 if loops > 0 => {
                 let condition = self.condition(0);
                 let jump = self.rng.pick(&["break", "continue"]);

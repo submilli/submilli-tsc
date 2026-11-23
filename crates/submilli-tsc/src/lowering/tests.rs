@@ -17,7 +17,7 @@ use submilli_front_end::typed_ast::{
 };
 use submilli_front_end::{
     ExprId, FileId, ForOfKind, GenericParameters, Ident, MangledName, Member, Span, StmtId, Type,
-    TypedAst,
+    TypedAst, TypedCatchClause,
 };
 use submilli_tsc_core::options::Profile;
 
@@ -1189,8 +1189,8 @@ fn each_defect_is_found() {
         })),
         "an expression of a kind the lowering does not produce"
     );
-    // (A `throw` is the unbound method's, INT-052: valid where its value
-    // is, and its value is checked; a `try` is INT-056's, D-359.)
+    // (A `throw` is valid where its value is, and its value is checked,
+    // INT-056.)
     assert_eq!(
         defect(&tree(|t| {
             let value = expr(
@@ -1205,27 +1205,171 @@ fn each_defect_is_found() {
         })),
         "a function reference names no function of the tree"
     );
-    // A valid value that is no `TypeError` the lowering builds.
+    // A value of any type.
     assert_eq!(
         defect(&tree(|t| {
             let value = number(t);
             vec![stmt(t, TypedStmtKind::Throw { value })]
         })),
-        "a throw of no `TypeError`"
+        "valid"
+    );
+}
+
+/// A tree of one `try` in a function's body, of the parts `parts` builds
+/// (its block, its catch clauses, its `finally`).
+fn tree_of_try(
+    parts: impl FnOnce(&mut TypedAst) -> (StmtId, Vec<TypedCatchClause>, Option<StmtId>),
+) -> TypedAst {
+    tree(|t| {
+        let (body, catches, finally) = parts(t);
+        vec![stmt(
+            t,
+            TypedStmtKind::Try {
+                body,
+                catches,
+                finally,
+            },
+        )]
+    })
+}
+
+/// A catch clause binding `binding` of `ty` over the block `body`.
+fn catch_clause(binding: &str, ty: Type, body: StmtId) -> TypedCatchClause {
+    TypedCatchClause {
+        binding: ident(binding),
+        ty,
+        body,
+        boxed: false,
+        span: span(),
+    }
+}
+
+#[test]
+fn a_try_is_its_block_one_catch_clause_and_its_finally() {
+    let block = |t: &mut TypedAst| stmt(t, TypedStmtKind::Block(Vec::new()));
+    // A read of the catch variable in its clause, whose block is a scope.
+    let reading = |t: &mut TypedAst, binding: &str| {
+        let read = expr(
+            t,
+            TypedExprKind::LocalRef {
+                ident: ident(binding),
+                boxed: false,
+            },
+            Type::Unknown,
+        );
+        let statement = stmt(t, TypedStmtKind::Expr(read));
+        stmt(t, TypedStmtKind::Block(vec![statement]))
+    };
+    assert_eq!(
+        defect(&tree_of_try(|t| {
+            let body = block(t);
+            let caught = reading(t, "e");
+            let finally = block(t);
+            (
+                body,
+                vec![catch_clause("e", Type::Unknown, caught)],
+                Some(finally),
+            )
+        })),
+        "valid"
+    );
+    // A `try` with neither is valid (the contract's back end runs its
+    // block); the parser's TS1472 keeps the lowering from writing one.
+    assert_eq!(
+        defect(&tree_of_try(|t| (block(t), Vec::new(), None))),
+        "valid"
+    );
+    // The catch variable is no name of the `try`'s block, nor of its
+    // `finally`.
+    assert_eq!(
+        defect(&tree_of_try(|t| {
+            let body = reading(t, "e");
+            let caught = block(t);
+            (body, vec![catch_clause("e", Type::Unknown, caught)], None)
+        })),
+        "a local is used outside its scope"
     );
     assert_eq!(
-        defect(&tree(|t| {
-            let body = stmt(t, TypedStmtKind::Block(Vec::new()));
-            vec![stmt(
-                t,
-                TypedStmtKind::Try {
-                    body,
-                    catches: Vec::new(),
-                    finally: None,
-                },
-            )]
+        defect(&tree_of_try(|t| {
+            let body = block(t);
+            let caught = block(t);
+            let finally = reading(t, "e");
+            (
+                body,
+                vec![catch_clause("e", Type::Unknown, caught)],
+                Some(finally),
+            )
         })),
-        "a statement of a kind the lowering does not produce"
+        "a local is used outside its scope"
+    );
+    // TypeScript's `try` has one catch clause (several typed ones are
+    // PRF-009's).
+    assert_eq!(
+        defect(&tree_of_try(|t| {
+            let body = block(t);
+            let first = block(t);
+            let second = block(t);
+            (
+                body,
+                vec![
+                    catch_clause("e", Type::Unknown, first),
+                    catch_clause("f", Type::Unknown, second),
+                ],
+                None,
+            )
+        })),
+        "a `try` of more than one catch clause"
+    );
+    // Each part is a block.
+    let not_a_block = |t: &mut TypedAst| stmt(t, TypedStmtKind::Break);
+    assert_eq!(
+        defect(&tree_of_try(|t| (not_a_block(t), Vec::new(), None))),
+        "a `try`'s block is no block"
+    );
+    assert_eq!(
+        defect(&tree_of_try(|t| {
+            let body = block(t);
+            let caught = not_a_block(t);
+            (body, vec![catch_clause("e", Type::Unknown, caught)], None)
+        })),
+        "a `try`'s block is no block"
+    );
+    assert_eq!(
+        defect(&tree_of_try(|t| {
+            let body = block(t);
+            let finally = not_a_block(t);
+            (body, Vec::new(), Some(finally))
+        })),
+        "a `try`'s block is no block"
+    );
+    // The catch variable's type has a shape (an object type's, which the
+    // tree's shapes must hold: round 1) and names no type parameter out of
+    // scope.
+    let object = Type::Object {
+        fields: std::collections::BTreeMap::from([(
+            "q".to_string(),
+            submilli_front_end::ObjectField::required(Type::Boolean),
+        )]),
+        index: None,
+        more_indexes: Vec::new(),
+    };
+    let mut typed_ast = tree_of_try(|t| {
+        let body = block(t);
+        let caught = block(t);
+        (body, vec![catch_clause("e", object.clone(), caught)], None)
+    });
+    assert_eq!(defect(&typed_ast), "a catch variable's type has no shape");
+    let shape = submilli_front_end::Shape::from_type(&object).expect("an object's shape");
+    typed_ast.shapes.push(shape);
+    assert_eq!(defect(&typed_ast), "valid");
+    assert_eq!(
+        defect(&tree_of_try(|t| {
+            let body = block(t);
+            let caught = block(t);
+            let ty = Type::TypeVar("T".to_string());
+            (body, vec![catch_clause("e", ty, caught)], None)
+        })),
+        "a type names a type parameter outside its scope"
     );
 }
 
@@ -2012,11 +2156,8 @@ fn the_top_level_and_the_bodies_are_checked_too() {
         }),
         "a local declaration outside a function"
     );
-    // (INT-052) A `throw` is an unbound method's closure's.
-    assert_eq!(
-        top_level(|value| TypedStmtKind::Throw { value }),
-        "a throw outside a function"
-    );
+    // A `throw` of the top level (INT-056).
+    assert_eq!(top_level(|value| TypedStmtKind::Throw { value }), "valid");
     assert_eq!(top_level(TypedStmtKind::Expr), "valid");
     // A function's body must be a block.
     let mut typed_ast = tree(|_| Vec::new());
@@ -10391,10 +10532,11 @@ fn every_place_a_value_flows_is_one_the_lowering_recognizes_or_unrecognized() {
     // The fail-safe default (D-339): `generic_conversions::flow_place` of
     // each read of a value, named apart (`v0` to `v18`): a place where no
     // function it holds is called through another type, a composite of a
-    // contextual type, a spread argument, a slot, or unrecognized (where
-    // a value that may hold a generic function is refused: a `throw` and
-    // an `export default`, which reach no slot; the lowering refuses both
-    // statements for their syntax today).
+    // contextual type, a spread argument, a slot (a thrown value's is the
+    // catch variable's type, `unknown` under `strict`, INT-056), or
+    // unrecognized (where a value that may hold a generic function is
+    // refused: an `export default`, which reaches no slot; the lowering
+    // refuses the statement for its syntax today).
     use crate::generic_conversions::{FlowPlace, flow_place};
     let parameters: Vec<String> = (0..19).map(|index| format!("v{index}: A")).collect();
     let source = format!(
@@ -10436,7 +10578,7 @@ fn every_place_a_value_flows_is_one_the_lowering_recognizes_or_unrecognized() {
     // (An excess argument is TypeScript's `any`, which no parameter of
     // the callee holds.)
     assert_eq!(place("v14"), ["slot any".to_string()]);
-    assert_eq!(place("v15"), ["Unrecognized(ThrowStatement)".to_string()]);
+    assert_eq!(place("v15"), ["slot unknown".to_string()]);
     // The literals: of a contextual type (`ys`'s), its parts'; of none,
     // a slot or a spread argument; and `export default`'s value.
     let (literals, _, _) = at_nodes(
