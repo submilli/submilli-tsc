@@ -123,7 +123,14 @@ assignment pattern by their syntax, `PatternElement`),
 decides: the key held first, the element it names read as `o[k]` reads
 it; `dispatch`'s chain over the held value; numeric names that are no
 array index, an object literal's missing defaulted property, a kept
-prototype method refused; INT-060, D-382),
+prototype method refused; INT-060, D-382; and, since INT-061, a key that
+may name a member read by the literal its value is, a default of a read by
+index of a value that may be a primitive guarded as its values read it,
+D-390, D-391),
+`pattern_steps` (an array pattern of a value that is no array, tuple or
+string with something between its iterator's steps: the iterator held,
+each element's step a `next()` into an array of the steps' values that the
+elements read by index, the rest's steps a loop; INT-061, D-387),
 `assignment_patterns` (assignment patterns: the value held, each element
 written to its name, property or element, its receiver and key held
 first, or taken apart by a nested pattern; a block as a statement, a

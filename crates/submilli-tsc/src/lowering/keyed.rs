@@ -803,6 +803,32 @@ impl<'l> Lowerer<'l, '_> {
         let Some(ty) = self.key_value_type(key) else {
             return false;
         };
+        self.values_name_elements_only(ty)
+    }
+
+    /// Whether every value of the key type `key_type` (a type parameter's
+    /// by its constraint) names an element, or no property, of an array,
+    /// a tuple or a string ([`Self::key_names_elements_only`] of a type).
+    pub(super) fn key_type_names_elements_only(&mut self, key_type: TypeId) -> bool {
+        let ty = if self
+            .checker
+            .ty(key_type)
+            .flags
+            .intersects(TypeFlags::TYPE_PARAMETER)
+        {
+            let constraint = self.checker.get_base_constraint_of_type(key_type);
+            if constraint.is_nil() {
+                return false;
+            }
+            constraint
+        } else {
+            key_type
+        };
+        self.values_name_elements_only(ty)
+    }
+
+    /// Whether each member of `ty` names an element ([`Self::names_element`]).
+    fn values_name_elements_only(&mut self, ty: TypeId) -> bool {
         let members = match &self.checker.ty(ty).data {
             TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
             _ => vec![ty],
@@ -835,7 +861,7 @@ impl<'l> Lowerer<'l, '_> {
     /// ``), whose other values (`"01"`) name no property of such a value;
     /// and the checker's error type, the placeholder of what an error
     /// covers (INT-026), as `is_number_key` takes it.
-    fn names_element(&mut self, member: TypeId) -> bool {
+    pub(super) fn names_element(&mut self, member: TypeId) -> bool {
         if self.checker.is_error_type(member) {
             return true;
         }

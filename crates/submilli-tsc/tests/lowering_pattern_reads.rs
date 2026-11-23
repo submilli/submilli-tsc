@@ -505,17 +505,15 @@ fn a_method_read_through_a_pattern_is_its_function_where_its_object_holds_it() {
 fn what_of_a_patterns_keys_and_reads_stays_refused_is_refused_with_its_owner() {
     // A key of `never` lowers (no run reaches it); a computed key of no
     // literal type of a union of objects that read elements in two ways
-    // (which `typeof` does not tell apart, INT-024, as `u[i]`), of a string with a
-    // default, or of a union of a string and an array (no test of
-    // presence: `in` of a primitive throws; INT-061); an object
-    // rest beside a computed key of no literal type (INT-061: no object
-    // literal of named fields leaves out a run-time name); a default of a
-    // read through an index signature that the value decides; a read
+    // (which `typeof` does not tell apart, INT-024, as `u[i]`); a read
     // objects take as a method and a field (INT-024); a defaulted element
     // of an object literal by a key of no literal type, which TypeScript
     // reads as `undefined` (row `literal-computed-key`, `Proposed`,
-    // PRF-007). Each one error.
-    let source = "function f(su: string | string[], o: Record<string, number>, n: never, u: number[] | Record<number, number>, s: string, r: { a: number; b: number }, v: Record<string, number> | string, w: number[] | { push: number }, k: string, i: number, ab: \"a\" | \"b\"): number {\n  const { [n]: a } = o;\n  const { [i]: c } = u;\n  const { [i]: d = \"\" } = s;\n  const { [ab]: e, ...rest } = r;\n  const { length = 1 } = v;\n  const { push } = w;\n  const { [i]: lit = 1 } = { a: 1, 1: 2 };\n  const { [i]: us = \"\" } = su;\n  return 0;\n}\nfunction main(): number { return 0; }\n";
+    // PRF-007). Each one error. (A default of a string's element by a
+    // key, an object rest beside a key of literals and a default of a
+    // read through an index signature the value decides lower since
+    // INT-061: `lowering_pattern_rests`.)
+    let source = "function f(o: Record<string, number>, n: never, u: number[] | Record<number, number>, w: number[] | { push: number }, i: number): number {\n  const { [n]: a } = o;\n  const { [i]: c } = u;\n  const { push } = w;\n  const { [i]: lit = 1 } = { a: 1, 1: 2 };\n  return 0;\n}\nfunction main(): number { return 0; }\n";
     assert_eq!(
         located(source),
         [
@@ -523,22 +521,6 @@ fn what_of_a_patterns_keys_and_reads_stays_refused_is_refused_with_its_owner() {
                 "[i]".to_string(),
                 not_lowered(
                     "a computed key of the type `number` in a pattern of a value of the type `number[] | Record<number, number>`"
-                )
-            ),
-            (
-                "[i]".to_string(),
-                not_lowered(
-                    "a default of an element read by a key of the type `number` in a pattern of a value of the type `string`"
-                )
-            ),
-            (
-                "...rest".to_string(),
-                not_lowered("an object rest beside a computed key of the type `\"a\" | \"b\"`")
-            ),
-            (
-                "length = 1".to_string(),
-                not_lowered(
-                    "a default of the read of `length` through an index signature in a pattern of a value of the type `string | Record<string, number>`"
                 )
             ),
             (
@@ -551,12 +533,6 @@ fn what_of_a_patterns_keys_and_reads_stays_refused_is_refused_with_its_owner() {
                 "[i]".to_string(),
                 not_lowered(
                     "a defaulted element by a key of the type `number` of the object literal `{ a: number; 1: number; }`, which TypeScript reads as `undefined`"
-                )
-            ),
-            (
-                "[i]".to_string(),
-                not_lowered(
-                    "a default of an element read by a key of the type `number` in a pattern of a value of the type `string | string[]`"
                 )
             ),
         ]
@@ -713,20 +689,10 @@ fn a_name_every_object_inherits_is_no_literals_missing_property() {
 
 #[test]
 fn a_computed_keys_guards_in_programs_with_errors_and_under_a_directive() {
-    // A key that may name a member of an array (`"length"`), as the
-    // element access decides it (INT-061); a key the checker could not
-    // type beside an object rest is its error alone (review round 1); a
-    // read the pin rejects under a directive is refused by its kind.
-    let source = "function f(xs: number[], k: \"length\" | \"0\"): number {\n  const { [k]: v } = xs;\n  return v;\n}\nfunction main(): number { return 0; }\n";
-    assert_eq!(
-        located(source),
-        [(
-            "[k]".to_string(),
-            not_lowered(
-                "a computed key of the type `\"0\" | \"length\"` that may name a member of a value of the type `number[]` in a pattern"
-            )
-        )]
-    );
+    // A key the checker could not type beside an object rest is its error
+    // alone (review round 1); a read the pin rejects under a directive is
+    // refused by its kind. (A key that may name a member of an array
+    // lowers since INT-061: `lowering_pattern_rests`.)
     let source = "function f(r: { a: number; b: number }): number {\n  const { [nowhere]: v, ...rest } = r;\n  return 0;\n}\nfunction main(): number { return 0; }\n";
     assert_eq!(
         located(source),
@@ -787,34 +753,20 @@ fn a_literals_spread_or_an_inherited_name_by_any_key_is_refused_for_its_row() {
 
 #[test]
 fn the_guards_of_a_read_by_index_decided_by_the_value() {
-    // In `dispatch`'s chain over a union's values (review round 2): a key
-    // that may name a member (INT-061), a default of a numeric name's
-    // element (INT-061), and a numeric name of objects that read elements
-    // in two ways (INT-024). Each one error.
-    for (source, at, construct) in [
-        (
-            "function f(u: string | string[], k: \"length\" | \"0\"): string {\n  const { [k]: v } = u;\n  return `${v}`;\n}\n",
-            "[k]",
-            "a computed key of the type `\"0\" | \"length\"` that may name a member of a value of the type `string | string[]` in a pattern",
-        ),
-        (
-            "function f(w: string | string[]): string {\n  const { \"1\": c = \"z\" } = w;\n  return c;\n}\n",
-            "\"1\": c = \"z\"",
-            "a default of an element read by a key of the type `\"1\"` in a pattern of a value of the type `string | string[]`",
-        ),
-        (
-            "function f(w: string[] | Record<number, string>): string {\n  const { \"1\": c } = w;\n  return `${c}`;\n}\n",
-            "\"1\": c",
-            "the read of `1` in a pattern, of a value of the type `string[] | Record<number, string>`",
-        ),
-    ] {
-        let source = format!("{source}function main(): number {{ return 0; }}\n");
-        assert_eq!(
-            located(&source),
-            [(at.to_string(), not_lowered(construct))],
-            "{source}"
-        );
-    }
+    // In `dispatch`'s chain over a union's values (review round 2): a
+    // numeric name of objects that read elements in two ways (INT-024).
+    // One error. (A key that may name a member and a default of a numeric
+    // name's element lower since INT-061: `lowering_pattern_rests`.)
+    let source = "function f(w: string[] | Record<number, string>): string {\n  const { \"1\": c } = w;\n  return `${c}`;\n}\nfunction main(): number { return 0; }\n";
+    assert_eq!(
+        located(source),
+        [(
+            "\"1\": c".to_string(),
+            not_lowered(
+                "the read of `1` in a pattern, of a value of the type `string[] | Record<number, string>`"
+            )
+        )]
+    );
 }
 #[test]
 fn a_primitive_generic_intersections_value_is_held_as_it_is_in_its_dispatch() {
@@ -835,22 +787,15 @@ fn a_primitive_generic_intersections_value_is_held_as_it_is_in_its_dispatch() {
 #[test]
 fn a_key_the_pin_rejects_under_a_directive_and_a_default_of_a_value_a_string_may_be() {
     // A key of no string's or number's type (TS2538, hidden) is refused
-    // for its type; a defaulted element by a key of a value an object type
-    // a string is a value of (D-234) holds has no test of its presence
-    // (`in` of a primitive throws; INT-061): in either kind of pattern
-    // (round 3).
+    // for its type, in either kind of pattern (round 3).
     let source = "function f(xs: number[], k: boolean, o: { [n: number]: string }, i: number): number {\n  let w = 0;\n  let e = \"\";\n  // @ts-ignore\n  const { [k]: v } = xs;\n  // @ts-ignore\n  ({ [k]: w } = xs);\n  const { [i]: c = \"d\" } = o;\n  ({ [i]: e = \"e\" } = o);\n  return 1;\n}\nfunction main(): number { return 0; }\n";
     let boolean = not_lowered("a computed key of the type `boolean` in a pattern");
-    let default = not_lowered(
-        "a default of an element read by a key of the type `number` in a pattern of a value of the type `{ [n: number]: string; }`",
-    );
+    // (The default lowers since INT-061: `lowering_pattern_rests`.)
     assert_eq!(
         located(source),
         [
             ("[k]".to_string(), boolean.clone()),
-            ("[k]".to_string(), boolean),
-            ("[i]".to_string(), default.clone()),
-            ("[i]".to_string(), default),
+            ("[k]".to_string(), boolean)
         ]
     );
 }

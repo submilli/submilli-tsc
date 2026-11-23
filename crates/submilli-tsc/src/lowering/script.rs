@@ -1236,6 +1236,12 @@ impl Lowerer<'_, '_> {
             return Err(stop);
         }
         for (global, assignment) in globals {
+            // (A pattern's statement of no global, its iteration's step,
+            // is a top-level statement in its place, `pattern_steps`.)
+            let Some(global) = global else {
+                self.typed_ast.top_level_statements.push(assignment);
+                continue;
+            };
             // (A pattern's temporary is a `const`, `patterns`.)
             if global.kind == GlobalKind::Let {
                 self.typed_ast
@@ -1255,7 +1261,7 @@ impl Lowerer<'_, '_> {
         &mut self,
         list: Node,
         kind: GlobalKind,
-        globals: &mut Vec<(TypedGlobal, StmtId)>,
+        globals: &mut Vec<(Option<TypedGlobal>, StmtId)>,
         bound: &mut Vec<(SymbolId, MangledName)>,
     ) -> Step<()> {
         let ast = self.ast;
@@ -1303,7 +1309,7 @@ impl Lowerer<'_, '_> {
         (name, symbol): (Ident, Option<(SymbolId, Node)>),
         (ty, value): (Type, ExprId),
         span: Span,
-        globals: &mut Vec<(TypedGlobal, StmtId)>,
+        globals: &mut Vec<(Option<TypedGlobal>, StmtId)>,
     ) -> Step<MangledName> {
         self.collect_shapes(&ty);
         let mangled = mangle::package_symbol(self.package, &name.name);
@@ -1331,7 +1337,7 @@ impl Lowerer<'_, '_> {
             },
             span,
         )?;
-        globals.push((global, assignment));
+        globals.push((Some(global), assignment));
         if let Some((symbol, _)) = symbol {
             self.bindings
                 .insert(symbol, Binding::Global(mangled.clone(), ty));
@@ -1829,8 +1835,8 @@ impl Lowerer<'_, '_> {
     }
 
     /// The source `source` of an object rest, read by name, which checks
-    /// no field's value (`spread_mask_fields`, empty: one object type's
-    /// value) and leaves out the names `omitted` whatever their values
+    /// no field's value (`spread_mask_fields`, empty: every run-time field
+    /// is copied) and leaves out the names `omitted` whatever their values
     /// (`spread_omitted_fields`), as upstream's `object_rest` records it.
     pub(super) fn keep_object_rest_source(&mut self, source: ExprId, omitted: BTreeSet<String>) {
         self.typed_ast

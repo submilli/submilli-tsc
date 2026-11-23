@@ -315,8 +315,12 @@ impl Lowerer<'_, '_> {
                 });
                 match destructured {
                     Ok(()) => {
+                        // (An iterator's step, `pattern_steps`, initializes
+                        // nothing.)
                         for statement in &statements {
-                            self.keep_parameter_initialization(*statement);
+                            if self.declares_local(*statement)? {
+                                self.keep_parameter_initialization(*statement);
+                            }
                         }
                         prologue.extend(statements);
                     }
@@ -343,6 +347,23 @@ impl Lowerer<'_, '_> {
             }
         }
         Ok(prologue)
+    }
+
+    /// Whether `statement` declares a local (a `let` or a `const`).
+    fn declares_local(&self, statement: StmtId) -> Step<bool> {
+        let kind = &self
+            .typed_ast
+            .try_stmt(statement)
+            .map_err(|error| {
+                Stop::Failed(error.into_compiler_failure(
+                    submilli_front_end::compiler_error::CompilerStage::Infer,
+                ))
+            })?
+            .kind;
+        Ok(matches!(
+            kind,
+            TypedStmtKind::Let { .. } | TypedStmtKind::Const { .. }
+        ))
     }
 
     /// The statements of the pattern `pattern` of `param`, initialized, in

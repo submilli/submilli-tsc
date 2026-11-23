@@ -37,6 +37,15 @@
 //! provisional one too, as a provisional pass records what is under
 //! it.)
 //!
+//! Once the program's check is over ([`Checker::settle_typed_facts`],
+//! D-392), a question asked after it (the lowering's, the rules') may
+//! check an expression again, from outside its parent's check, and get
+//! another answer than the check's (a pattern's default checked again for
+//! the pattern's implied type reads a binding of the pattern as circular,
+//! I-290): such a check, from outside its parent's, of a node with any
+//! record records nothing, and nothing under it, so the table keeps the
+//! program's check; one of a node no check recorded records as before.
+//!
 //! The property is audited in tests ([`TypedFacts::mixed_record`], with the
 //! crate's `test-support`): each record keeps the types its check got
 //! from the node's operands, and the lowering fails where one is not the
@@ -119,6 +128,12 @@ pub struct TypedFacts {
     /// The expression whose check, when it comes, is pinned
     /// ([`Checker::pinning`]).
     to_pin: Option<Node>,
+    // SUBMILLI INTERVENTION (D-392): whether the program's check is over
+    // (`Checker::settle_typed_facts`); Go: checker.go:checkExpressionEx
+    /// Whether the check of the program is over: a check a question after
+    /// it runs (the lowering's, the rules') records only what nothing
+    /// recorded, and replaces no record of the program's check.
+    check_over: bool,
     // SUBMILLI INTERVENTION (D-238): the walk record, test-support only:
     // how the flow walk of each reference started, for the detector of
     // the loop cause (INT-027); nothing reads it in the checker; Go:
@@ -235,6 +250,7 @@ impl TypedFacts {
             frames: Vec::new(),
             pending: Vec::new(),
             to_pin: None,
+            check_over: false,
             #[cfg(any(test, feature = "test-support"))]
             walks: FxHashMap::default(),
         }
@@ -269,8 +285,13 @@ impl TypedFacts {
             Some(parent) => parent.discarded || standing == Some(Standing::Pinned),
             // A check from outside its parent's: of a node whose record
             // is held or pinned it records nothing, unless it is the
-            // check to pin.
-            None => !pinned && matches!(standing, Some(Standing::Held | Standing::Pinned)),
+            // check to pin; nor, once the program's check is over, of a
+            // node with any record (D-392).
+            None => {
+                !pinned
+                    && (matches!(standing, Some(Standing::Held | Standing::Pinned))
+                        || (self.check_over && standing.is_some()))
+            }
         };
         let under_parent = parent.is_some();
         if !under_parent && !discarded {
@@ -720,6 +741,19 @@ impl Checker<'_> {
         }
     }
 
+    // SUBMILLI INTERVENTION (D-392): new; called once the program's check
+    // is over, before the questions after it; Go: checker.go:checkExpressionEx
+    /// The check of the program is over: a question asked after it (the
+    /// lowering's, the rules' after the check) may check an expression
+    /// again (`getTypeForBindingElementParent` checks a pattern's
+    /// defaults again for the pattern's implied type, with a binding read
+    /// circular there, I-290), and such a check records only nodes no
+    /// check recorded, so the table keeps the program's check. In `pin`
+    /// mode nothing is recorded anyway.
+    pub fn settle_typed_facts(&mut self) {
+        self.typed_facts.check_over = true;
+    }
+
     /// Starts a question the lowering asks after the check (a member's
     /// type in an instantiation, a relation between two types): the count
     /// of instantiations starts again, as the check starts it again at
@@ -910,6 +944,34 @@ mod tests {
         assert_eq!(table.len(), 3);
         assert_eq!(recorded_type(&table, OPERAND), Some(TypeId(9_999)));
         assert_eq!(recorded_type(&table, UNDER_OPERAND), Some(TypeId(9_999)));
+    }
+
+    #[test]
+    fn once_the_check_is_over_a_check_again_keeps_the_checks_records() {
+        // Before: an outermost check of a node recorded again replaces
+        // its record (the pin checks a statement's root again after its
+        // flow is known).
+        let mut table = TypedFacts::new(true);
+        check(&mut table, PARENT, STATEMENT, 100, |table| {
+            check(table, OPERAND, PARENT, 1, |_| {});
+        });
+        check(&mut table, PARENT, STATEMENT, 101, |table| {
+            check(table, OPERAND, PARENT, 2, |_| {});
+        });
+        assert_eq!(recorded_type(&table, PARENT), Some(TypeId(101)));
+        assert_eq!(recorded_type(&table, OPERAND), Some(TypeId(2)));
+        // After (D-392): a question's check of it records nothing, and
+        // nothing under it; a node no check recorded is recorded.
+        table.check_over = true;
+        check(&mut table, PARENT, STATEMENT, 102, |table| {
+            check(table, OPERAND, PARENT, 3, |_| {});
+            assert_eq!(waiting(table), 0);
+        });
+        check(&mut table, OTHER, STATEMENT, 200, |_| {});
+        assert!(table.is_settled());
+        assert_eq!(recorded_type(&table, PARENT), Some(TypeId(101)));
+        assert_eq!(recorded_type(&table, OPERAND), Some(TypeId(2)));
+        assert_eq!(recorded_type(&table, OTHER), Some(TypeId(200)));
     }
 
     #[test]

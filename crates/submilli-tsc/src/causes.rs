@@ -235,6 +235,8 @@ fn detect_here(source: &str, request: &ScriptRequest<'_>) -> Result<Detected, Co
         // TypeScript's errors and the Submilli checks', as `TscFrontEnd`
         // reports them before it lowers (`front_end::check`).
         let mut reported = files.project_all(diagnostics)?;
+        // (The check is over, as `front_end::check` settles it: D-392.)
+        pool.checker().settle_typed_facts();
         reported.extend(crate::front_end::submilli_checks(
             program,
             pool,

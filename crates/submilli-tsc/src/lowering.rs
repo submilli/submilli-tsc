@@ -111,6 +111,8 @@ mod narrowing;
 mod operators;
 mod parameters;
 mod pattern_reads;
+mod pattern_rests;
+mod pattern_steps;
 mod patterns;
 mod receivers;
 mod refused;

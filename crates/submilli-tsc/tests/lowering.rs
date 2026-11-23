@@ -787,7 +787,7 @@ fn every_expression_has_the_type_the_checker_gave_it() {
 /// One program per refusal guard, each of which type checks: the source,
 /// the refused construct's text and its phrase (an empty needle: the
 /// program lowers).
-const GUARDS: [(&str, &str, &str); 60] = [
+const GUARDS: [(&str, &str, &str); 61] = [
     // An inferred return type of a generic function type, or that holds
     // one inside it, lowers (INT-038, INT-049).
     (
@@ -910,8 +910,9 @@ const GUARDS: [(&str, &str, &str); 60] = [
         "a `VariableStatement`",
     ),
     // A `let` without an initializer lowers (INT-022), and a pattern
-    // (INT-057), a computed key in it too (INT-060), but a default in an
-    // array pattern of a `Set` (INT-061).
+    // (INT-057), a computed key in it too (INT-060), a default in an array
+    // pattern of a `Set` and an object rest beside a computed key of no
+    // literal type (INT-061), but a computed key's assertion (INT-023).
     (
         "function f(): number {\n  let x: number;\n  x = 1;\n  return x;\n}\n",
         "",
@@ -929,8 +930,13 @@ const GUARDS: [(&str, &str, &str); 60] = [
     ),
     (
         "function f(s: Set<number>): number {\n  const [x = 1] = s;\n  return x;\n}\n",
-        "[x = 1]",
-        "a default in an array pattern of a value of the type `Set<number>`",
+        "",
+        "",
+    ),
+    (
+        "function f(o: { a: number; [n: number]: number }, k: number): number {\n  const { [k as number]: x, ...r } = o;\n  return x;\n}\n",
+        "k as number",
+        "an `AsExpression`",
     ),
     (
         "export function f(): number {\n  return 1;\n}\n",
@@ -1185,14 +1191,10 @@ fn a_refused_destructuring_is_the_one_error_of_its_names_reads() {
 
 #[test]
 fn a_call_or_copy_of_a_refused_declaration_is_no_new_error() {
-    let source = "function g([n = 1]: Set<number>): number {\n  return 1;\n}\nfunction main(): number {\n  return g(new Set([1]));\n}\n";
+    let source = "function g(k: number, { [k as number]: n, ...r }: { a: number; [n: number]: number }): number {\n  return 1;\n}\nfunction main(): number {\n  return g(0, { a: 1 });\n}\n";
     assert_eq!(
         refused(source),
-        [not_lowered(
-            source,
-            "[n = 1]",
-            "a default in an array pattern of a value of the type `Set<number>`"
-        )]
+        [not_lowered(source, "k as number", "an `AsExpression`")]
     );
     let source = "const a = [1] as number[];\nconst b = a;\nfunction main(): number {\n  const c = a;\n  return 1;\n}\n";
     assert_eq!(

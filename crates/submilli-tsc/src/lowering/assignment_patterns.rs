@@ -13,12 +13,14 @@
 //! - each element, in order, reads its property or its element of the held
 //!   value as a binding pattern's element does (`patterns`' reads, one
 //!   group of `dispatch`'s groups, a computed key and a read the value
-//!   decides `pattern_reads`'; what those refuse is INT-061's and its
-//!   recorded owners'), a default
-//!   where the read is `undefined`;
+//!   decides `pattern_reads`', an array pattern of another iterable a
+//!   step at a time where something runs between its steps
+//!   `pattern_steps`'; what those refuse is their recorded owners'), a
+//!   default where the read is `undefined`;
 //! - a target that is a property or an element has its receiver and key
 //!   held before the read (`member_writes`' operands: JavaScript evaluates
-//!   the target's reference before it takes the element), and is written
+//!   the target's reference before it takes the element, and before its
+//!   iterator's step, `pattern_steps`), and is written
 //!   as `=` writes it (`elements`' route, on the held operands);
 //! - a name is written (`AssignLocal`, `AssignGlobal`) at its declared
 //!   type, the value TypeScript's type of what the element writes: the
@@ -259,7 +261,10 @@ impl Lowerer<'_, '_> {
         let Declared::Locals { statements, .. } = into else {
             return Err(self.refuse_kind(target));
         };
-        self.hold_operands(target, statements)?;
+        // (Held already where they run before an iterator's step.)
+        if !element.operands_held {
+            self.hold_operands(target, statements)?;
+        }
         // The target's record: the type a write of it is checked against.
         let Some(declared) = self.recorded_checker_type(target) else {
             return Err(self.refuse_kind(target));

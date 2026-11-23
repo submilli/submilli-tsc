@@ -2998,8 +2998,10 @@ impl<'t> Validator<'t> {
             initialized?;
             // A pattern's parameter (`patterns`, INT-057): the statements
             // that take its value apart, each a declaration of the
-            // prologue's scope (a name, or a temporary), up to the next
-            // parameter's initialization.
+            // prologue's scope (a name, or a temporary), or an iterator's
+            // step, a block or the rest's loop, which initializes nothing
+            // (`pattern_steps`, INT-061), up to the next parameter's
+            // initialization.
             if super::patterns::is_pattern_temporary(&param.name.name) {
                 while let Some(next) = prologue.next_if(|next| {
                     self.typed_ast.try_stmt(*next).is_ok_and(|statement| {
@@ -3007,14 +3009,24 @@ impl<'t> Validator<'t> {
                             statement.kind,
                             TypedStmtKind::Let { .. } | TypedStmtKind::Const { .. }
                         )
-                    })
+                    }) || self.is_step(*next)
                 }) {
-                    if !self.typed_ast.parameter_initializations.contains(&next) {
-                        return Err(invalid(
-                            "a parameter prologue's statement is no initialization",
-                        ));
+                    let declares = self.typed_ast.try_stmt(next).is_ok_and(|statement| {
+                        matches!(
+                            statement.kind,
+                            TypedStmtKind::Let { .. } | TypedStmtKind::Const { .. }
+                        )
+                    });
+                    if self.typed_ast.parameter_initializations.contains(&next) != declares {
+                        return Err(invalid(if declares {
+                            "a parameter prologue's statement is no initialization"
+                        } else {
+                            "a parameter prologue's step is an initialization"
+                        }));
                     }
-                    self.prologue_statements.insert(next);
+                    if declares {
+                        self.prologue_statements.insert(next);
+                    }
                     self.statement(next, Some(id))?;
                 }
             }
@@ -3026,6 +3038,92 @@ impl<'t> Validator<'t> {
         }
         body.iter()
             .try_for_each(|child| self.statement(*child, Some(id)))
+    }
+
+    /// Whether `statement` is a statement of a pattern's own that writes
+    /// nothing of the program's, a dictionary rest's copy (a `for…of` of a
+    /// pattern's temporary, `pattern_rests`) or an iterator's step of an
+    /// array pattern (`pattern_steps`): a block, or the rest's `while`, of the step's
+    /// result held in a pattern's temporary and its test, an `if` whose
+    /// `else` holds one statement (the `push`) and whose `then` is empty
+    /// (or, of the rest's loop, holds its `break`). (Its parts are walked
+    /// as any statement's; this is its shape.)
+    fn is_step(&self, statement: StmtId) -> bool {
+        let kind = |id: StmtId| {
+            self.typed_ast
+                .try_stmt(id)
+                .ok()
+                .map(|statement| &statement.kind)
+        };
+        let block_of = |id: StmtId, stop: bool| {
+            let Some(TypedStmtKind::Block(statements)) = kind(id) else {
+                return false;
+            };
+            let [result, test] = statements.as_slice() else {
+                return false;
+            };
+            let holds = matches!(
+                kind(*result),
+                Some(TypedStmtKind::Const { name, .. })
+                    if super::patterns::is_pattern_temporary(&name.name)
+            );
+            let Some(TypedStmtKind::If {
+                then_block,
+                else_block: Some(else_block),
+                ..
+            }) = kind(*test)
+            else {
+                return false;
+            };
+            let then_ok = match kind(*then_block) {
+                Some(TypedStmtKind::Block(inner)) if stop => {
+                    matches!(inner.as_slice(), [only] if matches!(kind(*only), Some(TypedStmtKind::Break)))
+                }
+                Some(TypedStmtKind::Block(inner)) => inner.is_empty(),
+                _ => false,
+            };
+            let pushes = matches!(
+                kind(*else_block),
+                Some(TypedStmtKind::Block(inner))
+                    if matches!(inner.as_slice(), [only] if matches!(kind(*only), Some(TypedStmtKind::Expr(_))))
+            );
+            holds && then_ok && pushes
+        };
+        match kind(statement) {
+            Some(TypedStmtKind::Block(_)) => block_of(statement, false),
+            Some(TypedStmtKind::While { body, .. }) => block_of(*body, true),
+            // A rest's copy (`pattern_rests`): a loop of a pattern's
+            // temporary whose block skips the names left out, `if (…) {
+            // continue }` each, and ends with the copy's store; its
+            // `continue`s are its own, and no other jump leaves it.
+            Some(TypedStmtKind::ForOf { name, body, .. }) => {
+                let Some(TypedStmtKind::Block(statements)) = kind(*body) else {
+                    return false;
+                };
+                let Some((store, skips)) = statements.split_last() else {
+                    return false;
+                };
+                let skips_only = skips.iter().all(|skip| {
+                    let Some(TypedStmtKind::If {
+                        then_block,
+                        else_block: None,
+                        ..
+                    }) = kind(*skip)
+                    else {
+                        return false;
+                    };
+                    matches!(
+                        kind(*then_block),
+                        Some(TypedStmtKind::Block(inner))
+                            if matches!(inner.as_slice(), [only] if matches!(kind(*only), Some(TypedStmtKind::Continue)))
+                    )
+                });
+                super::patterns::is_pattern_temporary(&name.name)
+                    && skips_only
+                    && matches!(kind(*store), Some(TypedStmtKind::AssignIndex { .. }))
+            }
+            _ => false,
+        }
     }
 
     /// The parameter initialization `statement` of the prologue of the
@@ -3679,8 +3777,10 @@ impl<'t> Validator<'t> {
                 };
                 // Its statements hold and write (a temporary, a name's, a
                 // property's or an element's write, a write by a key's
-                // name, `keyed`, whose branches' blocks write too): no jump
-                // leaves the value. A work list.
+                // name, `keyed`, whose branches' blocks write too), and
+                // take an iterator's steps (`pattern_steps`, INT-061, whose
+                // `break` ends the rest's own loop): no jump leaves the
+                // value. A work list.
                 let mut pending: Vec<(StmtId, StmtId)> =
                     writes.iter().map(|write| (*write, *stmt)).collect();
                 while let Some((write, parent)) = pending.pop() {
@@ -3688,6 +3788,9 @@ impl<'t> Validator<'t> {
                     // holds: the walk ends.)
                     if write.0 >= parent.0 {
                         return Err(invalid("a statement does not come before its parent"));
+                    }
+                    if self.is_step(write) {
+                        continue;
                     }
                     match &self.typed_ast.try_stmt(write).map_err(arena)?.kind {
                         TypedStmtKind::Const { .. }

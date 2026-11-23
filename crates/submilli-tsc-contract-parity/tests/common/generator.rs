@@ -1441,14 +1441,18 @@ impl Script {
     /// reads its value decides (INT-060): a computed key of a record (with
     /// a default where it finds nothing, in an assignment pattern too), a
     /// read of a union with a primitive, a defaulted property an object
-    /// literal lacks. Each read of a value of the script's, as a string.
+    /// literal lacks. A pattern's iteration and rests (INT-061): a default
+    /// between a `Set`'s steps that adds to it, a rest of a tuple with an
+    /// optional element and an object rest of a union, a rest beside a key
+    /// of literals and a default of a string's element by a key. Each read
+    /// of a value of the script's, as a string.
     fn pattern_(&mut self, indent: &str) -> String {
         let n = self.constants;
         self.constants += 1;
         let inner = format!("{indent}  ");
         let a = self.value(1);
         let b = self.value(1);
-        match self.rng.below(14) {
+        match self.rng.below(17) {
             0 => {
                 let q = if self.rng.chance(50) {
                     format!(", q: String({b})")
@@ -1509,8 +1513,17 @@ impl Script {
             12 => format!(
                 "{indent}const {{ p: p{n} = String({a}) }} = {{}};\n{indent}let q{n} = \"\";\n{indent}({{ q: q{n} = String({b}) }} = {{}});\n{indent}acc = acc.concat(p{n}, q{n}, \",\");\n"
             ),
-            _ => format!(
+            13 => format!(
                 "{indent}let u{n} = \"\";\n{indent}const w{n} = ([u{n}, , u{n} = \"z\"] = [String({a}), String({b})]);\n{indent}acc = acc.concat(u{n}, w{n}[1], String(w{n}.length), \",\");\n"
+            ),
+            14 => format!(
+                "{indent}const s{n} = new Set<string | undefined>([String({a}).length > 1 ? undefined : String({a})]);\n{indent}const [x{n} = (s{n}.add(String({b})), \"z\"), y{n} = \"y\", ...r{n}] = s{n};\n{indent}let t{n}: string | undefined = \"\";\n{indent}[t{n} = \"t\"] = s{n};\n{indent}acc = acc.concat(x{n}, y{n}, String(r{n}.length), String(t{n}), \",\");\n"
+            ),
+            15 => format!(
+                "{indent}const t{n}: [string, string?] = String({a}).length > 1 ? [String({a})] : [String({a}), String({b})];\n{indent}const [h{n}, ...r{n}] = t{n};\n{indent}const u{n}: {{ p: string; q: string }} | {{ p: string; r: number }} = String({b}).length > 1 ? {{ p: String({a}), q: String({b}) }} : {{ p: String({b}), r: 1 }};\n{indent}const {{ p: p{n}, ...o{n} }} = u{n};\n{indent}acc = acc.concat(h{n}, String(r{n}.length), p{n}, JSON.stringify(o{n}), \",\");\n"
+            ),
+            _ => format!(
+                "{indent}const k{n}: \"p\" | \"q\" = String({a}).length > 1 ? \"p\" : \"q\";\n{indent}const {{ [k{n}]: v{n}, ...o{n} }} = {{ p: String({a}), q: String({b}) }};\n{indent}const i{n} = String({b}).length;\n{indent}const {{ [i{n} - 1]: c{n} = \"z\", [i{n}]: d{n} = \"d\" }} = String({a});\n{indent}acc = acc.concat(v{n}, JSON.stringify(o{n}), c{n}, d{n}, \",\");\n"
             ),
         }
     }

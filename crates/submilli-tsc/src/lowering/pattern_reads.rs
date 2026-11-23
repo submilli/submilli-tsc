@@ -31,6 +31,17 @@
 //! - **A method read off a value's prototype** (`const { includes } =
 //!   xs`) keeps JavaScript's unbound method, refused as its plain read
 //!   is where its value is kept (INT-054, D-353).
+//! - **A defaulted read by index of a value that may be a primitive**
+//!   (`in` of a primitive throws) or whose values read elements in more
+//!   than one way or through a bound (INT-061, D-390) is tested as each
+//!   value reads it: a string's, an array's or a tuple's element only at
+//!   an array index, `Number.isInteger(i) && 0 <= i ? v.at(i) :
+//!   undefined`; an object's by `in` of the held value in the objects'
+//!   branch; and so a read through an index signature that the value
+//!   decides.
+//! - **A key that may name a member** of a value read by index
+//!   (`"length" | "0"`, INT-061, D-391) picks the read by its value, as
+//!   `xs[k]` reads it (`keyed`, D-270): `patterns`' `literal_chain`.
 
 use submilli_front_end::typed_ast::{Intrinsic, TypedExprKind};
 use submilli_front_end::{BinOp, ExprId, Ident, Type};
@@ -69,8 +80,8 @@ enum LiteralMiss {
 pub(super) enum ComputedKey {
     /// The name of the property it reads, read as a key written so is.
     Named(String),
-    /// The read of the element it names.
-    Read(Read),
+    /// The read of the element it names, and the key held.
+    Read { read: Read, key: Held },
 }
 
 impl<'l> Lowerer<'l, '_> {
@@ -116,7 +127,10 @@ impl<'l> Lowerer<'l, '_> {
         let key_node = key;
         let key = PatternKey::Held(&held_key, expression);
         let read = self.computed_read(key_node, held, key, key_type, defaulted)?;
-        Ok(ComputedKey::Read(read))
+        Ok(ComputedKey::Read {
+            read,
+            key: held_key,
+        })
     }
 
     /// Whether a value of the key type `key_type` is a string or a number:
@@ -211,6 +225,26 @@ impl<'l> Lowerer<'l, '_> {
                 ),
             ));
         }
+        if !self.is_generic_element_type(held.checked)
+            && let Some(read) = self.member_key_read(at, held, key, key_type, defaulted)?
+        {
+            return Ok(read);
+        }
+        self.keyed_element_read(at, held, key, key_type, defaulted)
+    }
+
+    /// The read of the element the held key `key` (of the checker's type
+    /// `key_type`, no literal's, or literals that name elements only)
+    /// names of `held`, for the computed key `at`, its parts below the
+    /// current level (see the module documentation).
+    fn keyed_element_read(
+        &mut self,
+        at: Node,
+        held: &Held,
+        key: PatternKey<'_>,
+        key_type: TypeId,
+        defaulted: bool,
+    ) -> Step<Read> {
         let flags = if defaulted {
             AccessFlags::EXPRESSION_POSITION | AccessFlags::ALLOW_MISSING
         } else {
@@ -247,10 +281,17 @@ impl<'l> Lowerer<'l, '_> {
             if let Some(groups) = self.element_groups_of(at, values)?
                 && !groups.is_empty()
             {
-                // (Its test of presence would be inside each branch, and
-                // `in` of a primitive throws: INT-061, D-383.)
+                // (Its test of presence is inside each branch: `in` of a
+                // primitive throws, D-390.)
                 if defaulted && !ty.holds_undefined() {
-                    return Err(self.refuse_default_by_key(at, key_type, held));
+                    return self.guarded_read_by_index(
+                        at,
+                        held,
+                        key,
+                        key_type,
+                        Some(groups),
+                        checked,
+                    );
                 }
                 return self.computed_read_by_value(at, held, key, key_type, groups, (ty, checked));
             }
@@ -275,15 +316,23 @@ impl<'l> Lowerer<'l, '_> {
         let may_miss = defaulted && !ty.holds_undefined();
         // (`in` of a primitive throws: an element by a key with a default of
         // a value that may be a primitive, a string or one an object type
-        // holds (D-234), has no test of its presence.)
-        if may_miss
-            && (string
-                || self
-                    .values_of(held.checked)
-                    .iter()
-                    .any(|(_, tag)| *tag != Tag::Object))
-        {
-            return Err(self.refuse_default_by_key(at, key_type, held));
+        // holds (D-234), is tested as its values read it, D-390.)
+        // (A `Uint8Array`'s element too: its `in` is row `in-typed-array`,
+        // and `at` finds its element as JavaScript does.)
+        if may_miss && (string || matches!(held.ty.peel(), Type::Uint8Array)) {
+            return self.guarded_read_by_index(at, held, key, key_type, None, checked);
+        }
+        if may_miss {
+            let values = self.values_of(held.checked);
+            if values.iter().any(|(_, tag)| *tag != Tag::Object) {
+                let Some(groups) = self
+                    .element_groups_of(at, values)?
+                    .filter(|groups| !groups.is_empty())
+                else {
+                    return Err(self.refuse_default_by_key(at, key_type, held));
+                };
+                return self.guarded_read_by_index(at, held, key, key_type, Some(groups), checked);
+            }
         }
         let levels = if may_miss { 3 } else { 2 };
         let (receiver, index) = self.below(at, levels, |lowerer| {
@@ -355,9 +404,260 @@ impl<'l> Lowerer<'l, '_> {
         Ok(Read { kind, ty, checked })
     }
 
+    /// The defaulted element the key `key` (of the type `key_type`) names
+    /// of `held`, whose read TypeScript types `checked` (no `undefined`),
+    /// for the key `at`, read where it is present and else `undefined`,
+    /// as JavaScript reads it, its parts below the current level (D-390):
+    /// of a string (`groups` `None`), or in each branch of `dispatch`'s
+    /// chain over the values' `groups`: of a value read by index (a
+    /// string, an array, a tuple), the element at an array index, `at` of
+    /// it ([`Self::element_at`]); of objects, `ToString(k) in #p ? v[…] :
+    /// undefined`, the test of the held value, an object there.
+    fn guarded_read_by_index(
+        &mut self,
+        at: Node,
+        held: &Held,
+        key: PatternKey<'_>,
+        key_type: TypeId,
+        groups: Option<Vec<Group<'l>>>,
+        checked: TypeId,
+    ) -> Step<Read> {
+        let undefined = self.checker.undefined_type;
+        let checked = self.checker.get_union_type(&[checked, undefined]);
+        let ty = self.lower_type_at(checked, at)?;
+        let Some(groups) = groups else {
+            // (The read's node is a level below, its parts below it.)
+            let kind = self.below(at, 1, |lowerer| {
+                let mut receiver = |lowerer: &mut Self| lowerer.read_pattern_value(at, held);
+                lowerer.element_at(at, &held.ty, &mut receiver, key, ty.clone())
+            })?;
+            return Ok(Read { kind, ty, checked });
+        };
+        let site = Site {
+            node: at,
+            left: at,
+            arguments: Vec::new(),
+            used: Use::Read,
+            ty: ty.clone(),
+            callee: None,
+            held: Some(held.clone()),
+        };
+        let (kind, ty) = self.below(at, 1, |lowerer| {
+            lowerer.dispatch(&site, &groups, &mut |lowerer, group, viewed| {
+                // A defence: a read's branch has its view, and an element's
+                // group reads by the key.
+                let (Some(viewed), Reading::Indexed(indexing)) = (viewed, group.reading) else {
+                    return Err(lowerer.refuse_kind(at));
+                };
+                let group_ty = lowerer.checker.get_union_type(&group.types);
+                let element = lowerer.checker.get_indexed_access_type_or_undefined(
+                    group_ty,
+                    key_type,
+                    AccessFlags::EXPRESSION_POSITION | AccessFlags::ALLOW_MISSING,
+                    Node::NIL,
+                    None,
+                );
+                if element.is_nil() {
+                    return Err(lowerer.refuse_kind(at));
+                }
+                let element = lowerer.checker.get_union_type(&[element, undefined]);
+                let element_ty = lowerer.lower_type_at(element, at)?;
+                // (The view sits a level deeper than the branch's own read
+                // would put it: under the test's `Ternary`.)
+                lowerer.sink(at, 2, 1)?;
+                let kind = match indexing {
+                    Indexing::ByElement => {
+                        let viewed_ty = lowerer.expression_type(viewed)?;
+                        let mut once = Some(viewed);
+                        let mut receiver =
+                            |lowerer: &mut Self| once.take().ok_or_else(|| lowerer.refuse_kind(at));
+                        lowerer.element_at(
+                            at,
+                            &viewed_ty,
+                            &mut receiver,
+                            key,
+                            element_ty.clone(),
+                        )?
+                    }
+                    Indexing::ByName => {
+                        let index = lowerer
+                            .below(at, 1, |lowerer| lowerer.computed_index(at, key, indexing))?;
+                        let access = TypedExprKind::IndexAccess {
+                            receiver: viewed,
+                            index,
+                        };
+                        lowerer
+                            .guarded_by_in(
+                                at,
+                                held,
+                                &mut |lowerer| lowerer.key_name(at, key),
+                                access,
+                                (element_ty.clone(), element),
+                            )?
+                            .kind
+                    }
+                };
+                Ok((kind, element_ty))
+            })
+        })?;
+        Ok(Read { kind, ty, checked })
+    }
+
+    /// The element the key `key` names of a value read by index (a string,
+    /// an array, a tuple) of the contract type `value_ty`, whose read
+    /// `receiver` pushes a level below the current one, unpushed, of the
+    /// type `ty` (with `undefined`): JavaScript finds an element only at an
+    /// array index below the length, which `at(i)` reads there and is
+    /// `undefined` past the end: a numeric name of an array index, `v.at(n)`;
+    /// any other numeric name, no element; a held key, `Number.isInteger(i)
+    /// && 0 <= i ? v.at(i) : undefined` (`at` counts a negative index from
+    /// the end, and truncates a fraction).
+    fn element_at(
+        &mut self,
+        at: Node,
+        value_ty: &Type,
+        receiver: &mut dyn FnMut(&mut Self) -> Step<ExprId>,
+        key: PatternKey<'_>,
+        ty: Type,
+    ) -> Step<TypedExprKind> {
+        let span = self.span(at)?;
+        let owner = if value_ty.is_string_shaped() {
+            "String"
+        } else if matches!(value_ty.peel(), Type::Uint8Array) {
+            "Uint8Array"
+        } else {
+            "Array"
+        };
+        let method = self.prelude_method(at, owner, "at", "a pattern's defaulted read by index")?;
+        if let PatternKey::Numeric(name, number) = key {
+            if super::elements::array_index(name).is_none() {
+                return Ok(TypedExprKind::Undefined);
+            }
+            let (receiver, index) = self.below(at, 1, |lowerer| {
+                let receiver = receiver(lowerer)?;
+                let index = lowerer.push_expr(TypedExprKind::Number(number), span, Type::Number)?;
+                Ok((receiver, index))
+            })?;
+            return self.call_at(at, &method, receiver, index, ty);
+        }
+        let cond = self.below(at, 1, |lowerer| {
+            let (integer, non_negative) = lowerer.below(at, 1, |lowerer| {
+                let integer = lowerer.is_integer_call(at, key)?;
+                let integer = lowerer.push_expr(integer, span, Type::Boolean)?;
+                let (zero, index) = lowerer.below(at, 1, |lowerer| {
+                    let zero = lowerer.push_expr(TypedExprKind::Number(0.0), span, Type::Number)?;
+                    let index = lowerer.computed_index(at, key, Indexing::ByElement)?;
+                    Ok((zero, index))
+                })?;
+                let non_negative = lowerer.push_expr(
+                    TypedExprKind::Binary {
+                        op: BinOp::Le,
+                        lhs: zero,
+                        rhs: index,
+                    },
+                    span,
+                    Type::Boolean,
+                )?;
+                Ok((integer, non_negative))
+            })?;
+            lowerer.push_expr(
+                TypedExprKind::Binary {
+                    op: BinOp::And,
+                    lhs: integer,
+                    rhs: non_negative,
+                },
+                span,
+                Type::Boolean,
+            )
+        })?;
+        let (then_, else_) = self.below(at, 1, |lowerer| {
+            let (receiver, index) = lowerer.below(at, 1, |lowerer| {
+                let receiver = receiver(lowerer)?;
+                let index = lowerer.computed_index(at, key, Indexing::ByElement)?;
+                Ok((receiver, index))
+            })?;
+            let call = lowerer.call_at(at, &method, receiver, index, ty.clone())?;
+            let then_ = lowerer.push_expr(call, span, ty.clone())?;
+            let else_ = lowerer.push_expr(TypedExprKind::Undefined, span, Type::Undefined)?;
+            Ok((then_, else_))
+        })?;
+        Ok(TypedExprKind::Ternary { cond, then_, else_ })
+    }
+
+    /// `receiver.at(index)` of the prelude's `method`, unpushed, of the
+    /// type `ty`.
+    fn call_at(
+        &mut self,
+        at: Node,
+        method: &super::calls::Method<'l>,
+        receiver: ExprId,
+        index: ExprId,
+        ty: Type,
+    ) -> Step<TypedExprKind> {
+        let facts = self.parameter_facts(&method.sig.params);
+        self.method_call(
+            at,
+            method,
+            None,
+            receiver,
+            vec![index],
+            &facts,
+            (Vec::new(), ty),
+        )
+    }
+
+    /// `Number.isInteger(i)` of the key `key`'s index, unpushed, its parts
+    /// a level below the current one: the prelude's `NumberConstructor`'s,
+    /// called on the global scope's `Number`.
+    fn is_integer_call(&mut self, at: Node, key: PatternKey<'_>) -> Step<TypedExprKind> {
+        let span = self.span(at)?;
+        let method = self.prelude_method(
+            at,
+            "NumberConstructor",
+            "isInteger",
+            "a pattern's defaulted read by index",
+        )?;
+        let Some(number) = self.library.prelude_value("Number") else {
+            return Err(self.refuse_syntax(
+                at,
+                "a pattern's defaulted read by index with no `Number` in the global scope",
+            ));
+        };
+        let submilli_front_end::ValueKind::Const { ty: number_ty, .. } = &number.kind else {
+            return Err(self.refuse_kind(at));
+        };
+        let (receiver, index) = self.below(at, 1, |lowerer| {
+            let receiver = lowerer.push_expr(
+                TypedExprKind::GlobalRef {
+                    mangled: number.mangled_name.clone(),
+                    name: Ident {
+                        name: "Number".into(),
+                        span,
+                    },
+                },
+                span,
+                number_ty.clone(),
+            )?;
+            let index = lowerer.computed_index(at, key, Indexing::ByElement)?;
+            Ok((receiver, index))
+        })?;
+        self.externals.values.insert(number.mangled_name.clone());
+        let facts = self.parameter_facts(&method.sig.params);
+        self.method_call(
+            at,
+            &method,
+            None,
+            receiver,
+            vec![index],
+            &facts,
+            (Vec::new(), Type::Boolean),
+        )
+    }
+
     /// The STC0025 error of a default of the element a key of the type
-    /// `key_type` reads of `held` at `at`, where no test of its presence
-    /// is made of a primitive (INT-061, D-383).
+    /// `key_type` reads of `held` at `at`, where no group of its values
+    /// reads elements in a way the lowering knows (a defence: a value that
+    /// may be a primitive reads them through `keyed`'s groups, D-390).
     fn refuse_default_by_key(
         &mut self,
         at: Node,
@@ -373,11 +673,132 @@ impl<'l> Lowerer<'l, '_> {
         )
     }
 
+    /// The read by the key `key` (of the checker's type `key_type`) whose
+    /// values may name a member, not only an element, of a value read by
+    /// index (`"length" | "0"`, `"length" | number` of a `string[]`;
+    /// INT-061, D-391): JavaScript reads the property of the key's name,
+    /// so the key's value picks the read (`patterns`' `literal_chain`),
+    /// as `xs[k]` reads it (`keyed`, D-270): each literal that names a
+    /// member, the read of a key written so ([`Self::named_read`], at the
+    /// element `at` names); the values that name elements, the element
+    /// read by the key of their type ([`Self::keyed_element_read`]).
+    /// `None` where the key names elements only, or the value reads none
+    /// by index.
+    fn member_key_read(
+        &mut self,
+        at: Node,
+        held: &Held,
+        key: PatternKey<'_>,
+        key_type: TypeId,
+        defaulted: bool,
+    ) -> Step<Option<Read>> {
+        let PatternKey::Held(held_key, _) = key else {
+            return Ok(None);
+        };
+        if self.key_type_names_elements_only(key_type) {
+            return Ok(None);
+        }
+        let by_index =
+            super::patterns::is_read_by_element(&held.ty) || held.ty.is_string_shaped() || {
+                let values = self.values_of(held.checked);
+                self.element_groups_of(at, values)?.is_some_and(|groups| {
+                    groups
+                        .iter()
+                        .any(|group| matches!(group.reading, Reading::Indexed(Indexing::ByElement)))
+                })
+            };
+        if !by_index {
+            return Ok(None);
+        }
+        // The key's values: the literals that name a member, and the rest
+        // (a type parameter's by its constraint, as `xs[k]` reads them).
+        let key_type = if self
+            .checker
+            .ty(key_type)
+            .flags
+            .intersects(TypeFlags::TYPE_PARAMETER)
+        {
+            let constraint = self.checker.get_base_constraint_of_type(key_type);
+            if constraint.is_nil() {
+                return Ok(None);
+            }
+            constraint
+        } else {
+            key_type
+        };
+        let members: Vec<TypeId> = match &self.checker.ty(key_type).data {
+            TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
+            _ => vec![key_type],
+        };
+        let literal = TypeFlags::STRING_LITERAL | TypeFlags::NUMBER_LITERAL;
+        let (naming, elements): (Vec<TypeId>, Vec<TypeId>) =
+            members.into_iter().partition(|member| {
+                self.checker.ty(*member).flags.intersects(literal) && !self.names_element(*member)
+            });
+        // (A defence: a key that may name a member has a literal that does.)
+        if naming.is_empty() {
+            return Ok(None);
+        }
+        let flags = if defaulted {
+            AccessFlags::EXPRESSION_POSITION | AccessFlags::ALLOW_MISSING
+        } else {
+            AccessFlags::EXPRESSION_POSITION
+        };
+        let checked = self.checker.get_indexed_access_type_or_undefined(
+            held.checked,
+            key_type,
+            flags,
+            at,
+            None,
+        );
+        if checked.is_nil() {
+            return Err(self.refuse_kind(at));
+        }
+        // (A defaulted branch reads `undefined` where it finds nothing.)
+        let checked = if defaulted {
+            let undefined = self.checker.undefined_type;
+            self.checker.get_union_type(&[checked, undefined])
+        } else {
+            checked
+        };
+        let ty = self.lower_type_at(checked, at)?;
+        let element = at.parent(self.ast);
+        // Only the literals that name a member are tested, one by one (the
+        // chain as tall as the member names); the rest is the element read
+        // by the key of the elements' type, or, of no element, the last
+        // member's read.
+        let naming_type = self.checker.get_union_type(&naming);
+        let literals = self.key_literals(naming_type);
+        let kind = if elements.is_empty() {
+            let Some((last, tested)) = literals.split_last() else {
+                return Err(self.refuse_kind(at));
+            };
+            self.literal_chain(at, held_key, tested, &ty, &mut |lowerer, name| {
+                lowerer.named_read(element, held, name.unwrap_or(&last.name), defaulted)
+            })?
+        } else {
+            let elements_type = self.checker.get_union_type(&elements);
+            self.literal_chain(
+                at,
+                held_key,
+                &literals,
+                &ty,
+                &mut |lowerer, name| match name {
+                    Some(name) => lowerer.named_read(element, held, name, defaulted),
+                    None => lowerer.keyed_element_read(at, held, key, elements_type, defaulted),
+                },
+            )?
+        };
+        Ok(Some(Read { kind, ty, checked }))
+    }
+
     /// Refuses the key `key` of an element read by index whose values may
     /// name a member, not only an element (`"length" | "0"`: JavaScript
     /// reads the member by its name), as the element access decides it
-    /// (`keyed`'s `key_names_elements_only`, I-167, I-185): a read by such
-    /// a key is INT-061's in a pattern (D-383).
+    /// (`keyed`'s `key_names_elements_only`, I-167, I-185): a key of a
+    /// member's literal reads by its value ([`Self::member_key_read`],
+    /// D-391), so this is a defence: TypeScript rejects a key of no
+    /// literal that may name a member of an array or a string (TS7015).
     fn refuse_member_key_in_pattern(
         &mut self,
         at: Node,
@@ -385,10 +806,7 @@ impl<'l> Lowerer<'l, '_> {
         key_type: TypeId,
         held: &Held,
     ) -> Step<()> {
-        let PatternKey::Held(_, expression) = key else {
-            return Ok(());
-        };
-        if self.key_names_elements_only(expression) {
+        if matches!(key, PatternKey::Numeric(..)) || self.key_type_names_elements_only(key_type) {
             return Ok(());
         }
         let (key_text, value_text) = (self.type_text(key_type), self.type_text(held.checked));
@@ -403,7 +821,7 @@ impl<'l> Lowerer<'l, '_> {
     /// Whether every value of the key type `key_type` is a string or a
     /// number literal (a union's members each), which TypeScript reads by
     /// its property.
-    fn is_literal_key_type(&self, key_type: TypeId) -> bool {
+    pub(super) fn is_literal_key_type(&self, key_type: TypeId) -> bool {
         let literal = TypeFlags::STRING_LITERAL | TypeFlags::NUMBER_LITERAL;
         let data = self.checker.ty(key_type);
         if data.flags.intersects(literal) {
@@ -465,6 +883,12 @@ impl<'l> Lowerer<'l, '_> {
         )
     }
 
+    /// The name the held key `key` has at run time, at the current level
+    /// (a string as it is, a number by `ToString`).
+    pub(super) fn held_key_name(&mut self, at: Node, key: &Held) -> Step<ExprId> {
+        self.key_name(at, PatternKey::Held(key, Node::NIL))
+    }
+
     /// The read of the property `name` of `held` at `at` that is not the
     /// one plain read of it (`patterns`' `property_read`), its parts below
     /// the current level, of the values' `groups` (`None`: a value reads
@@ -514,19 +938,27 @@ impl<'l> Lowerer<'l, '_> {
         }
         // A defaulted read through an index signature (no property
         // declares it) of a group of objects may find nothing, which only
-        // `in` tests, and `in` of a primitive throws: `undefined` there
-        // has no test beside the dispatch's.
+        // `in` tests, and `in` of a primitive throws: the test is inside
+        // the objects' branch, `"k" in #p ? v.k : undefined`, of the held
+        // value, an object there (D-390).
         let checked = self.element_type_of(at, held, &name, defaulted)?;
         let ty = self.lower_type_at(checked, at)?;
-        if defaulted && !ty.holds_undefined() && self.reads_through_index(&groups, &name) {
-            let text = self.type_text(held.checked);
-            return Err(self.refuse(
-                at,
-                &format!(
-                    "a default of the read of `{name}` through an index signature in a pattern of a value of the type `{text}`"
-                ),
-            ));
-        }
+        // A string's group reads the element of a numeric name, which may
+        // be past its end: `at` of it (`element_at`), as JavaScript finds
+        // no element there.
+        let guarded = defaulted
+            && !ty.holds_undefined()
+            && (self.reads_through_index(&groups, &name)
+                || groups
+                    .iter()
+                    .any(|group| matches!(group.reading, Reading::Element(_))));
+        let (checked, ty) = if guarded {
+            let undefined = self.checker.undefined_type;
+            let checked = self.checker.get_union_type(&[checked, undefined]);
+            (checked, self.lower_type_at(checked, at)?)
+        } else {
+            (checked, ty)
+        };
         let site = Site {
             node: at,
             left: at,
@@ -538,7 +970,43 @@ impl<'l> Lowerer<'l, '_> {
         };
         let (kind, ty) = self.below(at, 1, |lowerer| {
             lowerer.dispatch(&site, &groups, &mut |lowerer, group, receiver| {
-                lowerer.member_branch(at, &ident, group, receiver)
+                if guarded
+                    && let (Reading::Element(number), Some(viewed)) = (group.reading, receiver)
+                {
+                    let member = lowerer.group_member_checker_type(at, &group.types, &name)?;
+                    let undefined = lowerer.checker.undefined_type;
+                    let member = lowerer.checker.get_union_type(&[member, undefined]);
+                    let element_ty = lowerer.lower_type_at(member, at)?;
+                    let viewed_ty = lowerer.expression_type(viewed)?;
+                    let mut once = Some(viewed);
+                    let mut view =
+                        |lowerer: &mut Self| once.take().ok_or_else(|| lowerer.refuse_kind(at));
+                    let key = PatternKey::Numeric(&name, number);
+                    let kind =
+                        lowerer.element_at(at, &viewed_ty, &mut view, key, element_ty.clone())?;
+                    return Ok((kind, element_ty));
+                }
+                let through_index =
+                    guarded && lowerer.reads_through_index(std::slice::from_ref(group), &name);
+                if !through_index {
+                    return lowerer.member_branch(at, &ident, group, receiver);
+                }
+                // (The view sits a level deeper than the branch's own read
+                // would put it: under the test's `Ternary`.)
+                lowerer.sink(at, 2, 1)?;
+                let (kind, branch_ty) = lowerer.member_branch(at, &ident, group, receiver)?;
+                let member = lowerer.group_member_checker_type(at, &group.types, &name)?;
+                let span = lowerer.span(at)?;
+                let read = lowerer.guarded_by_in(
+                    at,
+                    held,
+                    &mut |lowerer| {
+                        lowerer.push_expr(TypedExprKind::String(name.clone()), span, Type::String)
+                    },
+                    kind,
+                    (branch_ty, member),
+                )?;
+                Ok((read.kind, read.ty))
             })
         })?;
         Ok(Read { kind, ty, checked })
@@ -550,7 +1018,8 @@ impl<'l> Lowerer<'l, '_> {
     /// string ([`Self::unindexed_read`]); any other, the element access by
     /// its number, `keyed`'s groups over the held value where its values
     /// read elements in more than one way or through a bound, a default
-    /// there INT-061's (D-383).
+    /// there tested as each group reads it ([`Self::guarded_read_by_index`],
+    /// D-390).
     fn numeric_read(&mut self, at: Node, held: &Held, name: &str, defaulted: bool) -> Step<Read> {
         let index = super::elements::array_index(name);
         let plain = super::patterns::is_read_by_element(&held.ty) || held.ty.is_string_shaped();
@@ -580,11 +1049,11 @@ impl<'l> Lowerer<'l, '_> {
         let checked = self.element_type_of(at, held, name, defaulted)?;
         let ty = self.lower_type_at(checked, at)?;
         let key_type = self.checker.get_string_literal_type(name);
-        if defaulted && !ty.holds_undefined() {
-            return Err(self.refuse_default_by_key(at, key_type, held));
-        }
         let number = submilli_tsc_core::jsnum::from_string(name).0;
         let key = PatternKey::Numeric(name, number);
+        if defaulted && !ty.holds_undefined() {
+            return self.guarded_read_by_index(at, held, key, key_type, Some(groups), checked);
+        }
         self.computed_read_by_value(at, held, key, key_type, groups, (ty, checked))
     }
 

@@ -499,12 +499,13 @@ fn a_loop_heads_and_a_catch_clauses_pattern_bind_their_names_in_a_block() {
 fn what_of_a_pattern_stays_refused_is_refused_with_its_owner() {
     // A computed key's construct (an assertion), searched where the
     // initializer is refused too (computed keys and the reads the value
-    // decides lower since INT-060, `lowering_pattern_reads`). INT-061's: a default
-    // in an array pattern of another iterable, which JavaScript runs
-    // between the iterator's steps; a rest of a tuple with optional
-    // elements; an object rest of a union. Each is one error, its
+    // decides lower since INT-060, `lowering_pattern_reads`; a default in
+    // an array pattern of another iterable, a rest of a tuple with
+    // optional elements, an object rest of a union and one beside a
+    // computed key of no literal type since INT-061,
+    // `lowering_pattern_rests`). Each is one error, its
     // statement's names refused with it: their reads are no second one.
-    let source = "function f<T extends { a: number }>(t: T, s: Set<number>, u: [number, string?], o: { a: number } | { a: number; b: string }, w: { length: number }, k: string): number {\n  const { [k as typeof k]: viaKey } = { a: 1 } as Record<string, number>;\n  const { a } = t;\n  const [x = 1] = s;\n  const [h, ...tail] = u;\n  const { a: oa, ...orest } = o;\n  const { length } = w;\n  const r = a + x + h + oa + length + viaKey;\n  return r + tail.length + JSON.stringify(orest).length;\n}\nfunction main(): number { return 0; }\n";
+    let source = "function f<T extends { a: number }>(t: T, s: Set<number>, u: [number, string?], o: { a: number } | { a: number; b: string }, w: { length: number }, k: string, r: { a: number; [n: number]: number }, n: number): number {\n  const { [k as typeof k]: viaKey } = { a: 1 } as Record<string, number>;\n  const { a } = t;\n  const [x = 1] = s;\n  const [h, ...tail] = u;\n  const { a: oa, ...orest } = o;\n  const { length } = w;\n  const { [n as number]: byKey, ...others } = r;\n  const sum = a + x + h + oa + length + viaKey + byKey;\n  return sum + tail.length + JSON.stringify(orest).length + JSON.stringify(others).length;\n}\nfunction main(): number { return 0; }\n";
     assert_eq!(
         located(source),
         [
@@ -516,20 +517,7 @@ fn what_of_a_pattern_stays_refused_is_refused_with_its_owner() {
                 "{ a: 1 } as Record<string, number>".to_string(),
                 not_lowered("an `AsExpression`")
             ),
-            (
-                "[x = 1]".to_string(),
-                not_lowered("a default in an array pattern of a value of the type `Set<number>`")
-            ),
-            (
-                "...tail".to_string(),
-                not_lowered(
-                    "a rest element of an array pattern of a value of the type `[number, (string | undefined)?]`"
-                )
-            ),
-            (
-                "...orest".to_string(),
-                not_lowered("an object rest of the type `{} | { b: string; }`")
-            ),
+            ("n as number".to_string(), not_lowered("an `AsExpression`")),
         ]
     );
     // A refused element's siblings are lowered: each refusal of a pattern
@@ -662,22 +650,21 @@ fn a_closure_of_a_default_reads_a_later_parameters_pattern_name() {
 }
 
 #[test]
-fn a_default_between_an_iterators_steps_is_refused_at_any_depth() {
+fn a_default_between_an_iterators_steps_runs_between_them_at_any_depth() {
     // JavaScript runs a default of an element that takes a step before
-    // the next one, which a collection runs first (round 2, INT-061); a
-    // rest's pattern takes the steps left, its defaults after them all.
+    // the next one (INT-061, D-387): the value is iterated a step at a
+    // time; a rest's pattern takes the steps left, its defaults after
+    // them all.
     let source = "function f(s: Set<{ a?: number }>): number {\n  const [{ a = 1 }] = s;\n  return a;\n}\nfunction main(): number { return 0; }\n";
-    assert_eq!(
-        located(source),
-        [(
-            "[{ a = 1 }]".to_string(),
-            not_lowered(
-                "a default in an array pattern of a value of the type `Set<{ a?: number | undefined; }>`"
-            )
-        )]
-    );
+    let body = body_of(&lowered(source), "f");
+    assert!(body.contains(".iterator()"), "{body}");
+    assert!(body.contains("#Iterator#next()"), "{body}");
     let source = "function f(s: Set<number>): number {\n  const [x, ...[y = 2]] = s;\n  return x + y;\n}\nfunction main(): number { return 0; }\n";
-    lowered(source);
+    let body = body_of(&lowered(source), "f");
+    assert!(
+        body.contains("Array.from") || body.contains("from("),
+        "{body}"
+    );
 }
 
 #[test]

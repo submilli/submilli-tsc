@@ -9409,6 +9409,222 @@ fn a_patterns_parameter_prologue_is_valid_and_each_defect_found() {
 }
 
 #[test]
+fn an_iterators_steps_are_valid_and_each_defect_found() {
+    // INT-061 (D-387): a step, `{ const #r = #it.next(); if (#r.done) {}
+    // else { #steps.push(…) } }`, and the rest's `while (true)`, in a
+    // parameter's prologue (no initialization) and in an assignment
+    // pattern used as a value.
+    let param = "function f([a = 1, ...r]: Set<number>): number { return a + r.length; }";
+    assert_eq!(defect_after(param, |_| {}), "valid");
+    let steps = |t: &TypedAst| {
+        statement_ids(t, |s| {
+            matches!(s, TypedStmtKind::Block(inner) if inner.len() == 2)
+                || matches!(s, TypedStmtKind::While { .. })
+        })
+    };
+    // A step listed as an initialization.
+    assert_eq!(
+        defect_after(param, |t| {
+            let step = steps(t)[0];
+            t.parameter_initializations.insert(step);
+        }),
+        "a parameter prologue's step is an initialization"
+    );
+    // A step of another shape (its `then` not empty) is no step: the
+    // prologue initializes no parameter past it.
+    assert_eq!(
+        defect_after(param, |t| {
+            let step = steps(t)[0];
+            let TypedStmtKind::Block(inner) = t.try_stmt(step).unwrap().kind.clone() else {
+                panic!("a step");
+            };
+            let TypedStmtKind::If { else_block, .. } = t.try_stmt(inner[1]).unwrap().kind.clone()
+            else {
+                panic!("a test");
+            };
+            if let TypedStmtKind::If { then_block, .. } =
+                &mut t.try_stmt_mut(inner[1]).unwrap().kind
+            {
+                *then_block = else_block.unwrap();
+            }
+        }),
+        "a parameter prologue does not initialize its function's parameters"
+    );
+    // A dictionary rest's copy (`pattern_rests`, D-394), a loop of a
+    // pattern's temporary, in a prologue and in a value.
+    let copied =
+        "function f(k: string, { [k]: v, ...r }: Record<string, number>): number { return v; }";
+    assert_eq!(defect_after(copied, |_| {}), "valid");
+    let in_value = "function f(o: Record<string, number>, k: string): number { let v = 0; let r: Record<string, number> = {}; const x = ({ [k]: v, ...r } = o); return v; }";
+    assert_eq!(defect_after(in_value, |_| {}), "valid");
+    let loops = |t: &TypedAst| statement_ids(t, |s| matches!(s, TypedStmtKind::ForOf { .. }));
+    // A copy whose binding is no pattern's temporary, or whose store is a
+    // jump, is no copy: in a prologue, no initialization; in a value, a
+    // statement that writes nothing (round 2).
+    let renamed = |t: &mut TypedAst| {
+        let copy = loops(t)[0];
+        if let TypedStmtKind::ForOf { name, .. } = &mut t.try_stmt_mut(copy).unwrap().kind {
+            name.name = "x".to_string();
+        }
+    };
+    let jumps = |t: &mut TypedAst| {
+        let copy = loops(t)[0];
+        let TypedStmtKind::ForOf { body, .. } = t.try_stmt(copy).unwrap().kind.clone() else {
+            panic!("a copy");
+        };
+        let TypedStmtKind::Block(inner) = t.try_stmt(body).unwrap().kind.clone() else {
+            panic!("a block");
+        };
+        let store = *inner.last().unwrap();
+        t.try_stmt_mut(store).unwrap().kind = TypedStmtKind::Return(None);
+    };
+    assert_eq!(
+        defect_after(copied, renamed),
+        "a parameter prologue does not initialize its function's parameters"
+    );
+    assert_eq!(
+        defect_after(copied, jumps),
+        "a parameter prologue does not initialize its function's parameters"
+    );
+    assert_eq!(
+        defect_after(in_value, renamed),
+        "an assignment pattern used as a value runs a statement that writes nothing"
+    );
+    assert_eq!(
+        defect_after(in_value, jumps),
+        "an assignment pattern used as a value runs a statement that writes nothing"
+    );
+    // The rest's loop with no `break` at its end is no step.
+    assert_eq!(
+        defect_after(param, |t| {
+            let rest = statement_ids(t, |s| matches!(s, TypedStmtKind::While { .. }))[0];
+            let TypedStmtKind::While { body, .. } = t.try_stmt(rest).unwrap().kind.clone() else {
+                panic!("a loop");
+            };
+            let TypedStmtKind::Block(inner) = t.try_stmt(body).unwrap().kind.clone() else {
+                panic!("a block");
+            };
+            let TypedStmtKind::If { then_block, .. } = t.try_stmt(inner[1]).unwrap().kind.clone()
+            else {
+                panic!("a test");
+            };
+            let TypedStmtKind::Block(jump) = t.try_stmt(then_block).unwrap().kind.clone() else {
+                panic!("a block");
+            };
+            t.try_stmt_mut(jump[0]).unwrap().kind = TypedStmtKind::Continue;
+        }),
+        "a parameter prologue does not initialize its function's parameters"
+    );
+    let value = "function f(s: Set<string>): number { let a = \"\"; let b = \"\"; const r = ([a, b = \"d\"] = s); return r.size; }";
+    assert_eq!(defect_after(value, |_| {}), "valid");
+    // A block of the value's that is no step (its `then` not empty) runs
+    // the `push`, a statement that writes nothing.
+    assert_eq!(
+        defect_after(value, |t| {
+            let step = steps(t)[0];
+            let TypedStmtKind::Block(inner) = t.try_stmt(step).unwrap().kind.clone() else {
+                panic!("a step");
+            };
+            let TypedStmtKind::If { else_block, .. } = t.try_stmt(inner[1]).unwrap().kind.clone()
+            else {
+                panic!("a test");
+            };
+            if let TypedStmtKind::If { then_block, .. } =
+                &mut t.try_stmt_mut(inner[1]).unwrap().kind
+            {
+                *then_block = else_block.unwrap();
+            }
+        }),
+        "an assignment pattern used as a value runs a statement that writes nothing"
+    );
+    // A step whose `push` is a jump, or whose first statement holds no
+    // pattern's temporary, is no step (round 3).
+    let step_test = |t: &TypedAst| {
+        let step = steps(t)[0];
+        let TypedStmtKind::Block(inner) = t.try_stmt(step).unwrap().kind.clone() else {
+            panic!("a step");
+        };
+        inner
+    };
+    let push_jumps = |t: &mut TypedAst| {
+        let inner = step_test(t);
+        let TypedStmtKind::If { else_block, .. } = t.try_stmt(inner[1]).unwrap().kind.clone()
+        else {
+            panic!("a test");
+        };
+        let TypedStmtKind::Block(push) = t.try_stmt(else_block.unwrap()).unwrap().kind.clone()
+        else {
+            panic!("a block");
+        };
+        t.try_stmt_mut(push[0]).unwrap().kind = TypedStmtKind::Return(None);
+    };
+    let unheld = |t: &mut TypedAst| {
+        let inner = step_test(t);
+        if let TypedStmtKind::Const { name, .. } = &mut t.try_stmt_mut(inner[0]).unwrap().kind {
+            name.name = "x".to_string();
+        }
+    };
+    assert_eq!(
+        defect_after(param, push_jumps),
+        "a parameter prologue does not initialize its function's parameters"
+    );
+    assert_eq!(
+        defect_after(param, unheld),
+        "a parameter prologue does not initialize its function's parameters"
+    );
+    assert_eq!(
+        defect_after(value, push_jumps),
+        "an assignment pattern used as a value runs a statement that writes nothing"
+    );
+    assert_eq!(
+        defect_after(value, unheld),
+        "an assignment pattern used as a value runs a statement that writes nothing"
+    );
+    // A copy whose skip is a jump of another kind, or whose block is
+    // empty, is no copy (round 3).
+    let skip_jumps = |t: &mut TypedAst| {
+        let copy = loops(t)[0];
+        let TypedStmtKind::ForOf { body, .. } = t.try_stmt(copy).unwrap().kind.clone() else {
+            panic!("a copy");
+        };
+        let TypedStmtKind::Block(inner) = t.try_stmt(body).unwrap().kind.clone() else {
+            panic!("a block");
+        };
+        let TypedStmtKind::If { then_block, .. } = t.try_stmt(inner[0]).unwrap().kind.clone()
+        else {
+            panic!("a skip");
+        };
+        let TypedStmtKind::Block(jump) = t.try_stmt(then_block).unwrap().kind.clone() else {
+            panic!("a block");
+        };
+        t.try_stmt_mut(jump[0]).unwrap().kind = TypedStmtKind::Return(None);
+    };
+    let emptied = |t: &mut TypedAst| {
+        let copy = loops(t)[0];
+        let TypedStmtKind::ForOf { body, .. } = t.try_stmt(copy).unwrap().kind.clone() else {
+            panic!("a copy");
+        };
+        t.try_stmt_mut(body).unwrap().kind = TypedStmtKind::Block(Vec::new());
+    };
+    assert_eq!(
+        defect_after(copied, skip_jumps),
+        "a parameter prologue does not initialize its function's parameters"
+    );
+    assert_eq!(
+        defect_after(copied, emptied),
+        "a parameter prologue does not initialize its function's parameters"
+    );
+    assert_eq!(
+        defect_after(in_value, skip_jumps),
+        "an assignment pattern used as a value runs a statement that writes nothing"
+    );
+    assert_eq!(
+        defect_after(in_value, emptied),
+        "an assignment pattern used as a value runs a statement that writes nothing"
+    );
+}
+
+#[test]
 fn a_parameter_prologue_is_valid_and_each_defect_found() {
     use submilli_front_end::DefaultValue;
     // `a` is initialized from its argument, `b` from its default.

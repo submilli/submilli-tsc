@@ -1476,6 +1476,19 @@ fn nested_in_switch_label(k: usize) -> String {
     )
 }
 
+/// The contract's own measure of the tree we publish for `source`
+/// (`tree_height::check_typed`, as the engine's `desugar` takes it): its
+/// failure, `None` where it holds or nothing is published.
+fn contract_measure(source: &str) -> Option<String> {
+    let parsed = TscFrontEnd.parse_script(source.to_string(), contract::FileId(0));
+    let stdlib = stdlib();
+    let stdlib: Vec<&contract::PackageDeclaration> = stdlib.iter().collect();
+    let checked = parsed.check(&up::script_request(&stdlib)).ok()?;
+    up::tree_height::check_typed(&checked.typed_ast, up::CompilerStage::Infer)
+        .err()
+        .map(|failure| format!("{failure:?}"))
+}
+
 /// What `source` gives past a bound: ours, each error printed.
 fn refused(source: &str) -> Vec<String> {
     let parsed = TscFrontEnd.parse_script(source.to_string(), contract::FileId(0));
@@ -1701,6 +1714,106 @@ fn in_blocks_defaulted_key(k: usize) -> String {
     )
 }
 
+fn in_blocks_step(k: usize) -> String {
+    nested_blocks(
+        k,
+        "s: Set<number>",
+        "const [a = 6, ...r] = s;\nreturn a + r.length + 1;",
+        "f(new Set<number>())",
+    )
+}
+
+fn in_blocks_string_default(k: usize) -> String {
+    nested_blocks(
+        k,
+        "s: string, i: number",
+        "const { [i]: c = \"abcdefg\" } = s;\nreturn c.length;",
+        "f(\"\", 0)",
+    )
+}
+
+fn in_blocks_member_key(k: usize) -> String {
+    nested_blocks(
+        k,
+        "xs: number[], k: \"length\" | \"0\"",
+        "const { [k]: v } = xs;\nreturn v + 5;",
+        "f([1, 2], \"length\")",
+    )
+}
+
+/// The read by a key of a type of no literal (`number`) is the end of the
+/// chain on the member's literal (`"length"`), its deepest path.
+fn in_blocks_member_key_end(k: usize) -> String {
+    nested_blocks(
+        k,
+        "s: string, k: \"length\" | number",
+        "const { [k]: v = 5 } = s;\nreturn typeof v === \"number\" ? v + 2 : 0;",
+        "f(\"ab\", 9)",
+    )
+}
+
+fn in_blocks_keyed_rest(k: usize) -> String {
+    nested_blocks(
+        k,
+        "o: { a: number; b: number }, k: \"a\" | \"b\"",
+        "const { [k]: v, ...rest } = o;\nreturn v + 6;",
+        "f({ a: 1, b: 2 }, \"a\")",
+    )
+}
+
+fn in_blocks_tuple_rest(k: usize) -> String {
+    nested_blocks(
+        k,
+        "t: [number, string?]",
+        "const [a, ...r] = t;\nreturn a + r.length;",
+        "f([6, \"s\"])",
+    )
+}
+
+fn in_blocks_union_rest(k: usize) -> String {
+    nested_blocks(
+        k,
+        "u: { a: number; b: number } | { a: number; c: string }",
+        "const { a, ...rest } = u;\nreturn a + JSON.stringify(rest).length;",
+        "f({ a: 0, b: 2 })",
+    )
+}
+
+fn in_blocks_dictionary_rest(k: usize) -> String {
+    nested_blocks(
+        k,
+        "o: Record<string, number>, k: string",
+        "const { [k]: v, ...rest } = o;\nreturn v + JSON.stringify(rest).length;",
+        "f({ b: 0, a: 1 }, \"b\")",
+    )
+}
+
+fn in_blocks_bound_steps(k: usize) -> String {
+    format!(
+        "// result: 7\nfunction f<A extends number[]>(a: A): number {{\n{}const [m = 6, n = 1] = a;\nreturn m + n;\n{}}}\nfunction main(): number {{\n  return f([]);\n}}\n",
+        "{\n".repeat(k),
+        "}\n".repeat(k)
+    )
+}
+
+fn in_blocks_union_default(k: usize) -> String {
+    nested_blocks(
+        k,
+        "w: string | string[]",
+        "const { \"0\": z = \"abcdefg\" } = w;\nreturn z.length;",
+        "f([])",
+    )
+}
+
+fn in_blocks_decided_default(k: usize) -> String {
+    nested_blocks(
+        k,
+        "v: string | Record<string, number>",
+        "const { length = 7 } = v;\nreturn length;",
+        "f({})",
+    )
+}
+
 fn in_blocks_decided_read(k: usize) -> String {
     nested_blocks(
         k,
@@ -1726,7 +1839,7 @@ fn nested_in_assigned_loop_head(k: usize) -> String {
     )
 }
 
-const PATTERN_HEIGHTS: [LoopHeight<'_>; 11] = [
+const PATTERN_HEIGHTS: [LoopHeight<'_>; 22] = [
     ("a local's pattern", nested_in_pattern_default, 1020, 1020),
     (
         "a parameter's pattern",
@@ -1788,6 +1901,63 @@ const PATTERN_HEIGHTS: [LoopHeight<'_>; 11] = [
         1017,
         1017,
     ),
+    // In nested blocks: an iterator's step and the rest's steps, a
+    // string's defaulted element by a key, a union's defaulted element in
+    // its dispatch, a default through an index signature the value
+    // decides, a key that may name a member, a rest beside a key of
+    // literals, an optional tuple's rest and a union's object rest
+    // (INT-061).
+    ("an iterator's steps", in_blocks_step, 1012, 1012),
+    (
+        "a string's defaulted element by a key",
+        in_blocks_string_default,
+        1018,
+        1018,
+    ),
+    (
+        "a union's defaulted element",
+        in_blocks_union_default,
+        1016,
+        1016,
+    ),
+    (
+        "a default the value decides",
+        in_blocks_decided_default,
+        1016,
+        1016,
+    ),
+    // (A held key's canonical index, `keyed::key_index`, counts its
+    // `Sequence`'s result a level deeper than it sits: I-302.)
+    (
+        "a key that may name a member",
+        in_blocks_member_key,
+        1013,
+        1013,
+    ),
+    (
+        "a member key's chain end",
+        in_blocks_member_key_end,
+        1011,
+        1011,
+    ),
+    (
+        "a rest beside a key of literals",
+        in_blocks_keyed_rest,
+        1019,
+        1019,
+    ),
+    ("an optional tuple's rest", in_blocks_tuple_rest, 1019, 1019),
+    ("a union's object rest", in_blocks_union_rest, 1018, 1018),
+    // A type parameter's value of an array's bound, by its `values()`; a
+    // dictionary's rest beside a key of no literal type, a `for…of` over
+    // its entries (the back end's `desugar` deepens the loop: I-280).
+    ("a bound's steps", in_blocks_bound_steps, 1013, 1013),
+    (
+        "a dictionary rest's copy",
+        in_blocks_dictionary_rest,
+        1017,
+        1014,
+    ),
 ];
 
 #[test]
@@ -1799,6 +1969,13 @@ fn a_pattern_is_within_the_contracts_height_and_runs_at_it() {
         for (name, shape, ours, runs) in PATTERN_HEIGHTS {
             if !is_only(&refused(&shape(ours)), "Ok([])") {
                 failures.push(format!("{name}: ours refuses {ours}"));
+            }
+            // (Our bound is the contract's own measure: the tree we publish
+            // at it is within `tree_height::check_typed`, INT-061.)
+            if let Some(measured) = contract_measure(&shape(ours)) {
+                failures.push(format!(
+                    "{name}: the contract's measure at {ours}: {measured}"
+                ));
             }
             if !is_only(&refused(&shape(ours + 1)), TYPED_HEIGHT) {
                 failures.push(format!("{name}: ours takes {}", ours + 1));

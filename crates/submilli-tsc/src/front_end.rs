@@ -156,6 +156,9 @@ pub fn check(
                 .collect();
             let mut projected = files.project_all(&reported)?;
             if !syntax_errors {
+                // The check is over: the questions after it keep its records
+                // (D-392).
+                pool.checker().settle_typed_facts();
                 projected.extend(submilli_checks(
                     program,
                     pool,

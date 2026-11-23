@@ -370,11 +370,12 @@ fn a_loop_head_that_is_a_pattern_a_property_or_an_element_is_written_each_pass()
 fn what_of_an_assignment_pattern_stays_refused_is_refused_with_its_owner() {
     // A computed key's construct (an assertion, refused for its syntax;
     // computed keys and reads the value decides lower since INT-060,
-    // `lowering_pattern_reads`). INT-061's: a default in an array pattern of
-    // another iterable; a rest of a tuple with optional elements; an
-    // object rest of a union. Each one error; a refused element's
-    // siblings are lowered, so each refusal is reported.
-    let source = "function f<T extends { a: number }>(t: T, s: Set<number>, u: [number, string?], o: { a: number } | { a: number; b: string }, k: string, r: { a: number; [key: string]: number }): number {\n  let a = 0, x = 0, h = 0;\n  let tail: [string?] = [];\n  let rest: {} = {};\n  ({ [k as typeof k]: a, a: x } = r);\n  ({ a } = t);\n  [x = 1] = s;\n  [h, ...tail] = u;\n  ({ a, ...rest } = o);\n  return a + x + h;\n}\nfunction main(): number { return 0; }\n";
+    // `lowering_pattern_reads`; a default in an array pattern of another
+    // iterable, a rest of a tuple with optional elements and an object
+    // rest of a union, and beside a computed key of no literal type, since
+    // INT-061, `lowering_pattern_rests`). Each one error; a refused
+    // element's siblings are lowered, so each refusal is reported.
+    let source = "function f<T extends { a: number }>(t: T, s: Set<number>, u: [number, string?], o: { a: number } | { a: number; b: string }, k: string, r: { a: number; [key: string]: number }, q: { a: number; [n: number]: number }, n: number): number {\n  let a = 0, x = 0, h = 0;\n  let tail: [string?] = [];\n  let rest: {} = {};\n  let others: { a: number; [n: number]: number } = { a: 0 };\n  ({ [k as typeof k]: a, a: x } = r);\n  ({ a } = t);\n  [x = 1] = s;\n  [h, ...tail] = u;\n  ({ a, ...rest } = o);\n  ({ [n as number]: a, ...others } = q);\n  return a + x + h;\n}\nfunction main(): number { return 0; }\n";
     assert_eq!(
         located(source),
         [
@@ -382,31 +383,18 @@ fn what_of_an_assignment_pattern_stays_refused_is_refused_with_its_owner() {
                 "k as typeof k".to_string(),
                 not_lowered("an `AsExpression`")
             ),
-            (
-                "[x = 1]".to_string(),
-                not_lowered("a default in an array pattern of a value of the type `Set<number>`")
-            ),
-            (
-                "...tail".to_string(),
-                not_lowered(
-                    "a rest element of an array pattern of a value of the type `[number, (string | undefined)?]`"
-                )
-            ),
-            (
-                "...rest".to_string(),
-                not_lowered("an object rest of the type `{} | { b: string; }`")
-            ),
+            ("n as number".to_string(), not_lowered("an `AsExpression`")),
         ]
     );
 }
 
 #[test]
-fn a_target_that_runs_between_an_iterators_steps_is_refused() {
+fn a_target_that_runs_between_an_iterators_steps_runs_before_its_step() {
     // A property's or an element's target runs its receiver and key before
-    // its step, which a collection of another iterable runs first (review
-    // round 1): refused at any depth of an element that takes a step, and
-    // as the rest's own target (INT-061); a name, or a target inside the
-    // rest's pattern (which takes the steps left first), lowers.
+    // its step (INT-061, D-387): the value is iterated a step at a time,
+    // at any depth of an element that takes a step, and for the rest's own
+    // target; a name, or a target inside the rest's pattern (which takes
+    // the steps left first), lowers from the collected value.
     for statement in [
         "[o.p, x] = s;",
         "[x, ...o.r] = s;",
@@ -416,15 +404,15 @@ fn a_target_that_runs_between_an_iterators_steps_is_refused() {
         let source = format!(
             "function f(s: Set<number>, ss: Set<number[]>, os: Set<{{ q: number }}>): number {{\n  const o = {{ p: 0, r: [0] }};\n  let x = 0;\n  {statement}\n  return x;\n}}\nfunction main(): number {{ return 0; }}\n"
         );
-        let found = located(&source);
-        assert_eq!(found.len(), 1, "{statement}\n{found:#?}");
-        assert!(
-            found[0]
-                .1
-                .contains("a property or an element as a target in an array pattern of a value of the type `Set<"),
-            "{statement}\n{found:#?}"
-        );
+        let body = body_of(&lowered(&source), "f");
+        assert!(body.contains(".iterator()"), "{statement}\n{body}");
     }
+    // The receiver is held before the step's `next()`.
+    let source = "function f(s: Set<number>): number {\n  const o = { p: 0 };\n  [o.p] = s;\n  return o.p;\n}\nfunction main(): number { return 0; }\n";
+    let body = body_of(&lowered(source), "f");
+    let held = body.find("const #object_").expect(&body);
+    let step = body.find(": IteratorResult<number> =").expect(&body);
+    assert!(held < step, "{body}");
     let source = "function f(s: Set<number>): number {\n  const o = { r: [0] };\n  let x = 0;\n  [x, ...[o.r[0]]] = s;\n  return x;\n}\nfunction main(): number { return 0; }\n";
     assert!(
         body_of(&lowered(source), "f").contains("Array.from"),

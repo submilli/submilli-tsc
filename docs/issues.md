@@ -2099,6 +2099,12 @@ fixes an entry removes it in the same change. IDs are never reused.
   spreads of a 2,000-field type reached 1.5 GB resident, 5,000 fields
   past 9 GB.
 
+- Also an object rest of a union of wide members (INT-061's rust review,
+  round 1): before D-394 each field origin of the merged layout named the
+  whole layout, 100 members of 100 fields past 18 GB; since D-394 a
+  union's rest is built by name as `{}` (no field origin), and a single
+  object type's rest keeps the spread's `n` layouts of `n` fields.
+
 ## I-149 — An object literal's `__proto__` property sets the prototype
 
 - Program: `const p = { __proto__: { a: 1 }, b: 2 }; JSON.stringify(p)` (or
@@ -4629,8 +4635,11 @@ INT-030.
   lowering writes as an object type of both parts' members; JavaScript
   iterates the set; the same of a `Map`, round 2), found by INT-022's
   review, round 1. A union of sets
-  (`Set<string> | Set<number>`), of strings and arrays, of a `Map` and a
-  `Set` of pairs and of a `Uint8Array` and an array run.
+  (`Set<string> | Set<number>`), of strings and arrays, and of a `Map`
+  and a `Set` of pairs run; a union of a `Uint8Array` and an array
+  (`function h(u: Uint8Array | number[]) { for (const x of u) … }`, JavaScript
+  `2|1` of `[2]` and of a `Uint8Array` of `1`) fails the same way (INT-061's
+  behavior review, round 2; it was listed as running here).
 - Proposed fix (a runtime change): dispatch `Iterable#iterator` on a
   union's values by each one's own iterator (an array's by its
   `[Symbol.iterator]`), as a method call on a union of interface
@@ -4641,6 +4650,14 @@ INT-030.
   `crates/submilli-tsc/tests/lowering_loops.rs`. The parity script (the
   program above, `// result: 1234`) and its ledger entry (`codegen`, the
   message above) wait for the issue's id.
+- **The pattern form (INT-061, D-387):** an array pattern of such a value
+  with a default between the iterator's steps, `const [a = "z"] = u` of a
+  `string | Set<string>` (JavaScript `"q"` of `"q"`), of a `number[] |
+  Set<number>`, or of a `Set<number> & { tag?: 1 }`, takes its iterator as
+  the `for…of` does, `Iterable#iterator` of the value, and codegen fails
+  the same way. Parity script `535_pattern_iteration_of_a_union.ts` (its
+  ledger entry, SUB-2456, `codegen`); a union of a `Set` and a `Map`
+  runs.
 
 ## I-280 — Upstream note: `desugar` makes a loop deeper than the height its tree met
 
@@ -4880,7 +4897,7 @@ INT-030.
 - Owner: PRF-002 (row `suppression-directives`, O-10), which makes the
   directives suppress nothing in `submilli` mode, so the file is checked.
 
-## I-290 — A default of an unannotated array pattern that reads an earlier name of it is refused as the type `any`
+## I-290 — A default of an unannotated array pattern that reads an earlier name of it is refused as the type `any` (done)
 
 - Program (found by INT-057, 2026-11-23): `function f(xs: number[]):
   number { const [a, d = a + 1] = xs; return d; }`.
@@ -4907,6 +4924,20 @@ INT-030.
   whose check records `a` as the circular `any`. Owner: INT-061 (D-384),
   which may record the read's final check (a recording point, an
   intervention) or read the default's operands from the symbols' types.
+- **Done by INT-061 (D-392):** the program's check records `a: number`;
+  the record of the circular `any` came from the lowering's question
+  `getTypeForBindingElementParent`, which checks the default again for
+  the pattern's implied type and replaced the check's record. The typed
+  facts are settled once the program's check is over
+  (`Checker::settle_typed_facts`, an intervention of D-230's module): a
+  question's check records only a node no check recorded. Tests
+  `i_290s_generic_call_form_lowers` (`crates/submilli-tsc/tests/lowering_pattern_rests.rs`),
+  `once_the_check_is_over_a_check_again_keeps_the_checks_records`
+  (`typed_facts.rs`); parity `534_pattern_reads_by_index.ts`.
+- **A variant stays refused (INT-061's behavior review, round 2):** a
+  default that is itself a generic call, `const [s, t = id(s)] =
+  id(["x"])`, gives "this compiler cannot lower the narrowing of `s`"; its
+  own note is I-301.
 - Earlier note (INT-060, D-382): not reproduced at INT-060's
   base (2bddd52b8): the program lowers and runs as node (the fuzz judge),
   and so do a top-level, a `let`, a literal, a call, an object pattern, a
@@ -5095,3 +5126,71 @@ INT-030.
   `Object.prototype` reads it. Upstream issue: to file. A `runtime` row and
   a ledger entry follow with it (D-195: found by probing beyond what the
   issue's tests reach).
+
+## I-299 — An array held at an object type of a number index signature is read as a dictionary
+
+- Program (found by INT-061's behavior review, round 1, 2026-11-23; at
+  the base too): `function f(o: string | { [n: number]: string }, i:
+  number): string { return o[i]; }` called with an array from a
+  `{ [n: number]: string }[]` of `[["x", "y"]]`; the pattern form `const {
+  [i]: c = "d" } = o` of an `o: { [n: number]: string }` the same.
+- TypeScript: accepted (an array is a value of the object type).
+  JavaScript: `"x"`.
+- Ours: the back end stops, "TypeError: type mismatch: expected { [key:
+  number]: string }, got array": the tree reads the value by name as the
+  object type's dictionary, and the value is an array, which reads
+  elements by index (`keyed`'s two readings of objects, which `typeof`
+  does not tell apart: I-168's class).
+- Owner: INT-024 (a run-time test of a value's interface, I-168).
+
+## I-300 — A defaulted element of a match array whose group took no part throws
+
+- Program (found by INT-061's behavior review, round 1, 2026-11-23; at
+  the base too): `const m = "ab".match(/(a)(x)?/); if (m !== null) {
+  const [w, g1 = "G", g2 = "H"] = m; }`.
+- TypeScript: `g2: string`; JavaScript: `g2` is `"H"` (group 2 took no
+  part, its element is `undefined`, the default replaces it).
+- Ours: the back end throws "MissingValueError: group 2 did not take part
+  in the match; use `?? …` at the read": the read `m[2]` (typed `string`,
+  as the global scope types a match group, INT-012) is within the array's
+  length, and the back end's missing-value check decides a group's read by
+  its own type, which the pattern's default does not widen.
+- Owner: INT-010 (row `missing-value`: the reads a check reaches, listed in
+  `widened_missing_reads`).
+
+## I-301 — A generic-call default that reads an earlier name of a pattern whose initializer is a generic call is refused
+
+- Program (found by INT-061's behavior review, round 2, 2026-11-23):
+  `function id<T>(x: T): T { return x; } function main(): number { const
+  [s, t = id(s)] = id(["x"]); console.log(`${t}`); return 0; }`.
+- TypeScript at the pin: no error. JavaScript prints `x`.
+- Ours: "this compiler cannot lower the narrowing of `s` to the runtime's
+  typed AST yet": the read of `s` in the default is recorded at a type
+  other than `s`'s declared one, from the check of the default as a
+  generic call's argument while the pattern's implied type (the outer
+  call's contextual type) is computed, where `s` is circular (I-290's
+  cause, which D-392 settles only for the questions after the check). A
+  default of a call that is no generic one (`t = two(s)`), or an
+  initializer that is no generic call, lowers.
+- An over-refusal (no unsound tree). Owner: INT-025 (the close of the full
+  lowering, whose audit holds every refusal to an owner), which may make
+  the record of a read inside an implied-type pass provisional (an
+  extension of D-392's intervention).
+
+
+## I-302 — A held key's canonical index is counted a level deeper than it sits
+
+- Found by INT-061's rust review, round 3 (2026-11-23), while fixing the
+  member key's chain end (`pattern_rests::literal_chain`, which counted
+  its end a level shallower than it sits; the two cancelled).
+- `keyed::key_index` builds its `Sequence`'s statement and result two
+  `enter`s below the sequence, but the contract's measure
+  (`tree_height::check_typed` at 15a099b1) puts a `Sequence`'s result a
+  level below it. Program: parity `limits.rs`' `in_blocks_member_key`
+  (`xs: number[], k: "length" | "0"`, `const { [k]: v } = xs;` in `k`
+  nested blocks): the contract's measure holds and the back end runs it
+  at 1014 blocks; ours refuses past 1013.
+- An over-refusal of one level at the tree-height limit (conservative, no
+  tree past the contract's measure). Owner: HRD-002 (budgets at their
+  edge), which measures each height row against the contract's own
+  measure.
