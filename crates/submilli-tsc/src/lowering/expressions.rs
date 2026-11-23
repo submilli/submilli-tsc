@@ -1495,7 +1495,7 @@ impl Lowerer<'_, '_> {
     /// An assignment used as a value, `node`: of a name, the `Sequence`
     /// that holds and writes its value (`assignments`); of a property or an
     /// element, the one that holds its receiver and key too
-    /// (`member_writes`, INT-034); of a pattern, INT-022's.
+    /// (`member_writes`, INT-034); of a pattern, INT-057's (D-359).
     fn lower_assignment_value(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         if let Some(write) = self.name_write(node) {
             return self.lower_write_value_sequence(write);

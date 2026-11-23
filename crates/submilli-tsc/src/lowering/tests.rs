@@ -16,7 +16,8 @@ use submilli_front_end::typed_ast::{
     TypedFunction, TypedGlobal, TypedParam, TypedStmt, TypedStmtKind, TypeofTagKind,
 };
 use submilli_front_end::{
-    ExprId, FileId, GenericParameters, Ident, MangledName, Member, Span, StmtId, Type, TypedAst,
+    ExprId, FileId, ForOfKind, GenericParameters, Ident, MangledName, Member, Span, StmtId, Type,
+    TypedAst,
 };
 use submilli_tsc_core::options::Profile;
 
@@ -1189,7 +1190,7 @@ fn each_defect_is_found() {
         "an expression of a kind the lowering does not produce"
     );
     // (A `throw` is the unbound method's, INT-052: valid where its value
-    // is, and its value is checked; a `try` is INT-022's.)
+    // is, and its value is checked; a `try` is INT-056's, D-359.)
     assert_eq!(
         defect(&tree(|t| {
             let value = expr(
@@ -10522,5 +10523,283 @@ fn a_template_object_is_valid_and_each_defect_found() {
     assert_eq!(
         defect(&twice),
         "a tagged template's site has two template objects"
+    );
+}
+
+#[test]
+fn the_loops_are_valid_and_each_defect_found() {
+    // A loop of each kind the lowering builds (INT-022) is valid, and a
+    // `for…of` of a kind its value's type does not decide is not.
+    let source = "function f(xs: number[], s: string, o: { a: number }): number { let t = 0; for (let i = 0; i < 2; i++) { if (i === 1) continue; t += i; } do { t++; } while (t < 3); for (const x of xs) t += x; for (const c of s) t += c.length; for (const k in o) t += k.length; let y = 0; for (y of xs) { break; } return t; }";
+    assert_eq!(
+        defect_after(source, |t| {
+            let loops = statement_ids(t, |s| matches!(s, TypedStmtKind::ForOf { .. }));
+            if let TypedStmtKind::ForOf { kind, .. } = &mut t.try_stmt_mut(loops[0]).unwrap().kind {
+                *kind = ForOfKind::Iterable;
+            }
+        }),
+        "a `for…of` iterates its value by another kind"
+    );
+    assert_eq!(
+        defect_after(source, |t| {
+            let loops = statement_ids(t, |s| matches!(s, TypedStmtKind::ForOf { .. }));
+            if let TypedStmtKind::ForOf { kind, .. } = &mut t.try_stmt_mut(loops[1]).unwrap().kind {
+                *kind = ForOfKind::Array;
+            }
+        }),
+        "a `for…of` iterates its value by another kind"
+    );
+    // A local of a `for`'s head, and a `for…of`'s loop variable, are of the
+    // loop's scope alone.
+    let read_after = |make: &dyn Fn(&mut TypedAst, StmtId) -> StmtId| {
+        defect(&tree(|t| {
+            let body = stmt(t, TypedStmtKind::Block(Vec::new()));
+            let lowered_loop = make(t, body);
+            let read = expr(
+                t,
+                TypedExprKind::LocalRef {
+                    ident: ident("i"),
+                    boxed: false,
+                },
+                Type::Number,
+            );
+            vec![lowered_loop, stmt(t, TypedStmtKind::Expr(read))]
+        }))
+    };
+    let for_loop = |t: &mut TypedAst, body: StmtId| {
+        let zero = number(t);
+        let init = stmt(
+            t,
+            TypedStmtKind::Let {
+                name: ident("i"),
+                ty: Type::Number,
+                value: zero,
+                boxed: false,
+                doc: None,
+            },
+        );
+        stmt(
+            t,
+            TypedStmtKind::For {
+                init: vec![init],
+                condition: None,
+                update: None,
+                body,
+            },
+        )
+    };
+    let for_of = |t: &mut TypedAst, body: StmtId| {
+        let iter = expr(
+            t,
+            TypedExprKind::LocalRef {
+                ident: ident("p"),
+                boxed: false,
+            },
+            Type::Array(Box::new(Type::Number)),
+        );
+        stmt(
+            t,
+            TypedStmtKind::ForOf {
+                binding_kind: submilli_front_end::BindingKind::Const,
+                name: ident("i"),
+                element_ty: Type::Number,
+                iter,
+                body,
+                kind: ForOfKind::Array,
+            },
+        )
+    };
+    assert_eq!(read_after(&for_loop), "a local is used outside its scope");
+    assert_eq!(read_after(&for_of), "a local is used outside its scope");
+    // `break` and `continue` are a loop body's, not a `for`'s head's.
+    assert_eq!(
+        defect(&tree(|t| {
+            let jump = stmt(t, TypedStmtKind::Continue);
+            let body = stmt(t, TypedStmtKind::Block(vec![jump]));
+            let condition = expr(t, TypedExprKind::Boolean(true), Type::Boolean);
+            vec![stmt(t, TypedStmtKind::DoWhile { body, condition })]
+        })),
+        "valid"
+    );
+    assert_eq!(
+        defect(&tree(|t| {
+            let jump = stmt(t, TypedStmtKind::Break);
+            let body = stmt(t, TypedStmtKind::Block(Vec::new()));
+            vec![stmt(
+                t,
+                TypedStmtKind::For {
+                    init: Vec::new(),
+                    condition: None,
+                    update: Some(jump),
+                    body,
+                },
+            )]
+        })),
+        "`break` or `continue` outside a loop"
+    );
+}
+
+#[test]
+fn a_for_of_loop_variable_and_iterated_view_are_checked() {
+    // A loop variable's type has a shape and names only type parameters in
+    // scope.
+    let loop_of = |element_ty: Type| {
+        defect(&tree(|t| {
+            let iter = expr(
+                t,
+                TypedExprKind::LocalRef {
+                    ident: ident("p"),
+                    boxed: false,
+                },
+                Type::Array(Box::new(element_ty.clone())),
+            );
+            let body = stmt(t, TypedStmtKind::Block(Vec::new()));
+            vec![stmt(
+                t,
+                TypedStmtKind::ForOf {
+                    binding_kind: submilli_front_end::BindingKind::Const,
+                    name: ident("x"),
+                    element_ty,
+                    iter,
+                    body,
+                    kind: ForOfKind::Array,
+                },
+            )]
+        }))
+    };
+    let unshaped = Type::Object {
+        fields: std::collections::BTreeMap::from([(
+            "q".to_string(),
+            submilli_front_end::ObjectField::required(Type::Boolean),
+        )]),
+        index: None,
+        more_indexes: Vec::new(),
+    };
+    let mut typed_ast = tree(|t| {
+        let iter = expr(
+            t,
+            TypedExprKind::LocalRef {
+                ident: ident("p"),
+                boxed: false,
+            },
+            Type::Array(Box::new(Type::Number)),
+        );
+        let body = stmt(t, TypedStmtKind::Block(Vec::new()));
+        vec![stmt(
+            t,
+            TypedStmtKind::ForOf {
+                binding_kind: submilli_front_end::BindingKind::Const,
+                name: ident("x"),
+                element_ty: Type::Number,
+                iter,
+                body,
+                kind: ForOfKind::Array,
+            },
+        )]
+    });
+    assert_eq!(defect(&typed_ast), "valid");
+    let loops = statement_ids(&typed_ast, |s| matches!(s, TypedStmtKind::ForOf { .. }));
+    if let TypedStmtKind::ForOf { element_ty, .. } =
+        &mut typed_ast.try_stmt_mut(loops[0]).unwrap().kind
+    {
+        *element_ty = unshaped;
+    }
+    assert_eq!(defect(&typed_ast), "a loop variable's type has no shape");
+    assert_eq!(
+        loop_of(Type::TypeVar("T".to_string())),
+        "a type names a type parameter outside its scope"
+    );
+    // The iterated value's view through its bound or as an intersection's
+    // part is a `Cast` with no check, to the refinement of its own type, of
+    // that type.
+    let bounded = "function f<T extends number[]>(xs: T): number { let n = 0; for (const x of xs) n += x; return n; }";
+    let view =
+        |t: &TypedAst| expression_ids(t, |e| matches!(e.kind, TypedExprKind::Cast { .. }))[0];
+    assert_eq!(
+        defect_after(bounded, |t| {
+            let id = view(t);
+            if let TypedExprKind::Cast { check, .. } = &mut t.try_expr_mut(id).unwrap().kind {
+                *check = Some(Box::new(Type::Number));
+            }
+        }),
+        "a cast that is no view of an iterated value"
+    );
+    assert_eq!(
+        defect_after(bounded, |t| {
+            // To the value's own type: no refinement of it.
+            let id = view(t);
+            let TypedExprKind::Cast { value, .. } = t.try_expr(id).unwrap().kind else {
+                panic!("a cast");
+            };
+            let own = t.try_expr(value).unwrap().ty.clone();
+            let cast = t.try_expr_mut(id).unwrap();
+            cast.ty = own.clone();
+            if let TypedExprKind::Cast { target_ty, .. } = &mut cast.kind {
+                *target_ty = own;
+            }
+        }),
+        "a cast that is no view of an iterated value"
+    );
+    assert_eq!(
+        defect_after(bounded, |t| {
+            // Of another type than its target.
+            let id = view(t);
+            let TypedExprKind::Cast { value, .. } = t.try_expr(id).unwrap().kind else {
+                panic!("a cast");
+            };
+            let own = t.try_expr(value).unwrap().ty.clone();
+            if let TypedExprKind::Cast { target_ty, .. } = &mut t.try_expr_mut(id).unwrap().kind {
+                *target_ty = Type::Refined {
+                    original: Box::new(own),
+                    ty: Box::new(Type::Array(Box::new(Type::String))),
+                };
+            }
+        }),
+        "a cast that is no view of an iterated value"
+    );
+    // A generic value iterated as it is, with no view.
+    assert_eq!(
+        defect_after(bounded, |t| {
+            let id = view(t);
+            let TypedExprKind::Cast { value, .. } = t.try_expr(id).unwrap().kind else {
+                panic!("a cast");
+            };
+            let loops = statement_ids(t, |s| matches!(s, TypedStmtKind::ForOf { .. }));
+            if let TypedStmtKind::ForOf { iter, kind, .. } =
+                &mut t.try_stmt_mut(loops[0]).unwrap().kind
+            {
+                *iter = value;
+                *kind = ForOfKind::Iterable;
+            }
+        }),
+        "a `for…of` iterates a generic value it does not view"
+    );
+    // An intersection's view as a part it does not have.
+    let branded = "function f(xs: number[] & { tag?: 1 }): number { let n = 0; for (const x of xs) n += x; return n; }";
+    assert_eq!(
+        defect_after(branded, |t| {
+            let id = view(t);
+            let Type::Refined { original, .. } = t.try_expr(id).unwrap().ty.clone() else {
+                panic!("a refinement");
+            };
+            let other = Type::Refined {
+                original,
+                ty: Box::new(Type::Array(Box::new(Type::String))),
+            };
+            t.runtime_type_tests
+                .entry(other.peel().clone())
+                .or_insert_with(|| FieldNarrowingTest::Shape(other.peel().clone()));
+            if let Some(shape) = submilli_front_end::Shape::from_type(&other)
+                && !t.shapes.contains(&shape)
+            {
+                t.shapes.push(shape);
+            }
+            let cast = t.try_expr_mut(id).unwrap();
+            cast.ty = other.clone();
+            if let TypedExprKind::Cast { target_ty, .. } = &mut cast.kind {
+                *target_ty = other;
+            }
+        }),
+        "a cast that is no view of an iterated value"
     );
 }

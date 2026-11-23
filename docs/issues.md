@@ -511,7 +511,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   an `Iterator`. Array destructuring of a non-array iterable stays
   TypeScript's: upstream's rejection is its front end's, no reason to
   reject (D-173, D-174); if the back end cannot run it, the lowering that
-  reaches it (INT-022, D-227) records the upstream defect (a `runtime` row with
+  reaches it (INT-057, D-227, D-359) records the upstream defect (a `runtime` row with
   its issue and ledger entry, D-190) and refuses nothing.
 
 ## I-043 — `Object.assign`, `values` and `entries` keep the prelude's loose types
@@ -1678,11 +1678,11 @@ fixes an entry removes it in the same change. IDs are never reused.
   that fills it (`addVarForEnumOrModuleDeclaration`), so a `switch` that
   jumps to `case 2` reads `E` in its temporal dead zone: `ReferenceError`.
 - Here: no program reaches it today: a `switch`, a label and a closure
-  were refused (`not-lowered`, INT-021 and INT-022). An enum declared in a `case`
+  were refused (`not-lowered`, INT-021 and INT-055). An enum declared in a `case`
   clause is built with its values (`build_enum` accepts a `case` clause
-  as a block), so once INT-022 lowers `switch` the read would be the
+  as a block), so once INT-055 lowers `switch` the read would be the
   member's value.
-- Fix: when INT-022 lowers `switch` (and INT-021 closures), refuse or check a
+- Fix: when INT-055 lowers `switch` (and INT-021 closures), refuse or check a
   read of a block's enum that may run before the enum's declaration (a
   read in another clause of the `switch`; a closure's read, as O-119
   does for a captured `let`), as the top level's early reads are
@@ -1708,7 +1708,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   `crates/submilli-tsc/tests/lowering_closures.rs`
   (`an_enum_read_by_a_closure_created_before_its_declaration`); parity
   `351_types_declared_in_closures.ts`.
-- Owner of the rest: INT-022 (`switch`) (D-227, D-280; was INT-006; picked up when it lowers `switch`).
+- Owner of the rest: INT-055 (`switch`) (D-227, D-280, D-359; was INT-006, then INT-022; picked up when it lowers `switch`).
 
 ## I-129 — Upstream note: an interface whose base is an alias of a function type fails in codegen
 
@@ -2966,11 +2966,22 @@ INT-030.
   statement refused whole, read by a closure created before it: in a
   `for`'s head (`for (var x = 1;;) ;`) or in a block inside it (`for
   (;;) { var x = 1; }`); `var` itself is row `var`, PRF-001.
-- Owner: INT-022 (statements: once `do` and a label are lowered their
-  bodies are walked; `with`, which stays refused, needs its body's
-  names noted there too; and a `for`'s own scope, where a closure of
-  the `for`'s head may read a declaration that is its body, is noted
-  with the `for`).
+- Fixed in INT-022 (D-359): the loops lower, so their bodies are walked
+  (`do const x = 1; while (c); return x;` and the top-level `do` are the
+  pin's TS1156 alone; `do var x = 1; …`, `for (const k of [1]) var x = 1;`
+  the `var` statement's refusal alone), and a closure's read before a
+  `var` that is in a loop's head (`for (var x = 1;;)`) or in a block
+  inside a statement (`for (;;) { var x = 1; }`) is that refusal's (the
+  names are noted through blocks and loop heads, `closures`' `note_pending`).
+  A `for`'s own scope needs no note: a closure of its head cannot read a
+  `let` or `const` that is its body (the pin's TS2304). Tests:
+  `crates/submilli-tsc/tests/lowering_closures.rs`
+  (`a_closures_read_before_a_statement_body_declaration_is_that_errors`).
+- Left: `with`, which stays refused, needs its body's names noted; a
+  `var` in a `switch`'s clause read by a closure created before the
+  `switch` (INT-055, which lowers `switch`); a label's body (INT-058).
+- Owner: INT-055 (a `switch`'s clauses), INT-058 (a label's body), PRF-001
+  (`with`, row `with`) (D-359).
 
 ## I-203 — Many statements with an unresolved name are quadratic
 
@@ -4525,3 +4536,161 @@ INT-030.
   upstream's (D-190), its issue to file, once a program reaches the write
   without a hidden error (none does: `length` is read-only).
 
+
+## I-278 — A `for…of` head outside the loop is refused where its values may hold a generic function
+
+- Program (INT-022, 2026-11-22): `function id<T>(x: T): T { return x; }`
+  and, in a function, `let f: (x: number) => number = (x) => x; for (f of
+  [id]) {}`; likewise any head that names a variable declared outside the
+  loop, of another type than its iterated values, whose values' type may
+  hold a generic function (row `generic-value-conversions`' fail-safe
+  reading, D-339: a prelude interface of generic methods, a `Uint8Array`,
+  an interface of the script). Values of the variable's own declared type
+  need no conversion and lower (`let f = id; for (f of [id])`, `let u =
+  new Uint8Array(0); for (u of [new Uint8Array(2)])`; found by INT-022's
+  review, round 1).
+- TypeScript: accepted; each pass writes the value to `f`.
+- Ours: STC0025, "a value of the type `<T>(x: T) => T`, which may hold a
+  generic function, flowing into a `ForOfStatement`", at the head, with
+  the repair in a note (declare the loop variable in the head and assign
+  it in the body): the
+  lowering writes each value to the variable from the loop's fresh
+  `const` (`#element_n`), with no conversion of a generic function at the
+  variable's type, which the conversions of D-326 and D-328 make only of a
+  value's own expression. A declared head is of the iterated type itself
+  and lowers. Test: `crates/submilli-tsc/tests/lowering_loops.rs`
+  (`a_head_outside_the_loop_of_values_that_may_hold_a_generic_function_is_refused`),
+  `lowering_nested_generic_functions.rs` (`forof_target`).
+- Owner: INT-047 (row `generic-value-conversions`' lift, whose
+  conversions then apply to the write of each value).
+
+## I-279 — Upstream note: a `for…of` over a value whose members share no one iterator interface
+
+- Program (found by INT-022, 2026-11-22, through upstream's back end at
+  `15a099b1`): `function main(): string { const pick = (n: number):
+  number[] | Set<number> => (n > 0 ? [1, 2] : new Set([3, 4])); let out =
+  ""; for (const v of pick(1)) out += v; for (const v of pick(0)) out +=
+  v; return out; }`.
+- JavaScript: `"1234"`.
+- The back end: codegen fails, "method dispatch was not registered for
+  `submilli:prelude#Iterable.iterator`": the tree's `ForOf` is of kind
+  `Iterable` (no array kind holds a `Set`, upstream's own
+  `classify_for_of_source` classifies no such union), and `desugar`'s
+  iterator loop calls `iterator` through the prelude's `Iterable`, which
+  codegen dispatches for no receiver of a union. The same of `string |
+  Set<string>` (JavaScript `"q"` for a `Set` of `"q"`) and of a `Set`
+  intersected with an object type (`Set<number> & { tag?: 1 }`, which the
+  lowering writes as an object type of both parts' members; JavaScript
+  iterates the set; the same of a `Map`, round 2), found by INT-022's
+  review, round 1. A union of sets
+  (`Set<string> | Set<number>`), of strings and arrays, of a `Map` and a
+  `Set` of pairs and of a `Uint8Array` and an array run.
+- Proposed fix (a runtime change): dispatch `Iterable#iterator` on a
+  union's values by each one's own iterator (an array's by its
+  `[Symbol.iterator]`), as a method call on a union of interface
+  instances dispatches since SUB-2274.
+- Upstream issue: to file (no Linear access in this session, D-219).
+  Records: row `union-iterable-dispatch` (§12); the tree-level test
+  `a_for_of_iterates_by_the_kind_its_values_type_decides` in
+  `crates/submilli-tsc/tests/lowering_loops.rs`. The parity script (the
+  program above, `// result: 1234`) and its ledger entry (`codegen`, the
+  message above) wait for the issue's id.
+
+## I-280 — Upstream note: `desugar` makes a loop deeper than the height its tree met
+
+- Program (found by INT-022, 2026-11-22, through upstream's back end at
+  `15a099b1`): `function f(): number { for (let i = 0; i < 1; i++) {
+  return 0 + (0 + (… 7)); } return 0; }` with 1,019 additions (and the
+  same in a `do`, a `for…of`, a `for…in`, a `for…of` whose head names a
+  variable outside the loop: 1,019, 1,019, 1,017, 1,018), whose tree is
+  1,024 levels high, the contract's limit (`tree_height::check_typed`,
+  which the tree meets at infer's end).
+- JavaScript: `7`.
+- The back end: the compile stops, `Limit`, "lowered expression nesting
+  exceeds the compiler limit of 1024 levels": `desugar` writes the loop as
+  a `while` of a block of an `if` (a `for…of` and a `for…in` as an index
+  or an iterator loop), two to four levels deeper, and codegen's entry
+  check measures the desugared tree. It runs with 1,016, 1,017, 1,015,
+  1,013 and 1,014 additions. A `for…of`'s iterated value grows so too
+  (`for (const x of E)` of an `E` of `xs` in 1,020 conditionals; found by
+  INT-022's review, round 3), and nested loops grow with each level: our
+  bound takes about 590 nested `for`s or `do`s and 340 nested `for…in`s
+  (290 of heads outside the loop), where the back end fails from 250, 300,
+  200 and 150 (round 4).
+- Proposed fix (a runtime change): measure the tree codegen checks before
+  `desugar`, or let `desugar`'s forms add no level to the measure (the
+  contract's limit is the tree's that infer's check passes).
+- Upstream issue: to file (no Linear access in this session, D-219).
+  Records: row `loop-height-desugar` (§12); parity `tests/limits.rs`
+  (`a_loop_is_within_the_contracts_height_and_runs_below_the_back_ends`:
+  our bound and the back end's of each loop). The run test at our bound,
+  held to the back end's limit in the ledger (`limits/…`), waits for the
+  issue's id.
+
+## I-281 — Upstream note: `Object.keys` of a `Uint8Array` gives no key
+
+- Program (found by INT-022's review, round 1, 2026-11-22, through
+  upstream's back end at `15a099b1`): `function main(): string { let out =
+  ""; const u = new Uint8Array(2); for (const k in u) out += k; return out +
+  String(Object.keys(u).length); }`.
+- JavaScript: `"012"` (a typed array's own enumerable keys are its indices).
+- The back end: `"0"`: the prelude's `Object.keys` gives a `Uint8Array` no
+  key, so a `for…in` over one (row `for-in`) visits none.
+- Proposed fix (a runtime change): `Object.keys` (and `Object.values`,
+  `Object.entries`) of a `Uint8Array` give its indices, as of an array.
+- Upstream issue: to file (no Linear access in this session, D-219).
+  Records: row `uint8array-own-keys` (§12). The parity script (the program
+  above, `// result: 012`) and its ledger entry wait for the issue's id.
+
+## I-282 — A write of another type a suppression directive hides, through a loop's head
+
+- Program (found by INT-022's rust review, round 1, 2026-11-22): `let k =
+  0; // @ts-ignore\n for (k in { a: 1 }) {}` and `let x = ""; //
+  @ts-ignore\n for (x of [1]) {}`.
+- TypeScript: TS2405 or TS2322 at the head, which the directive hides;
+  JavaScript writes the key (a string) or the number to the variable.
+- Ours: the head's write is an `AssignLocal` of the fresh `#element_n` (a
+  string, a number) into the variable's slot of another type (`number`,
+  `string`), as the base writes a plain `x = 1` of a `string` slot under a
+  directive; what the back end does with the mistyped write is unchecked.
+- The same of a `const` written through a head under a directive (`const
+  x = 0; // @ts-ignore\n for (x of [1]) {}`, TS2588 hidden): it runs and
+  writes the `const`, where JavaScript throws `TypeError`, as the base's
+  plain `x = 1` of a `const` under a directive does (round 5).
+- Owner: PRF-002 (row `suppression-directives`, O-10: the directive is
+  ignored in `submilli` mode, so the error shows and nothing runs).
+
+## I-283 — A closure in a `for…in`'s object or a `for…of`'s value that names the loop's variable is refused
+
+- Program (found by INT-022's rust review, round 4, 2026-11-23): `const o =
+  { a: 1 }; function main(): number { let s = ""; for (const k in (() => {
+  const f = (): string => k; return o; })()) s += k; return s === "a" ? 0 :
+  1; }`.
+- TypeScript: accepted; JavaScript returns `0` (`f` is never called; a call
+  would throw `ReferenceError`, the variable being in its temporal dead
+  zone while the object is evaluated).
+- Ours: STC0025, "the reference to `k`": the head's name is bound in the
+  loop's scope after the object (or the iterated value) is lowered, and no
+  closure of it reads the name ahead (`closures`' pending names are a
+  block's and a `for`'s head's, D-363).
+- Owner: INT-025 (the close of the full lowering's audit); the fix notes
+  the head's name as pending in the loop's scope before its object is
+  lowered.
+
+## I-284 — `for…of` refusals of generic values TypeScript iterates
+
+- Programs (found by INT-022's rust review, round 5, and its sweep of
+  D-365, 2026-11-23): `function f<T extends number[] | { a: 1 }>(o: T) {
+  if (Array.isArray(o)) for (const x of o) … }` ("a `for…of` over a value
+  of the intersection type `(number[] | { a: 1; }) & unknown[]`"), a
+  narrowed `o[k]` (`O[K] & unknown[]`), `O["a"] & P["b"]`, `{ a?: 1 } &
+  Readonly<U>`, `Partial<U> & { t?: 1 }` and `Box<U> & { t?: 1 }` ("the type
+  … cannot be lowered"), `Readonly<T>` and `Required<T>` of a `T extends
+  Set<number>`, a `Map`'s or a string's ("a `for…of` over a value of the
+  type `Readonly<T>`"), `[...U]`.
+- TypeScript: accepted; each iterates the value's iterable part.
+- Ours: STC0025 (a refusal, never an internal failure): the bound is an
+  intersection of more than one part that is no object type, or one the
+  contract keeps in the erased slot, or a type the lowering does not
+  express.
+- Owner: INT-025 (its row names both refusals, D-361, D-362).

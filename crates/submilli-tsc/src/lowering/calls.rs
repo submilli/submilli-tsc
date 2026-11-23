@@ -892,7 +892,11 @@ impl<'l> Lowerer<'l, '_> {
     ) -> Step<TypedExprKind> {
         let (owner, sig) = (method.owner, method.sig);
         let member = match method.key {
-            MemberKey::Named(_) => Member::Named(self.ident(method.at)?),
+            // The member's name, at the span of the node that names it.
+            MemberKey::Named(name) => Member::Named(Ident {
+                name: name.to_string(),
+                span: self.span(method.at)?,
+            }),
             // A signature has no name in the source: the callee's span.
             MemberKey::Call => Member::CallSignature(self.span(method.at)?),
             MemberKey::Construct => Member::ConstructSignature(self.span(method.at)?),
@@ -1233,7 +1237,7 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// The checker's type of the value `receiver`, as the check recorded it.
-    fn recorded_checker_type(&self, receiver: Node) -> Option<TypeId> {
+    pub(super) fn recorded_checker_type(&self, receiver: Node) -> Option<TypeId> {
         self.checker
             .typed_facts()
             .expression(receiver)

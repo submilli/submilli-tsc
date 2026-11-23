@@ -157,6 +157,9 @@ enum Place {
     Callee,
     /// The `inner` of a `Narrowed`: the read of its binding.
     NarrowedRead,
+    /// The iterated value of a `for…of`: where a value of a type parameter
+    /// is viewed through its bound (`loops`, INT-022).
+    Iterated,
     /// The index of an element read or write: where a key that names a
     /// number is that number after the key (`EffectThen`, INT-019).
     ElementIndex,
@@ -1078,10 +1081,63 @@ impl<'t> Validator<'t> {
             }
             TypedStmtKind::While { condition, body } => {
                 self.expression(*condition, None)?;
-                self.loops = self.loops.saturating_add(1);
-                let body = self.statement(*body, Some(id));
-                self.loops = self.loops.saturating_sub(1);
-                body?;
+                self.loop_body(*body, id)?;
+            }
+            TypedStmtKind::DoWhile { body, condition } => {
+                self.loop_body(*body, id)?;
+                self.expression(*condition, None)?;
+            }
+            // A `for` is a scope of its own, of the locals of its head
+            // (`loops`, INT-022).
+            TypedStmtKind::For {
+                init,
+                condition,
+                update,
+                body,
+            } => {
+                // (A closure of one declarator may read a later one, as a
+                // block's closures read its later locals, CD-014.)
+                let ahead = self.declare_ahead(init)?;
+                self.scopes.push(Vec::new());
+                let walked = self.for_parts(id, init, *condition, *update, *body);
+                self.leave_scope();
+                self.leave_ahead(&ahead);
+                walked?;
+            }
+            TypedStmtKind::ForOf {
+                name,
+                element_ty,
+                iter,
+                body,
+                kind,
+                ..
+            } => {
+                self.expression_at(*iter, None, Place::Iterated)?;
+                let iterated = &self.typed_ast.try_expr(*iter).map_err(arena)?.ty;
+                if super::loops::for_of_kind(iterated) != *kind {
+                    return Err(invalid("a `for…of` iterates its value by another kind"));
+                }
+                // A generic value is iterated through its bound's view: the
+                // refinement a view casts it to, or a value of no generic type.
+                let iterated_expression = self.typed_ast.try_expr(*iter).map_err(arena)?;
+                let viewed = match (&iterated_expression.kind, iterated) {
+                    (TypedExprKind::Cast { .. }, Type::Refined { ty, .. }) => &**ty,
+                    _ => iterated,
+                };
+                if super::loops::is_viewed_through_bound(viewed) {
+                    return Err(invalid(
+                        "a `for…of` iterates a generic value it does not view",
+                    ));
+                }
+                self.shaped(element_ty, "a loop variable's type has no shape")?;
+                self.type_parameters_in_scope(element_ty)?;
+                // The loop variable is bound in a scope around the body.
+                self.scopes.push(Vec::new());
+                let walked = self
+                    .declare(&name.name)
+                    .and_then(|()| self.loop_body(*body, id));
+                self.leave_scope();
+                walked?;
             }
             TypedStmtKind::Break | TypedStmtKind::Continue => {
                 if self.loops == 0 {
@@ -1995,6 +2051,30 @@ impl<'t> Validator<'t> {
                         || !spreads
                     {
                         return Err(invalid("a cast that is no view of a literal built by name"));
+                    }
+                } else if place == Place::Iterated {
+                    // A `for…of`'s iterated value viewed through its bound
+                    // (a value the contract keeps in the erased slot), or an
+                    // intersection, or a bound that is one, as its iterable
+                    // part (`loops`, INT-022), whose value is then the
+                    // bound's view: the refinement of the value's own type,
+                    // with no check.
+                    let of_viewed = matches!(target_ty, Type::Refined { original, .. } if **original == viewed.ty);
+                    let through_bound = super::loops::is_viewed_through_bound(&viewed.ty);
+                    let as_parts = matches!(
+                        super::loops::iterated_parts(&viewed.ty),
+                        super::loops::Parts::View(parts)
+                            if matches!(target_ty, Type::Refined { ty, .. } if **ty == parts)
+                    );
+                    if check.is_some()
+                        || !of_viewed
+                        || !(through_bound || as_parts)
+                        || *target_ty != expression.ty
+                    {
+                        return Err(invalid("a cast that is no view of an iterated value"));
+                    }
+                    if matches!(viewed.kind, TypedExprKind::Cast { .. }) {
+                        value_place = Place::Iterated;
                     }
                 } else if place == Place::Operand && is_generic_value(&viewed.ty) {
                     // An operand's view through its bound (an update's held
@@ -3069,6 +3149,38 @@ impl<'t> Validator<'t> {
                 }
             }
         }
+    }
+
+    /// The body `body` of the loop `parent`, in which `break` and
+    /// `continue` end the loop or its pass.
+    fn loop_body(&mut self, body: StmtId, parent: StmtId) -> Result<(), CompilerFailure> {
+        self.loops = self.loops.saturating_add(1);
+        let walked = self.statement(body, Some(parent));
+        self.loops = self.loops.saturating_sub(1);
+        walked
+    }
+
+    /// The parts of the `for` `id` in the scope of its head, in the order
+    /// they run first.
+    fn for_parts(
+        &mut self,
+        id: StmtId,
+        init: &[StmtId],
+        condition: Option<ExprId>,
+        update: Option<StmtId>,
+        body: StmtId,
+    ) -> Result<(), CompilerFailure> {
+        for statement in init {
+            self.statement(*statement, Some(id))?;
+        }
+        if let Some(condition) = condition {
+            self.expression(condition, None)?;
+        }
+        self.loop_body(body, id)?;
+        if let Some(update) = update {
+            self.statement(update, Some(id))?;
+        }
+        Ok(())
     }
 
     /// Leaves the innermost scope of locals: its names are in scope no

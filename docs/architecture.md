@@ -98,7 +98,13 @@ operand's record (`TypedFacts::mixed_record`). The facade's
 `lowering` reads those facts and the syntax, never checking again, and
 builds the contract's `TypedAst` of a script: `script` (the walk, the top
 level, names, spans from the syntax tree and the typed-tree height the back
-end checks), `statements`, `expressions` (each with the type the checker
+end checks), `statements`, `loops` (`while`, `do`…`while`, `for`, `for…of` by
+the `ForOfKind` its value's lowered type decides, `for…in` as upstream's
+parser lowers it, the object held and `Object.keys` behind a nullish
+guard, a head outside the loop written from a fresh `const`; INT-022,
+D-360; a `let` without an initializer, `undefined` in a slot of its type
+with `undefined`, its reads viewed as the checker's type, is `script`'s),
+`expressions` (each with the type the checker
 recorded), `narrowing` (a read the checker narrowed: the contract's
 `Narrowed` around the plain read, cast to the type the checker recorded at
 that read, with a binding of its own; no region is built, since the flow

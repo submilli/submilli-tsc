@@ -867,7 +867,7 @@ fn a_parameter_the_lowering_does_not_take_is_refused_where_it_is() {
             "...a: T",
             "a rest parameter of the type `T`",
         ),
-        // A pattern (INT-022), with a default too.
+        // A pattern (INT-057, D-359), with a default too.
         (
             "function f({ a }: { a: number } = { a: 1 }): number {\n  return a;\n}\n",
             "{ a }: { a: number } = { a: 1 }",
@@ -1137,7 +1137,7 @@ fn a_construct_in_a_default_is_reported_beside_the_programs_errors() {
 
 #[test]
 fn a_refused_parameters_default_is_not_searched_beside_errors() {
-    // A parameter refused for its syntax (a pattern, INT-022) is the
+    // A parameter refused for its syntax (a pattern, INT-057) is the
     // construct: what its default holds is not reported beside it.
     let source = "function g<T>(a: T, b: T, c: (t: T) => T): T {\n  return a;\n}\nfunction main(): number {\n  g(\"\", 3, (x, { y } = { y: (1 as number) }) => x);\n  return 0;\n}\n";
     assert_eq!(

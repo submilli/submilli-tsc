@@ -42,11 +42,16 @@ const SCRIPTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/lowering");
 /// run as JavaScript (or, listed in the ledger, run otherwise for an
 /// upstream defect), by row.
 const NAMED: &[(&str, &[&str])] = &[
+    // (The reads of a `let` without an initializer are a narrowing of its
+    // slot's `undefined` to TypeScript's type, which a closure called
+    // before them may assign: each does, and the script runs as
+    // JavaScript, INT-022.)
     (
         "narrowing-across-calls",
         &[
             "185_narrowing_across_calls.ts",
             "187_narrowing_undone_by_a_call.ts",
+            "508_let_without_initializer.ts",
         ],
     ),
     (
@@ -79,7 +84,9 @@ const NAMED: &[(&str, &[&str])] = &[
     // of the predicates script, `yes` and `no`, which TypeScript infers
     // from no body, and those of the narrowed callables script, which test
     // only that a value is a function, which each argument is, and whose
-    // `tag` no read reads (INT-054).)
+    // `tag` no read reads (INT-054); and `isBranded` of the loops' views
+    // script, the only way the subset makes a branded string without
+    // `as`, which tells the truth for the string it is given (INT-022).)
     (
         "guard-false-branch",
         &[
@@ -89,6 +96,7 @@ const NAMED: &[(&str, &[&str])] = &[
             "389_delete_optional_property.ts",
             "501_predicates_of_this.ts",
             "503_narrowed_callables_of_the_global_scope.ts",
+            "510_for_of_views.ts",
         ],
     ),
     // (Its read after `delete o["a"]` is converted by `String(…)`, which

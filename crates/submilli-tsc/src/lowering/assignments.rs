@@ -123,7 +123,7 @@ pub(super) enum TargetForm {
     /// A property or an element: `=` as a statement is `elements`'; any
     /// other write of one is `member_writes`'.
     Member,
-    /// Anything else (a pattern, INT-022's; what TypeScript rejects).
+    /// Anything else (a pattern, INT-057's, D-359; what TypeScript rejects).
     Other,
 }
 

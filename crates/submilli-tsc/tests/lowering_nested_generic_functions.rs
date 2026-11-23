@@ -2200,8 +2200,11 @@ fn every_kind_of_flow_is_written_as_it_is_only_where_it_is_one_the_lowering_reco
     }
     for (name, form) in FLOWS {
         // (A nested array literal at an iterable of tuples: I-241's false
-        // G2 of the arrays' `flatMap`, INT-047.)
-        if *name == "map_ctor" {
+        // G2 of the arrays' `flatMap`, INT-047. A `for…of` whose head is
+        // a variable declared outside the loop writes each value with no
+        // conversion: refused where it may hold a generic function, the
+        // fail-safe way, D-339, I-278, INT-047.)
+        if *name == "map_ctor" || *name == "forof_target" {
             continue;
         }
         let source = flow_program(form, 1, (generic_a, generic_b));

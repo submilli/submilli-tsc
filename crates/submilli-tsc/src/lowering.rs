@@ -47,7 +47,9 @@
 //! (`templates`, CD-016's `TemplateObject`, D-341); INT-054 a predicate
 //! of `this` as none, a member of the global scope named after the
 //! operands of commas and a narrowed read with no binding to narrow
-//! (`function_values`, `narrowing`, D-357).
+//! (`function_values`, `narrowing`, D-357); INT-022 the loops (`loops`:
+//! `for`, `do`…`while`, `for…of`, `for…in`) and a `let` without an
+//! initializer (D-359, D-360).
 //! Everything else is a lowering error
 //! at the construct (STC0025, row `not-lowered`, D-157), whose place in
 //! the tree is a placeholder. A program with errors is lowered too
@@ -99,6 +101,7 @@ mod higher_order;
 mod interfaces;
 mod keyed;
 mod literals;
+mod loops;
 mod member_writes;
 mod members;
 mod named;

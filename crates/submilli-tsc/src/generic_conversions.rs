@@ -2897,6 +2897,11 @@ pub(crate) fn flow_place(checker: &mut Checker<'_>, ast: &Ast, node: Node) -> Fl
         SyntaxKind::TemplateSpan => {
             parent.parent(ast).parent(ast).kind(ast) != SyntaxKind::TaggedTemplateExpression
         }
+        // A `for…of`'s iterated value: its elements flow into the loop
+        // variable, of TypeScript's iterated type where the head declares
+        // it, and the lowering asks of one declared outside the loop
+        // (`loops`, INT-022).
+        SyntaxKind::ForOfStatement => parent.expression(ast) == child,
         SyntaxKind::ConditionalExpression => parent.condition(ast) == child,
         SyntaxKind::CallExpression | SyntaxKind::NewExpression => parent.expression(ast) == child,
         SyntaxKind::TaggedTemplateExpression => parent.tag(ast) == child,

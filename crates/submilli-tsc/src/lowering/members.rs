@@ -121,7 +121,7 @@ impl<'l> Lowerer<'l, '_> {
 
     /// The `GlobalRef` of the value `value` of the global scope, named by
     /// `name`, with its type `ty`.
-    fn global_reference(
+    pub(super) fn global_reference(
         &mut self,
         value: &ValueSymbol,
         name: submilli_front_end::Ident,

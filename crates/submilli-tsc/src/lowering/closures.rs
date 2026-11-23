@@ -36,7 +36,7 @@
 //! closure is assigned, a use of a waiting function's name is refused:
 //! the binding does not hold the function yet.
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::compiler_error::CompilerFailure;
 use submilli_front_end::narrowing::ScopeId;
 use submilli_front_end::typed_ast::{
@@ -102,6 +102,10 @@ pub(super) struct ClosureState {
     /// bodies are being lowered (INT-038), which a closure created inside
     /// one lists among the type parameters in scope.
     generic_names: Vec<String>,
+    /// The blocks inside a statement whose `var`s the walk of a block
+    /// around them noted (`note_pending`): each is walked so once, so the
+    /// walks of nested blocks are linear in the script.
+    scanned_blocks: FxHashSet<Node>,
 }
 
 /// What the syntax and the signature of a closure give before its body is
@@ -361,7 +365,7 @@ impl Lowerer<'_, '_> {
     /// parameters of its own (declared, or taken from its contextual
     /// signature: INT-038). A form the lowering does not take is refused
     /// at it: `async` (its modifier), a generator (its `*`), a parameter
-    /// that is no required name (INT-037; a pattern INT-022; `this`, which
+    /// that is no required name (INT-037; a pattern INT-057; `this`, which
     /// O-60 rejects, `receivers`).
     fn closure_header(&mut self, node: Node) -> Step<ClosureHeader> {
         let ast = self.ast;
@@ -675,23 +679,46 @@ impl Lowerer<'_, '_> {
                 // 1;`. (A `for`, `for-in` or `for-of` is a scope of its
                 // own: a `let` or `const` that is its body is noted to no
                 // effect, no read of this block names it, the pin's
-                // TS2304; a `var` there is the function's name.)
+                // TS2304; a `var` there is the function's name.) A `var`
+                // is the function's name wherever it is, in a loop's head
+                // or a block inside the statement too (row `var`, PRF-001,
+                // refused with its statement; I-202, INT-022): the
+                // `let` and `const` of such a block are its own.
                 _ => {
-                    let mut bodies = vec![node];
-                    while let Some(next) = bodies.pop() {
+                    let mut bodies = vec![(node, false)];
+                    while let Some((next, in_block)) = bodies.pop() {
                         match next.kind(ast) {
                             SyntaxKind::IfStatement => {
-                                bodies.push(next.then_statement(ast));
-                                bodies.extend(present(next.else_statement(ast)));
+                                bodies.push((next.then_statement(ast), in_block));
+                                bodies.extend(
+                                    present(next.else_statement(ast)).map(|body| (body, in_block)),
+                                );
+                            }
+                            SyntaxKind::ForStatement
+                            | SyntaxKind::ForInStatement
+                            | SyntaxKind::ForOfStatement => {
+                                if let Some(head) = present(next.initializer(ast))
+                                    && head.kind(ast) == SyntaxKind::VariableDeclarationList
+                                    && binding_kind(ast, head).is_none()
+                                {
+                                    self.note_declarations(head, closures, place);
+                                }
+                                bodies.push((next.statement(ast), in_block));
                             }
                             SyntaxKind::WhileStatement
                             | SyntaxKind::DoStatement
-                            | SyntaxKind::ForStatement
-                            | SyntaxKind::ForInStatement
-                            | SyntaxKind::ForOfStatement
                             | SyntaxKind::LabeledStatement
-                            | SyntaxKind::WithStatement => bodies.push(next.statement(ast)),
-                            SyntaxKind::VariableStatement => {
+                            | SyntaxKind::WithStatement => {
+                                bodies.push((next.statement(ast), in_block));
+                            }
+                            SyntaxKind::Block if self.closure_state.scanned_blocks.insert(next) => {
+                                bodies
+                                    .extend(next.statements(ast).iter().map(|inner| (inner, true)));
+                            }
+                            SyntaxKind::VariableStatement
+                                if !in_block
+                                    || binding_kind(ast, next.declaration_list(ast)).is_none() =>
+                            {
                                 self.note_variables(next, closures, false, place);
                             }
                             _ => {}
@@ -714,8 +741,29 @@ impl Lowerer<'_, '_> {
         lowerable: bool,
         place: PendingPlace,
     ) {
+        let list = statement.declaration_list(self.ast);
+        self.note_list(list, closures, lowerable, place);
+    }
+
+    /// Notes the variables the `let` or `const` head `list` of a `for`
+    /// declares as pending in the `for`'s scope, the current one: a
+    /// closure of one declarator may read a later one (INT-022).
+    pub(super) fn note_pending_head(&mut self, list: Node) {
+        let place = PendingPlace::Local(self.current_scope());
+        let closures = self.closure_state.depth;
+        let lowerable = binding_kind(self.ast, list).is_some();
+        self.note_list(list, closures, lowerable, place);
+    }
+
+    /// [`Self::note_variables`] of a loop head's declaration list, which
+    /// the lowering refuses (a `var`).
+    fn note_declarations(&mut self, list: Node, closures: u32, place: PendingPlace) {
+        self.note_list(list, closures, false, place);
+    }
+
+    fn note_list(&mut self, list: Node, closures: u32, lowerable: bool, place: PendingPlace) {
         let ast = self.ast;
-        let declarators = statement.declaration_list(ast).declarations(ast).nodes(ast);
+        let declarators = list.declarations(ast).nodes(ast);
         for declaration in declarators.iter() {
             // A work list: a pattern nests as deep as the parser allows.
             let mut pending = vec![declaration];
@@ -733,9 +781,12 @@ impl Lowerer<'_, '_> {
                     continue;
                 }
                 let symbol = self.checker.get_symbol_of_declaration(declaration);
+                // (A `let` without an initializer lowers since INT-022; a
+                // `const` without one is the pin's TS1155.)
                 let lowerable = lowerable
                     && declaration.kind(ast) == SyntaxKind::VariableDeclaration
-                    && declaration.initializer(ast).is_some();
+                    && (declaration.initializer(ast).is_some()
+                        || binding_kind(ast, list) == Some(GlobalKind::Let));
                 self.closure_state.pending.insert(
                     symbol,
                     Pending {
@@ -805,10 +856,25 @@ impl Lowerer<'_, '_> {
             return Ok(Some(Ahead::Refused));
         }
         let declared = self.checker.get_type_of_symbol(symbol);
-        // (A generic function type is written there, INT-038, as anywhere
-        // since INT-049.)
-        let Some(ty) = self.lower_type(declared)? else {
-            return Ok(Some(Ahead::Refused));
+        // A `let` without an initializer is of its slot (INT-022): of
+        // `unknown` for TypeScript's evolving `let x;`, else of its type
+        // with `undefined` where that holds none.
+        let declaration = pending.name.parent(self.ast);
+        let uninitialized = declaration.kind(self.ast) == SyntaxKind::VariableDeclaration
+            && declaration.initializer(self.ast).is_nil();
+        let ty = if uninitialized && declared == self.checker.auto_type {
+            Type::Unknown
+        } else {
+            // (A generic function type is written there, INT-038, as
+            // anywhere since INT-049.)
+            let Some(ty) = self.lower_type(declared)? else {
+                return Ok(Some(Ahead::Refused));
+            };
+            if uninitialized {
+                self.uninitialized_slot(symbol, ty)
+            } else {
+                ty
+            }
         };
         let binding = match pending.place {
             PendingPlace::Local(scope) => Binding::Local(ty.clone(), scope),

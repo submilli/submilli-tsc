@@ -1385,7 +1385,10 @@ impl Script {
         }
     }
 
-    /// A loop bounded by a counter, its counter's step first.
+    /// A loop bounded by a counter, its counter's step first: a `while`, a
+    /// `for` (its step the update), a `do`…`while` of a counter declared
+    /// with no initializer, or a `for…of` or a `for…in` of as many values
+    /// (INT-022).
     fn loop_(&mut self, depth: usize, loops: usize, indent: &str) -> String {
         let inner = format!("{indent}  ");
         let counter = format!("i{}", self.counters);
@@ -1401,10 +1404,33 @@ impl Script {
         } else {
             format!("{counter} = {counter} + 1")
         };
+        let form = self.rng.below(5);
         let body = self.statements(depth + 1, loops + 1, &inner);
-        format!(
-            "{indent}let {counter} = 0;\n{indent}while ({counter} < {bound}) {{\n{inner}{step};\n{body}{indent}}}\n"
-        )
+        match form {
+            1 => format!(
+                "{indent}for (let {counter} = 0; {counter} < {bound}; {step}) {{\n{body}{indent}}}\n"
+            ),
+            2 => format!(
+                "{indent}let {counter}: number;\n{indent}{counter} = 0;\n{indent}do {{\n{inner}{step};\n{body}{indent}}} while ({counter} < {bound});\n"
+            ),
+            3 => {
+                let values: Vec<String> = (0..bound).map(|value| value.to_string()).collect();
+                format!(
+                    "{indent}for (const {counter} of [{}]) {{\n{body}{indent}}}\n",
+                    values.join(", ")
+                )
+            }
+            4 => {
+                let keys: Vec<String> = (0..bound).map(|key| format!("k{key}: {key}")).collect();
+                format!(
+                    "{indent}for (const {counter} in {{ {} }}) {{\n{body}{indent}}}\n",
+                    keys.join(", ")
+                )
+            }
+            _ => format!(
+                "{indent}let {counter} = 0;\n{indent}while ({counter} < {bound}) {{\n{inner}{step};\n{body}{indent}}}\n"
+            ),
+        }
     }
 
     /// An assignment of a local: another local, or a value of its type,

@@ -464,6 +464,67 @@ fn nested_tuple_rest(k: usize) -> String {
 /// what one size more gives.
 type Limit<'a> = (&'a str, fn(usize) -> String, usize, &'a str);
 
+/// A value below `k` additions in the body of a `for` (INT-022): the
+/// `for`, its body's block, the `return` and the additions.
+fn nested_in_for(k: usize) -> String {
+    format!(
+        "// result: 7\nfunction f(): number {{\n  for (let i = 0; i < 1; i++) {{\n    return {}7{};\n  }}\n  return 0;\n}}\nfunction main(): number {{\n  return f();\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+/// The same in the body of a `do`…`while`.
+fn nested_in_do(k: usize) -> String {
+    format!(
+        "// result: 7\nfunction f(): number {{\n  do {{\n    return {}7{};\n  }} while (false);\n  return 0;\n}}\nfunction main(): number {{\n  return f();\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+/// A `for…of`'s loop variable below `k` additions in its body.
+fn nested_in_for_of(k: usize) -> String {
+    format!(
+        "// result: 7\nfunction f(): number {{\n  for (const x of [7]) {{\n    return {}x{};\n  }}\n  return 0;\n}}\nfunction main(): number {{\n  return f();\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+/// The same of a head that names a variable declared outside the loop:
+/// the body is the block of its write and the written body, a level more.
+fn nested_in_for_of_outside(k: usize) -> String {
+    format!(
+        "// result: 7\nfunction f(): number {{\n  let x = 0;\n  for (x of [7]) {{\n    return {}x{};\n  }}\n  return 0;\n}}\nfunction main(): number {{\n  return f();\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+/// A `for…in`'s key below `k` additions in its body: the block of the
+/// held object and the `for…of`, then its body.
+fn nested_in_for_in(k: usize) -> String {
+    format!(
+        "// result: 7\nfunction f(): number {{\n  for (const k in {{ abcdefg: 1 }}) {{\n    return {}k.length{};\n  }}\n  return 0;\n}}\nfunction main(): number {{\n  return f();\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+/// A `let` without an initializer read below `k` additions: its read
+/// viewed as its type, `k + 4` levels.
+fn nested_unassigned_let(k: usize) -> String {
+    nested_after(
+        "function f(): number",
+        "  let v: number;\n  v = 7;\n",
+        k,
+        "v",
+        "f()",
+        "7",
+    )
+}
+
 /// A field of an object literal below `k` additions: the read, the
 /// literal, the field's origin (a level of the contract's measure that no
 /// node stands for) and its value, `k + 6` levels (INT-019).
@@ -1407,9 +1468,59 @@ const TYPED_HEIGHT: &str =
 const TYPE_NODES: &str = "Limit: type is larger than the compiler limit of 65536 parts";
 const TYPE_DEPTH: &str = "Limit: type nesting exceeds the compiler limit of 512 levels";
 
+/// A loop's name, its shape, our bound and the back end's.
+type LoopHeight<'a> = (&'a str, fn(usize) -> String, usize, usize);
+
+/// The loops (INT-022): the shape, the most additions our lowering takes
+/// (the contract's measure, `tree_height::check_typed`, at infer's end),
+/// and the most the pinned back end runs, whose `desugar` makes a loop's
+/// body deeper (a `while` of a block of an `if`) before codegen measures
+/// it again: a tree between the two is one the contract takes and the back
+/// end stops with its height limit, an upstream defect (I-280, D-190;
+/// its run test waits for the issue's id, D-219).
+const LOOP_HEIGHTS: [LoopHeight<'_>; 5] = [
+    ("a for", nested_in_for, 1019, 1016),
+    ("a do", nested_in_do, 1019, 1017),
+    ("a for-of", nested_in_for_of, 1019, 1015),
+    (
+        "a for-of of a head outside",
+        nested_in_for_of_outside,
+        1018,
+        1014,
+    ),
+    ("a for-in", nested_in_for_in, 1017, 1013),
+];
+
+#[test]
+fn a_loop_is_within_the_contracts_height_and_runs_below_the_back_ends() {
+    let failures = on_big_stack(move || {
+        let runtime = Runtime::new();
+        let stdlib = stdlib();
+        let mut failures = Vec::new();
+        for (name, shape, ours, runs) in LOOP_HEIGHTS {
+            if !is_only(&refused(&shape(ours)), "Ok([])") {
+                failures.push(format!("{name}: ours refuses {ours}"));
+            }
+            if !is_only(&refused(&shape(ours + 1)), TYPED_HEIGHT) {
+                failures.push(format!("{name}: ours takes {}", ours + 1));
+            }
+            let source = shape(runs);
+            match run_ours(&source, "limit.ts", &runtime, &stdlib) {
+                Ok(run @ Run::Ran(_)) if run.value() == Some("7") => {}
+                other => failures.push(format!(
+                    "{name} at {runs}: {}",
+                    format!("{other:?}").chars().take(600).collect::<String>()
+                )),
+            }
+        }
+        failures
+    });
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
 #[test]
 fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
-    let limits: [Limit<'_>; 103] = [
+    let limits: [Limit<'_>; 104] = [
         ("typed height, left-deep", left_chain, 1022, TYPED_HEIGHT),
         (
             "typed height, right-nested",
@@ -1977,6 +2088,12 @@ fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
             "typed height, a `new` through a bound",
             nested_bounded_union_new,
             1017,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a let without an initializer",
+            nested_unassigned_let,
+            1020,
             TYPED_HEIGHT,
         ),
         ("type nodes, shared", typeof_chain, 9, TYPE_NODES),

@@ -1,17 +1,18 @@
 //! The statements of the subset (D-154): blocks, `let` and `const` of a
 //! function's body, of a closure's or of a block at the top level
-//! (locals), expression statements and assignments, `if`, `while`,
+//! (locals), a `let` without an initializer among them (INT-022),
+//! expression statements and assignments, `if`, the loops (`loops`),
 //! `break`, `continue` and `return`. A statement's span is its node's, from
 //! its first token to its end. A function a block declares is `closures`'
 //! (INT-021): bound when its block opens, its closure assigned where
 //! `closures` says.
 
 use submilli_front_end::typed_ast::{GlobalKind, TypedStmtKind};
-use submilli_front_end::{ExprId, StmtId};
+use submilli_front_end::{ExprId, Span, StmtId};
 
 use super::assignments::TargetForm;
 use super::elements::WriteRoute;
-use super::script::{Lowerer, Step, Stop, binding_kind};
+use super::script::{Lowerer, Step, Stop, binding_kind, present};
 use crate::prelude::{Node, SymbolId, SyntaxKind};
 
 impl Lowerer<'_, '_> {
@@ -55,19 +56,12 @@ impl Lowerer<'_, '_> {
             // `;` runs nothing.
             SyntaxKind::EmptyStatement => Ok(Vec::new()),
             SyntaxKind::IfStatement => one(self.lower_if(statement)?),
-            SyntaxKind::WhileStatement => {
-                // Both lowered: a refusal in one hides none in the other.
-                let condition = sibling(self.lower_condition(statement.expression(ast)))?;
-                self.loops = self.loops.saturating_add(1);
-                let body = self.lower_body(statement.statement(ast));
-                self.loops = self.loops.saturating_sub(1);
-                let body = sibling(body)?;
-                let (Some(condition), Some(body)) = (condition, body) else {
-                    return Err(Stop::Refused);
-                };
-                let span = self.span(statement)?;
-                one(self.push_stmt(TypedStmtKind::While { condition, body }, span)?)
-            }
+            // The loops (`loops`, INT-022).
+            SyntaxKind::WhileStatement => one(self.lower_while(statement)?),
+            SyntaxKind::DoStatement => one(self.lower_do(statement)?),
+            SyntaxKind::ForStatement => one(self.lower_for(statement)?),
+            SyntaxKind::ForOfStatement => one(self.lower_for_of(statement)?),
+            SyntaxKind::ForInStatement => one(self.lower_for_in(statement)?),
             // A defence: a top-level `return` is the pin's error (TS1108).
             SyntaxKind::ReturnStatement if self.in_function => {
                 let expression = statement.expression(ast);
@@ -148,9 +142,9 @@ impl Lowerer<'_, '_> {
         self.push_stmt(TypedStmtKind::Block(statements), span)
     }
 
-    /// The body of an `if` branch or a `while`, which the contract has as
-    /// a block: a statement that is none is wrapped in a block of its span.
-    fn lower_body(&mut self, body: Node) -> Step<StmtId> {
+    /// The body of an `if` branch or a loop, which the contract has as a
+    /// block: a statement that is none is wrapped in a block of its span.
+    pub(super) fn lower_body(&mut self, body: Node) -> Step<StmtId> {
         self.enter(body)?;
         let lowered = if body.kind(self.ast) == SyntaxKind::Block {
             self.lower_block(body)
@@ -198,10 +192,10 @@ impl Lowerer<'_, '_> {
         )
     }
 
-    /// The condition of an `if` or a `while`: a value of any type, whose
+    /// The condition of an `if` or a loop: a value of any type, whose
     /// truth is JavaScript's (`ToBoolean`), which the back end decides by
     /// the value's type.
-    fn lower_condition(&mut self, condition: Node) -> Step<ExprId> {
+    pub(super) fn lower_condition(&mut self, condition: Node) -> Step<ExprId> {
         Ok(self.lower_expression(condition)?.0)
     }
 
@@ -223,7 +217,7 @@ impl Lowerer<'_, '_> {
 
     /// The declaration of the local the declarator `declaration` of a
     /// `let` or `const` (`kind`) declares, bound from here on.
-    fn lower_local(&mut self, kind: GlobalKind, declaration: Node) -> Step<StmtId> {
+    pub(super) fn lower_local(&mut self, kind: GlobalKind, declaration: Node) -> Step<StmtId> {
         let (name, symbol, ty, value) = self.lower_declarator(declaration)?;
         let span = self.span(declaration)?;
         let local = match kind {
@@ -255,9 +249,15 @@ impl Lowerer<'_, '_> {
     /// write of a property or an element, or `=` by a key whose values may
     /// name a member, the `Sequence` of `member_writes`, INT-034).
     fn lower_expression_statement(&mut self, statement: Node) -> Step<StmtId> {
-        let ast = self.ast;
-        let expression = statement.expression(ast);
         let span = self.span(statement)?;
+        self.lower_effect(statement.expression(self.ast), span)
+    }
+
+    /// The expression `expression` evaluated for its effect, as a
+    /// statement at `span`: an expression statement's, or a `for`'s
+    /// initializer or update (`loops`).
+    pub(super) fn lower_effect(&mut self, expression: Node, span: Span) -> Step<StmtId> {
+        let ast = self.ast;
         if let Some(write) = self.name_write(expression) {
             return self.lower_write_statement(write, span);
         }
@@ -334,7 +334,13 @@ impl Lowerer<'_, '_> {
                         self.report_unlowered_under(expression)?;
                     }
                 }
-                SyntaxKind::VariableStatement => self.report_unlowered_in_variables(next)?,
+                // The names a statement left out declares are no names
+                // of the tree: a read of one in the search is that
+                // statement's root error's (INT-022: a loop's body).
+                SyntaxKind::VariableStatement => {
+                    self.refuse_declarations(next);
+                    self.report_unlowered_in_variables(next)?;
+                }
                 SyntaxKind::IfStatement => {
                     let otherwise = next.else_statement(ast);
                     if !otherwise.is_nil() {
@@ -343,8 +349,23 @@ impl Lowerer<'_, '_> {
                     pending.push(next.then_statement(ast));
                     self.report_unlowered_under(next.expression(ast))?;
                 }
-                SyntaxKind::WhileStatement => {
+                SyntaxKind::WhileStatement | SyntaxKind::DoStatement => {
                     pending.push(next.statement(ast));
+                    self.report_unlowered_under(next.expression(ast))?;
+                }
+                // The loops (`loops`): a head's syntax, the expressions,
+                // then the body.
+                SyntaxKind::ForStatement => {
+                    pending.push(next.statement(ast));
+                    if let Some(head) = present(next.initializer(ast)) {
+                        self.refuse_declarations(head);
+                    }
+                    self.report_unlowered_in_for_head(next)?;
+                }
+                SyntaxKind::ForOfStatement | SyntaxKind::ForInStatement => {
+                    pending.push(next.statement(ast));
+                    self.refuse_declarations(next.initializer(ast));
+                    self.report_unlowered_in_loop_head(next)?;
                     self.report_unlowered_under(next.expression(ast))?;
                 }
                 SyntaxKind::InterfaceDeclaration
@@ -401,8 +422,7 @@ impl Lowerer<'_, '_> {
     /// [`report_unlowered_in`](Self::report_unlowered_in) of a `let` or
     /// `const` statement: what `lower_locals`, `lower_globals` and
     /// `lower_declarator` refuse for its syntax (`var`, a modifier, a
-    /// documentation comment, a pattern, a `let` without an initializer),
-    /// and the initializers' searches.
+    /// documentation comment, a pattern), and the initializers' searches.
     fn report_unlowered_in_variables(&mut self, statement: Node) -> Step<()> {
         let ast = self.ast;
         let list = statement.declaration_list(ast);
@@ -413,10 +433,76 @@ impl Lowerer<'_, '_> {
         if self.is_documented(statement)? {
             return self.report_unlowered(statement, "a documentation comment");
         }
+        self.report_unlowered_in_list(list)
+    }
+
+    /// [`report_unlowered_in`](Self::report_unlowered_in) of a `for`'s
+    /// head: its declarations' syntax and initializers, or its
+    /// initializer's expression, its condition and its update.
+    fn report_unlowered_in_for_head(&mut self, statement: Node) -> Step<()> {
+        let ast = self.ast;
+        if let Some(initializer) = present(statement.initializer(ast)) {
+            if initializer.kind(ast) == SyntaxKind::VariableDeclarationList {
+                self.report_unlowered_in_list(initializer)?;
+            } else {
+                self.report_unlowered_in_expression_statement(initializer)?;
+            }
+        }
+        if let Some(condition) = present(statement.condition(ast)) {
+            self.report_unlowered_under(condition)?;
+        }
+        if let Some(update) = present(statement.incrementor(ast)) {
+            self.report_unlowered_in_expression_statement(update)?;
+        }
+        Ok(())
+    }
+
+    /// [`report_unlowered_in`](Self::report_unlowered_in) of a `for…of`'s
+    /// or a `for…in`'s head, as `loops`' `loop_head` refuses it: `for
+    /// await`, `var`, a pattern, a property or an element.
+    fn report_unlowered_in_loop_head(&mut self, statement: Node) -> Step<()> {
+        let ast = self.ast;
+        let modifier = statement.await_modifier(ast);
+        if modifier.is_some() {
+            return self.report_unlowered(modifier, &super::kind_phrase(modifier.kind(ast)));
+        }
+        let initializer = statement.initializer(ast);
+        if initializer.kind(ast) == SyntaxKind::VariableDeclarationList {
+            // (A `for…in`'s pattern is the pin's error, TS2491.)
+            let pattern = initializer
+                .declarations(ast)
+                .nodes(ast)
+                .iter()
+                .any(|declaration| declaration.name(ast).kind(ast) != SyntaxKind::Identifier);
+            if pattern && statement.kind(ast) == SyntaxKind::ForInStatement {
+                return Ok(());
+            }
+            return self.report_unlowered_in_list(initializer);
+        }
+        let target = super::expressions::skip_parentheses(ast, initializer);
+        match super::assignments::target_form(ast, target) {
+            TargetForm::Name => Ok(()),
+            TargetForm::Member => {
+                let construct = super::loops::member_head_phrase(statement.kind(ast));
+                self.report_unlowered(target, &construct)
+            }
+            TargetForm::Other => {
+                self.report_unlowered(target, &super::kind_phrase(target.kind(ast)))
+            }
+        }
+    }
+
+    /// What the walk refuses of a declaration list (a `let` or `const`
+    /// statement's, a loop head's) for its syntax (`var`, `using`, a
+    /// pattern), and the initializers' searches.
+    fn report_unlowered_in_list(&mut self, list: Node) -> Step<()> {
+        let ast = self.ast;
+        if binding_kind(ast, list).is_none() {
+            return self.report_unlowered(list, &super::kind_phrase(list.kind(ast)));
+        }
         for declaration in list.declarations(ast).nodes(ast).iter() {
             let initializer = declaration.initializer(ast);
-            let without = initializer.is_nil() && kind != Some(GlobalKind::Const);
-            if declaration.name(ast).kind(ast) != SyntaxKind::Identifier || without {
+            if declaration.name(ast).kind(ast) != SyntaxKind::Identifier {
                 self.report_unlowered(declaration, &super::kind_phrase(declaration.kind(ast)))?;
             } else if !initializer.is_nil() {
                 self.report_unlowered_under(initializer)?;

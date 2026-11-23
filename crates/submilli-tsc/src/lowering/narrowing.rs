@@ -86,14 +86,15 @@ impl Lowerer<'_, '_> {
         };
         match facts.declared {
             // A defaulted parameter's slot holds `undefined` for an argument
-            // left out, which its default replaced before the body ran: a
-            // read is of the checker's type (`parameters`), the plain read
-            // where that is the slot's.
+            // left out, which its default replaced before the body ran, and
+            // a `let` without an initializer's until it is assigned (INT-022):
+            // a read is of the checker's type (`parameters`,
+            // `lower_uninitialized`), the plain read where that is the slot's.
             Some(declared)
                 if declared == facts.ty
                     && facts
                         .symbol
-                        .is_some_and(|symbol| self.defaulted_parameters.contains(&symbol)) =>
+                        .is_some_and(|symbol| self.widened_slots.contains(&symbol)) =>
             {
                 Ok(Some(facts.ty))
             }

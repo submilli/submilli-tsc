@@ -183,17 +183,14 @@ fn calls_are_direct_for_functions_and_through_values_otherwise() {
 
 #[test]
 fn a_construct_outside_the_subset_is_an_error_at_it_and_the_rest_is_still_reported() {
-    let source = "function main(): number {\n  let xs: number[] = [1];\n  for (let i = 0; i < 1; i = i + 1) {}\n  return (\"a\" as string).length;\n}\nclass C {}\n";
+    let source = "function main(): number {\n  let xs: number[] = [1];\n  switch (xs.length) {}\n  return (\"a\" as string).length;\n}\nclass C {}\n";
     let diagnostics = refused(source);
     assert_eq!(
         diagnostics,
         [
-            // (The array literal lowers since INT-019.)
-            not_lowered(
-                source,
-                "for (let i = 0; i < 1; i = i + 1) {}",
-                "a `ForStatement`"
-            ),
+            // (The array literal lowers since INT-019, a `for` since
+            // INT-022.)
+            not_lowered(source, "switch (xs.length) {}", "a `SwitchStatement`"),
             not_lowered(source, "\"a\" as string", "an `AsExpression`"),
             not_lowered(source, "class C {}", "a `ClassDeclaration`"),
         ]
@@ -790,7 +787,7 @@ fn every_expression_has_the_type_the_checker_gave_it() {
 /// One program per refusal guard, each of which type checks: the source,
 /// the refused construct's text and its phrase (an empty needle: the
 /// program lowers).
-const GUARDS: [(&str, &str, &str); 57] = [
+const GUARDS: [(&str, &str, &str); 58] = [
     // An inferred return type of a generic function type, or that holds
     // one inside it, lowers (INT-038, INT-049).
     (
@@ -912,9 +909,16 @@ const GUARDS: [(&str, &str, &str); 57] = [
         "var x = 1;",
         "a `VariableStatement`",
     ),
+    // A `let` without an initializer lowers (INT-022); a pattern is
+    // INT-057's.
     (
-        "function f(): number {\n  let x: number;\n  x = 1;\n  return 1;\n}\n",
-        "x: number",
+        "function f(): number {\n  let x: number;\n  x = 1;\n  return x;\n}\n",
+        "",
+        "",
+    ),
+    (
+        "function f(): number {\n  let [x] = [1];\n  return 1;\n}\n",
+        "[x] = [1]",
         "a `VariableDeclaration`",
     ),
     (
@@ -1094,10 +1098,10 @@ fn a_refused_declaration_is_the_one_error_of_its_reads() {
         refused(source),
         [not_lowered(source, "\"a\" as string", "an `AsExpression`")]
     );
-    let source = "function main(): number {\n  let x: number;\n  x = 1;\n  return x;\n}\n";
+    let source = "function main(): number {\n  let [x] = [1];\n  x = 1;\n  return x;\n}\n";
     assert_eq!(
         refused(source),
-        [not_lowered(source, "x: number", "a `VariableDeclaration`")]
+        [not_lowered(source, "[x] = [1]", "a `VariableDeclaration`")]
     );
     // An assignment's target is lowered before its value, so a refused
     // target is the one error, whatever the value holds (`=` and `%=`).

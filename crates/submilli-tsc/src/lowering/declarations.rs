@@ -808,7 +808,7 @@ fn type_declarations(ast: &Ast, root: Node) -> Vec<(Node, Option<Node>)> {
                     }
                 }
                 // (A closure in the discriminant or in a case's value is
-                // INT-022's, with the `switch`.)
+                // INT-055's, with the `switch`, D-359.)
             }
             // What declares types the lowering refuses with it, and what
             // holds no statement.
@@ -2267,7 +2267,7 @@ impl Lowerer<'_, '_> {
         // `undefined` (or out of scope) elsewhere, which its members'
         // values do not say. (One of a `case` clause is a `let` that a
         // jump to a later clause reads before it is set: I-127, for
-        // INT-022, which lowers `switch`.)
+        // INT-055, which lowers `switch`, D-359.)
         if !matches!(
             declaration.parent(ast).kind(ast),
             SyntaxKind::SourceFile

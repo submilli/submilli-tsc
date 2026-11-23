@@ -869,15 +869,13 @@ fn a_local_read_ahead_whose_declaration_is_refused_is_still_a_local_of_the_tree(
         .collect();
     assert_eq!(globals, ["g", "x"]);
     // A declaration the lowering takes by no syntax of its own (a
-    // pattern, a `let` of no value) is the one error: the read is none.
+    // pattern) is the one error: the read is none. (A `let` of no value
+    // lowers since INT-022.)
     assert_eq!(
         messages(
             "function main(): number { const g = (): number => x + y; const { x } = { x: 1 }; let y: number; y = 2; return g(); }"
         ),
-        [
-            not_lowered("a `VariableDeclaration`"),
-            not_lowered("a `VariableDeclaration`")
-        ]
+        [not_lowered("a `VariableDeclaration`")]
     );
 }
 
@@ -1244,7 +1242,7 @@ fn each_form_of_closure_the_lowering_does_not_take_is_refused_at_it() {
     for (source, expected) in [
         // (A generic closure lowers since INT-038,
         // `tests/lowering_generic_values.rs`.)
-        // A parameter that is no name (a pattern INT-022; `this`, O-60's
+        // A parameter that is no name (a pattern INT-057; `this`, O-60's
         // rejection, `tests/lowering_methods.rs`),
         // each one of a function. (Optional, defaulted and rest parameters
         // lower since INT-037, `tests/lowering_parameters.rs`, a rest
@@ -1298,11 +1296,11 @@ fn a_refused_nested_function_is_one_error_and_its_reads_none() {
     // A refusal in its body: the statement is a placeholder in the
     // function's closure, and its binding and its calls stay.
     let (typed_ast, diagnostics) = typecheck_to_typed_ast(
-        "function main(): number { function inner(): number { for (;;) {} } return inner() + inner(); }",
+        "function main(): number { function inner(): number { for (;;) { switch (1) {} } } return inner() + inner(); }",
         FILE,
     );
     let found: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
-    assert_eq!(found, [not_lowered("a `ForStatement`")]);
+    assert_eq!(found, [not_lowered("a `SwitchStatement`")]);
     assert_eq!(
         shapes(&typed_ast, "main"),
         ["let inner = empty", "inner = body", "return"]
@@ -1368,18 +1366,18 @@ fn a_closure_in_a_program_with_errors_adds_no_error_of_the_lowerings() {
     // header's refusal and each statement's, no read's; and in a nested
     // function of it, likewise.
     let found = messages(
-        "function g<T>(a: T, b: T, c: (t: T) => T): T { return a; }\nfunction main(): number { g(\"\", 3, (x, { y } = { y: 1 }) => { for (;;) {} }); return 0; }",
+        "function g<T>(a: T, b: T, c: (t: T) => T): T { return a; }\nfunction main(): number { g(\"\", 3, (x, { y } = { y: 1 }) => { switch (1) {} }); return 0; }",
     );
     assert_eq!(
         found,
         [
             "Argument of type '3' is not assignable to parameter of type '\"\"'.".to_string(),
             not_lowered("a `Parameter`"),
-            not_lowered("a `ForStatement`"),
+            not_lowered("a `SwitchStatement`"),
         ]
     );
     let found = messages(
-        "function g<T>(a: T, b: T, c: (t: T) => T): T { return a; }\nfunction main(): number { g(\"\", 3, (x) => { function inner<U>(u: U): U { for (;;) {} } const k = function* (): number { return x; }; return x; }); return 0; }",
+        "function g<T>(a: T, b: T, c: (t: T) => T): T { return a; }\nfunction main(): number { g(\"\", 3, (x) => { function inner<U>(u: U): U { for (;;) { switch (1) {} } } const k = function* (): number { return x; }; return x; }); return 0; }",
     );
     assert_eq!(
         found
@@ -1390,7 +1388,7 @@ fn a_closure_in_a_program_with_errors_adds_no_error_of_the_lowerings() {
         // (A generic nested function lowers since INT-038: no refusal of its
         // own; INT-049 retired the search's.)
         [
-            not_lowered("a `ForStatement`"),
+            not_lowered("a `SwitchStatement`"),
             not_lowered("an `AsteriskToken`"),
         ]
     );
@@ -1539,14 +1537,10 @@ fn a_variable_read_ahead_whose_declaration_the_lowering_refuses_is_one_error() {
             "function main(): number { const g = (): number => (typeof s === \"symbol\" ? 1 : 0); const s: symbol = Symbol(); return g(); }",
             not_lowered("the type `symbol`"),
         ),
-        // A name of a pattern, with a default too, and a `let` of no
-        // value.
+        // A name of a pattern, with a default too. (A `let` of no value
+        // lowers since INT-022.)
         (
             "function main(): number { const g = (): number => p; const { p = 1 } = { p: 2 }; return g(); }",
-            not_lowered("a `VariableDeclaration`"),
-        ),
-        (
-            "function main(): number { const g = (): number => y; let y: number; y = 2; return g(); }",
             not_lowered("a `VariableDeclaration`"),
         ),
     ] {
@@ -2883,13 +2877,25 @@ fn a_closures_read_before_a_statement_body_declaration_is_that_errors() {
     }
     // A `var` is the function's name whatever statement holds it (no
     // error of the pin's): the refusal of its statement is the one error,
-    // in the body of a statement the lowering walks and of one it does
-    // not.
+    // in the body of a statement the lowering walks (every loop since
+    // INT-022), in a block inside it and in a loop's head (I-202), and in
+    // the body of one it does not.
     for (statement, refused) in [
         ("if (true) var x = 1;", "a `VariableStatement`"),
-        ("for (;;) var x = 1;", "a `ForStatement`"),
-        ("for (const k in { a: 1 }) var x = 1;", "a `ForInStatement`"),
-        ("for (const k of [1]) var x = 1;", "a `ForOfStatement`"),
+        ("for (;;) var x = 1;", "a `VariableStatement`"),
+        (
+            "for (const k in { a: 1 }) var x = 1;",
+            "a `VariableStatement`",
+        ),
+        ("for (const k of [1]) var x = 1;", "a `VariableStatement`"),
+        ("do var x = 1; while (false);", "a `VariableStatement`"),
+        ("for (;;) { var x = 1; break; }", "a `VariableStatement`"),
+        (
+            "while (true) { if (true) { var x = 1; } break; }",
+            "a `VariableStatement`",
+        ),
+        ("for (var x = 1; ; ) break;", "a `VariableDeclarationList`"),
+        ("for (var x of [1]) {}", "a `VariableDeclarationList`"),
     ] {
         assert_eq!(
             read_before(statement),

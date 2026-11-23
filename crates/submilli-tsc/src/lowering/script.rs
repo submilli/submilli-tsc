@@ -156,10 +156,12 @@ pub(super) struct Lowerer<'l, 'a> {
     /// not (an expando, a `void` parameter), by symbol: their declaration
     /// is refused at the name.
     refused_function_types: FxHashMap<SymbolId, OwnType>,
-    /// The defaulted parameters bound so far (`parameters`), whose reads
-    /// are viewed as the checker's type, which holds no `undefined` once
-    /// the default ran.
-    pub(super) defaulted_parameters: FxHashSet<SymbolId>,
+    /// The bindings whose slot is wider than the checker's declared type,
+    /// whose reads are viewed as the checker's type: a defaulted
+    /// parameter's (`parameters`), which holds no `undefined` once the
+    /// default ran, and a `let` without an initializer whose type holds no
+    /// `undefined` (`T | undefined` until it is assigned, INT-022).
+    pub(super) widened_slots: FxHashSet<SymbolId>,
     /// The script's generic functions, by symbol.
     generic_functions: FxHashMap<SymbolId, Rc<GenericSignature>>,
     /// The signature of each of the script's functions of no type
@@ -662,7 +664,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             bindings: FxHashMap::default(),
             refused: FxHashSet::default(),
             refused_function_types: FxHashMap::default(),
-            defaulted_parameters: FxHashSet::default(),
+            widened_slots: FxHashSet::default(),
             generic_functions: FxHashMap::default(),
             tuple_rest_functions: FxHashMap::default(),
             generic_valued_functions: FxHashMap::default(),
@@ -1295,13 +1297,13 @@ impl Lowerer<'_, '_> {
             return Err(self.refuse_syntax_kind(declaration));
         }
         if initializer.is_nil() {
-            // A `let` without one waits for INT-022; a `const` without one
-            // is the pin's error at its name (TS1155), which covers it.
+            // A `const` without one is the pin's error at its name
+            // (TS1155), which covers it.
             let list = declaration.parent(ast);
             if binding_kind(ast, list) == Some(GlobalKind::Const) {
                 return Err(self.refuse_kind(declaration));
             }
-            return Err(self.refuse_syntax_kind(declaration));
+            return self.lower_uninitialized(declaration);
         }
         // A defence: `!` with an initializer is the pin's error (TS1263).
         if declaration.exclamation_token(ast).is_some() {
@@ -1348,6 +1350,49 @@ impl Lowerer<'_, '_> {
             }
         };
         Ok((self.ident(name)?, symbol, ty, value))
+    }
+
+    /// A `let` without an initializer (INT-022, D-360): its value is
+    /// `undefined` until it is assigned, as in JavaScript. Its slot is the
+    /// declared type where that holds `undefined`, else the declared type
+    /// with `undefined` (upstream's `insert_uninitialized`), whose reads
+    /// are viewed as the checker's type at each (`widened_slots`): a read
+    /// TypeScript's flow walk proves assigned is of the declared type. A
+    /// `let` of no annotation (`let x;`) is TypeScript's evolving
+    /// variable, of no declared type of its own (`autoType`): its slot
+    /// holds any value (`unknown`), and each read is of the type the flow
+    /// walk gives it there.
+    fn lower_uninitialized(&mut self, declaration: Node) -> Step<(Ident, SymbolId, Type, ExprId)> {
+        let ast = self.ast;
+        let symbol = self.checker.get_symbol_of_declaration(declaration);
+        let declared = self.checker.get_type_of_symbol(symbol);
+        let slot = if declared == self.checker.auto_type {
+            Type::Unknown
+        } else {
+            let annotation = present(declaration.type_(ast));
+            let ty = self.lower_annotated_type_at(declared, declaration, annotation)?;
+            self.uninitialized_slot(symbol, ty)
+        };
+        let span = self.span(declaration.name(ast))?;
+        // The value is a level below the declaration, as an initializer is.
+        self.enter(declaration)?;
+        let value = self.push_expr(TypedExprKind::Undefined, span, Type::Undefined);
+        self.leave();
+        Ok((self.ident(declaration.name(ast))?, symbol, slot, value?))
+    }
+
+    /// The slot of the `let` without an initializer `symbol`, of the
+    /// lowered declared type `declared` ([`Self::lower_uninitialized`]):
+    /// the type where it holds `undefined`, else the type with `undefined`,
+    /// whose reads are viewed as the checker's type (`widened_slots`). A
+    /// closure's read before the declaration is lowered binds it so too
+    /// (`closures`' `ahead`).
+    pub(super) fn uninitialized_slot(&mut self, symbol: SymbolId, declared: Type) -> Type {
+        if declared.holds_undefined() {
+            return declared;
+        }
+        self.widened_slots.insert(symbol);
+        Type::union(vec![declared, Type::Undefined])
     }
 
     /// An import of a package of the compile (`import { f } from "pkg"`,
@@ -1511,8 +1556,9 @@ impl Lowerer<'_, '_> {
     }
 
     /// Notes the names the refused `statement` declares: each declarator of
-    /// a `let`, `const` or `var` (each name of a destructuring pattern),
-    /// each binding of an import, or the declaration's own name.
+    /// a `let`, `const` or `var` (each name of a destructuring pattern), of
+    /// a declaration list too (a loop's head), each binding of an import,
+    /// or the declaration's own name.
     pub(super) fn refuse_declarations(&mut self, statement: Node) {
         let ast = self.ast;
         let mut pending: Vec<Node> = match statement.kind(ast) {
@@ -1522,6 +1568,9 @@ impl Lowerer<'_, '_> {
                 .nodes(ast)
                 .iter()
                 .collect(),
+            SyntaxKind::VariableDeclarationList => {
+                statement.declarations(ast).nodes(ast).iter().collect()
+            }
             SyntaxKind::ImportDeclaration => import_bindings(ast, statement),
             _ => vec![statement],
         };
@@ -1878,7 +1927,10 @@ impl Lowerer<'_, '_> {
     }
 
     pub(super) fn push_stmt(&mut self, kind: TypedStmtKind, span: Span) -> Step<StmtId> {
-        if let TypedStmtKind::Let { ty, .. } | TypedStmtKind::Const { ty, .. } = &kind {
+        if let TypedStmtKind::Let { ty, .. }
+        | TypedStmtKind::Const { ty, .. }
+        | TypedStmtKind::ForOf { element_ty: ty, .. } = &kind
+        {
             self.collect_shapes(ty);
         }
         self.typed_ast
