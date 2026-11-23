@@ -515,6 +515,7 @@ impl Lowerer<'_, '_> {
         self.enter_scope();
         let in_function = std::mem::replace(&mut self.in_function, true);
         let loops = std::mem::replace(&mut self.loops, 0);
+        let switches = std::mem::replace(&mut self.switches, 0);
         let state = &mut self.closure_state;
         state.depth = state.depth.saturating_add(1);
         // (Nothing binds the name before, and nothing reads it after the
@@ -547,6 +548,7 @@ impl Lowerer<'_, '_> {
         let state = &mut self.closure_state;
         state.depth = state.depth.saturating_sub(1);
         self.loops = loops;
+        self.switches = switches;
         self.in_function = in_function;
         self.leave_scope();
         let (params, body) = lowered?;
@@ -714,6 +716,18 @@ impl Lowerer<'_, '_> {
                             SyntaxKind::Block if self.closure_state.scanned_blocks.insert(next) => {
                                 bodies
                                     .extend(next.statements(ast).iter().map(|inner| (inner, true)));
+                            }
+                            // A `switch`'s clauses are blocks of the
+                            // contract's (`switches`, INT-055), each walked
+                            // once.
+                            SyntaxKind::SwitchStatement
+                                if self.closure_state.scanned_blocks.insert(next) =>
+                            {
+                                for clause in next.case_block(ast).clauses(ast).nodes(ast).iter() {
+                                    bodies.extend(
+                                        clause.statements(ast).iter().map(|inner| (inner, true)),
+                                    );
+                                }
                             }
                             SyntaxKind::VariableStatement
                                 if !in_block

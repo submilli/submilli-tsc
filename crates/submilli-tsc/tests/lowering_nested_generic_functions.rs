@@ -2139,10 +2139,11 @@ const FLOWS: &[(&str, &str)] = &[
     ),
 ];
 
-/// The flows of [`FLOWS`] whose value reaches no slot of `B0`: compared,
-/// tested, made a string, or given to the global scope's `unknown` (I-244,
-/// I-070: row `generic-value-conversions`' forms do not cover a flow
-/// through `unknown`).
+/// The flows of [`FLOWS`] whose value reaches no slot of `B0`: compared
+/// (by `===`, or as a `switch`'s discriminant and label, held at its own
+/// type, INT-055), tested, made a string, or given to the global scope's
+/// `unknown` (I-244, I-070: row `generic-value-conversions`' forms do not
+/// cover a flow through `unknown`).
 const NO_SLOT_OF_B0: &[&str] = &[
     "array_from",
     "console",
@@ -2150,6 +2151,7 @@ const NO_SLOT_OF_B0: &[&str] = &[
     "in",
     "json",
     "string_conv",
+    "switch",
     "template",
     "typeof",
     "unknown_slot",

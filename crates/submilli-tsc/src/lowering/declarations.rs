@@ -776,12 +776,18 @@ fn type_declarations(ast: &Ast, root: Node) -> Vec<(Node, Option<Node>)> {
             SyntaxKind::InterfaceDeclaration
             | SyntaxKind::TypeAliasDeclaration
             | SyntaxKind::EnumDeclaration => found.push((node, scope)),
-            // A function of the top level or of a block, not one that is
-            // the body of a statement (`if (c) function f() {…}`), which
-            // the lowering refuses with the types it declares.
+            // A function of the top level, of a block or of a `case`
+            // clause, not one that is the body of a statement (`if (c)
+            // function f() {…}`), which the lowering refuses with the
+            // types it declares.
             SyntaxKind::FunctionDeclaration => {
                 let parent = node.parent(ast);
-                if parent == root || parent.kind(ast) == SyntaxKind::Block {
+                if parent == root
+                    || matches!(
+                        parent.kind(ast),
+                        SyntaxKind::Block | SyntaxKind::CaseClause | SyntaxKind::DefaultClause
+                    )
+                {
                     push_block(&mut pending, node.body(ast));
                     push_parameters(&mut pending, node, scope);
                 }
@@ -799,16 +805,21 @@ fn type_declarations(ast: &Ast, root: Node) -> Vec<(Node, Option<Node>)> {
                 if cases.is_some() {
                     let clauses = cases.clauses(ast).nodes(ast);
                     // The arms share one scope, which starts at the first
-                    // case.
+                    // case; a label is in it (popped before its clause's
+                    // statements, in the order of the source).
                     let arms = clauses.first();
                     for clause in clauses.iter().rev() {
                         for inner in clause.statements(ast).iter().rev() {
                             pending.push((inner, arms));
                         }
+                        if clause.kind(ast) == SyntaxKind::CaseClause {
+                            pending.push((clause.expression(ast), arms));
+                        }
                     }
                 }
-                // (A closure in the discriminant or in a case's value is
-                // INT-055's, with the `switch`, D-359.)
+                // The discriminant is outside them (a closure in it
+                // declares its types in the `switch`'s scope).
+                pending.push((node.expression(ast), scope));
             }
             // What declares types the lowering refuses with it, and what
             // holds no statement.

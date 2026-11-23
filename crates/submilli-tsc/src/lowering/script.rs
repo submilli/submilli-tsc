@@ -130,6 +130,9 @@ enum Kept {
     /// (`function_values`, INT-052), the latest in `intrinsic_values`:
     /// a placeholder's walk reads none.
     IntrinsicValue,
+    /// The discriminant of a `switch` that leaves nothing unmatched
+    /// (`exhaustive_switches`, `switches`, INT-055).
+    ExhaustiveSwitch(ExprId),
 }
 
 /// The state of the walk of one script.
@@ -204,9 +207,15 @@ pub(super) struct Lowerer<'l, 'a> {
     deepest: u32,
     /// Whether the walk is in a function's body (not at the top level).
     pub(super) in_function: bool,
-    /// How many `while`s the walk is in: where a `break` or `continue`
-    /// ends one.
+    /// How many loops the walk is in: where a `break` or `continue` ends
+    /// one.
     pub(super) loops: u32,
+    /// How many `switch`es the walk is in, of its function or closure:
+    /// where a `break` ends one (`switches`, INT-055).
+    pub(super) switches: u32,
+    /// The names the `case` clauses of the `switch`es lowered so far
+    /// declare, with their clause's text (`switches`).
+    pub(super) clause_scopes: super::switches::ClauseScopes,
     /// The constructs under placeholders reported as not lowered
     /// (`report_unlowered_under`), each once.
     pub(super) unlowered_reported: FxHashSet<Node>,
@@ -679,6 +688,8 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             deepest: 0,
             in_function: false,
             loops: 0,
+            switches: 0,
+            clause_scopes: super::switches::ClauseScopes::default(),
             unlowered_reported: FxHashSet::default(),
             search_walks: true,
             unread: Vec::new(),
@@ -1746,6 +1757,9 @@ impl Lowerer<'_, '_> {
                 Kept::IntrinsicValue => {
                     self.intrinsic_values.pop();
                 }
+                Kept::ExhaustiveSwitch(discriminant) => {
+                    self.typed_ast.exhaustive_switches.remove(&discriminant);
+                }
             }
         }
     }
@@ -1755,6 +1769,14 @@ impl Lowerer<'_, '_> {
     pub(super) fn keep_intrinsic_value(&mut self, value: super::function_values::IntrinsicValue) {
         self.intrinsic_values.push(value);
         self.kept.push(Kept::IntrinsicValue);
+    }
+
+    /// The discriminant `discriminant` of a `switch` that leaves nothing
+    /// unmatched (`exhaustive_switches`), kept until a placeholder takes
+    /// back the walk that lowered it.
+    pub(super) fn keep_exhaustive_switch(&mut self, discriminant: ExprId) {
+        self.typed_ast.exhaustive_switches.insert(discriminant);
+        self.kept.push(Kept::ExhaustiveSwitch(discriminant));
     }
 
     /// The written arguments of the call at `span`, kept by its span.

@@ -136,7 +136,14 @@ impl Scan<'_, '_> {
             }
             let data = flow.get_flow(self.ast);
             let (flags, node) = (data.flags, data.node);
-            let mut next: Vec<FlowNodeId> = data.antecedents.clone();
+            // A `switch` clause's flow node keeps its clause range in its
+            // antecedent words (`as_flow_switch_clause_data`): its one flow
+            // before is its `antecedent` (INT-055).
+            let mut next: Vec<FlowNodeId> = if flags.intersects(FlowFlags::SWITCH_CLAUSE) {
+                Vec::new()
+            } else {
+                data.antecedents.clone()
+            };
             next.push(data.antecedent);
             if flags.intersects(FlowFlags::START)
                 || flags.intersects(FlowFlags::ASSIGNMENT) && self.assigns(node, symbol)

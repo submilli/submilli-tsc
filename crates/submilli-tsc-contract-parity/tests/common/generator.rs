@@ -1305,11 +1305,75 @@ impl Script {
                 let jump = self.rng.pick(&["break", "continue"]);
                 format!("{indent}if ({condition}) {{\n{inner}{jump};\n{indent}}}\n")
             }
+            98..=99 if depth < 4 => self.switch_(depth, loops, indent),
             _ => {
                 let value = self.value(0);
                 format!("{indent}acc = acc.concat(String({value}), \",\");\n")
             }
         }
+    }
+
+    /// A `switch` (INT-055): on a value, compared with its type's literals
+    /// but `null` and `undefined` (a `case null` or `case undefined` of a
+    /// value the back end keeps unboxed, a number's or a boolean's, fails
+    /// its codegen, I-285, row `switch-nullish-case-unboxed`), or on its
+    /// `typeof`, each clause running into the next or ending in a `break`
+    /// (or, in a loop, a `continue`), a `default` among them (a `switch` of
+    /// a literal type that misses a value with none is the engine's error,
+    /// row `exhaustive-switch`).
+    fn switch_(&mut self, depth: usize, loops: usize, indent: &str) -> String {
+        let inner = format!("{indent}  ");
+        let body = format!("{indent}    ");
+        let atom = self.atom();
+        let literals: Vec<String> = atom
+            .ty
+            .literals
+            .iter()
+            .filter(|label| !matches!(**label, "null" | "undefined"))
+            .map(|label| (*label).to_string())
+            .collect();
+        let (discriminant, choices): (String, Vec<String>) =
+            if !literals.is_empty() && self.rng.chance(70) {
+                (atom.text.to_string(), literals)
+            } else {
+                (
+                    format!("typeof {}", atom.text),
+                    TAGS.iter().map(|tag| format!("\"{tag}\"")).collect(),
+                )
+            };
+        let mut labels = Vec::new();
+        for _ in 0..1 + self.rng.below(3) {
+            let label = choices[self.rng.below(choices.len())].clone();
+            if !labels.contains(&label) {
+                labels.push(label);
+            }
+        }
+        let default_at = self.rng.below(labels.len() + 1);
+        let mut out = format!("{indent}switch ({discriminant}) {{\n");
+        for index in 0..=labels.len() {
+            let head = match labels.get(index) {
+                Some(label) if index == default_at => {
+                    out.push_str(&format!("{inner}default:\n"));
+                    format!("case {label}:")
+                }
+                Some(label) => format!("case {label}:"),
+                None if index == default_at => "default:".to_string(),
+                None => continue,
+            };
+            out.push_str(&format!("{inner}{head}\n"));
+            // (A clause of no statement shares the next one's.)
+            if self.rng.chance(15) {
+                continue;
+            }
+            out.push_str(&self.statements(depth + 1, loops, &body));
+            match self.rng.below(3) {
+                0 => out.push_str(&format!("{body}break;\n")),
+                1 if loops > 0 => out.push_str(&format!("{body}continue;\n")),
+                _ => {}
+            }
+        }
+        out.push_str(&format!("{indent}}}\n"));
+        out
     }
 
     /// `acc` with `value` and a comma appended: by `concat`, or, with
@@ -1352,7 +1416,8 @@ impl Script {
                 format!("{indent}if ({condition}) {{\n{then}{indent}}}{otherwise}\n")
             }
             67..=78 if loops < 3 && depth < 5 => self.loop_(depth, loops, indent),
-            79..=88 => self.typed_use(indent),
+            79..=86 => self.typed_use(indent),
+            87..=88 if depth < 4 => self.switch_(depth, loops, indent),
             89..=92 if loops > 0 => {
                 let condition = self.condition(0);
                 let jump = self.rng.pick(&["break", "continue"]);

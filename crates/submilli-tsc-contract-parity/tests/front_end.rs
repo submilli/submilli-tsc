@@ -150,6 +150,29 @@ fn the_engines_rules_report_beside_typescripts_errors_and_nothing_runs() {
 }
 
 #[test]
+fn the_engines_exhaustive_switch_rule_reads_our_unmatched_cases() {
+    // Row `exhaustive-switch` (O-101) is the engine's rule (D-225): it
+    // reads what our tree records a `switch` without `default` leaves
+    // unmatched (INT-055). A `switch` of a literal type that misses a
+    // value is its error, with the values, and for a discriminant of a
+    // union its key; one that covers every value, one with a `default`,
+    // one of a type no cases can list and one on a `typeof` value are not.
+    let source = "type Shape = { kind: \"a\" } | { kind: \"b\" };\nfunction plain(x: \"a\" | \"b\" | \"c\"): number {\n  switch (x) { case \"a\": return 1; }\n  return 0;\n}\nfunction tagged(s: Shape): number {\n  switch (s.kind) { case \"a\": return 1; }\n  return 0;\n}\nfunction runsOn(x: 1 | 2 | 3): number {\n  let t = 0;\n  switch (x) { case 1: t++; case 2: t++; }\n  return t;\n}\nfunction main(): number { return plain(\"a\") + tagged({ kind: \"a\" }) + runsOn(1); }\n";
+    let failed = compile(source).unwrap_err();
+    assert_eq!(failed.fatal, None);
+    assert_eq!(
+        messages(&failed.diagnostics),
+        [
+            "non-exhaustive `switch`: missing case(s) \"b\", \"c\"",
+            "non-exhaustive `switch`: missing case(s) \"b\" for discriminant `.kind`",
+            "non-exhaustive `switch`: missing case(s) 3",
+        ]
+    );
+    let source = "function every(x: \"a\" | \"b\"): number {\n  switch (x) { case \"a\": return 1; case \"b\": return 2; }\n}\nfunction other(x: \"a\" | \"b\"): number {\n  switch (x) { case \"a\": return 1; default: return 0; }\n}\nfunction wide(n: number): number {\n  switch (n) { case 1: return 1; }\n  return 0;\n}\nfunction tag(v: string | number): number {\n  switch (typeof v) { case \"string\": return 1; }\n  return 0;\n}\nfunction main(): number { return every(\"a\") + other(\"b\") + wide(1) + tag(1); }\n";
+    compile(source).unwrap();
+}
+
+#[test]
 fn a_main_the_lowering_leaves_out_is_no_missing_main() {
     // A `main` the lowering refuses is reported once, by us: the tree's
     // `unparsed_main` says its error is reported, so the engine's rule of

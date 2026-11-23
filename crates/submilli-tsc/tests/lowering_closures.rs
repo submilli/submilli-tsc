@@ -1296,11 +1296,11 @@ fn a_refused_nested_function_is_one_error_and_its_reads_none() {
     // A refusal in its body: the statement is a placeholder in the
     // function's closure, and its binding and its calls stay.
     let (typed_ast, diagnostics) = typecheck_to_typed_ast(
-        "function main(): number { function inner(): number { for (;;) { switch (1) {} } } return inner() + inner(); }",
+        "function main(): number { function inner(): number { for (;;) { l: {} } } return inner() + inner(); }",
         FILE,
     );
     let found: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
-    assert_eq!(found, [not_lowered("a `SwitchStatement`")]);
+    assert_eq!(found, [not_lowered("a `LabeledStatement`")]);
     assert_eq!(
         shapes(&typed_ast, "main"),
         ["let inner = empty", "inner = body", "return"]
@@ -1366,18 +1366,18 @@ fn a_closure_in_a_program_with_errors_adds_no_error_of_the_lowerings() {
     // header's refusal and each statement's, no read's; and in a nested
     // function of it, likewise.
     let found = messages(
-        "function g<T>(a: T, b: T, c: (t: T) => T): T { return a; }\nfunction main(): number { g(\"\", 3, (x, { y } = { y: 1 }) => { switch (1) {} }); return 0; }",
+        "function g<T>(a: T, b: T, c: (t: T) => T): T { return a; }\nfunction main(): number { g(\"\", 3, (x, { y } = { y: 1 }) => { l: {} }); return 0; }",
     );
     assert_eq!(
         found,
         [
             "Argument of type '3' is not assignable to parameter of type '\"\"'.".to_string(),
             not_lowered("a `Parameter`"),
-            not_lowered("a `SwitchStatement`"),
+            not_lowered("a `LabeledStatement`"),
         ]
     );
     let found = messages(
-        "function g<T>(a: T, b: T, c: (t: T) => T): T { return a; }\nfunction main(): number { g(\"\", 3, (x) => { function inner<U>(u: U): U { for (;;) { switch (1) {} } } const k = function* (): number { return x; }; return x; }); return 0; }",
+        "function g<T>(a: T, b: T, c: (t: T) => T): T { return a; }\nfunction main(): number { g(\"\", 3, (x) => { function inner<U>(u: U): U { for (;;) { l: {} } } const k = function* (): number { return x; }; return x; }); return 0; }",
     );
     assert_eq!(
         found
@@ -1388,7 +1388,7 @@ fn a_closure_in_a_program_with_errors_adds_no_error_of_the_lowerings() {
         // (A generic nested function lowers since INT-038: no refusal of its
         // own; INT-049 retired the search's.)
         [
-            not_lowered("a `SwitchStatement`"),
+            not_lowered("a `LabeledStatement`"),
             not_lowered("an `AsteriskToken`"),
         ]
     );
@@ -2896,6 +2896,12 @@ fn a_closures_read_before_a_statement_body_declaration_is_that_errors() {
         ),
         ("for (var x = 1; ; ) break;", "a `VariableDeclarationList`"),
         ("for (var x of [1]) {}", "a `VariableDeclarationList`"),
+        // (A `switch`'s clauses, INT-055.)
+        ("switch (1) { case 1: var x = 1; }", "a `VariableStatement`"),
+        (
+            "switch (1) { default: { switch (2) { case 2: var x = 1; } } }",
+            "a `VariableStatement`",
+        ),
     ] {
         assert_eq!(
             read_before(statement),

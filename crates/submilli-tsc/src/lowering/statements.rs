@@ -2,10 +2,10 @@
 //! function's body, of a closure's or of a block at the top level
 //! (locals), a `let` without an initializer among them (INT-022),
 //! expression statements and assignments, `if`, the loops (`loops`),
-//! `break`, `continue` and `return`. A statement's span is its node's, from
-//! its first token to its end. A function a block declares is `closures`'
-//! (INT-021): bound when its block opens, its closure assigned where
-//! `closures` says.
+//! `switch` (`switches`, INT-055), `break`, `continue` and `return`. A
+//! statement's span is its node's, from its first token to its end. A
+//! function a block declares is `closures`' (INT-021): bound when its
+//! block opens, its closure assigned where `closures` says.
 
 use submilli_front_end::typed_ast::{GlobalKind, TypedStmtKind};
 use submilli_front_end::{ExprId, Span, StmtId};
@@ -31,9 +31,13 @@ impl Lowerer<'_, '_> {
         match statement.kind(ast) {
             SyntaxKind::Block => one(self.lower_block(statement)?),
             // A `let` or `const` of a block: a local (of the top level's
-            // frame for a block there, INT-021).
+            // frame for a block there, INT-021), or of a `case` clause, a
+            // block of the contract's (`switches`, INT-055).
             SyntaxKind::VariableStatement
-                if statement.parent(ast).kind(ast) == SyntaxKind::Block =>
+                if matches!(
+                    statement.parent(ast).kind(ast),
+                    SyntaxKind::Block | SyntaxKind::CaseClause | SyntaxKind::DefaultClause
+                ) =>
             {
                 self.lower_locals(statement)
             }
@@ -62,6 +66,7 @@ impl Lowerer<'_, '_> {
             SyntaxKind::ForStatement => one(self.lower_for(statement)?),
             SyntaxKind::ForOfStatement => one(self.lower_for_of(statement)?),
             SyntaxKind::ForInStatement => one(self.lower_for_in(statement)?),
+            SyntaxKind::SwitchStatement => one(self.lower_switch(statement)?),
             // A defence: a top-level `return` is the pin's error (TS1108).
             SyntaxKind::ReturnStatement if self.in_function => {
                 let expression = statement.expression(ast);
@@ -75,10 +80,14 @@ impl Lowerer<'_, '_> {
                 let span = self.span(statement)?;
                 one(self.push_stmt(TypedStmtKind::Return(value), span)?)
             }
-            // One with no loop of the lowering's to end: the pin's error
-            // at it (TS1104, TS1105) covers it, and where a suppression
-            // directive hides that error it is refused (INT-026).
-            SyntaxKind::BreakStatement | SyntaxKind::ContinueStatement if self.loops == 0 => {
+            // One with no loop (or, for a `break`, no `switch`) of the
+            // lowering's to end: the pin's error at it (TS1104, TS1105)
+            // covers it, and where a suppression directive hides that error
+            // it is refused (INT-026).
+            SyntaxKind::BreakStatement if self.loops == 0 && self.switches == 0 => {
+                Err(self.refuse_syntax_kind(statement))
+            }
+            SyntaxKind::ContinueStatement if self.loops == 0 => {
                 Err(self.refuse_syntax_kind(statement))
             }
             SyntaxKind::BreakStatement | SyntaxKind::ContinueStatement
@@ -367,6 +376,20 @@ impl Lowerer<'_, '_> {
                     self.refuse_declarations(next.initializer(ast));
                     self.report_unlowered_in_loop_head(next)?;
                     self.report_unlowered_under(next.expression(ast))?;
+                }
+                // `switch` (`switches`): its discriminant, then each
+                // clause's label and statements.
+                SyntaxKind::SwitchStatement => {
+                    self.report_unlowered_under(next.expression(ast))?;
+                    let clauses = next.case_block(ast).clauses(ast).nodes(ast);
+                    for clause in clauses.iter() {
+                        if clause.kind(ast) == SyntaxKind::CaseClause {
+                            self.report_unlowered_under(clause.expression(ast))?;
+                        }
+                    }
+                    for clause in clauses.iter().rev() {
+                        pending.extend(clause.statements(ast).iter().rev());
+                    }
                 }
                 SyntaxKind::InterfaceDeclaration
                 | SyntaxKind::TypeAliasDeclaration

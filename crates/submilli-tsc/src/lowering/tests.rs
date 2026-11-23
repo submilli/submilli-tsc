@@ -1114,11 +1114,11 @@ fn each_defect_is_found() {
             expected
         );
     }
-    for kind in [TypedStmtKind::Break, TypedStmtKind::Continue] {
-        assert_eq!(
-            defect(&tree(|t| vec![stmt(t, kind)])),
-            "`break` or `continue` outside a loop"
-        );
+    for (kind, expected) in [
+        (TypedStmtKind::Break, "`break` outside a loop or a `switch`"),
+        (TypedStmtKind::Continue, "`continue` outside a loop"),
+    ] {
+        assert_eq!(defect(&tree(|t| vec![stmt(t, kind)])), expected);
     }
     // A child that does not come before its parent, in either arena.
     let mut typed_ast = tree(|_| Vec::new());
@@ -8399,7 +8399,7 @@ fn a_closure_is_valid_and_each_defect_found() {
                 t.try_stmt_mut(inner[0]).unwrap().kind = TypedStmtKind::Break;
             }
         ),
-        "`break` or `continue` outside a loop"
+        "`break` outside a loop or a `switch`"
     );
 }
 
@@ -10635,7 +10635,7 @@ fn the_loops_are_valid_and_each_defect_found() {
                 },
             )]
         })),
-        "`break` or `continue` outside a loop"
+        "`break` outside a loop or a `switch`"
     );
 }
 
@@ -10801,5 +10801,242 @@ fn a_for_of_loop_variable_and_iterated_view_are_checked() {
             }
         }),
         "a cast that is no view of an iterated value"
+    );
+}
+
+// ----------------------------------------------------------------------
+// `switch` (INT-055)
+// ----------------------------------------------------------------------
+
+/// The ids of the `Switch`es of `typed_ast`, in the order they were built.
+fn switch_ids(typed_ast: &TypedAst) -> Vec<StmtId> {
+    statement_ids(typed_ast, |s| matches!(s, TypedStmtKind::Switch { .. }))
+}
+
+/// The `Switch` `id` of `typed_ast`, to change.
+fn switch_parts(
+    typed_ast: &mut TypedAst,
+    id: StmtId,
+) -> (
+    &mut ExprId,
+    &mut Type,
+    &mut Vec<submilli_front_end::TypedSwitchCase>,
+    &mut Option<StmtId>,
+    &mut Option<submilli_front_end::UnmatchedCases>,
+) {
+    match &mut typed_ast.try_stmt_mut(id).unwrap().kind {
+        TypedStmtKind::Switch {
+            discriminant,
+            discriminant_ty,
+            cases,
+            default,
+            unmatched,
+        } => (discriminant, discriminant_ty, cases, default, unmatched),
+        other => panic!("no switch: {other:?}"),
+    }
+}
+
+#[test]
+fn the_switches_are_valid_and_each_defect_found() {
+    use submilli_front_end::{EnumVariantPayload, TypedSwitchValue};
+    // Each form the lowering builds (INT-055) is valid: literal labels, an
+    // expression label of the held discriminant, an enum's member, a
+    // `default`, the form that runs on, `break` and `continue` in a case.
+    let source = "enum E { A, B }\nconst one = 1;\nfunction f(k: number, e: E, xs: number[]): number {\n  let t = 0;\n  switch (k) { case one: t = 1; break; case 2: t = 2; break; default: t = 3; }\n  switch (e) { case E.A: return 1; case E.B: return 2; }\n}\nfunction g(k: \"a\" | \"b\" | \"c\", xs: number[]): number {\n  let t = 0;\n  for (const x of xs) { switch (k) { case \"a\": t++; case \"b\": continue; } t += x; }\n  return t;\n}\n";
+    let switches = |t: &TypedAst| switch_ids(t);
+    // The type a `switch` states is its discriminant's.
+    assert_eq!(
+        defect_after(source, |t| {
+            let id = switches(t)[0];
+            *switch_parts(t, id).1 = Type::String;
+        }),
+        "a `switch` states another type than its discriminant's"
+    );
+    // An expression label is the held discriminant `===` the label.
+    assert_eq!(
+        defect_after(source, |t| {
+            let id = switches(t)[0];
+            let comparison = match &switch_parts(t, id).2[0].values[0] {
+                TypedSwitchValue::Expr { comparison, .. } => *comparison,
+                other => panic!("{other:?}"),
+            };
+            if let TypedExprKind::Binary { op, .. } = &mut t.try_expr_mut(comparison).unwrap().kind
+            {
+                *op = submilli_front_end::BinOp::Lt;
+            }
+        }),
+        "a `case` label's comparison is no `===`"
+    );
+    assert_eq!(
+        defect_after(source, |t| {
+            let id = switches(t)[0];
+            let other = number(t);
+            if let TypedSwitchValue::Expr { label, .. } = &mut switch_parts(t, id).2[0].values[0] {
+                *label = other;
+            }
+        }),
+        "a `case` label's comparison is not of the held discriminant with the label"
+    );
+    assert_eq!(
+        defect_after(source, |t| {
+            let id = switches(t)[0];
+            let comparison = match &switch_parts(t, id).2[0].values[0] {
+                TypedSwitchValue::Expr { comparison, .. } => *comparison,
+                other => panic!("{other:?}"),
+            };
+            let other = number(t);
+            if let TypedExprKind::Binary { lhs, .. } = &mut t.try_expr_mut(comparison).unwrap().kind
+            {
+                *lhs = other;
+            }
+        }),
+        "a `case` label's comparison is not of the held discriminant with the label"
+    );
+    // An enum member's label is a member of its enum of that value.
+    assert_eq!(
+        defect_after(source, |t| {
+            let id = switches(t)[1];
+            if let TypedSwitchValue::Enum { value, .. } = &mut switch_parts(t, id).2[0].values[0] {
+                *value = EnumVariantPayload::Number(7.0);
+            }
+        }),
+        "a `case` label names no member of its enum of that value"
+    );
+    // A case's body is a block.
+    assert_eq!(
+        defect_after(source, |t| {
+            let id = switches(t)[1];
+            let body = switch_parts(t, id).2[0].body;
+            let one = number(t);
+            t.try_stmt_mut(body).unwrap().kind = TypedStmtKind::Expr(one);
+        }),
+        "a `switch`'s case body is no block"
+    );
+    // A `default` leaves nothing unmatched; with none, what is unmatched
+    // is of the discriminant's type, and the exhaustive discriminants are
+    // the `switch`es' that leave nothing.
+    let unmatched = submilli_front_end::UnmatchedCases {
+        values: Type::Number,
+        discriminant_key: None,
+        discriminant_ty: Type::Number,
+        reads_typeof: false,
+    };
+    assert_eq!(
+        defect_after(source, |t| {
+            let id = switches(t)[0];
+            *switch_parts(t, id).4 = Some(unmatched.clone());
+        }),
+        "a `switch` with a `default` leaves values unmatched"
+    );
+    assert_eq!(
+        defect_after(source, |t| {
+            let id = switches(t)[1];
+            t.exhaustive_switches.clear();
+            *switch_parts(t, id).4 = Some(submilli_front_end::UnmatchedCases {
+                discriminant_ty: Type::String,
+                ..unmatched.clone()
+            });
+        }),
+        "a `switch`'s unmatched cases state another discriminant type"
+    );
+    assert_eq!(
+        defect_after(source, |t| {
+            let id = switches(t)[1];
+            t.exhaustive_switches.clear();
+            *switch_parts(t, id).4 = Some(submilli_front_end::UnmatchedCases {
+                values: Type::TypeVar("T".to_string()),
+                ..unmatched.clone()
+            });
+        }),
+        "a type names a type parameter outside its scope"
+    );
+    assert_eq!(
+        defect_after(source, |t| t.exhaustive_switches.clear()),
+        "the exhaustive switches are not those of no `default` that leave nothing unmatched"
+    );
+    assert_eq!(
+        defect_after(source, |t| {
+            let id = switches(t)[0];
+            let discriminant = *switch_parts(t, id).0;
+            t.exhaustive_switches.insert(discriminant);
+        }),
+        "the exhaustive switches are not those of no `default` that leave nothing unmatched"
+    );
+    // `break` ends a `switch`; `continue` only a loop around it.
+    assert_eq!(
+        defect(&tree(|t| {
+            let jump = stmt(t, TypedStmtKind::Continue);
+            let body = stmt(t, TypedStmtKind::Block(vec![jump]));
+            let discriminant = number(t);
+            vec![stmt(
+                t,
+                TypedStmtKind::Switch {
+                    discriminant,
+                    discriminant_ty: Type::Number,
+                    cases: Vec::new(),
+                    default: Some(body),
+                    unmatched: None,
+                },
+            )]
+        })),
+        "`continue` outside a loop"
+    );
+    // A closure in a case's body is a frame of its own: a `break` in it
+    // ends no `switch` (round 2).
+    assert_eq!(
+        defect_after(
+            "function f(k: number): number { switch (k) { case 1: { const g = (): void => { k = k + 1; }; g(); break; } } return k; }",
+            |t| {
+                let inner = statement_ids(t, |s| matches!(s, TypedStmtKind::AssignLocal { .. }));
+                t.try_stmt_mut(inner[0]).unwrap().kind = TypedStmtKind::Break;
+            }
+        ),
+        "`break` outside a loop or a `switch`"
+    );
+    // A case's body is a scope: its local is no other case's.
+    assert_eq!(
+        defect(&tree(|t| {
+            let one = number(t);
+            let local = stmt(
+                t,
+                TypedStmtKind::Let {
+                    name: ident("x"),
+                    ty: Type::Number,
+                    value: one,
+                    boxed: false,
+                    doc: None,
+                },
+            );
+            let first = stmt(t, TypedStmtKind::Block(vec![local]));
+            let read = expr(
+                t,
+                TypedExprKind::LocalRef {
+                    ident: ident("x"),
+                    boxed: false,
+                },
+                Type::Number,
+            );
+            let read = stmt(t, TypedStmtKind::Expr(read));
+            let second = stmt(t, TypedStmtKind::Block(vec![read]));
+            let discriminant = number(t);
+            vec![stmt(
+                t,
+                TypedStmtKind::Switch {
+                    discriminant,
+                    discriminant_ty: Type::Number,
+                    cases: vec![submilli_front_end::TypedSwitchCase {
+                        values: vec![TypedSwitchValue::Number {
+                            value: 1.0,
+                            span: span(),
+                        }],
+                        body: first,
+                        span: span(),
+                    }],
+                    default: Some(second),
+                    unmatched: None,
+                },
+            )]
+        })),
+        "a local is used outside its scope"
     );
 }

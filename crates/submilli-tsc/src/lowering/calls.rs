@@ -70,6 +70,9 @@ impl<'l> Lowerer<'l, '_> {
         if let Some(intrinsic) = self.intrinsic(symbol) {
             return self.lower_intrinsic_call(node, intrinsic);
         }
+        // A function a `case` clause declares, called outside it before its
+        // clause is lowered (`switches`).
+        self.check_clause_scope(callee, symbol, (callee, None))?;
         match self.declared_value(symbol) {
             Some(value) if matches!(value.kind, ValueKind::Function { .. }) => {
                 self.lower_function_call(node, value)

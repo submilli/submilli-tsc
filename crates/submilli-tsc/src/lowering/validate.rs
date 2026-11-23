@@ -64,8 +64,9 @@ use submilli_front_end::typed_ast::{
 };
 use submilli_front_end::types::{EnumValue, LiteralF64};
 use submilli_front_end::{
-    BinOp, ExprId, GenericParameters, MangledName, Member, MemberKey, PredicateKind, Shape, StmtId,
-    Type, TypePredicate, TypedAst, mangle,
+    BinOp, EnumVariantPayload, ExprId, GenericParameters, MangledName, Member, MemberKey,
+    PredicateKind, Shape, StmtId, Type, TypePredicate, TypedAst, TypedSwitchCase, TypedSwitchValue,
+    UnmatchedCases, mangle,
 };
 
 use super::elements::unlabeled;
@@ -275,6 +276,8 @@ pub(super) fn validate(
         seen_exprs: vec![false; typed_ast.exprs_len()],
         seen_stmts: vec![false; typed_ast.stmts_len()],
         loops: 0,
+        switches: 0,
+        exhaustive: BTreeSet::new(),
         in_function: false,
         seen_closures: BTreeSet::new(),
         assigned_closures: BTreeSet::new(),
@@ -351,6 +354,13 @@ pub(super) fn validate(
         validator.in_scope_types.clear();
     }
     declares_what_it_names(typed_ast)?;
+    // The exhaustive discriminants are those of the `switch`es that have
+    // no `default` and leave nothing unmatched (INT-055).
+    if typed_ast.exhaustive_switches != validator.exhaustive {
+        return Err(invalid(
+            "the exhaustive switches are not those of no `default` that leave nothing unmatched",
+        ));
+    }
     validator.closure_tables()?;
     validator.prologue_tables()?;
     validator.spread_tables()?;
@@ -945,8 +955,14 @@ struct Validator<'t> {
     /// The nodes the walk reached.
     seen_exprs: Vec<bool>,
     seen_stmts: Vec<bool>,
-    /// The `while` loops around the statement, of its function or closure.
+    /// The loops around the statement, of its function or closure.
     loops: u32,
+    /// The `switch`es around the statement, of its function or closure: a
+    /// `break` ends one (INT-055).
+    switches: u32,
+    /// The discriminants of the `switch`es the walk reached that have no
+    /// `default` and leave nothing unmatched (`exhaustive_switches`).
+    exhaustive: BTreeSet<ExprId>,
     in_function: bool,
     /// The closures the walk reached, those an assignment gives the
     /// local of their nested function's name, and the placeholders a
@@ -1139,11 +1155,31 @@ impl<'t> Validator<'t> {
                 self.leave_scope();
                 walked?;
             }
-            TypedStmtKind::Break | TypedStmtKind::Continue => {
-                if self.loops == 0 {
-                    return Err(invalid("`break` or `continue` outside a loop"));
+            TypedStmtKind::Break => {
+                if self.loops == 0 && self.switches == 0 {
+                    return Err(invalid("`break` outside a loop or a `switch`"));
                 }
             }
+            TypedStmtKind::Continue => {
+                if self.loops == 0 {
+                    return Err(invalid("`continue` outside a loop"));
+                }
+            }
+            // `switch` (`switches`, INT-055).
+            TypedStmtKind::Switch {
+                discriminant,
+                discriminant_ty,
+                cases,
+                default,
+                unmatched,
+            } => self.switch(
+                id,
+                *discriminant,
+                discriminant_ty,
+                cases,
+                *default,
+                unmatched.as_ref(),
+            )?,
             TypedStmtKind::Return(value) => {
                 if !self.in_function {
                     return Err(invalid("`return` outside a function"));
@@ -3151,6 +3187,146 @@ impl<'t> Validator<'t> {
         }
     }
 
+    /// The `switch` `id`: its discriminant, of the type it states; each
+    /// case's labels (an `Expr` label's comparison of the held
+    /// discriminant with the label, which holds the label; an enum
+    /// member's value its enum's) and body, a block in which `break` ends
+    /// the `switch`; its `default`'s; and, with no `default`, what its
+    /// cases leave unmatched or its discriminant among the exhaustive
+    /// ones, with a `default` neither.
+    fn switch(
+        &mut self,
+        id: StmtId,
+        discriminant: ExprId,
+        discriminant_ty: &'t Type,
+        cases: &'t [TypedSwitchCase],
+        default: Option<StmtId>,
+        unmatched: Option<&'t UnmatchedCases>,
+    ) -> Result<(), CompilerFailure> {
+        self.expression(discriminant, None)?;
+        let read = self.typed_ast.try_expr(discriminant).map_err(arena)?;
+        if read.ty != *discriminant_ty {
+            return Err(invalid(
+                "a `switch` states another type than its discriminant's",
+            ));
+        }
+        // The discriminant a label is compared with: the `const` that holds
+        // it (`#switch_<n>`).
+        let held = match &read.kind {
+            TypedExprKind::LocalRef { ident, .. }
+                if is_role(&ident.name, super::switches::SWITCH_TEMPORARY) =>
+            {
+                Some(ident.name.as_str())
+            }
+            _ => None,
+        };
+        for case in cases {
+            for value in &case.values {
+                self.switch_value(value, held)?;
+            }
+        }
+        match (default, unmatched) {
+            (Some(_), Some(_)) => {
+                return Err(invalid(
+                    "a `switch` with a `default` leaves values unmatched",
+                ));
+            }
+            (None, Some(unmatched)) => {
+                self.type_parameters_in_scope(&unmatched.values)?;
+                if unmatched.discriminant_ty != *discriminant_ty {
+                    return Err(invalid(
+                        "a `switch`'s unmatched cases state another discriminant type",
+                    ));
+                }
+            }
+            (None, None) => {
+                self.exhaustive.insert(discriminant);
+            }
+            (Some(_), None) => {}
+        }
+        let switches = self.switches;
+        self.switches = switches.saturating_add(1);
+        let walked = cases
+            .iter()
+            .map(|case| case.body)
+            .chain(default)
+            .try_for_each(|body| self.switch_body(body, id));
+        self.switches = switches;
+        walked
+    }
+
+    /// A label `value` of a `switch` whose discriminant is held in `held`.
+    fn switch_value(
+        &mut self,
+        value: &'t TypedSwitchValue,
+        held: Option<&str>,
+    ) -> Result<(), CompilerFailure> {
+        match value {
+            TypedSwitchValue::Expr {
+                label, comparison, ..
+            } => {
+                let compared = self.typed_ast.try_expr(*comparison).map_err(arena)?;
+                let TypedExprKind::Binary {
+                    op: BinOp::Eq,
+                    lhs,
+                    rhs,
+                } = &compared.kind
+                else {
+                    return Err(invalid("a `case` label's comparison is no `===`"));
+                };
+                let left = self.typed_ast.try_expr(*lhs).map_err(arena)?;
+                let reads_held = matches!(
+                    (&left.kind, held),
+                    (TypedExprKind::LocalRef { ident, .. }, Some(held)) if ident.name == held
+                );
+                if rhs != label || !reads_held {
+                    return Err(invalid(
+                        "a `case` label's comparison is not of the held discriminant with the label",
+                    ));
+                }
+                self.expression(*comparison, None)
+            }
+            TypedSwitchValue::Enum {
+                enum_name,
+                member,
+                value,
+                ..
+            } => {
+                let value = match value {
+                    EnumVariantPayload::Number(number) => EnumValue::Number(LiteralF64(*number)),
+                    EnumVariantPayload::String(text) => EnumValue::String(text.clone()),
+                };
+                let found = match self.enums.get(enum_name) {
+                    Some(members) => members.get(member.name.as_str()),
+                    None => self
+                        .externals
+                        .enum_members
+                        .get(&(enum_name.clone(), member.name.clone())),
+                };
+                if found != Some(&value) {
+                    return Err(invalid(
+                        "a `case` label names no member of its enum of that value",
+                    ));
+                }
+                Ok(())
+            }
+            TypedSwitchValue::String { .. }
+            | TypedSwitchValue::Number { .. }
+            | TypedSwitchValue::Boolean { .. }
+            | TypedSwitchValue::Null { .. }
+            | TypedSwitchValue::Undefined { .. } => Ok(()),
+        }
+    }
+
+    /// A body `body` of the `switch` `parent`: a block, which is a scope.
+    fn switch_body(&mut self, body: StmtId, parent: StmtId) -> Result<(), CompilerFailure> {
+        let statement = self.typed_ast.try_stmt(body).map_err(arena)?;
+        if !matches!(statement.kind, TypedStmtKind::Block(_)) {
+            return Err(invalid("a `switch`'s case body is no block"));
+        }
+        self.statement(body, Some(parent))
+    }
+
     /// The body `body` of the loop `parent`, in which `break` and
     /// `continue` end the loop or its pass.
     fn loop_body(&mut self, body: StmtId, parent: StmtId) -> Result<(), CompilerFailure> {
@@ -3258,6 +3434,7 @@ impl<'t> Validator<'t> {
     ) -> Result<(), CompilerFailure> {
         self.seen_closures.insert(id);
         let loops = std::mem::replace(&mut self.loops, 0);
+        let switches = std::mem::replace(&mut self.switches, 0);
         let in_function = std::mem::replace(&mut self.in_function, true);
         self.closures = self.closures.saturating_add(1);
         self.scopes.push(Vec::new());
@@ -3266,6 +3443,7 @@ impl<'t> Validator<'t> {
         self.closures = self.closures.saturating_sub(1);
         self.in_function = in_function;
         self.loops = loops;
+        self.switches = switches;
         walked
     }
 

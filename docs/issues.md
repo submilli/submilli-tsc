@@ -1708,7 +1708,20 @@ fixes an entry removes it in the same change. IDs are never reused.
   `crates/submilli-tsc/tests/lowering_closures.rs`
   (`an_enum_read_by_a_closure_created_before_its_declaration`); parity
   `351_types_declared_in_closures.ts`.
-- Owner of the rest: INT-055 (`switch`) (D-227, D-280, D-359; was INT-006, then INT-022; picked up when it lowers `switch`).
+- `switch`: done by INT-055 (D-367). A read of a member of an enum that a
+  `case` clause declares, from outside the clause's statements (another
+  clause, a label, a closure of another clause), is refused, "the enum
+  member `<E.A>` read outside the `case` clause that declares the enum",
+  with a note of the repair (declare the enum before the `switch`); a
+  `const enum`'s members are their values anywhere, and a read in the
+  clause itself lowers. EXT-001 owns the enum's variable, which would let
+  such a read throw `ReferenceError` as JavaScript's does. Tests:
+  `crates/submilli-tsc/tests/lowering_switches.rs`
+  (`a_use_of_a_clauses_name_outside_it_is_refused`); parity
+  `518_switch_scopes.ts` (the reads in a clause, a `const enum`'s across
+  clauses).
+- Owner of the rest: EXT-001 (an enum's variable; D-227, D-280, D-359,
+  D-367; was INT-006, then INT-022, then INT-055).
 
 ## I-129 — Upstream note: an interface whose base is an alias of a function type fails in codegen
 
@@ -2977,11 +2990,15 @@ INT-030.
   `let` or `const` that is its body (the pin's TS2304). Tests:
   `crates/submilli-tsc/tests/lowering_closures.rs`
   (`a_closures_read_before_a_statement_body_declaration_is_that_errors`).
+- Fixed in INT-055 (D-367): a `var` in a `switch`'s clause (or in a
+  `switch` inside one) read by a closure created before the `switch` is
+  that `var` statement's refusal alone (`note_pending` walks each
+  `switch`'s clauses once). Tests:
+  `crates/submilli-tsc/tests/lowering_closures.rs`
+  (`a_closures_read_before_a_statement_body_declaration_is_that_errors`).
 - Left: `with`, which stays refused, needs its body's names noted; a
-  `var` in a `switch`'s clause read by a closure created before the
-  `switch` (INT-055, which lowers `switch`); a label's body (INT-058).
-- Owner: INT-055 (a `switch`'s clauses), INT-058 (a label's body), PRF-001
-  (`with`, row `with`) (D-359).
+  label's body (INT-058).
+- Owner: INT-058 (a label's body), PRF-001 (`with`, row `with`) (D-359).
 
 ## I-203 — Many statements with an unresolved name are quadratic
 
@@ -4694,3 +4711,41 @@ INT-030.
   contract keeps in the erased slot, or a type the lowering does not
   express.
 - Owner: INT-025 (its row names both refusals, D-361, D-362).
+
+## I-285 — Upstream note: a `case null` of a `switch` on a number fails its module's load
+
+- Program (found by INT-055's fuzz, 2026-11-23, through upstream's back
+  end at `15a099b1`): `function f(x: number): number { switch (x) { case
+  null: return 1; default: return 2; } } function main(): number { return
+  f(1); }`; the same of `case undefined`, of a `boolean` and of a numeric
+  enum's discriminant, and of a variable narrowed to `number` by an
+  assignment (`let x: string | number | null = 2; switch (x) { case null:
+  … }`).
+- JavaScript: `2` (TypeScript compares any value with `null` and
+  `undefined`, `isTypeEqualityComparableTo`, so it accepts the label; no
+  value of the discriminant matches it).
+- The back end: the module fails to load, "type mismatch: expected ref but
+  found f64" (`case undefined`: "expected anyref, found f64"; a boolean:
+  "… i32"): `emit_switch` keeps the discriminant unboxed (`f64`, `i32`), and
+  `emit_case_comparison` tests it with `ref.is_null` or the `undefined`
+  test, which take a reference. A discriminant of a string type, and `x ===
+  null` of the number, run. The same of any literal label of a primitive
+  type an unboxed discriminant cannot hold, which TypeScript rejects
+  (TS2678) and a suppression directive hides (found by INT-055's behavior
+  review, round 1): `case "1":` of an `n: number` ("type mismatch: expected
+  (ref $type), found f64"; JavaScript takes no such case, `f(1) + f(2)` of
+  `case "1": return "s"; case 1: return "n"; default: return "d"` gives
+  `"nd"`), `case 1:` of a `b: boolean` ("expected f64, found i32";
+  JavaScript `"tf"`); a string discriminant's `case 1:` runs.
+- Proposed fix (a runtime change): compare a `Null` or `Undefined` value,
+  or a literal of another primitive type than the discriminant's, only
+  where the discriminant's value type can hold it (a reference, or the
+  literal's own unboxed type), and give `false` otherwise (no value of an
+  unboxed number is `null` or a string).
+- Upstream issue: to file (no Linear access in this session, D-219).
+  Records: row `switch-nullish-case-unboxed` (§12); the tree-level test
+  `a_nullish_label_of_a_value_of_no_nullish_type_lowers` in
+  `crates/submilli-tsc/tests/lowering_switches.rs`. The parity script (the
+  program above, `// result: 2`) and its ledger entry (`load`, the message
+  above) wait for the issue's id. The fuzz generator's `switch` labels
+  leave `null` and `undefined` out until then.

@@ -815,7 +815,7 @@ impl Lowerer<'_, '_> {
     /// Whether the identifier `node` is the global `undefined`, the
     /// checker's own symbol, which no declaration stands behind: the
     /// value, as `null` is.
-    fn is_undefined(&self, node: Node) -> bool {
+    pub(super) fn is_undefined(&self, node: Node) -> bool {
         self.checker
             .typed_facts()
             .expression(node)
@@ -835,6 +835,8 @@ impl Lowerer<'_, '_> {
             // Its declaration's error is the root.
             return Err(super::script::Stop::Refused);
         }
+        // A name a `case` clause declares, used outside it (`switches`).
+        self.check_clause_scope(node, symbol, (node, None))?;
         let Some(binding) = self.binding(symbol).cloned() else {
             // A variable a closure reads before its declaration is
             // lowered (`closures`).
@@ -853,7 +855,11 @@ impl Lowerer<'_, '_> {
     /// A read of a local, a global or a function of the script, or of a
     /// value of the global scope.
     fn lower_reference(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
+        // A name a later `case` clause declares has no binding yet: its use
+        // outside the clause is that refusal's (`switches`), not one of the
+        // global scope's.
         if let Some(symbol) = self.unbound_symbol(node) {
+            self.check_clause_scope(node, symbol, (node, None))?;
             if self.is_arguments_object(symbol) {
                 return Err(self.refuse_arguments_object(node));
             }

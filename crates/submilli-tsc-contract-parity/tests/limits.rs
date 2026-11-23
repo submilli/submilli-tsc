@@ -1436,6 +1436,46 @@ fn nested_brand_call(k: usize) -> String {
     )
 }
 
+/// A value below `k` additions in a case of a `switch` (INT-055): the
+/// `switch`, the case's block, the `return` and the additions.
+fn nested_in_switch(k: usize) -> String {
+    format!(
+        "// result: 7\nfunction f(n: number): number {{\n  switch (n) {{\n    case 1:\n      return {}7{};\n    default:\n      return 0;\n  }}\n}}\nfunction main(): number {{\n  return f(1);\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+/// The same in a `switch` whose discriminant is held for an expression
+/// label: a level deeper, the block of its hold.
+fn nested_in_held_switch(k: usize) -> String {
+    format!(
+        "// result: 7\nconst one = 1;\nfunction f(n: number): number {{\n  switch (n) {{\n    case one:\n      return {}7{};\n    default:\n      return 0;\n  }}\n}}\nfunction main(): number {{\n  return f(1);\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+/// The same in a clause of a `switch` that runs on: the block, the frame,
+/// its `default`'s block, the `if` and its block.
+fn nested_in_switch_that_runs_on(k: usize) -> String {
+    format!(
+        "// result: 7\nfunction f(n: number): number {{\n  let t = 0;\n  switch (n) {{\n    case 1:\n      t = 1;\n    case 2:\n      return {}7{};\n  }}\n  return t;\n}}\nfunction main(): number {{\n  return f(1);\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+/// An expression label below `k` additions: its comparison of the held
+/// discriminant holds it.
+fn nested_in_switch_label(k: usize) -> String {
+    format!(
+        "// result: 7\nfunction f(n: number): number {{\n  switch (n) {{\n    case {}7{}:\n      return 7;\n    default:\n      return 0;\n  }}\n}}\nfunction main(): number {{\n  return f(7);\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
 /// What `source` gives past a bound: ours, each error printed.
 fn refused(source: &str) -> Vec<String> {
     let parsed = TscFrontEnd.parse_script(source.to_string(), contract::FileId(0));
@@ -1506,6 +1546,47 @@ fn a_loop_is_within_the_contracts_height_and_runs_below_the_back_ends() {
             }
             let source = shape(runs);
             match run_ours(&source, "limit.ts", &runtime, &stdlib) {
+                Ok(run @ Run::Ran(_)) if run.value() == Some("7") => {}
+                other => failures.push(format!(
+                    "{name} at {runs}: {}",
+                    format!("{other:?}").chars().take(600).collect::<String>()
+                )),
+            }
+        }
+        failures
+    });
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+/// The `switch`es (INT-055): the shape, the most additions our lowering
+/// takes, and the most the pinned back end runs, the same: a `switch`
+/// reaches codegen as it is, which measures its height alike.
+const SWITCH_HEIGHTS: [LoopHeight<'_>; 4] = [
+    ("a switch", nested_in_switch, 1019, 1019),
+    ("a held switch", nested_in_held_switch, 1018, 1018),
+    (
+        "a switch that runs on",
+        nested_in_switch_that_runs_on,
+        1016,
+        1016,
+    ),
+    ("an expression label", nested_in_switch_label, 1019, 1019),
+];
+
+#[test]
+fn a_switch_is_within_the_contracts_height_and_runs_at_it() {
+    let failures = on_big_stack(move || {
+        let runtime = Runtime::new();
+        let stdlib = stdlib();
+        let mut failures = Vec::new();
+        for (name, shape, ours, runs) in SWITCH_HEIGHTS {
+            if !is_only(&refused(&shape(ours)), "Ok([])") {
+                failures.push(format!("{name}: ours refuses {ours}"));
+            }
+            if !is_only(&refused(&shape(ours + 1)), TYPED_HEIGHT) {
+                failures.push(format!("{name}: ours takes {}", ours + 1));
+            }
+            match run_ours(&shape(runs), "limit.ts", &runtime, &stdlib) {
                 Ok(run @ Run::Ran(_)) if run.value() == Some("7") => {}
                 other => failures.push(format!(
                     "{name} at {runs}: {}",

@@ -211,14 +211,14 @@ fn a_script_checks_through_infer_against_stub_declarations() {
 fn a_construct_the_lowering_cannot_express_is_an_error_naming_it() {
     // Outside the first lowering's subset (D-154): `tests/lowering.rs` has
     // the subset's own tests.
-    let source = "class C {}\nfunction f(): void {}\nswitch (1) {}\n";
+    let source = "class C {}\nfunction f(): void {}\nl: {}\n";
     let checked = check_script(source, FILE).unwrap();
     no_panic(&checked.diagnostics);
     assert_eq!(
         checked.diagnostics,
         [
             not_lowered(span_of(FILE, source, "class C {}"), "ClassDeclaration"),
-            not_lowered(span_of(FILE, source, "switch (1) {}"), "SwitchStatement"),
+            not_lowered(span_of(FILE, source, "l: {}"), "LabeledStatement"),
         ]
     );
     // The tree is whole (INT-026): each refused statement is a placeholder,
@@ -228,7 +228,7 @@ fn a_construct_the_lowering_cannot_express_is_an_error_naming_it() {
         placeholders(&typed_ast),
         [
             span_of(FILE, source, "class C {}"),
-            span_of(FILE, source, "switch (1) {}")
+            span_of(FILE, source, "l: {}")
         ]
     );
     assert_eq!(typed_ast.top_level_statements.len(), 2);

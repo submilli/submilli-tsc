@@ -104,6 +104,12 @@ parser lowers it, the object held and `Object.keys` behind a nullish
 guard, a head outside the loop written from a fresh `const`; INT-022,
 D-360; a `let` without an initializer, `undefined` in a slot of its type
 with `undefined`, its reads viewed as the checker's type, is `script`'s),
+`switches` (`switch` as the contract's `Switch`, each clause's body a block,
+an expression label compared with the discriminant held in `#switch_<n>`,
+a clause that runs into the next as the dispatch of its place into
+`#case_<n>` and a run of the clauses from it in a frame of `break`, a use
+of a clause's name outside it refused, and `exhaustive_switches` and
+`unmatched` by TypeScript's criteria; INT-055, D-367),
 `expressions` (each with the type the checker
 recorded), `narrowing` (a read the checker narrowed: the contract's
 `Narrowed` around the plain read, cast to the type the checker recorded at

@@ -340,6 +340,9 @@ impl<'l> Lowerer<'l, '_> {
                 return Err(self.refuse_kind(node));
             }
         };
+        // A read of the enum of a `case` clause outside the clause, which may
+        // run before its declaration (I-127, `switches`).
+        self.check_clause_scope(node, enum_symbol, (left, Some(&variant.name)))?;
         // A function's read of a script's enum that a statement before the
         // enum's declaration runs (TypeScript's enum is a `var` until
         // then): its value alone does not say what the program does there.
