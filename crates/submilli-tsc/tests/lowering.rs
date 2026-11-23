@@ -787,7 +787,7 @@ fn every_expression_has_the_type_the_checker_gave_it() {
 /// One program per refusal guard, each of which type checks: the source,
 /// the refused construct's text and its phrase (an empty needle: the
 /// program lowers).
-const GUARDS: [(&str, &str, &str); 59] = [
+const GUARDS: [(&str, &str, &str); 60] = [
     // An inferred return type of a generic function type, or that holds
     // one inside it, lowers (INT-038, INT-049).
     (
@@ -910,7 +910,8 @@ const GUARDS: [(&str, &str, &str); 59] = [
         "a `VariableStatement`",
     ),
     // A `let` without an initializer lowers (INT-022), and a pattern
-    // (INT-057) but a computed key in it (INT-060).
+    // (INT-057), a computed key in it too (INT-060), but a default in an
+    // array pattern of a `Set` (INT-061).
     (
         "function f(): number {\n  let x: number;\n  x = 1;\n  return x;\n}\n",
         "",
@@ -923,8 +924,13 @@ const GUARDS: [(&str, &str, &str); 59] = [
     ),
     (
         "function f(): number {\n  const k = \"a\";\n  const { [k]: x } = { a: 1 };\n  return x;\n}\n",
-        "[k]",
-        "a computed key in a pattern",
+        "",
+        "",
+    ),
+    (
+        "function f(s: Set<number>): number {\n  const [x = 1] = s;\n  return x;\n}\n",
+        "[x = 1]",
+        "a default in an array pattern of a value of the type `Set<number>`",
     ),
     (
         "export function f(): number {\n  return 1;\n}\n",
@@ -1149,18 +1155,24 @@ fn a_call_of_a_refused_function_is_no_second_error() {
 fn a_refused_destructuring_is_the_one_error_of_its_names_reads() {
     // Each name a refused pattern declares, nested ones too, is read
     // without a new error: a pattern whose initializer is refused, and
-    // one whose element is (a method read as a value, INT-060), whose
-    // other names are refused with it.
+    // one whose element is (a method read as a value, kept: INT-054,
+    // D-382), whose other names are refused with it.
     let source = "function main(): number {\n  const [a, b] = [1 as number, 2];\n  const { length, at: { length: arity } } = \"abc\";\n  const c = a + length;\n  return a + b + arity;\n}\n";
     assert_eq!(
         refused(source),
         [
             not_lowered(source, "1 as number", "an `AsExpression`"),
-            not_lowered(
-                source,
-                "at: { length: arity }",
-                "the read of `at` in a pattern, of a value of the type `\"abc\"`"
-            ),
+            Diagnostic {
+                notes: vec![(
+                    not_lowered(source, "at: { length: arity }", "").span,
+                    "JavaScript's pattern takes `at` off its value unbound: a call of it runs the built-in on the receiver the call gives (with none, on `undefined`, where most built-ins throw `TypeError`), which the runtime's typed AST has no form for yet (INT-054); call the method on the value where it is used".to_string()
+                )],
+                ..not_lowered(
+                    source,
+                    "at: { length: arity }",
+                    "the method `at` of a value of the type `\"abc\"` read as a value"
+                )
+            },
         ]
     );
     // At the top level too.
@@ -1173,13 +1185,13 @@ fn a_refused_destructuring_is_the_one_error_of_its_names_reads() {
 
 #[test]
 fn a_call_or_copy_of_a_refused_declaration_is_no_new_error() {
-    let source = "function g({ [\"n\"]: n }: { n: number }): number {\n  return 1;\n}\nfunction main(): number {\n  return g({ n: 1 });\n}\n";
+    let source = "function g([n = 1]: Set<number>): number {\n  return 1;\n}\nfunction main(): number {\n  return g(new Set([1]));\n}\n";
     assert_eq!(
         refused(source),
         [not_lowered(
             source,
-            "[\"n\"]",
-            "a computed key in a pattern"
+            "[n = 1]",
+            "a default in an array pattern of a value of the type `Set<number>`"
         )]
     );
     let source = "const a = [1] as number[];\nconst b = a;\nfunction main(): number {\n  const c = a;\n  return 1;\n}\n";

@@ -867,12 +867,12 @@ fn a_parameter_the_lowering_does_not_take_is_refused_where_it_is() {
             "...a: T",
             "a rest parameter of the type `T`",
         ),
-        // A computed key in a pattern (INT-060, D-377; a pattern lowers
-        // since INT-057, with a default too).
+        // An assertion as a computed key in a pattern (a pattern lowers
+        // since INT-057, with a default too, its computed key since INT-060).
         (
-            "function f({ [\"a\"]: a }: { a: number } = { a: 1 }): number {\n  return a;\n}\n",
-            "[\"a\"]",
-            "a computed key in a pattern",
+            "function f({ [\"a\" as \"a\"]: a }: { a: number } = { a: 1 }): number {\n  return a;\n}\n",
+            "\"a\" as \"a\"",
+            "an `AsExpression`",
         ),
     ] {
         assert_eq!(
@@ -893,15 +893,15 @@ fn a_parameter_the_lowering_does_not_take_is_refused_where_it_is() {
         )),
         "{found:#?}"
     );
-    // A call of a function whose pattern's parameter is refused (a
-    // computed key, INT-060) is no second error, nor a read of its names:
+    // A call of a function whose pattern's parameter is refused (an
+    // assertion as its computed key) is no second error, nor a read of its names:
     // the function stays, its pattern's names refused with it.
-    let source = "function f({ [\"a\"]: a }: { a: number }): number {\n  return a;\n}\nfunction main(): number {\n  return f({ a: 1 });\n}\n";
+    let source = "function f({ [\"a\" as \"a\"]: a }: { a: number }): number {\n  return a;\n}\nfunction main(): number {\n  return f({ a: 1 });\n}\n";
     assert_eq!(
         located(source),
         [(
-            "[\"a\"]".to_string(),
-            not_lowered("a computed key in a pattern")
+            "\"a\" as \"a\"".to_string(),
+            not_lowered("an `AsExpression`")
         )]
     );
     // A construct the lowering does not take in a default is refused
@@ -1142,7 +1142,7 @@ fn a_patterns_parameter_is_searched_beside_errors() {
     // A pattern's parameter (INT-057) is searched as the walk lowers it:
     // its default, then its pattern's keys and defaults, each refusal for
     // its syntax reported beside the error.
-    let source = "function g<T>(a: T, b: T, c: (t: T) => T): T {\n  return a;\n}\nfunction main(): number {\n  g(\"\", 3, (x, { [\"y\"]: y, z = (2 as number) } = { y: (1 as number) }) => x);\n  return 0;\n}\n";
+    let source = "function g<T>(a: T, b: T, c: (t: T) => T): T {\n  return a;\n}\nfunction main(): number {\n  g(\"\", 3, (x, { [\"y\" as \"y\"]: y, z = (2 as number) } = { y: (1 as number) }) => x);\n  return 0;\n}\n";
     assert_eq!(
         located(source),
         [
@@ -1151,8 +1151,8 @@ fn a_patterns_parameter_is_searched_beside_errors() {
                 "Argument of type '3' is not assignable to parameter of type '\"\"'.".to_string()
             ),
             (
-                "[\"y\"]".to_string(),
-                not_lowered("a computed key in a pattern")
+                "\"y\" as \"y\"".to_string(),
+                not_lowered("an `AsExpression`")
             ),
             ("2 as number".to_string(), not_lowered("an `AsExpression`")),
             ("1 as number".to_string(), not_lowered("an `AsExpression`")),

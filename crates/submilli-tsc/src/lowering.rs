@@ -110,6 +110,7 @@ mod named;
 mod narrowing;
 mod operators;
 mod parameters;
+mod pattern_reads;
 mod patterns;
 mod receivers;
 mod refused;

@@ -1437,15 +1437,18 @@ impl Script {
     /// object's rest; a closure's parameters; a `for…of`'s head. An
     /// assignment pattern (INT-059): a swap, an object's with a default and
     /// a rest, properties and elements as targets, a `for…of`'s head (a
-    /// pattern, a property), one used as a value. Each read of a value of
-    /// the script's, as a string.
+    /// pattern, a property), one used as a value. A pattern's keys and the
+    /// reads its value decides (INT-060): a computed key of a record (with
+    /// a default where it finds nothing, in an assignment pattern too), a
+    /// read of a union with a primitive, a defaulted property an object
+    /// literal lacks. Each read of a value of the script's, as a string.
     fn pattern_(&mut self, indent: &str) -> String {
         let n = self.constants;
         self.constants += 1;
         let inner = format!("{indent}  ");
         let a = self.value(1);
         let b = self.value(1);
-        match self.rng.below(11) {
+        match self.rng.below(14) {
             0 => {
                 let q = if self.rng.chance(50) {
                     format!(", q: String({b})")
@@ -1496,6 +1499,15 @@ impl Script {
             ),
             9 => format!(
                 "{indent}let k{n} = \"\";\n{indent}let v{n} = \"\";\n{indent}const e{n}: [string, string][] = [[\"k\", String({a})], [String({b}), \"v\"]];\n{indent}for ([k{n}, v{n}] of e{n}) {{\n{inner}acc = acc.concat(k{n}, v{n}, \",\");\n{indent}}}\n{indent}const m{n} = {{ s: \"\" }};\n{indent}for (m{n}.s of [String({a}), String({b})]) {{\n{inner}acc = acc.concat(m{n}.s, \",\");\n{indent}}}\n"
+            ),
+            10 => format!(
+                "{indent}const c{n}: Record<string, string> = {{ [String({a})]: \"x\" }};\n{indent}const {{ [String({a})]: k{n}, [String({b})]: d{n} = \"d\" }} = c{n};\n{indent}let e{n} = \"\";\n{indent}({{ [String({b})]: e{n} = \"e\" }} = c{n});\n{indent}acc = acc.concat(k{n}, d{n}, e{n}, \",\");\n"
+            ),
+            11 => format!(
+                "{indent}const w{n}: string | string[] = String({a}).length > 1 ? String({a}) : [String({b})];\n{indent}const {{ length: l{n} }} = w{n};\n{indent}let m{n} = 0;\n{indent}({{ length: m{n} }} = w{n});\n{indent}acc = acc.concat(String(l{n}), String(m{n}), \",\");\n"
+            ),
+            12 => format!(
+                "{indent}const {{ p: p{n} = String({a}) }} = {{}};\n{indent}let q{n} = \"\";\n{indent}({{ q: q{n} = String({b}) }} = {{}});\n{indent}acc = acc.concat(p{n}, q{n}, \",\");\n"
             ),
             _ => format!(
                 "{indent}let u{n} = \"\";\n{indent}const w{n} = ([u{n}, , u{n} = \"z\"] = [String({a}), String({b})]);\n{indent}acc = acc.concat(u{n}, w{n}[1], String(w{n}.length), \",\");\n"

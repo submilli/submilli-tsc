@@ -868,15 +868,15 @@ fn a_local_read_ahead_whose_declaration_is_refused_is_still_a_local_of_the_tree(
         .map(|global| global.name.name.as_str())
         .collect();
     assert_eq!(globals, ["g", "x"]);
-    // A declaration the lowering takes by no syntax of its own (a
-    // computed key in a pattern, INT-060) is the one error: the read is
+    // A declaration the lowering refuses (an assertion as a pattern's
+    // computed key, refused for its syntax) is the one error: the read is
     // none. (A `let` of no value lowers since INT-022, a pattern since
     // INT-057.)
     assert_eq!(
         messages(
-            "function main(): number { const g = (): number => x + y; const { [\"x\"]: x } = { x: 1 }; let y: number; y = 2; return g(); }"
+            "function main(): number { const g = (): number => x + y; const { [\"x\" as \"x\"]: x } = { x: 1 }; let y: number; y = 2; return g(); }"
         ),
-        [not_lowered("a computed key in a pattern")]
+        [not_lowered("an `AsExpression`")]
     );
 }
 
@@ -1240,15 +1240,16 @@ fn each_form_of_closure_the_lowering_does_not_take_is_refused_at_it() {
         // (A generic closure lowers since INT-038,
         // `tests/lowering_generic_values.rs`.)
         // A parameter that is no name (a pattern lowers since INT-057, a
-        // computed key in it is INT-060's; `this`, O-60's rejection,
+        // computed key in it since INT-060, an assertion there is refused
+        // for its syntax; `this`, O-60's rejection,
         // `tests/lowering_methods.rs`),
         // each one of a function. (Optional, defaulted and rest parameters
         // lower since INT-037, `tests/lowering_parameters.rs`, a rest
         // parameter of a tuple's type since INT-044 and of a type
         // parameter's since INT-050, `tests/lowering_spread_arguments.rs`.)
         (
-            "function main(): number { const f = (x = 1): number => x; function g({ [\"a\"]: a }: { a: number }): number { return a; } return f() + g({ a: 1 }); }",
-            vec![not_lowered("a computed key in a pattern")],
+            "function main(): number { const f = (x = 1): number => x; function g({ [\"a\" as \"a\"]: a }: { a: number }): number { return a; } return f() + g({ a: 1 }); }",
+            vec![not_lowered("an `AsExpression`")],
         ),
         (
             "type O = { v: number };\nfunction main(): number { const f = function (this: O, x: number): number { return x; }; return 0; }",
@@ -1364,13 +1365,13 @@ fn a_closure_in_a_program_with_errors_adds_no_error_of_the_lowerings() {
     // header's refusal and each statement's, no read's; and in a nested
     // function of it, likewise.
     let found = messages(
-        "function g<T>(a: T, b: T, c: (t: T) => T): T { return a; }\nfunction main(): number { g(\"\", 3, (x, { [\"y\"]: y } = { y: 1 }) => { l: {} }); return 0; }",
+        "function g<T>(a: T, b: T, c: (t: T) => T): T { return a; }\nfunction main(): number { g(\"\", 3, (x, { [\"y\" as \"y\"]: y } = { y: 1 }) => { l: {} }); return 0; }",
     );
     assert_eq!(
         found,
         [
             "Argument of type '3' is not assignable to parameter of type '\"\"'.".to_string(),
-            not_lowered("a computed key in a pattern"),
+            not_lowered("an `AsExpression`"),
             not_lowered("a `LabeledStatement`"),
         ]
     );
@@ -1536,11 +1537,11 @@ fn a_variable_read_ahead_whose_declaration_the_lowering_refuses_is_one_error() {
             not_lowered("the type `symbol`"),
         ),
         // A name of a pattern the lowering refuses for its syntax, with a
-        // default too (a computed key, INT-060). (A `let` of no value
+        // default too (an assertion as its computed key). (A `let` of no value
         // lowers since INT-022, a pattern since INT-057.)
         (
-            "function main(): number { const g = (): number => p; const { [\"p\"]: p = 1 } = { p: 2 }; return g(); }",
-            not_lowered("a computed key in a pattern"),
+            "function main(): number { const g = (): number => p; const { [\"p\" as \"p\"]: p = 1 } = { p: 2 }; return g(); }",
+            not_lowered("an `AsExpression`"),
         ),
     ] {
         let found = messages(source);
@@ -2566,9 +2567,9 @@ fn each_refusal_of_closures_is_at_the_construct_it_names() {
             "an `AsteriskToken`",
         ),
         (
-            covered("const k = ({ [\"b\"]: b }: { b: number }) => 1;"),
-            "[\"b\"]",
-            "a computed key in a pattern",
+            covered("const k = ({ [\"b\" as \"b\"]: b }: { b: number }) => 1;"),
+            "\"b\" as \"b\"",
+            "an `AsExpression`",
         ),
     ] {
         let found = at_text(&source);

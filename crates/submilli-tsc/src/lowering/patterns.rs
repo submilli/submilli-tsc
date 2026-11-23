@@ -47,10 +47,10 @@
 //!   elements, a tuple literal.
 //!
 //! A computed key and a read the value decides (more than one group: a
-//! union with primitives, a type parameter's value) are refused, owned by
-//! INT-060 (D-377); a rest of a tuple with optional elements or of a
-//! union, and an object rest of a union or with an index signature, by
-//! INT-061. The reads, the defaults and the nested patterns are
+//! union with primitives, a type parameter's value) are `pattern_reads`'
+//! (INT-060, D-382); a rest of a tuple with optional elements or of a
+//! union, and an object rest of a union or with an index signature, are
+//! refused, owned by INT-061. The reads, the defaults and the nested patterns are
 //! statements of the declaration's own level: a pattern nested deeper
 //! makes no deeper tree, and its recursion takes a level of the tree's
 //! bound at each pattern (`enter`).
@@ -66,9 +66,12 @@ use submilli_front_end::{BinOp, ExprId, Ident, MangledName, ObjectField, Span, S
 use super::assignments::TargetForm;
 use super::declared::MemberKind;
 use super::dispatch::{Reading, Tag, Use};
+use super::pattern_reads::ComputedKey;
 use super::script::{Lowerer, Step, Stop, present};
 use crate::ast::Ast;
-use crate::prelude::{AccessFlags, CheckMode, IterationUse, Node, SymbolId, SyntaxKind, TypeId};
+use crate::prelude::{
+    AccessFlags, CheckMode, IterationUse, Node, SymbolId, SyntaxKind, TypeFlags, TypeId,
+};
 
 /// The role of the temporaries of a pattern (`#pattern_<n>`): a held
 /// value, a held read.
@@ -333,15 +336,23 @@ impl Lowerer<'_, '_> {
         into: &mut Declared<'_>,
     ) -> Step<()> {
         let ast = self.ast;
-        if let Some(key) = element.key
-            && key.kind(ast) == SyntaxKind::ComputedPropertyName
-        {
-            return Err(self.refuse_syntax(key, "a computed key in a pattern"));
-        }
-        // (A method or an accessor in an assignment pattern is the pin's
-        // TS1312, which covers it; under a directive, refused.)
-        let Some(name) = self.key_text(element) else {
-            return Err(self.refuse_kind(element.node));
+        let computed = element
+            .key
+            .filter(|key| key.kind(ast) == SyntaxKind::ComputedPropertyName);
+        let name = match computed {
+            // A computed key, evaluated first (`pattern_reads`).
+            Some(key) => match self.computed_key(element, key, held, into)? {
+                ComputedKey::Named(name) => name,
+                ComputedKey::Read(read) => {
+                    return self.bind_read(element, read, held.checked, into);
+                }
+            },
+            // (A method or an accessor in an assignment pattern is the
+            // pin's TS1312, which covers it; under a directive, refused.)
+            None => match self.key_text(element) {
+                Some(name) => name,
+                None => return Err(self.refuse_kind(element.node)),
+            },
         };
         let defaulted = element.default.is_some();
         // A key that names an array index, of an array or a tuple: its
@@ -382,7 +393,7 @@ impl Lowerer<'_, '_> {
     /// as the plain read of it reads, where the value's values read it
     /// one way (`dispatch`'s one group): by name, as a field, or through
     /// the interface of the global scope that declares it. A read the
-    /// value decides is refused (INT-060).
+    /// value decides is `pattern_reads`' (`decided_read`).
     fn property_read(&mut self, at: Node, held: &Held, name: &str, defaulted: bool) -> Step<Read> {
         self.checker.begin_query();
         let groups = self.member_groups_of(held.checked, name, Use::Read);
@@ -391,7 +402,11 @@ impl Lowerer<'_, '_> {
             name: name.to_string(),
             span,
         };
-        let (reading, types) = match groups.as_deref() {
+        // The one plain read: a field by name of a value that reads it so
+        // (or of a union of objects that each do), or an interface's
+        // property; any other is decided by the value (`pattern_reads`).
+        let by_name = self.reads_by_name(&held.ty) || matches!(held.ty.peel(), Type::Union(_));
+        let plain = match groups.as_deref() {
             Some(
                 [
                     group @ super::dispatch::Group {
@@ -400,7 +415,7 @@ impl Lowerer<'_, '_> {
                         ..
                     },
                 ],
-            ) => (None, group.types.clone()),
+            ) if by_name => Some((None, group.types.clone())),
             Some(
                 [
                     group @ super::dispatch::Group {
@@ -409,15 +424,12 @@ impl Lowerer<'_, '_> {
                     },
                 ],
             ) if matches!(found.kind, MemberKind::Property(_)) => {
-                (Some(found.owner), group.types.clone())
+                Some((Some(found.owner), group.types.clone()))
             }
-            _ => {
-                let text = self.type_text(held.checked);
-                return Err(self.refuse(
-                    at,
-                    &format!("the read of `{name}` in a pattern, of a value of the type `{text}`"),
-                ));
-            }
+            _ => None,
+        };
+        let Some((reading, types)) = plain else {
+            return self.decided_read(at, held, ident, groups, defaulted);
         };
         let checked = self.group_member_checker_type(at, &types, name)?;
         let ty = self.lower_type_at(checked, at)?;
@@ -435,18 +447,9 @@ impl Lowerer<'_, '_> {
         let levels = if by_index { 3 } else { 2 };
         let receiver = self.below(at, levels, |lowerer| lowerer.read_pattern_value(at, held))?;
         let kind = match reading {
+            // As the plain read of a field: of a value that reads it by
+            // name, or of a union of objects that each do.
             None => {
-                // As the plain read of a field: of a value that reads it
-                // by name, or of a union of objects that each do.
-                if !self.reads_by_name(&held.ty) && !matches!(held.ty.peel(), Type::Union(_)) {
-                    let text = self.type_text(held.checked);
-                    return Err(self.refuse(
-                        at,
-                        &format!(
-                            "the read of `{name}` in a pattern, of a value of the type `{text}`"
-                        ),
-                    ));
-                }
                 self.note_interface_field(&held.ty, &ident);
                 self.externals.fields.insert(name.to_string());
                 TypedExprKind::FieldAccess {
@@ -464,13 +467,35 @@ impl Lowerer<'_, '_> {
             return Ok(Read { kind, ty, checked });
         }
         let span = self.span(at)?;
+        self.guarded_by_in(
+            at,
+            held,
+            &mut |lowerer| {
+                lowerer.push_expr(TypedExprKind::String(name.to_string()), span, Type::String)
+            },
+            kind,
+            (ty, checked),
+        )
+    }
+
+    /// `name in #p ? read : undefined` of the read `read` (of the type `ty`,
+    /// the checker's `checked`) of `held` at `at`, its parts two levels
+    /// below the current one: JavaScript finds no property where an index
+    /// signature reads the key, `undefined`, which a default replaces.
+    /// `name` builds the key's name, three levels below; the value is no
+    /// primitive (`in` of a primitive throws: the callers refuse one).
+    pub(super) fn guarded_by_in(
+        &mut self,
+        at: Node,
+        held: &Held,
+        name: &mut dyn FnMut(&mut Self) -> Step<ExprId>,
+        read: TypedExprKind,
+        (ty, checked): (Type, TypeId),
+    ) -> Step<Read> {
+        let span = self.span(at)?;
         let (test, read, undefined) = self.below(at, 2, |lowerer| {
             let (key, object) = lowerer.below(at, 1, |lowerer| {
-                let key = lowerer.push_expr(
-                    TypedExprKind::String(name.to_string()),
-                    span,
-                    Type::String,
-                )?;
+                let key = name(lowerer)?;
                 Ok((key, lowerer.read_pattern_value(at, held)?))
             })?;
             let test = lowerer.push_expr(
@@ -482,7 +507,7 @@ impl Lowerer<'_, '_> {
                 span,
                 Type::Boolean,
             )?;
-            let read = lowerer.push_expr(kind, span, ty.clone())?;
+            let read = lowerer.push_expr(read, span, ty.clone())?;
             let undefined = lowerer.push_expr(TypedExprKind::Undefined, span, Type::Undefined)?;
             Ok((test, read, undefined))
         })?;
@@ -879,11 +904,37 @@ impl Lowerer<'_, '_> {
             if other.node == element.node || other.rest {
                 continue;
             }
-            // (A computed key is refused where it is.)
+            // A computed key of one literal type leaves out its name; one of
+            // another type, whichever name the key has at run time, which
+            // no object literal of named fields leaves out (INT-061).
             if let Some(key) = other.key
                 && key.kind(ast) == SyntaxKind::ComputedPropertyName
             {
-                return Err(self.refused_elsewhere());
+                self.checker.begin_query();
+                let key_type = self.checker.get_literal_type_from_property_name(key);
+                // (A key the checker could not type, or rejects, TS2464, is
+                // its error's.)
+                if self.covering().has_errors()
+                    && (key_type == self.checker.error_type
+                        || !self.is_string_or_number_key(key_type))
+                {
+                    return Err(Stop::Covered);
+                }
+                if !self.checker.is_type_usable_as_property_name(key_type)
+                    || !self
+                        .checker
+                        .ty(key_type)
+                        .flags
+                        .intersects(TypeFlags::STRING_LITERAL | TypeFlags::NUMBER_LITERAL)
+                {
+                    let text = self.type_text(key_type);
+                    return Err(self.refuse(
+                        element.node,
+                        &format!("an object rest beside a computed key of the type `{text}`"),
+                    ));
+                }
+                omitted.insert(self.checker.get_property_name_from_type(key_type));
+                continue;
             }
             // (An element of no key is refused where it is.)
             let Some(name) = self.key_text(other) else {
@@ -1077,6 +1128,10 @@ impl Lowerer<'_, '_> {
             target_checked
         };
         let present_ty = self.lower_type_at(present_checked, at)?;
+        // The read flows into the binding where it is present: a value that
+        // may hold a generic function, of another type, is refused, as a
+        // read with no default is (D-339's fail-safe, I-293).
+        self.refuse_generic_flow(at, (&present_ty, present_checked), target)?;
         let rejected = self.is_rejected_value(at, default)?;
         self.below(at, 1, |lowerer| {
             let cond = lowerer.below(at, 1, |lowerer| {
@@ -1296,17 +1351,18 @@ impl Lowerer<'_, '_> {
     /// `elements` and of the patterns they nest, in the order it lowers
     /// them: an assignment pattern's target's receiver and key
     /// ([`Self::target_operands`]), then each default (a nested
-    /// pattern's before its own elements). What the walk refuses there
-    /// for its syntax, a computed key, is reported. A work list.
+    /// pattern's before its own elements), a computed key's expression
+    /// first of its element. A work list.
     pub(super) fn pattern_operands(&mut self, elements: Vec<PatternElement>) -> Step<Vec<Node>> {
         let ast = self.ast;
         let mut operands = Vec::new();
         let mut pending: Vec<PatternElement> = elements.into_iter().rev().collect();
         while let Some(element) = pending.pop() {
+            // A computed key's expression runs first (`pattern_reads`).
             if let Some(key) = element.key
                 && key.kind(ast) == SyntaxKind::ComputedPropertyName
             {
-                self.report_unlowered(key, "a computed key in a pattern")?;
+                operands.push(key.expression(ast));
             }
             let target = element.target;
             if is_any_pattern(ast, target) {
@@ -1546,7 +1602,7 @@ fn between_steps(ast: &Ast, pattern: Node) -> Option<BetweenSteps> {
 /// Whether a value of `ty` is read by its index as an array pattern reads
 /// it: an array, a tuple or a union of them (a string is iterated by its
 /// code points, which an index does not read).
-fn is_read_by_element(ty: &Type) -> bool {
+pub(super) fn is_read_by_element(ty: &Type) -> bool {
     matches!(
         super::elements::indexing(ty),
         Some(super::elements::Indexing::ByElement)

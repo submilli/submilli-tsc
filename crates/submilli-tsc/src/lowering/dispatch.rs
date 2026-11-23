@@ -47,6 +47,7 @@ use submilli_front_end::{ExprId, Ident, Span, StmtId, Type, TypeSymbol, mangle};
 use super::calls::{HeldArguments, Method};
 use super::declared::{InterfaceMember, MemberKind};
 use super::members::{NotOneInterface, PropertyRead};
+use super::patterns::Held;
 use super::script::{Lowerer, Step};
 use super::spreads::GenericDefaults;
 use super::templates::Argument;
@@ -504,6 +505,12 @@ impl<'l> Lowerer<'l, '_> {
         else {
             return false;
         };
+        self.is_primitive_generic_intersection_type(ty)
+    }
+
+    /// [`Self::is_primitive_generic_intersection`] of a value of the
+    /// checker's type `ty`.
+    pub(super) fn is_primitive_generic_intersection_type(&mut self, ty: TypeId) -> bool {
         // (Its view refines the value's lowered type, a generic value's,
         // as the validator says, `is_generic_value`: a type parameter's
         // refinement, an intersection with one, or the prelude's
@@ -999,6 +1006,7 @@ impl<'l> Lowerer<'l, '_> {
             used: Use::Read,
             ty,
             callee: None,
+            held: None,
         };
         self.dispatch(&site, groups, &mut |lowerer, group, receiver| {
             lowerer.member_branch(node, name, group, receiver)
@@ -1275,6 +1283,7 @@ impl<'l> Lowerer<'l, '_> {
             used: Use::Call,
             ty,
             callee: callee_field,
+            held: None,
         };
         let callee_node = callee;
         self.dispatch(&site, &groups, &mut |lowerer, group, receiver| {
@@ -1993,6 +2002,9 @@ impl<'l> Lowerer<'l, '_> {
         site: &Site,
         span: Span,
     ) -> Step<(Vec<StmtId>, HeldReceiver)> {
+        if let Some(held) = &site.held {
+            return self.hold_pattern_receiver(site.node, held, span);
+        }
         let left = site.left;
         // A key that is a name runs after the receiver (`held_key`).
         let key = self.take_held_key(left);
@@ -2059,6 +2071,57 @@ impl<'l> Lowerer<'l, '_> {
         ))
     }
 
+    /// [`Self::hold_receiver`] of the value a pattern takes apart, `held`,
+    /// read at `at`: its checker's type is the receiver's, and a value of a
+    /// type parameter (or of a generic intersection whose values are a
+    /// primitive's) is viewed through its bound in its branches, as a
+    /// written receiver is.
+    fn hold_pattern_receiver(
+        &mut self,
+        at: Node,
+        held: &Held,
+        span: Span,
+    ) -> Step<(Vec<StmtId>, HeldReceiver)> {
+        let checker_ty = held.checked;
+        let parameter = self
+            .checker
+            .ty(checker_ty)
+            .flags
+            .intersects(TypeFlags::TYPE_PARAMETER)
+            || self.is_primitive_generic_intersection_type(checker_ty);
+        // (A level below the declaration, as a written receiver's value.)
+        let value = self.below(at, 1, |lowerer| lowerer.read_pattern_value(at, held))?;
+        let receiver_ty = held.ty.clone();
+        let bound_view = if parameter {
+            Some(self.refined_by_bound(at, checker_ty, receiver_ty.clone())?)
+        } else {
+            None
+        };
+        // (A value the checker typed by its error recovery is covered
+        // before its pattern reads it: `patterns`' `is_error_value`.)
+        let name = self.temporary(MEMBER_TEMPORARY, span);
+        let stmt = self.push_stmt(
+            TypedStmtKind::Const {
+                name: name.clone(),
+                ty: receiver_ty.clone(),
+                value,
+                doc: None,
+            },
+            span,
+        )?;
+        Ok((
+            vec![stmt],
+            HeldReceiver {
+                temporary: Temporary {
+                    name,
+                    ty: receiver_ty,
+                },
+                checker_ty: Some(checker_ty),
+                bound_view,
+            },
+        ))
+    }
+
     /// Holds the function the field `name` of the objects holds
     /// (`#callee_n`, of its type or `undefined`): the same chain of tests
     /// as the call's, whose objects' branch reads the field and every
@@ -2100,6 +2163,7 @@ impl<'l> Lowerer<'l, '_> {
             used: Use::Callee,
             ty: ty.clone(),
             callee: None,
+            held: None,
         };
         // The chain is the declaration's value, two levels below the
         // dispatch.
@@ -2776,6 +2840,10 @@ pub(super) struct Site {
     pub(super) used: Use,
     pub(super) ty: Type,
     pub(super) callee: Option<Ident>,
+    /// The receiver, held already where no node of the source writes it:
+    /// the value a pattern takes apart (`patterns`), read for `left`, which
+    /// is then the pattern's element.
+    pub(super) held: Option<Held>,
 }
 
 /// The flags of a primitive type, whose values have its run-time tag.

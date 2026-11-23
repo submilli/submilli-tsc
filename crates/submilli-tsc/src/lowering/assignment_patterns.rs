@@ -12,8 +12,9 @@
 //!   right operand, which the pattern takes apart, `checkDestructuringAssignment`);
 //! - each element, in order, reads its property or its element of the held
 //!   value as a binding pattern's element does (`patterns`' reads, one
-//!   group of `dispatch`'s groups; what those refuse, a computed key and
-//!   the reads the value decides, is INT-060's and INT-061's), a default
+//!   group of `dispatch`'s groups, a computed key and a read the value
+//!   decides `pattern_reads`'; what those refuse is INT-061's and its
+//!   recorded owners'), a default
 //!   where the read is `undefined`;
 //! - a target that is a property or an element has its receiver and key
 //!   held before the read (`member_writes`' operands: JavaScript evaluates

@@ -1659,6 +1659,57 @@ fn nested_in_assigned_default(k: usize) -> String {
     )
 }
 
+fn nested_in_pattern_key(k: usize) -> String {
+    format!(
+        "// result: 7\nfunction f(r: Record<string, number>): number {{\n  const {{ [{}7{}]: a }} = r;\n  return a;\n}}\nfunction main(): number {{\n  return f({{ \"7\": 7 }});\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+fn nested_in_assigned_key(k: usize) -> String {
+    format!(
+        "// result: 7\nfunction f(r: Record<string, number>): number {{\n  let a = 0;\n  ({{ [{}7{}]: a }} = r);\n  return a;\n}}\nfunction main(): number {{\n  return f({{ \"7\": 7 }});\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+fn nested_blocks(k: usize, parameters: &str, body: &str, call: &str) -> String {
+    format!(
+        "// result: 7\nfunction f({parameters}): number {{\n{}{body}\n{}}}\nfunction main(): number {{\n  return {call};\n}}\n",
+        "{\n".repeat(k),
+        "}\n".repeat(k)
+    )
+}
+
+fn in_blocks_key_on_union(k: usize) -> String {
+    nested_blocks(
+        k,
+        "w: string | string[], t: `${number}`",
+        "const { [t]: v } = w;\nreturn v.length + 6;",
+        "f(\"abc\", \"1\")",
+    )
+}
+
+fn in_blocks_defaulted_key(k: usize) -> String {
+    nested_blocks(
+        k,
+        "xs: number[], t: `${number}`",
+        "const { [t]: v = 7 } = xs;\nreturn v;",
+        "f([1], \"5\")",
+    )
+}
+
+fn in_blocks_decided_read(k: usize) -> String {
+    nested_blocks(
+        k,
+        "w: string | string[]",
+        "const { length } = w;\nreturn length + 4;",
+        "f(\"abc\")",
+    )
+}
+
 fn nested_in_assigned_value(k: usize) -> String {
     format!(
         "// result: 7\nfunction f(o: {{ a?: number }}): number {{\n  let a = 0;\n  const r = ({{ a = {}7{} }} = o);\n  return a;\n}}\nfunction main(): number {{\n  return f({{}});\n}}\n",
@@ -1675,7 +1726,7 @@ fn nested_in_assigned_loop_head(k: usize) -> String {
     )
 }
 
-const PATTERN_HEIGHTS: [LoopHeight<'_>; 6] = [
+const PATTERN_HEIGHTS: [LoopHeight<'_>; 11] = [
     ("a local's pattern", nested_in_pattern_default, 1020, 1020),
     (
         "a parameter's pattern",
@@ -1702,6 +1753,40 @@ const PATTERN_HEIGHTS: [LoopHeight<'_>; 6] = [
         nested_in_assigned_loop_head,
         1017,
         1015,
+    ),
+    // A computed key's expression, held before the element's read (INT-060).
+    (
+        "a pattern's computed key",
+        nested_in_pattern_key,
+        1021,
+        1021,
+    ),
+    (
+        "an assignment pattern's computed key",
+        nested_in_assigned_key,
+        1019,
+        1019,
+    ),
+    // In nested blocks: a key's canonical index in a dispatch's branch, the
+    // `in` test of a defaulted key, a read decided by the value (review
+    // round 2).
+    (
+        "a key of a union's values",
+        in_blocks_key_on_union,
+        1012,
+        1012,
+    ),
+    (
+        "a defaulted key's test",
+        in_blocks_defaulted_key,
+        1013,
+        1013,
+    ),
+    (
+        "a read decided by the value",
+        in_blocks_decided_read,
+        1017,
+        1017,
     ),
 ];
 

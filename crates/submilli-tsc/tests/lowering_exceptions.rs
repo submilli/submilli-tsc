@@ -336,14 +336,15 @@ fn jumps_out_of_a_try_are_the_statements_own() {
 #[test]
 fn what_of_a_catch_clause_stays_refused_is_refused_with_its_owner() {
     // A pattern as the catch variable lowers (INT-057), a computed key in
-    // it is INT-060's; an annotation `any` is the type `any`, refused
+    // it too (INT-060), an assertion there refused for its syntax; an
+    // annotation `any` is the type `any`, refused
     // where it is written, a pattern's too.
     let source = "function f(): string {\n  try { throw new Error(\"m\"); } catch ({ message }: any) { return message; }\n}\nfunction main(): string { return f(); }\n";
     assert_eq!(
         located(source),
         [("any".to_string(), not_lowered("the type `any`"))]
     );
-    let source = "function f(): number {\n  try { throw 1; } catch ({ [\"a\"]: a }) { return a; }\n}\nfunction main(): number { return f(); }\n";
+    let source = "function f(): number {\n  try { throw 1; } catch ({ [\"a\" as \"a\"]: a }) { return a; }\n}\nfunction main(): number { return f(); }\n";
     let found: Vec<(String, String)> = located(source)
         .into_iter()
         .filter(|(_, message)| message.starts_with("this compiler"))
@@ -351,8 +352,8 @@ fn what_of_a_catch_clause_stays_refused_is_refused_with_its_owner() {
     assert_eq!(
         found,
         [(
-            "[\"a\"]".to_string(),
-            not_lowered("a computed key in a pattern")
+            "\"a\" as \"a\"".to_string(),
+            not_lowered("an `AsExpression`")
         )]
     );
     let source = "function f(): string {\n  try { throw 1; } catch (e: any) { return String(e); }\n}\nfunction main(): string { return f(); }\n";
@@ -424,7 +425,7 @@ fn throw_and_try_in_a_program_with_errors_add_no_error_of_the_lowerings() {
     // A `try` an error covers whole is searched for what the walk refuses
     // for its syntax: in its block, its clause's variable and block, its
     // `finally` and a thrown value.
-    let source = "function main(): number {\n  let t = 0;\n  for (const z of 5) {\n    try { var v = 1; } catch ({ [\"a\"]: a, b = (t as any) }) { t = 3; } finally { l: t; }\n    throw (t as any);\n  }\n  return t;\n}\n";
+    let source = "function main(): number {\n  let t = 0;\n  for (const z of 5) {\n    try { var v = 1; } catch ({ [\"a\" as \"a\"]: a, b = (t as any) }) { t = 3; } finally { l: t; }\n    throw (t as any);\n  }\n  return t;\n}\n";
     let found = located(source);
     let refused: Vec<(String, String)> = found
         .into_iter()
@@ -438,8 +439,8 @@ fn throw_and_try_in_a_program_with_errors_add_no_error_of_the_lowerings() {
                 not_lowered("a `VariableStatement`")
             ),
             (
-                "[\"a\"]".to_string(),
-                not_lowered("a computed key in a pattern")
+                "\"a\" as \"a\"".to_string(),
+                not_lowered("an `AsExpression`")
             ),
             ("t as any".to_string(), not_lowered("an `AsExpression`")),
             ("l: t;".to_string(), not_lowered("a `LabeledStatement`")),
@@ -460,7 +461,7 @@ fn throw_and_try_in_a_program_with_errors_add_no_error_of_the_lowerings() {
         assert_eq!(found.len(), 1, "{statement}\n{found:#?}");
         assert!(!found[0].1.starts_with("this compiler"), "{found:#?}");
     }
-    let source = "function main(): number {\n  let t = 0;\n  for (const z of 5) {\n    try { t = 1; } catch ({ [\"a\"]: a }: any) { const x: number = a; t = x; }\n  }\n  return t;\n}\n";
+    let source = "function main(): number {\n  let t = 0;\n  for (const z of 5) {\n    try { t = 1; } catch ({ [\"a\" as \"a\"]: a }: any) { const x: number = a; t = x; }\n  }\n  return t;\n}\n";
     let refused: Vec<(String, String)> = located(source)
         .into_iter()
         .filter(|(_, message)| message.starts_with("this compiler"))
@@ -468,8 +469,8 @@ fn throw_and_try_in_a_program_with_errors_add_no_error_of_the_lowerings() {
     assert_eq!(
         refused,
         [(
-            "[\"a\"]".to_string(),
-            not_lowered("a computed key in a pattern")
+            "\"a\" as \"a\"".to_string(),
+            not_lowered("an `AsExpression`")
         )]
     );
 }

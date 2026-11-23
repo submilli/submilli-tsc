@@ -39,6 +39,7 @@ use submilli_front_end::{BinOp, ExprId, Ident, Span, StmtId, Type, UnOp};
 use super::dispatch::{Group, HeldReceiver, Reading, Site, Temporary, Use};
 use super::elements::unlabeled;
 use super::elements::{Indexing, Written};
+use super::patterns::Held;
 use super::script::{Lowerer, Step, Stop};
 use super::types::TypeLimit;
 use crate::prelude::{Node, TypeData, TypeFlags, TypeId};
@@ -50,6 +51,9 @@ enum KeyName<'t> {
     Written(Node),
     /// The key, held in a temporary before.
     Held(&'t Temporary),
+    /// The computed key of a pattern's element, held before by the pattern
+    /// (`pattern_reads`).
+    Pattern(&'t Held),
 }
 
 impl<'l> Lowerer<'l, '_> {
@@ -58,6 +62,13 @@ impl<'l> Lowerer<'l, '_> {
     /// module documentation), at the key's level.
     pub(super) fn lower_key_index(&mut self, key: Node, key_ty: &Type) -> Step<ExprId> {
         self.key_index(key, KeyName::Written(key), key_ty)
+    }
+
+    /// [`Self::lower_key_index`] of the computed key a pattern holds in
+    /// `key`, at the current level, at `at`'s span.
+    pub(super) fn pattern_key_index(&mut self, at: Node, key: &Held) -> Step<ExprId> {
+        let key_ty = key.ty.clone();
+        self.key_index(at, KeyName::Pattern(key), &key_ty)
     }
 
     /// [`Self::lower_key_index`] of the key held in `held`, at the current
@@ -156,6 +167,9 @@ impl<'l> Lowerer<'l, '_> {
                 self.leave();
                 read
             }
+            KeyName::Pattern(held) => {
+                self.below(node, 1, |lowerer| lowerer.read_pattern_value(node, held))
+            }
         }
     }
 
@@ -219,6 +233,17 @@ impl<'l> Lowerer<'l, '_> {
         let Some(values) = self.receiver_values(left) else {
             return Ok(None);
         };
+        self.element_groups_of(left, values)
+    }
+
+    /// [`Self::element_groups`] of the values `values` of a receiver (a
+    /// value a pattern takes apart, `pattern_reads`), a limit's failure
+    /// at `left`.
+    pub(super) fn element_groups_of(
+        &mut self,
+        left: Node,
+        values: Vec<(TypeId, super::dispatch::Tag)>,
+    ) -> Step<Option<Vec<Group<'l>>>> {
         // Each group, its values' kind, and whether it holds a generic
         // intersection (alone: one test a value).
         let mut groups: Vec<(Group<'l>, ElementKind, bool)> = Vec::new();
@@ -463,6 +488,12 @@ impl<'l> Lowerer<'l, '_> {
         else {
             return false;
         };
+        self.is_generic_element_type(ty)
+    }
+
+    /// [`Self::is_generic_element_receiver`] of a value of the checker's
+    /// type `ty`.
+    pub(super) fn is_generic_element_type(&mut self, ty: TypeId) -> bool {
         // TypeScript's `isGenericObjectType`: a type parameter, an indexed
         // access over one, or a form over one (an intersection with one, a
         // generic conditional or mapped type), which the tree erases.
@@ -604,6 +635,7 @@ impl<'l> Lowerer<'l, '_> {
             used: Use::Read,
             ty,
             callee: None,
+            held: None,
         };
         self.dispatch(&site, &groups, &mut |lowerer, group, viewed| {
             // A defence: a read's branch has its view, and an element's
@@ -967,6 +999,7 @@ impl<'l> Lowerer<'l, '_> {
             used: Use::Read,
             ty: ty.clone(),
             callee: None,
+            held: None,
         };
         let span = self.span(node)?;
         self.enter(node)?;
@@ -983,7 +1016,7 @@ impl<'l> Lowerer<'l, '_> {
     /// constraint, `number` for an element of a `T extends Uint8Array`,
     /// not `T[0]`), lowered: a branch's type, as the whole read's is the
     /// checker's of it.
-    fn indexed_type(&mut self, node: Node, ty: TypeId, key_ty: TypeId) -> Step<Type> {
+    pub(super) fn indexed_type(&mut self, node: Node, ty: TypeId, key_ty: TypeId) -> Step<Type> {
         self.indexed_type_by(
             node,
             ty,
@@ -1159,6 +1192,7 @@ impl<'l> Lowerer<'l, '_> {
             used: Use::Read,
             ty: member.ty.clone(),
             callee: None,
+            held: None,
         };
         let name = member.name.clone();
         let mut branch = |lowerer: &mut Self, group: &Group<'l>, viewed: Option<ExprId>| {
@@ -1186,6 +1220,7 @@ impl<'l> Lowerer<'l, '_> {
             used: Use::Read,
             ty: element_ty,
             callee: None,
+            held: None,
         };
         let key = keyed.key.clone();
         let mut branch = |lowerer: &mut Self, group: &Group<'l>, viewed: Option<ExprId>| {

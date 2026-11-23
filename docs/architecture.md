@@ -119,6 +119,11 @@ the catch clause's `#catch_<n>`, each element read as the plain read of it
 reads where the value's type reads it one way, defaults, holes, nested
 patterns and rests; INT-057, D-373; the elements of a binding and of an
 assignment pattern by their syntax, `PatternElement`),
+`pattern_reads` (a pattern's computed keys and the reads its value
+decides: the key held first, the element it names read as `o[k]` reads
+it; `dispatch`'s chain over the held value; numeric names that are no
+array index, an object literal's missing defaulted property, a kept
+prototype method refused; INT-060, D-382),
 `assignment_patterns` (assignment patterns: the value held, each element
 written to its name, property or element, its receiver and key held
 first, or taken apart by a nested pattern; a block as a statement, a

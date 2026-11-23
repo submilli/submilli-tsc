@@ -3296,6 +3296,18 @@ pub(crate) fn slot_type(checker: &mut Checker<'_>, ast: &Ast, node: Node) -> Opt
             .expression(literal)
             .map(|facts| facts.ty);
     }
+    // The default of a pattern's element that binds a name flows into the
+    // name, of the type of its symbol (`getTypeForBindingElement`: the
+    // element's type, less `undefined`, or the default's), not into its
+    // contextual type, the element's (INT-060, I-292).
+    if parent.kind(ast) == SyntaxKind::BindingElement
+        && parent.initializer(ast) == child
+        && parent.name(ast).kind(ast) == SyntaxKind::Identifier
+    {
+        checker.begin_query();
+        let symbol = checker.get_symbol_of_declaration(parent);
+        return (!symbol.is_nil()).then(|| checker.get_type_of_symbol(symbol));
+    }
     // The initializer of a pattern's declaration (a declaration's, a
     // parameter's default, a nested element's default) flows into the
     // value the pattern takes apart, held at TypeScript's type of it

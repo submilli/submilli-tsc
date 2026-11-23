@@ -2,7 +2,7 @@
 //! an assignment's value apart and write each element to its target (a
 //! name, a property, an element, a nested pattern), as a statement, as a
 //! value and as a `for…of`'s head; a property or an element as a loop's
-//! head; what stays refused, with its owner (INT-060, INT-061); patterns
+//! head; what stays refused, with its owner (INT-061); patterns
 //! in programs with errors; and their bounds. The parity crate runs them
 //! through upstream's back end (`tests/lowering/527_*.ts` to `529_*.ts`).
 
@@ -368,22 +368,19 @@ fn a_loop_head_that_is_a_pattern_a_property_or_an_element_is_written_each_pass()
 
 #[test]
 fn what_of_an_assignment_pattern_stays_refused_is_refused_with_its_owner() {
-    // INT-060's: a computed key; a read the value decides (a type
-    // parameter's value). INT-061's: a default in an array pattern of
+    // A computed key's construct (an assertion, refused for its syntax;
+    // computed keys and reads the value decides lower since INT-060,
+    // `lowering_pattern_reads`). INT-061's: a default in an array pattern of
     // another iterable; a rest of a tuple with optional elements; an
     // object rest of a union. Each one error; a refused element's
     // siblings are lowered, so each refusal is reported.
-    let source = "function f<T extends { a: number }>(t: T, s: Set<number>, u: [number, string?], o: { a: number } | { a: number; b: string }, k: string, r: { a: number; [key: string]: number }): number {\n  let a = 0, x = 0, h = 0;\n  let tail: [string?] = [];\n  let rest: {} = {};\n  ({ [k]: a, a: x } = r);\n  ({ a } = t);\n  [x = 1] = s;\n  [h, ...tail] = u;\n  ({ a, ...rest } = o);\n  return a + x + h;\n}\nfunction main(): number { return 0; }\n";
+    let source = "function f<T extends { a: number }>(t: T, s: Set<number>, u: [number, string?], o: { a: number } | { a: number; b: string }, k: string, r: { a: number; [key: string]: number }): number {\n  let a = 0, x = 0, h = 0;\n  let tail: [string?] = [];\n  let rest: {} = {};\n  ({ [k as typeof k]: a, a: x } = r);\n  ({ a } = t);\n  [x = 1] = s;\n  [h, ...tail] = u;\n  ({ a, ...rest } = o);\n  return a + x + h;\n}\nfunction main(): number { return 0; }\n";
     assert_eq!(
         located(source),
         [
             (
-                "[k]".to_string(),
-                not_lowered("a computed key in a pattern")
-            ),
-            (
-                "a".to_string(),
-                not_lowered("the read of `a` in a pattern, of a value of the type `T`")
+                "k as typeof k".to_string(),
+                not_lowered("an `AsExpression`")
             ),
             (
                 "[x = 1]".to_string(),
@@ -481,7 +478,7 @@ fn assignment_patterns_in_a_program_with_errors_add_no_error_of_the_lowerings() 
     // resolves to nothing, a value of one), in a loop's head too
     // (INT-026); what the walk refuses for its syntax is reported beside
     // them (a computed key, a default's construct).
-    let source = "function f(o: { p: number }, k: string): number {\n  let a = 0;\n  const c = 1;\n  [a] = [\"s\"];\n  [c] = [2];\n  ({ nope: a } = o);\n  ({ p: a } = nowhere);\n  [a, b] = [1, 2];\n  ({ [k]: a, p: a = (a as number) } = o as { p: number });\n  for ([a] of [[\"t\"]]) {}\n  for (o.q of [1]) {}\n  return a;\n}\nfunction main(): number { return 0; }\n";
+    let source = "function f(o: { p: number }, k: string): number {\n  let a = 0;\n  const c = 1;\n  [a] = [\"s\"];\n  [c] = [2];\n  ({ nope: a } = o);\n  ({ p: a } = nowhere);\n  [a, b] = [1, 2];\n  ({ [k as typeof k]: a, p: a = (a as number) } = o as { p: number });\n  for ([a] of [[\"t\"]]) {}\n  for (o.q of [1]) {}\n  return a;\n}\nfunction main(): number { return 0; }\n";
     let found = located(source);
     let lowerings: Vec<&(String, String)> = found
         .iter()
@@ -491,8 +488,8 @@ fn assignment_patterns_in_a_program_with_errors_add_no_error_of_the_lowerings() 
         lowerings,
         [
             &(
-                "[k]".to_string(),
-                not_lowered("a computed key in a pattern")
+                "k as typeof k".to_string(),
+                not_lowered("an `AsExpression`")
             ),
             &("a as number".to_string(), not_lowered("an `AsExpression`")),
             &(
@@ -519,7 +516,7 @@ fn a_statement_left_out_searches_its_assignment_patterns() {
     // A covered statement (an error in it): its pattern's syntax refusals
     // and its defaults' and targets' operands, searched, as the walk would
     // lower them; no error of the lowering's for the pattern itself.
-    let source = "function f(o: { p: number }, k: string): number {\n  let a = 0;\n  const arr = [0];\n  if (nowhere) {\n    ({ [k]: a, p: arr[(k as unknown as number)] = (a as number) } = o);\n  }\n  return a;\n}\nfunction main(): number { return 0; }\n";
+    let source = "function f(o: { p: number }, k: string): number {\n  let a = 0;\n  const arr = [0];\n  if (nowhere) {\n    ({ [k as typeof k]: a, p: arr[(k as unknown as number)] = (a as number) } = o);\n  }\n  return a;\n}\nfunction main(): number { return 0; }\n";
     let found = located(source);
     let lowerings: Vec<String> = found
         .iter()
@@ -528,7 +525,7 @@ fn a_statement_left_out_searches_its_assignment_patterns() {
         .collect();
     assert_eq!(
         lowerings,
-        ["[k]", "k as unknown as number", "a as number"],
+        ["k as typeof k", "k as unknown as number", "a as number"],
         "{found:#?}"
     );
 }
@@ -539,8 +536,8 @@ fn a_refused_assignment_pattern_takes_back_its_object_rests_side_tables() {
     // statements with what their walk kept (`Kept`): a nested pattern's
     // object rest's mask and left-out names.
     for statement in [
-        "({ b: { ...r }, [k]: c } = o);",
-        "const v = ({ b: { ...r }, [k]: c } = o);",
+        "({ b: { ...r }, [k as typeof k]: c } = o);",
+        "const v = ({ b: { ...r }, [k as typeof k]: c } = o);",
     ] {
         let source = format!(
             "function f(o: {{ b: {{ q: number }}; [key: string]: unknown }}, k: string): number {{\n  let r: {{ q: number }} = {{ q: 0 }};\n  let c: unknown = 0;\n  {statement}\n  return r.q;\n}}\nfunction main(): number {{ return 0; }}\n"

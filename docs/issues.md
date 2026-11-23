@@ -2273,6 +2273,9 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Upstream issue: SUB-1834 (already filed upstream, Backlog). Records: row
   `in-typed-array` (§12); parity script `tests/lowering/246_in_uint8array.ts`,
   in the ledger.
+- The pattern form (INT-060's behavior review, round 1): a defaulted
+  element of a `Uint8Array` by a computed key (`const { [i]: v = 9 } = u`)
+  lowers to `ToString(#key) in #p ? #p[#key] : undefined`, the same `in`.
 
 ## I-161 — Upstream note: a property written by name onto a built-in array throws
 
@@ -4895,6 +4898,24 @@ INT-030.
 - An over-refusal (no unsound tree). Owner: INT-060 (destructuring's
   keys and reads, D-377; was INT-059), which may record the read's final
   check or read the default's types from the symbol's.
+- **Reopened by INT-060's behavior review, round 1 (D-384):** it
+  reproduces where the initializer is a generic call: `function id<T>(x:
+  T): T { return x; } function f(xs: number[]): number { const [a, d = a +
+  1] = id(xs); return d; }` gives "this compiler cannot lower the type
+  `any`" (TypeScript at the pin: no error, `a: number`; the same with `d =
+  7` lowers): the pattern's implied type is the call's contextual type,
+  whose check records `a` as the circular `any`. Owner: INT-061 (D-384),
+  which may record the read's final check (a recording point, an
+  intervention) or read the default's operands from the symbols' types.
+- Earlier note (INT-060, D-382): not reproduced at INT-060's
+  base (2bddd52b8): the program lowers and runs as node (the fuzz judge),
+  and so do a top-level, a `let`, a literal, a call, an object pattern, a
+  contextual parameter, a `for…of` head, a nested pattern, a tuple, a
+  closure and the assignment form; the cause of the change is not
+  bisected (INT-057's D-376 changed which query the generic-value rule
+  asks of a pattern's initializer, the likeliest). Tests
+  `i_290s_and_i_292s_programs` (`crates/submilli-tsc/tests/lowering_pattern_reads.rs`)
+  and parity `531_pattern_reads.ts` hold it.
 
 ## I-291 — The check of a deeply nested binding pattern grows with the square of its depth
 
@@ -4942,6 +4963,17 @@ INT-030.
   T)[]`) is refused as "a value of the type `(x: number) => number` used
   as `<T>(x: T) => T`": the default's contextual type is the element's.
   Owner: INT-060 (D-377; was INT-059).
+- **Closed by INT-060 (2026-11-23, D-382):** the default of an element
+  that binds a name flows into the name, of the type of its symbol
+  (`generic_conversions::slot_type`), not its contextual type: no
+  STC0036 at the default. TypeScript reduces the name's union of the
+  element's and the default's types by subtype (here to `(x: number) =>
+  number`), so the element's read flows into a plain function type: the
+  write's own D-339 fail-safe ("a value of the type `<T>(x: T) => T`,
+  which may hold a generic function, flowing into a pattern's name"),
+  now also where a default replaces the read (an internal failure
+  without it), recorded in I-293 (owner INT-047). Test
+  `i_290s_and_i_292s_programs`.
 
 ## I-293 — A generic function written through an assignment pattern to a slot of another type is refused
 
@@ -4965,6 +4997,19 @@ INT-030.
   function type with no conversion; `f = id`, `o.f = id` and `const [f]:
   [(x: number) => number] = [id]` lower). JavaScript gives each target
   the function itself.
+- And (INT-060, D-382) an element read past a default whose present
+  read is a generic function and whose name is of another type (I-292's
+  form: `const [h = (x: number) => x] = xs` of a `(<T>(x: T) => T)[]`,
+  the name `(x: number) => number` by subtype reduction, or a union with
+  a plain member): "… flowing into a pattern's name" at the element.
+- And (INT-060's behavior review, round 2) a defaulted element by a
+  generic key of an object literal (`function f<K extends "a">(k: K) {
+  const { [k]: w = 0 } = { a: 1, b: 2 }; }`): the read `{ a: number; b:
+  number; }[K]` flows into the name of the type `0 | { a: number; b:
+  number; }[K]`; and (the rust review, round 2) a generic key in an
+  assignment pattern (`function f<K extends "a" | "b">(o: { a: number; b:
+  number }, k: K) { let w = 0; ({ [k]: w } = o); }`: "… flowing into a
+  pattern's target", the binding form lowering).
 - An over-refusal (no unsound tree), of the fail-safe that holds for a
   binding pattern's name of an annotated pattern too. Owner: INT-047
   (the conversion of generic values at writes, which D-339's defence
@@ -5006,3 +5051,47 @@ INT-030.
   `Proposed` row first (rule 4: a rejection TypeScript does not make needs
   the operator).
 
+
+## I-296 — A string's element read past its end under `??` traps
+
+- Program (found by INT-060's behavior review, round 1, 2026-11-23; at the
+  base too): `function f(s: string): string { return s["-1"] ?? "q"; }`.
+- TypeScript at the pin: no error; JavaScript gives `"q"`.
+- Ours: the back end throws `MissingValueError: index -1 is out of range`;
+  row `missing-value` (INT-010) says a read under `??` takes the missing
+  path, which the string's element read does not.
+- Owner: PRF-007 (indexing, records and arrays, §9), which builds row
+  `missing-value`'s rules; an upstream note if the back end's `??` is
+  the cause.
+
+## I-297 — The prelude's `Object` declares only `toString`
+
+- Found by INT-060's behavior review, round 1 (2026-11-23): in `submilli`
+  mode `({}).hasOwnProperty`, `valueOf`, `constructor`, `isPrototypeOf`,
+  `propertyIsEnumerable` and `toLocaleString` are the pin's TS2339, as
+  the runtime's prelude declares no such member of `Object`, while every
+  JavaScript object inherits them. A pattern's defaulted property of an
+  object literal of such a name is refused (row
+  `literal-inherited-member`, D-384); a plain read is TypeScript's error.
+- The prelude is the truth for the global scope (D-025): whether those
+  members belong in it is the runtime's question. Owner: PRF-009 (the
+  prelude rules), which may ask upstream to declare them.
+
+## I-298 — Upstream note: a member every object inherits read by a key
+
+- Program (found by INT-060's behavior review, round 2, 2026-11-23; at the
+  base too, by `o[l]`): `function f(l: "a" | "toString"): number { const
+  o = { a: 1 }; const w = o[l]; return typeof w === "function" ? -1 :
+  w; }` with `f("toString")`, and its pattern form `const { [l]: w } = {
+  a: 1 }`.
+- TypeScript at the pin: no error (`toString` is the prelude's `Object`
+  member). JavaScript gives `-1` (the inherited function).
+- The back end: `MissingValueError: key "toString" is missing`: a read by
+  key does not reach a member the object inherits; nor does `in`
+  (`"toString" in { a: 1 }` is `false`, JavaScript's `true`: a pattern's
+  defaulted read by a key of literals gives the default where node reads
+  the function).
+- Proposed fix (a runtime change): a read by a key that names a member of
+  `Object.prototype` reads it. Upstream issue: to file. A `runtime` row and
+  a ledger entry follow with it (D-195: found by probing beyond what the
+  issue's tests reach).
