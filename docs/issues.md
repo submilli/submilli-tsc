@@ -4306,7 +4306,7 @@ INT-030.
 - Ours: the call form as above (the base's too); the value read of such a
   member (`const l = c.log`) is refused, "the method `c.log` of a value
   of the interface `Console` read as a value" (D-353, owner INT-024).
-- Upstream issue: to file (INT-052's session has no Linear access).
+- Upstream issue: SUB-2450 (filed 2026-11-23, the Submilli team's `interpreter` project).
   Records: row `static-interface-object` (§12). The parity script waits
   for the issue's id (D-219): `tests/lowering/<n>_static_interface_object.ts`
   with the program (`// result: 1`) and its ledger entry `<issue>	result
@@ -4333,7 +4333,7 @@ INT-030.
   of the module does not take as one.
 - Proposed fix (a runtime change): emit the adapter of such a function
   with the type the intrinsic's call has.
-- Upstream issue: to file (INT-052's session has no Linear access).
+- Upstream issue: SUB-2451 (filed 2026-11-23, the Submilli team's `interpreter` project).
   Records: row `big-int-intrinsic-function-value` (§12). The parity
   script waits for the issue's id (D-219):
   `tests/lowering/<n>_big_int_from_string_as_a_value.ts` with the first
@@ -4404,8 +4404,7 @@ INT-030.
   function the lowering builds reads `this`, does not cover a built-in
   method an array holds at an object type.
 - Proposed fix (a runtime change, a, b): call a built-in method reached
-  as an object's field on that object. Upstream issue: to file
-  (INT-052's session has no Linear access); records: row
+  as an object's field on that object. Upstream issue: SUB-2452 (filed 2026-11-23, the Submilli team's `interpreter` project; the lowering's part is SUB-2441, CD-020 (b)); records: row
   `builtin-method-as-field` (§12); the parity script waits for the
   issue's id (D-219): `tests/lowering/<n>_builtin_method_as_field.ts`
   with program (a) (`// result: 6o`) and its ledger entry.
@@ -4433,7 +4432,7 @@ INT-030.
   inserted). The back end (the base's too): `{"big":[2,3],"small":[1]}`.
 - Proposed fix (a runtime change): build the result's keys in the order
   the callback first returns them.
-- Upstream issue: to file (INT-052's session has no Linear access).
+- Upstream issue: SUB-2453 (filed 2026-11-23, the Submilli team's `interpreter` project).
   Records: row `object-group-by-order` (§12). The parity script waits for
   the issue's id (D-219): `tests/lowering/<n>_object_group_by_order.ts`
   with the program (`// result: {"small":[1],"big":[2,3]}`) and its
@@ -4468,7 +4467,7 @@ INT-030.
   `InstantiateFunction` of a host generic function's `FunctionRef` into
   its rest parameter at the instantiated element type, as the script's
   generic functions' adapter does.
-- Upstream issue: to file (INT-052's session has no Linear access).
+- Upstream issue: SUB-2454 (filed 2026-11-23, the Submilli team's `interpreter` project).
   Records: row `generic-host-function-rest-packing` (§12). The parity
   script waits for the issue's id (D-219):
   `tests/lowering/<n>_generic_static_method_packed.ts` with the second
@@ -4538,7 +4537,7 @@ INT-030.
   part as upstream's own hybrid (`assignable::hybrid_parts`): its function
   part on the value, its object parts only on a callable shape, a closure
   passing an object part of optional fields.
-- Upstream issue: to file (no Linear access in this session, D-219).
+- Upstream issue: SUB-2455 (filed 2026-11-23, the Submilli team's `interpreter` project).
   Records: row `closure-at-function-intersection` (§12); the tree-level
   test `a_closure_at_a_bound_intersection_with_a_tested_object_part_lowers`
   in `crates/submilli-tsc/tests/lowering_functions_as_objects.rs`. The
@@ -4633,7 +4632,7 @@ INT-030.
   union's values by each one's own iterator (an array's by its
   `[Symbol.iterator]`), as a method call on a union of interface
   instances dispatches since SUB-2274.
-- Upstream issue: to file (no Linear access in this session, D-219).
+- Upstream issue: SUB-2456 (filed 2026-11-23, the Submilli team's `interpreter` project).
   Records: row `union-iterable-dispatch` (§12); the tree-level test
   `a_for_of_iterates_by_the_kind_its_values_type_decides` in
   `crates/submilli-tsc/tests/lowering_loops.rs`. The parity script (the
@@ -4664,7 +4663,7 @@ INT-030.
 - Proposed fix (a runtime change): measure the tree codegen checks before
   `desugar`, or let `desugar`'s forms add no level to the measure (the
   contract's limit is the tree's that infer's check passes).
-- Upstream issue: to file (no Linear access in this session, D-219).
+- Upstream issue: SUB-2457 (filed 2026-11-23, the Submilli team's `interpreter` project).
   Records: row `loop-height-desugar` (§12); parity `tests/limits.rs`
   (`a_loop_is_within_the_contracts_height_and_runs_below_the_back_ends`:
   our bound and the back end's of each loop). The run test at our bound,
@@ -4682,7 +4681,7 @@ INT-030.
   key, so a `for…in` over one (row `for-in`) visits none.
 - Proposed fix (a runtime change): `Object.keys` (and `Object.values`,
   `Object.entries`) of a `Uint8Array` give its indices, as of an array.
-- Upstream issue: to file (no Linear access in this session, D-219).
+- Upstream issue: SUB-2458 (filed 2026-11-23, the Submilli team's `interpreter` project).
   Records: row `uint8array-own-keys` (§12). The parity script (the program
   above, `// result: 012`) and its ledger entry wait for the issue's id.
 
@@ -4776,7 +4775,7 @@ INT-030.
   where the discriminant's value type can hold it (a reference, or the
   literal's own unboxed type), and give `false` otherwise (no value of an
   unboxed number is `null` or a string).
-- Upstream issue: to file (no Linear access in this session, D-219).
+- Upstream issue: SUB-2459 (filed 2026-11-23, the Submilli team's `interpreter` project).
   Records: row `switch-nullish-case-unboxed` (§12); the tree-level test
   `a_nullish_label_of_a_value_of_no_nullish_type_lowers` in
   `crates/submilli-tsc/tests/lowering_switches.rs`. The parity script (the
@@ -4817,7 +4816,7 @@ INT-030.
   the tree is TypeScript's meaning (D-190) and the gap is real until then;
   its filing is of low priority, and the note goes with PRF-003 if the
   issue is still unfiled then.
-- Upstream issue: to file (no Linear access in this session, D-219).
+- Upstream issue: SUB-2460 (filed 2026-11-23, the Submilli team's `interpreter` project).
   Records: row `throw-non-error` (§12); the tree-level test
   `a_throw_is_its_value_of_any_type` in
   `crates/submilli-tsc/tests/lowering_exceptions.rs`. The parity script
