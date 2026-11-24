@@ -29,7 +29,9 @@ use super::validate::Externals;
 
 use crate::ast::Ast;
 use crate::frontend::diagnosticwriter::FileLike;
-use crate::prelude::{Checker, Node, NodeFlags, SymbolId, SyntaxKind, TypeId, is_declaration};
+use crate::prelude::{
+    Checker, ExpressionFacts, Node, NodeFlags, SymbolId, SyntaxKind, TypeId, is_declaration,
+};
 use crate::scanner_util::{get_token_pos_of_node, is_white_space_like};
 use crate::sources::{Files, text_of};
 
@@ -337,6 +339,8 @@ pub(super) struct Lowerer<'l, 'a> {
     /// being lowered, each with the temporary that holds it, innermost
     /// last (`member_writes`, INT-034).
     pub(super) held_operands: Vec<(Node, super::dispatch::Temporary)>,
+    /// The optional chains being lowered (`chains`, INT-062).
+    pub(super) chains: super::chains::ChainState,
     /// The closures of the walk (`closures`).
     pub(super) closure_state: super::closures::ClosureState,
     /// The top-level function whose body is being lowered.
@@ -734,6 +738,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             narrowing: super::narrowing::Narrowing::default(),
             dispatch_state: super::dispatch::DispatchState::default(),
             held_operands: Vec::new(),
+            chains: super::chains::ChainState::default(),
             closure_state: super::closures::ClosureState::default(),
             current_function: None,
             building: None,
@@ -1973,6 +1978,22 @@ impl Lowerer<'_, '_> {
         let start = get_token_pos_of_node(self.ast, node, self.root, false);
         self.token_starts.insert(pos, start);
         start
+    }
+
+    /// What the check recorded of the expression `node`, read as the walk
+    /// reads it: inside an optional chain being lowered, a step's type is
+    /// the one its route reads (`chains`: TypeScript's
+    /// `getOptionalExpressionType` of a receiver, a step's type without
+    /// the chain's `undefined`); the facts as recorded everywhere else.
+    pub(super) fn expression_facts(&self, node: Node) -> Option<ExpressionFacts> {
+        let mut facts = self.checker.typed_facts().expression(node).copied()?;
+        if let Some(ty) = self.chains.step_type(node) {
+            facts.ty = ty;
+        }
+        if let Some(declared) = self.chains.step_declared(node) {
+            facts.declared = Some(declared);
+        }
+        Some(facts)
     }
 
     /// The contract's span of `node`, from its first token to its end.

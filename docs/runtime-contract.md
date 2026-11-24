@@ -756,6 +756,20 @@ Codegen "never re-infers". The producer must supply all of the following.
   type (CD-012's `PredicateKind`). An optional method (`MethodSig.
   optional`) called by a plain `MethodCall` throws `TypeError: Value is
   not callable` where it is absent (measured at the pin, INT-036).
+- Optional chains (INT-062, D-403): the lowering produces no
+  `OptionalChain`. A `?.` whose value TypeScript types as maybe nullish
+  (`getNonNullableType` changes it, D-404) is a `Sequence` that holds the value in a `Const` of a temporary
+  (`#chain_n`) and a `Ternary` on `#chain_n === undefined` (or `=== null`,
+  or both under `||`, as its type holds them), whose `then` is `Undefined`
+  (`Boolean(true)` for a `delete`) and whose `else` is the rest of the
+  chain, the plain accesses on a `Cast` (no check) of the temporary to the
+  value without `null` and `undefined`; each later testing `?.` holds the
+  form before it. A `?.` of a value never nullish is the plain access;
+  of a value only ever nullish, `EffectThen` of the value and `Undefined`.
+  `runtime_source_types` and `runtime_chain_types` stay empty, as
+  upstream's own front end leaves them: the back end's runtime-values
+  pass fills them, the first for every widened expression, the second for
+  each `OptionalChain` (`codegen/runtime_values/rewrite.rs`).
 - Callables read as values: a top-level function, of the program or of a
   package, is `FunctionRef { mangled }` at its declared signature, whose
   closure codegen builds once per function and caches in a global
@@ -3074,7 +3088,7 @@ the pin; the build needs no change (no tree of the lowering holds a
 `DeleteField` as a kind the lowering does not produce; INT-035 lowers
 `delete` to it since, D-310). What stayed `not-lowered`: `delete` (INT-035), a
 closure's use of a local declared after it (INT-040), and an optional chain
-(INT-023, INT-062 since D-398). INT-040 (D-312) lowers the second: a closure's `LocalRef`,
+(INT-023, INT-062 since D-398; INT-062 lowers it with no `OptionalChain`, D-403). INT-040 (D-312) lowers the second: a closure's `LocalRef`,
 `AssignLocal` or `PostfixTarget::Local` names a local of a block around it
 declared after it, which 15.2's predeclaration resolves, and a nested
 function's closure is assigned when its block starts; only a nested

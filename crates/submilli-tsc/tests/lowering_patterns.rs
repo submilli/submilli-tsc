@@ -497,7 +497,7 @@ fn a_loop_heads_and_a_catch_clauses_pattern_bind_their_names_in_a_block() {
 
 #[test]
 fn what_of_a_pattern_stays_refused_is_refused_with_its_owner() {
-    // A computed key's construct (an optional chain, INT-062; a cast
+    // A computed key's construct (an object literal's accessor, PRF-001; a cast
     // lowers since INT-023), searched where the
     // initializer is refused too (computed keys and the reads the value
     // decides lower since INT-060, `lowering_pattern_reads`; a default in
@@ -506,26 +506,38 @@ fn what_of_a_pattern_stays_refused_is_refused_with_its_owner() {
     // computed key of no literal type since INT-061,
     // `lowering_pattern_rests`). Each is one error, its
     // statement's names refused with it: their reads are no second one.
-    let source = "function f<T extends { a: number }>(t: T, s: Set<number>, u: [number, string?], o: { a: number } | { a: number; b: string }, w: { length: number }, k: string, r: { a: number; [n: number]: number }, n: number): number {\n  const { [[k]?.[0] as typeof k]: viaKey } = [{ a: 1 }]?.[0] as Record<string, number>;\n  const { a } = t;\n  const [x = 1] = s;\n  const [h, ...tail] = u;\n  const { a: oa, ...orest } = o;\n  const { length } = w;\n  const { [[n]?.[0] as number]: byKey, ...others } = r;\n  const sum = a + x + h + oa + length + viaKey + byKey;\n  return sum + tail.length + JSON.stringify(orest).length + JSON.stringify(others).length;\n}\nfunction main(): number { return 0; }\n";
+    let source = "function f<T extends { a: number }>(t: T, s: Set<number>, u: [number, string?], o: { a: number } | { a: number; b: string }, w: { length: number }, k: string, r: { a: number; [n: number]: number }, n: number): number {\n  const { [({ get v() { return k; } }).v as typeof k]: viaKey } = ({ get v() { return { a: 1 }; } }).v as Record<string, number>;\n  const { a } = t;\n  const [x = 1] = s;\n  const [h, ...tail] = u;\n  const { a: oa, ...orest } = o;\n  const { length } = w;\n  const { [({ get v() { return n; } }).v as number]: byKey, ...others } = r;\n  const sum = a + x + h + oa + length + viaKey + byKey;\n  return sum + tail.length + JSON.stringify(orest).length + JSON.stringify(others).length;\n}\nfunction main(): number { return 0; }\n";
     assert_eq!(
         located(source),
         [
-            ("[k]?.[0]".to_string(), not_lowered("an optional chain")),
             (
-                "[{ a: 1 }]?.[0]".to_string(),
-                not_lowered("an optional chain")
+                "get v() { return k; }".to_string(),
+                not_lowered("a `GetAccessor`")
             ),
-            ("[n]?.[0]".to_string(), not_lowered("an optional chain")),
+            (
+                "get v() { return { a: 1 }; }".to_string(),
+                not_lowered("a `GetAccessor`")
+            ),
+            (
+                "get v() { return n; }".to_string(),
+                not_lowered("a `GetAccessor`")
+            ),
         ]
     );
     // A refused element's siblings are lowered: each refusal of a pattern
     // is reported, and a nested one's.
-    let source = "function f(o: { a: { [key: string]: number; c: number } }, k: string): number {\n  const { a: { [[k]?.[0] as typeof k]: one, c, ...rest } } = [o]?.[0] as { a: { [key: string]: number; c: number } };\n  return c;\n}\nfunction main(): number { return 0; }\n";
+    let source = "function f(o: { a: { [key: string]: number; c: number } }, k: string): number {\n  const { a: { [({ get v() { return k; } }).v as typeof k]: one, c, ...rest } } = ({ get v() { return o; } }).v as { a: { [key: string]: number; c: number } };\n  return c;\n}\nfunction main(): number { return 0; }\n";
     assert_eq!(
         located(source),
         [
-            ("[k]?.[0]".to_string(), not_lowered("an optional chain")),
-            ("[o]?.[0]".to_string(), not_lowered("an optional chain")),
+            (
+                "get v() { return k; }".to_string(),
+                not_lowered("a `GetAccessor`")
+            ),
+            (
+                "get v() { return o; }".to_string(),
+                not_lowered("a `GetAccessor`")
+            ),
         ]
     );
 }
@@ -537,7 +549,7 @@ fn patterns_in_a_program_with_errors_add_no_error_of_the_lowerings() {
     // a parameter's pattern) or a loop with one (INT-026); what the walk
     // refuses for its syntax is reported beside them, in a covered loop's
     // pattern too (a computed key, a default's construct).
-    let source = "function f(o: { a: number }, xs: number[]): number {\n  const { a, missing } = o;\n  const [p, q]: [number] = [1];\n  let t = a + p;\n  for (const z of 5) {\n    const { [[String(z)]?.[0] as string]: v, w = ([t]?.[0] as number) } = o;\n    t = v;\n  }\n  for (const [m, n] of 7) {\n    t = m + n;\n  }\n  return t;\n}\nfunction g({ a, nope }: { a: number }): number {\n  return a + nope;\n}\nfunction main(): number { return 0; }\n";
+    let source = "function f(o: { a: number }, xs: number[]): number {\n  const { a, missing } = o;\n  const [p, q]: [number] = [1];\n  let t = a + p;\n  for (const z of 5) {\n    const { [({ get v() { return String(z); } }).v as string]: v, w = (({ get v() { return t; } }).v as number) } = o;\n    t = v;\n  }\n  for (const [m, n] of 7) {\n    t = m + n;\n  }\n  return t;\n}\nfunction g({ a, nope }: { a: number }): number {\n  return a + nope;\n}\nfunction main(): number { return 0; }\n";
     assert_eq!(
         located(source),
         [
@@ -555,7 +567,7 @@ fn patterns_in_a_program_with_errors_add_no_error_of_the_lowerings() {
                     .to_string()
             ),
             (
-                "[String(z)]?.[0] as string".to_string(),
+                "({ get v() { return String(z); } }).v as string".to_string(),
                 "Type '{ a: number; }' has no matching index signature for type 'string'."
                     .to_string()
             ),
@@ -573,10 +585,13 @@ fn patterns_in_a_program_with_errors_add_no_error_of_the_lowerings() {
                 "Property 'nope' does not exist on type '{ a: number; }'.".to_string()
             ),
             (
-                "[String(z)]?.[0]".to_string(),
-                not_lowered("an optional chain")
+                "get v() { return String(z); }".to_string(),
+                not_lowered("a `GetAccessor`")
             ),
-            ("[t]?.[0]".to_string(), not_lowered("an optional chain")),
+            (
+                "get v() { return t; }".to_string(),
+                not_lowered("a `GetAccessor`")
+            ),
         ]
     );
 }
@@ -598,7 +613,7 @@ fn a_pattern_of_a_value_an_error_types_adds_no_error_of_the_lowerings() {
         "{found:#?}"
     );
     assert_eq!(found.len(), 7, "{found:#?}");
-    let source = "function main(): number {\n  const o = { a: 1 };\n  const { missing = ([1]?.[0]) } = o;\n  function g({ nope = ([3]?.[0]) }: { a: number }): number { return 1; }\n  const k = \"a\";\n  const { zz: { [[k]?.[0] as typeof k]: v } } = o;\n  const { q = ([4]?.[0]) } = nowhere;\n  return 1;\n}\n";
+    let source = "function main(): number {\n  const o = { a: 1 };\n  const { missing = (({ get v() { return 1; } }).v) } = o;\n  function g({ nope = (({ get v() { return 3; } }).v) }: { a: number }): number { return 1; }\n  const k = \"a\";\n  const { zz: { [({ get v() { return k; } }).v as typeof k]: v } } = o;\n  const { q = (({ get v() { return 4; } }).v) } = nowhere;\n  return 1;\n}\n";
     let refused: Vec<(String, String)> = located(source)
         .into_iter()
         .filter(|(_, message)| message.starts_with("this compiler"))
@@ -606,10 +621,22 @@ fn a_pattern_of_a_value_an_error_types_adds_no_error_of_the_lowerings() {
     assert_eq!(
         refused,
         [
-            ("[1]?.[0]".to_string(), not_lowered("an optional chain")),
-            ("[3]?.[0]".to_string(), not_lowered("an optional chain")),
-            ("[k]?.[0]".to_string(), not_lowered("an optional chain")),
-            ("[4]?.[0]".to_string(), not_lowered("an optional chain")),
+            (
+                "get v() { return 1; }".to_string(),
+                not_lowered("a `GetAccessor`")
+            ),
+            (
+                "get v() { return 3; }".to_string(),
+                not_lowered("a `GetAccessor`")
+            ),
+            (
+                "get v() { return k; }".to_string(),
+                not_lowered("a `GetAccessor`")
+            ),
+            (
+                "get v() { return 4; }".to_string(),
+                not_lowered("a `GetAccessor`")
+            ),
         ]
     );
 }
@@ -631,10 +658,10 @@ fn a_closure_of_a_default_reads_a_later_parameters_pattern_name() {
             "{body}"
         );
     }
-    let source = "function h(f: () => number = () => b, { [[\"b\"]?.[0] as \"b\"]: b }: { b: number } = { b: 3 }): number {\n  return f();\n}\nfunction main(): number { return h(); }\n";
+    let source = "function h(f: () => number = () => b, { [({ get v() { return \"b\"; } }).v as \"b\"]: b }: { b: number } = { b: 3 }): number {\n  return f();\n}\nfunction main(): number { return h(); }\n";
     let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
     assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
-    assert_eq!(diagnostics[0].message, not_lowered("an optional chain"));
+    assert_eq!(diagnostics[0].message, not_lowered("a `GetAccessor`"));
     assert!(body_of(&typed_ast, "h").contains("let b: number = null"));
 }
 
@@ -709,7 +736,7 @@ fn a_closure_of_a_loop_heads_default_reads_a_later_name_of_it() {
 fn a_refused_parameters_pattern_takes_back_its_object_rests_side_tables() {
     // The function stays, its pattern's statements left out with what
     // their walk kept (round 2).
-    let source = "function f({ b: { [[\"k\"]?.[0] as \"k\"]: c }, ...r }: { b: { k: number }; q: number }): number {\n  return r.q;\n}\nfunction main(): number { return 0; }\n";
+    let source = "function f({ b: { [({ get v() { return \"k\"; } }).v as \"k\"]: c }, ...r }: { b: { k: number }; q: number }): number {\n  return r.q;\n}\nfunction main(): number { return 0; }\n";
     let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
     assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
     assert!(typed_ast.spread_omitted_fields.is_empty());
@@ -727,7 +754,7 @@ fn a_closure_reads_a_later_patterns_name() {
     // A local or a global a closure created before the pattern reads
     // (CD-014); of a pattern the lowering refuses, its names still stand
     // in the tree, holding a placeholder, beside the refusal.
-    let source = "const early = (): number => ga + gb;\nconst { ga, gb } = { ga: 1, gb: 2 };\nconst late = (): number => ra;\nconst { ra, [[String(1)]?.[0] as string]: rb } = [{ ra: 1 }]?.[0] as Record<string, number>;\nfunction f(): number {\n  const g = (): number => a + b;\n  const { a, b } = { a: 1, b: 2 };\n  const h = (): number => c;\n  const { c, [[String(2)]?.[0] as string]: d } = [{ c: 3 }]?.[0] as Record<string, number>;\n  return g() + h();\n}\nfunction main(): number { return early() + late() + f(); }\n";
+    let source = "const early = (): number => ga + gb;\nconst { ga, gb } = { ga: 1, gb: 2 };\nconst late = (): number => ra;\nconst { ra, [({ get v() { return String(1); } }).v as string]: rb } = ({ get v() { return { ra: 1 }; } }).v as Record<string, number>;\nfunction f(): number {\n  const g = (): number => a + b;\n  const { a, b } = { a: 1, b: 2 };\n  const h = (): number => c;\n  const { c, [({ get v() { return String(2); } }).v as string]: d } = ({ get v() { return { c: 3 }; } }).v as Record<string, number>;\n  return g() + h();\n}\nfunction main(): number { return early() + late() + f(); }\n";
     let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
     assert_eq!(diagnostics.len(), 4, "{diagnostics:#?}");
     assert_eq!(
@@ -753,7 +780,7 @@ fn a_closure_reads_a_later_patterns_name() {
 fn an_object_rests_side_tables_go_with_a_placeholder() {
     // A statement left out for a later declarator takes back its object
     // rest's mask and left-out names (`Kept`).
-    let source = "function f(o: { a: number; b: number }): number {\n  const { a, ...rest } = o, z = [1]?.[0];\n  return 0;\n}\nfunction main(): number { return 0; }\n";
+    let source = "function f(o: { a: number; b: number }): number {\n  const { a, ...rest } = o, z = ({ get v() { return 1; } }).v;\n  return 0;\n}\nfunction main(): number { return 0; }\n";
     let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
     assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
     assert!(typed_ast.spread_omitted_fields.is_empty());

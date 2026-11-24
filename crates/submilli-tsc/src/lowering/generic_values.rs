@@ -641,12 +641,7 @@ impl Lowerer<'_, '_> {
             _ => return false,
         };
         let receiver = super::expressions::skip_parentheses(ast, receiver);
-        let Some(ty) = self
-            .checker
-            .typed_facts()
-            .expression(receiver)
-            .map(|facts| facts.ty)
-        else {
+        let Some(ty) = self.expression_facts(receiver).map(|facts| facts.ty) else {
             // A defence: an unrecorded receiver may be anything.
             return true;
         };
@@ -739,11 +734,7 @@ impl Lowerer<'_, '_> {
         let ast = self.ast;
         let written = node.expression(ast);
         let operand = super::expressions::skip_parentheses(ast, written);
-        let cast = self
-            .checker
-            .typed_facts()
-            .expression(node)
-            .map(|facts| facts.ty);
+        let cast = self.expression_facts(node).map(|facts| facts.ty);
         let Some(cast) = cast.filter(|_| self.is_generic_value(operand)) else {
             return Err(self.refuse_syntax_kind(node));
         };
@@ -790,9 +781,7 @@ impl Lowerer<'_, '_> {
     /// or not) is a generic function type.
     pub(super) fn is_generic_value(&mut self, node: Node) -> bool {
         let node = super::expressions::skip_parentheses(self.ast, node);
-        self.checker
-            .typed_facts()
-            .expression(node)
+        self.expression_facts(node)
             .map(|facts| facts.ty)
             .is_some_and(|ty| self.is_generic_function_type(ty))
     }

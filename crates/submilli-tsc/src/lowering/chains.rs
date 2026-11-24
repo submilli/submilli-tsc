@@ -1,0 +1,772 @@
+//! Optional chains (INT-062, D-403): `a?.b`, `a?.[k]`, `f?.()`,
+//! `a?.m()`, a chain's later steps (`a?.b.c`, `a?.b!.c`) and `delete
+//! a?.b`.
+//!
+//! A chain is its steps, the nodes TypeScript marks as one
+//! (`isOptionalChain`) from its first `?.` to its end, and the value its
+//! first `?.` reads. A `?.` whose value TypeScript types as one that may
+//! be `null` or `undefined` tests it: the value is held in a temporary
+//! (`#chain_<n>`), and a `Ternary` on whether it is nullish gives
+//! `undefined` (for a `delete`, `true`) there and the rest of the chain
+//! otherwise, on the temporary narrowed to what TypeScript reads it as
+//! (`getOptionalExpressionType`: the value without `null` and
+//! `undefined`), a `Narrowed` read of
+//! the temporary, as `narrowing`'s `narrow_held` narrows a read it holds
+//! (a `Cast` would have the back end test the value against the view's
+//! type where its runtime-values pass widened it, D-405):
+//!
+//! ```text
+//! Sequence { const #chain_n = a; #chain_n === undefined ? undefined : narrowed(#chain_n: A).b.c }
+//! ```
+//!
+//! A step after it is lowered by the route the same access takes outside
+//! a chain (a field, a getter, an element, a call of a function value or
+//! of a method, `!`, a member the value decides), so it means what that
+//! access means. A chain with several testing `?.`s is a held value per
+//! `?.`, each the value the next one holds: where an earlier one found no
+//! value, each later one finds `undefined` and gives it, and no step in
+//! between runs, as JavaScript skips the rest of the chain. A `?.` whose
+//! value TypeScript types as never nullish tests nothing (the chain's type
+//! has no `undefined` of it): its step is the plain access.
+//!
+//! The contract's `OptionalChain` is not produced: its parts would repeat
+//! the decisions of every route of a member, an element and a call, which
+//! the held form takes as they are, and a part list cannot hold a member
+//! the value decides (a `dispatch`) or a narrowed step (a `Narrowed`).
+//! Its side tables `runtime_source_types` and `runtime_chain_types` are
+//! the back end's own, which its runtime-values pass fills.
+//!
+//! While a chain is lowered, its steps and held values are read by their
+//! routes as TypeScript reads them inside it ([`ChainState::step_type`],
+//! through [`Lowerer::expression_facts`]): a step's recorded type holds
+//! the chain's `undefined` (its optional type marker), which a step's own
+//! read does not have, and a held value's holds the `null` and `undefined`
+//! its test leaves out.
+
+use rustc_hash::{FxHashMap, FxHashSet};
+use submilli_front_end::narrowing::{BindingId, ReferencePath, ScopeId};
+use submilli_front_end::typed_ast::{TypedExprKind, TypedStmtKind};
+use submilli_front_end::{BinOp, ExprId, Ident, Span, Type};
+
+use super::dispatch::Temporary;
+use super::expressions::skip_parentheses;
+use super::script::{Lowerer, Step, Stop};
+use crate::ast::{is_optional_chain, is_outermost_optional_chain};
+use crate::prelude::{Node, SignatureId, SyntaxKind, TypeFacts, TypeFlags, TypeId};
+
+/// The role of a chain's held value, whose temporaries are `#chain_<n>`
+/// (the validator tells them by it).
+pub(super) const CHAIN_TEMPORARY: &str = "chain";
+
+/// The levels a held form takes in the tree above the rest of its chain:
+/// the `Sequence`, and the `Ternary` its value is (the held value's
+/// `Const` and its value sit at the same two levels).
+const SEGMENT_LEVELS: u32 = 2;
+
+/// What a chain ends in, which gives its value where a `?.` finds none.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ChainEnd {
+    /// The chain's value: `undefined` there.
+    Value,
+    /// A `delete` of the chain's last member (`delete a?.b`): `true`.
+    Delete,
+}
+
+/// The state of the optional chains being lowered.
+#[derive(Default)]
+pub(super) struct ChainState {
+    /// The steps of the chains being lowered, which their routes lower as
+    /// the plain accesses they are (no chain of their own).
+    routed: FxHashSet<Node>,
+    /// The type each step and held value is read at
+    /// ([`Self::step_type`]).
+    types: FxHashMap<Node, TypeId>,
+    /// The type the flow walk was asked with of each step whose read keeps
+    /// the chain's `undefined` (`step_read_type`): with it too, so that
+    /// the read is no narrowing of its own.
+    declared: FxHashMap<Node, TypeId>,
+    /// The held value of each testing `?.` whose rest is being lowered,
+    /// innermost last.
+    holes: Vec<Hole>,
+}
+
+impl ChainState {
+    /// The type a route reads the expression `node` at, where it is a step
+    /// or a held value of a chain being lowered.
+    pub(super) fn step_type(&self, node: Node) -> Option<TypeId> {
+        self.types.get(&node).copied()
+    }
+
+    /// The type the flow walk was asked with that a route reads for the
+    /// step `node` of a chain being lowered, where it is not the record's.
+    pub(super) fn step_declared(&self, node: Node) -> Option<TypeId> {
+        self.declared.get(&node).copied()
+    }
+}
+
+/// The value a testing `?.` holds, which its rest reads.
+struct Hole {
+    /// The expression the `?.` tests (parentheses skipped).
+    node: Node,
+    temporary: Temporary,
+    /// The scope the temporary is declared in, which the narrowed read's
+    /// path names.
+    scope: ScopeId,
+    /// The value's type without `null` and `undefined`, as the rest reads
+    /// it.
+    view: Type,
+    /// How many times the rest read it: once.
+    reads: u32,
+}
+
+impl Lowerer<'_, '_> {
+    /// Whether `node` is a step of an optional chain that no chain being
+    /// lowered routes: the end of a chain ([`Self::lower_optional_chain`]),
+    /// or, met outside its chain's walk (a search under a placeholder), the
+    /// end of the part of the chain it ends.
+    pub(super) fn starts_optional_chain(&self, node: Node) -> bool {
+        is_optional_chain(self.ast, node) && !self.chains.routed.contains(&node)
+    }
+
+    /// The optional chain that ends at `top` (`end` [`ChainEnd::Value`]),
+    /// or whose last member `top` deletes ([`ChainEnd::Delete`]), at the
+    /// level of `top`, which the caller has entered.
+    pub(super) fn lower_optional_chain(
+        &mut self,
+        top: Node,
+        end: ChainEnd,
+    ) -> Step<(TypedExprKind, Type)> {
+        let ast = self.ast;
+        let last = match end {
+            ChainEnd::Value => top,
+            ChainEnd::Delete => skip_parentheses(ast, top.expression(ast)),
+        };
+        // The steps, the first `?.`'s first. A chain nests as deep as the
+        // parser allows: a loop.
+        let mut steps = vec![last];
+        let mut step = last;
+        while is_optional_chain(ast, step.expression(ast)) {
+            step = step.expression(ast);
+            steps.push(step);
+        }
+        steps.reverse();
+        // A defence: a chain begins at a `?.` (`isOptionalChainRoot`).
+        if step.question_dot_token(ast).is_nil() {
+            return Err(self.refuse_kind(top));
+        }
+        self.chains.routed.extend(steps.iter().copied());
+        if end == ChainEnd::Delete {
+            self.chains.routed.insert(top);
+        }
+        let lowered = self.chain_in(top, end, &steps);
+        // (A chain's nodes are its own: no other chain routes them.)
+        self.chains.routed.remove(&top);
+        for step in &steps {
+            self.chains.routed.remove(step);
+            self.chains.types.remove(step);
+            self.chains.declared.remove(step);
+        }
+        lowered
+    }
+
+    /// [`Self::lower_optional_chain`] of the chain of `steps`.
+    fn chain_in(
+        &mut self,
+        top: Node,
+        end: ChainEnd,
+        steps: &[Node],
+    ) -> Step<(TypedExprKind, Type)> {
+        let ast = self.ast;
+        // Each step's own read, without the chain's `undefined`.
+        for &step in steps {
+            let read = self.step_read_type(step)?;
+            self.chains.types.insert(step, read);
+        }
+        // The values the `?.`s test: of each `?.` whose value TypeScript
+        // reads as one that may be nullish, by its own criterion (the
+        // chain's type gains `undefined` where `getOptionalExpressionType`,
+        // `getNonNullableType`, changes the value's: a `void`, a type
+        // parameter of no bound too). The steps of one end where the next
+        // holds them: its tested value is the step before it, read at the
+        // step's own type (a `?.` after another tests nothing the chain's
+        // `undefined` alone puts there: where the first found no value,
+        // the rest of the chain never runs).
+        let mut tested = Vec::new();
+        for &step in steps {
+            if step.question_dot_token(ast).is_nil() {
+                continue;
+            }
+            let value = skip_parentheses(ast, step.expression(ast));
+            let read = self.tested_type(value)?;
+            if self.checker.get_non_nullable_type(read) != read {
+                tested.push(value);
+            }
+        }
+        let (Some(&first), Some(&last_tested)) = (tested.first(), tested.last()) else {
+            return self.lower_chain_end(top, end);
+        };
+        // Each held form is two levels above the next one in.
+        let levels = u32::try_from(tested.len())
+            .unwrap_or(u32::MAX)
+            .saturating_mul(SEGMENT_LEVELS);
+        // The value the first `?.` tests sits below every held form.
+        let mut value = self.descend(top, levels.saturating_sub(1), |lowerer| {
+            lowerer.lower_expression(first)
+        })?;
+        let mut above = levels;
+        // Each `?.` but the last, whose rest ends at the next one's value.
+        for (&tested, &last) in tested.iter().zip(tested.iter().skip(1)) {
+            above = above.saturating_sub(SEGMENT_LEVELS);
+            // A value TypeScript types as only `null` or `undefined` (a
+            // binding an assignment of `undefined` narrowed) never reaches
+            // the rest of its chain, which TypeScript reads at `never`: the
+            // chain is the value, then what it gives where a `?.` finds
+            // none.
+            if self.tests_only_nullish(tested)? {
+                return self.absent_chain(top, end, value);
+            }
+            let recorded = self.raw_type(last)?;
+            let ty = self.lower_type_at(recorded, last)?;
+            let (kind, ty) = self.descend(top, above, |lowerer| {
+                lowerer.held_segment(top, ChainEnd::Value, tested, value, ty, |lowerer| {
+                    lowerer.lower_expression(last)
+                })
+            })?;
+            let span = self.span(last)?;
+            value = (self.push_expr(kind, span, ty.clone())?, ty);
+        }
+        // The last `?.`, whose rest ends the chain, at the chain's level.
+        if self.tests_only_nullish(last_tested)? {
+            return self.absent_chain(top, end, value);
+        }
+        let ty = match end {
+            ChainEnd::Value => {
+                let recorded = self.raw_type(top)?;
+                self.lower_type_at(recorded, top)?
+            }
+            ChainEnd::Delete => Type::Boolean,
+        };
+        self.held_segment(top, end, last_tested, value, ty, |lowerer| {
+            lowerer.lower_chain_end_value(top, end)
+        })
+    }
+
+    /// The held form of the testing `?.` of `tested`, whose held value is
+    /// `value`, of the type `ty`, at the current level, the rest of the
+    /// chain built by `rest` a level below it (where the `Ternary` takes
+    /// it): `Sequence { const #chain_n = value; #chain_n === undefined ?
+    /// undefined : rest }`. `node` is the node the levels are counted at.
+    fn held_segment(
+        &mut self,
+        node: Node,
+        end: ChainEnd,
+        tested: Node,
+        value: (ExprId, Type),
+        ty: Type,
+        rest: impl FnOnce(&mut Self) -> Step<(ExprId, Type)>,
+    ) -> Step<(TypedExprKind, Type)> {
+        let (value, value_ty) = value;
+        // A value the checker typed through its error recovery (a
+        // placeholder, INT-026) has nothing to test: its error covers the
+        // chain.
+        if value_ty == Type::Error {
+            return Err(Stop::Covered);
+        }
+        let span = self.span(tested)?;
+        let recorded = self.tested_type(tested)?;
+        let read = self.checker.get_non_nullable_type(recorded);
+        let view = self.lower_type_at(read, tested)?;
+        let absent = self.absent_kinds(recorded, &value_ty);
+        let name = self.temporary(CHAIN_TEMPORARY, span);
+        let temporary = Temporary {
+            name: name.clone(),
+            ty: value_ty.clone(),
+        };
+        // The held value's declaration and the `Ternary` are a level
+        // below the form; the test and the branches two.
+        self.enter(node)?;
+        let built = self
+            .push_stmt(
+                TypedStmtKind::Const {
+                    name,
+                    ty: value_ty,
+                    value,
+                    doc: None,
+                },
+                span,
+            )
+            .and_then(|declared| {
+                let test = self.chain_nullish_test(node, span, &temporary, absent)?;
+                let absent = self.absent_value(node, span, &ty, end)?;
+                let present = self.with_hole(node, tested, read, temporary, view, rest)?;
+                let otherwise = self.push_expr(
+                    TypedExprKind::Ternary {
+                        cond: test,
+                        then_: absent,
+                        else_: present,
+                    },
+                    span,
+                    ty.clone(),
+                )?;
+                Ok((declared, otherwise))
+            });
+        self.leave();
+        let (declared, result) = built?;
+        Ok((
+            TypedExprKind::Sequence {
+                stmts: vec![declared],
+                result,
+            },
+            ty,
+        ))
+    }
+
+    /// `rest`, at the current level, with `tested`'s value held
+    /// in `temporary` and read through `view` ([`Self::chain_hole_read`]),
+    /// and read by its routes at `read`, the checker's type of it without
+    /// `null` and `undefined`.
+    fn with_hole(
+        &mut self,
+        node: Node,
+        tested: Node,
+        read: TypeId,
+        temporary: Temporary,
+        view: Type,
+        rest: impl FnOnce(&mut Self) -> Step<(ExprId, Type)>,
+    ) -> Step<ExprId> {
+        let before = self.chains.types.insert(tested, read);
+        let scope = self.current_scope();
+        self.chains.holes.push(Hole {
+            node: tested,
+            temporary,
+            scope,
+            view,
+            reads: 0,
+        });
+        let built = rest(self);
+        let hole = self.chains.holes.pop();
+        match before {
+            Some(before) => {
+                self.chains.types.insert(tested, before);
+            }
+            None => {
+                self.chains.types.remove(&tested);
+            }
+        }
+        let (present, _) = built?;
+        // The rest reads the held value once, where its route reads the
+        // value the `?.` tests (every route lowers its receiver). One that
+        // read it never is a placeholder's: an error inside the chain
+        // replaced the step that reads it (`o?.m("s").toFixed()`, TS2345 at
+        // the argument), which covers the chain (INT-026).
+        let reads = hole.map_or(0, |hole| hole.reads);
+        if reads == 0 && self.covering().is_within(self.span(node)?) {
+            return Err(Stop::Covered);
+        }
+        // A defence: no route reads it twice, nor never with no error.
+        if reads != 1 {
+            return Err(self.refuse_kind(tested));
+        }
+        Ok(present)
+    }
+
+    /// Whether `node` is the value a testing `?.` of a chain being lowered
+    /// holds.
+    pub(super) fn is_chain_hole(&self, node: Node) -> bool {
+        self.chains.holes.iter().any(|hole| hole.node == node)
+    }
+
+    /// The read of the held value of the chain `node` is the tested value
+    /// of, where its rest reads it: the temporary viewed as the value
+    /// without `null` and `undefined`, at the current level (the read a
+    /// level below the view); `None` where `node` is no such value.
+    pub(super) fn chain_hole_read(&mut self, node: Node) -> Option<Step<(ExprId, Type)>> {
+        let hole = self
+            .chains
+            .holes
+            .iter_mut()
+            .rev()
+            .find(|hole| hole.node == node)?;
+        hole.reads = hole.reads.saturating_add(1);
+        let temporary = hole.temporary.clone();
+        let view = hole.view.clone();
+        let path = ReferencePath::root(BindingId::Local {
+            name: temporary.name.name.clone(),
+            decl_scope: hole.scope,
+        });
+        Some(self.span(node).and_then(|span| {
+            self.enter(node)?;
+            let narrowed = self.enter(node).and_then(|()| {
+                let local = TypedExprKind::LocalRef {
+                    ident: Ident {
+                        name: temporary.name.name.clone(),
+                        span,
+                    },
+                    boxed: false,
+                };
+                let narrowed = self.wrap_narrowed(node, local, temporary.ty.clone(), view, path);
+                self.leave();
+                narrowed
+            });
+            self.leave();
+            let (kind, ty) = narrowed?;
+            let id = self.push_expr(kind, span, ty.clone())?;
+            Ok((id, ty))
+        }))
+    }
+
+    /// The type of the step `step`'s own read, which TypeScript's record of
+    /// the step widens by the chain's `undefined`
+    /// (`propagateOptionalTypeMarker`): inside the chain, by its optional
+    /// type marker (`removeOptionalTypeMarker` takes it out); at the end of
+    /// a chain (`isOutermostOptionalChain`), by `undefined` itself
+    /// (`getOptionalType`), which is the read's own where the read's type
+    /// before narrowing holds it, and is taken out otherwise (narrowing
+    /// adds no `undefined` to a type). An element's read and a read
+    /// through an index signature keep it: the back end decides such a read
+    /// of a missing key by the type it is read at (row `missing-value`),
+    /// and the chain's `undefined` is TypeScript's type at that use, which
+    /// gives `undefined` there, as JavaScript does.
+    fn step_read_type(&mut self, step: Node) -> Step<TypeId> {
+        let recorded = self.raw_type(step)?;
+        if !is_outermost_optional_chain(self.ast, step) {
+            return Ok(self.checker.remove_optional_type_marker(recorded));
+        }
+        if self.may_miss(step) {
+            if let Some(declared) = self
+                .checker
+                .typed_facts()
+                .expression(step)
+                .and_then(|facts| facts.declared)
+            {
+                let widened = self.checker.get_optional_type(declared, false);
+                self.chains.declared.insert(step, widened);
+            }
+            return Ok(recorded);
+        }
+        let holds_undefined = match self.unnarrowed_step_type(step)? {
+            Some(unnarrowed) => self
+                .checker
+                .maybe_type_of_kind(unnarrowed, TypeFlags::UNDEFINED),
+            // A defence: a step of no type before narrowing is read as
+            // recorded, which is the wider.
+            None => true,
+        };
+        if holds_undefined {
+            return Ok(recorded);
+        }
+        let undefined = self.checker.undefined_type;
+        Ok(self.checker.remove_type(recorded, undefined))
+    }
+
+    /// Whether the step `step` reads a value the back end finds missing
+    /// where its key names none (row `missing-value`): an element, and a
+    /// property no member declares (an index signature's, read by name).
+    fn may_miss(&self, step: Node) -> bool {
+        match step.kind(self.ast) {
+            SyntaxKind::ElementAccessExpression => true,
+            SyntaxKind::PropertyAccessExpression => self
+                .checker
+                .typed_facts()
+                .expression(step)
+                .is_some_and(|facts| facts.symbol.is_none()),
+            _ => false,
+        }
+    }
+
+    /// The type of the step `step`'s own read before narrowing, by the
+    /// checker: a property's (the type the flow walk was asked with, or
+    /// its member's: an element's and a read through an index signature
+    /// keep the chain's `undefined`, `may_miss`, and come to no question
+    /// here), a call's (its signature's return type before the chain's
+    /// widening), `!`'s (none holds `undefined`: `never`).
+    fn unnarrowed_step_type(&mut self, step: Node) -> Step<Option<TypeId>> {
+        let ast = self.ast;
+        let Some(facts) = self.checker.typed_facts().expression(step).copied() else {
+            return Err(self.refuse_kind(step));
+        };
+        if let Some(declared) = facts.declared {
+            return Ok(Some(declared));
+        }
+        Ok(match step.kind(ast) {
+            SyntaxKind::PropertyAccessExpression => facts
+                .symbol
+                .map(|symbol| self.checker.get_type_of_symbol(symbol)),
+            SyntaxKind::CallExpression => match facts.signature {
+                Some(signature) => self.return_before_chain(signature),
+                None => None,
+            },
+            SyntaxKind::NonNullExpression => Some(self.checker.never_type),
+            _ => None,
+        })
+    }
+
+    /// The return type of the call signature `signature` before the chain
+    /// widened it: a call in an optional chain resolves to a copy of the
+    /// signature flagged as one (`getOptionalCallSignature`), whose return
+    /// type `getReturnTypeOfSignature` widens by the chain's `undefined`
+    /// (`getOptionalType`) after computing it as the signature's own: the
+    /// instance of its target's, or its declaration's annotation. `None`
+    /// where it is neither (a composite signature, a return type inferred
+    /// from a body), which the caller reads as holding `undefined`.
+    fn return_before_chain(&mut self, signature: SignatureId) -> Option<TypeId> {
+        let (target, mapper, declaration) = {
+            let signature = self.checker.sig(signature);
+            (signature.target, signature.mapper, signature.declaration)
+        };
+        if target.is_some() {
+            let returned = self.checker.get_return_type_of_signature(target);
+            if mapper.is_nil() {
+                return Some(returned);
+            }
+            self.checker.begin_query();
+            return Some(self.checker.instantiate_type(returned, mapper));
+        }
+        if declaration.is_some() {
+            let returned = self.checker.get_return_type_from_annotation(declaration);
+            return (!returned.is_nil()).then_some(returned);
+        }
+        None
+    }
+
+    /// Whether the value `tested` of a testing `?.` is only ever `null` or
+    /// `undefined`, by the checker's type of it: its type without them is
+    /// `never`.
+    fn tests_only_nullish(&mut self, tested: Node) -> Step<bool> {
+        let recorded = self.tested_type(tested)?;
+        let read = self.checker.get_non_nullable_type(recorded);
+        Ok(self.checker.ty(read).flags.intersects(TypeFlags::NEVER))
+    }
+
+    /// The chain that ends at `top` whose `?.` tests `value`, which is
+    /// only ever nullish: `value`, then the chain's value where a `?.`
+    /// finds none (`EffectThen`), at the current level.
+    fn absent_chain(
+        &mut self,
+        top: Node,
+        end: ChainEnd,
+        value: (ExprId, Type),
+    ) -> Step<(TypedExprKind, Type)> {
+        let (value, _) = value;
+        let span = self.span(top)?;
+        let (absent, ty) = match end {
+            ChainEnd::Value => (TypedExprKind::Undefined, Type::Undefined),
+            ChainEnd::Delete => (TypedExprKind::Boolean(true), Type::Boolean),
+        };
+        // A defence: TypeScript types such a chain as that value alone.
+        if end == ChainEnd::Value {
+            let recorded = self.raw_type(top)?;
+            if self.lower_type_at(recorded, top)? != ty {
+                return Err(self.refuse_kind(top));
+            }
+        }
+        self.enter(top)?;
+        let result = self.push_expr(absent, span, ty.clone());
+        self.leave();
+        Ok((
+            TypedExprKind::EffectThen {
+                effect: value,
+                result: result?,
+            },
+            ty,
+        ))
+    }
+
+    /// The type a testing `?.` reads its value `tested` at: a step of the
+    /// chain at the step's own type, any other value at its record.
+    fn tested_type(&mut self, tested: Node) -> Step<TypeId> {
+        match self.chains.step_type(tested) {
+            Some(read) => Ok(read),
+            None => self.raw_type(tested),
+        }
+    }
+
+    /// What a held value of the checker's type `recorded`, held at the tree
+    /// type `held`, is tested to be: `undefined` where the tree type holds
+    /// it or `void` (whose value is `undefined`), `null` where it holds
+    /// `null`, and each that the checker's facts of the type say the value
+    /// may be equal to (`TypeFacts::EQ_UNDEFINED`, `EQ_NULL`): a value of
+    /// a type parameter, of `T[K]`, of a conditional type, of `unknown`,
+    /// whose tree type names neither.
+    fn absent_kinds(&mut self, recorded: TypeId, held: &Type) -> Absent {
+        let members: &[Type] = match held.peel() {
+            Type::Union(members) => members,
+            other => std::slice::from_ref(other),
+        };
+        let undefined = members
+            .iter()
+            .any(|member| matches!(member.peel(), Type::Undefined | Type::Void))
+            || self
+                .checker
+                .has_type_facts(recorded, TypeFacts::EQ_UNDEFINED);
+        let null = members
+            .iter()
+            .any(|member| matches!(member.peel(), Type::Null))
+            || self.checker.has_type_facts(recorded, TypeFacts::EQ_NULL);
+        Absent { undefined, null }
+    }
+
+    /// The test of a held value, a level below the current one: whether it
+    /// is `undefined` (`#chain_n === undefined`), or `null`, or either, as
+    /// `absent` says.
+    fn chain_nullish_test(
+        &mut self,
+        node: Node,
+        span: Span,
+        held: &Temporary,
+        absent: Absent,
+    ) -> Step<ExprId> {
+        self.enter(node)?;
+        let built = match (absent.undefined, absent.null) {
+            (true, true) => self.enter(node).and_then(|()| {
+                let built = self
+                    .equals_absent(node, span, held, TypedExprKind::Undefined, Type::Undefined)
+                    .and_then(|undefined| {
+                        let null =
+                            self.equals_absent(node, span, held, TypedExprKind::Null, Type::Null)?;
+                        Ok((undefined, null))
+                    });
+                self.leave();
+                let (lhs, rhs) = built?;
+                self.push_expr(
+                    TypedExprKind::Binary {
+                        op: BinOp::Or,
+                        lhs,
+                        rhs,
+                    },
+                    span,
+                    Type::Boolean,
+                )
+            }),
+            (true, false) => {
+                self.equals_absent(node, span, held, TypedExprKind::Undefined, Type::Undefined)
+            }
+            (false, true) => self.equals_absent(node, span, held, TypedExprKind::Null, Type::Null),
+            // A defence: a testing `?.` holds a value `getNonNullableType`
+            // changed, which the checker's facts say may be nullish.
+            (false, false) => Err(self.refuse_kind(node)),
+        };
+        self.leave();
+        built
+    }
+
+    /// `#chain_n === <absent>` at the current level, its operands a level
+    /// below it.
+    fn equals_absent(
+        &mut self,
+        node: Node,
+        span: Span,
+        held: &Temporary,
+        absent: TypedExprKind,
+        absent_ty: Type,
+    ) -> Step<ExprId> {
+        self.enter(node)?;
+        let operands = self.read_temporary(span, held).and_then(|lhs| {
+            let rhs = self.push_expr(absent, span, absent_ty)?;
+            Ok((lhs, rhs))
+        });
+        self.leave();
+        let (lhs, rhs) = operands?;
+        self.push_expr(
+            TypedExprKind::Binary {
+                op: BinOp::Eq,
+                lhs,
+                rhs,
+            },
+            span,
+            Type::Boolean,
+        )
+    }
+
+    /// The value of the chain of type `ty` where a `?.` found no value, a
+    /// level below the current one: `undefined`, or `true` for a `delete`
+    /// (`end`'s; an inner held form of a `delete`'s chain is a value).
+    fn absent_value(&mut self, node: Node, span: Span, ty: &Type, end: ChainEnd) -> Step<ExprId> {
+        self.enter(node)?;
+        let value = match end {
+            ChainEnd::Delete if *ty == Type::Boolean => {
+                self.push_expr(TypedExprKind::Boolean(true), span, Type::Boolean)
+            }
+            _ if holds_undefined(ty) => {
+                self.push_expr(TypedExprKind::Undefined, span, Type::Undefined)
+            }
+            // A defence: a chain whose `?.` tests a value has the type
+            // `undefined` in its own (TypeScript's `getOptionalType`).
+            _ => Err(self.refuse_kind(node)),
+        };
+        self.leave();
+        value
+    }
+
+    /// The chain's end `top` as the plain access (or `delete`) it is, at
+    /// the current level.
+    fn lower_chain_end(&mut self, top: Node, end: ChainEnd) -> Step<(TypedExprKind, Type)> {
+        match end {
+            ChainEnd::Value => self.lower_chain_step(top),
+            ChainEnd::Delete => self.lower_delete(top),
+        }
+    }
+
+    /// [`Self::lower_chain_end`], pushed a level below the current one,
+    /// where the held form's `Ternary` takes it.
+    fn lower_chain_end_value(&mut self, top: Node, end: ChainEnd) -> Step<(ExprId, Type)> {
+        let span = self.span(top)?;
+        self.enter(top)?;
+        let lowered = self.lower_chain_end(top, end);
+        self.leave();
+        let (kind, ty) = lowered?;
+        let id = self.push_expr(kind, span, ty.clone())?;
+        Ok((id, ty))
+    }
+
+    /// `step` run `levels` levels below the current one.
+    fn descend<T>(
+        &mut self,
+        node: Node,
+        levels: u32,
+        step: impl FnOnce(&mut Self) -> Step<T>,
+    ) -> Step<T> {
+        let mut entered = 0u32;
+        let mut reached = Ok(());
+        while entered < levels {
+            if let Err(stop) = self.enter(node) {
+                reached = Err(stop);
+                break;
+            }
+            entered = entered.saturating_add(1);
+        }
+        let result = reached.and_then(|()| step(self));
+        for _ in 0..entered {
+            self.leave();
+        }
+        result
+    }
+
+    /// The type the check recorded for `node`, with no chain's reading of
+    /// it.
+    fn raw_type(&mut self, node: Node) -> Step<TypeId> {
+        match self.checker.typed_facts().expression(node) {
+            Some(facts) => Ok(facts.ty),
+            None => Err(self.refuse_kind(node)),
+        }
+    }
+}
+
+/// What a held value is tested to be.
+#[derive(Clone, Copy)]
+struct Absent {
+    undefined: bool,
+    null: bool,
+}
+
+/// Whether `ty` holds the value `undefined`: `undefined` itself, a union
+/// of it, or `unknown`.
+fn holds_undefined(ty: &Type) -> bool {
+    match ty.peel() {
+        Type::Undefined | Type::Unknown => true,
+        Type::Union(members) => members
+            .iter()
+            .any(|member| matches!(member, Type::Undefined)),
+        _ => false,
+    }
+}

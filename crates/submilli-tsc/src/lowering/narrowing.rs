@@ -81,7 +81,7 @@ impl Lowerer<'_, '_> {
     /// read records it, but for a read the checker typed by a failed
     /// call's candidate under a suppression directive (I-143).
     pub(super) fn narrowed_to(&mut self, node: Node) -> Step<Option<TypeId>> {
-        let Some(facts) = self.checker.typed_facts().expression(node).copied() else {
+        let Some(facts) = self.expression_facts(node) else {
             return Err(self.refuse_kind(node));
         };
         match facts.declared {
@@ -161,7 +161,7 @@ impl Lowerer<'_, '_> {
     /// narrowed already, the property's own type, which TypeScript asked
     /// that walk with (`getPropertyTypeForIndexType`).
     pub(super) fn access_narrowing(&mut self, node: Node) -> Step<Option<(Type, Type)>> {
-        let Some(facts) = self.checker.typed_facts().expression(node).copied() else {
+        let Some(facts) = self.expression_facts(node) else {
             return Err(self.refuse_kind(node));
         };
         let declared = if facts.narrowed_inside {
@@ -194,15 +194,14 @@ impl Lowerer<'_, '_> {
     /// where the check recorded either type of no expression.
     fn unnarrowed_indexed_access(&mut self, node: Node) -> Option<TypeId> {
         let ast = self.ast;
-        let facts = self.checker.typed_facts();
-        let object = facts
-            .expression(super::expressions::skip_parentheses(
+        let object = self
+            .expression_facts(super::expressions::skip_parentheses(
                 ast,
                 node.expression(ast),
             ))?
             .ty;
-        let key = facts
-            .expression(super::expressions::skip_parentheses(
+        let key = self
+            .expression_facts(super::expressions::skip_parentheses(
                 ast,
                 node.argument_expression(ast),
             ))?
@@ -442,7 +441,7 @@ impl Lowerer<'_, '_> {
                 if key.kind(ast) != SyntaxKind::Identifier {
                     return None;
                 }
-                let facts = self.checker.typed_facts().expression(key).copied()?;
+                let facts = self.expression_facts(key)?;
                 // Another binding that holds one value (a parameter or a
                 // `let` never assigned) is its `Key`.
                 let binding = self.binding_id(key)?;
@@ -477,11 +476,7 @@ impl Lowerer<'_, '_> {
         if !crate::prelude::is_entity_name_expression(self.ast, node.expression(self.ast)) {
             return None;
         }
-        let symbol = self
-            .checker
-            .typed_facts()
-            .expression(node)
-            .and_then(|facts| facts.symbol)?;
+        let symbol = self.expression_facts(node).and_then(|facts| facts.symbol)?;
         let value = self.declared_value(symbol)?;
         matches!(
             value.kind,
@@ -515,7 +510,7 @@ impl Lowerer<'_, '_> {
     /// The step a key of one literal type names: a number as its index, a
     /// string as its property (a number's name as its index).
     fn literal_step(&mut self, key: Node) -> Option<PathElem> {
-        let facts = self.checker.typed_facts().expression(key).copied()?;
+        let facts = self.expression_facts(key)?;
         match &self.checker.ty(facts.ty).data {
             crate::prelude::TypeData::Literal(literal) => match &literal.value {
                 Some(crate::prelude::LiteralValue::Number(number)) => {
@@ -540,11 +535,7 @@ impl Lowerer<'_, '_> {
     /// (a local with the scope that declares it, or a global), or a value
     /// of the global scope; `None` for a function or anything else.
     fn binding_id(&mut self, node: Node) -> Option<BindingId> {
-        let symbol = self
-            .checker
-            .typed_facts()
-            .expression(node)
-            .and_then(|facts| facts.symbol)?;
+        let symbol = self.expression_facts(node).and_then(|facts| facts.symbol)?;
         match self.bound(symbol) {
             Some(Binding::Local(_, scope)) => Some(BindingId::Local {
                 name: crate::sources::text_of(node.text(self.ast)),

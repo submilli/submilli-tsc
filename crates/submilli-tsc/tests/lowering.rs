@@ -183,7 +183,7 @@ fn calls_are_direct_for_functions_and_through_values_otherwise() {
 
 #[test]
 fn a_construct_outside_the_subset_is_an_error_at_it_and_the_rest_is_still_reported() {
-    let source = "function main(): number {\n  let xs: number[] = [1];\n  class K {}\n  return ([\"a\"]?.[0]).length;\n}\nclass C {}\n";
+    let source = "function main(): number {\n  let xs: number[] = [1];\n  class K {}\n  return (({ get v() { return \"a\"; } }).v).length;\n}\nclass C {}\n";
     let diagnostics = refused(source);
     assert_eq!(
         diagnostics,
@@ -191,7 +191,7 @@ fn a_construct_outside_the_subset_is_an_error_at_it_and_the_rest_is_still_report
             // (The array literal lowers since INT-019, a `for` since
             // INT-022, a `switch` since INT-055.)
             not_lowered(source, "class K {}", "a `ClassDeclaration`"),
-            not_lowered(source, "[\"a\"]?.[0]", "an optional chain"),
+            not_lowered(source, "get v() { return \"a\"; }", "a `GetAccessor`"),
             not_lowered(source, "class C {}", "a `ClassDeclaration`"),
         ]
     );
@@ -943,10 +943,12 @@ const GUARDS: [(&str, &str, &str); 61] = [
         "export function f(): number {\n  return 1;\n}",
         "a `FunctionDeclaration`",
     ),
+    // An optional call of a function that is never absent is the call
+    // (INT-062).
     (
         "function g(n: number): number {\n  return n;\n}\nfunction f(): number {\n  return g?.(1);\n}\n",
-        "g?.(1)",
-        "an optional call",
+        "",
+        "",
     ),
     // A generic function lowers (INT-014), also one whose type parameter
     // has a default or the `const` modifier: both are the checker's.
@@ -1106,26 +1108,40 @@ fn each_construct_outside_the_subset_is_refused_at_its_guard() {
 
 #[test]
 fn a_refused_declaration_is_the_one_error_of_its_reads() {
-    let source =
-        "const s = [\"a\"]?.[0];\nfunction main(): string {\n  const t = s;\n  return s;\n}\n";
+    let source = "const s = ({ get v() { return \"a\"; } }).v;\nfunction main(): string {\n  const t = s;\n  return s;\n}\n";
     assert_eq!(
         refused(source),
-        [not_lowered(source, "[\"a\"]?.[0]", "an optional chain")]
+        [not_lowered(
+            source,
+            "get v() { return \"a\"; }",
+            "a `GetAccessor`"
+        )]
     );
-    let source = "function main(): number {\n  let [x] = [[1]?.[0]];\n  x = 1;\n  return x;\n}\n";
+    let source = "function main(): number {\n  let [x] = [({ get v() { return 1; } }).v];\n  x = 1;\n  return x;\n}\n";
     assert_eq!(
         refused(source),
-        [not_lowered(source, "[1]?.[0]", "an optional chain")]
+        [not_lowered(
+            source,
+            "get v() { return 1; }",
+            "a `GetAccessor`"
+        )]
     );
     // An assignment's target is lowered before its value, so a refused
     // target is the one error, whatever the value holds (`=` and `%=`).
-    for assignment in ["x = [2]?.[0];", "x %= [2]?.[0];"] {
+    for assignment in [
+        "x = ({ get v() { return 2; } }).v;",
+        "x %= ({ get v() { return 2; } }).v;",
+    ] {
         let source = format!(
-            "function main(): number {{\n  let x: number = [1]?.[0];\n  {assignment}\n  return x;\n}}\n"
+            "function main(): number {{\n  let x: number = ({{ get v() {{ return 1; }} }}).v;\n  {assignment}\n  return x;\n}}\n"
         );
         assert_eq!(
             refused(&source),
-            [not_lowered(&source, "[1]?.[0]", "an optional chain")],
+            [not_lowered(
+                &source,
+                "get v() { return 1; }",
+                "a `GetAccessor`"
+            )],
             "{assignment}"
         );
     }
@@ -1162,11 +1178,11 @@ fn a_refused_destructuring_is_the_one_error_of_its_names_reads() {
     // without a new error: a pattern whose initializer is refused, and
     // one whose element is (a method read as a value, kept: INT-054,
     // D-382), whose other names are refused with it.
-    let source = "function main(): number {\n  const [a, b] = [[1]?.[0], 2];\n  const { length, at: { length: arity } } = \"abc\";\n  const c = a + length;\n  return a + b + arity;\n}\n";
+    let source = "function main(): number {\n  const [a, b] = [({ get v() { return 1; } }).v, 2];\n  const { length, at: { length: arity } } = \"abc\";\n  const c = a + length;\n  return a + b + arity;\n}\n";
     assert_eq!(
         refused(source),
         [
-            not_lowered(source, "[1]?.[0]", "an optional chain"),
+            not_lowered(source, "get v() { return 1; }", "a `GetAccessor`"),
             Diagnostic {
                 notes: vec![(
                     not_lowered(source, "at: { length: arity }", "").span,
@@ -1181,24 +1197,37 @@ fn a_refused_destructuring_is_the_one_error_of_its_names_reads() {
         ]
     );
     // At the top level too.
-    let source = "const [x] = [[1]?.[0]];\nfunction main(): number {\n  return x;\n}\n";
+    let source =
+        "const [x] = [({ get v() { return 1; } }).v];\nfunction main(): number {\n  return x;\n}\n";
     assert_eq!(
         refused(source),
-        [not_lowered(source, "[1]?.[0]", "an optional chain")]
+        [not_lowered(
+            source,
+            "get v() { return 1; }",
+            "a `GetAccessor`"
+        )]
     );
 }
 
 #[test]
 fn a_call_or_copy_of_a_refused_declaration_is_no_new_error() {
-    let source = "function g(k: number, { [[k]?.[0]]: n, ...r }: { a: number; [n: number]: number }): number {\n  return 1;\n}\nfunction main(): number {\n  return g(0, { a: 1 });\n}\n";
+    let source = "function g(k: number, { [({ get v() { return k; } }).v]: n, ...r }: { a: number; [n: number]: number }): number {\n  return 1;\n}\nfunction main(): number {\n  return g(0, { a: 1 });\n}\n";
     assert_eq!(
         refused(source),
-        [not_lowered(source, "[k]?.[0]", "an optional chain")]
+        [not_lowered(
+            source,
+            "get v() { return k; }",
+            "a `GetAccessor`"
+        )]
     );
-    let source = "const a = [[1]]?.[0];\nconst b = a;\nfunction main(): number {\n  const c = a;\n  return 1;\n}\n";
+    let source = "const a = ({ get v() { return [1]; } }).v;\nconst b = a;\nfunction main(): number {\n  const c = a;\n  return 1;\n}\n";
     assert_eq!(
         refused(source),
-        [not_lowered(source, "[[1]]?.[0]", "an optional chain")]
+        [not_lowered(
+            source,
+            "get v() { return [1]; }",
+            "a `GetAccessor`"
+        )]
     );
 }
 
@@ -1258,7 +1287,7 @@ fn a_refusal_in_one_branch_hides_none_in_another() {
     for source in [
         "function main(n: number): number {\n  if (n > 1) {\n    var x = 1;\n  } else {\n    var y = 2;\n  }\n  return 0;\n}\n",
         "function main(n: number): number {\n  if (n > 1) {\n    var x = 1;\n  } else if (n > 0) {\n    var y = 2;\n  }\n  return 0;\n}\n",
-        "function main(n: number): number {\n  while (n === ([\"a\"]?.[0]).length) {\n    var y = 2;\n  }\n  return 0;\n}\n",
+        "function main(n: number): number {\n  while (n === (({ get v() { return \"a\"; } }).v).length) {\n    var y = 2;\n  }\n  return 0;\n}\n",
     ] {
         assert_eq!(refused(source).len(), 2, "{source}");
     }

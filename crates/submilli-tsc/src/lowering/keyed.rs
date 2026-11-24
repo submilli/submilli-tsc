@@ -348,7 +348,7 @@ impl<'l> Lowerer<'l, '_> {
     /// through no property is the part's, read through its view.
     pub(super) fn indexed_part(&mut self, left: Node) -> Option<TypeId> {
         let receiver = super::expressions::skip_parentheses(self.ast, left);
-        let ty = self.checker.typed_facts().expression(receiver)?.ty;
+        let ty = self.expression_facts(receiver)?.ty;
         self.indexed_part_of(ty)
     }
 
@@ -441,12 +441,7 @@ impl<'l> Lowerer<'l, '_> {
             return Ok(());
         }
         let receiver = super::expressions::skip_parentheses(ast, node.expression(ast));
-        let Some(ty) = self
-            .checker
-            .typed_facts()
-            .expression(receiver)
-            .map(|facts| facts.ty)
-        else {
+        let Some(ty) = self.expression_facts(receiver).map(|facts| facts.ty) else {
             return Ok(());
         };
         let apparent = self.checker.get_apparent_type_exported(ty);
@@ -480,12 +475,7 @@ impl<'l> Lowerer<'l, '_> {
     /// is read through its view, as a member is.
     pub(super) fn is_generic_element_receiver(&mut self, left: Node) -> bool {
         let receiver = super::expressions::skip_parentheses(self.ast, left);
-        let Some(ty) = self
-            .checker
-            .typed_facts()
-            .expression(receiver)
-            .map(|facts| facts.ty)
-        else {
+        let Some(ty) = self.expression_facts(receiver).map(|facts| facts.ty) else {
             return false;
         };
         self.is_generic_element_type(ty)
@@ -577,9 +567,7 @@ impl<'l> Lowerer<'l, '_> {
     pub(super) fn reads_union_elements(&mut self, node: Node) -> bool {
         let left = node.expression(self.ast);
         let Some(ty) = self
-            .checker
-            .typed_facts()
-            .expression(super::expressions::skip_parentheses(self.ast, left))
+            .expression_facts(super::expressions::skip_parentheses(self.ast, left))
             .map(|facts| facts.ty)
         else {
             return false;
@@ -621,9 +609,7 @@ impl<'l> Lowerer<'l, '_> {
             return Ok((TypedExprKind::IndexAccess { receiver, index }, ty));
         }
         let key_id = self
-            .checker
-            .typed_facts()
-            .expression(super::expressions::skip_parentheses(ast, key))
+            .expression_facts(super::expressions::skip_parentheses(ast, key))
             .map(|facts| facts.ty);
         let Some(key_id) = key_id else {
             return Err(self.refuse_kind(node));
@@ -841,7 +827,7 @@ impl<'l> Lowerer<'l, '_> {
     /// `None` where the check recorded none, or the parameter has no
     /// constraint.
     fn key_value_type(&mut self, key: Node) -> Option<TypeId> {
-        let ty = self.checker.typed_facts().expression(key)?.ty;
+        let ty = self.expression_facts(key)?.ty;
         if !self
             .checker
             .ty(ty)
@@ -976,9 +962,7 @@ impl<'l> Lowerer<'l, '_> {
             return Err(self.refuse_union_element(node));
         };
         let receiver_ty = self
-            .checker
-            .typed_facts()
-            .expression(super::expressions::skip_parentheses(ast, left))
+            .expression_facts(super::expressions::skip_parentheses(ast, left))
             .map(|facts| facts.ty);
         let Some(receiver_ty) = receiver_ty else {
             return Err(self.refuse_kind(node));
@@ -1338,9 +1322,7 @@ impl<'l> Lowerer<'l, '_> {
             return Err(self.refuse_union_element(node));
         }
         let receiver_ty = self
-            .checker
-            .typed_facts()
-            .expression(super::expressions::skip_parentheses(ast, left))
+            .expression_facts(super::expressions::skip_parentheses(ast, left))
             .map(|facts| facts.ty);
         let Some(receiver_ty) = receiver_ty else {
             return Err(self.refuse_kind(node));

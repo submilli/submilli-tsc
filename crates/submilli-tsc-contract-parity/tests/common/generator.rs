@@ -950,7 +950,7 @@ impl Script {
                 return format!("({} satisfies {})", atom.text, atom.ty.text);
             }
             if self.profile.structures && self.rng.chance(40) {
-                return self.through_structure(atom.text);
+                return self.through_structure(atom.text, atom.ty.text);
             }
             return atom.text.to_string();
         }
@@ -1230,10 +1230,18 @@ impl Script {
     /// (INT-019): an object literal's field, beside another, over a spread
     /// or beside a spread of nothing, an array literal's element, after a
     /// spread of one; or the field of a literal of a union type, which a
-    /// spread of a union of object types makes (INT-032).
-    fn through_structure(&mut self, atom: &str) -> String {
+    /// spread of a union of object types makes (INT-032); or read back
+    /// through an optional chain (INT-062).
+    fn through_structure(&mut self, atom: &str, ty: &str) -> String {
         let other = self.atom().text;
-        match self.rng.below(7) {
+        match self.rng.below(11) {
+            // INT-062's optional chains: a `?.` of a value never nullish
+            // (the plain read), and of one typed as maybe absent, whose
+            // `undefined` the `??` gives back as the name's value.
+            7 => format!("[{atom}]?.[0]"),
+            8 => format!("(([{atom}] as ({ty})[] | undefined)?.[0] ?? {atom})"),
+            9 => format!("(({{ v: {atom} }} as {{ v: {ty} }} | null)?.v ?? {atom})"),
+            10 => format!("(((() => {atom}) as (() => {ty}) | undefined)?.() ?? {atom})"),
             0 => format!("({{ v: {atom} }}).v"),
             1 => format!("({{ w: {other}, v: {atom} }}).v"),
             2 => format!("({{ ...{{ v: {other} }}, v: {atom} }}).v"),

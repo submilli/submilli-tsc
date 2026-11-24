@@ -141,9 +141,14 @@ pub(super) fn target_form(ast: &crate::ast::Ast, target: Node) -> TargetForm {
     if super::patterns::is_assignment_pattern(ast, target) {
         return TargetForm::Pattern;
     }
-    match written_reference(ast, target).kind(ast) {
+    let written = written_reference(ast, target);
+    match written.kind(ast) {
         SyntaxKind::Identifier => TargetForm::Name,
-        SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => {
+        // (A member in an optional chain is no target: the pin's TS2779,
+        // and JavaScript's early error; `refuse_target`.)
+        SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+            if !crate::ast::is_optional_chain(ast, written) =>
+        {
             TargetForm::Member
         }
         _ => TargetForm::Other,
@@ -353,7 +358,7 @@ impl Lowerer<'_, '_> {
             return None;
         };
         let value = skip_parentheses(self.ast, value);
-        let ty = self.checker.typed_facts().expression(value)?.ty;
+        let ty = self.expression_facts(value)?.ty;
         if !crate::generic_conversions::is_generic_function_type(self.checker, ty) {
             return None;
         }
@@ -667,11 +672,7 @@ impl Lowerer<'_, '_> {
     /// each kind (a type parameter's through its bound), lowered. A read
     /// of another type is refused.
     fn step_views(&mut self, node: Node, target: Node) -> Step<(Type, Type)> {
-        let recorded = self
-            .checker
-            .typed_facts()
-            .expression(target)
-            .map(|facts| facts.ty);
+        let recorded = self.expression_facts(target).map(|facts| facts.ty);
         let members: Vec<TypeId> = match recorded {
             Some(ty) => match &self.checker.ty(ty).data {
                 TypeData::Union(union) => union.union_or_intersection.types.to_vec(),

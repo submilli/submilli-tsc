@@ -711,19 +711,25 @@ fn a_spreads_source_in_a_call_that_matched_no_signature_is_searched() {
     // A placeholder's search walks a spread's source as a value: what the
     // lowering does not take there is reported beside the pin's error
     // (INT-026).
-    let source = "function two(a: number, ...r: number[]): number {\n  return a;\n}\nfunction main(): number {\n  return two(\"x\", ...[([1]?.[0])]);\n}\n";
+    let source = "function two(a: number, ...r: number[]): number {\n  return a;\n}\nfunction main(): number {\n  return two(\"x\", ...[(({ get v() { return 1; } }).v)]);\n}\n";
     let found = located(source);
     assert!(
-        found.contains(&("[1]?.[0]".to_string(), not_lowered("an optional chain"))),
+        found.contains(&(
+            "get v() { return 1; }".to_string(),
+            not_lowered("a `GetAccessor`")
+        )),
         "{found:#?}"
     );
     assert_eq!(found.len(), 2, "{found:#?}");
     // A statement left out takes back what its spreads gave the tables.
-    let source = "function two(a: number, b: number): number {\n  return a;\n}\nfunction main(t: [number, number], xs: number[]): number {\n  const v = [two(...t), Math.max(...xs), ([1]?.[0])];\n  return 0;\n}\n";
+    let source = "function two(a: number, b: number): number {\n  return a;\n}\nfunction main(t: [number, number], xs: number[]): number {\n  const v = [two(...t), Math.max(...xs), (({ get v() { return 1; } }).v)];\n  return 0;\n}\n";
     let (t, diagnostics) = typecheck_to_typed_ast(source, FILE);
     assert_eq!(
         at_texts(source, &diagnostics),
-        [("[1]?.[0]".to_string(), not_lowered("an optional chain"))]
+        [(
+            "get v() { return 1; }".to_string(),
+            not_lowered("a `GetAccessor`")
+        )]
     );
     assert!(t.tuple_call_spread_sources.is_empty());
     assert!(t.call_spread_index_reads.is_empty());

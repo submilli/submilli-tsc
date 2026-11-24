@@ -19,8 +19,8 @@ use common::{typecheck_checked, typecheck_to_typed_ast};
 use submilli_front_end::compiler_error::CompilerFailure;
 use submilli_front_end::narrowing::{BindingId, ReferencePath};
 use submilli_front_end::typed_ast::{
-    FieldNarrowingTest, GenericArgument, Intrinsic, TypedArrayElement, TypedChainPart, TypedExpr,
-    TypedExprKind, TypedStmtKind,
+    FieldNarrowingTest, GenericArgument, Intrinsic, TypedArrayElement, TypedExpr, TypedExprKind,
+    TypedStmtKind,
 };
 use submilli_front_end::types::LiteralF64;
 use submilli_front_end::{
@@ -1064,39 +1064,36 @@ impl MapSpans for (Span, Span) {
 }
 
 #[test]
-fn an_optional_property_read_through_a_bound_is_a_chain_through_its_constraint() {
+fn an_optional_property_read_through_a_bound_is_the_plain_read() {
+    // A bound holds no null or undefined: the `?.` tests nothing, and the
+    // read is the view through the bound and the property (INT-062).
     let source = "function size<T extends string>(x: T): number {\n  return x?.length;\n}\n";
     let typed_ast = lowered(source);
-    let (base, parts, ty) = only(&typed_ast, |expr| match &expr.kind {
-        TypedExprKind::OptionalChain { base, parts } => Some((*base, parts, &expr.ty)),
+    assert!(!expressions(&typed_ast).into_iter().any(|expr| matches!(
+        expr.kind,
+        TypedExprKind::OptionalChain { .. } | TypedExprKind::Ternary { .. }
+    )));
+    let (receiver, iface, ty) = only(&typed_ast, |expr| match &expr.kind {
+        TypedExprKind::InterfacePropertyAccess {
+            receiver,
+            iface,
+            name,
+        } if name.name == "length" => Some((*receiver, iface, &expr.ty)),
         _ => None,
     });
     assert_eq!(*ty, Type::Number);
-    let base = at(&typed_ast, base);
+    assert_eq!(*iface, prelude("String"));
+    let view = at(&typed_ast, receiver);
+    assert_eq!(view.ty, refined(Type::String));
+    let TypedExprKind::Cast {
+        value, check: None, ..
+    } = &view.kind
+    else {
+        panic!("{view:?}");
+    };
+    let base = at(&typed_ast, *value);
     assert!(matches!(base.kind, TypedExprKind::LocalRef { .. }));
     assert_eq!(base.ty, Type::TypeVar("T".to_string()));
-    let length = span_of(source, "length");
-    assert_eq!(
-        *parts,
-        [
-            // The view through the bound, then the property, which never
-            // short-circuits: the bound holds no null or undefined.
-            TypedChainPart::Constraint {
-                result_ty: refined(Type::String),
-                span: length,
-            },
-            TypedChainPart::InterfaceProperty {
-                iface: prelude("String"),
-                name: submilli_front_end::Ident {
-                    name: "length".to_string(),
-                    span: length,
-                },
-                optional: false,
-                result_ty: Type::Number,
-                span: length,
-            },
-        ]
-    );
 }
 
 fn number_constructor() -> Type {
@@ -1303,21 +1300,21 @@ const GUARDS: [(&str, &str, &str); 43] = [
         "",
         "",
     ),
-    // `?.` but a property read through a type parameter's bound.
+    // `?.` of a value never nullish is the plain read or call (INT-062).
     (
         "function f(s: string): number {\n  return s?.length;\n}\n",
-        "s?.length",
-        "an optional chain",
+        "",
+        "",
     ),
     (
         "function f(s: string): string {\n  return s?.trim();\n}\n",
-        "s?.trim()",
-        "an optional chain",
+        "",
+        "",
     ),
     (
         "function f<T extends string>(x: T): string {\n  return x?.trim();\n}\n",
-        "x?.trim()",
-        "an optional chain",
+        "",
+        "",
     ),
     // The values of the global scope's types are compared and tested for
     // truth as any value (INT-006).
@@ -1403,30 +1400,30 @@ const GUARDS: [(&str, &str, &str); 43] = [
     ),
     // An argument refused is the call's one error.
     (
-        "console.log([\"a\"]?.[0]);\n",
-        "[\"a\"]?.[0]",
-        "an optional chain",
+        "console.log(({ get v() { return \"a\"; } }).v);\n",
+        "get v() { return \"a\"; }",
+        "a `GetAccessor`",
     ),
     (
-        "const n = Math.max(1, [[1].length]?.[0]);\n",
-        "[[1].length]?.[0]",
-        "an optional chain",
+        "const n = Math.max(1, ({ get v() { return [1].length; } }).v);\n",
+        "get v() { return [1].length; }",
+        "a `GetAccessor`",
     ),
     (
-        "const n = parseInt([\"1\"]?.[0]);\n",
-        "[\"1\"]?.[0]",
-        "an optional chain",
+        "const n = parseInt(({ get v() { return \"1\"; } }).v);\n",
+        "get v() { return \"1\"; }",
+        "a `GetAccessor`",
     ),
     (
-        "function id<T>(x: T): T {\n  return x;\n}\nconst n = id([\"1\"]?.[0]);\n",
-        "[\"1\"]?.[0]",
-        "an optional chain",
+        "function id<T>(x: T): T {\n  return x;\n}\nconst n = id(({ get v() { return \"1\"; } }).v);\n",
+        "get v() { return \"1\"; }",
+        "a `GetAccessor`",
     ),
     // A receiver refused is the member's one error.
     (
-        "const n = ([\"a\"]?.[0]).length;\n",
-        "[\"a\"]?.[0]",
-        "an optional chain",
+        "const n = (({ get v() { return \"a\"; } }).v).length;\n",
+        "get v() { return \"a\"; }",
+        "a `GetAccessor`",
     ),
 ];
 
@@ -2291,36 +2288,21 @@ fn a_callers_interface_is_dispatched_through_its_vtable() {
     assert_eq!(field, "level");
     assert!(matches!(receiver, TypedExprKind::GlobalRef { .. }));
     assert_eq!(expressions(&typed_ast).len(), 5);
-    // `?.` through a bound that is such an interface: the chain's property
-    // is a field too.
+    // `?.` through a bound that is such an interface: the bound holds no
+    // null or undefined, so the read is the field of the view (INT-062).
     let source = format!(
         "{IMPORT}function f<T extends kit.Tool>(x: T): number {{\n  return x?.level;\n}}\n"
     );
     let (chained, diagnostics) = with_kit(&source);
     assert_eq!(diagnostics, []);
-    let parts = only(&chained, |expr| match &expr.kind {
-        TypedExprKind::OptionalChain { parts, .. } => Some(parts),
+    let (receiver, ty) = only(&chained, |expr| match &expr.kind {
+        TypedExprKind::FieldAccess { receiver, name } if name.name == "level" => {
+            Some((*receiver, &expr.ty))
+        }
         _ => None,
     });
-    let level = span_of(&source, "level");
-    assert_eq!(
-        *parts,
-        [
-            TypedChainPart::Constraint {
-                result_ty: refined(interface_ref("Tool")),
-                span: level,
-            },
-            TypedChainPart::Field {
-                name: submilli_front_end::Ident {
-                    name: "level".to_string(),
-                    span: level,
-                },
-                optional: false,
-                result_ty: Type::Number,
-                span: level,
-            },
-        ]
-    );
+    assert_eq!(*ty, Type::Number);
+    assert_eq!(at(&chained, receiver).ty, refined(interface_ref("Tool")));
     // A result declared `unknown` comes back in the erased slot: the call
     // boxes nothing and casts its result to the declared type.
     let source = format!("{IMPORT}const u = kit.tool.anything();\n");
@@ -2365,38 +2347,52 @@ fn a_callers_interface_is_dispatched_through_its_vtable() {
 }
 
 #[test]
+fn a_callers_methods_are_called_under_optional_chains() {
+    // INT-062: a caller's optional method called through `?.()` is the
+    // function its object holds, held and tested (the caller's vtable has
+    // no method of its own to call); one through a bound that holds no
+    // `undefined` is the plain call.
+    let source = format!("{IMPORT}const n = kit.tool.maybe?.();\n");
+    let (typed_ast, diagnostics) = with_kit(&source);
+    assert_eq!(diagnostics, []);
+    let present = only(&typed_ast, |expr| match &expr.kind {
+        TypedExprKind::Ternary { else_, .. } => Some(*else_),
+        _ => None,
+    });
+    let TypedExprKind::CallClosure { callee, .. } = &at(&typed_ast, present).kind else {
+        panic!("{:?}", at(&typed_ast, present));
+    };
+    assert!(matches!(
+        at(&typed_ast, *callee).kind,
+        TypedExprKind::Narrowed { .. }
+    ));
+    let source = format!(
+        "{IMPORT}function f<T extends kit.Tool>(x: T): number {{\n  return x?.run(1);\n}}\n"
+    );
+    let (typed_ast, diagnostics) = with_kit(&source);
+    assert_eq!(diagnostics, []);
+    assert!(!expressions(&typed_ast).into_iter().any(|expr| matches!(
+        expr.kind,
+        TypedExprKind::Ternary { .. } | TypedExprKind::OptionalChain { .. }
+    )));
+}
+
+#[test]
 fn each_declaration_beside_the_lowering_is_refused_at_its_call() {
-    for (statement, needle, construct) in [
-        (
-            "const n = kit.tool.maybe?.();",
-            "kit.tool.maybe?.()",
-            "an optional call",
-        ),
-        // `?.` of a method, also through a bound, is INT-062's.
-        (
-            "function f<T extends kit.Tool>(x: T): number {\n  return x?.run(1);\n}",
-            "x?.run(1)",
-            "an optional chain",
-        ),
-        // A rest parameter a declaration misplaces, which the checker
-        // reads as an array parameter.
-        (
-            "const n = kit.odd([1], 2);",
+    // A rest parameter a declaration misplaces, which the checker reads as
+    // an array parameter.
+    let source = format!("{IMPORT}const n = kit.odd([1], 2);\n");
+    let (typed_ast, diagnostics) = with_kit(&source);
+    assert!(typed_ast.globals.is_empty(), "{source}");
+    assert_eq!(
+        diagnostics,
+        [not_lowered(
+            &source,
             "kit.odd([1], 2)",
-            "a call that packs its arguments into `number[]`",
-        ),
-    ] {
-        let source = format!("{IMPORT}{statement}\n");
-        let (typed_ast, diagnostics) = with_kit(&source);
-        assert!(typed_ast.globals.is_empty(), "{statement}");
-        assert_eq!(
-            diagnostics,
-            [not_lowered(&source, needle, construct)],
-            "{statement}"
-        );
-    }
-    // An optional method that is called plainly is the pin's error
-    // (TS2722), and a call through `?.` an optional chain.
+            "a call that packs its arguments into `number[]`"
+        )],
+        "{source}"
+    );
     // A value of a package named after the operand of a comma: the
     // operand first, then the value's member (INT-054).
     let source = format!("{IMPORT}const n = (kit.one(), kit).tool.level;\n");
@@ -2574,23 +2570,13 @@ fn a_refusal_quotes_a_long_name_or_type_shortened() {
     );
     assert_eq!(diagnostics.len(), 2);
     assert_eq!(diagnostics[0], expected);
-    // A read's declared type is the checker's text, which it shortens (a
-    // narrowed read in an optional chain, INT-062's).
+    // A narrowed read in an optional chain lowers (INT-062), long as its
+    // declared type is.
     let source = format!(
         "{IMPORT}function f<T extends kit.Broad>(b: T): number {{\n  if (typeof b?.either === \"string\") {{\n    return b?.either.length;\n  }}\n  return 0;\n}}\n"
     );
     let (_, diagnostics) = with_kit(&source);
-    let note = diagnostics
-        .iter()
-        .flat_map(|diagnostic| &diagnostic.notes)
-        .map(|(_, note)| note.as_str())
-        .find(|note| note.starts_with("the type checker narrows `b?.either` to `string` here"))
-        .unwrap_or_else(|| panic!("{diagnostics:#?}"));
-    assert!(
-        note.contains("it is declared `string | { field0: number;"),
-        "{note}"
-    );
-    assert!(note.len() < 400, "{}", note.len());
+    assert_eq!(diagnostics, []);
     // A member's own text, too.
     let receiver = format!("\"a\"{}", ".trim()".repeat(40));
     let source = format!("const f = {receiver}.toUpperCase;\n");
@@ -2771,13 +2757,18 @@ fn refused_calls_of_a_rest_parameter_are_an_error_each() {
     // Each call reads the rest parameter's element type before its
     // arguments are lowered, and an argument refused is an error of its
     // own at each call.
-    let script = |calls: usize| format!("{IMPORT}{}", "kit.spread([1]?.[0]);\n".repeat(calls));
+    let script = |calls: usize| {
+        format!(
+            "{IMPORT}{}",
+            "kit.spread(({ get v() { return 1; } }).v);\n".repeat(calls)
+        )
+    };
     let (_, diagnostics) = with_kit(&script(100));
     assert_eq!(diagnostics.len(), 100);
     assert!(
         diagnostics
             .iter()
-            .all(|diagnostic| diagnostic.message.contains("an optional chain"))
+            .all(|diagnostic| diagnostic.message.contains("a `GetAccessor`"))
     );
 }
 
@@ -3142,7 +3133,8 @@ fn a_call_costs_its_arguments_not_its_callees_parameters() {
     // (Each optional chain is a node of the flow graph, so the checker
     // also finds the body too large for its control flow analysis: one
     // error of its own.)
-    let ((_, diagnostics), refused) = infer("heavy.wide([1 as const]?.[0]);\n");
+    let ((_, diagnostics), refused) =
+        infer("heavy.wide(({ get v() { return 1 as const; } }).v);\n");
     let lowerings = diagnostics
         .iter()
         .filter(|diagnostic| diagnostic.message.starts_with("this compiler"))
@@ -3948,6 +3940,12 @@ fn a_member_of_a_union_of_interfaces_is_decided_by_the_value() {
         "function f(p: Required<Pick<Uint8Array, \"length\">>): number {\n  return p.length;\n}\n",
         "function f(x: Pick<String, \"length\"> | string): number {\n  return x.length;\n}\n",
         "function f<T extends Pick<String, \"toUpperCase\">>(x: T): string {\n  return x.toUpperCase();\n}\n",
+        // An optional chain through a bound that is a union, or an object
+        // type, reads the member as the value decides (INT-062); one
+        // through a bound that holds `undefined` tests it.
+        "function size<T extends string | string[]>(x: T): number {\n  return x?.length;\n}\n",
+        "function f<T extends Pick<String, \"length\">>(x: T): number {\n  return x?.length;\n}\n",
+        "function f<T extends string | undefined>(x: T): number | undefined {\n  return x?.length;\n}\n",
     ] {
         let (tree, diagnostics) = SyntaxTree::parse(source, FILE).unwrap();
         assert_eq!(diagnostics, []);
@@ -3956,44 +3954,6 @@ fn a_member_of_a_union_of_interfaces_is_decided_by_the_value() {
         let (_, diagnostics) = infer_with_transitive_checked(source, "main", &tree, &refs, &[])
             .unwrap_or_else(|error| panic!("{source}: {error:?}"));
         assert_eq!(diagnostics, [], "{source}");
-    }
-    for (source, construct) in [
-        // An optional chain through a bound that is a union reads the
-        // value as the union (TypeScript's narrowable type), and is no
-        // chain through a bound; a member of an object type in a chain is
-        // decided by the value inside the chain (INT-062).
-        (
-            "function size<T extends string | string[]>(x: T): number {\n  return x?.length;\n}\n",
-            "an optional chain",
-        ),
-        (
-            "function f<T extends Pick<String, \"length\">>(x: T): number {\n  return x?.length;\n}\n",
-            "an optional chain",
-        ),
-        (
-            "function f<T extends string | undefined>(x: T): number | undefined {\n  return x?.length;\n}\n",
-            "an optional chain",
-        ),
-        // (A call of a value of a union of callable types lowers since
-        // INT-042: `lowering_value_calls.rs`.)
-    ] {
-        let (tree, diagnostics) = SyntaxTree::parse(source, FILE).unwrap();
-        assert_eq!(diagnostics, []);
-        let all = runtime();
-        let refs: Vec<&PackageDeclaration> = all.iter().collect();
-        let (_, diagnostics) = infer_with_transitive_checked(source, "main", &tree, &refs, &[])
-            .unwrap_or_else(|error| panic!("{source}: {error:?}"));
-        let messages: Vec<&str> = diagnostics
-            .iter()
-            .map(|diagnostic| diagnostic.message.as_str())
-            .collect();
-        assert_eq!(
-            messages,
-            [format!(
-                "this compiler cannot lower {construct} to the runtime's typed AST yet"
-            )],
-            "{source}"
-        );
     }
     // A union whose members have the member of one interface (literals of
     // one primitive) reads it as that interface's.

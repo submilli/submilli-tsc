@@ -867,12 +867,12 @@ fn a_parameter_the_lowering_does_not_take_is_refused_where_it_is() {
             "...a: T",
             "a rest parameter of the type `T`",
         ),
-        // An optional chain as a computed key in a pattern (a pattern lowers
+        // An object literal's accessor as a computed key in a pattern (a pattern lowers
         // since INT-057, with a default too, its computed key since INT-060).
         (
-            "function f({ [[\"a\"]?.[0] as \"a\"]: a }: { a: number } = { a: 1 }): number {\n  return a;\n}\n",
-            "[\"a\"]?.[0]",
-            "an optional chain",
+            "function f({ [({ get v() { return \"a\"; } }).v as \"a\"]: a }: { a: number } = { a: 1 }): number {\n  return a;\n}\n",
+            "get v() { return \"a\"; }",
+            "a `GetAccessor`",
         ),
     ] {
         assert_eq!(
@@ -896,17 +896,24 @@ fn a_parameter_the_lowering_does_not_take_is_refused_where_it_is() {
     // A call of a function whose pattern's parameter is refused (an
     // assertion as its computed key) is no second error, nor a read of its names:
     // the function stays, its pattern's names refused with it.
-    let source = "function f({ [[\"a\"]?.[0] as \"a\"]: a }: { a: number }): number {\n  return a;\n}\nfunction main(): number {\n  return f({ a: 1 });\n}\n";
+    let source = "function f({ [({ get v() { return \"a\"; } }).v as \"a\"]: a }: { a: number }): number {\n  return a;\n}\nfunction main(): number {\n  return f({ a: 1 });\n}\n";
     assert_eq!(
         located(source),
-        [("[\"a\"]?.[0]".to_string(), not_lowered("an optional chain"))]
+        [(
+            "get v() { return \"a\"; }".to_string(),
+            not_lowered("a `GetAccessor`")
+        )]
     );
     // A construct the lowering does not take in a default is refused
     // there.
-    let source = "function f(x: number = ([1]?.[0])): number {\n  return x;\n}\n";
+    let source =
+        "function f(x: number = (({ get v() { return 1; } }).v)): number {\n  return x;\n}\n";
     assert_eq!(
         located(source),
-        [("[1]?.[0]".to_string(), not_lowered("an optional chain"))]
+        [(
+            "get v() { return 1; }".to_string(),
+            not_lowered("a `GetAccessor`")
+        )]
     );
 }
 
@@ -1102,19 +1109,19 @@ fn a_construct_in_a_default_is_reported_beside_the_programs_errors() {
     // error.
     for (source, error_at, error) in [
         (
-            "function g<T>(a: T, b: T, c: (t: T) => T): T {\n  return a;\n}\nfunction main(): number {\n  g(\"\", 3, (x, y: number = ([1]?.[0])) => x);\n  return 0;\n}\n",
+            "function g<T>(a: T, b: T, c: (t: T) => T): T {\n  return a;\n}\nfunction main(): number {\n  g(\"\", 3, (x, y: number = (({ get v() { return 1; } }).v)) => x);\n  return 0;\n}\n",
             "3",
             "Argument of type '3' is not assignable to parameter of type '\"\"'.",
         ),
         (
-            "function main(): number {\n  const k = (x: number = ([1]?.[0])): number => nope;\n  return 0;\n}\n",
+            "function main(): number {\n  const k = (x: number = (({ get v() { return 1; } }).v)): number => nope;\n  return 0;\n}\n",
             "nope",
             "Cannot find name 'nope'.",
         ),
         // A function left out as covered (a second implementation of a
         // name, TS2393): its defaults are searched.
         (
-            "function f(): number {\n  return 1;\n}\nfunction f(x: number = ([1]?.[0])): number {\n  return x;\n}\nfunction main(): number {\n  return 0;\n}\n",
+            "function f(): number {\n  return 1;\n}\nfunction f(x: number = (({ get v() { return 1; } }).v)): number {\n  return x;\n}\nfunction main(): number {\n  return 0;\n}\n",
             "f",
             "Duplicate function implementation.",
         ),
@@ -1122,7 +1129,10 @@ fn a_construct_in_a_default_is_reported_beside_the_programs_errors() {
         let found = located(source);
         assert_eq!(
             found.last(),
-            Some(&("[1]?.[0]".to_string(), not_lowered("an optional chain"))),
+            Some(&(
+                "get v() { return 1; }".to_string(),
+                not_lowered("a `GetAccessor`")
+            )),
             "{source}"
         );
         assert!(
@@ -1139,7 +1149,7 @@ fn a_patterns_parameter_is_searched_beside_errors() {
     // A pattern's parameter (INT-057) is searched as the walk lowers it:
     // its default, then its pattern's keys and defaults, each refusal for
     // its syntax reported beside the error.
-    let source = "function g<T>(a: T, b: T, c: (t: T) => T): T {\n  return a;\n}\nfunction main(): number {\n  g(\"\", 3, (x, { [[\"y\"]?.[0] as \"y\"]: y, z = ([2]?.[0]) } = { y: ([1]?.[0]) }) => x);\n  return 0;\n}\n";
+    let source = "function g<T>(a: T, b: T, c: (t: T) => T): T {\n  return a;\n}\nfunction main(): number {\n  g(\"\", 3, (x, { [({ get v() { return \"y\"; } }).v as \"y\"]: y, z = (({ get v() { return 2; } }).v) } = { y: (({ get v() { return 1; } }).v) }) => x);\n  return 0;\n}\n";
     assert_eq!(
         located(source),
         [
@@ -1147,9 +1157,18 @@ fn a_patterns_parameter_is_searched_beside_errors() {
                 "3".to_string(),
                 "Argument of type '3' is not assignable to parameter of type '\"\"'.".to_string()
             ),
-            ("[\"y\"]?.[0]".to_string(), not_lowered("an optional chain")),
-            ("[2]?.[0]".to_string(), not_lowered("an optional chain")),
-            ("[1]?.[0]".to_string(), not_lowered("an optional chain")),
+            (
+                "get v() { return \"y\"; }".to_string(),
+                not_lowered("a `GetAccessor`")
+            ),
+            (
+                "get v() { return 2; }".to_string(),
+                not_lowered("a `GetAccessor`")
+            ),
+            (
+                "get v() { return 1; }".to_string(),
+                not_lowered("a `GetAccessor`")
+            ),
         ]
     );
 }
@@ -1160,12 +1179,15 @@ fn a_statement_left_out_takes_back_its_closures_parameter_tables() {
     // its initializations, its arguments' reads and its prologue are taken
     // back with the statement's walk, and the tree stays valid.
     for source in [
-        "function main(): number {\n  const v = [(a: number = 1): number => a, ([1]?.[0])];\n  return 0;\n}\n",
-        "const v = [(a: number = 1): number => a, ([1]?.[0])];\nfunction main(): number {\n  return 0;\n}\n",
+        "function main(): number {\n  const v = [(a: number = 1): number => a, (({ get v() { return 1; } }).v)];\n  return 0;\n}\n",
+        "const v = [(a: number = 1): number => a, (({ get v() { return 1; } }).v)];\nfunction main(): number {\n  return 0;\n}\n",
     ] {
         assert_eq!(
             located(source),
-            [("[1]?.[0]".to_string(), not_lowered("an optional chain"))],
+            [(
+                "get v() { return 1; }".to_string(),
+                not_lowered("a `GetAccessor`")
+            )],
             "{source}"
         );
     }
@@ -1356,17 +1378,17 @@ fn a_refused_construct_in_a_default_leaves_its_function_in_the_tree() {
     // stays one of the tree, and a call or a read of it is no second
     // error; of a plain and of a generic function.
     for source in [
-        "function g(): number {\n  return 2;\n}\nfunction f(a: number = g?.()): number {\n  return a;\n}\nfunction main(): number {\n  return f();\n}\n",
-        "function g(): number {\n  return 2;\n}\nfunction f(a: number = g?.()): number {\n  return a;\n}\nfunction main(): number {\n  const h = f;\n  return h();\n}\n",
-        "function g(): number {\n  return 2;\n}\nfunction f<T>(t: T, a: number = g?.()): number {\n  return a;\n}\nfunction main(): number {\n  return f(1);\n}\n",
+        "function g(): number {\n  return 2;\n}\nfunction f(a: number = ({ get v() { return g(); } }).v): number {\n  return a;\n}\nfunction main(): number {\n  return f();\n}\n",
+        "function g(): number {\n  return 2;\n}\nfunction f(a: number = ({ get v() { return g(); } }).v): number {\n  return a;\n}\nfunction main(): number {\n  const h = f;\n  return h();\n}\n",
+        "function g(): number {\n  return 2;\n}\nfunction f<T>(t: T, a: number = ({ get v() { return g(); } }).v): number {\n  return a;\n}\nfunction main(): number {\n  return f(1);\n}\n",
         // What the default's walk kept before the refusal (a closure's own
         // parameters' tables) is taken back.
-        "function g(): number {\n  return 2;\n}\nfunction f(a: number = ((x: number = 1): number => x)(g?.())): number {\n  return a;\n}\nfunction main(): number {\n  return f();\n}\n",
+        "function g(): number {\n  return 2;\n}\nfunction f(a: number = ((x: number = 1): number => x)(({ get v() { return g(); } }).v)): number {\n  return a;\n}\nfunction main(): number {\n  return f();\n}\n",
     ] {
         let (t, diagnostics) = typecheck_to_typed_ast(source, FILE);
         let found = at_texts(source, &diagnostics);
         assert_eq!(found.len(), 1, "{source}\n{found:#?}");
-        assert_eq!(found[0].0, "g?.()", "{source}");
+        assert_eq!(found[0].0, "get v() { return g(); }", "{source}");
         assert!(
             t.functions.iter().any(|function| function.name.name == "f"),
             "{source}"

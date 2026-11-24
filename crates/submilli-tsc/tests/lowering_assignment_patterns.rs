@@ -368,20 +368,26 @@ fn a_loop_head_that_is_a_pattern_a_property_or_an_element_is_written_each_pass()
 
 #[test]
 fn what_of_an_assignment_pattern_stays_refused_is_refused_with_its_owner() {
-    // A computed key's construct (an optional chain, refused for its
-    // syntax, INT-062; a cast lowers since INT-023; computed keys and
+    // A computed key's construct (an object literal's accessor, row
+    // `object-literal-accessors`, PRF-001; a cast lowers since INT-023; computed keys and
     // reads the value decides lower since INT-060,
     // `lowering_pattern_reads`; a default in an array pattern of another
     // iterable, a rest of a tuple with optional elements and an object
     // rest of a union, and beside a computed key of no literal type, since
     // INT-061, `lowering_pattern_rests`). Each one error; a refused
     // element's siblings are lowered, so each refusal is reported.
-    let source = "function f<T extends { a: number }>(t: T, s: Set<number>, u: [number, string?], o: { a: number } | { a: number; b: string }, k: string, r: { a: number; [key: string]: number }, q: { a: number; [n: number]: number }, n: number): number {\n  let a = 0, x = 0, h = 0;\n  let tail: [string?] = [];\n  let rest: {} = {};\n  let others: { a: number; [n: number]: number } = { a: 0 };\n  ({ [[k]?.[0]]: a, a: x } = r);\n  ({ a } = t);\n  [x = 1] = s;\n  [h, ...tail] = u;\n  ({ a, ...rest } = o);\n  ({ [[n]?.[0]]: a, ...others } = q);\n  return a + x + h;\n}\nfunction main(): number { return 0; }\n";
+    let source = "function f<T extends { a: number }>(t: T, s: Set<number>, u: [number, string?], o: { a: number } | { a: number; b: string }, k: string, r: { a: number; [key: string]: number }, q: { a: number; [n: number]: number }, n: number): number {\n  let a = 0, x = 0, h = 0;\n  let tail: [string?] = [];\n  let rest: {} = {};\n  let others: { a: number; [n: number]: number } = { a: 0 };\n  ({ [({ get v() { return k; } }).v]: a, a: x } = r);\n  ({ a } = t);\n  [x = 1] = s;\n  [h, ...tail] = u;\n  ({ a, ...rest } = o);\n  ({ [({ get v() { return n; } }).v]: a, ...others } = q);\n  return a + x + h;\n}\nfunction main(): number { return 0; }\n";
     assert_eq!(
         located(source),
         [
-            ("[k]?.[0]".to_string(), not_lowered("an optional chain")),
-            ("[n]?.[0]".to_string(), not_lowered("an optional chain")),
+            (
+                "get v() { return k; }".to_string(),
+                not_lowered("a `GetAccessor`")
+            ),
+            (
+                "get v() { return n; }".to_string(),
+                not_lowered("a `GetAccessor`")
+            ),
         ]
     );
 }
@@ -464,7 +470,7 @@ fn assignment_patterns_in_a_program_with_errors_add_no_error_of_the_lowerings() 
     // resolves to nothing, a value of one), in a loop's head too
     // (INT-026); what the walk refuses for its syntax is reported beside
     // them (a computed key, a default's construct).
-    let source = "function f(o: { p: number }, k: string): number {\n  let a = 0;\n  const c = 1;\n  [a] = [\"s\"];\n  [c] = [2];\n  ({ nope: a } = o);\n  ({ p: a } = nowhere);\n  [a, b] = [1, 2];\n  ({ [[k]?.[0]]: a, p: a = ([a]?.[0]) } = [o]?.[0]);\n  for ([a] of [[\"t\"]]) {}\n  for (o.q of [1]) {}\n  return a;\n}\nfunction main(): number { return 0; }\n";
+    let source = "function f(o: { p: number }, k: string): number {\n  let a = 0;\n  const c = 1;\n  [a] = [\"s\"];\n  [c] = [2];\n  ({ nope: a } = o);\n  ({ p: a } = nowhere);\n  [a, b] = [1, 2];\n  ({ [({ get v() { return k; } }).v]: a, p: a = (({ get v() { return a; } }).v) } = ({ get v() { return o; } }).v);\n  for ([a] of [[\"t\"]]) {}\n  for (o.q of [1]) {}\n  return a;\n}\nfunction main(): number { return 0; }\n";
     let found = located(source);
     let lowerings: Vec<&(String, String)> = found
         .iter()
@@ -473,9 +479,18 @@ fn assignment_patterns_in_a_program_with_errors_add_no_error_of_the_lowerings() 
     assert_eq!(
         lowerings,
         [
-            &("[k]?.[0]".to_string(), not_lowered("an optional chain")),
-            &("[a]?.[0]".to_string(), not_lowered("an optional chain")),
-            &("[o]?.[0]".to_string(), not_lowered("an optional chain")),
+            &(
+                "get v() { return k; }".to_string(),
+                not_lowered("a `GetAccessor`")
+            ),
+            &(
+                "get v() { return a; }".to_string(),
+                not_lowered("a `GetAccessor`")
+            ),
+            &(
+                "get v() { return o; }".to_string(),
+                not_lowered("a `GetAccessor`")
+            ),
         ],
         "{found:#?}"
     );
@@ -496,7 +511,7 @@ fn a_statement_left_out_searches_its_assignment_patterns() {
     // A covered statement (an error in it): its pattern's syntax refusals
     // and its defaults' and targets' operands, searched, as the walk would
     // lower them; no error of the lowering's for the pattern itself.
-    let source = "function f(o: { p: number }, k: string): number {\n  let a = 0;\n  const arr = [0];\n  if (nowhere) {\n    ({ [[k]?.[0]]: a, p: arr[([0]?.[0])] = ([a]?.[0]) } = o);\n  }\n  return a;\n}\nfunction main(): number { return 0; }\n";
+    let source = "function f(o: { p: number }, k: string): number {\n  let a = 0;\n  const arr = [0];\n  if (nowhere) {\n    ({ [({ get v() { return k; } }).v]: a, p: arr[(({ get v() { return 0; } }).v)] = (({ get v() { return a; } }).v) } = o);\n  }\n  return a;\n}\nfunction main(): number { return 0; }\n";
     let found = located(source);
     let lowerings: Vec<String> = found
         .iter()
@@ -505,7 +520,11 @@ fn a_statement_left_out_searches_its_assignment_patterns() {
         .collect();
     assert_eq!(
         lowerings,
-        ["[k]?.[0]", "[0]?.[0]", "[a]?.[0]"],
+        [
+            "get v() { return k; }",
+            "get v() { return 0; }",
+            "get v() { return a; }"
+        ],
         "{found:#?}"
     );
 }
@@ -516,8 +535,8 @@ fn a_refused_assignment_pattern_takes_back_its_object_rests_side_tables() {
     // statements with what their walk kept (`Kept`): a nested pattern's
     // object rest's mask and left-out names.
     for statement in [
-        "({ b: { ...r }, [[k]?.[0]]: c } = o);",
-        "const v = ({ b: { ...r }, [[k]?.[0]]: c } = o);",
+        "({ b: { ...r }, [({ get v() { return k; } }).v]: c } = o);",
+        "const v = ({ b: { ...r }, [({ get v() { return k; } }).v]: c } = o);",
     ] {
         let source = format!(
             "function f(o: {{ b: {{ q: number }}; [key: string]: unknown }}, k: string): number {{\n  let r: {{ q: number }} = {{ q: 0 }};\n  let c: unknown = 0;\n  {statement}\n  return r.q;\n}}\nfunction main(): number {{ return 0; }}\n"

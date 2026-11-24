@@ -258,12 +258,7 @@ impl<'l> Lowerer<'l, '_> {
             open: true,
         };
         let operand = super::expressions::skip_parentheses(self.ast, operand);
-        let Some(ty) = self
-            .checker
-            .typed_facts()
-            .expression(operand)
-            .map(|facts| facts.ty)
-        else {
+        let Some(ty) = self.expression_facts(operand).map(|facts| facts.ty) else {
             return unknown;
         };
         if !self.checker.is_tuple_type(ty) {

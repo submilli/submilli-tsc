@@ -26,7 +26,9 @@
 //! its removal makes a hole). Until PRF-001 each is refused as "the
 //! `delete` of `<x>`", with a note of why and of the repairs (a key of no
 //! one literal type has its own). A `delete` in an optional chain
-//! (`delete o?.p`) is INT-062's, with every optional chain.
+//! (`delete o?.p`) is `true` where a `?.` finds no value, and this
+//! `DeleteField` on the value the chain holds otherwise (`chains`,
+//! INT-062).
 
 use submilli_front_end::typed_ast::TypedExprKind;
 use submilli_front_end::{Ident, Type};
@@ -53,8 +55,10 @@ impl Lowerer<'_, '_> {
             // hidden by a suppression directive, PRF-002's.
             return Err(self.refuse_kind(node));
         }
-        if crate::ast::is_optional_chain(ast, operand) {
-            return Err(self.refuse_syntax(operand, "an optional chain"));
+        // A `delete` in an optional chain (`delete o?.p`, `chains`):
+        // `true` where a `?.` finds no value.
+        if self.starts_optional_chain(operand) {
+            return self.lower_optional_chain(node, super::chains::ChainEnd::Delete);
         }
         let Some((name, key)) = self.deleted_name(operand)? else {
             let text = self.source_text(operand);
@@ -104,9 +108,7 @@ impl Lowerer<'_, '_> {
     fn deleted_name(&mut self, operand: Node) -> Step<Option<(Ident, Option<Node>)>> {
         let ast = self.ast;
         let member = self
-            .checker
-            .typed_facts()
-            .expression(operand)
+            .expression_facts(operand)
             .and_then(|facts| facts.symbol);
         let Some(member) = member.filter(|member| {
             self.checker
@@ -171,12 +173,7 @@ impl Lowerer<'_, '_> {
     /// a string's `String`, a typed array). Each type is looked at once.
     fn may_hold_elements(&mut self, receiver: Node) -> bool {
         let receiver = super::expressions::skip_parentheses(self.ast, receiver);
-        let Some(ty) = self
-            .checker
-            .typed_facts()
-            .expression(receiver)
-            .map(|facts| facts.ty)
-        else {
+        let Some(ty) = self.expression_facts(receiver).map(|facts| facts.ty) else {
             return false;
         };
         let mut pending = vec![ty];

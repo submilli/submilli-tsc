@@ -373,16 +373,13 @@ fn an_optional_call_of_a_generic_value_is_rejected_with_its_repair() {
         .iter()
         .map(|(at, diagnostic)| (at.as_str(), diagnostic.message.as_str()))
         .collect();
-    // (The optional call is not lowered yet, INT-062, for its syntax.)
+    // (The optional call lowers since INT-062: the rule's error alone.)
     assert_eq!(
         found,
-        [
-            (
-                "id?.(\"abc\")",
-                "a call in an optional chain of a value of the generic function type `<T>(x: T) => T`"
-            ),
-            ("id?.(\"abc\")", not_lowered("an optional call").as_str()),
-        ]
+        [(
+            "id?.(\"abc\")",
+            "a call in an optional chain of a value of the generic function type `<T>(x: T) => T`"
+        )]
     );
     // A method in a chain is called with its type arguments: no rule's.
     let source = "interface Box {\n  get<T>(key: string): T | undefined;\n}\nfunction read(b: Box | undefined): number {\n  const r = b?.get<number>(\"k\");\n  return 0;\n}\n";

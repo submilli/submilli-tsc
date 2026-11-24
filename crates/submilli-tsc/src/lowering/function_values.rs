@@ -233,7 +233,7 @@ impl<'l> Lowerer<'l, '_> {
         node: Node,
         reference: TypedExprKind,
     ) -> Step<(TypedExprKind, Type)> {
-        let Some(facts) = self.checker.typed_facts().expression(node).copied() else {
+        let Some(facts) = self.expression_facts(node) else {
             return Err(self.refuse_kind(node));
         };
         let ty = self.recorded_type(node)?;

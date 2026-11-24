@@ -47,6 +47,11 @@ impl Lowerer<'_, '_> {
             self.leave();
             return Ok((read?, held.ty));
         }
+        // The value an optional chain's `?.` tests, held before the rest of
+        // the chain (`chains`): its read, viewed as present.
+        if let Some(read) = self.chain_hole_read(node) {
+            return read;
+        }
         // An `&&`, `||` or `??` whose right operand TypeScript leaves out
         // of its type is its left operand (`conditions`): that operand is
         // the node, with its own span and type, so that what is kept by a
@@ -180,8 +185,8 @@ impl Lowerer<'_, '_> {
     /// Reports the refusals under `node`, which a placeholder replaces: an
     /// expression no error is in is walked for its refusals alone (its
     /// nodes are no part of the tree); in one an error is in, a construct
-    /// the walk would refuse for its syntax (a kind, an operator, an
-    /// optional call or chain it does not take) is reported, and the
+    /// the walk would refuse for its syntax (a kind, an operator, a
+    /// tagged template in an optional chain) is reported, and the
     /// operands the walk would lower are searched, each once. Every such
     /// refusal under the placeholder is reported, where the walk would
     /// stop at the first. A work list: an expression nests as deep as the
@@ -258,13 +263,8 @@ impl Lowerer<'_, '_> {
                 // TS2703, searched as a value.
                 SyntaxKind::DeleteExpression => {
                     let operand = skip_parentheses(ast, next.expression(ast));
+                    // (In an optional chain too, INT-062.)
                     match operand.kind(ast) {
-                        SyntaxKind::PropertyAccessExpression
-                        | SyntaxKind::ElementAccessExpression
-                            if crate::ast::is_optional_chain(ast, operand) =>
-                        {
-                            self.report_unlowered(operand, "an optional chain")?;
-                        }
                         SyntaxKind::PropertyAccessExpression
                         | SyntaxKind::ElementAccessExpression => {
                             self.member_target_operands(operand, &mut pending);
@@ -290,14 +290,12 @@ impl Lowerer<'_, '_> {
                     pending.push((next.expression(ast), false));
                     None
                 }
+                // (A step of an optional chain is searched as the access it
+                // is, INT-062.)
                 SyntaxKind::ElementAccessExpression => {
-                    if next.question_dot_token(ast).is_some() {
-                        Some("an optional chain".to_string())
-                    } else {
-                        pending.push((next.argument_expression(ast), true));
-                        pending.push((next.expression(ast), true));
-                        None
-                    }
+                    pending.push((next.argument_expression(ast), true));
+                    pending.push((next.expression(ast), true));
+                    None
                 }
                 SyntaxKind::ObjectLiteralExpression => {
                     self.object_literal_operands(next, &mut pending)?;
@@ -317,19 +315,12 @@ impl Lowerer<'_, '_> {
                     }
                     None
                 }
+                // (An optional call, and a call in an optional chain, too,
+                // INT-062: its callee is searched as a callee is.)
                 SyntaxKind::CallExpression => {
-                    let callee = next.expression(ast);
-                    if next.question_dot_token(ast).is_some() {
-                        Some("an optional call".to_string())
-                    } else if callee.kind(ast) == SyntaxKind::PropertyAccessExpression
-                        && callee.question_dot_token(ast).is_some()
-                    {
-                        Some("an optional chain".to_string())
-                    } else {
-                        self.argument_operands(next, &mut pending)?;
-                        pending.push((callee, false));
-                        None
-                    }
+                    self.argument_operands(next, &mut pending)?;
+                    pending.push((next.expression(ast), false));
+                    None
                 }
                 SyntaxKind::NewExpression => {
                     self.argument_operands(next, &mut pending)?;
@@ -621,9 +612,7 @@ impl Lowerer<'_, '_> {
 
     /// Whether the checker typed `node` with its error type.
     fn is_error_typed(&self, node: Node) -> bool {
-        self.checker
-            .typed_facts()
-            .expression(node)
+        self.expression_facts(node)
             .is_some_and(|facts| self.checker.is_error_type(facts.ty))
     }
 
@@ -807,6 +796,15 @@ impl Lowerer<'_, '_> {
             SyntaxKind::PrefixUnaryExpression => self.lower_prefix_unary(node)?,
             SyntaxKind::BinaryExpression => self.lower_binary(node)?,
             SyntaxKind::ConditionalExpression => self.lower_conditional(node)?,
+            // The end of an optional chain (`chains`, INT-062).
+            SyntaxKind::NonNullExpression
+            | SyntaxKind::CallExpression
+            | SyntaxKind::PropertyAccessExpression
+            | SyntaxKind::ElementAccessExpression
+                if self.starts_optional_chain(node) =>
+            {
+                self.lower_optional_chain(node, super::chains::ChainEnd::Value)?
+            }
             SyntaxKind::NonNullExpression => self.lower_non_null(node)?,
             SyntaxKind::CallExpression => self.lower_call(node)?,
             SyntaxKind::NewExpression => self.lower_new(node)?,
@@ -841,13 +839,25 @@ impl Lowerer<'_, '_> {
         Ok((id, ty))
     }
 
+    /// The step `node` of an optional chain, as the plain access it is
+    /// (`chains`): its route, at the current level.
+    pub(super) fn lower_chain_step(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
+        match node.kind(self.ast) {
+            SyntaxKind::NonNullExpression => self.lower_non_null(node),
+            SyntaxKind::CallExpression => self.lower_call(node),
+            SyntaxKind::PropertyAccessExpression => self.lower_property_access(node),
+            SyntaxKind::ElementAccessExpression => self.lower_element_access(node),
+            // A defence: the steps of a chain are of these kinds
+            // (`isOptionalChain`).
+            _ => Err(self.refuse_kind(node)),
+        }
+    }
+
     /// Whether the identifier `node` is the global `undefined`, the
     /// checker's own symbol, which no declaration stands behind: the
     /// value, as `null` is.
     pub(super) fn is_undefined(&self, node: Node) -> bool {
-        self.checker
-            .typed_facts()
-            .expression(node)
+        self.expression_facts(node)
             .and_then(|facts| facts.symbol)
             .is_some_and(|symbol| symbol == self.checker.undefined_symbol)
     }
@@ -856,7 +866,7 @@ impl Lowerer<'_, '_> {
     /// a binding it knows. Whether the checker narrowed the read is the
     /// read's to ask ([`Self::narrowed_to`]).
     pub(super) fn reference(&mut self, node: Node) -> Step<Binding> {
-        let facts = self.checker.typed_facts().expression(node).copied();
+        let facts = self.expression_facts(node);
         let Some(symbol) = facts.and_then(|facts| facts.symbol) else {
             return Err(self.refuse_kind(node));
         };
@@ -916,9 +926,7 @@ impl Lowerer<'_, '_> {
                 // value of its own rest parameter (INT-044, D-315), as a
                 // closure of one is.
                 let own = self
-                    .checker
-                    .typed_facts()
-                    .expression(node)
+                    .expression_facts(node)
                     .and_then(|facts| facts.symbol)
                     .and_then(|symbol| self.tuple_rest_function(symbol));
                 let ty = match own {
@@ -965,11 +973,7 @@ impl Lowerer<'_, '_> {
     /// neither binds it nor refused its declaration: a name of the global
     /// scope, or of a declaration the subset has no binding for.
     pub(super) fn unbound_symbol(&self, node: Node) -> Option<SymbolId> {
-        let symbol = self
-            .checker
-            .typed_facts()
-            .expression(node)
-            .and_then(|facts| facts.symbol)?;
+        let symbol = self.expression_facts(node).and_then(|facts| facts.symbol)?;
         (!self.is_refused(symbol) && self.binding(symbol).is_none() && !self.is_read_ahead(symbol))
             .then_some(symbol)
     }
@@ -1052,7 +1056,7 @@ impl Lowerer<'_, '_> {
     /// type the checker gave it (a literal of another base is its value's
     /// decimal digits; the contract's `BigInt` has no sign).
     fn bigint_digits(&mut self, node: Node) -> Step<String> {
-        let Some(facts) = self.checker.typed_facts().expression(node).copied() else {
+        let Some(facts) = self.expression_facts(node) else {
             return Err(self.refuse_kind(node));
         };
         match &self.checker.ty(facts.ty).data {
@@ -1097,7 +1101,7 @@ impl Lowerer<'_, '_> {
     /// refusal of its own: `Error` where it has no lowering.
     fn recovered_type(&mut self, node: Node) -> Step<Type> {
         let node = skip_parentheses(self.ast, node);
-        let Some(facts) = self.checker.typed_facts().expression(node).copied() else {
+        let Some(facts) = self.expression_facts(node) else {
             return Ok(Type::Error);
         };
         match self.lower_type(facts.ty) {
@@ -1273,11 +1277,7 @@ impl Lowerer<'_, '_> {
     /// pin rejects the operator on it, TS2362, and the lowering refuses it
     /// by the operator.)
     fn generic_operand(&mut self, operand: Node) -> Option<crate::prelude::TypeId> {
-        let recorded = self
-            .checker
-            .typed_facts()
-            .expression(operand)
-            .map(|facts| facts.ty)?;
+        let recorded = self.expression_facts(operand).map(|facts| facts.ty)?;
         let parameter = self
             .checker
             .ty(recorded)
@@ -1341,8 +1341,12 @@ impl Lowerer<'_, '_> {
         {
             return Err(stop);
         }
-        if node.question_dot_token(ast).is_some() {
-            return Err(self.refuse_syntax(node, "an optional call"));
+        // An optional call that tests its callee calls the value the
+        // chain holds (`chains`): of a member (`o.m?.()`), the function the
+        // member reads. One whose callee TypeScript types as never nullish
+        // is the plain call.
+        if node.question_dot_token(ast).is_some() && self.is_chain_hole(callee) {
+            return self.lower_value_call(node, callee);
         }
         match callee.kind(ast) {
             SyntaxKind::Identifier => {}
@@ -1386,9 +1390,7 @@ impl Lowerer<'_, '_> {
             return self.lower_named_call(node, callee, symbol);
         }
         let generic = self
-            .checker
-            .typed_facts()
-            .expression(callee)
+            .expression_facts(callee)
             .and_then(|facts| facts.symbol)
             .and_then(|symbol| self.generic_function(symbol));
         if let Some(signature) = generic {
@@ -1404,9 +1406,7 @@ impl Lowerer<'_, '_> {
         // function type is one by the type TypeScript reads it as (an
         // alias's label is the function type it names).
         let held = self
-            .checker
-            .typed_facts()
-            .expression(callee)
+            .expression_facts(callee)
             .and_then(|facts| facts.symbol)
             .and_then(|symbol| match self.bound(symbol) {
                 Some(Binding::Local(ty, _) | Binding::Global(_, ty)) => Some(ty),
@@ -1442,9 +1442,7 @@ impl Lowerer<'_, '_> {
         // is called by its declaration's signature.
         let own = match &binding {
             Binding::Function(_) => self
-                .checker
-                .typed_facts()
-                .expression(callee)
+                .expression_facts(callee)
                 .and_then(|facts| facts.symbol)
                 .and_then(|symbol| self.declared_signature_function(symbol)),
             _ => None,
@@ -1576,6 +1574,13 @@ impl Lowerer<'_, '_> {
         ) {
             return self.refuse_cast_target(written);
         }
+        // A write to a member in an optional chain (`o?.p = 1`, `o?.p++`):
+        // the pin's TS2779 (TS2777 of an update), which JavaScript rejects
+        // as an early error; reached where a suppression directive hides
+        // it (PRF-002, row `suppression-directives`).
+        if crate::ast::is_optional_chain(self.ast, written) {
+            return self.refuse(target, "a write to an optional chain");
+        }
         let construct = super::kind_phrase(skip_parentheses(self.ast, target).kind(self.ast));
         self.refuse(target, &construct)
     }
@@ -1605,7 +1610,7 @@ impl Lowerer<'_, '_> {
         if let Some(retyped) = self.retyped.get(&node).copied() {
             return self.lower_type_at(retyped, node);
         }
-        let Some(facts) = self.checker.typed_facts().expression(node).copied() else {
+        let Some(facts) = self.expression_facts(node) else {
             return Err(self.refuse_kind(node));
         };
         self.lower_type_at(facts.ty, node)
@@ -1614,7 +1619,7 @@ impl Lowerer<'_, '_> {
     /// The value of the numeric literal `node`, from the literal type the
     /// checker gave it.
     fn number_value(&mut self, node: Node) -> Step<f64> {
-        let Some(facts) = self.checker.typed_facts().expression(node).copied() else {
+        let Some(facts) = self.expression_facts(node) else {
             return Err(self.refuse_kind(node));
         };
         match &self.checker.ty(facts.ty).data {

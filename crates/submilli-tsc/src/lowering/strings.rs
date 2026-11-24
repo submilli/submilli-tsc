@@ -40,9 +40,7 @@ enum Part {
 impl Lowerer<'_, '_> {
     /// Whether the checker typed the `+` `node` `string`: a concatenation.
     pub(super) fn is_concatenation(&self, node: Node) -> bool {
-        self.checker
-            .typed_facts()
-            .expression(node)
+        self.expression_facts(node)
             .is_some_and(|facts| facts.ty == self.checker.string_type)
     }
 
@@ -109,7 +107,7 @@ impl Lowerer<'_, '_> {
     /// whose values may be anything.
     fn may_hold_object(&mut self, node: Node) -> bool {
         let node = skip_parentheses(self.ast, node);
-        let Some(facts) = self.checker.typed_facts().expression(node).copied() else {
+        let Some(facts) = self.expression_facts(node) else {
             return false;
         };
         let t = facts.ty;
@@ -132,7 +130,7 @@ impl Lowerer<'_, '_> {
     /// strictly (a nullable, `unknown` or `any` value is none).
     fn is_string_like(&mut self, node: Node) -> bool {
         let node = skip_parentheses(self.ast, node);
-        let Some(facts) = self.checker.typed_facts().expression(node).copied() else {
+        let Some(facts) = self.expression_facts(node) else {
             return false;
         };
         self.checker

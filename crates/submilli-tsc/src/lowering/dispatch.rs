@@ -198,9 +198,7 @@ impl<'l> Lowerer<'l, '_> {
     /// the checker made, each looked at once.
     pub(super) fn receiver_values(&mut self, receiver: Node) -> Option<Vec<(TypeId, Tag)>> {
         let receiver_ty = self
-            .checker
-            .typed_facts()
-            .expression(super::expressions::skip_parentheses(self.ast, receiver))
+            .expression_facts(super::expressions::skip_parentheses(self.ast, receiver))
             .map(|facts| facts.ty)?;
         Some(self.values_of(receiver_ty))
     }
@@ -406,9 +404,7 @@ impl<'l> Lowerer<'l, '_> {
     /// union.
     fn is_union_receiver(&mut self, left: Node) -> bool {
         let Some(ty) = self
-            .checker
-            .typed_facts()
-            .expression(super::expressions::skip_parentheses(self.ast, left))
+            .expression_facts(super::expressions::skip_parentheses(self.ast, left))
             .map(|facts| facts.ty)
         else {
             return false;
@@ -497,12 +493,7 @@ impl<'l> Lowerer<'l, '_> {
     /// constraint, as a type parameter's value's through its bound's.
     pub(super) fn is_primitive_generic_intersection(&mut self, receiver: Node) -> bool {
         let receiver = super::expressions::skip_parentheses(self.ast, receiver);
-        let Some(ty) = self
-            .checker
-            .typed_facts()
-            .expression(receiver)
-            .map(|facts| facts.ty)
-        else {
+        let Some(ty) = self.expression_facts(receiver).map(|facts| facts.ty) else {
             return false;
         };
         self.is_primitive_generic_intersection_type(ty)
@@ -2009,9 +2000,7 @@ impl<'l> Lowerer<'l, '_> {
         // A key that is a name runs after the receiver (`held_key`).
         let key = self.take_held_key(left);
         let checker_ty = self
-            .checker
-            .typed_facts()
-            .expression(super::expressions::skip_parentheses(self.ast, left))
+            .expression_facts(super::expressions::skip_parentheses(self.ast, left))
             .map(|facts| facts.ty);
         // A generic intersection whose values are a primitive's is held as
         // one, viewed through its constraint in its branches (`x.e` of a `T

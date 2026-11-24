@@ -73,12 +73,16 @@ const NAMED: &[(&str, &[&str])] = &[
             "546_narrowing_to_interfaces.ts",
         ],
     ),
-    // (The writes through `!` of INT-023 read a path after a call of
-    // `check`, which writes nothing the path holds: it runs as
-    // JavaScript.)
+    // (The writes through `!` of INT-023, and the optional chains of
+    // fields of INT-062 (a chain's test narrows its path), read a path
+    // after a call of `check`, which writes nothing the path holds: they
+    // run as JavaScript.)
     (
         "path-narrowing-across-calls",
-        &["547_non_null_write_targets.ts"],
+        &[
+            "547_non_null_write_targets.ts",
+            "554_optional_chain_fields.ts",
+        ],
     ),
     ("array-invariance", &["121_generic_operators.ts"]),
     // (Each assertion of these tells the truth: they run as JavaScript.)

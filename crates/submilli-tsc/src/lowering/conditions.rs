@@ -250,11 +250,7 @@ impl Lowerer<'_, '_> {
         {
             return None;
         }
-        let left_ty = self
-            .checker
-            .typed_facts()
-            .expression(left)
-            .map(|facts| facts.ty)?;
+        let left_ty = self.expression_facts(left).map(|facts| facts.ty)?;
         (!self.checker.has_type_facts(left_ty, may_take_right)).then_some(left)
     }
 
@@ -270,9 +266,7 @@ impl Lowerer<'_, '_> {
             node.kind(self.ast),
             SyntaxKind::ElementAccessExpression | SyntaxKind::PropertyAccessExpression
         ) && self
-            .checker
-            .typed_facts()
-            .expression(node)
+            .expression_facts(node)
             .is_some_and(|facts| facts.symbol.is_none())
     }
 

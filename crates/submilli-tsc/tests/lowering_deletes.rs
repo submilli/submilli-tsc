@@ -4,7 +4,7 @@
 //! it is, of the type `boolean`, where the property the checker resolved is
 //! declared optional; anything else TypeScript accepts is refused until
 //! PRF-001 rejects it (row `delete`), and a `delete` in an optional chain
-//! is INT-062's. The parity crate runs such trees through upstream's back
+//! is `true` where a `?.` finds no value (INT-062). The parity crate runs such trees through upstream's back
 //! end (`submilli-tsc-contract-parity/tests/lowering/389_*.ts` and on);
 //! these tests hold the tree's form.
 
@@ -409,16 +409,39 @@ fn a_delete_by_a_held_key_of_a_placeholder_is_the_placeholder() {
 }
 
 #[test]
-fn a_delete_in_an_optional_chain_is_refused_with_every_optional_chain() {
+fn a_delete_in_an_optional_chain_is_true_where_the_chain_finds_no_value() {
+    // INT-062: the chain's held value, tested; `true` where it is nullish,
+    // and the `DeleteField` of the held value viewed as present otherwise
+    // (the run is parity `562`).
     for statement in ["delete o?.a", "delete o?.b.a", "delete o?.[\"a\"]"] {
         let source = format!(
-            "function f(o: {{ a?: number; b: {{ a?: number }} }} | undefined): void {{\n  {statement};\n}}\n"
+            "function f(o: {{ a?: number; b: {{ a?: number }} }} | undefined): boolean {{\n  return {statement};\n}}\n"
         );
-        let operand = statement.trim_start_matches("delete ");
-        assert_eq!(
-            located(&source),
-            [(operand.to_string(), not_lowered("an optional chain"))],
-            "{source}"
+        let typed_ast = lowered(&source);
+        let ternary = ids(&typed_ast)
+            .into_iter()
+            .find_map(|id| match &expr(&typed_ast, id).kind {
+                TypedExprKind::Ternary { then_, else_, .. } => Some((*then_, *else_)),
+                _ => None,
+            })
+            .unwrap();
+        assert!(matches!(
+            expr(&typed_ast, ternary.0).kind,
+            TypedExprKind::Boolean(true)
+        ));
+        let TypedExprKind::DeleteField { receiver, name } = &expr(&typed_ast, ternary.1).kind
+        else {
+            panic!("{source}: {:?}", expr(&typed_ast, ternary.1));
+        };
+        assert_eq!(name.name, "a");
+        assert_eq!(expr(&typed_ast, ternary.1).ty, Type::Boolean);
+        // The receiver reads the held value: through the view, or the
+        // field `b` of it.
+        let receiver = &expr(&typed_ast, *receiver).kind;
+        assert!(
+            matches!(receiver, TypedExprKind::Narrowed { .. })
+                || matches!(receiver, TypedExprKind::FieldAccess { name, .. } if name.name == "b"),
+            "{source}: {receiver:?}"
         );
     }
 }
@@ -478,12 +501,15 @@ fn a_delete_under_an_erroneous_expression_is_searched() {
     // A placeholder's walk (an argument the call rejects, which covers the
     // `delete`'s own refusals) searches the receiver of a `delete` under
     // it as a value, and takes the `delete` itself.
-    let source = "function g(n: number): number { return n; }\nfunction h(n: number | undefined): { a?: number } { return {}; }\nfunction f(xs: number[]): number {\n  return g(delete h(xs?.[0]).a);\n}\n";
+    let source = "function g(n: number): number { return n; }\nfunction h(n: number | undefined): { a?: number } { return {}; }\nfunction f(xs: number[]): number {\n  return g(delete h(({ get v() { return xs[0]; } }).v).a);\n}\n";
     let found = located(source);
     assert_eq!(found.len(), 2, "{found:#?}");
     assert_eq!(
         found[1],
-        ("xs?.[0]".to_string(), not_lowered("an optional chain"))
+        (
+            "get v() { return xs[0]; }".to_string(),
+            not_lowered("a `GetAccessor`")
+        )
     );
 }
 

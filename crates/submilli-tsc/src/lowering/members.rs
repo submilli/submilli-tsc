@@ -14,10 +14,8 @@
 //!   `Stat`): a `FieldAccess`, as the interface has no getter.
 //!
 //! A property read through a type parameter's bound reads the value as
-//! its bound (`calls`, `lower_receiver`); with `?.` it is an
-//! `OptionalChain` whose first part is the view through the bound
-//! (`TypedChainPart::Constraint`), or, for a constant, the plain read,
-//! which it equals (a bound holds no `null` or `undefined`).
+//! its bound (`calls`, `lower_receiver`); with `?.` it is a step of an
+//! optional chain (`chains`).
 //!
 //! A read has the type the checker gives the member it reads (the
 //! declaration's, at the receiver's type arguments). A read of a value
@@ -25,7 +23,7 @@
 //! narrowed read of a script's binding is (`narrowing`, INT-006), and so
 //! is a narrowed property (INT-030).
 
-use submilli_front_end::typed_ast::{TypedChainPart, TypedExprKind};
+use submilli_front_end::typed_ast::TypedExprKind;
 use submilli_front_end::{
     Dispatch, ExprId, Ident, MemberKey, Type, TypeKind, TypeSymbol, ValueKind, ValueSymbol, mangle,
 };
@@ -102,11 +100,7 @@ impl<'l> Lowerer<'l, '_> {
         value: &'l ValueSymbol,
         declared: &'l Type,
     ) -> Step<(TypedExprKind, Type)> {
-        let recorded = self
-            .checker
-            .typed_facts()
-            .expression(node)
-            .map(|facts| facts.ty);
+        let recorded = self.expression_facts(node).map(|facts| facts.ty);
         let checked = self.checker.get_type_of_symbol(symbol);
         let narrowed = recorded.filter(|recorded| *recorded != checked);
         let ty = match narrowed {
@@ -171,11 +165,7 @@ impl<'l> Lowerer<'l, '_> {
     /// member of a namespace or of a package's binding is a value or a
     /// function, which no interface declares: the lookup finds none.)
     pub(super) fn names_interface_method(&mut self, node: Node) -> bool {
-        let member = self
-            .checker
-            .typed_facts()
-            .expression(node)
-            .and_then(|facts| facts.symbol);
+        let member = self.expression_facts(node).and_then(|facts| facts.symbol);
         let Some(member) = member else {
             return false;
         };
@@ -193,11 +183,7 @@ impl<'l> Lowerer<'l, '_> {
         let ast = self.ast;
         let name = node.name(ast);
         let left = node.expression(ast);
-        let member = self
-            .checker
-            .typed_facts()
-            .expression(node)
-            .and_then(|facts| facts.symbol);
+        let member = self.expression_facts(node).and_then(|facts| facts.symbol);
         // A read through an index signature has no member. (The name's kind
         // is a defence: a private name is a class's, which the lowering
         // refuses at its declaration.)
@@ -212,9 +198,6 @@ impl<'l> Lowerer<'l, '_> {
             // A key an index signature reads by name (INT-019).
             return self.lower_field_read(node);
         };
-        if node.question_dot_token(ast).is_some() {
-            return self.lower_constraint_chain(node, member);
-        }
         if self
             .checker
             .sym(member)
@@ -517,11 +500,7 @@ impl<'l> Lowerer<'l, '_> {
         receiver: Node,
         member: SymbolId,
     ) -> Option<InterfaceMember<'l>> {
-        let receiver_ty = self
-            .checker
-            .typed_facts()
-            .expression(receiver)
-            .map(|facts| facts.ty)?;
+        let receiver_ty = self.expression_facts(receiver).map(|facts| facts.ty)?;
         let apparent = self.checker.get_apparent_type_exported(receiver_ty);
         let owner = self.interface_entry_of(apparent)?;
         let name = text_of(self.ast.names.text(&self.checker.sym(member).name));
@@ -561,12 +540,7 @@ impl<'l> Lowerer<'l, '_> {
         member: SymbolId,
     ) -> Option<NotOneInterface> {
         // A defence: the check records the type of every receiver.
-        let Some(receiver_ty) = self
-            .checker
-            .typed_facts()
-            .expression(receiver)
-            .map(|facts| facts.ty)
-        else {
+        let Some(receiver_ty) = self.expression_facts(receiver).map(|facts| facts.ty) else {
             return Some(NotOneInterface::ObjectType);
         };
         let apparent = self.checker.get_apparent_type_exported(receiver_ty);
@@ -739,12 +713,7 @@ impl<'l> Lowerer<'l, '_> {
             return false;
         }
         let receiver = super::expressions::skip_parentheses(self.ast, node.expression(self.ast));
-        let Some(receiver_ty) = self
-            .checker
-            .typed_facts()
-            .expression(receiver)
-            .map(|facts| facts.ty)
-        else {
+        let Some(receiver_ty) = self.expression_facts(receiver).map(|facts| facts.ty) else {
             return false;
         };
         let TypeData::Intersection(intersection) = &self.checker.ty(receiver_ty).data else {
@@ -765,12 +734,7 @@ impl<'l> Lowerer<'l, '_> {
         if primitives.is_empty() {
             return false;
         }
-        let Some(member) = self
-            .checker
-            .typed_facts()
-            .expression(node)
-            .and_then(|facts| facts.symbol)
-        else {
+        let Some(member) = self.expression_facts(node).and_then(|facts| facts.symbol) else {
             return true;
         };
         let name = text_of(self.ast.names.text(&self.checker.sym(member).name));
@@ -786,135 +750,6 @@ impl<'l> Lowerer<'l, '_> {
     fn refuse_member(&mut self, node: Node, what: &str) -> super::script::Stop {
         let construct = format!("{what} `{}`", self.source_text(node));
         self.refuse(node, &construct)
-    }
-
-    /// `x?.p`, where `x` has the type of a type parameter and `p` is a
-    /// property of an interface of the global scope that the parameter's
-    /// bound has: an optional chain of the value, the view through the
-    /// bound (`Constraint`), and the property read (of the interface's
-    /// getter, or of the field of an interface dispatched through a
-    /// vtable), which never short-circuits, as the bound holds no `null`
-    /// or `undefined` (a bound that does is a union, outside the subset).
-    /// A property of an interface of static dispatch is a constant, which
-    /// no part of a chain reads (the contract's `InterfaceProperty` part
-    /// names a getter): it is the plain read `x.p`, which the chain
-    /// equals for the same reason. Any other `?.` is INT-062's.
-    fn lower_constraint_chain(
-        &mut self,
-        node: Node,
-        member: SymbolId,
-    ) -> Step<(TypedExprKind, Type)> {
-        let ast = self.ast;
-        let left = super::expressions::skip_parentheses(ast, node.expression(ast));
-        let parameter = self
-            .checker
-            .typed_facts()
-            .expression(left)
-            .map(|facts| facts.ty)
-            .filter(|ty| {
-                self.checker
-                    .ty(*ty)
-                    .flags
-                    .intersects(TypeFlags::TYPE_PARAMETER)
-            });
-        // Only a chain through a bound is lowered.
-        if parameter.is_none() {
-            return Err(self.refuse(node, "an optional chain"));
-        }
-        // A member of a bound that is a union or an object type is decided
-        // by the value, as any receiver's: inside a chain, INT-062's.
-        if self.member_not_of_one_interface(left, member).is_some() {
-            return Err(self.refuse(node, "an optional chain"));
-        }
-        let property = match self.interface_member(member) {
-            Some(InterfaceMember {
-                owner,
-                kind: MemberKind::Property(_),
-            }) => Some(owner),
-            _ => None,
-        };
-        let (Some(parameter), Some(owner)) = (parameter, property) else {
-            return Err(self.refuse(node, "an optional chain"));
-        };
-        let read = PropertyRead::of(owner);
-        if read == Some(PropertyRead::Constant) {
-            return self.lower_interface_property(node, owner);
-        }
-        let (base, base_ty) = self.lower_expression(left)?;
-        // The contract counts each part of a chain as a level of the
-        // tree below the one before it (`tree_height`'s `chain_parts`):
-        // the chain's two parts are two levels below it, the deeper below
-        // the base's, so the height the lowering bounds is the height the
-        // contract defines.
-        self.enter(node)?;
-        let deeper = self.enter(node);
-        if deeper.is_ok() {
-            self.leave();
-        }
-        self.leave();
-        deeper?;
-        let refined = self.refined_by_bound(left, parameter, base_ty)?;
-        let result_ty = self.declared_read_type(node, member)?;
-        let name = self.ident(node.name(ast))?;
-        let span = name.span;
-        let read = match read {
-            Some(PropertyRead::Getter) => {
-                self.externals
-                    .properties
-                    .insert((owner.mangled_name.clone(), name.name.clone()));
-                TypedChainPart::InterfaceProperty {
-                    iface: owner.mangled_name.clone(),
-                    name,
-                    optional: false,
-                    result_ty: result_ty.clone(),
-                    span,
-                }
-            }
-            Some(PropertyRead::Field) => {
-                self.externals.fields.insert(name.name.clone());
-                TypedChainPart::Field {
-                    name,
-                    optional: false,
-                    result_ty: result_ty.clone(),
-                    span,
-                }
-            }
-            // A defence: a constant is the plain read above, and a
-            // member's owner is an interface (`declared`).
-            Some(PropertyRead::Constant) | None => return Err(self.refuse_kind(node)),
-        };
-        let parts = vec![
-            TypedChainPart::Constraint {
-                result_ty: refined,
-                span,
-            },
-            read,
-        ];
-        Ok((TypedExprKind::OptionalChain { base, parts }, result_ty))
-    }
-
-    /// The type of the read `node` of the property `symbol` in an optional
-    /// chain, which the checker recorded. A read the checker typed
-    /// otherwise than the symbol is narrowed: the narrowing of an optional
-    /// chain comes with the chains (INT-062).
-    fn declared_read_type(&mut self, node: Node, symbol: SymbolId) -> Step<Type> {
-        let recorded = self
-            .checker
-            .typed_facts()
-            .expression(node)
-            .map(|facts| facts.ty);
-        let declared = self.checker.get_type_of_symbol(symbol);
-        if recorded == Some(declared) {
-            return self.recorded_type(node);
-        }
-        let text = self.source_text(node);
-        // The checker's own text of the two types, which it shortens.
-        let note = format!(
-            "the type checker narrows `{text}` to `{}` here; it is declared `{}`",
-            self.recorded_text(node),
-            self.type_text(declared)
-        );
-        Err(self.refuse_with_note(node, &format!("the narrowing of `{text}`"), note))
     }
 
     /// The type of the value at `node` that a declaration types as

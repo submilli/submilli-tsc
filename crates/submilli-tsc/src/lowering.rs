@@ -88,6 +88,7 @@ mod assignments;
 mod callees;
 mod calls;
 mod casts;
+mod chains;
 mod closures;
 mod conditions;
 mod covering;

@@ -377,9 +377,7 @@ impl<'l> Lowerer<'l, '_> {
             }
             SyntaxKind::Identifier => self.is_undefined(label),
             SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => self
-                .checker
-                .typed_facts()
-                .expression(label)
+                .expression_facts(label)
                 .and_then(|facts| facts.symbol)
                 .is_some_and(|symbol| {
                     self.checker
@@ -904,9 +902,7 @@ impl Lowerer<'_, '_> {
             return false;
         }
         let Some(symbol) = self
-            .checker
-            .typed_facts()
-            .expression(discriminant)
+            .expression_facts(discriminant)
             .and_then(|facts| facts.symbol)
         else {
             return false;

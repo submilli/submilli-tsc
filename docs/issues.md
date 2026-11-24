@@ -5400,3 +5400,125 @@ INT-030.
   namespace's function, lowers).
 - Owner: INT-054 (a method read as a value and its receiver), stepping
   the callee through `casts::transparent_operand`.
+
+## I-310 — An optional method of a script's interface is a required one in the tree
+
+- Program (found by INT-062's probes, 2026-11-24, through upstream's back
+  end at `15a099b1`): `interface O { p: number; om?(): string }
+  function main(): number { const o: O = { p: 2 }; const x = ((v: O): O
+  => v)(o) as O | undefined; return x === undefined ? 0 : x.p; }`.
+- JavaScript `2`; TypeScript accepts it (`om` is optional).
+- Ours: the interface's `om` is a `TypedInterfaceMember::Method`, which
+  has no `optional` (the contract's shape: upstream's own front end
+  drops it there too, keeping it only in its `MethodSig`), so the back
+  end's run-time test of `O` requires it: where a value of `O` is tested
+  (a value the runtime-values pass widened, then cast), the run throws
+  `TypeError: type mismatch: expected O | undefined, got object at
+  $["om"] (expected () => string, got undefined)`. An optional property
+  of a function type (`om?: () => string`) runs as JavaScript.
+- A plain cast reaches it (above). An optional chain did too, on a value
+  the back end widened (`m.get("a")?.p`, `xs.find(…)?.p`, an argument of
+  an array's element: the chain's view was a `Cast`, which the back end
+  tests against `O` where the value was widened; found by INT-062's
+  behavior review, round 2): the chain's view is a `Narrowed` read since
+  D-405, as the plain `x === undefined ? undefined : x.p` is, and runs
+  (parity `566`).
+- Owner: INT-024 (the methods of classes and interfaces, and the run-time
+  test of a value's interface): lower an optional method as an optional
+  property of its function type where every route reads it so, or
+  propose `optional` on `TypedInterfaceMember::Method` (a `Proposed`
+  contract row); until then the tree keeps the method required.
+
+## I-311 — `?.` of a read TypeScript types as present, which may find no value, is the plain access
+
+- Programs (found by INT-062's design and its behavior review, round 1,
+  2026-11-24): `function f(r: Record<string, { x: number }>, k: string):
+  number | undefined { return r[k]?.x; }` called with a key `r` lacks; and
+  the commoner array and tuple forms, `function g(xs: { x: number }[]):
+  number | undefined { return xs[3]?.x; }` of `[{ x: 1 }]` (the back end:
+  `MissingValueError: index 3 is out of range for xs (length 1); …`).
+- JavaScript `undefined`; TypeScript accepts it and types `r[k]` as `{ x:
+  number }` (no `noUncheckedIndexedAccess`), so the `?.` tests nothing
+  in its eyes.
+- Ours: a `?.` of a value TypeScript types as never nullish is the plain
+  access (D-403), and the back end throws `MissingValueError` at the read
+  of the missing key. Row `missing-value` (INT-010) names "the base of
+  `?.`" among the checks a maybe-missing read reaches, which takes its
+  missing path: the read is held at `T | undefined` and tested.
+- Owner: INT-010, which lowers the missing reads and their side tables:
+  a `?.` whose value is a read that may find no value tests it as a
+  testing `?.` does.
+
+## I-312 — A member read through a generic intersection `T & {}` fails internally
+
+- Program (found by INT-062's behavior review, round 1, 2026-11-24; the
+  base has it): `interface X { a: number } function g<T extends X>(x: T &
+  {}): number { return x.a; }`.
+- TypeScript: accepted (`x.a` is `number`).
+- Ours: an internal failure, "the typed AST is invalid: a field read names
+  no property of its receiver's type" (the read's receiver is the
+  intersection's view, whose object part `{}` declares no `a`). A chain
+  reaches it only where the author writes `(T & {}) | undefined`; the
+  chain's own view of `T | undefined` (`T & {}` of an unbounded `T`) is
+  read through `T`'s members (parity `565`).
+- A method the value decides, of the same receiver, fails too (INT-062's
+  behavior review, round 2): `function f<T>(v: T & {}): string { return
+  v.toString(); }` with `f(1)`, and the same after a narrowing, `function
+  f<T>(v: T) { if (v !== undefined && v !== null) { return v.toString(); }
+  return undefined; }`: "a cast that is no view of a held receiver"
+  (JavaScript `"1"`); a chain reaches it only through `(T & {}) |
+  undefined` (`x?.toString()`).
+- Owner: INT-047 (generic values), with I-258 and I-217 of the same
+  family (I-258 records methods only).
+
+## I-313 — `o.m?.()` calls the member's function without its receiver
+
+- Program (found by INT-062's behavior review, round 1, 2026-11-24): `o.m?.()`
+  of an optional method or field function, held and called as a value
+  (`CallClosure`), where JavaScript passes `o` as `this`.
+- Not observable today: no function the lowering builds reads `this` (O-60
+  refuses it outside a class, and classes wait for INT-024), and the
+  prelude declares no optional method.
+- Owner: INT-024: once a class method can be an object's optional method,
+  the held call passes the receiver (a `MethodCall` on the held receiver,
+  or the closure's receiver), as `o.m()` does.
+
+## I-314 — A missing key read through `T[K]` throws where JavaScript gives `undefined`
+
+- Program (found by INT-062's rust review, round 3, 2026-11-24, with and
+  without a chain; the base has it): `function h<T>(o: Partial<T>, k:
+  keyof T): string | undefined { const v = o[k]; return v === undefined ||
+  v === null ? undefined : String(v); }` with `h<{ a: number }>({}, "a")`
+  (and `o[k]?.toString()` alike).
+- JavaScript `undefined`; TypeScript types `o[k]` as `T[keyof T] |
+  undefined`.
+- Ours: the back end throws `MissingValueError: key "a" is missing from
+  `o``: the lowering lists no generic read whose missing key reads
+  `undefined` (the contract's `missing_reads_undefined`, row
+  `missing-value`).
+- Owner: INT-010, which lowers the missing reads and their side tables.
+
+## I-315 — A method of a value of `Parameters<F>` gives a module that does not load
+
+- Program (found by INT-062's round-4 sweep, 2026-11-24, with and
+  without a chain; the base has it): `function f<F extends (a: number)
+  => unknown>(x: Parameters<F> | undefined): string | undefined { return
+  x === undefined ? undefined : x.toString(); }` with `f<(a: number) =>
+  number>([3])`.
+- JavaScript `"3"`; TypeScript accepts it.
+- Ours: the back end's module does not load (`type mismatch: expected
+  (ref $type), found (ref null $type)`); the same with `x?.toString()`.
+  Not decided whose (the lowering of a generic tuple `Parameters<F>`, or
+  the back end's): the owner decides and records it as D-190 says.
+- Owner: INT-047 (generic values).
+
+## I-316 — A member of a value of `Exclude<T, null>` is refused by a kind's name
+
+- Program (found by INT-062's rust review, round 4, 2026-11-24; the base
+  has it, with no chain): `function f<T extends { a: number } | null>(x:
+  Exclude<T, null>): number { return x.a; }`.
+- TypeScript: accepted.
+- Ours: STC0025 "a `PropertyAccessExpression`" (a defence's phrase); the
+  same in a chain, `x?.a` of `Exclude<T, null> | undefined`.
+- Owner: INT-047 (generic values: a member through a conditional type's
+  constraint).

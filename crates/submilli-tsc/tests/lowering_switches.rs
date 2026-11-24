@@ -691,8 +691,8 @@ fn each_refused_part_of_a_switch_is_its_own_error() {
     // in a body: each its own error, the others' parts still lowered (the
     // `switch` a placeholder), in each form.
     for statement in [
-        "switch ([\"a\"]?.[0]) { case \"a\": break; }",
-        "switch (k) { case ([\"a\"]?.[0]).length: break; case 2: class L2 {} }",
+        "switch (({ get v() { return \"a\"; } }).v) { case \"a\": break; }",
+        "switch (k) { case (({ get v() { return \"a\"; } }).v).length: break; case 2: class L2 {} }",
         "switch (k) { case 1: class L3 {} case 2: class L4 {} break; default: }",
         "switch (k) { case k: class L5 {} }",
         // (A refused discriminant is the one root of its expression
@@ -712,11 +712,14 @@ fn each_refused_part_of_a_switch_is_its_own_error() {
             "{statement}\n{found:#?}"
         );
     }
-    let source = "function f(k: number): number {\n  switch (k) { case ([\"a\"]?.[0]).length: break; case 2: class L2 {} }\n  return 0;\n}\nfunction main(): number { return f(1); }\n";
+    let source = "function f(k: number): number {\n  switch (k) { case (({ get v() { return \"a\"; } }).v).length: break; case 2: class L2 {} }\n  return 0;\n}\nfunction main(): number { return f(1); }\n";
     assert_eq!(
         located(source),
         [
-            ("[\"a\"]?.[0]".to_string(), not_lowered("an optional chain")),
+            (
+                "get v() { return \"a\"; }".to_string(),
+                not_lowered("a `GetAccessor`")
+            ),
             (
                 "class L2 {}".to_string(),
                 not_lowered("a `ClassDeclaration`")

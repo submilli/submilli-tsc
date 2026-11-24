@@ -951,7 +951,8 @@ fn an_optional_method_under_a_non_null_assertion_is_called_as_the_method() {
             )
     )));
     // A plain call of an optional method is the pin's error alone
-    // (TS2722), and one through `?.` an optional call (INT-062).
+    // (TS2722); one through `?.` calls the method the value holds where
+    // it holds one (INT-062).
     assert_eq!(
         messages(
             "interface Shape {\n  area?(): number;\n}\nfunction f(s: Shape): number {\n  return s.area();\n}\n"
@@ -962,7 +963,7 @@ fn an_optional_method_under_a_non_null_assertion_is_called_as_the_method() {
         messages(
             "interface Shape {\n  area?(): number;\n}\nfunction f(s: Shape): number {\n  return s.area?.() ?? 0;\n}\n"
         ),
-        [not_lowered("an optional call")]
+        [] as [String; 0]
     );
     // A method under `!` whose receiver's values decide it is the
     // dispatch the same call without `!` is: each value has its method
@@ -1008,9 +1009,9 @@ fn a_type_the_subset_lacks_is_refused_once_where_the_call_or_the_predicate_has_i
         // An argument's refusal is the call's only one: no type argument
         // is read after it.
         (
-            "import * as session from \"submilli:session\";\nfunction main(v: { k: string } | undefined): number {\n  const s = session.get<symbol>(v?.k ?? \"k\");\n  return 0;\n}\n",
-            "v?.k",
-            "an optional chain",
+            "import * as session from \"submilli:session\";\nfunction main(): number {\n  const s = session.get<symbol>(({ get v() { return \"k\"; } }).v);\n  return 0;\n}\n",
+            "get v() { return \"k\"; }",
+            "a `GetAccessor`",
         ),
         // A method that passes no type argument: the call's type.
         (

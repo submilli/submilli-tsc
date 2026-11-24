@@ -19,8 +19,8 @@
 //! (`narrowing`, INT-030). A field of a type a primitive is a value of,
 //! and a member of a union or of an intersection, is decided by the value
 //! (`dispatch`). A compound assignment, an update or an assignment used
-//! as a value of a field or an element is INT-034's (D-273); an optional
-//! chain INT-062's.
+//! as a value of a field or an element is INT-034's (D-273); an element
+//! read in an optional chain is a step of the chain (`chains`, INT-062).
 
 use submilli_front_end::typed_ast::{Intrinsic, TypedExprKind, TypedStmtKind};
 use submilli_front_end::{ExprId, Ident, MemberKey, Type, ValueKind, mangle};
@@ -158,7 +158,7 @@ impl Lowerer<'_, '_> {
     /// the key for writing (`AccessFlags.WRITING`), as `access_narrowing`
     /// takes the read's.
     pub(super) fn written_type(&mut self, node: Node) -> Step<Type> {
-        let Some(facts) = self.checker.typed_facts().expression(node).copied() else {
+        let Some(facts) = self.expression_facts(node) else {
             return Err(self.refuse_kind(node));
         };
         if !facts.narrowed_inside {
@@ -171,9 +171,7 @@ impl Lowerer<'_, '_> {
         let ast = self.ast;
         let recorded = |lowerer: &Self, of: Node| {
             lowerer
-                .checker
-                .typed_facts()
-                .expression(super::expressions::skip_parentheses(ast, of))
+                .expression_facts(super::expressions::skip_parentheses(ast, of))
                 .map(|facts| facts.ty)
         };
         let (Some(object), Some(key)) = (
@@ -191,12 +189,7 @@ impl Lowerer<'_, '_> {
     /// of a tuple no interface declares that a property access names (its
     /// elements' are numeric names, which only an element access writes).
     pub(super) fn is_tuple_length(&mut self, receiver: Node) -> bool {
-        let Some(receiver_ty) = self
-            .checker
-            .typed_facts()
-            .expression(receiver)
-            .map(|facts| facts.ty)
-        else {
+        let Some(receiver_ty) = self.expression_facts(receiver).map(|facts| facts.ty) else {
             return false;
         };
         self.checker.is_tuple_type_exported(receiver_ty)
@@ -228,9 +221,6 @@ impl Lowerer<'_, '_> {
     /// The element access `node` (`a[i]`); where the flow walk narrowed
     /// it, the `Narrowed` around it (`narrowing`).
     pub(super) fn lower_element_access(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
-        if node.question_dot_token(self.ast).is_some() {
-            return Err(self.refuse_syntax(node, "an optional chain"));
-        }
         self.lower_narrowable_access(node, |lowerer, ty| lowerer.element_read(node, ty))
     }
 
@@ -241,9 +231,7 @@ impl Lowerer<'_, '_> {
         // A member of an enum named by a literal key (`E["a-b"]`), which
         // has no effect.
         let member = self
-            .checker
-            .typed_facts()
-            .expression(node)
+            .expression_facts(node)
             .and_then(|facts| facts.symbol)
             .filter(|member| {
                 self.names_property(node.argument_expression(ast))
@@ -262,11 +250,7 @@ impl Lowerer<'_, '_> {
             };
             return self.lower_enum_member(node, member, variant);
         }
-        let property = self
-            .checker
-            .typed_facts()
-            .expression(node)
-            .and_then(|facts| facts.symbol);
+        let property = self.expression_facts(node).and_then(|facts| facts.symbol);
         // An element at an array index of a generic intersection's value
         // whose bound reads no element by index (`x[0]` of a `T & { f?:
         // number }`, `T extends [number, string]`: its tuple part is no
@@ -479,11 +463,7 @@ impl Lowerer<'_, '_> {
         if !self.is_key_of_one_literal(key) {
             return Ok(None);
         }
-        let property = self
-            .checker
-            .typed_facts()
-            .expression(node)
-            .and_then(|facts| facts.symbol);
+        let property = self.expression_facts(node).and_then(|facts| facts.symbol);
         let Some(property) = property else {
             return Ok(None);
         };
@@ -503,15 +483,12 @@ impl Lowerer<'_, '_> {
     /// left is a key whose evaluation is an effect, a constant, an enum's
     /// member, a call).
     pub(super) fn is_key_of_one_literal(&self, key: Node) -> bool {
-        self.checker
-            .typed_facts()
-            .expression(key)
-            .is_some_and(|facts| {
-                self.checker.ty(facts.ty).flags.intersects(
-                    crate::prelude::TypeFlags::STRING_LITERAL
-                        | crate::prelude::TypeFlags::NUMBER_LITERAL,
-                )
-            })
+        self.expression_facts(key).is_some_and(|facts| {
+            self.checker.ty(facts.ty).flags.intersects(
+                crate::prelude::TypeFlags::STRING_LITERAL
+                    | crate::prelude::TypeFlags::NUMBER_LITERAL,
+            )
+        })
     }
 
     /// The refusal of the read `node` of a field that a primitive the
@@ -521,11 +498,8 @@ impl Lowerer<'_, '_> {
     /// union form, the member of an object type.
     pub(super) fn refuse_unread_field(&mut self, node: Node) -> super::script::Stop {
         let receiver = super::expressions::skip_parentheses(self.ast, node.expression(self.ast));
-        let branded = self
-            .checker
-            .typed_facts()
-            .expression(receiver)
-            .is_some_and(|facts| match &self.checker.ty(facts.ty).data {
+        let branded = self.expression_facts(receiver).is_some_and(|facts| {
+            match &self.checker.ty(facts.ty).data {
                 crate::prelude::TypeData::Intersection(intersection) => intersection
                     .union_or_intersection
                     .types
@@ -537,14 +511,13 @@ impl Lowerer<'_, '_> {
                             .intersects(crate::prelude::TypeFlags::PRIMITIVE)
                     }),
                 _ => false,
-            });
+            }
+        });
         // A type parameter or a generic intersection whose values are a
         // branded primitive's (`T extends string & { __brand: "id" }`).
         let branded = branded
             || self
-                .checker
-                .typed_facts()
-                .expression(receiver)
+                .expression_facts(receiver)
                 .map(|facts| facts.ty)
                 .is_some_and(|ty| {
                     !self
@@ -561,16 +534,12 @@ impl Lowerer<'_, '_> {
             );
             return self.refuse(node, &construct);
         }
-        let intersection = self
-            .checker
-            .typed_facts()
-            .expression(receiver)
-            .is_some_and(|facts| {
-                matches!(
-                    self.checker.ty(facts.ty).data,
-                    crate::prelude::TypeData::Intersection(_)
-                )
-            });
+        let intersection = self.expression_facts(receiver).is_some_and(|facts| {
+            matches!(
+                self.checker.ty(facts.ty).data,
+                crate::prelude::TypeData::Intersection(_)
+            )
+        });
         let why = if intersection {
             NotOneInterface::Intersection
         } else {
@@ -634,9 +603,7 @@ impl Lowerer<'_, '_> {
         let ast = self.ast;
         let key = node.argument_expression(ast);
         let property = self
-            .checker
-            .typed_facts()
-            .expression(node)
+            .expression_facts(node)
             .and_then(|facts| facts.symbol)
             .filter(|_| self.names_property(key));
         let Some(property) = property else {
@@ -675,11 +642,7 @@ impl Lowerer<'_, '_> {
         }
         let ast = self.ast;
         let key = node.argument_expression(ast);
-        let member = self
-            .checker
-            .typed_facts()
-            .expression(node)
-            .and_then(|facts| facts.symbol);
+        let member = self.expression_facts(node).and_then(|facts| facts.symbol);
         let literal = self.names_property(key);
         // A defence: `names_member_by_name` takes a receiver of no
         // indexing.
@@ -729,11 +692,7 @@ impl Lowerer<'_, '_> {
         {
             return Ok(true);
         }
-        let member = self
-            .checker
-            .typed_facts()
-            .expression(node)
-            .and_then(|facts| facts.symbol);
+        let member = self.expression_facts(node).and_then(|facts| facts.symbol);
         match (indexing, member) {
             (Indexing::ByName, Some(member)) => {
                 let name =
@@ -768,9 +727,7 @@ impl Lowerer<'_, '_> {
     fn lower_element_receiver(&mut self, node: Node, left: Node) -> Step<ElementReceiver> {
         let written = super::expressions::skip_parentheses(self.ast, left);
         let parameter = self
-            .checker
-            .typed_facts()
-            .expression(written)
+            .expression_facts(written)
             .map(|facts| facts.ty)
             .filter(|ty| {
                 self.checker
@@ -957,11 +914,7 @@ impl Lowerer<'_, '_> {
     /// one.
     fn lower_written_store(&mut self, node: Node) -> Step<Written> {
         let ast = self.ast;
-        let member = self
-            .checker
-            .typed_facts()
-            .expression(node)
-            .and_then(|facts| facts.symbol);
+        let member = self.expression_facts(node).and_then(|facts| facts.symbol);
         match node.kind(ast) {
             SyntaxKind::PropertyAccessExpression => {
                 let (receiver, receiver_ty) = self.lower_receiver(node.expression(ast))?;
@@ -1079,9 +1032,7 @@ impl Lowerer<'_, '_> {
     /// intersection (`dispatch::generic_constraint`).
     fn is_generic_intersection_receiver(&mut self, left: Node) -> bool {
         let left = super::expressions::skip_parentheses(self.ast, left);
-        self.checker
-            .typed_facts()
-            .expression(left)
+        self.expression_facts(left)
             .map(|facts| facts.ty)
             .is_some_and(|ty| self.is_generic_intersection(ty))
     }
@@ -1224,12 +1175,7 @@ impl Lowerer<'_, '_> {
     /// it).
     fn has_index_signature(&mut self, receiver: Node) -> bool {
         let receiver = super::expressions::skip_parentheses(self.ast, receiver);
-        let Some(ty) = self
-            .checker
-            .typed_facts()
-            .expression(receiver)
-            .map(|facts| facts.ty)
-        else {
+        let Some(ty) = self.expression_facts(receiver).map(|facts| facts.ty) else {
             return false;
         };
         let apparent = self.checker.get_apparent_type_exported(ty);

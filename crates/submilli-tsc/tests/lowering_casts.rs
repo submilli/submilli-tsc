@@ -716,14 +716,17 @@ fn casts_and_assertions_in_a_program_with_errors_add_no_error_of_the_lowerings()
     assert_eq!(found.len(), 6, "{found:#?}");
     // A covered statement's casts are searched: a refusal inside one is
     // reported beside the error.
-    let source = "function f(u: unknown): number {\n  const a: string = (u as number) + ([1]?.[0] satisfies number);\n  return 0;\n}\nfunction main(): number { return 0; }\n";
+    let source = "function f(u: unknown): number {\n  const a: string = (u as number) + (({ get v() { return 1; } }).v satisfies number);\n  return 0;\n}\nfunction main(): number { return 0; }\n";
     let found = located(source);
     assert_eq!(
         found
             .iter()
             .filter(|(_, message)| message.starts_with("this compiler"))
             .collect::<Vec<_>>(),
-        [&("[1]?.[0]".to_string(), not_lowered("an optional chain"))],
+        [&(
+            "get v() { return 1; }".to_string(),
+            not_lowered("a `GetAccessor`")
+        )],
         "{found:#?}"
     );
 }

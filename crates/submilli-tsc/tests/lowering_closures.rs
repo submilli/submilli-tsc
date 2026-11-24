@@ -414,11 +414,11 @@ fn a_nested_function_is_created_before_the_declarators_it_reads() {
     // local `f` reads is declared after the statement's placeholder,
     // holding one (INT-026), once.
     let (typed_ast, diagnostics) = typecheck_to_typed_ast(
-        "function main(): number { function f(): number { return a; } const a = 1, b = [2]?.[0]; return f(); }",
+        "function main(): number { function f(): number { return a; } const a = 1, b = ({ get v() { return 2; } }).v; return f(); }",
         FILE,
     );
     let found: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
-    assert_eq!(found, [not_lowered("an optional chain")]);
+    assert_eq!(found, [not_lowered("a `GetAccessor`")]);
     assert_eq!(
         shapes(&typed_ast, "main"),
         [
@@ -442,7 +442,7 @@ fn two_declarations_of_one_nested_function_that_wait_are_both_assigned() {
             2,
         ),
         (
-            "function main(): number { function f(): number { return E.A; } function f(): number { return E.A + 1; } const a = 1, bad = [2]?.[0]; enum E { A = 1 } return f(); }",
+            "function main(): number { function f(): number { return E.A; } function f(): number { return E.A + 1; } const a = 1, bad = ({ get v() { return 2; } }).v; enum E { A = 1 } return f(); }",
             3,
         ),
     ] {
@@ -821,14 +821,14 @@ fn a_closure_reads_a_variable_declared_after_it_by_its_name() {
 #[test]
 fn a_local_read_ahead_whose_declaration_is_refused_is_still_a_local_of_the_tree() {
     // The nested function's read is lowered before the declaration is
-    // refused (an optional chain, its value): the local is declared with
+    // refused (an object literal's accessor, its value): the local is declared with
     // a placeholder, so the tree is whole (INT-026).
     let (typed_ast, diagnostics) = typecheck_to_typed_ast(
-        "function main(): number { function g(): number { return x; } const x = [1]?.[0]; return g(); }",
+        "function main(): number { function g(): number { return x; } const x = ({ get v() { return 1; } }).v; return g(); }",
         FILE,
     );
     let found: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
-    assert_eq!(found, [not_lowered("an optional chain")]);
+    assert_eq!(found, [not_lowered("a `GetAccessor`")]);
     let declared: Vec<String> = shapes(&typed_ast, "main");
     assert_eq!(
         declared,
@@ -842,11 +842,11 @@ fn a_local_read_ahead_whose_declaration_is_refused_is_still_a_local_of_the_tree(
     );
     // A closure's read, likewise.
     let (typed_ast, diagnostics) = typecheck_to_typed_ast(
-        "function main(): number { const g = (): number => x; const x = [1]?.[0]; return g(); }",
+        "function main(): number { const g = (): number => x; const x = ({ get v() { return 1; } }).v; return g(); }",
         FILE,
     );
     let found: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
-    assert_eq!(found, [not_lowered("an optional chain")]);
+    assert_eq!(found, [not_lowered("a `GetAccessor`")]);
     assert_eq!(
         shapes(&typed_ast, "main"),
         [
@@ -858,7 +858,7 @@ fn a_local_read_ahead_whose_declaration_is_refused_is_still_a_local_of_the_tree(
     );
     // A global read ahead, likewise.
     let (typed_ast, diagnostics) = typecheck_to_typed_ast(
-        "const g = (): number => x;\nconst x = [1]?.[0];\nfunction main(): number { return g(); }",
+        "const g = (): number => x;\nconst x = ({ get v() { return 1; } }).v;\nfunction main(): number { return g(); }",
         FILE,
     );
     assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
@@ -868,15 +868,15 @@ fn a_local_read_ahead_whose_declaration_is_refused_is_still_a_local_of_the_tree(
         .map(|global| global.name.name.as_str())
         .collect();
     assert_eq!(globals, ["g", "x"]);
-    // A declaration the lowering refuses (an optional chain as a pattern's
+    // A declaration the lowering refuses (an object literal's accessor as a pattern's
     // computed key, refused for its syntax) is the one error: the read is
     // none. (A `let` of no value lowers since INT-022, a pattern since
     // INT-057.)
     assert_eq!(
         messages(
-            "function main(): number { const g = (): number => x + y; const { [[\"x\"]?.[0] as \"x\"]: x } = { x: 1 }; let y: number; y = 2; return g(); }"
+            "function main(): number { const g = (): number => x + y; const { [({ get v() { return \"x\"; } }).v as \"x\"]: x } = { x: 1 }; let y: number; y = 2; return g(); }"
         ),
-        [not_lowered("an optional chain")]
+        [not_lowered("a `GetAccessor`")]
     );
 }
 
@@ -1248,8 +1248,8 @@ fn each_form_of_closure_the_lowering_does_not_take_is_refused_at_it() {
         // parameter of a tuple's type since INT-044 and of a type
         // parameter's since INT-050, `tests/lowering_spread_arguments.rs`.)
         (
-            "function main(): number { const f = (x = 1): number => x; function g({ [[\"a\"]?.[0] as \"a\"]: a }: { a: number }): number { return a; } return f() + g({ a: 1 }); }",
-            vec![not_lowered("an optional chain")],
+            "function main(): number { const f = (x = 1): number => x; function g({ [({ get v() { return \"a\"; } }).v as \"a\"]: a }: { a: number }): number { return a; } return f() + g({ a: 1 }); }",
+            vec![not_lowered("a `GetAccessor`")],
         ),
         (
             "type O = { v: number };\nfunction main(): number { const f = function (this: O, x: number): number { return x; }; return 0; }",
@@ -1365,13 +1365,13 @@ fn a_closure_in_a_program_with_errors_adds_no_error_of_the_lowerings() {
     // header's refusal and each statement's, no read's; and in a nested
     // function of it, likewise.
     let found = messages(
-        "function g<T>(a: T, b: T, c: (t: T) => T): T { return a; }\nfunction main(): number { g(\"\", 3, (x, { [[\"y\"]?.[0] as \"y\"]: y } = { y: 1 }) => { class L {} }); return 0; }",
+        "function g<T>(a: T, b: T, c: (t: T) => T): T { return a; }\nfunction main(): number { g(\"\", 3, (x, { [({ get v() { return \"y\"; } }).v as \"y\"]: y } = { y: 1 }) => { class L {} }); return 0; }",
     );
     assert_eq!(
         found,
         [
             "Argument of type '3' is not assignable to parameter of type '\"\"'.".to_string(),
-            not_lowered("an optional chain"),
+            not_lowered("a `GetAccessor`"),
             not_lowered("a `ClassDeclaration`"),
         ]
     );
@@ -1537,11 +1537,11 @@ fn a_variable_read_ahead_whose_declaration_the_lowering_refuses_is_one_error() {
             not_lowered("the type `symbol`"),
         ),
         // A name of a pattern the lowering refuses for its syntax, with a
-        // default too (an optional chain as its computed key). (A `let` of no value
+        // default too (an object literal's accessor as its computed key). (A `let` of no value
         // lowers since INT-022, a pattern since INT-057.)
         (
-            "function main(): number { const g = (): number => p; const { [[\"p\"]?.[0] as \"p\"]: p = 1 } = { p: 2 }; return g(); }",
-            not_lowered("an optional chain"),
+            "function main(): number { const g = (): number => p; const { [({ get v() { return \"p\"; } }).v as \"p\"]: p = 1 } = { p: 2 }; return g(); }",
+            not_lowered("a `GetAccessor`"),
         ),
     ] {
         let found = messages(source);
@@ -1557,7 +1557,7 @@ fn a_variable_read_ahead_whose_declaration_the_lowering_refuses_is_one_error() {
     // A `let` read ahead whose value is refused is declared as a `let`,
     // and a global `let` stays one the script may rebind.
     let (typed_ast, diagnostics) = typecheck_to_typed_ast(
-        "function main(): number { function g(): number { return x; } let x = [1]?.[0]; return g(); }",
+        "function main(): number { function g(): number { return x; } let x = ({ get v() { return 1; } }).v; return g(); }",
         FILE,
     );
     assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
@@ -1572,14 +1572,14 @@ fn a_variable_read_ahead_whose_declaration_the_lowering_refuses_is_one_error() {
         ]
     );
     let (typed_ast, diagnostics) = typecheck_to_typed_ast(
-        "const g = (): number => x;\nlet x = [1]?.[0];\nfunction main(): number { return g(); }",
+        "const g = (): number => x;\nlet x = ({ get v() { return 1; } }).v;\nfunction main(): number { return g(); }",
         FILE,
     );
     assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
     assert_eq!(typed_ast.rebindable_globals.len(), 1);
     // Two declarations of the global (the pin's TS2451): one in the tree.
     let (typed_ast, _) = typecheck_to_typed_ast(
-        "const g = (): number => x;\nconst x = [1]?.[0];\nconst x = [2]?.[0];\nfunction main(): number { return g(); }",
+        "const g = (): number => x;\nconst x = ({ get v() { return 1; } }).v;\nconst x = ({ get v() { return 2; } }).v;\nfunction main(): number { return g(); }",
         FILE,
     );
     let globals: Vec<&str> = typed_ast
@@ -2164,10 +2164,10 @@ fn a_pattern_with_a_hole_and_a_statement_that_declares_nothing_are_no_failure() 
     // A refused statement of the top level that is no `let` or `const`,
     // after a closure read a global ahead, declares none.
     let found = messages(
-        "const f = (): number => x;\nf?.();\nconst x = 1;\nfunction main(): number { return f(); }",
+        "const f = (): number => x;\n({ get v() { return 1; } }).v;\nconst x = 1;\nfunction main(): number { return f(); }",
     );
     assert_eq!(found.len(), 1, "{found:#?}");
-    assert_eq!(refusals("const f = (): number => x;\nf?.();\nconst x = 1;\nfunction main(): number { return f(); }").len(), 1);
+    assert_eq!(refusals("const f = (): number => x;\n({ get v() { return 1; } }).v;\nconst x = 1;\nfunction main(): number { return f(); }").len(), 1);
 }
 
 #[test]
@@ -2567,9 +2567,9 @@ fn each_refusal_of_closures_is_at_the_construct_it_names() {
             "an `AsteriskToken`",
         ),
         (
-            covered("const k = ({ [[\"b\"]?.[0] as \"b\"]: b }: { b: number }) => 1;"),
-            "[\"b\"]?.[0]",
-            "an optional chain",
+            covered("const k = ({ [({ get v() { return \"b\"; } }).v as \"b\"]: b }: { b: number }) => 1;"),
+            "get v() { return \"b\"; }",
+            "a `GetAccessor`",
         ),
     ] {
         let found = at_text(&source);
@@ -2591,7 +2591,7 @@ fn what_stands_for_a_variable_read_ahead_is_at_its_declarator() {
         (u64::from(span.start), u64::from(span.end))
     };
     // A local: its `let`'s placeholder value.
-    let source = "function main(): number { function f(): number { return g; } let g = 1, h = [1]?.[0]; return f(); }";
+    let source = "function main(): number { function f(): number { return g; } let g = 1, h = ({ get v() { return 1; } }).v; return f(); }";
     let (typed_ast, _) = typecheck_to_typed_ast(source, FILE);
     let values: Vec<(u64, u64)> = body_of(&typed_ast, "main")
         .iter()
@@ -2604,7 +2604,7 @@ fn what_stands_for_a_variable_read_ahead_is_at_its_declarator() {
         .collect();
     assert_eq!(values, [span_of(source, "g = 1")]);
     // A global: its assignment's.
-    let source = "const f = (): number => g; let g = 1, h = [1]?.[0]; function main(): number { return f(); }";
+    let source = "const f = (): number => g; let g = 1, h = ({ get v() { return 1; } }).v; function main(): number { return f(); }";
     let (typed_ast, _) = typecheck_to_typed_ast(source, FILE);
     let values: Vec<(u64, u64)> = typed_ast
         .top_level_statements
@@ -2638,7 +2638,7 @@ fn closures_and_variables_read_ahead_stand_in_the_order_of_their_declarations() 
     // The closures of functions that read a refused statement's
     // declarators.
     let (typed_ast, _) = typecheck_to_typed_ast(
-        "function main(): number { function f(): number { return a; } function g(): number { return b; } let a = 1, b = 2, c = [1]?.[0]; return f() + g(); }",
+        "function main(): number { function f(): number { return a; } function g(): number { return b; } let a = 1, b = 2, c = ({ get v() { return 1; } }).v; return f() + g(); }",
         FILE,
     );
     let assigned: Vec<String> = shapes(&typed_ast, "main")
@@ -2648,7 +2648,7 @@ fn closures_and_variables_read_ahead_stand_in_the_order_of_their_declarations() 
     assert_eq!(assigned, ["f = body", "g = body"]);
     // The globals read ahead of a refused statement.
     let (typed_ast, _) = typecheck_to_typed_ast(
-        "const f = (): number => g + k; let g = 1, k = 2, h = [1]?.[0]; function main(): number { return f(); }",
+        "const f = (): number => g + k; let g = 1, k = 2, h = ({ get v() { return 1; } }).v; function main(): number { return f(); }",
         FILE,
     );
     let globals: Vec<&str> = typed_ast
@@ -2733,9 +2733,12 @@ fn a_limit_a_closure_meets_is_reported_where_it_is_met() {
     );
     let source = around(
         1022,
-        " const v = id((): number => { return [1]?.[0]; }, 2); ",
+        " const v = id((): number => { return ({ get v() { return 1; } }).v; }, 2); ",
     );
-    let start = offset(&source, "(): number => { return [1]?.[0]");
+    let start = offset(
+        &source,
+        "(): number => { return ({ get v() { return 1; } }).v",
+    );
     assert_eq!(
         limit(&source, height),
         [(start, start)],
@@ -2802,11 +2805,11 @@ fn a_call_the_checkers_error_covers_is_searched_for_what_it_holds() {
     // and what the lowering would refuse in the call is still reported.
     assert_eq!(
         messages(
-            "function main(): number {\n  const h = (a) => a;\n  h([1]?.[0]);\n  return 0;\n}"
+            "function main(): number {\n  const h = (a) => a;\n  h(({ get v() { return 1; } }).v);\n  return 0;\n}"
         ),
         [
             "Parameter 'a' implicitly has an 'any' type.".to_string(),
-            not_lowered("an optional chain")
+            not_lowered("a `GetAccessor`")
         ]
     );
 }

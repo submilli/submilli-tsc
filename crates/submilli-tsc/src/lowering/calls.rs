@@ -93,15 +93,8 @@ impl<'l> Lowerer<'l, '_> {
         callee: Node,
     ) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
-        if callee.question_dot_token(ast).is_some() {
-            return Err(self.refuse_syntax(node, "an optional chain"));
-        }
         let left = callee.expression(ast);
-        let member = self
-            .checker
-            .typed_facts()
-            .expression(callee)
-            .and_then(|facts| facts.symbol);
+        let member = self.expression_facts(callee).and_then(|facts| facts.symbol);
         let Some(member) = member else {
             // A member of a value the checker reads as `never` is none.
             if self.is_never(left) {
@@ -227,17 +220,13 @@ impl<'l> Lowerer<'l, '_> {
         literal
             && super::elements::array_index(&text_of(key.text(ast))).is_none()
             && self
-                .checker
-                .typed_facts()
-                .expression(callee)
+                .expression_facts(callee)
                 .is_some_and(|facts| facts.symbol.is_some())
     }
 
     /// Whether the checker recorded `never` for `node`.
     pub(super) fn is_never(&self, node: Node) -> bool {
-        self.checker
-            .typed_facts()
-            .expression(node)
+        self.expression_facts(node)
             .is_some_and(|facts| self.checker.ty(facts.ty).flags.intersects(TypeFlags::NEVER))
     }
 
@@ -314,11 +303,7 @@ impl<'l> Lowerer<'l, '_> {
         // A value of a union of types is called by the signature of the
         // type it has at run time, where the checker's union signature
         // carries the first member's declaration (INT-042).
-        let callee_ty = self
-            .checker
-            .typed_facts()
-            .expression(callee)
-            .map(|facts| facts.ty);
+        let callee_ty = self.expression_facts(callee).map(|facts| facts.ty);
         let by_type = callee_ty.and_then(|ty| self.call_by_type(ty));
         // (So is a conditional callee of one generic type with a branch of
         // higher-order inference, each instantiated at the call's type
@@ -451,11 +436,7 @@ impl<'l> Lowerer<'l, '_> {
         if let Some(class) = self.constructed_class(callee) {
             return self.lower_class_new(node, class);
         }
-        let callee_ty = self
-            .checker
-            .typed_facts()
-            .expression(callee)
-            .map(|facts| facts.ty);
+        let callee_ty = self.expression_facts(callee).map(|facts| facts.ty);
         // A value of a union of types is constructed by whatever constructor
         // it holds (CD-015, INT-043).
         if callee_ty.and_then(|ty| self.call_by_type(ty)) == Some(ByType::Union) {
@@ -480,9 +461,7 @@ impl<'l> Lowerer<'l, '_> {
             // A class whose declaration was refused (the script's, INT-024)
             // is that error's.
             let refused = self
-                .checker
-                .typed_facts()
-                .expression(super::expressions::skip_parentheses(ast, callee))
+                .expression_facts(super::expressions::skip_parentheses(ast, callee))
                 .and_then(|facts| facts.symbol)
                 .is_some_and(|symbol| self.is_refused(symbol));
             if refused {
@@ -512,9 +491,7 @@ impl<'l> Lowerer<'l, '_> {
             return None;
         }
         let symbol = self
-            .checker
-            .typed_facts()
-            .expression(callee)
+            .expression_facts(callee)
             .and_then(|facts| facts.symbol)?;
         let symbol = if self
             .checker
@@ -752,9 +729,7 @@ impl<'l> Lowerer<'l, '_> {
 
     /// The signature the checker resolved the call `node` to.
     pub(super) fn resolved_signature(&self, node: Node) -> Option<SignatureId> {
-        self.checker
-            .typed_facts()
-            .expression(node)
+        self.expression_facts(node)
             .and_then(|facts| facts.signature)
     }
 
@@ -1129,9 +1104,7 @@ impl<'l> Lowerer<'l, '_> {
         // a level above the hold.
         let part = self.take_part_view(receiver);
         let parameter = self
-            .checker
-            .typed_facts()
-            .expression(receiver)
+            .expression_facts(receiver)
             .map(|facts| facts.ty)
             .filter(|ty| {
                 self.checker
@@ -1191,11 +1164,7 @@ impl<'l> Lowerer<'l, '_> {
             self.leave();
             return viewed;
         }
-        let recorded = self
-            .checker
-            .typed_facts()
-            .expression(receiver)
-            .map(|facts| facts.ty);
+        let recorded = self.expression_facts(receiver).map(|facts| facts.ty);
         let generic = recorded.filter(|ty| {
             self.checker
                 .ty(*ty)
@@ -1241,10 +1210,7 @@ impl<'l> Lowerer<'l, '_> {
 
     /// The checker's type of the value `receiver`, as the check recorded it.
     pub(super) fn recorded_checker_type(&self, receiver: Node) -> Option<TypeId> {
-        self.checker
-            .typed_facts()
-            .expression(receiver)
-            .map(|facts| facts.ty)
+        self.expression_facts(receiver).map(|facts| facts.ty)
     }
 
     fn lower_bound_view(&mut self, receiver: Node, parameter: TypeId) -> Step<(ExprId, Type)> {
@@ -1620,9 +1586,7 @@ impl<'l> Lowerer<'l, '_> {
         };
         let rest = self.checker.get_type_of_symbol(parameter);
         let operand = super::expressions::skip_parentheses(ast, spread.expression(ast));
-        self.checker
-            .typed_facts()
-            .expression(operand)
+        self.expression_facts(operand)
             .is_some_and(|facts| facts.ty == rest)
     }
 

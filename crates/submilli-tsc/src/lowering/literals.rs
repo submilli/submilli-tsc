@@ -383,11 +383,7 @@ impl Lowerer<'_, '_> {
                 }
                 _ => vec![contextual],
             };
-            let literal = self
-                .checker
-                .typed_facts()
-                .expression(node)
-                .map(|facts| facts.ty);
+            let literal = self.expression_facts(node).map(|facts| facts.ty);
             let mut fitting = Vec::new();
             for member in members {
                 if let Some(literal) = literal
@@ -693,12 +689,7 @@ impl Lowerer<'_, '_> {
     /// (`isGenericObjectType`: a spread of a value of a type parameter or
     /// of a generic mapped type, `Partial<T>`, made it so).
     fn is_generic_literal(&mut self, node: Node) -> bool {
-        match self
-            .checker
-            .typed_facts()
-            .expression(node)
-            .map(|facts| facts.ty)
-        {
+        match self.expression_facts(node).map(|facts| facts.ty) {
             Some(ty) => self.checker.is_generic_object_type(ty),
             // A defence: `recorded_type` has read the record.
             None => false,
@@ -718,12 +709,7 @@ impl Lowerer<'_, '_> {
     /// as a defence.
     fn spread_contribution(&mut self, node: Node) -> Step<BTreeMap<String, ObjectField>> {
         let written = super::expressions::skip_parentheses(self.ast, node);
-        let Some(recorded) = self
-            .checker
-            .typed_facts()
-            .expression(written)
-            .map(|facts| facts.ty)
-        else {
+        let Some(recorded) = self.expression_facts(written).map(|facts| facts.ty) else {
             return Err(self.refuse_kind(node));
         };
         self.checker.begin_query();
@@ -954,12 +940,7 @@ impl Lowerer<'_, '_> {
 
     fn collected_spread(&mut self, node: Node, source: Node) -> Step<ExprId> {
         let written = super::expressions::skip_parentheses(self.ast, source);
-        let Some(recorded) = self
-            .checker
-            .typed_facts()
-            .expression(written)
-            .map(|facts| facts.ty)
-        else {
+        let Some(recorded) = self.expression_facts(written).map(|facts| facts.ty) else {
             return Err(self.refuse_kind(source));
         };
         let (value, _) = self.lower_expression(source)?;

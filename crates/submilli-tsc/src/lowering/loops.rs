@@ -494,7 +494,7 @@ impl<'l> Lowerer<'l, '_> {
                 // hold one, refused (D-339, I-278, INT-047).
                 // (A property's or an element's record is of the type a
                 // write of it is checked against.)
-                let declared = self.checker.typed_facts().expression(target).map(|facts| {
+                let declared = self.expression_facts(target).map(|facts| {
                     match target_form(self.ast, target) {
                         TargetForm::Name => facts.declared,
                         _ => Some(facts.ty),

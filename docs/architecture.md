@@ -123,6 +123,12 @@ checked unless TypeScript's assignability proves it; a cast to the
 operand's own type and `satisfies` as the operand in its place; the
 refusals of row `cast-erased`, of I-116's instances and of a write
 through a cast; INT-023, D-399),
+`chains` (optional chains: each `?.` that tests a value TypeScript types as
+maybe nullish holds it in `#chain_<n>` and tests it, `undefined` (`true`
+for a `delete`) where it is nullish and the rest of the chain, by the
+plain accesses' routes, on the held value viewed as present otherwise;
+the type each step is read at while its chain is lowered, through
+`Lowerer::expression_facts`; INT-062, D-403),
 `patterns` (binding patterns: the statements that take a value apart, held
 once in `#pattern_<n>` or in the parameter, the loop's `#element_<n>` or
 the catch clause's `#catch_<n>`, each element read as the plain read of it

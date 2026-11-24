@@ -1769,6 +1769,66 @@ const CAST_HEIGHTS: [LoopHeight<'_>; 4] = [
     ("a write through `!`", nested_non_null_write, 1021, 1021),
 ];
 
+/// Optional chains (INT-062): a chain of additions in a held form's rest
+/// (an argument of a method called through `?.`, two levels below the
+/// held form, the view of the held value beside it), and a chain of
+/// testing `?.`s, each a held form two levels below the next.
+fn nested_in_optional_call(k: usize) -> String {
+    format!(
+        "// result: 7\ninterface G {{\n  g(n: number): number;\n}}\nfunction f(o: G | undefined): number | undefined {{\n  return o?.g({}7{});\n}}\nfunction main(): number {{\n  return f({{ g: (n: number): number => n }}) ?? 0;\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+fn optional_steps(k: usize) -> String {
+    format!(
+        "// result: 7\ninterface Deep {{\n  d?: Deep;\n  v: number;\n}}\nfunction f(a: Deep | undefined): number | undefined {{\n  return a{}?.v;\n}}\nfunction main(): number {{\n  const a: Deep = {{ v: 7 }};\n  a.d = a;\n  return f(a) ?? 0;\n}}\n",
+        "?.d".repeat(k)
+    )
+}
+
+const CHAIN_HEIGHTS: [LoopHeight<'_>; 2] = [
+    (
+        "additions in a chain's call",
+        nested_in_optional_call,
+        1018,
+        1018,
+    ),
+    ("testing `?.`s", optional_steps, 508, 508),
+];
+
+#[test]
+fn an_optional_chain_is_within_the_contracts_height_and_runs_at_it() {
+    let failures = on_big_stack(move || {
+        let runtime = Runtime::new();
+        let stdlib = stdlib();
+        let mut failures = Vec::new();
+        for (name, shape, ours, runs) in CHAIN_HEIGHTS {
+            if !is_only(&refused(&shape(ours)), "Ok([])") {
+                failures.push(format!("{name}: ours refuses {ours}"));
+            }
+            if let Some(measured) = contract_measure(&shape(ours)) {
+                failures.push(format!(
+                    "{name}: the contract's measure at {ours}: {measured}"
+                ));
+            }
+            if !is_only(&refused(&shape(ours + 1)), TYPED_HEIGHT) {
+                failures.push(format!("{name}: ours takes {}", ours + 1));
+            }
+            match run_ours(&shape(runs), "limit.ts", &runtime, &stdlib) {
+                Ok(run @ Run::Ran(_)) if run.value() == Some("7") => {}
+                other => failures.push(format!(
+                    "{name} at {runs}: {}",
+                    format!("{other:?}").chars().take(600).collect::<String>()
+                )),
+            }
+        }
+        failures
+    });
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
 #[test]
 fn a_cast_is_within_the_contracts_height_and_runs_at_it() {
     let failures = on_big_stack(move || {

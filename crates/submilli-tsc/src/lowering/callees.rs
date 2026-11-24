@@ -230,7 +230,7 @@ impl Lowerer<'_, '_> {
     /// where it is a generic intersection's (I-213).
     pub(super) fn generic_intersection_callee(&mut self, callee: Node) -> Option<TypeId> {
         let callee = super::expressions::skip_parentheses(self.ast, callee);
-        let ty = self.checker.typed_facts().expression(callee)?.ty;
+        let ty = self.expression_facts(callee)?.ty;
         self.is_generic_intersection(ty).then_some(ty)
     }
 
@@ -436,12 +436,7 @@ impl Lowerer<'_, '_> {
     /// its apparent type).
     fn has_one_call_signature(&mut self, callee: Node) -> bool {
         let callee = super::expressions::skip_parentheses(self.ast, callee);
-        let Some(ty) = self
-            .checker
-            .typed_facts()
-            .expression(callee)
-            .map(|facts| facts.ty)
-        else {
+        let Some(ty) = self.expression_facts(callee).map(|facts| facts.ty) else {
             return false;
         };
         let apparent = self.checker.get_apparent_type(ty);
@@ -457,12 +452,7 @@ impl Lowerer<'_, '_> {
     /// is a union that has one.
     fn has_generic_bounded_member(&mut self, callee: Node) -> bool {
         let callee = super::expressions::skip_parentheses(self.ast, callee);
-        let Some(ty) = self
-            .checker
-            .typed_facts()
-            .expression(callee)
-            .map(|facts| facts.ty)
-        else {
+        let Some(ty) = self.expression_facts(callee).map(|facts| facts.ty) else {
             // A defence: an unrecorded callee may be anything.
             return true;
         };
@@ -528,11 +518,7 @@ impl Lowerer<'_, '_> {
     /// of a union-bounded one as its bound, `getNarrowableTypeForReference`),
     /// `None` where the subset has none.
     fn callee_type(&mut self, callee: Node) -> Option<Type> {
-        let ty = self
-            .checker
-            .typed_facts()
-            .expression(callee)
-            .map(|facts| facts.ty)?;
+        let ty = self.expression_facts(callee).map(|facts| facts.ty)?;
         let ty = if self
             .checker
             .ty(ty)
@@ -585,12 +571,7 @@ impl Lowerer<'_, '_> {
     /// construct signature (`getSignaturesOfType`; for a union, its union
     /// signatures).
     fn constructs(&mut self, callee: Node) -> bool {
-        let Some(ty) = self
-            .checker
-            .typed_facts()
-            .expression(callee)
-            .map(|facts| facts.ty)
-        else {
+        let Some(ty) = self.expression_facts(callee).map(|facts| facts.ty) else {
             return false;
         };
         let apparent = self.checker.get_apparent_type_exported(ty);

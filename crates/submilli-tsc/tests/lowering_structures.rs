@@ -526,7 +526,7 @@ fn a_narrowed_field_or_element_is_a_narrowed_read() {
 fn what_another_issue_lowers_is_refused() {
     // (A spread of a union lowers since INT-032; an object literal's
     // method since INT-039, `tests/lowering_methods.rs`.)
-    let cases: [(&str, &str); 4] = [
+    let cases: [(&str, &str); 2] = [
         (
             "function main(): number { const xs = [1, , 2]; return 0; }",
             "a hole in an array literal",
@@ -538,14 +538,7 @@ fn what_another_issue_lowers_is_refused() {
             "function main(): number { const o: Record<string, number> = {}; delete o[\"a\"]; return 0; }",
             "the `delete` of `o[\"a\"]`",
         ),
-        (
-            "function main(): number { const o = { a: 1 }; return o?.a; }",
-            "an optional chain",
-        ),
-        (
-            "function main(): number { const xs = [1]; return xs?.[0] ?? 0; }",
-            "an optional chain",
-        ),
+        // (An optional chain lowers since INT-062.)
     ];
     for (source, construct) in cases {
         assert_eq!(messages(source), [not_lowered(construct)], "{source}");
@@ -1703,12 +1696,12 @@ fn a_narrowed_path_whose_root_was_refused_reports_the_roots_error_alone() {
     // which has no path where `o` has no binding, adds none (INT-030,
     // review round 4).
     for source in [
-        "type O = { v: number | null };\nfunction main(): number {\n  const o: O = { v: ([\"b\"]?.[0]) === \"b\" ? 1 : null };\n  if (o.v !== null) { return o.v; }\n  return 9;\n}\n",
-        "function main(): number {\n  const t: [number | null] = [([\"a\"]?.[0]) === \"a\" ? 1 : null];\n  if (t[0] !== null) { return t[0]; }\n  return 9;\n}\n",
+        "type O = { v: number | null };\nfunction main(): number {\n  const o: O = { v: (({ get v() { return \"b\"; } }).v) === \"b\" ? 1 : null };\n  if (o.v !== null) { return o.v; }\n  return 9;\n}\n",
+        "function main(): number {\n  const t: [number | null] = [(({ get v() { return \"a\"; } }).v) === \"a\" ? 1 : null];\n  if (t[0] !== null) { return t[0]; }\n  return 9;\n}\n",
     ] {
         assert_eq!(
             messages(source),
-            [not_lowered("an optional chain")],
+            [not_lowered("a `GetAccessor`")],
             "{source}"
         );
     }

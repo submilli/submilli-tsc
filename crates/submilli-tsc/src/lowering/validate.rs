@@ -11,8 +11,8 @@
 //!   the placeholder of what an error covers, `null` typed `Error`, in a
 //!   tree with errors only (INT-026); a cast
 //!   is a view through a bound, or one a script wrote (of its type, its
-//!   check none or that type); an optional chain is
-//!   a property read through one, of the chain's type; an array is the
+//!   check none or that type), or the view of an optional chain's held
+//!   value in the branch its test proved it present; an array is the
 //!   packed rest arguments, the last argument of a call of a function or
 //!   method of the global scope that packs them, and such a call has one;
 //!   a generic method call boxes an argument or its result; a result
@@ -59,9 +59,9 @@ use submilli_front_end::narrowing::{
     BindingId, LiteralValue, PathElem, ReferencePath, cast_info_for,
 };
 use submilli_front_end::typed_ast::{
-    ClosureBody, Intrinsic, PostfixTarget, TypedArrayElement, TypedChainPart, TypedExprKind,
-    TypedInterfaceMember, TypedObjectFieldOrigin, TypedObjectFieldSource, TypedObjectMember,
-    TypedParam, TypedStmtKind, TypedTypeDecl, TypeofTagKind,
+    ClosureBody, Intrinsic, PostfixTarget, TypedArrayElement, TypedExprKind, TypedInterfaceMember,
+    TypedObjectFieldOrigin, TypedObjectFieldSource, TypedObjectMember, TypedParam, TypedStmtKind,
+    TypedTypeDecl, TypeofTagKind,
 };
 use submilli_front_end::types::{EnumValue, LiteralF64};
 use submilli_front_end::{
@@ -274,6 +274,8 @@ pub(super) fn validate(
         temporaries: BTreeMap::new(),
         held_operands: BTreeMap::new(),
         proven_tags: Vec::new(),
+        chain_tests: BTreeSet::new(),
+        present_chains: Vec::new(),
         narrow_bindings: BTreeSet::new(),
         updated: BTreeSet::new(),
         template_sites: BTreeSet::new(),
@@ -943,7 +945,8 @@ struct Validator<'t> {
     /// a temporary's name is the script's alone): its reads are at it.
     temporaries: BTreeMap<&'t str, &'t Type>,
     /// The value each held operand of a property's or an element's write
-    /// holds (`member_writes`' `#object_n` and `#property_n`): a path read
+    /// holds (`member_writes`' `#object_n` and `#property_n`), and each
+    /// optional chain's held value (`chains`' `#chain_n`): a path read
     /// through one is read through its value.
     held_operands: BTreeMap<&'t str, ExprId>,
     /// What the enclosing branches of dispatches proved of their held
@@ -951,6 +954,12 @@ struct Validator<'t> {
     /// test's `then`), or that it is not (its `else`). A view in a branch
     /// is of the values its tests admit.
     proven_tags: Vec<(&'t str, TypeofTagKind, bool)>,
+    /// The `Ternary`s of the held forms of optional chains (`chains`,
+    /// INT-062) whose `Sequence` was walked and their `Ternary` not yet.
+    chain_tests: BTreeSet<ExprId>,
+    /// The held values of optional chains whose test proved them present,
+    /// innermost last: the rest of a chain reads them viewed so.
+    present_chains: Vec<&'t str>,
     /// The spans of the names the postfix updates the walk reached update
     /// (INT-020), which key `postfix_operand_types`.
     updated: BTreeSet<(u32, u32, u32)>,
@@ -2267,61 +2276,15 @@ impl<'t> Validator<'t> {
                 }
                 self.expression_at(*value, Some(id), value_place)?;
             }
-            // A property read through a type parameter's bound: the view
-            // through the bound, then the property, which never
-            // short-circuits.
-            TypedExprKind::OptionalChain { base, parts } => {
-                let [
-                    TypedChainPart::Constraint {
-                        result_ty: Type::Refined { original, .. },
-                        ..
-                    },
-                    read,
-                ] = parts.as_slice()
-                else {
-                    return Err(invalid("an optional chain the lowering does not produce"));
-                };
-                // The view is the refinement of the base's own type, a
-                // type parameter.
-                if !matches!(**original, Type::TypeVar(_))
-                    || **original != self.typed_ast.try_expr(*base).map_err(arena)?.ty
-                {
-                    return Err(invalid("an optional chain the lowering does not produce"));
-                }
-                let result_ty = match read {
-                    TypedChainPart::InterfaceProperty {
-                        iface,
-                        name,
-                        optional: false,
-                        result_ty,
-                        ..
-                    } => {
-                        self.property(iface, &name.name)?;
-                        result_ty
-                    }
-                    TypedChainPart::Field {
-                        name,
-                        optional: false,
-                        result_ty,
-                        ..
-                    } => {
-                        self.field(&name.name)?;
-                        result_ty
-                    }
-                    _ => return Err(invalid("an optional chain the lowering does not produce")),
-                };
-                // The read is the chain's value.
-                if *result_ty != expression.ty {
-                    return Err(invalid(
-                        "an optional chain's read is not of the chain's type",
-                    ));
-                }
-                self.expression(*base, Some(id))?;
-            }
             // The temporaries of a dispatch by a value's run-time tag
             // (`dispatch`, INT-030): each a `Const` of a name no source
             // has, in a scope of the sequence's own, then the value.
             TypedExprKind::Sequence { stmts, result } => {
+                // An optional chain's held form (`chains`, INT-062): its
+                // one held value, tested by its value's `Ternary`.
+                if let Some(test) = self.chain_form(stmts, *result, &expression.ty)? {
+                    self.chain_tests.insert(test);
+                }
                 self.scopes.push(Vec::new());
                 let walked = self
                     .held_values(stmts)
@@ -2331,11 +2294,24 @@ impl<'t> Validator<'t> {
             }
             TypedExprKind::Ternary { cond, then_, else_ } => {
                 self.converted_into(&expression.ty, [*then_, *else_])?;
+                // The test of an optional chain's held value (`chains`):
+                // the value of its held form, whose rest reads it present.
+                let chain = self.chain_test(*cond)?;
+                if chain.is_some() && !self.chain_tests.remove(&id) {
+                    return Err(invalid("an optional chain's test outside its held form"));
+                }
                 self.expression(*cond, Some(id))?;
                 // A dispatch's branch on a held receiver's tag (`dispatch`):
                 // its `then` holds the tested values, its `else` the others
                 // (INT-030).
                 match self.held_tag_test(*cond)? {
+                    _ if let Some(held) = chain => {
+                        self.expression(*then_, Some(id))?;
+                        self.present_chains.push(held);
+                        let else_valid = self.expression(*else_, Some(id));
+                        self.present_chains.pop();
+                        else_valid?;
+                    }
                     Some((held, tag)) => {
                         self.proven_tags.push((held, tag, true));
                         let then_valid = self.expression(*then_, Some(id));
@@ -2389,6 +2365,19 @@ impl<'t> Validator<'t> {
                 inner,
             } => {
                 let read = self.typed_ast.try_expr(*source).map_err(arena)?;
+                // The narrowed read of an optional chain's held value
+                // (`chains`, INT-062): in the branch its test proved it
+                // present, at its type without its `null`, `undefined` and
+                // `void`.
+                if let TypedExprKind::LocalRef { ident, .. } = &read.kind
+                    && is_role(&ident.name, super::chains::CHAIN_TEMPORARY)
+                    && (!self.present_chains.contains(&ident.name.as_str())
+                        || !is_present_view(&read.ty, &expression.ty))
+                {
+                    return Err(invalid(
+                        "a narrowed read that is no view of a chain's held value",
+                    ));
+                }
                 if !self.reads_path(*source, path)? {
                     return Err(invalid(
                         "a narrowed read's path is not the reference its source reads",
@@ -3768,6 +3757,128 @@ impl<'t> Validator<'t> {
         })
     }
 
+    /// The `Ternary` of the held form of an optional chain (`chains`,
+    /// INT-062), whose `Sequence` of the type `ty` declares `stmts` and
+    /// gives `result`: one `#chain_n` held, of a type that may be nullish,
+    /// and the `Ternary` of the sequence's type that tests it, whose `then`
+    /// is the chain's value where its `?.` found none (`undefined`, or
+    /// `true` for a `delete`); `None` for a sequence that holds no chain's
+    /// value.
+    fn chain_form(
+        &self,
+        stmts: &[StmtId],
+        result: ExprId,
+        ty: &Type,
+    ) -> Result<Option<ExprId>, CompilerFailure> {
+        let [first, rest @ ..] = stmts else {
+            return Ok(None);
+        };
+        let TypedStmtKind::Const { name, .. } =
+            &self.typed_ast.try_stmt(*first).map_err(arena)?.kind
+        else {
+            return Ok(None);
+        };
+        if !is_role(&name.name, super::chains::CHAIN_TEMPORARY) {
+            return Ok(None);
+        }
+        let ternary = self.typed_ast.try_expr(result).map_err(arena)?;
+        let TypedExprKind::Ternary { cond, then_, .. } = &ternary.kind else {
+            return Err(invalid("an optional chain's held value is not tested"));
+        };
+        let absent = self.typed_ast.try_expr(*then_).map_err(arena)?;
+        let absent_fits = match &absent.kind {
+            TypedExprKind::Undefined => {
+                absent.ty == Type::Undefined
+                    && (*ty == Type::Unknown || holds(ty, &Type::Undefined))
+            }
+            TypedExprKind::Boolean(true) => absent.ty == Type::Boolean && *ty == Type::Boolean,
+            _ => false,
+        };
+        let tested = self.chain_test(*cond)?;
+        if !rest.is_empty()
+            || ternary.ty != *ty
+            || !absent_fits
+            || tested != Some(name.name.as_str())
+        {
+            return Err(invalid("an optional chain's held value is not tested"));
+        }
+        Ok(Some(result))
+    }
+
+    /// The held value of an optional chain the test `cond` tests (`chains`):
+    /// `#chain_n === undefined`, `#chain_n === null`, or both under `||`,
+    /// each where the value's declared type holds it.
+    fn chain_test(&self, cond: ExprId) -> Result<Option<&'t str>, CompilerFailure> {
+        let compared = |id: ExprId| -> Result<Option<(&'t str, &'t Type, Type)>, CompilerFailure> {
+            let test = self.typed_ast.try_expr(id).map_err(arena)?;
+            let TypedExprKind::Binary {
+                op: BinOp::Eq,
+                lhs,
+                rhs,
+            } = &test.kind
+            else {
+                return Ok(None);
+            };
+            let held = self.typed_ast.try_expr(*lhs).map_err(arena)?;
+            let TypedExprKind::LocalRef { ident, .. } = &held.kind else {
+                return Ok(None);
+            };
+            if !is_role(&ident.name, super::chains::CHAIN_TEMPORARY) {
+                return Ok(None);
+            }
+            let absent = match &self.typed_ast.try_expr(*rhs).map_err(arena)?.kind {
+                TypedExprKind::Undefined => Type::Undefined,
+                TypedExprKind::Null => Type::Null,
+                _ => return Ok(None),
+            };
+            Ok(Some((ident.name.as_str(), &held.ty, absent)))
+        };
+        let test = self.typed_ast.try_expr(cond).map_err(arena)?;
+        let (held, held_ty, absent) = match &test.kind {
+            TypedExprKind::Binary {
+                op: BinOp::Or,
+                lhs,
+                rhs,
+            } => match (compared(*lhs)?, compared(*rhs)?) {
+                (Some((first, held_ty, Type::Undefined)), Some((second, _, Type::Null)))
+                    if first == second =>
+                {
+                    (first, held_ty, vec![Type::Undefined, Type::Null])
+                }
+                (Some(_), _) | (_, Some(_)) => {
+                    return Err(invalid("an optional chain's test is not of its held value"));
+                }
+                (None, None) => return Ok(None),
+            },
+            _ => match compared(cond)? {
+                Some((held, held_ty, absent)) => (held, held_ty, vec![absent]),
+                None => return Ok(None),
+            },
+        };
+        // The test leaves out the nullish values the held value's type
+        // has (`void`'s value is `undefined`).
+        let members: Vec<&Type> = match held_ty.peel() {
+            Type::Union(members) => members.iter().collect(),
+            other => vec![other],
+        };
+        let has = |kind: &Type| {
+            members.iter().any(|member| {
+                let member = member.peel();
+                member == kind || (*kind == Type::Undefined && *member == Type::Void)
+            })
+        };
+        // (A test of a value the type names neither for, which the
+        // checker's facts say it may be, `chains`' `absent_kinds`, is no
+        // defect: it is false where the value is never so.)
+        let fits = [Type::Undefined, Type::Null]
+            .into_iter()
+            .all(|kind| !has(&kind) || absent.contains(&kind));
+        if !fits {
+            return Err(invalid("an optional chain's test is not of its held value"));
+        }
+        Ok(Some(held))
+    }
+
     /// The declarations of a dispatch's temporaries (`dispatch`,
     /// INT-030): each a `Const` of a name that begins with `#`, which no
     /// source name does, declared in the innermost scope.
@@ -3890,6 +4001,7 @@ impl<'t> Validator<'t> {
             }
             if is_role(&name.name, super::member_writes::OBJECT_TEMPORARY)
                 || is_role(&name.name, super::member_writes::PROPERTY_TEMPORARY)
+                || is_role(&name.name, super::chains::CHAIN_TEMPORARY)
             {
                 self.held_operands.insert(&name.name, *value);
             }
@@ -4160,6 +4272,16 @@ impl<'t> Validator<'t> {
                     rest = rest.saturating_sub(1);
                     id = *receiver;
                 }
+                // An optional chain's held form (`chains`, INT-062): the
+                // rest of the chain, which reads the held value.
+                (TypedExprKind::Sequence { stmts, result }, _)
+                    if self.chain_form(stmts, *result, &read.ty)?.is_some() =>
+                {
+                    match &self.typed_ast.try_expr(*result).map_err(arena)?.kind {
+                        TypedExprKind::Ternary { else_, .. } => id = *else_,
+                        _ => return Ok(false),
+                    }
+                }
                 // A receiver held while its key runs (`held_key`,
                 // INT-031): the held value, at the same step.
                 (TypedExprKind::Sequence { .. }, _) if held.is_some() => {
@@ -4215,6 +4337,13 @@ impl<'t> Validator<'t> {
                     rest = rest.saturating_sub(1);
                     id = *value;
                 }
+                // An optional chain's narrowed held value (`chains`): the
+                // value it holds.
+                (TypedExprKind::Narrowed { source, .. }, _)
+                    if self.reads_chain_value(*source)? =>
+                {
+                    id = *source;
+                }
                 (
                     TypedExprKind::Narrowed { path: start, .. }
                     | TypedExprKind::LocalNarrowRef { path: start, .. },
@@ -4222,6 +4351,12 @@ impl<'t> Validator<'t> {
                 ) => {
                     return Ok(start.root == path.root
                         && path.chain.get(..rest) == Some(start.chain.as_slice()));
+                }
+                // The reference a narrowed read of a held value names
+                // (`chains`' `#chain_n`).
+                (TypedExprKind::LocalRef { ident, .. }, None) if matches!(&path.root, BindingId::Local { name, .. } if *name == ident.name) =>
+                {
+                    return Ok(true);
                 }
                 // A write's held receiver (`member_writes`): its value.
                 (TypedExprKind::LocalRef { ident, .. }, _)
@@ -4243,6 +4378,16 @@ impl<'t> Validator<'t> {
                 _ => return Ok(false),
             }
         }
+    }
+
+    /// Whether `id` is a read of an optional chain's held value
+    /// (`chains`' `#chain_n`).
+    fn reads_chain_value(&self, id: ExprId) -> Result<bool, CompilerFailure> {
+        Ok(matches!(
+            &self.typed_ast.try_expr(id).map_err(arena)?.kind,
+            TypedExprKind::LocalRef { ident, .. }
+                if is_role(&ident.name, super::chains::CHAIN_TEMPORARY)
+        ))
     }
 
     /// The field `name` of the value `receiver` is one its object type
@@ -4779,6 +4924,81 @@ enum Dispatched {
     Other,
 }
 
+/// Whether `part` views `whole`, the type of an optional chain's held
+/// value, as TypeScript's `getNonNullableType` makes it (`chains`): that
+/// function drops `null`, `undefined` and `void` and keeps each other
+/// member `X`, or makes it `X & {}` where the checker's facts say `X` may
+/// be nullish (`getGlobalNonNullableTypeInstantiation`), which the tree
+/// writes as `X`'s refinement (a type parameter's view through its
+/// bound), the prelude's `NonNullable<X>`, an intersection of `X` and
+/// `{}`, or, of `unknown`, `{}` itself. So each member of `part` stands
+/// for a member of `whole` that is no nullish one, itself or its
+/// non-nullable form; an alias inside a member is the same type whether
+/// written out (`Alias`, as the view, the checker's fresh union, is
+/// lowered) or as its back-edge (`AliasRef`, inside the held value's
+/// recursive alias): both are compared as references. (A member the view
+/// leaves out is one TypeScript found never present, `T & {}` of a `T`
+/// that is only nullish.)
+fn is_present_view(whole: &Type, part: &Type) -> bool {
+    let mut present: BTreeSet<Type> = match whole.peel() {
+        Type::Union(members) => members
+            .iter()
+            .map(|member| as_alias_references(member.peel()))
+            .collect(),
+        other => BTreeSet::from([as_alias_references(other)]),
+    };
+    present.retain(|member| !matches!(member, Type::Undefined | Type::Null | Type::Void));
+    let held = |ty: &Type| present.contains(&as_alias_references(ty.peel()));
+    let is_empty_object = |ty: &Type| {
+        matches!(unlabeled(ty), Type::Object { fields, index: None, more_indexes }
+            if fields.is_empty() && more_indexes.is_empty())
+    };
+    // (The view's members are not peeled: a type parameter's refinement
+    // stands for the type parameter.)
+    let viewed: Vec<&Type> = match unlabeled(part) {
+        Type::Union(members) => members.iter().map(unlabeled).collect(),
+        other => vec![other],
+    };
+    let stands_for = |member: &Type| -> bool {
+        if held(member) {
+            return true;
+        }
+        match unlabeled(member) {
+            Type::Refined { original, .. } => held(original),
+            Type::AliasRef { mangled, args, .. } if *mangled == mangle::prelude("NonNullable") => {
+                matches!(args.as_slice(), [arg] if held(arg))
+            }
+            Type::Intersection(parts) => {
+                parts.iter().any(|part| held(part))
+                    && parts.iter().all(|part| held(part) || is_empty_object(part))
+            }
+            other => is_empty_object(other) && present.contains(&Type::Unknown),
+        }
+    };
+    !viewed.is_empty() && viewed.into_iter().all(stands_for)
+}
+
+/// `ty` with each alias in it, written out or not, as its reference
+/// (`AliasRef`): the identity of the alias and its arguments. The
+/// recursion is as deep as the type, which has passed the type limits.
+fn as_alias_references(ty: &Type) -> Type {
+    match ty {
+        Type::Alias {
+            mangled,
+            package,
+            name,
+            args,
+            ..
+        } => Type::AliasRef {
+            mangled: mangled.clone(),
+            package: package.clone(),
+            name: name.clone(),
+            args: args.iter().map(as_alias_references).collect(),
+        },
+        other => submilli_front_end::type_size::map_children_infallible(other, as_alias_references),
+    }
+}
+
 /// Whether `part`, the view of a dispatch's held receiver of the type
 /// `whole`, is a type the receiver holds: each member of `part` (a union's
 /// members, or the type itself, without aliases' labels) a member of
@@ -4904,6 +5124,7 @@ fn is_temporary(name: &str) -> bool {
         super::member_writes::OBJECT_TEMPORARY,
         super::member_writes::PROPERTY_TEMPORARY,
         super::narrowing::NARROWED_TEMPORARY,
+        super::chains::CHAIN_TEMPORARY,
     ]
     .iter()
     .any(|role| is_role(name, role))

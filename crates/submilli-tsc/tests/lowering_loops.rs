@@ -503,7 +503,7 @@ fn a_definitely_assigned_let_is_read_as_typescript_types_it() {
 
 #[test]
 fn a_loop_head_the_lowering_takes_by_no_syntax_of_its_own_is_refused_at_it() {
-    // `var` (row `var`, PRF-001), an optional chain as a pattern's computed key
+    // `var` (row `var`, PRF-001), an object literal's accessor as a pattern's computed key
     // (a pattern lowers since INT-057, row `nested-destructuring`, its
     // computed key since INT-060), and `for await` (row `async`, PRF-001); a read of a
     // name the head declares is that error's. (A property or an element
@@ -525,14 +525,14 @@ fn a_loop_head_the_lowering_takes_by_no_syntax_of_its_own_is_refused_at_it() {
             "a `VariableDeclarationList`",
         ),
         (
-            "for (let { [[\"a\"]?.[0] as \"a\"]: a } = { a: 1 }; a < 1; ) {}",
-            "[\"a\"]?.[0]",
-            "an optional chain",
+            "for (let { [({ get v() { return \"a\"; } }).v as \"a\"]: a } = { a: 1 }; a < 1; ) {}",
+            "get v() { return \"a\"; }",
+            "a `GetAccessor`",
         ),
         (
-            "for (const { [[\"a\"]?.[0] as \"a\"]: a, b } of [{ a: 1, b: 2 }]) { const c = a + b; }",
-            "[\"a\"]?.[0]",
-            "an optional chain",
+            "for (const { [({ get v() { return \"a\"; } }).v as \"a\"]: a, b } of [{ a: 1, b: 2 }]) { const c = a + b; }",
+            "get v() { return \"a\"; }",
+            "a `GetAccessor`",
         ),
     ] {
         let source = format!("function main(): number {{\n  {statement}\n  return 0;\n}}\n");
