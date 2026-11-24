@@ -5197,7 +5197,7 @@ INT-030.
   defaulted read by a key of literals gives the default where node reads
   the function).
 - Proposed fix (a runtime change): a read by a key that names a member of
-  `Object.prototype` reads it. Upstream issue: to file. A `runtime` row and
+  `Object.prototype` reads it. Upstream issue: SUB-2463 (filed 2026-11-24, the Submilli team's `interpreter` project). A `runtime` row and
   a ledger entry follow with it (D-195: found by probing beyond what the
   issue's tests reach).
 
@@ -5319,7 +5319,7 @@ INT-030.
   literal types aren't supported as `as` targets").
 - Proposed fix (a runtime change): test a bigint literal as a number
   literal is tested, by its value.
-- Upstream issue: to file. Records: row `cast-bigint-literal` (§12); the
+- Upstream issue: SUB-2464 (filed 2026-11-24, the Submilli team's `interpreter` project). Records: row `cast-bigint-literal` (§12); the
   parity script waits for the issue's id (D-219):
   `tests/lowering/<n>_cast_to_a_bigint_literal.ts` with the program above
   (`// result: 5`) and its ledger entry `<issue>	result	7	(nothing)`.
@@ -5338,7 +5338,7 @@ INT-030.
 - Proposed fix (a runtime change): test an intersection's parts with the
   `null` and `undefined` checks first, or the type parameter's descriptor
   test on a null value without a dereference.
-- Upstream issue: to file. Records: row `cast-generic-intersection-null`
+- Upstream issue: SUB-2465 (filed 2026-11-24, the Submilli team's `interpreter` project). Records: row `cast-generic-intersection-null`
   (§12); the parity script waits for the issue's id (D-219):
   `tests/lowering/<n>_cast_of_null_to_a_generic_intersection.ts` with the
   program above (`// result: 2`) and its ledger entry `<issue>	throws
@@ -5365,7 +5365,7 @@ INT-030.
   match-array carrier, which would add nothing.)
 - Proposed fix (a runtime change): test a match-array carrier by the
   match's own fields, not by the tested interface's members.
-- Upstream issue: to file. Records: row `match-array-carrier` (§12); the
+- Upstream issue: SUB-2466 (filed 2026-11-24, the Submilli team's `interpreter` project). Records: row `match-array-carrier` (§12); the
   parity script waits for the issue's id (D-219):
   `tests/lowering/<n>_cast_of_a_match_to_an_interface.ts` with the
   program above (`// result: 4`) and its ledger entry `<issue>	codegen
