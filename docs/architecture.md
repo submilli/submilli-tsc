@@ -138,6 +138,14 @@ is declared, its members read, written and called by the class route
 global or function), `this` of a member and the class's `this` type,
 `instanceof` of a class; the refusals of the class forms later parts
 lower; INT-024, D-414),
+`inheritance` (a class's base, of the script or of the global scope:
+`ClassExtends` of the entry and the declaration, the constructor a class
+inherits, `super(…)` and `super.m(…)`, a member redeclared as another
+kind refused, an abstract member no class implements refused;
+statics through a subclass noted for `inherited_static_receivers` at the
+expression `push_expr` makes, and the global chain past a base of the
+global scope for the validator (`Externals::class_parents`); `abstract`
+members in `classes`; INT-063, D-419 to D-423),
 `patterns` (binding patterns: the statements that take a value apart, held
 once in `#pattern_<n>` or in the parameter, the loop's `#element_<n>` or
 the catch clause's `#catch_<n>`, each element read as the plain read of it

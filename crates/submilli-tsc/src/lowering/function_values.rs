@@ -795,7 +795,7 @@ impl<'l> Lowerer<'l, '_> {
     /// A block of `throw new TypeError(message)`, at the walk's level: the
     /// `throw` a level below, the constructor's call two, its arguments
     /// three.
-    fn throw_type_error(&mut self, node: Node, message: String) -> Step<StmtId> {
+    pub(super) fn throw_type_error(&mut self, node: Node, message: String) -> Step<StmtId> {
         let span = self.span(node)?;
         // A defence: the prelude declares the class `TypeError`.
         let Some(class) = self.library.prelude_type("TypeError") else {

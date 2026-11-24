@@ -5560,9 +5560,9 @@ INT-030.
 - The tree writes a method as a field, which the class does not declare,
   so it is no back-end defect: the write of a method, of a script's class
   (refused since INT-024: "the method `<m>` of the class `<C>` written")
-  or of a class of the global scope, is INT-063's, where the class
-  members INT-024 refuses are lowered or given their form. Pick up with
-  INT-063.
+  or of a class of the global scope, is INT-066's (D-418, split from
+  INT-063), where the class members INT-024 refuses are lowered or given
+  their form. Pick up with INT-066.
 
 ## I-320 — `typeof` of an optional chain's method read by a literal key: an internal failure
 
@@ -5585,18 +5585,173 @@ INT-030.
   that touches optional chains' reads by key.
 
 
-## I-321 — `super` outside a derived class: the lowering's error beside the checker's
+## I-322 — An interface whose base is a class renders without its base
 
-- Program (found by INT-024's rust review, round 5, 2026-11-24; the base
-  `dafd17440` reports the same for a function's `super`): `class C { x =
-  1; m(): number { return super.x; } }`, and `function f(): number {
-  return super.x; }`.
-- TypeScript: one error, TS2335 or TS2660 ("'super' can only be
-  referenced …"), at `super`.
-- Ours: that error and STC0025 "a `SuperKeyword`" at the same span: the
-  `super` is no expression the search under an error (INT-026) leaves
-  out, so the walk refuses it for its syntax beside the checker's
-  error.
-- Owner: INT-063 (which lowers `super` in a derived class's members);
-  picked up there, where a `super` the checker rejects is covered by its
-  error.
+- Program (INT-063, D-420): `class P { x = 1 } interface Q extends P { z:
+  number }`, the interface exported by a package.
+- TypeScript: `Q`'s base is `P` (`getBaseTypes`): an importer's checker
+  reads `x` as `P`'s and a value of `Q` as one of `P`'s type where `P`
+  has no private member.
+- Ours: the interface's entry and declaration hold `P`'s members and no
+  base (CD-005's row leaves a class base out, and a `ClassRef` in
+  `extends` stops upstream's back end at `e8c43808`: "type nesting
+  exceeds the compiler limit of 512 levels"). A script reads the same
+  members and runs as JavaScript; a package's rendered declaration
+  (INT-007) would write `interface Q { … }` with no `extends P`.
+- Owner: INT-007 (a package's declarations), which renders the class
+  base if CD-005 is amended to hold it (a `Proposed` row then), or
+  records the flattening as the form. Pick up when INT-007 renders an
+  interface of a package.
+
+## I-323 — An instance field read before its initializer has run
+
+- Program (found by INT-063's behavior review, round 1, 2026-11-24): a
+  base's field initializer or constructor that calls a method a subclass
+  overrides, which reads a field of the subclass: `class A { a: number =
+  this.m(); m(): number { return 1; } } class B extends A { b: number =
+  10; m(): number { return 2 + (this.b ?? 100); } }`, `new B().a`; the
+  class alone reaches it too (`class C { a = this.m(); b = 1; m() {
+  return this.b; } }`).
+- TypeScript: accepts it, and types `this.b` as `number`.
+- JavaScript: the subclass's fields are defined after the base's
+  constructor returns, so `this.b` is `undefined`: `102`.
+- Upstream's back end (at `e8c43808`): the field's slot holds its
+  type's default before its initializer runs, `NaN` of a number: `NaN`.
+- A variant (found by INT-063's behavior review, round 2): a field a
+  subclass redeclares with no initializer, assigned in its constructor
+  and read between `super()` and the assignment (`class A { x: number =
+  1; getX(): number { return this.x; } } class B extends A { x: number;
+  constructor() { super(); const seen = this.getX(); this.x = seen + 1;
+  } }`, `new B().x`): TypeScript accepts it (`strictPropertyInitialization`
+  trusts the assignment); JavaScript defines `B`'s `x` as `undefined`
+  when `super()` returns, `NaN`; the back end keeps `A`'s value (one slot
+  a name along the chain), `2`. Under a suppression directive (TS2612)
+  the redeclaration alone reads `A`'s value where JavaScript reads
+  `undefined`.
+- A soundness hole of TypeScript's: row `instance-field-early-read`
+  (`Proposed`, rule 4), whose decision picks the meaning (the back end's
+  default, a run-time check, or a rejection). Owner: PRF-008 (the
+  soundness rows' rules), once the operator decides.
+
+## I-324 — Upstream note: a derived constructor's `this` is not checked
+
+- Programs (found by INT-063's behavior review, round 1, 2026-11-24,
+  through upstream's back end at `e8c43808`): a second `super()`, which
+  TypeScript accepts (`class A { constructor() { console.log("A"); } }
+  class B extends A { constructor() { super(); try { super(); } catch (e)
+  { console.log(String(e instanceof ReferenceError)); } } }`); and under
+  a suppression directive, `this.v = 3` before `super()` (the pin's
+  TS17009), `super.m()` before `super()` (TS17011, found by INT-063's
+  rust review, round 2) and a derived constructor with no `super()`
+  (TS2377).
+- JavaScript: the second `super()` runs `A`'s constructor, then throws a
+  `ReferenceError` (`this` is bound already): `A`, `A`, `true`. `this`
+  or `super.m` before `super()` throws a `ReferenceError`, and so does a derived
+  constructor that returns with no `super()`.
+- The back end: `A`, `A`, and no throw; `this.v = 3` before `super()`
+  writes; `new B()` of no `super()` returns an instance.
+- Our tree: upstream's own `SuperCtorCall`, at each `super()` where the
+  program calls it.
+- Proposed fix (a runtime change): track whether a derived constructor's
+  `this` is bound, and throw JavaScript's `ReferenceError` at a second
+  `super()`, at a use of `this` before the first, and at a return with
+  none.
+- Upstream issue: to file. Records: row `derived-constructor-this`
+  (§12); the parity script waits for the issue's id (D-219).
+
+## I-325 — Upstream note: a class's base declared after it is read as initialized
+
+- Program (found by INT-063's behavior review, round 1, 2026-11-24,
+  through upstream's back end at `e8c43808`): `function main(): number {
+  console.log("ran"); return 0; } // @ts-ignore\n class B extends A { b =
+  2; } class A { a = 1; }` (the pin's TS2449, under a suppression
+  directive).
+- JavaScript: the `extends` clause reads `A` where `B` is defined, before
+  `A`'s declaration: a `ReferenceError` where the script loads, and
+  `main` does not run.
+- The back end: `ran`, `0`: the class's base is no read its
+  `class_declaration_points` guard covers.
+- Our tree: upstream's own form (`ClassExtends` of `A`, both classes'
+  declaration points in the order of the source).
+- Proposed fix (a runtime change): read a class's base where its
+  declaration point is, through the guard of a use before the base's
+  declaration (`codegen/init_guard.rs`).
+- Upstream issue: to file. Records: row `class-base-before-declaration`
+  (§12); the parity script waits for the issue's id (D-219).
+
+## I-326 — Upstream note: an `Error` subclass's own `message` field is not enumerable
+
+- Program (found by INT-063's behavior review, round 1, 2026-11-24,
+  through upstream's back end at `e8c43808`): `class E2 extends Error {
+  override message = "fixed"; code = 4; } const b = new E2("x");
+  Object.keys(b).join(",") + "|" + JSON.stringify(b)`.
+- JavaScript: the field defines the instance's own enumerable `message`
+  over the one `Error`'s constructor defined (not enumerable):
+  `message,code|{"message":"fixed","code":4}`.
+- The back end: `code|{"code":4}`: the redeclared `message` keeps the
+  base's slot, not enumerable (the reverse of I-180's spread, which
+  copies a plain error's `message`).
+- Our tree: a field `message` of the subclass's declaration over the
+  global `Error`'s, as upstream's front end writes a redeclared field.
+- Proposed fix (a runtime change): make a class field that redeclares
+  an `Error`'s `message` or `name` an own enumerable property, as
+  JavaScript's field definition does.
+- Upstream issue: to file. Records: row `error-subclass-message-field`
+  (§12); the parity script waits for the issue's id (D-219).
+
+## I-327 — Upstream note: an override with more parameters stops the compile
+
+- Program (found by INT-063's reviews, round 2, 2026-11-24, through
+  upstream's back end at `e8c43808`): `class A { m(x: number): number {
+  return x; } } class B extends A { m(x: number, y: number = 10): number {
+  return x + y; } } function main(): number { console.log(new B()
+  instanceof A); return 0; }`; also `m(x: number, y?: number)`, and a rest
+  override (`m(...xs: number[])` over `m(x: number, y: number)`).
+- TypeScript: accepts each (an override may take more optional
+  parameters, and a rest).
+- JavaScript: `true`; `new B().m(1, 2)` is `3`, and `(b as A).m(1)` is `11`.
+- The back end: codegen stops, "class method slot ABI has the wrong
+  parameter count", with no call of `m`; with one, "call ABI argument
+  count mismatch". Upstream's own front end rejects only an override of
+  fewer parameters (`typechecker/infer/classes.rs`).
+- Our tree: each method of its own parameters, as TypeScript declares
+  them (`TypedClassMethod`), the override in the subclass's vtable slot.
+- Proposed fix (a runtime change): give a vtable slot the base's
+  parameters, and fill an override's extra parameters with their
+  defaults (`undefined` of an optional one) where it is called through
+  the slot; a rest override packs the slot's arguments.
+- Upstream issue: to file. Records: row `override-extra-parameters`
+  (§12); the parity script waits for the issue's id (D-219). The rest
+  form may also be row `rest-and-overrides`' (O-35, PRF-004), which
+  decides whether an override may replace parameters with a rest.
+
+## I-328 — A member a union of subclasses inherits from one class is refused
+
+- Program (found by INT-063's behavior review, round 2, 2026-11-24):
+  `class A { v = 1; m(): number { return this.v; } } class B extends A {
+  b = 2; } class C extends A { c = 3; } function main(): number { const u
+  = Math.random() < 2 ? new B() : new C(); console.log(u.m(), u.v);
+  return 0; }`; also `A | B`, overrides in `B` and `C`, and an element
+  of `[new B(), new C()]`.
+- TypeScript: accepts it; `m` and `v` are `A`'s members (one
+  declaration). JavaScript: `1 1`.
+- Ours: refused, "the member `u.m` of a value that may be an instance
+  of one of several classes", the phrase of INT-065's values told apart
+  by `instanceof`. This case needs no such test: every class of the
+  union is an `A`, and `const a: A = u; a.m()` lowers and runs (the
+  method's `MethodCall` of `A` dispatches through the vtable).
+- Owner: INT-066 (the classes' member forms): read the receiver at the
+  class that declares the member when every class of the union extends
+  it.
+
+## I-329 — A `super(…)` that is a `for` loop's initializer is refused as a value
+
+- Program (found by INT-063's rust fix check, 2026-11-24): `class A {}
+  class B extends A { constructor() { for (super(); false; ) {} } }`.
+- TypeScript: accepts it. JavaScript: the initializer's value is
+  discarded, and `new B()` runs.
+- Ours: refused, "the value of `super(…)`" (D-423), whose walk takes a
+  statement and a discarded comma's operands as discarded, not a `for`
+  loop's initializer or incrementor.
+- Owner: INT-066 (the value of `super(…)`), which adds the loop's
+  discarded positions to the walk.

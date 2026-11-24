@@ -14,7 +14,7 @@
 //! parameter". A `this` of a class's member is the class's instance
 //! (`This`, of the class's type), which INT-024 lowers (`classes`); a
 //! `this` of a static member is the class's constructor, a value of the
-//! class (INT-063).
+//! class (INT-066).
 //!
 //! What stays of receivers is the functions that have one: a function
 //! expression and an object literal's method are each a `Closure` the tree
@@ -43,7 +43,7 @@ impl Lowerer<'_, '_> {
             Some(Ok(instance)) => {
                 // The checker narrows `this` too (`this instanceof D`), to a
                 // subclass or an intersection with another class's
-                // instance, which this part does not lower (INT-063).
+                // instance, which this part does not lower (INT-066).
                 let recorded = self.recorded_type(node)?;
                 if recorded != instance {
                     let class = match &instance {

@@ -792,6 +792,29 @@ Codegen "never re-infers". The producer must supply all of the following.
   `InstanceOf`. The class tables are built from the entry as for a class
   of the global scope (an accessor's property is no field of
   `runtime_class_fields`).
+- Inheritance (INT-063, D-419 to D-423): a class's base, of the script or
+  of the global scope, is `ClassExtends { parent, args: [] }` of the
+  entry and the declaration, whose `fields`, `methods` and `accessors`
+  are its own; a class with no constructor takes its base's entry's
+  `constructor` and `constructor_visibility`, and its declaration's
+  `inherited_ctor_params` (named at the class, each omittable one of its
+  slot with `undefined`). `super(…)` is `SuperCtorCall { parent }` of
+  `void`, its arguments bound to the base's constructor; `super.m(…)` is
+  `SuperMethodCall { owner }` of the class that declares `m`; in a static
+  member, the `Call` of the base's static function. A member a subclass
+  inherits is read and called through its instance as through the
+  base's (`FieldAccess`, `MethodCall { iface: <declaring class> }`); a
+  static through a subclass is the base's global or function, with an
+  `inherited_static_receivers` entry of the subclass at that
+  expression. An abstract method is a `TypedClassMethod` whose body
+  throws a `TypeError` (`new TypeError(…)` of the prelude), an abstract
+  accessor a `TypedClassAccessor` of such a body; an abstract property,
+  and what reaches an abstract member no class implements, are refused
+  (D-423). No field carries a
+  `narrowing_check`, and `runtime_field_guards` stays empty for the
+  script's classes (row `field-redeclaration-narrowing`, `Proposed`,
+  D-421). An interface whose base is a class holds the class's members
+  and no `extends` entry for it (D-420).
 - Callables read as values: a top-level function, of the program or of a
   package, is `FunctionRef { mangled }` at its declared signature, whose
   closure codegen builds once per function and caches in a global

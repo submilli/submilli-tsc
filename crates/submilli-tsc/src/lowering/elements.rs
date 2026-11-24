@@ -253,7 +253,7 @@ impl Lowerer<'_, '_> {
         let property = self.expression_facts(node).and_then(|facts| facts.symbol);
         // An element of a class's instance by a key of no one literal
         // (`c[k]`, `k: "x" | "y"`), which reads a member the value decides
-        // by name (INT-063).
+        // by name (INT-066).
         if property.is_none() || self.member_key(node)?.is_none() {
             self.refuse_class_element(node)?;
         }
@@ -281,7 +281,7 @@ impl Lowerer<'_, '_> {
             // after the receiver where it is no literal.
             if let Some(member) = self.class_member_at(node, left, property)? {
                 // A static by a key that is no literal (`C[k]` of a `k:
-                // "s"`): INT-063's.
+                // "s"`): INT-066's.
                 if key.is_some() {
                     self.refuse_static_by_key(node, member)?;
                 }
@@ -934,7 +934,7 @@ impl Lowerer<'_, '_> {
     fn lower_written_store(&mut self, node: Node) -> Step<Written> {
         let ast = self.ast;
         let member = self.expression_facts(node).and_then(|facts| facts.symbol);
-        // A class's method written (`classes`, INT-063).
+        // A class's method written (`classes`, INT-066).
         if let Some(symbol) = member {
             self.refuse_class_method_write(node, symbol)?;
         }
@@ -951,6 +951,7 @@ impl Lowerer<'_, '_> {
                     return Err(self.refuse_written(node));
                 }
                 self.refuse_undeclared_class_write(node, &receiver_ty, &name.name)?;
+                self.note_class_field(&receiver_ty, &name.name);
                 // A property the receiver's type does not hold by name (a
                 // writable property of an interface of the global scope,
                 // a member every value has) is the validator's to admit
@@ -969,7 +970,7 @@ impl Lowerer<'_, '_> {
             SyntaxKind::ElementAccessExpression => {
                 let left = node.expression(ast);
                 // An element of a class's instance by a key that names no
-                // one member (`classes`, INT-063).
+                // one member (`classes`, INT-066).
                 if member.is_none() || self.member_key(node)?.is_none() {
                     self.refuse_class_element(node)?;
                 }
@@ -1017,6 +1018,7 @@ impl Lowerer<'_, '_> {
                                 return Err(self.refuse_written(node));
                             };
                             self.refuse_undeclared_class_write(node, &receiver_ty, &name.name)?;
+                            self.note_class_field(&receiver_ty, &name.name);
                             let receiver = match key {
                                 Some(key) if !held => self.hold_for_key(
                                     left,

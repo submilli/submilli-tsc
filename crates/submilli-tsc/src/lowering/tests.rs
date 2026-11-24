@@ -1180,16 +1180,17 @@ fn each_defect_is_found() {
         vec![stmt(t, TypedStmtKind::Expr(sum))]
     });
     assert_eq!(defect(&typed_ast), "a node has two parents");
-    // A kind the lowering does not produce (`super(…)`, INT-063's).
+    // A kind the lowering does not produce (an MCP tool's call).
     assert_eq!(
         defect(&tree(|t| {
             let call = expr(
                 t,
-                TypedExprKind::SuperCtorCall {
-                    parent: submilli_front_end::mangle::package_symbol("main", "B"),
+                TypedExprKind::VirtualCall {
+                    target: submilli_front_end::VirtualDispatch::Tools,
+                    tool: "t".to_string(),
                     args: Vec::new(),
                 },
-                Type::Void,
+                Type::Unknown,
             );
             vec![stmt(t, TypedStmtKind::Expr(call))]
         })),
@@ -12072,19 +12073,51 @@ fn a_class_is_valid_and_each_defect_found() {
         }),
         "a field read names no property of its receiver's class"
     );
-    // A class of a form this part does not produce: generic, or with a
-    // base.
+    // A class of a form the lowering does not produce: generic.
     assert_eq!(
         defect_after(A_CLASS, |t| {
             class_of(t).generics.names.push("T".to_string());
         }),
         "a class of a form the lowering does not produce"
     );
+    // A base that is no class of the tree or read; one of type arguments;
+    // parameters inherited by a class of a constructor of its own or of
+    // no base (`inheritance`, INT-063).
     assert_eq!(
         defect_after(A_CLASS, |t| {
             class_of(t).extends = Some(submilli_front_end::ClassExtends::plain(name("Q")));
         }),
-        "a class of a form the lowering does not produce"
+        "a class's base is no class of the tree or read"
+    );
+    assert_eq!(
+        defect_after(A_CLASS, |t| {
+            class_of(t).extends = Some(submilli_front_end::ClassExtends {
+                parent: name("Q"),
+                args: vec![Type::Number],
+            });
+        }),
+        "a class's base is no class of the tree or read"
+    );
+    let inherited = |t: &mut TypedAst| {
+        let span = class_of(t).name.span;
+        submilli_front_end::typed_ast::TypedParam {
+            name: submilli_front_end::Ident {
+                name: "a".to_string(),
+                span,
+            },
+            optional: false,
+            ty: Type::Number,
+            boxed: false,
+            rest: false,
+            default: None,
+        }
+    };
+    assert_eq!(
+        defect_after(A_CLASS, |t| {
+            let param = inherited(t);
+            class_of(t).inherited_ctor_params.push(param);
+        }),
+        "a class with no base inherits parameters"
     );
     // A parameter property with an initializer.
     assert_eq!(
@@ -12175,4 +12208,298 @@ fn a_field_read_of_a_global_classs_instance_is_one_the_lowering_read() {
             "{read}"
         );
     }
+}
+
+// ----------------------------------------------------------------------
+// Inheritance (INT-063)
+// ----------------------------------------------------------------------
+
+/// Classes that extend one another: `super(…)`, `super.m(…)`, an inherited
+/// constructor, a static read and called through a subclass.
+const SUBCLASSES: &str = "class P {\n  static n: number = 0;\n  x: number = 1;\n  constructor(public y: number = 2) {}\n  m(k: number): number { return this.x + k; }\n  static make(): number { return 1; }\n}\nclass D extends P {\n  z: number = 3;\n  constructor() { super(5); }\n  m(k: number): number { return super.m(k) + this.z; }\n}\nclass E extends D {}\nfunction main(): number {\n  return new D().m(1) + D.n + D.make() + new E().x;\n}\n";
+
+/// The class declaration named `class` of `typed_ast`, for a mutation.
+fn class_named<'t>(
+    typed_ast: &'t mut TypedAst,
+    class: &str,
+) -> &'t mut submilli_front_end::typed_ast::TypedClassDecl {
+    typed_ast
+        .types
+        .iter_mut()
+        .find_map(|declaration| match declaration {
+            submilli_front_end::typed_ast::TypedTypeDecl::Class(declaration)
+                if declaration.name.name == class =>
+            {
+                Some(declaration)
+            }
+            _ => None,
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_subclass_is_valid_and_each_defect_found() {
+    let super_call = |t: &TypedAst| {
+        expression_ids(t, |e| matches!(e.kind, TypedExprKind::SuperCtorCall { .. }))[0]
+    };
+    let super_method = |t: &TypedAst| {
+        expression_ids(t, |e| {
+            matches!(e.kind, TypedExprKind::SuperMethodCall { .. })
+        })[0]
+    };
+    // A `super(…)` of no base of its class, of another type, or outside a
+    // constructor.
+    assert_eq!(
+        defect_after(SUBCLASSES, |t| {
+            let id = super_call(t);
+            if let TypedExprKind::SuperCtorCall { parent, .. } =
+                &mut t.try_expr_mut(id).unwrap().kind
+            {
+                *parent = name("E");
+            }
+        }),
+        "a `super(…)` outside a constructor or not of its class's base"
+    );
+    assert_eq!(
+        defect_after(SUBCLASSES, |t| {
+            let id = super_call(t);
+            t.try_expr_mut(id).unwrap().ty = Type::Number;
+        }),
+        "a `super(…)` that is not of the type `void`"
+    );
+    assert_eq!(
+        defect_after(SUBCLASSES, |t| {
+            let id = super_method(t);
+            t.try_expr_mut(id).unwrap().kind = TypedExprKind::SuperCtorCall {
+                parent: name("P"),
+                args: Vec::new(),
+            };
+        }),
+        "a `super(…)` outside a constructor or not of its class's base"
+    );
+    // A `super.m(…)` of a class that is no base of its class.
+    assert_eq!(
+        defect_after(SUBCLASSES, |t| {
+            let id = super_method(t);
+            if let TypedExprKind::SuperMethodCall { owner, .. } =
+                &mut t.try_expr_mut(id).unwrap().kind
+            {
+                *owner = name("D");
+            }
+        }),
+        "a `super.m(…)` outside a class's member or of no base of its class"
+    );
+    // Parameters inherited by a class of a constructor of its own.
+    assert_eq!(
+        defect_after(SUBCLASSES, |t| {
+            let class = class_named(t, "D");
+            let span = class.name.span;
+            class
+                .inherited_ctor_params
+                .push(submilli_front_end::typed_ast::TypedParam {
+                    name: submilli_front_end::Ident {
+                        name: "a".to_string(),
+                        span,
+                    },
+                    optional: false,
+                    ty: Type::Number,
+                    boxed: false,
+                    rest: false,
+                    default: None,
+                });
+        }),
+        "a class with a constructor of its own inherits parameters"
+    );
+    // A chain of classes that does not end.
+    assert_eq!(
+        defect_after(SUBCLASSES, |t| {
+            class_named(t, "P").extends = Some(submilli_front_end::ClassExtends::plain(name("E")));
+        }),
+        "a class extends itself"
+    );
+    // A guard of a field, which the lowering does not write (D-421).
+    assert_eq!(
+        defect_after(SUBCLASSES, |t| {
+            let field = class_named(t, "D")
+                .fields
+                .iter_mut()
+                .find(|field| field.name.name == "z")
+                .unwrap();
+            field.narrowing_check = Some(Box::new(
+                submilli_front_end::typed_ast::FieldNarrowingCheck {
+                    declaration: None,
+                    test: FieldNarrowingTest::NonNull,
+                    minimal_test_target: None,
+                    message: String::new(),
+                },
+            ));
+        }),
+        "a field's guard, which the lowering does not write"
+    );
+    // A static's receiver of no static's read, of no class of the tree,
+    // or of a class that does not inherit the static.
+    let static_read = |t: &TypedAst| *t.inherited_static_receivers.keys().next().unwrap();
+    assert_eq!(
+        defect_after(SUBCLASSES, |t| {
+            let this = expression_ids(t, |e| matches!(e.kind, TypedExprKind::This))[0];
+            t.inherited_static_receivers.insert(this, name("D"));
+        }),
+        "a static's receiver lists no static's read or call"
+    );
+    assert_eq!(
+        defect_after(SUBCLASSES, |t| {
+            let read = static_read(t);
+            t.inherited_static_receivers.insert(read, name("Q"));
+        }),
+        "a static's receiver lists no expression or no class of the tree"
+    );
+    // Of a read the walk does not reach (a copy of the listed one).
+    assert_eq!(
+        defect_after(SUBCLASSES, |t| {
+            let read = static_read(t);
+            let listed = t.try_expr(read).unwrap();
+            let (kind, ty) = (listed.kind.clone(), listed.ty.clone());
+            let copy = expr(t, kind, ty);
+            t.inherited_static_receivers.insert(copy, name("D"));
+        }),
+        "a static's receiver lists no expression or no class of the tree"
+    );
+    assert_eq!(
+        defect_after(SUBCLASSES, |t| {
+            let read = static_read(t);
+            t.inherited_static_receivers.insert(read, name("P"));
+        }),
+        "a static's receiver is no class that inherits the static"
+    );
+}
+
+/// A subclass of a class of the global scope whose static is declared up
+/// the global chain (`isError` is `Error`'s, `F` extends `TypeError`),
+/// and a subclass of that one with a constructor in which a closure runs.
+const GLOBAL_SUBCLASSES: &str = "class F extends TypeError {\n  m(): number {\n    return 1;\n  }\n}\nclass G extends F {\n  constructor() {\n    super(\"g\");\n    const f = (): void => {\n      console.log(1);\n    };\n    f();\n  }\n  m(): number {\n    return super.m();\n  }\n}\nfunction main(): number {\n  return (F.isError(1) ? 1 : 0) + new G().m();\n}\n";
+
+#[test]
+fn the_validators_guards_of_inheritance_hold_past_the_trees_classes_and_in_closures() {
+    // Valid as lowered: `F.isError` is `Error`'s static through
+    // `TypeError`, the global chain the lowering noted.
+    let (typed_ast, mut externals) = lowered_tree(GLOBAL_SUBCLASSES);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    // Without the global chain past `TypeError`, `isError` is no static
+    // of a class `F` extends.
+    externals.class_parents.remove(&prelude("TypeError"));
+    assert_eq!(
+        defect_with(&typed_ast, &externals),
+        "a static's receiver is no class that inherits the static"
+    );
+    let super_method = |t: &TypedAst| {
+        expression_ids(t, |e| {
+            matches!(e.kind, TypedExprKind::SuperMethodCall { .. })
+        })[0]
+    };
+    let owner_of = |owner: MangledName| {
+        move |t: &mut TypedAst| {
+            let id = super_method(t);
+            if let TypedExprKind::SuperMethodCall { owner: at, .. } =
+                &mut t.try_expr_mut(id).unwrap().kind
+            {
+                *at = owner;
+            }
+        }
+    };
+    // A `super.m(…)` of a class of the global scope past the tree's: of
+    // `Error`, on `G`'s chain, past the ancestor check (to the method's
+    // lookup); of `RangeError`, off it, not.
+    assert_ne!(
+        defect_after(GLOBAL_SUBCLASSES, owner_of(prelude("Error"))),
+        "a `super.m(…)` outside a class's member or of no base of its class"
+    );
+    assert_eq!(
+        defect_after(GLOBAL_SUBCLASSES, owner_of(prelude("RangeError"))),
+        "a `super.m(…)` outside a class's member or of no base of its class"
+    );
+    // A `super(…)` moved into a closure of the constructor: no
+    // constructor's (JavaScript's arrow reads the constructor's `super`,
+    // which no form of the contract writes).
+    assert_eq!(
+        defect_after(GLOBAL_SUBCLASSES, |t| {
+            let super_call =
+                expression_ids(t, |e| matches!(e.kind, TypedExprKind::SuperCtorCall { .. }))[0];
+            let log = expression_ids(
+                t,
+                |e| matches!(&e.kind, TypedExprKind::MethodCall { member: submilli_front_end::Member::Named(name), .. } if name.name == "log"),
+            )[0];
+            for id in statement_ids(t, |kind| matches!(kind, TypedStmtKind::Expr(_))) {
+                if let TypedStmtKind::Expr(value) = &mut t.try_stmt_mut(id).unwrap().kind {
+                    if *value == super_call {
+                        *value = log;
+                    } else if *value == log {
+                        *value = super_call;
+                    }
+                }
+            }
+        }),
+        "a `super(…)` outside a constructor or not of its class's base"
+    );
+    // A `super.m(…)` outside any class's member: moved into `main`.
+    assert_eq!(
+        defect_after(GLOBAL_SUBCLASSES, |t| {
+            let call = super_method(t);
+            let kind = t.try_expr(call).unwrap().kind.clone();
+            // The `0` of `main`'s conditional, its only one.
+            let target = expression_ids(
+                t,
+                |e| matches!(e.kind, TypedExprKind::Number(n) if n == 0.0),
+            )[0];
+            t.try_expr_mut(target).unwrap().kind = kind;
+        }),
+        "a `super.m(…)` outside a class's member or of no base of its class"
+    );
+}
+
+#[test]
+fn a_field_of_a_global_base_read_through_a_subclass_of_the_script_is_the_one_noted() {
+    // `message` is `Error`'s, read through `E`'s instance: the lowering
+    // notes it of `E` (`Externals::class_fields`); a read the lowering
+    // did not note, past the tree's classes, is no property of `E`.
+    let source = "class E extends Error {}\nfunction main(): number {\n  return new E(\"m\").message.length;\n}\n";
+    assert_eq!(
+        defect_after(source, |t| {
+            let read = expression_ids(
+                t,
+                |e| matches!(&e.kind, TypedExprKind::FieldAccess { name, .. } if name.name == "message"),
+            )[0];
+            if let TypedExprKind::FieldAccess { name, .. } = &mut t.try_expr_mut(read).unwrap().kind
+            {
+                name.name = "cause".to_string();
+            }
+        }),
+        "a field read names no property of its receiver's class"
+    );
+}
+
+#[test]
+fn a_subclass_lowers_with_its_base_its_inherited_constructor_and_its_statics_receivers() {
+    let (typed_ast, _) = lowered_tree(SUBCLASSES);
+    let class = |name: &str| {
+        typed_ast
+            .types
+            .iter()
+            .find_map(|declaration| match declaration {
+                submilli_front_end::typed_ast::TypedTypeDecl::Class(declaration)
+                    if declaration.name.name == name =>
+                {
+                    Some(declaration)
+                }
+                _ => None,
+            })
+            .unwrap()
+    };
+    assert_eq!(class("D").parent(), Some(&name("P")));
+    assert_eq!(class("E").parent(), Some(&name("D")));
+    // `E` takes `D`'s constructor, which takes nothing.
+    assert!(class("E").constructor.is_none());
+    assert!(class("E").inherited_ctor_params.is_empty());
+    // `D.n` and `D.make()` read and call `P`'s statics at `D`.
+    let receivers: Vec<&MangledName> = typed_ast.inherited_static_receivers.values().collect();
+    assert_eq!(receivers, vec![&name("D"), &name("D")]);
 }

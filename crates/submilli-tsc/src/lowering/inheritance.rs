@@ -1,0 +1,863 @@
+//! Class inheritance (INT-063, D-419): a class of the script that extends
+//! a class of the script or of the global scope (`class E extends Error`),
+//! as upstream's front end writes one (`typechecker/infer/classes.rs`).
+//!
+//! - **The base.** The `extends` clause names a class, by its name: its
+//!   entry is the parent of the class's entry and declaration
+//!   (`ClassExtends`, of no type arguments: a generic base is INT-064's).
+//!   The entry holds the class's own members; a member it inherits is read
+//!   up the chain (`classes::ClassMember`). A class with no constructor of
+//!   its own takes its base's parameters (the base's entry holds its own
+//!   or the ones it took in turn): the entry's `constructor` and the
+//!   declaration's `inherited_ctor_params`, upstream's
+//!   `resolve_implicit_constructors`.
+//! - **`super`.** `super(…)` is the `SuperCtorCall` of the parent, its
+//!   arguments bound to the parent's constructor, a value of `void`;
+//!   `super.m(…)` the `SuperMethodCall` of the class that declares `m`
+//!   (the nearest along the chain, whose body the back end calls with the
+//!   instance), its arguments bound to the method's; of a static member,
+//!   the `Call` of the base's static method. Any other `super` is refused
+//!   with its owner: a member read or written through it (INT-066: no
+//!   form of the contract reads a base's accessor through `super`, and a
+//!   field is the pin's TS2855), a method read as a value (CD-020,
+//!   INT-054), and the value of `super(…)` (JavaScript's instance, the
+//!   checker's `void`: INT-066).
+//! - **What a subclass redeclares.** A field of the kind of the base's
+//!   member of its name is the subclass's field, of no guard: a field
+//!   whose type narrows the one its ancestors declare has no
+//!   `FieldNarrowingCheck`, which would throw where JavaScript reads the
+//!   value (D-421, row `field-redeclaration-narrowing`, `Proposed`). A
+//!   member of another kind, and an accessor that redefines one half of a
+//!   base's pair, is refused (D-422, INT-066).
+//! - **`abstract`.** An abstract method is a method whose body throws
+//!   JavaScript's `TypeError`, an abstract accessor an accessor of
+//!   throwing bodies: no instance reaches one, since what would (an
+//!   abstract class constructed, a class that leaves one unimplemented,
+//!   under a suppression directive) is refused (INT-066), as is an
+//!   abstract property, which JavaScript's class does not define.
+//!
+//! What a subclass inherits otherwise needs nothing of its own: a field, a
+//! method and an accessor of a base are read, written and called through
+//! the subclass's instance as through the base's (upstream's form, whose
+//! layout puts the base's fields first), and a static of a base through
+//! the subclass is the base's global or function, read at the subclass
+//! (`inherited_static_receivers`).
+
+use submilli_front_end::typed_ast::{TypedExprKind, TypedParam};
+use submilli_front_end::{ClassExtends, Ident, Param, Span, Type, TypeKind, TypeSymbol};
+
+use super::classes::ClassMemberKind;
+use super::declarations::ScriptType;
+use super::script::{Lowerer, Step, Stop};
+use super::spreads::GenericDefaults;
+use super::validate::MethodKey;
+use crate::prelude::{ModifierFlags, Node, SymbolFlags, SyntaxKind};
+
+/// The base a class's `extends` clause names: a class's entry.
+pub(super) struct ClassBase<'l> {
+    /// The base's entry.
+    pub(super) entry: &'l TypeSymbol,
+    /// Its constructor's parameters: its own, or the ones it took in turn.
+    constructor: &'l [Param],
+    /// That constructor's visibility.
+    constructor_visibility: submilli_front_end::Visibility,
+}
+
+impl ClassBase<'_> {
+    /// The parent of the class's entry and declaration.
+    pub(super) fn extends(&self) -> ClassExtends {
+        ClassExtends {
+            parent: self.entry.mangled_name.clone(),
+            args: Vec::new(),
+        }
+    }
+
+    /// The parameters of the constructor a class with none of its own
+    /// takes from this base.
+    pub(super) fn constructor(&self) -> Vec<Param> {
+        self.constructor.to_vec()
+    }
+
+    /// The visibility of that constructor.
+    pub(super) fn constructor_visibility(&self) -> submilli_front_end::Visibility {
+        self.constructor_visibility
+    }
+}
+
+/// The declaration's `inherited_ctor_params` of a class with no
+/// constructor of its own, whose entry's `constructor` holds the ones it
+/// takes from its base, each named at the class (`span`, its name's), as
+/// upstream's front end writes them, of the slot a constructor's own
+/// parameter has (`parameters::typed_param`): one a call may leave out
+/// holds `undefined` too.
+pub(super) fn inherited_ctor_params(constructor: &[Param], span: Span) -> Vec<TypedParam> {
+    constructor
+        .iter()
+        .map(|param| TypedParam {
+            name: Ident {
+                name: param.name.clone(),
+                span,
+            },
+            ty: submilli_front_end::ObjectField::widen_optional(
+                param.optional && !param.rest,
+                param.ty.clone(),
+            ),
+            boxed: false,
+            rest: param.rest,
+            optional: param.optional,
+            default: param.default.clone(),
+        })
+        .collect()
+}
+
+impl<'l> Lowerer<'l, '_> {
+    /// The base of the class `script_type`, or `None` where it has no
+    /// `extends` clause; refused where the base is no class this part
+    /// lowers: a generic one (INT-064), a value that is no class's name
+    /// (row `class-values`, EXT-001), a class of the script that is
+    /// refused (its error's) or of a cycle of bases (the pin's TS2506).
+    pub(super) fn class_base(&mut self, script_type: &ScriptType) -> Step<Option<ClassBase<'l>>> {
+        let ast = self.ast;
+        let declaration = script_type.declaration;
+        let class = script_type.name();
+        let Some(clause) = declaration
+            .heritage_clauses(ast)
+            .nodes(ast)
+            .iter()
+            .find(|clause| clause.token(ast) == SyntaxKind::ExtendsKeyword)
+        else {
+            return Ok(None);
+        };
+        // One base (more is the pin's TS1174, which covers them).
+        let Some(base) = clause.types(ast).nodes(ast).first() else {
+            return Err(self.refuse_kind(clause));
+        };
+        let text = self.source_text(base);
+        // Its name, in parentheses too (`extends (B)`).
+        let expression = super::expressions::skip_parentheses(ast, base.expression(ast));
+        let symbol = self.checker.get_symbol_at_location(expression, true);
+        // A class of the script that is refused (a generic one among
+        // them, INT-064) is the root.
+        if symbol.is_some() && self.is_refused(symbol) {
+            return Err(self.refused_elsewhere());
+        }
+        // A base of type arguments: a generic class of the global scope
+        // (`Map<string, number>`; of the script, refused above), or the
+        // pin's error (TS2315). INT-064.
+        if base.type_arguments(ast).iter().next().is_some() {
+            let construct = format!("the generic base `{text}` of the class `{class}`");
+            return Err(self.refuse(base, &construct));
+        }
+        let named = symbol.is_some()
+            && expression.kind(ast) == SyntaxKind::Identifier
+            && self
+                .checker
+                .sym(symbol)
+                .flags
+                .intersects(SymbolFlags::CLASS);
+        let entry = if named {
+            match self.type_declaration(symbol) {
+                super::declared::TypeDeclaration::Declared(entry, _)
+                    if matches!(entry.kind, TypeKind::Class { .. }) =>
+                {
+                    Some(entry)
+                }
+                super::declared::TypeDeclaration::Script => return Err(self.refused_elsewhere()),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let Some(entry) = entry else {
+            // A value of the global scope that the prelude declares as an
+            // interface and its constructor (`RegExp`, `Uint8Array`), no
+            // class (INT-066, whose contract form it waits for).
+            if expression.kind(ast) == SyntaxKind::Identifier
+                && symbol.is_some()
+                && self.declared_value(symbol).is_some()
+            {
+                let construct = format!(
+                    "the base `{text}` of the class `{class}`, which the global scope declares as no class"
+                );
+                return Err(self.refuse(base, &construct));
+            }
+            let construct =
+                format!("the base `{text}` of the class `{class}`, which names no class");
+            return Err(self.refuse(base, &construct));
+        };
+        let TypeKind::Class {
+            generics,
+            constructor,
+            constructor_visibility,
+            ..
+        } = &entry.kind
+        else {
+            // A defence: the entry was matched as a class's above.
+            return Err(self.refuse_kind(base));
+        };
+        if !generics.is_empty() {
+            let construct = format!("the generic base `{text}` of the class `{class}`");
+            return Err(self.refuse(base, &construct));
+        }
+        // A class of the script that is not built yet is of a cycle of
+        // bases (the pin's TS2506, at the name of each class of it), or
+        // extends one: a class's bases are built before it otherwise
+        // (`declarations::bases_first`), one declared after it too (the
+        // pin's TS2449, under a suppression directive, lowered as
+        // JavaScript means it). The cycle's first class in the source is
+        // refused at its name, which the pin's error covers; every other
+        // class of it, and one that extends it, is rooted there.
+        if let Some(parent) = self
+            .library
+            .script()
+            .and_then(|script| script.of_symbol(symbol))
+            && parent.built().is_none()
+        {
+            if !self.is_first_of_base_cycle(declaration) {
+                return Err(self.refused_elsewhere());
+            }
+            let name = declaration.name(ast);
+            let at = if name.is_some() { name } else { base };
+            let construct = format!("the class `{class}`, of a cycle of bases");
+            return Err(self.refuse(at, &construct));
+        }
+        // A class of the global scope is one the validator admits as a
+        // base, and its chain the one it follows past the tree's classes.
+        if self
+            .library
+            .script()
+            .and_then(|script| script.of_symbol(symbol))
+            .is_none()
+        {
+            self.note_global_chain(entry);
+        }
+        Ok(Some(ClassBase {
+            entry,
+            constructor,
+            constructor_visibility: *constructor_visibility,
+        }))
+    }
+
+    /// Notes the class `entry` of the global scope and the chain of the
+    /// classes it extends (`externals.classes`, `externals.class_parents`),
+    /// each class once.
+    fn note_global_chain(&mut self, entry: &'l TypeSymbol) {
+        let mut class = entry;
+        while self.externals.classes.insert(class.mangled_name.clone()) {
+            let TypeKind::Class {
+                extends: Some(extends),
+                ..
+            } = &class.kind
+            else {
+                return;
+            };
+            let Some((parent, _)) = self.library.type_by_mangled(&extends.parent) else {
+                return;
+            };
+            self.externals
+                .class_parents
+                .insert(class.mangled_name.clone(), parent.mangled_name.clone());
+            class = parent;
+        }
+    }
+}
+
+impl<'l> Lowerer<'l, '_> {
+    /// Whether the class `declaration` is on a cycle of the script's
+    /// classes' bases and is its first in the source.
+    fn is_first_of_base_cycle(&mut self, declaration: Node) -> bool {
+        let ast = self.ast;
+        let start = declaration.pos(ast);
+        let mut first = start;
+        let mut seen = rustc_hash::FxHashSet::default();
+        let mut next = super::declarations::class_base_expression(ast, declaration);
+        while let Some(expression) = next.take() {
+            let symbol = self.checker.get_symbol_at_location(expression, true);
+            let Some(base) = self
+                .library
+                .script()
+                .and_then(|script| script.of_symbol(symbol))
+                .map(|script_type| script_type.declaration)
+            else {
+                return false;
+            };
+            if base == declaration {
+                return first == start;
+            }
+            if !seen.insert(base) {
+                // A cycle this class is not on.
+                return false;
+            }
+            first = first.min(base.pos(ast));
+            next = super::declarations::class_base_expression(ast, base);
+        }
+        false
+    }
+
+    /// The base's entry of the class whose member's body the walk is in.
+    fn current_base(&mut self) -> Option<&'l TypeSymbol> {
+        let context = self.class_context.as_ref()?;
+        let entry = self
+            .library
+            .script()?
+            .of_declaration(context.declaration)?
+            .built()?;
+        let TypeKind::Class {
+            extends: Some(extends),
+            ..
+        } = &entry.kind
+        else {
+            return None;
+        };
+        self.library
+            .type_by_mangled(&extends.parent)
+            .map(|(parent, _)| parent)
+    }
+
+    /// `super(…)`, the call `node` in the constructor of a class with a
+    /// base: the `SuperCtorCall` of the base, its arguments bound to the
+    /// base's constructor's parameters, a `void`. Anywhere else (the
+    /// pin's TS2335, TS2337, TS17005) refused, which the checker's error
+    /// covers.
+    pub(super) fn lower_super_call(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
+        let ast = self.ast;
+        let base = self.current_base().filter(|_| {
+            self.in_constructor
+                && self
+                    .class_context
+                    .as_ref()
+                    .is_some_and(|context| !context.in_static)
+        });
+        let Some(base) = base else {
+            return Err(self.refuse(node, "`super(…)` outside a derived class's constructor"));
+        };
+        // Its value, which JavaScript's is the instance (the checker's
+        // `void`), is used: no form of the contract reads it (INT-066).
+        // Discarded where it is a statement, a comma's left operand, or
+        // the right operand of a comma that is discarded in turn.
+        let mut at = node;
+        let discarded = loop {
+            let parent = at.parent(ast);
+            match parent.kind(ast) {
+                SyntaxKind::ParenthesizedExpression => at = parent,
+                SyntaxKind::ExpressionStatement => break true,
+                SyntaxKind::BinaryExpression
+                    if parent.operator_token(ast).kind(ast) == SyntaxKind::CommaToken =>
+                {
+                    if parent.left(ast) == at {
+                        break true;
+                    }
+                    at = parent;
+                }
+                _ => break false,
+            }
+        };
+        if !discarded {
+            return Err(self.refuse(node, "the value of `super(…)`"));
+        }
+        let TypeKind::Class { constructor, .. } = &base.kind else {
+            return Err(self.refuse_kind(node));
+        };
+        self.refuse_type_arguments(node)?;
+        let facts = self.parameter_facts(constructor);
+        let args =
+            self.bind_arguments(node, constructor, &facts, None, GenericDefaults::Refused)?;
+        let mangled = submilli_front_end::mangle::extend(&base.mangled_name, "constructor");
+        self.externals
+            .functions
+            .entry(mangled)
+            .or_default()
+            .insert(facts.arity(constructor, 0, false));
+        Ok((
+            TypedExprKind::SuperCtorCall {
+                parent: base.mangled_name.clone(),
+                args,
+            },
+            Type::Void,
+        ))
+    }
+
+    /// `super.m(…)` (or `super["m"](…)`), the call `node` of the member
+    /// `callee` read through `super`: of a method, the `SuperMethodCall`
+    /// of the class that declares it (the back end calls its body with
+    /// the instance), its arguments bound to the method's; of a static
+    /// method, in a static member, the `Call` of the base's function; any
+    /// other member is refused as its read is
+    /// ([`Self::refuse_super_member`]).
+    pub(super) fn lower_super_method_call(
+        &mut self,
+        node: Node,
+        callee: Node,
+    ) -> Step<(TypedExprKind, Type)> {
+        let ast = self.ast;
+        // An object literal's method's `super` is its prototype's, in a
+        // class's member too.
+        if self.is_in_object_literal_method(callee) {
+            return Err(self.refuse_super_member(callee));
+        }
+        let symbol = self.expression_facts(callee).and_then(|facts| facts.symbol);
+        if symbol.is_some_and(|symbol| self.is_member_of_refused_class(symbol)) {
+            return Err(self.refused_elsewhere());
+        }
+        let member = symbol.and_then(|symbol| self.class_member(symbol));
+        let in_class = self.current_base().is_some();
+        match member.map(|member| (member.owner, member.kind)) {
+            Some((owner, ClassMemberKind::Method(name, sig))) if in_class => {
+                self.refuse_type_arguments(node)?;
+                let facts = self.parameter_facts(&sig.params);
+                let args =
+                    self.bind_arguments(node, &sig.params, &facts, None, GenericDefaults::Refused)?;
+                self.externals
+                    .methods
+                    .entry((
+                        owner.mangled_name.clone(),
+                        MethodKey::Named(name.to_string()),
+                    ))
+                    .or_default()
+                    .insert(facts.arity(&sig.params, 0, false));
+                let at = match callee.kind(ast) {
+                    SyntaxKind::PropertyAccessExpression => callee.name(ast),
+                    _ => callee.argument_expression(ast),
+                };
+                let name = Ident {
+                    name: name.to_string(),
+                    span: self.span(at)?,
+                };
+                let ty = self.recorded_type(node)?;
+                Ok((
+                    TypedExprKind::SuperMethodCall {
+                        owner: owner.mangled_name.clone(),
+                        name,
+                        args,
+                    },
+                    ty,
+                ))
+            }
+            Some((owner, ClassMemberKind::StaticMethod(name, sig))) if in_class => {
+                let mangled = submilli_front_end::mangle::static_member(&owner.mangled_name, name);
+                self.lower_static_call(node, mangled, sig)
+            }
+            // A method every object has (`super.toString()`), which no
+            // class of the chain declares: no form of the contract calls
+            // the prototype's own through `super` (INT-066).
+            None if in_class && symbol.is_some() => {
+                let text = self.source_text(callee);
+                let construct =
+                    format!("the call of `{text}`, a method no class of the chain declares");
+                Err(self.refuse(callee, &construct))
+            }
+            _ => Err(self.refuse_super_member(callee)),
+        }
+    }
+
+    /// The refusal of the member `node` (`super.x`, `super["x"]`) read
+    /// through `super` and not called as a method: a method read as a
+    /// value (CD-020, INT-054), a base's property (no form of the contract
+    /// reads a base's accessor through `super`, and a field is the pin's
+    /// TS2855: INT-066), or a `super` outside a derived class's member
+    /// (the pin's TS2335, TS2660), which the checker's error covers.
+    pub(super) fn refuse_super_member(&mut self, node: Node) -> Stop {
+        let text = self.source_text(node);
+        let symbol = self.expression_facts(node).and_then(|facts| facts.symbol);
+        if symbol.is_some_and(|symbol| self.is_member_of_refused_class(symbol)) {
+            return self.refused_elsewhere();
+        }
+        let member = symbol.and_then(|symbol| self.class_member(symbol));
+        let construct = match member.map(|member| member.kind) {
+            // An object literal's method reads its prototype's (INT-066),
+            // in a class's member too.
+            _ if self.is_in_object_literal_method(node) => {
+                "`super` in an object literal's method".to_string()
+            }
+            _ if self.current_base().is_none() => {
+                "`super` outside a derived class's member".to_string()
+            }
+            // Written (`super.x = 1`, a pattern's or a loop's target).
+            _ if crate::ast::is_assignment_target(self.ast, node) => {
+                format!("the member `{text}` of a base written through `super`")
+            }
+            Some(ClassMemberKind::Method(..) | ClassMemberKind::StaticMethod(..)) => {
+                format!("the method `{text}` read as a value")
+            }
+            _ => format!("the member `{text}` of a base read through `super`"),
+        };
+        self.refuse(node, &construct)
+    }
+}
+
+impl Lowerer<'_, '_> {
+    /// The refusal of `node`, an access or a call, where the chain of
+    /// receivers it reads ends at the `super` of an object literal's
+    /// method (`super.toString().length`): "`super` in an object literal's
+    /// method" (INT-066). `None` otherwise.
+    pub(super) fn refuse_object_literal_super_root(&mut self, node: Node) -> Option<Stop> {
+        let ast = self.ast;
+        let mut root = node;
+        loop {
+            root = match root.kind(ast) {
+                SyntaxKind::PropertyAccessExpression
+                | SyntaxKind::ElementAccessExpression
+                | SyntaxKind::CallExpression
+                | SyntaxKind::NonNullExpression
+                | SyntaxKind::ParenthesizedExpression => root.expression(ast),
+                _ => break,
+            };
+        }
+        // At the access through `super`, as its read's refusal is.
+        let access = root.parent(ast);
+        (root.kind(ast) == SyntaxKind::SuperKeyword
+            && is_super_access(ast, access)
+            && self.is_in_object_literal_method(root))
+        .then(|| self.refuse(access, "`super` in an object literal's method"))
+    }
+
+    /// Whether the `super` of `node` is of an object literal's method (the
+    /// container TypeScript reads it by, `getSuperContainer`, past arrow
+    /// functions).
+    fn is_in_object_literal_method(&self, node: Node) -> bool {
+        let ast = self.ast;
+        let container = crate::ast::get_super_container(ast, node, false);
+        container.is_some()
+            && matches!(
+                container.kind(ast),
+                SyntaxKind::MethodDeclaration | SyntaxKind::GetAccessor | SyntaxKind::SetAccessor
+            )
+            && container.parent(ast).kind(ast) == SyntaxKind::ObjectLiteralExpression
+    }
+}
+
+/// Whether `node`, a property or an element access, reads through `super`.
+pub(super) fn is_super_access(ast: &crate::ast::Ast, node: Node) -> bool {
+    matches!(
+        node.kind(ast),
+        SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+    ) && node.expression(ast).kind(ast) == SyntaxKind::SuperKeyword
+}
+
+/// What a class's member is, by the slot the contract's class layout gives
+/// it: a field (a data property), an accessor's property, or a method.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SlotKind {
+    Field,
+    Accessor,
+    Method,
+}
+
+impl SlotKind {
+    fn noun(self) -> &'static str {
+        match self {
+            SlotKind::Field => "field",
+            SlotKind::Accessor => "accessor",
+            SlotKind::Method => "method",
+        }
+    }
+
+    /// The kind of the instance member `name` that the class `entry`
+    /// declares, if it declares one.
+    fn of(entry: &TypeSymbol, name: &str) -> Option<Self> {
+        let TypeKind::Class {
+            fields,
+            methods,
+            accessors,
+            ..
+        } = &entry.kind
+        else {
+            return None;
+        };
+        if methods.contains_key(name) {
+            Some(SlotKind::Method)
+        } else if accessors.iter().any(|accessor| accessor.name() == name) {
+            Some(SlotKind::Accessor)
+        } else if fields.contains_key(name) {
+            Some(SlotKind::Field)
+        } else {
+            None
+        }
+    }
+}
+
+impl<'l> Lowerer<'l, '_> {
+    /// Refuses the accessor `at` (`name`) of the class `class` where the
+    /// class declares one half of the property (its getter, or its setter)
+    /// and `base`, the nearest class of its chain that declares it, the
+    /// other: JavaScript's property of the subclass has the half it
+    /// declares alone (a read with no getter is `undefined`, a write with
+    /// no setter throws), where the contract's layout keeps the base's
+    /// other half (its vtable's slot). INT-066.
+    fn refuse_half_accessor(
+        &mut self,
+        class: &str,
+        base: &TypeSymbol,
+        at: Node,
+        name: &str,
+    ) -> Step<()> {
+        let ast = self.ast;
+        let halves = |kinds: &mut dyn Iterator<Item = bool>| {
+            let (mut getter, mut setter) = (false, false);
+            for is_getter in kinds {
+                if is_getter {
+                    getter = true;
+                } else {
+                    setter = true;
+                }
+            }
+            (getter, setter)
+        };
+        let declaration = at.parent(ast);
+        let own = halves(&mut declaration.members(ast).iter().filter_map(|member| {
+            let kind = member.kind(ast);
+            (matches!(kind, SyntaxKind::GetAccessor | SyntaxKind::SetAccessor)
+                && !member.modifier_flags(ast).intersects(ModifierFlags::STATIC)
+                && self.class_member_name(member).as_deref() == Some(name))
+            .then_some(kind == SyntaxKind::GetAccessor)
+        }));
+        let TypeKind::Class { accessors, .. } = &base.kind else {
+            return Ok(());
+        };
+        let inherited = halves(
+            &mut accessors
+                .iter()
+                .filter(|accessor| accessor.name() == name)
+                .map(|accessor| matches!(accessor, submilli_front_end::AccessorSig::Getter { .. })),
+        );
+        let missing = match (own, inherited) {
+            ((false, true), (true, _)) => "getter",
+            ((true, false), (_, true)) => "setter",
+            _ => return Ok(()),
+        };
+        let construct = format!(
+            "the accessor `{name}` of the class `{class}` with no {missing}, over `{}`'s, which has one",
+            base.name
+        );
+        Err(self.refuse(at, &construct))
+    }
+
+    /// Refuses each instance member of the class `script_type` that
+    /// redeclares a member of its base's chain of another kind: a field
+    /// over a method or an accessor, an accessor over a field or a method,
+    /// a method over a field or an accessor. JavaScript reads the
+    /// subclass's own (a field is the instance's own property, before the
+    /// prototype's method), and TypeScript accepts a field over a method
+    /// and either kind over an abstract property or accessor; the
+    /// contract's class layout gives a name one kind of slot along the
+    /// chain (upstream's front end rejects the redeclaration), so its form
+    /// waits for a proposal (INT-066).
+    pub(super) fn refuse_redeclared_kinds(
+        &mut self,
+        script_type: &ScriptType,
+        base: &ClassBase<'l>,
+    ) -> Step<()> {
+        let ast = self.ast;
+        let class = script_type.name().to_string();
+        for member in script_type.declaration.members(ast).iter() {
+            let flags = member.modifier_flags(ast);
+            let (kind, at, name) = match member.kind(ast) {
+                _ if flags.intersects(ModifierFlags::STATIC) => continue,
+                SyntaxKind::PropertyDeclaration => (SlotKind::Field, member, None),
+                SyntaxKind::GetAccessor | SyntaxKind::SetAccessor => {
+                    (SlotKind::Accessor, member, None)
+                }
+                SyntaxKind::MethodDeclaration => (SlotKind::Method, member, None),
+                SyntaxKind::Constructor => {
+                    for parameter in member.parameters(ast).iter() {
+                        if !parameter
+                            .modifier_flags(ast)
+                            .intersects(ModifierFlags::PARAMETER_PROPERTY_MODIFIER)
+                        {
+                            continue;
+                        }
+                        let name = parameter.name(ast);
+                        if name.kind(ast) != SyntaxKind::Identifier {
+                            continue;
+                        }
+                        let name = crate::sources::text_of(name.text(ast));
+                        self.refuse_redeclared_kind(
+                            &class,
+                            base,
+                            SlotKind::Field,
+                            parameter,
+                            &name,
+                        )?;
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            let name = match name {
+                Some(name) => name,
+                None => match self.class_member_name(member) {
+                    Some(name) => name,
+                    None => continue,
+                },
+            };
+            self.refuse_redeclared_kind(&class, base, kind, at, &name)?;
+        }
+        Ok(())
+    }
+
+    /// Refuses the class `script_type`, of no `abstract` modifier, where
+    /// an abstract method or accessor of its own (the pin's TS1244) or of
+    /// an abstract class it extends (of `base`, the class's) is
+    /// implemented by no class between (the pin's TS2515 and TS2654,
+    /// under a suppression directive): JavaScript's instance has no member
+    /// of the name (`"m" in c` is `false`, a getter's read `undefined`),
+    /// where the contract's base gives it the abstract one's slot
+    /// (INT-066). The walk goes up through the abstract classes of the
+    /// script alone: a class of no `abstract` modifier was refused had it
+    /// left one unimplemented.
+    pub(super) fn refuse_unimplemented_abstract(
+        &mut self,
+        script_type: &ScriptType,
+        base: Option<&ClassBase<'l>>,
+    ) -> Step<()> {
+        let ast = self.ast;
+        let is_abstract = |declaration: Node| {
+            declaration
+                .modifier_flags(ast)
+                .intersects(ModifierFlags::ABSTRACT)
+        };
+        if is_abstract(script_type.declaration) {
+            return Ok(());
+        }
+        let class = script_type.name().to_string();
+        let mut implemented = rustc_hash::FxHashSet::default();
+        let mut declaration = script_type.declaration;
+        // The class whose members the walk is at: `None` for the class
+        // itself (its entry is not built yet), whose base is `base`.
+        let mut entry: Option<&'l TypeSymbol> = None;
+        let mut seen = rustc_hash::FxHashSet::default();
+        loop {
+            for member in declaration.members(ast).iter() {
+                let flags = member.modifier_flags(ast);
+                if flags.intersects(ModifierFlags::STATIC) {
+                    continue;
+                }
+                if member.kind(ast) == SyntaxKind::Constructor {
+                    for parameter in member.parameters(ast).iter() {
+                        let name = parameter.name(ast);
+                        if parameter
+                            .modifier_flags(ast)
+                            .intersects(ModifierFlags::PARAMETER_PROPERTY_MODIFIER)
+                            && name.kind(ast) == SyntaxKind::Identifier
+                        {
+                            implemented.insert(crate::sources::text_of(name.text(ast)));
+                        }
+                    }
+                    continue;
+                }
+                if !matches!(
+                    member.kind(ast),
+                    SyntaxKind::PropertyDeclaration
+                        | SyntaxKind::MethodDeclaration
+                        | SyntaxKind::GetAccessor
+                        | SyntaxKind::SetAccessor
+                ) {
+                    continue;
+                }
+                let Some(name) = self.class_member_name(member) else {
+                    continue;
+                };
+                if !flags.intersects(ModifierFlags::ABSTRACT) {
+                    implemented.insert(name);
+                } else if !implemented.contains(&name) {
+                    let construct = match entry {
+                        Some(entry) => format!(
+                            "the class `{class}`, which implements no `{name}` of the abstract class `{}`",
+                            entry.name
+                        ),
+                        None => {
+                            format!(
+                                "the abstract member `{name}` of the class `{class}`, which is not abstract"
+                            )
+                        }
+                    };
+                    let name_node = script_type.declaration.name(ast);
+                    let at = match entry {
+                        Some(_) if name_node.is_some() => name_node,
+                        Some(_) => script_type.declaration,
+                        None => member,
+                    };
+                    return Err(self.refuse(at, &construct));
+                }
+            }
+            let parent = match entry {
+                None => match base {
+                    Some(base) => base.entry,
+                    None => return Ok(()),
+                },
+                Some(entry) => {
+                    let TypeKind::Class {
+                        extends: Some(extends),
+                        ..
+                    } = &entry.kind
+                    else {
+                        return Ok(());
+                    };
+                    let Some((parent, _)) = self.library.type_by_mangled(&extends.parent) else {
+                        return Ok(());
+                    };
+                    parent
+                }
+            };
+            let Some(parent_type) = self
+                .library
+                .script()
+                .and_then(|script| script.of_entry(parent))
+            else {
+                return Ok(());
+            };
+            if !is_abstract(parent_type.declaration) || !seen.insert(&parent.mangled_name) {
+                return Ok(());
+            }
+            declaration = parent_type.declaration;
+            entry = Some(parent);
+        }
+    }
+
+    /// Refuses the member `name` of the class `class`, of the kind `kind`
+    /// at `at`, where the nearest class of `base`'s chain that declares the
+    /// name declares it as a member of another kind.
+    fn refuse_redeclared_kind(
+        &mut self,
+        class: &str,
+        base: &ClassBase<'l>,
+        kind: SlotKind,
+        at: Node,
+        name: &str,
+    ) -> Step<()> {
+        let mut next = Some(base.entry);
+        let mut seen = rustc_hash::FxHashSet::default();
+        while let Some(entry) = next.take() {
+            if !seen.insert(&entry.mangled_name) {
+                return Ok(());
+            }
+            if let Some(inherited) = SlotKind::of(entry, name) {
+                if inherited == kind && kind == SlotKind::Accessor {
+                    return self.refuse_half_accessor(class, entry, at, name);
+                }
+                if inherited == kind {
+                    return Ok(());
+                }
+                let construct = format!(
+                    "the {} `{name}` of the class `{class}` over the {} `{name}` of `{}`",
+                    kind.noun(),
+                    inherited.noun(),
+                    entry.name
+                );
+                return Err(self.refuse(at, &construct));
+            }
+            let TypeKind::Class {
+                extends: Some(extends),
+                ..
+            } = &entry.kind
+            else {
+                return Ok(());
+            };
+            next = self
+                .library
+                .type_by_mangled(&extends.parent)
+                .map(|(parent, _)| parent);
+        }
+        Ok(())
+    }
+}

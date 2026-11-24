@@ -285,17 +285,15 @@ fn g3_a_generic_method_overriding_a_plain_one_is_rejected_with_its_repair() {
         )]
     );
     // The repairs: the same type parameters on both, or none on either.
-    // (A generic method is INT-064's, a base class INT-063's.)
+    // (A generic method is INT-064's; `Child`, which names a refused
+    // `Base`, is refused with it, D-419.)
     repair_compiles(
         "class Base {\n  log<T>(value: T): void {}\n}\nclass Child extends Base {\n  log<T>(value: T): void {}\n}\nfunction main(): number {\n  return 0;\n}\n",
-        &[
-            "the generic method `log` of the class `Base`",
-            "the base class of the class `Child`",
-        ],
+        &["the generic method `log` of the class `Base`"],
     );
     repair_compiles(
         "class Base {\n  log(value: unknown): void {}\n}\nclass Child extends Base {\n  log(value: unknown): void {}\n}\nfunction main(): number {\n  return 0;\n}\n",
-        &["the base class of the class `Child`"],
+        &[],
     );
 }
 

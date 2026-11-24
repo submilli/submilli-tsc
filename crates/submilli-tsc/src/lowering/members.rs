@@ -687,6 +687,11 @@ impl<'l> Lowerer<'l, '_> {
         node: Node,
         why: NotOneInterface,
     ) -> super::script::Stop {
+        // A member of what an object literal's method reads through
+        // `super` (`super.toString().length`): that `super`'s refusal.
+        if let Some(stop) = self.refuse_object_literal_super_root(node) {
+            return stop;
+        }
         let of = match why {
             NotOneInterface::Union => "a union of types",
             // A member of a branded primitive's other part that the

@@ -34,21 +34,27 @@
 //!   function of the tree, `<C>.<m>` (`<class>#static#<m>`).
 //!
 //! A class's `this` type (the type of `this`, a method's `: this`) is the
-//! class: no class of this part has a subclass.
+//! class in its members; a call of its member through a subclass's
+//! instance is of the type the checker gives it there (`inheritance`).
 //!
-//! What a class of this part does not lower is refused with its owner: at
-//! the class, `extends` (INT-063), type parameters (INT-064), `abstract`
-//! (INT-063), a decorator (row `decorators`, PRF-001); at a member, a
-//! `#private` name (INT-065: no form of the contract hides a member from
-//! the object's keys), a generic method (INT-064), the overloads of a
-//! method or of the constructor (row `overloads`, EXT-001), an optional
-//! method, an `abstract` or `override` member, an auto-accessor, a static
-//! accessor, a static block, an index signature, a member of an
-//! intersection with a class's instance and an element by a key that
-//! names no one member (INT-063); a static field of no initializer (row
-//! `static-field-init`, O-08, PRF-008). A class declared below the top level and a
-//! class expression are row `nested-classes`' (EXT-001), and a class read
-//! as a value row `class-values`' (EXT-001).
+//! A class's base, its `super` and what it inherits are `inheritance`'s
+//! (INT-063); an `abstract` method is a method whose body throws a
+//! `TypeError`, an abstract accessor an accessor of throwing bodies (no
+//! instance reaches one: an abstract class constructed, a class that
+//! leaves one unimplemented and an abstract property are refused, D-423).
+//!
+//! What a class does not lower is refused with its owner: at the class,
+//! type parameters (INT-064), a decorator (row `decorators`, PRF-001); at
+//! a member, a `#private` name (INT-065: no form of the contract hides a
+//! member from the object's keys), a generic method (INT-064), the
+//! overloads of a method or of the constructor (row `overloads`,
+//! EXT-001), an optional method, an auto-accessor, a static accessor, a
+//! static block, an index signature, a member of an intersection with a
+//! class's instance and an element by a key that names no one member
+//! (INT-066, D-418); a static field of no initializer (row
+//! `static-field-init`, O-08, PRF-008). A class declared below the top
+//! level and a class expression are row `nested-classes`' (EXT-001), and
+//! a class read as a value row `class-values`' (EXT-001).
 
 use std::collections::BTreeMap;
 
@@ -96,13 +102,15 @@ pub(super) fn visibility_of(flags: ModifierFlags) -> Visibility {
     }
 }
 
-/// The modifiers a member of a class of this part may have: its
-/// visibility, `readonly` and `static`.
+/// The modifiers a member of a class may have: its visibility,
+/// `readonly`, `static`, `abstract` and `override` (`inheritance`).
 const MEMBER_MODIFIERS: ModifierFlags = ModifierFlags::PUBLIC
     .union(ModifierFlags::PRIVATE)
     .union(ModifierFlags::PROTECTED)
     .union(ModifierFlags::READONLY)
-    .union(ModifierFlags::STATIC);
+    .union(ModifierFlags::STATIC)
+    .union(ModifierFlags::ABSTRACT)
+    .union(ModifierFlags::OVERRIDE);
 
 /// The members a class's entry is built of, as the walk meets them.
 #[derive(Default)]
@@ -153,6 +161,11 @@ impl Lowerer<'_, '_> {
         let ast = self.ast;
         let declaration = script_type.declaration;
         self.refuse_class_header(script_type)?;
+        let base = self.class_base(script_type)?;
+        if let Some(base) = &base {
+            self.refuse_redeclared_kinds(script_type, base)?;
+        }
+        self.refuse_unimplemented_abstract(script_type, base.as_ref())?;
         let implements = self.implemented_interfaces(declaration)?;
         let mut members = Members::default();
         for member in declaration.members(ast).iter() {
@@ -170,6 +183,13 @@ impl Lowerer<'_, '_> {
             static_visibility,
             static_fields,
         } = members;
+        // A class with no constructor of its own takes its base's
+        // (`inheritance`).
+        let (constructor, constructor_visibility) = match (constructor, &base) {
+            (Some(own), _) => (own, constructor_visibility),
+            (None, Some(base)) => (base.constructor(), base.constructor_visibility()),
+            (None, None) => (Vec::new(), constructor_visibility),
+        };
         Ok(TypeSymbol {
             kind: TypeKind::Class {
                 generics: GenericParameters::default(),
@@ -178,12 +198,12 @@ impl Lowerer<'_, '_> {
                 methods,
                 method_visibility,
                 accessors,
-                constructor: constructor.unwrap_or_default(),
+                constructor,
                 constructor_visibility,
                 statics,
                 static_visibility,
                 static_fields,
-                extends: None,
+                extends: base.as_ref().map(super::inheritance::ClassBase::extends),
                 implements,
                 doc: None,
             },
@@ -192,29 +212,17 @@ impl Lowerer<'_, '_> {
     }
 
     /// Refuses what of the class `script_type`'s own header this part does
-    /// not lower: `abstract`, type parameters and `extends`. (A decorator
-    /// is refused before, with the modifiers, and `export` and `declare`
-    /// are a package's and an ambient declaration's: `declarations`.)
+    /// not lower: type parameters (INT-064). (A decorator is refused
+    /// before, with the modifiers, and `export` and `declare` are a
+    /// package's and an ambient declaration's: `declarations`; its base is
+    /// `inheritance`'s.)
     fn refuse_class_header(&mut self, script_type: &ScriptType) -> Step<()> {
         let ast = self.ast;
         let declaration = script_type.declaration;
         let name = script_type.name();
-        if declaration
-            .modifier_flags(ast)
-            .intersects(ModifierFlags::ABSTRACT)
-        {
-            let construct = format!("the abstract class `{name}`");
-            return Err(self.refuse(declaration.name(ast), &construct));
-        }
         if let Some(first) = declaration.type_parameters(ast).iter().next() {
             let construct = format!("the generic class `{name}`");
             return Err(self.refuse(first, &construct));
-        }
-        for clause in declaration.heritage_clauses(ast).nodes(ast).iter() {
-            if clause.token(ast) == SyntaxKind::ExtendsKeyword {
-                let construct = format!("the base class of the class `{name}`");
-                return Err(self.refuse(clause, &construct));
-            }
         }
         Ok(())
     }
@@ -314,7 +322,7 @@ impl Lowerer<'_, '_> {
             return Err(self.refuse(name_node, &construct));
         }
         let Some(name) = self.class_member_name(member) else {
-            // A computed name (INT-063).
+            // A computed name (INT-066).
             if name_node.kind(ast) == SyntaxKind::ComputedPropertyName {
                 let construct = format!(
                     "the computed name `{}` of a member of the class `{class}`",
@@ -324,14 +332,6 @@ impl Lowerer<'_, '_> {
             }
             return Err(self.refuse_syntax_kind(name_node));
         };
-        if flags.intersects(ModifierFlags::ABSTRACT) {
-            let construct = format!("the abstract member `{name}` of the class `{class}`");
-            return Err(self.refuse(member, &construct));
-        }
-        if flags.intersects(ModifierFlags::OVERRIDE) {
-            let construct = format!("the override `{name}` of the class `{class}`");
-            return Err(self.refuse(member, &construct));
-        }
         if flags.intersects(ModifierFlags::ACCESSOR) {
             let construct = format!("the auto-accessor `{name}` of the class `{class}`");
             return Err(self.refuse(member, &construct));
@@ -384,6 +384,14 @@ impl Lowerer<'_, '_> {
             return Err(self.refuse(member, &construct));
         }
         match kind {
+            // An abstract property, which JavaScript's class does not
+            // define (absent from the instance until a subclass defines
+            // it, and then in the subclass's order of keys), where the
+            // contract's class gives it the base's field (INT-066).
+            SyntaxKind::PropertyDeclaration if flags.intersects(ModifierFlags::ABSTRACT) => {
+                let construct = format!("the abstract property `{name}` of the class `{class}`");
+                return Err(self.refuse(member, &construct));
+            }
             SyntaxKind::PropertyDeclaration => {
                 let sig = self.class_field(member, visibility)?;
                 if is_static && member.initializer(ast).is_nil() {
@@ -398,6 +406,16 @@ impl Lowerer<'_, '_> {
                     &mut members.fields
                 };
                 into.insert(name, sig);
+            }
+            // A static abstract method (the pin's TS1243, under a
+            // suppression directive), which JavaScript's class does not
+            // define (`C.m` is `undefined`; INT-066).
+            SyntaxKind::MethodDeclaration
+                if is_static && flags.intersects(ModifierFlags::ABSTRACT) =>
+            {
+                let construct =
+                    format!("the static abstract method `{name}` of the class `{class}`");
+                return Err(self.refuse(member, &construct));
             }
             SyntaxKind::MethodDeclaration => {
                 let sig = self.class_method(class, &name, member)?;
@@ -495,7 +513,18 @@ impl Lowerer<'_, '_> {
     /// form the walk of its body would refuse.
     fn class_method(&mut self, class: &str, name: &str, member: Node) -> Step<MethodSig> {
         let ast = self.ast;
-        if member.body(ast).is_nil() {
+        // An abstract method has no body; any other with none is an
+        // overload's signature, as is an abstract method of a name
+        // another method of the class has.
+        let is_abstract = member
+            .modifier_flags(ast)
+            .intersects(ModifierFlags::ABSTRACT);
+        let overloaded = if is_abstract {
+            self.has_other_method_named(member, name)
+        } else {
+            member.body(ast).is_nil()
+        };
+        if overloaded {
             let construct = format!("the overloads of `{name}` of the class `{class}`");
             return Err(self.refuse(member, &construct));
         }
@@ -535,6 +564,18 @@ impl Lowerer<'_, '_> {
             ret,
             predicate,
             doc: None,
+        })
+    }
+
+    /// Whether a method of the class that declares `member` other than
+    /// `member` is named `name`.
+    fn has_other_method_named(&mut self, member: Node, name: &str) -> bool {
+        let ast = self.ast;
+        let class = member.parent(ast);
+        class.members(ast).iter().any(|other| {
+            other != member
+                && other.kind(ast) == SyntaxKind::MethodDeclaration
+                && self.class_member_name(other).as_deref() == Some(name)
         })
     }
 
@@ -588,10 +629,6 @@ impl Lowerer<'_, '_> {
             let modifiers = parameter.modifier_flags(ast);
             if !modifiers.intersects(ModifierFlags::PARAMETER_PROPERTY_MODIFIER) {
                 continue;
-            }
-            if modifiers.intersects(ModifierFlags::OVERRIDE) {
-                let construct = format!("the override `{}` of the class `{class}`", param.name);
-                return Err(self.refuse(parameter, &construct));
             }
             if members.declares(&param.name, false, None) {
                 let construct = format!(
@@ -664,7 +701,7 @@ pub(super) struct ClassContext {
     /// The type of its instance, the type of `this` (`ClassRef`).
     pub(super) instance: Type,
     /// Whether the member is static: its `this` is the class's
-    /// constructor, a value of the class (INT-063).
+    /// constructor, a value of the class (INT-066).
     pub(super) in_static: bool,
 }
 
@@ -841,6 +878,8 @@ impl Lowerer<'_, '_> {
             static_visibility,
             static_fields,
             implements,
+            constructor: entry_constructor,
+            extends,
             ..
         } = &entry.kind
         else {
@@ -876,6 +915,14 @@ impl Lowerer<'_, '_> {
         // own fields).
         let mut all: Vec<TypedClassField> = properties;
         all.append(&mut fields);
+        // A class with no constructor of its own takes its base's
+        // parameters, which its entry holds (`inheritance`).
+        let inherited_ctor_params = match (&constructor, extends) {
+            (None, Some(_)) => {
+                super::inheritance::inherited_ctor_params(entry_constructor, entry.declaration_span)
+            }
+            _ => Vec::new(),
+        };
         Ok(TypedClassDecl {
             name: submilli_front_end::Ident {
                 name: script_type.key.clone(),
@@ -886,10 +933,10 @@ impl Lowerer<'_, '_> {
             static_methods: static_visibility.clone(),
             static_fields: static_fields.clone(),
             constructor,
-            inherited_ctor_params: Vec::new(),
+            inherited_ctor_params,
             methods,
             accessors,
-            extends: None,
+            extends: extends.clone(),
             implements: implements.clone(),
             mangled_name: entry.mangled_name.clone(),
             doc: None,
@@ -1166,6 +1213,25 @@ impl Lowerer<'_, '_> {
             };
             lowerer.collect_shapes(&return_type);
             let body = member.body(ast);
+            // An abstract method, which JavaScript's class does not have:
+            // a call of it throws what calling no function throws
+            // (`inheritance`).
+            if body.is_nil() {
+                // A defence: a class of the script has a name, and its
+                // member's entry was built of its name.
+                let class = lowerer
+                    .class_context
+                    .as_ref()
+                    .map(|context| context.declaration.name(ast))
+                    .filter(|name| name.is_some())
+                    .map(|name| crate::sources::text_of(name.text(ast)));
+                let (Some(class), Some(name)) = (class, lowerer.class_member_name(member)) else {
+                    return Err(lowerer.refuse_kind(member));
+                };
+                let message = format!("{class}.prototype.{name} is not a function");
+                let body = lowerer.throw_type_error(member, message)?;
+                return Ok((params, return_type, body));
+            }
             let mark = lowerer.kept_mark();
             let lowered = match lowerer.lower_function_body(&headers, body) {
                 Ok(body) => body,
@@ -1229,7 +1295,7 @@ enum Holding {
     Classes,
     /// A union of a class's instance with other values (INT-065).
     Mixed,
-    /// An intersection with a class's instance (INT-063).
+    /// An intersection with a class's instance (INT-066).
     Intersection,
 }
 
@@ -1346,16 +1412,15 @@ impl<'l> Lowerer<'l, '_> {
         }
     }
 
-    /// Whether `node` names the class `owner`: its name, in parentheses
-    /// too, with no value of its own to evaluate.
-    fn names_class(&mut self, node: Node, owner: &TypeSymbol) -> bool {
+    /// The class `node` names, where it is the class `owner` or a class
+    /// that extends it (`inheritance`): its name, in parentheses too, with
+    /// no value of its own to evaluate.
+    fn named_class_extending(&mut self, node: Node, owner: &TypeSymbol) -> Option<&'l TypeSymbol> {
         let node = skip_parentheses_and_assertions(self.ast, node);
         if node.kind(self.ast) != SyntaxKind::Identifier {
-            return false;
+            return None;
         }
-        let Some(symbol) = self.expression_facts(node).and_then(|facts| facts.symbol) else {
-            return false;
-        };
+        let symbol = self.expression_facts(node).and_then(|facts| facts.symbol)?;
         let symbol = if self
             .checker
             .sym(symbol)
@@ -1366,11 +1431,75 @@ impl<'l> Lowerer<'l, '_> {
         } else {
             symbol
         };
-        matches!(
-            self.type_declaration(symbol),
-            super::declared::TypeDeclaration::Declared(entry, _)
-                if entry.mangled_name == owner.mangled_name
-        )
+        let super::declared::TypeDeclaration::Declared(named, _) = self.type_declaration(symbol)
+        else {
+            return None;
+        };
+        // A subclass is a class of the script, whose receiver the tree's
+        // table lists (a class of the global scope that extends another,
+        // `RangeError.isError`, is read as a value: row `class-values`).
+        if named.mangled_name != owner.mangled_name
+            && self
+                .library
+                .script()
+                .and_then(|script| script.of_entry(named))
+                .is_none()
+        {
+            return None;
+        }
+        // Up its `extends` chain, each class once.
+        let mut class = named;
+        let mut seen = rustc_hash::FxHashSet::default();
+        loop {
+            if class.mangled_name == owner.mangled_name {
+                return Some(named);
+            }
+            let TypeKind::Class {
+                extends: Some(extends),
+                ..
+            } = &class.kind
+            else {
+                return None;
+            };
+            if !seen.insert(&class.mangled_name) {
+                return None;
+            }
+            class = self.library.type_by_mangled(&extends.parent)?.0;
+        }
+    }
+
+    /// Notes that the static `member` is read or called at `node` through
+    /// the class `subclass`, which inherits it (`D.s`, `D.m()`): the read,
+    /// or the call it is the callee of, is an entry of
+    /// `inherited_static_receivers` with the subclass, as upstream's front
+    /// end writes it (a use of the subclass, which may not be initialized
+    /// yet, as JavaScript reads it).
+    fn note_static_receiver(
+        &mut self,
+        node: Node,
+        member: ClassMember<'l>,
+        subclass: &'l TypeSymbol,
+    ) -> Step<()> {
+        let ast = self.ast;
+        let name = match member.kind {
+            ClassMemberKind::StaticField(name, _) | ClassMemberKind::StaticMethod(name, _) => name,
+            ClassMemberKind::Field(..) | ClassMemberKind::Method(..) => return Ok(()),
+        };
+        let mangled = submilli_front_end::mangle::static_member(&member.owner.mangled_name, name);
+        let span = self.span(node)?;
+        self.static_receivers
+            .insert((span, mangled.clone()), subclass.mangled_name.clone());
+        let mut callee = node;
+        while callee.parent(ast).kind(ast) == SyntaxKind::ParenthesizedExpression {
+            callee = callee.parent(ast);
+        }
+        let call = callee.parent(ast);
+        if call.kind(ast) == SyntaxKind::CallExpression && call.expression(ast) == callee {
+            let span = self.span(call)?;
+            self.static_receivers
+                .insert((span, mangled), subclass.mangled_name.clone());
+        }
+        Ok(())
     }
 
     /// The read `node` (`a.b`) of the member `member` of a class:
@@ -1395,7 +1524,7 @@ impl<'l> Lowerer<'l, '_> {
     /// of an instance is a `FieldAccess` (an accessor's too, which the back
     /// end reads through its getter, upstream's form); a static field the
     /// read of its global. A method read as a value is JavaScript's unbound
-    /// method (CD-020, INT-054), a static method read as a value INT-063's.
+    /// method (CD-020, INT-054), a static method read as a value INT-066's.
     pub(super) fn lower_class_member_read_named(
         &mut self,
         node: Node,
@@ -1446,7 +1575,7 @@ impl<'l> Lowerer<'l, '_> {
             ClassMemberKind::Method(method, _) => {
                 // The callee of a call by a key that is no string literal
                 // (`c[k]()` of a `k: "m"`, `c[1]()`), which JavaScript
-                // calls with its receiver, in parentheses too: INT-063's.
+                // calls with its receiver, in parentheses too: INT-066's.
                 let ast = self.ast;
                 let mut callee = node;
                 while callee.parent(ast).kind(ast) == SyntaxKind::ParenthesizedExpression {
@@ -1474,7 +1603,7 @@ impl<'l> Lowerer<'l, '_> {
 
     /// Refuses the element access `node` of a class's instance by a key
     /// that names no one member (`c[k]`, `k: "x" | "y"`, `keyof C`): a
-    /// member the value decides by its name (INT-063; a key of a type
+    /// member the value decides by its name (INT-066; a key of a type
     /// parameter is row `class-generic-key`'s, INT-064).
     pub(super) fn refuse_class_element(&mut self, node: Node) -> Step<()> {
         let left = node.expression(self.ast);
@@ -1579,17 +1708,26 @@ impl<'l> Lowerer<'l, '_> {
                 Err(self.refuse(node, &construct))
             }
             ClassMemberKind::StaticField(..) | ClassMemberKind::StaticMethod(..) => {
-                if self.names_class(left, member.owner) {
+                if let Some(named) = self.named_class_extending(left, member.owner) {
+                    // Through a subclass that inherits it (`inheritance`):
+                    // the base's static, read at the subclass.
+                    if named.mangled_name != member.owner.mangled_name {
+                        self.note_static_receiver(node, member, named)?;
+                    }
                     Ok(Some(member))
                 } else if super::expressions::skip_parentheses(self.ast, left).kind(self.ast)
                     == SyntaxKind::ThisKeyword
                 {
-                    // `this` of a static member (INT-063), refused as `this`.
+                    // `this` of a static member (INT-066), refused as `this`.
                     Err(match self.lower_this(left) {
                         Err(stop) => stop,
                         // A defence: a static's `this` is no instance.
                         Ok(_) => self.refuse_kind(left),
                     })
+                } else if self.may_hold_refused_class(left) {
+                    // Through a refused subclass (`D.s` of a `D` refused,
+                    // `inheritance`): its refusal is the root.
+                    Err(self.refused_elsewhere())
                 } else {
                     let text = self.source_text(left);
                     let construct = format!("the class `{text}` read as a value");
@@ -1803,7 +1941,7 @@ impl Lowerer<'_, '_> {
     /// `receiver_ty`, an instance of a class of the script, where the class
     /// declares no property `name` to write: a member it does not declare
     /// (`c.toString = f`, which gives the object an own property in
-    /// JavaScript, INT-063's, as I-319), or a property of a getter alone
+    /// JavaScript, INT-066's, as I-319), or a property of a getter alone
     /// (the pin's TS2540, under a suppression directive: JavaScript throws
     /// a `TypeError`).
     pub(super) fn refuse_undeclared_class_write(
@@ -1821,9 +1959,7 @@ impl Lowerer<'_, '_> {
         let Some((
             TypeSymbol {
                 name: class,
-                kind: TypeKind::Class {
-                    fields, accessors, ..
-                },
+                kind: TypeKind::Class { .. },
                 ..
             },
             _,
@@ -1832,18 +1968,37 @@ impl Lowerer<'_, '_> {
             return Err(self.refuse_kind(node));
         };
         let class = class.clone();
-        let construct = if !fields.contains_key(name) {
-            format!("the member `{name}` that the class `{class}` does not declare, written")
-        } else if accessors.iter().any(|accessor| accessor.name() == name)
-            && !accessors.iter().any(|accessor| {
-                matches!(accessor, AccessorSig::Setter { name: setter, .. } if setter == name)
-            })
-        {
-            format!("the property `{name}` of the class `{class}` that only a getter declares, written")
-        } else {
-            return Ok(());
+        // The nearest class along the chain that declares the property
+        // (`inheritance`).
+        let construct = match self.class_declaring_property(mangled, name) {
+            None => {
+                format!("the member `{name}` that the class `{class}` does not declare, written")
+            }
+            Some(TypeSymbol {
+                name: owner,
+                kind: TypeKind::Class { accessors, .. },
+                ..
+            }) if accessors.iter().any(|accessor| accessor.name() == name)
+                && !accessors.iter().any(|accessor| {
+                    matches!(accessor, AccessorSig::Setter { name: setter, .. } if setter == name)
+                }) =>
+            {
+                format!("the property `{name}` of the class `{owner}` that only a getter declares, written")
+            }
+            Some(_) => return Ok(()),
         };
         Err(self.refuse(node, &construct))
+    }
+
+    /// Notes, for the validator, the property `name` of an instance of a
+    /// class of `receiver_ty` written (`inheritance`): one a class of the
+    /// global scope that the class extends declares is admitted by it.
+    pub(super) fn note_class_field(&mut self, receiver_ty: &Type, name: &str) {
+        if let Type::ClassRef { mangled, .. } = receiver_ty.peel() {
+            self.externals
+                .class_fields
+                .insert((mangled.clone(), name.to_string()));
+        }
     }
 
     /// The refusal of the class named by `node` (`C`), read as the
@@ -1853,7 +2008,7 @@ impl Lowerer<'_, '_> {
     /// receiver is read only where a static method is written (as a target
     /// of any form: `C.sm = f`, `[C.sm] = …`, `C.sm &&= …`), a static field
     /// deleted (`delete C.s`), or a static field read or written by a key
-    /// that is no literal (`C[k]` of a `k: "s"`), INT-063's. `None` where
+    /// that is no literal (`C[k]` of a `k: "s"`), INT-066's. `None` where
     /// the class is no such receiver (`const K = C`, row `class-values`).
     pub(super) fn refuse_static_member_through_class(&mut self, node: Node) -> Option<Stop> {
         let ast = self.ast;
@@ -1881,6 +2036,21 @@ impl Lowerer<'_, '_> {
         }
         let deleted = operand.parent(ast).kind(ast) == SyntaxKind::DeleteExpression;
         let by_key = access.kind(ast) == SyntaxKind::ElementAccessExpression;
+        // A static field written through a subclass that inherits it,
+        // which JavaScript gives the subclass as an own property, leaving
+        // the base's (INT-066).
+        let through = self
+            .named_class_extending(node, member.owner)
+            .filter(|named| named.mangled_name != member.owner.mangled_name)
+            .map(|named| named.name.clone());
+        if let (ClassMemberKind::StaticField(field, _), Some(subclass)) = (member.kind, through)
+            && crate::ast::is_assignment_target(ast, operand)
+        {
+            let construct = format!(
+                "the static field `{class}.{field}` written through the class `{subclass}`"
+            );
+            return Some(self.refuse(access, &construct));
+        }
         let construct = match member.kind {
             ClassMemberKind::StaticField(field, _) if deleted => {
                 format!("the `delete` of the static field `{class}.{field}`")
@@ -1898,7 +2068,7 @@ impl Lowerer<'_, '_> {
 
     /// Refuses the read `node` of the static `member` of a class by a key
     /// that is no literal (`C[k]` of a `k: "s"`, `C[key()]`), which the
-    /// class route reads by name only: INT-063's.
+    /// class route reads by name only: INT-066's.
     pub(super) fn refuse_static_by_key(&mut self, node: Node, member: ClassMember<'_>) -> Step<()> {
         let class = member.owner.name.clone();
         let construct = match member.kind {
@@ -1915,7 +2085,7 @@ impl Lowerer<'_, '_> {
 
     /// Refuses the write `node` of the member `symbol` where it is a
     /// method of a class, of an instance or static (`c.m = f`, `C.sm =
-    /// f`), which gives the object an own property in JavaScript: INT-063's.
+    /// f`), which gives the object an own property in JavaScript: INT-066's.
     pub(super) fn refuse_class_method_write(
         &mut self,
         node: Node,
@@ -2011,7 +2181,7 @@ impl Lowerer<'_, '_> {
     }
 }
 
-impl Lowerer<'_, '_> {
+impl<'l> Lowerer<'l, '_> {
     /// Whether `ty` is an instance of a class (`ClassRef`) whose entry, or
     /// that of a class it extends, declares the property `name` (a field,
     /// a parameter property or an accessor's property).
@@ -2019,31 +2189,36 @@ impl Lowerer<'_, '_> {
         let Type::ClassRef { mangled, .. } = ty.peel() else {
             return false;
         };
+        self.class_declaring_property(mangled, name).is_some()
+    }
+
+    /// The class `mangled`, or the nearest class it extends, whose entry
+    /// declares the property `name` (a field, a parameter property or an
+    /// accessor's property).
+    pub(super) fn class_declaring_property(
+        &mut self,
+        mangled: &MangledName,
+        name: &str,
+    ) -> Option<&'l TypeSymbol> {
         let mut next = Some(mangled.clone());
         let mut seen = rustc_hash::FxHashSet::default();
         while let Some(mangled) = next.take() {
             if !seen.insert(mangled.clone()) {
-                return false;
+                return None;
             }
-            let Some((
-                TypeSymbol {
-                    kind:
-                        TypeKind::Class {
-                            fields, extends, ..
-                        },
-                    ..
-                },
-                _,
-            )) = self.library.type_by_mangled(&mangled)
+            let (entry, _) = self.library.type_by_mangled(&mangled)?;
+            let TypeKind::Class {
+                fields, extends, ..
+            } = &entry.kind
             else {
-                return false;
+                return None;
             };
             if fields.contains_key(name) {
-                return true;
+                return Some(entry);
             }
             next = extends.as_ref().map(|extends| extends.parent.clone());
         }
-        false
+        None
     }
 }
 
@@ -2063,7 +2238,7 @@ pub(super) fn nested_class_construct(ast: &crate::ast::Ast, declaration: Node) -
 
 /// `node` under its parentheses and non-null assertions (`(C)!`), which
 /// name the class as `C` does: a class's value is never nullish.
-fn skip_parentheses_and_assertions(ast: &crate::ast::Ast, node: Node) -> Node {
+pub(super) fn skip_parentheses_and_assertions(ast: &crate::ast::Ast, node: Node) -> Node {
     let mut node = super::expressions::skip_parentheses(ast, node);
     while node.kind(ast) == SyntaxKind::NonNullExpression {
         node = super::expressions::skip_parentheses(ast, node.expression(ast));

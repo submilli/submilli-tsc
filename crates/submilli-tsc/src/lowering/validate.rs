@@ -135,8 +135,14 @@ pub(super) struct Externals {
     /// name: a field read of an instance of the class or of a class that
     /// extends it.
     pub(super) class_fields: BTreeSet<(MangledName, String)>,
-    /// The global scope's classes an `instanceof` names (`classes`).
+    /// The global scope's classes an `instanceof` names (`classes`), or
+    /// a class of the script extends, directly or through others
+    /// (`inheritance`).
     pub(super) classes: BTreeSet<MangledName>,
+    /// The class each of those a class of the script extends extends, by
+    /// their mangled names (`inheritance`): a chain past the tree's
+    /// classes.
+    pub(super) class_parents: BTreeMap<MangledName, MangledName>,
     /// The members of the global scope's enums read, by the enum's
     /// mangled name and the member's name, with their values.
     pub(super) enum_members: BTreeMap<(MangledName, String), EnumValue>,
@@ -272,6 +278,19 @@ pub(super) fn validate(
             .collect(),
         result_type: None,
         this_class: None,
+        this_declaration: None,
+        in_constructor: false,
+        class_parents: typed_ast
+            .types
+            .iter()
+            .filter_map(|declaration| match declaration {
+                TypedTypeDecl::Class(class) => class
+                    .extends
+                    .as_ref()
+                    .map(|extends| (&class.mangled_name, &extends.parent)),
+                _ => None,
+            })
+            .collect(),
         class_properties: typed_ast
             .types
             .iter()
@@ -406,6 +425,7 @@ pub(super) fn validate(
     validator.closure_tables()?;
     validator.prologue_tables()?;
     validator.spread_tables()?;
+    validator.static_receiver_table()?;
     // A call's authored arguments are kept under the call's span, by
     // which the back end finds them.
     let mut spans = BTreeSet::new();
@@ -961,9 +981,17 @@ struct Validator<'t> {
     /// initializer the walk is in (`classes`, INT-024): the type of its
     /// `this`.
     this_class: Option<Type>,
+    /// The declaration of that class (`inheritance`, INT-063): what a
+    /// `super` in the member names.
+    this_declaration: Option<&'t TypedClassDecl>,
+    /// Whether the walk is in that class's constructor's body (but a
+    /// closure's in it), where `super(…)` is.
+    in_constructor: bool,
     /// Each class the tree declares, by its mangled name, with the names
     /// of its instance's properties (fields and accessors).
     class_properties: BTreeMap<&'t MangledName, BTreeSet<&'t str>>,
+    /// The class each class of the tree extends, by their mangled names.
+    class_parents: BTreeMap<&'t MangledName, &'t MangledName>,
     /// The rest parameters' slots of every function of the tree that has
     /// one: a generic call of it packs its declared elements.
     generic_rest: BTreeMap<&'t MangledName, &'t Type>,
@@ -2471,6 +2499,48 @@ impl<'t> Validator<'t> {
                     ));
                 }
             }
+            // `super(…)` in a constructor's body, of the class's base, a
+            // `void` (`inheritance`, INT-063).
+            TypedExprKind::SuperCtorCall { parent, args } => {
+                let base = self
+                    .this_declaration
+                    .and_then(|class| class.extends.as_ref());
+                if !self.in_constructor || base.map(|extends| &extends.parent) != Some(parent) {
+                    return Err(invalid(
+                        "a `super(…)` outside a constructor or not of its class's base",
+                    ));
+                }
+                if expression.ty != Type::Void {
+                    return Err(invalid("a `super(…)` that is not of the type `void`"));
+                }
+                let constructor = submilli_front_end::mangle::extend(parent, "constructor");
+                let arities = self.external_function(&constructor)?;
+                let passed = Passed {
+                    type_arguments: 0,
+                    predicate: false,
+                    generic_defaults: &[],
+                };
+                self.external_arguments(id, arities, passed, args.iter().copied())?;
+            }
+            // `super.m(…)` in a member of a class, of a method a class it
+            // extends declares (`inheritance`).
+            TypedExprKind::SuperMethodCall { owner, name, args } => {
+                let in_member = self
+                    .this_declaration
+                    .is_some_and(|class| self.is_ancestor(&class.mangled_name, owner));
+                if !in_member {
+                    return Err(invalid(
+                        "a `super.m(…)` outside a class's member or of no base of its class",
+                    ));
+                }
+                let arities = self.method(owner, &Member::Named(name.clone()))?;
+                let passed = Passed {
+                    type_arguments: 0,
+                    predicate: false,
+                    generic_defaults: &[],
+                };
+                self.external_arguments(id, arities, passed, args.iter().copied())?;
+            }
             // `x instanceof C` of a class of the tree or of the global
             // scope, a `boolean` (`classes`).
             TypedExprKind::InstanceOf { value, class } => {
@@ -2619,7 +2689,9 @@ impl<'t> Validator<'t> {
             TypedExprKind::Call { args, .. }
             | TypedExprKind::CallClosure { args, .. }
             | TypedExprKind::MethodCall { args, .. }
-            | TypedExprKind::IntrinsicCall { args, .. } => args.contains(&argument),
+            | TypedExprKind::IntrinsicCall { args, .. }
+            | TypedExprKind::SuperCtorCall { args, .. }
+            | TypedExprKind::SuperMethodCall { args, .. } => args.contains(&argument),
             TypedExprKind::GenericCall { args, .. }
             | TypedExprKind::GenericMethodCall { args, .. } => {
                 args.iter().any(|arg| arg.expr == argument)
@@ -2640,6 +2712,80 @@ impl<'t> Validator<'t> {
         } else {
             Err(invalid("a read of a call's arguments is at no position"))
         }
+    }
+
+    /// The statics read or called through a subclass
+    /// (`inherited_static_receivers`, `inheritance`, INT-063): each a read
+    /// of a static field's global or a call of a static method's function
+    /// of the tree, of a class the listed class of the tree extends.
+    fn static_receiver_table(&self) -> Result<(), CompilerFailure> {
+        for (id, subclass) in &self.typed_ast.inherited_static_receivers {
+            let reached = usize::try_from(id.0)
+                .ok()
+                .and_then(|index| self.seen_exprs.get(index))
+                == Some(&true);
+            let expression = self.typed_ast.try_expr(*id).map_err(arena)?;
+            let mangled = match &expression.kind {
+                TypedExprKind::GlobalRef { mangled, .. } | TypedExprKind::Call { mangled, .. } => {
+                    mangled
+                }
+                _ => {
+                    return Err(invalid(
+                        "a static's receiver lists no static's read or call",
+                    ));
+                }
+            };
+            if !reached || !self.class_properties.contains_key(subclass) {
+                return Err(invalid(
+                    "a static's receiver lists no expression or no class of the tree",
+                ));
+            }
+            if !self.inherits_static(subclass, mangled) {
+                return Err(invalid(
+                    "a static's receiver is no class that inherits the static",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `mangled` names a static of a class that `subclass`
+    /// extends: of the tree's chain, or past it, of the global scope's
+    /// chain the lowering noted.
+    fn inherits_static(&self, subclass: &MangledName, mangled: &MangledName) -> bool {
+        let owner_of = |class: &MangledName| {
+            let prefix = submilli_front_end::mangle::static_member(class, "");
+            mangled.as_str().starts_with(prefix.as_str())
+        };
+        let mut next = self.parent_of(subclass);
+        let mut steps = 0usize;
+        while let Some(class) = next {
+            if owner_of(class) {
+                return true;
+            }
+            if steps > self.chain_bound() {
+                return false;
+            }
+            steps = steps.saturating_add(1);
+            next = self.parent_of(class);
+        }
+        false
+    }
+
+    /// The class `class` extends: of the tree, or past it, of the global
+    /// scope (as the lowering noted its chain).
+    fn parent_of(&self, class: &MangledName) -> Option<&'t MangledName> {
+        self.class_parents
+            .get(class)
+            .copied()
+            .or_else(|| self.externals.class_parents.get(class))
+    }
+
+    /// The most steps a chain of classes takes.
+    fn chain_bound(&self) -> usize {
+        self.class_parents
+            .len()
+            .saturating_add(self.externals.class_parents.len())
     }
 
     /// Each node the spread tables list is a node of the tree in its role
@@ -3691,12 +3837,14 @@ impl<'t> Validator<'t> {
         let loops = std::mem::replace(&mut self.loops, 0);
         let switches = std::mem::replace(&mut self.switches, 0);
         let in_function = std::mem::replace(&mut self.in_function, true);
+        let in_constructor = std::mem::replace(&mut self.in_constructor, false);
         self.closures = self.closures.saturating_add(1);
         self.scopes.push(Vec::new());
         let walked = self.closure_body(id, params, body);
         self.leave_scope();
         self.closures = self.closures.saturating_sub(1);
         self.in_function = in_function;
+        self.in_constructor = in_constructor;
         self.loops = loops;
         self.switches = switches;
         walked
@@ -3759,9 +3907,10 @@ impl<'t> Validator<'t> {
     /// walk, whose `this` is the class's instance.
     fn class_declaration(&mut self, class: &'t TypedClassDecl) -> Result<(), CompilerFailure> {
         const VOID: &Type = &Type::Void;
-        if !class.generics.names.is_empty() || class.extends.is_some() {
+        if !class.generics.names.is_empty() {
             return Err(invalid("a class of a form the lowering does not produce"));
         }
+        self.class_base(class)?;
         let instance = Type::class_ref(
             submilli_front_end::Package(self.typed_ast.package_name.clone()),
             class.name.name.clone(),
@@ -3769,9 +3918,17 @@ impl<'t> Validator<'t> {
             Vec::new(),
         );
         self.this_class = Some(instance);
+        self.this_declaration = Some(class);
         for field in &class.fields {
             self.shaped(&field.ty, "a declaration's type has no shape")?;
             self.type_parameters_in_scope(&field.ty)?;
+            // No field is guarded (`inheritance`, D-421: row
+            // `field-redeclaration-narrowing` is the operator's to decide).
+            if field.narrowing_check.is_some() {
+                return Err(invalid(
+                    "a field's guard, which the lowering does not write",
+                ));
+            }
             if let Some(initializer) = field.initializer {
                 if field.auto_assigned {
                     return Err(invalid("a parameter property has an initializer"));
@@ -3784,7 +3941,10 @@ impl<'t> Validator<'t> {
             }
         }
         if let Some(constructor) = &class.constructor {
-            self.member_body(&constructor.params, VOID, constructor.body)?;
+            self.in_constructor = true;
+            let walked = self.member_body(&constructor.params, VOID, constructor.body);
+            self.in_constructor = false;
+            walked?;
         }
         for method in &class.methods {
             if !method.generics.names.is_empty() {
@@ -3805,7 +3965,90 @@ impl<'t> Validator<'t> {
             }
         }
         self.this_class = None;
+        self.this_declaration = None;
         Ok(())
+    }
+
+    /// The base of the class `class` (`inheritance`, INT-063): a class of
+    /// the tree or of the global scope, of no type arguments; the
+    /// parameters it inherits are of a class with a base and no
+    /// constructor of its own.
+    fn class_base(&self, class: &TypedClassDecl) -> Result<(), CompilerFailure> {
+        match &class.extends {
+            Some(extends) => {
+                if !extends.args.is_empty()
+                    || !(self.class_properties.contains_key(&extends.parent)
+                        || self.externals.classes.contains(&extends.parent))
+                {
+                    return Err(invalid("a class's base is no class of the tree or read"));
+                }
+                if class.constructor.is_some() && !class.inherited_ctor_params.is_empty() {
+                    return Err(invalid(
+                        "a class with a constructor of its own inherits parameters",
+                    ));
+                }
+            }
+            None if !class.inherited_ctor_params.is_empty() => {
+                return Err(invalid("a class with no base inherits parameters"));
+            }
+            None => {}
+        }
+        // A chain of the tree's classes ends (no cycle).
+        let mut next = Some(&class.mangled_name);
+        let mut steps = 0usize;
+        while let Some(current) = next {
+            if steps > self.class_parents.len() {
+                return Err(invalid("a class extends itself"));
+            }
+            steps = steps.saturating_add(1);
+            next = self.class_parents.get(current).copied();
+        }
+        Ok(())
+    }
+
+    /// Whether the class `receiver`, or a class it extends, declares the
+    /// property `name`: a class of the tree by its declaration; past the
+    /// tree's classes, a class of the global scope by the reads the
+    /// lowering noted of `receiver`'s instance (`classes`).
+    fn class_declares(&self, receiver: &MangledName, name: &str) -> bool {
+        let mut next = Some(receiver);
+        let mut steps = 0usize;
+        while let Some(class) = next {
+            let Some(properties) = self.class_properties.get(class) else {
+                return self
+                    .externals
+                    .class_fields
+                    .contains(&(receiver.clone(), name.to_string()));
+            };
+            if properties.contains(name) {
+                return true;
+            }
+            if steps > self.class_parents.len() {
+                return false;
+            }
+            steps = steps.saturating_add(1);
+            next = self.class_parents.get(class).copied();
+        }
+        false
+    }
+
+    /// Whether `owner` is a class the class `class` extends, directly or
+    /// through others: of the tree, or of the global scope past them (the
+    /// chain the lowering noted, `externals.class_parents`).
+    fn is_ancestor(&self, class: &MangledName, owner: &MangledName) -> bool {
+        let mut next = self.parent_of(class);
+        let mut steps = 0usize;
+        while let Some(current) = next {
+            if current == owner {
+                return true;
+            }
+            if steps > self.chain_bound() {
+                return false;
+            }
+            steps = steps.saturating_add(1);
+            next = self.parent_of(current);
+        }
+        false
     }
 
     /// The body `body` of a class's member of the parameters `params` and
@@ -4606,14 +4849,7 @@ impl<'t> Validator<'t> {
             // A class's instance: a property of the class of the tree, or
             // one of the global scope's class read (`classes`).
             Type::ClassRef { mangled, .. } => {
-                let declared = match self.class_properties.get(mangled) {
-                    Some(properties) => properties.contains(name),
-                    None => self
-                        .externals
-                        .class_fields
-                        .contains(&(mangled.clone(), name.to_string())),
-                };
-                if declared {
+                if self.class_declares(mangled, name) {
                     Ok(())
                 } else {
                     Err(invalid("a field read names no property of its receiver's class"))

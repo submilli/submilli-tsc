@@ -32,7 +32,9 @@
 //! values, and a method read off a value under `typeof` (profile
 //! `callees`); since INT-024, the parameters held in a class's instance
 //! (its parameter properties) and tested, read and written by their paths
-//! (profile `classes`).
+//! (profile `classes`); since INT-063, held by a base class too, which the
+//! instance's class extends, through `super(…)` or the constructor it
+//! inherits.
 //!
 //! What it stays away from, as no cause of §7 and no defect to find here:
 //! a value node and the back end print differently (no fractions, no
@@ -699,18 +701,48 @@ impl Script {
         }
         // The class that holds the parameters (profile `classes`): its
         // parameter properties of their types (no type parameter, which a
-        // class of INT-024 holds none of).
+        // class of INT-024 holds none of); or (INT-063) a base that holds
+        // the first, and the class the rest, passing the first to
+        // `super(…)`; or a base that holds them all, whose constructor the
+        // class inherits.
         let held_by_class = self.profile.members && self.profile.classes && !generic;
         if held_by_class {
             let properties: Vec<String> = parameters
                 .iter()
                 .map(|name| format!("public {}: {}", name.text, name.ty.text))
                 .collect();
-            let _ = writeln!(
-                out,
-                "class H {{\n  constructor({}) {{}}\n}}",
-                properties.join(", ")
-            );
+            match self.rng.below(3) {
+                0 => {
+                    let _ = writeln!(
+                        out,
+                        "class H {{\n  constructor({}) {{}}\n}}",
+                        properties.join(", ")
+                    );
+                }
+                1 => {
+                    let (first, rest) = properties
+                        .split_first()
+                        .map_or((String::new(), Vec::new()), |(first, rest)| {
+                            (first.clone(), rest.to_vec())
+                        });
+                    let first_name = parameters.first().map_or("", |name| name.text);
+                    let first_ty = parameters.first().map_or("", |name| name.ty.text);
+                    let mut own = vec![format!("{first_name}: {first_ty}")];
+                    own.extend(rest);
+                    let _ = writeln!(
+                        out,
+                        "class H0 {{\n  constructor({first}) {{}}\n}}\nclass H extends H0 {{\n  constructor({}) {{\n    super({first_name});\n  }}\n}}",
+                        own.join(", ")
+                    );
+                }
+                _ => {
+                    let _ = writeln!(
+                        out,
+                        "class H0 {{\n  constructor({}) {{}}\n}}\nclass H extends H0 {{}}",
+                        properties.join(", ")
+                    );
+                }
+            }
         }
         for (index, global) in self.globals.clone().iter().enumerate() {
             let initial = self.value_of(global.ty);

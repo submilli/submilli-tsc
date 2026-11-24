@@ -238,6 +238,10 @@ impl Lowerer<'_, '_> {
                     self.report_this(next)?;
                     None
                 }
+                // `super`, which the walk lowers in a derived class's
+                // member (`inheritance`); anywhere else the pin's error is
+                // at it (TS2335, TS2660, TS17011: I-321).
+                SyntaxKind::SuperKeyword => None,
                 SyntaxKind::PrefixUnaryExpression => match next.operator(ast) {
                     SyntaxKind::MinusToken
                     | SyntaxKind::PlusToken
@@ -534,6 +538,13 @@ impl Lowerer<'_, '_> {
                 }
             }
         }
+        // `instanceof` (`classes`): its value, and its class, which is
+        // named, searched as a callee is.
+        if token == SyntaxKind::InstanceOfKeyword {
+            pending.push((node.right(ast), false));
+            pending.push((node.left(ast), true));
+            return Ok(None);
+        }
         if !matches!(
             token,
             SyntaxKind::QuestionQuestionToken | SyntaxKind::InKeyword | SyntaxKind::CommaToken
@@ -809,6 +820,20 @@ impl Lowerer<'_, '_> {
                 self.lower_optional_chain(node, super::chains::ChainEnd::Value)?
             }
             SyntaxKind::NonNullExpression => self.lower_non_null(node)?,
+            // A member read through `super` and not called (`inheritance`).
+            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+                if super::inheritance::is_super_access(ast, node) =>
+            {
+                return Err(self.refuse_super_member(node));
+            }
+            // The receiver of a member through `super` that a route other
+            // than a read reaches (a write, a pattern's or a loop's target:
+            // INT-066), refused as its member is.
+            SyntaxKind::SuperKeyword
+                if super::inheritance::is_super_access(ast, node.parent(ast)) =>
+            {
+                return Err(self.refuse_super_member(node.parent(ast)));
+            }
             SyntaxKind::CallExpression => self.lower_call(node)?,
             SyntaxKind::NewExpression => self.lower_new(node)?,
             SyntaxKind::PropertyAccessExpression => self.lower_property_access(node)?,
@@ -833,7 +858,7 @@ impl Lowerer<'_, '_> {
             // O-60 rejects (`receivers`).
             SyntaxKind::ThisKeyword => self.lower_this(node)?,
             // `new.target`, the constructor `new` ran, a subclass's where
-            // one inherits it (INT-063); `import.meta` is refused for its
+            // one inherits it (INT-066); `import.meta` is refused for its
             // syntax.
             SyntaxKind::MetaProperty if node.keyword_token(ast) == SyntaxKind::NewKeyword => {
                 return Err(self.refuse(node, "`new.target`"));
@@ -1384,6 +1409,16 @@ impl Lowerer<'_, '_> {
         // is the plain call.
         if node.question_dot_token(ast).is_some() && self.is_chain_hole(callee) {
             return self.lower_value_call(node, callee);
+        }
+        // `super(…)` and a member called through `super` (`inheritance`).
+        if callee.kind(ast) == SyntaxKind::SuperKeyword {
+            return self.lower_super_call(node);
+        }
+        // In parentheses or through `!` too (`super.m!()`), which keep
+        // the call's `this` in JavaScript.
+        let inner = super::classes::skip_parentheses_and_assertions(ast, callee);
+        if super::inheritance::is_super_access(ast, inner) {
+            return self.lower_super_method_call(node, inner);
         }
         match callee.kind(ast) {
             SyntaxKind::Identifier => {}

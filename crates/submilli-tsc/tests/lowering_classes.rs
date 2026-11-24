@@ -337,17 +337,85 @@ fn a_static_field_is_written_as_its_global_and_a_this_type_is_the_class() {
 
 /// What this part does not lower, each a program, the text its refusal is
 /// at and the construct it names, by owner.
-const REFUSED: [(&str, &str, &str); 49] = [
-    // INT-063.
+const REFUSED: [(&str, &str, &str); 65] = [
+    // INT-066 (D-418, D-419, D-422, D-423).
     (
-        "class B {}\nclass C extends B {}\nfunction main(): number { return 0; }",
-        "extends B",
-        "the base class of the class `C`",
+        "abstract class A {\n  abstract x: number;\n  y: number = 1;\n}\nclass B extends A {\n  x: number = 2;\n}\nfunction main(): number { return new B().x; }",
+        "abstract x: number;",
+        "the abstract property `x` of the class `A`",
     ),
     (
-        "abstract class C {}\nfunction main(): number { return 0; }",
-        "C",
-        "the abstract class `C`",
+        "class A {\n  constructor(public v: number) {}\n}\nclass B extends A {\n  constructor() {\n    const r = super(1);\n  }\n}\nfunction main(): number { return new B().v; }",
+        "super(1)",
+        "the value of `super(…)`",
+    ),
+    (
+        "class R extends RegExp {}\nfunction main(): number { return 0; }",
+        "RegExp",
+        "the base `RegExp` of the class `R`, which the global scope declares as no class",
+    ),
+    (
+        "class A {\n  m(): string {\n    return \"a\";\n  }\n}\nclass B extends A {\n  m(): string {\n    const o = {\n      toString(): string {\n        return \"o\" + super.toString();\n      },\n    };\n    return o.toString();\n  }\n}\nfunction main(): number { return 0; }",
+        "super.toString",
+        "`super` in an object literal's method",
+    ),
+    (
+        "function main(): number {\n  const o = {\n    k(): number {\n      return super.toString().length;\n    },\n  };\n  return o.k();\n}",
+        "super.toString",
+        "`super` in an object literal's method",
+    ),
+    // INT-064: a generic base of the global scope.
+    (
+        "class M extends Map<string, number> {}\nfunction main(): number { return 0; }",
+        "Map<string, number>",
+        "the generic base `Map<string, number>` of the class `M`",
+    ),
+    (
+        "class B {\n  v = 1;\n  get x(): number {\n    return this.v;\n  }\n  set x(n: number) {\n    this.v = n;\n  }\n}\nclass D extends B {\n  get x(): number {\n    return 99;\n  }\n}\nfunction main(): number { return new D().x; }",
+        "get x(): number {\n    return 99;\n  }",
+        "the accessor `x` of the class `D` with no setter, over `B`'s, which has one",
+    ),
+    (
+        "abstract class A {\n  abstract get size(): number;\n}\nclass C extends A {\n  size = 4;\n}\nfunction main(): number { return new C().size; }",
+        "size = 4;",
+        "the field `size` of the class `C` over the accessor `size` of `A`",
+    ),
+    (
+        "class B {\n  get x(): number {\n    return 1;\n  }\n}\nclass D extends B {\n  m(): number {\n    return super.x;\n  }\n}\nfunction main(): number { return new D().m(); }",
+        "super.x",
+        "the member `super.x` of a base read through `super`",
+    ),
+    (
+        "class B {}\nclass D extends B {\n  toString(): string {\n    return \"d\" + super.toString();\n  }\n}\nfunction main(): number { return 0; }",
+        "super.toString",
+        "the call of `super.toString`, a method no class of the chain declares",
+    ),
+    (
+        "const o = {\n  toString(): string {\n    return \"o\" + super.toString();\n  },\n};\nfunction main(): string { return o.toString(); }",
+        "super.toString",
+        "`super` in an object literal's method",
+    ),
+    (
+        "class B {\n  static s: number = 1;\n}\nclass D extends B {}\nfunction main(): number {\n  D.s = 2;\n  return B.s;\n}",
+        "D.s",
+        "the static field `B.s` written through the class `D`",
+    ),
+    (
+        "class B {\n  m(): number {\n    return 1;\n  }\n}\nclass D extends B {\n  m = (): number => 2;\n}\nfunction main(): number { return new D().m(); }",
+        "m = (): number => 2;",
+        "the field `m` of the class `D` over the method `m` of `B`",
+    ),
+    (
+        // An accessor over an abstract property: the property is the
+        // root (D-423), its class's redeclarations rooted at it.
+        "abstract class A {\n  abstract size: number;\n}\nclass B extends A {\n  get size(): number {\n    return 3;\n  }\n  set size(v: number) {}\n}\nfunction main(): number { return new B().size; }",
+        "abstract size: number;",
+        "the abstract property `size` of the class `A`",
+    ),
+    (
+        "class B {\n  v = 1;\n  get x(): number {\n    return this.v;\n  }\n  set x(n: number) {\n    this.v = n;\n  }\n}\nclass D extends B {\n  set x(n: number) {\n    this.v = n * 10;\n  }\n}\nfunction main(): number { return new D().v; }",
+        "set x(n: number) {\n    this.v = n * 10;\n  }",
+        "the accessor `x` of the class `D` with no getter, over `B`'s, which has one",
     ),
     (
         "class C {\n  static {\n    console.log(1);\n  }\n}\nfunction main(): number { return 0; }",
@@ -521,7 +589,13 @@ const REFUSED: [(&str, &str, &str); 49] = [
         "@dec",
         "a decorator",
     ),
-    // INT-064.
+    // INT-064 (a generic base is a generic class, whose refusal is the
+    // root of its subclass's).
+    (
+        "class B<T> {\n  t: T | null = null;\n}\nclass C extends B<number> {}\nfunction main(): number { return 0; }",
+        "T",
+        "the generic class `B`",
+    ),
     (
         "class C<T> {}\nfunction main(): number { return 0; }",
         "T",
@@ -560,11 +634,21 @@ const REFUSED: [(&str, &str, &str); 49] = [
     ),
     // INT-054 (JavaScript's unbound method, CD-020).
     (
+        "class B {\n  m(): number {\n    return 1;\n  }\n}\nclass D extends B {\n  f(): () => number {\n    return super.m;\n  }\n}\nfunction main(): number { return 0; }",
+        "super.m",
+        "the method `super.m` read as a value",
+    ),
+    (
         "class C {\n  m(): number {\n    return 1;\n  }\n}\nfunction main(): number {\n  const f = new C().m;\n  return 0;\n}",
         "new C().m",
         "the method `m` of the class `C` read as a value",
     ),
     // EXT-001 (rows `overloads`, `class-values`, `nested-classes`).
+    (
+        "abstract class A {\n  abstract m(x: number): number;\n  abstract m(x: string): number;\n}\nfunction main(): number { return 0; }",
+        "abstract m(x: number): number;",
+        "the overloads of `m` of the class `A`",
+    ),
     (
         "class C {\n  m(x: number): number;\n  m(x: number): number {\n    return x;\n  }\n}\nfunction main(): number { return 0; }",
         "m(x: number): number;",
@@ -606,17 +690,7 @@ fn what_this_part_does_not_lower_is_refused_with_its_owner() {
 
 #[test]
 fn a_member_reached_only_under_a_suppression_directive_is_refused() {
-    // `abstract` and `override` members are the pin's errors in a class
-    // of this part (TS1244, TS4112), reached under a directive only.
     for (source, construct) in [
-        (
-            "class C {\n  // @ts-ignore\n  abstract m(): number;\n}\nfunction main(): number { return 0; }",
-            "the abstract member `m` of the class `C`",
-        ),
-        (
-            "class C {\n  // @ts-ignore\n  override m(): number {\n    return 1;\n  }\n}\nfunction main(): number { return 0; }",
-            "the override `m` of the class `C`",
-        ),
         // Two members of one name (TS2300, TS2393), a parameter property
         // beside a field of its name (TS2300): an entry holds one member
         // of a name.
@@ -632,12 +706,8 @@ fn a_member_reached_only_under_a_suppression_directive_is_refused() {
             "class C {\n  // @ts-ignore\n  x = 1;\n  // @ts-ignore\n  constructor(public x: number) {}\n}\nfunction main(): number { return new C(1).x; }",
             "the second declaration of `x` of the class `C`",
         ),
-        // A parameter property's `override` (TS4113), a setter's optional
-        // parameter (TS1051) and an `async` constructor (TS1089).
-        (
-            "class C {\n  // @ts-ignore\n  constructor(override x: number) {}\n}\nfunction main(): number { return 0; }",
-            "the override `x` of the class `C`",
-        ),
+        // A setter's optional parameter (TS1051) and an `async`
+        // constructor (TS1089).
         (
             "class C {\n  // @ts-ignore\n  set s(v?: number) {}\n}\nfunction main(): number { return 0; }",
             "a `SetAccessor`",
@@ -696,6 +766,70 @@ fn a_member_reached_only_under_a_suppression_directive_is_refused() {
         (
             "class C {\n  get go(): number { return 1; }\n}\nfunction main(): number {\n  const c = new C();\n  // @ts-ignore\n  c.go = 2;\n  return c.go;\n}",
             "the property `go` of the class `C` that only a getter declares, written",
+        ),
+    ] {
+        let found: Vec<String> = located(source)
+            .into_iter()
+            .map(|(_, message)| message)
+            .collect();
+        assert_eq!(found, [not_lowered(construct)], "{source}");
+    }
+}
+
+#[test]
+fn an_abstract_member_no_class_implements_and_super_written_are_refused_under_a_directive() {
+    for (source, construct) in [
+        // An abstract member no class implements, reached (TS2511,
+        // TS2515, TS1244), `super` written (a member, a pattern's and a
+        // loop's target), `super(…)` in a parameter's default and a
+        // cycle of bases (TS2506): INT-066, D-423.
+        (
+            "abstract class A {\n  x = 1;\n}\nfunction main(): number {\n  // @ts-ignore\n  const a: A = new A();\n  return a.x;\n}",
+            "the abstract class `A` constructed",
+        ),
+        (
+            "abstract class A {\n  abstract m(): number;\n}\n// @ts-ignore\nclass C extends A {}\nfunction main(): number { return 0; }",
+            "the class `C`, which implements no `m` of the abstract class `A`",
+        ),
+        (
+            "abstract class A {\n  abstract get g(): number;\n  abstract m(): number;\n}\nabstract class M extends A {\n  m(): number {\n    return 1;\n  }\n}\n// @ts-ignore\nclass C extends M {}\nfunction main(): number { return 0; }",
+            "the class `C`, which implements no `g` of the abstract class `A`",
+        ),
+        (
+            "class C {\n  // @ts-ignore\n  abstract m(): number;\n}\nfunction main(): number { return 0; }",
+            "the abstract member `m` of the class `C`, which is not abstract",
+        ),
+        (
+            "class A {\n  x = 1;\n}\nclass B extends A {\n  f(): number {\n    // @ts-ignore\n    super.x = 3;\n    return this.x;\n  }\n}\nfunction main(): number { return new B().f(); }",
+            "the member `super.x` of a base written through `super`",
+        ),
+        (
+            "class A {\n  x = 1;\n}\nclass B extends A {\n  f(): number {\n    // @ts-ignore\n    [super.x] = [5];\n    return this.x;\n  }\n}\nfunction main(): number { return new B().f(); }",
+            "the member `super.x` of a base written through `super`",
+        ),
+        (
+            "class A {\n  x = 1;\n}\nclass B extends A {\n  f(): void {\n    // @ts-ignore\n    for (super.x of [1]) {\n    }\n  }\n}\nfunction main(): number { return 0; }",
+            "the member `super.x` of a base written through `super`",
+        ),
+        (
+            "class A {\n  constructor(public v: number) {}\n}\nclass B extends A {\n  // @ts-ignore\n  constructor(y = super(3)) {\n    super(1);\n  }\n}\nfunction main(): number { return new B().v; }",
+            "the value of `super(…)`",
+        ),
+        (
+            "// @ts-ignore\nclass A extends B {\n  a = 1;\n}\n// @ts-ignore\nclass B extends A {\n  b = 2;\n}\nfunction main(): number { return 0; }",
+            "the class `A`, of a cycle of bases",
+        ),
+        (
+            "// @ts-ignore\nclass A extends A {\n  a = 1;\n}\nfunction main(): number { return 0; }",
+            "the class `A`, of a cycle of bases",
+        ),
+        (
+            "// @ts-ignore\nclass K0 extends K1 {}\n// @ts-ignore\nclass K1 extends K2 {}\n// @ts-ignore\nclass K2 extends K0 {}\nclass L extends K1 {}\nfunction main(): number { return 0; }",
+            "the class `K0`, of a cycle of bases",
+        ),
+        (
+            "abstract class S {\n  // @ts-ignore\n  static abstract f(): number;\n}\nfunction main(): number { return 0; }",
+            "the static abstract method `f` of the class `S`",
         ),
     ] {
         let found: Vec<String> = located(source)
@@ -810,20 +944,20 @@ fn a_documentation_comment_of_a_member_is_refused() {
 
 #[test]
 fn a_base_classs_member_read_through_a_refused_subclass_is_rooted_at_its_refusal() {
-    // `E` and `B` are refused (their bases, INT-063): the members their
-    // bases declare, read through their instances, add no error.
+    // `E` and `B` are refused (a private name, INT-065): the members
+    // their bases declare, read through their instances, add no error.
     for (source, at) in [
         (
-            "class E extends Error {}\nfunction main(): number {\n  return new E(\"m\").message.length;\n}",
-            "extends Error",
+            "class E extends Error {\n  #p = 1;\n}\nfunction main(): number {\n  return new E(\"m\").message.length;\n}",
+            "#p",
         ),
         (
-            "class E extends Error {}\nfunction main(): number {\n  try {\n    throw new E(\"m\");\n  } catch (e) {\n    if (e instanceof E) {\n      return e.message.length;\n    }\n  }\n  return 0;\n}",
-            "extends Error",
+            "class E extends Error {\n  #p = 1;\n}\nfunction main(): number {\n  try {\n    throw new E(\"m\");\n  } catch (e) {\n    if (e instanceof E) {\n      return e.message.length;\n    }\n  }\n  return 0;\n}",
+            "#p",
         ),
         (
-            "class A {\n  x = 1;\n}\nclass B extends A {}\nfunction main(): number {\n  return new B().x;\n}",
-            "extends A",
+            "class A {\n  x = 1;\n}\nclass B extends A {\n  #p = 1;\n}\nfunction main(): number {\n  return new B().x;\n}",
+            "#p",
         ),
     ] {
         let found = located(source);
@@ -1208,4 +1342,342 @@ fn a_class_that_names_a_refused_class_is_refused_with_no_error_of_its_own() {
         [("T".to_string(), not_lowered("the generic class `B`"))]
     );
     assert!(typed_ast.types.is_empty(), "{:#?}", typed_ast.types);
+}
+
+// ----------------------------------------------------------------------
+// Inheritance (INT-063, D-419)
+// ----------------------------------------------------------------------
+
+#[test]
+fn a_subclass_names_its_base_calls_super_and_inherits_its_constructor() {
+    let source = "class B {\n  x: number;\n  constructor(x: number = 1, public s?: string) {\n    this.x = x;\n  }\n  m(k: number): number {\n    return this.x + k;\n  }\n}\nclass D extends B {\n  y = 2;\n  constructor(n: number) {\n    super(n);\n  }\n  m(k: number): number {\n    return super.m(k) * this.y;\n  }\n}\nclass E extends B {}\nclass F extends E {}\nfunction main(): number {\n  return new D(1).m(2) + new E().x + new F(3, \"s\").x;\n}\n";
+    let typed_ast = lowered(source);
+    assert_eq!(class(&typed_ast, "D").parent(), Some(&main_of("B")));
+    assert!(class(&typed_ast, "D").inherited_ctor_params.is_empty());
+    // `E` takes `B`'s parameters, and `F` takes them from `E`: an
+    // omittable one holds `undefined` too, as an own parameter does.
+    for name in ["E", "F"] {
+        let inherited = &class(&typed_ast, name).inherited_ctor_params;
+        let names: Vec<&str> = inherited
+            .iter()
+            .map(|param| param.name.name.as_str())
+            .collect();
+        assert_eq!(names, ["x", "s"], "{name}");
+        assert!(inherited.iter().all(|param| param.optional));
+        assert_eq!(
+            inherited[0].ty,
+            Type::Union(vec![Type::Number, Type::Undefined])
+        );
+        assert!(class(&typed_ast, name).constructor.is_none());
+    }
+    // `super(n)` and `super.m(k)`, of `B`.
+    assert!(exprs(&typed_ast).iter().any(|e| matches!(&e.kind,
+        TypedExprKind::SuperCtorCall { parent, args } if *parent == main_of("B") && args.len() == 2)
+        && e.ty == Type::Void));
+    assert!(exprs(&typed_ast).iter().any(|e| matches!(&e.kind,
+        TypedExprKind::SuperMethodCall { owner, name, args } if *owner == main_of("B")
+            && name.name == "m" && args.len() == 1)));
+}
+
+#[test]
+fn a_static_through_a_subclass_is_the_bases_read_at_the_subclass() {
+    let source = "class B {\n  static n: number = 1;\n  static make(): number {\n    return 2;\n  }\n}\nclass D extends B {}\nclass E extends D {}\nfunction main(): number {\n  return D.n + E.make() + B.n + (E.n);\n}\n";
+    let typed_ast = lowered(source);
+    let n = submilli_front_end::mangle::static_member(&main_of("B"), "n");
+    let make = submilli_front_end::mangle::static_member(&main_of("B"), "make");
+    let mut found: Vec<(String, String)> = typed_ast
+        .inherited_static_receivers
+        .iter()
+        .map(|(id, subclass)| {
+            let read = match &expr(&typed_ast, *id).kind {
+                TypedExprKind::GlobalRef { mangled, .. } | TypedExprKind::Call { mangled, .. } => {
+                    mangled.to_string()
+                }
+                other => panic!("{other:?}"),
+            };
+            (read, subclass.to_string())
+        })
+        .collect();
+    found.sort();
+    let mut expected = vec![
+        (n.to_string(), main_of("D").to_string()),
+        (make.to_string(), main_of("E").to_string()),
+        (n.to_string(), main_of("E").to_string()),
+    ];
+    expected.sort();
+    // `B.n`, read through `B` itself, is no entry.
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_static_of_a_global_class_through_a_subclass_of_the_script_is_read_up_the_global_chain() {
+    // `isError` is `Error`'s: through a subclass of `Error`, of
+    // `TypeError` (which extends `Error`), and of a subclass of that.
+    for (source, subclass) in [
+        (
+            "class E extends Error {}\nfunction main(): number {\n  return E.isError(new E(\"x\")) ? 1 : 0;\n}\n",
+            "E",
+        ),
+        (
+            "class F extends TypeError {}\nfunction main(): number {\n  return F.isError(1) ? 1 : 0;\n}\n",
+            "F",
+        ),
+        (
+            "class F extends TypeError {}\nclass G extends F {}\nfunction main(): number {\n  return G.isError(1) ? 1 : 0;\n}\n",
+            "G",
+        ),
+    ] {
+        let typed_ast = lowered(source);
+        let subclasses: Vec<String> = typed_ast
+            .inherited_static_receivers
+            .values()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(subclasses, [main_of(subclass).to_string()], "{source}");
+    }
+    // A class of the global scope that extends another, read with no
+    // class of the script: the class read as a value (row
+    // `class-values`), as before inheritance.
+    for (source, class) in [
+        (
+            "function main(): number {\n  return RangeError.isError(1) ? 1 : 0;\n}\n",
+            "RangeError",
+        ),
+        (
+            "function main(): number {\n  return TypeError.isError(new Error(\"x\")) ? 1 : 0;\n}\n",
+            "TypeError",
+        ),
+    ] {
+        assert_eq!(
+            located(source),
+            [(
+                class.to_string(),
+                not_lowered(&format!("the class `{class}` read as a value"))
+            )],
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn a_base_that_names_no_class_is_refused() {
+    // A call (row `class-values`, EXT-001); its result's type, the
+    // class read as a value, is refused on its own too.
+    let source = "class B {}\nfunction f(): typeof B {\n  return B;\n}\nclass C extends f() {}\nfunction main(): number { return 0; }";
+    let found = located(source);
+    assert!(
+        found.contains(&(
+            "f()".to_string(),
+            not_lowered("the base `f()` of the class `C`, which names no class")
+        )),
+        "{found:#?}"
+    );
+}
+
+#[test]
+fn a_base_in_parentheses_super_methods_through_wrappers_and_a_discarded_super_lower() {
+    // `extends (B)`; `(super.m)()` and `super.m!()`, which keep the
+    // call's `this`; `super(…)` as a comma's left operand, and as the
+    // right one of a comma that is discarded in turn.
+    let source = "class B {\n  b = 1;\n  m(): number {\n    return 1;\n  }\n}\nclass D extends (B) {\n  constructor() {\n    super(), console.log(\"after\");\n  }\n  m(): number {\n    return (super.m)() + super.m!() + 10;\n  }\n}\nclass E extends B {\n  constructor() {\n    console.log(\"before\"), (console.log(\"mid\"), super());\n  }\n}\nfunction main(): number {\n  return new D().m() + new D().b + new E().b;\n}\n";
+    let typed_ast = lowered(source);
+    assert_eq!(class(&typed_ast, "D").parent(), Some(&main_of("B")));
+    let super_methods = typed_ast
+        .expr_ids()
+        .unwrap()
+        .filter(|id| {
+            matches!(
+                expr(&typed_ast, *id).kind,
+                TypedExprKind::SuperMethodCall { .. }
+            )
+        })
+        .count();
+    assert_eq!(super_methods, 2);
+}
+
+#[test]
+fn a_tuple_spread_into_super_calls_reads_its_elements() {
+    let source = "class A {\n  s: number;\n  constructor(a: number, b: number) {\n    this.s = a + b;\n  }\n  m(a: number, b: number): number {\n    return a + b;\n  }\n}\nclass B extends A {\n  constructor(args: [number, number]) {\n    super(...args);\n  }\n  m(a: number, b: number): number {\n    const t: [number, number] = [a, b];\n    return super.m(...t) * 10;\n  }\n}\nfunction main(): number {\n  return new B([2, 3]).s + new B([1, 1]).m(1, 2);\n}\n";
+    let typed_ast = lowered(source);
+    let calls = typed_ast
+        .expr_ids()
+        .unwrap()
+        .filter(|id| {
+            matches!(
+                expr(&typed_ast, *id).kind,
+                TypedExprKind::SuperCtorCall { .. } | TypedExprKind::SuperMethodCall { .. }
+            )
+        })
+        .count();
+    assert_eq!(calls, 2);
+}
+
+#[test]
+fn an_abstract_method_and_accessor_throw_and_no_field_is_written_for_them() {
+    let source = "abstract class A {\n  abstract get n(): number;\n  abstract m(): number;\n  twice(): number {\n    return this.m() * 2 + this.n;\n  }\n}\nclass B extends A {\n  get n(): number {\n    return 1;\n  }\n  m(): number {\n    return this.n;\n  }\n}\nfunction main(): number {\n  return new B().twice();\n}\n";
+    let typed_ast = lowered(source);
+    let a = class(&typed_ast, "A");
+    assert!(a.fields.is_empty(), "{:#?}", a.fields);
+    let m = a
+        .methods
+        .iter()
+        .find(|method| method.name.name == "m")
+        .unwrap();
+    let throws = |body| {
+        let TypedStmtKind::Block(body) = &typed_ast.try_stmt(body).unwrap().kind else {
+            panic!("a block");
+        };
+        matches!(
+            typed_ast.try_stmt(body[0]).unwrap().kind,
+            TypedStmtKind::Throw { .. }
+        )
+    };
+    assert!(throws(m.body));
+    let getter = a
+        .accessors
+        .iter()
+        .find_map(|accessor| match accessor {
+            TypedClassAccessor::Getter { name, body, .. } if name.name == "n" => Some(*body),
+            _ => None,
+        })
+        .unwrap();
+    assert!(throws(getter));
+}
+
+#[test]
+fn a_member_a_directive_hides_the_pins_error_at_lowers_as_javascript_runs_it() {
+    // An `override` of no base's member (TS4112, TS4113) and a base
+    // declared after its class (TS2449, row
+    // `class-base-before-declaration`), each under a suppression
+    // directive.
+    for source in [
+        "class C {\n  // @ts-ignore\n  override m(): number {\n    return 1;\n  }\n}\nfunction main(): number { return new C().m(); }",
+        "class C {\n  // @ts-ignore\n  constructor(override x: number) {}\n}\nfunction main(): number { return 0; }",
+        "// @ts-ignore\nclass B extends A {\n  b = 2;\n}\nclass A {\n  a = 1;\n}\nfunction main(): number { return new B().a; }",
+        // One that names its subclass back (one component of the build).
+        "// @ts-ignore\nclass B extends A {\n  b = 2;\n}\nclass A {\n  a = 1;\n  make(): B {\n    return new B();\n  }\n}\nfunction main(): number { return new A().make().b; }",
+    ] {
+        let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+        assert!(diagnostics.is_empty(), "{source}\n{diagnostics:#?}");
+    }
+}
+
+#[test]
+fn an_interface_whose_base_is_a_class_holds_the_classs_members_and_names_no_base() {
+    let source = "class P {\n  x = 1;\n  len(): number {\n    return this.x;\n  }\n}\ninterface Q extends P {\n  z: number;\n}\ninterface S extends Error {\n  code: number;\n}\nfunction f(q: Q, s: S): number {\n  return q.x + q.z + q.len() + s.code + s.message.length;\n}\nfunction main(): number { return 0; }\n";
+    let typed_ast = lowered(source);
+    for (name, members) in [
+        ("Q", vec!["x", "z"]),
+        ("S", vec!["cause", "code", "message", "name"]),
+    ] {
+        let declaration = typed_ast
+            .types
+            .iter()
+            .find_map(|declaration| match declaration {
+                submilli_front_end::typed_ast::TypedTypeDecl::Interface(interface)
+                    if interface.name.name == name =>
+                {
+                    Some(interface)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert!(declaration.extends.is_empty(), "{name}");
+        let mut names: Vec<&str> = declaration
+            .property_names
+            .iter()
+            .map(String::as_str)
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, members, "{name}");
+    }
+}
+
+#[test]
+fn a_super_or_a_base_the_checker_rejects_is_its_error_alone() {
+    // `super` outside a derived class (TS2335, TS2660; I-321), a base
+    // declared after its class (TS2449), a derived constructor with no
+    // `super(…)` (TS2377), `this` before it (TS17009).
+    for source in [
+        "class C {\n  x = 1;\n  m(): number {\n    return super.x;\n  }\n}\nfunction f(): number {\n  return super.x;\n}\nfunction main(): number { return 0; }",
+        "class C extends B {}\nclass B {\n  x = 1;\n}\nfunction main(): number { return 0; }",
+        "class B {}\nclass D extends B {\n  constructor() {\n    const y = 1;\n  }\n}\nfunction main(): number { return 0; }",
+        "class B {\n  x = 1;\n}\nclass D extends B {\n  y: number;\n  constructor() {\n    this.y = 2;\n    super();\n  }\n}\nfunction main(): number { return new D().y; }",
+        // A cycle of bases (TS2506), and `instanceof` of a name no
+        // declaration has (TS2304).
+        "class D extends B {\n  y = 2;\n}\nclass B extends D {}\nfunction main(): number { return new D().y; }",
+        "class C {\n  x = 1;\n}\nfunction main(): number {\n  const c = new C();\n  return c instanceof Nope ? 1 : 0;\n}",
+        // A class that extends itself (TS2506); an abstract class
+        // constructed (TS2511), a class that leaves an abstract member
+        // unimplemented (TS2515) and an abstract member of a class that
+        // is not abstract (TS1244), each refused under a directive.
+        "class A extends A {\n  a: number = 1;\n}\nfunction main(): number { return 0; }",
+        "abstract class A {\n  x = 1;\n}\nfunction main(): number {\n  const a = new A();\n  return a.x;\n}",
+        "abstract class A {\n  abstract m(): number;\n}\nclass C extends A {}\nfunction main(): number { return 0; }",
+        "class C {\n  abstract m(): number;\n}\nfunction main(): number { return 0; }",
+        // A base declared after its class that names the class back
+        // (TS2449), and a cycle of five (TS2506 at each).
+        "class B extends A {\n  n: number = 2;\n}\nclass A {\n  b: B | undefined = undefined;\n  x: number = 1;\n}\nfunction main(): number { return 4; }",
+        "class K0 extends K1 {}\nclass K1 extends K2 {}\nclass K2 extends K3 {}\nclass K3 extends K4 {}\nclass K4 extends K0 {}\nfunction main(): number { return 1; }",
+    ] {
+        let found = located(source);
+        assert!(!found.is_empty(), "{source}");
+        assert!(
+            found
+                .iter()
+                .all(|(_, message)| !message.starts_with("this compiler cannot lower")),
+            "{source}\n{found:#?}"
+        );
+    }
+}
+
+#[test]
+fn a_static_through_a_refused_subclass_is_rooted_at_its_refusal() {
+    let source = "class B {\n  static s: number = 1;\n  static m(): number {\n    return 2;\n  }\n  x = 3;\n}\nclass D extends B {\n  #p = 1;\n}\nfunction main(): number {\n  return D.s + D.m() + new D().x;\n}";
+    assert_eq!(
+        located(source),
+        [(
+            "#p".to_string(),
+            not_lowered("the private name `#p` of the class `D`")
+        )]
+    );
+}
+
+#[test]
+fn a_long_chain_of_classes_and_its_members_read_at_its_end_lower_in_bounded_time() {
+    // Each walk up a chain (a member's owner, a static through a
+    // subclass, a member redeclared of another kind, the class tables)
+    // is as long as the chain; the pin's checker resolves each class's
+    // inherited members too, which bounds the whole compile's cost.
+    let count = 300;
+    let mut source = String::from(
+        "class C0 {\n  f0: number = 0;\n  m0(): number { return this.f0; }\n  static s0: number = 0;\n}\n",
+    );
+    for index in 1..count {
+        let previous = index - 1;
+        writeln!(
+            source,
+            "class C{index} extends C{previous} {{\n  f{index}: number = {index};\n  m{index}(): number {{ return this.f0 + super.m0(); }}\n}}"
+        )
+        .unwrap();
+    }
+    let last = count - 1;
+    writeln!(
+        source,
+        "function main(): number {{\n  const c = new C{last}();\n  let acc = 0;"
+    )
+    .unwrap();
+    for _ in 0..count {
+        writeln!(source, "  acc += c.f0 + c.m0() + C{last}.s0;").unwrap();
+    }
+    source.push_str("  return acc;\n}\n");
+    let started = std::time::Instant::now();
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+    let elapsed = started.elapsed();
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+    assert_eq!(typed_ast.inherited_static_receivers.len(), count);
+    // Measured at 0.5 s in release (the checker's part the most of it);
+    // a lowering of quadratic work over the chain's 300 classes and
+    // their members exceeds the bound.
+    assert!(elapsed.as_millis() < 5_000, "{elapsed:?}");
 }

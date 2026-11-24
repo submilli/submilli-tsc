@@ -550,6 +550,7 @@ impl<'l> Lowerer<'l, '_> {
         };
         let facts = self.parameter_facts(constructor);
         let mangled = mangle::extend(&class.mangled_name, "constructor");
+        self.refuse_abstract_new(node, class)?;
         let callee = Callable {
             mangled,
             type_parameters: generics.len(),
@@ -559,6 +560,30 @@ impl<'l> Lowerer<'l, '_> {
             ret: None,
         };
         self.function_call(node, &callee, &facts)
+    }
+
+    /// Refuses the `new` `node` of `class`, an abstract class of the
+    /// script (the pin's TS2511, under a suppression directive): its
+    /// instance has no member its abstract ones name (JavaScript's class
+    /// defines none), where the contract's class gives each a slot
+    /// (INT-066).
+    fn refuse_abstract_new(&mut self, node: Node, class: &'l TypeSymbol) -> Step<()> {
+        let ast = self.ast;
+        let abstract_class = self
+            .library
+            .script()
+            .and_then(|script| script.of_entry(class))
+            .is_some_and(|script_type| {
+                script_type
+                    .declaration
+                    .modifier_flags(ast)
+                    .intersects(crate::prelude::ModifierFlags::ABSTRACT)
+            });
+        if abstract_class {
+            let construct = format!("the abstract class `{}` constructed", class.name);
+            return Err(self.refuse(node, &construct));
+        }
+        Ok(())
     }
 
     /// The call `node` of `callee`, a function of a package or the
@@ -1298,7 +1323,7 @@ impl<'l> Lowerer<'l, '_> {
 
     /// A defence: the pin rejects type arguments to a callee of no type
     /// parameter (TS2558).
-    fn refuse_type_arguments(&mut self, node: Node) -> Step<()> {
+    pub(super) fn refuse_type_arguments(&mut self, node: Node) -> Step<()> {
         if node.type_arguments(self.ast).is_empty() {
             Ok(())
         } else {

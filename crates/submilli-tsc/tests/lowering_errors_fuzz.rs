@@ -1,8 +1,10 @@
 //! A seeded fuzz of programs with errors (INT-026): random scripts of the
 //! constructs the lowering takes (functions, locals, globals, `if`,
 //! `while`, calls of the script's functions and of the global scope,
-//! members, literals, operators, conditions, narrowed reads, and since
-//! INT-024 a class's instance and static methods), each with
+//! members, literals, operators, conditions, narrowed reads, since
+//! INT-024 a class's instance and static methods, and since INT-063 a
+//! subclass's `super(…)`, its override through `super.m(…)` and the
+//! static it inherits), each with
 //! one type error injected at a random place. Every one comes back as its
 //! whole tree (the front end validates it) with no panic, no failure and
 //! no hang, and with the checker's diagnostics alone: those of
@@ -400,6 +402,9 @@ impl Writer<'_> {
     fn class(&mut self) -> String {
         let class = self.fresh("K");
         let mut members = String::from("  constructor(public p: number) {}\n");
+        // The instance method's and the static method's name, parameters
+        // and result, for a subclass.
+        let mut methods: Vec<(String, Vec<String>, Vec<Ty>, Ty)> = Vec::new();
         for (kind, instance) in [("", true), ("static ", false)] {
             let name = self.fresh("m");
             let params: Vec<Ty> = (0..self.rng.below(3))
@@ -422,6 +427,7 @@ impl Writer<'_> {
                 signature.join(", "),
                 ret.text()
             );
+            methods.push((name.clone(), signature.clone(), params.clone(), ret));
             let called = if instance {
                 format!("new {class}(1).{name}")
             } else {
@@ -433,7 +439,38 @@ impl Writer<'_> {
                 ret,
             });
         }
-        format!("class {class} {{\n{members}}}\n")
+        let mut out = format!("class {class} {{\n{members}}}\n");
+        // A subclass, half the time (INT-063): its constructor calls
+        // `super(…)`, its override the base's method through `super`, and
+        // the base's static is called through it.
+        if self.rng.chance(50)
+            && let [(method, signature, params, ret), (sm, _, sm_params, sm_ret)] =
+                methods.as_slice()
+        {
+            let sub = format!("{class}D");
+            let names: Vec<&str> = signature
+                .iter()
+                .filter_map(|parameter| parameter.split(':').next())
+                .collect();
+            let _ = writeln!(
+                out,
+                "class {sub} extends {class} {{\n  constructor() {{\n    super(2);\n  }}\n  {method}({}): {} {{\n    return super.{method}({});\n  }}\n}}",
+                signature.join(", "),
+                ret.text(),
+                names.join(", ")
+            );
+            self.functions.push(Function {
+                name: format!("new {sub}().{method}"),
+                params: params.clone(),
+                ret: *ret,
+            });
+            self.functions.push(Function {
+                name: format!("{sub}.{sm}"),
+                params: sm_params.clone(),
+                ret: *sm_ret,
+            });
+        }
+        out
     }
 
     /// A function that narrows a parameter of a union type.

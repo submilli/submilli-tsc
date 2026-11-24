@@ -559,7 +559,16 @@ impl ScriptTypes {
         // in its body, the aliases.
         let mut named_by: Vec<Vec<usize>> = vec![Vec::new(); count];
         let mut aliases_named_by: Vec<Vec<usize>> = vec![Vec::new(); count];
+        // The class of the script each class extends (`inheritance`).
+        let mut base_of: Vec<Option<usize>> = vec![None; count];
         for (index, script_type) in self.types.iter().enumerate() {
+            if script_type.kind() == DeclarationKind::Class
+                && let Some(slot) = base_of.get_mut(index)
+            {
+                *slot = class_base_expression(ast, script_type.declaration)
+                    .map(|expression| checker.get_symbol_at_location(expression, true))
+                    .and_then(|symbol| self.by_symbol.get(&symbol).copied());
+            }
             let mut named = Vec::new();
             let mut pending = vec![script_type.declaration];
             while let Some(node) = pending.pop() {
@@ -611,12 +620,14 @@ impl ScriptTypes {
         // A declaration is built after those it names, so that one it names
         // that is refused is known as refused when it is met there; those
         // that name each other (a component), in the order of the source,
-        // each at the others' stubs.
+        // each at the others' stubs, but a class after its base, whose
+        // entry it takes its constructor from (a cycle of bases is
+        // refused, `inheritance`).
         self.build_order = components(&named_by)
             .into_iter()
             .map(|mut component| {
                 component.sort_unstable();
-                component
+                bases_first(&component, &base_of)
             })
             .collect();
     }
@@ -635,6 +646,48 @@ impl ScriptTypes {
     fn build_order(&self) -> &[Vec<usize>] {
         &self.build_order
     }
+}
+
+/// The expression of the class `declaration`'s `extends` clause's first
+/// type, in parentheses too (`extends (B)`), if it has one.
+pub(super) fn class_base_expression(ast: &Ast, declaration: Node) -> Option<Node> {
+    let clause = declaration
+        .heritage_clauses(ast)
+        .nodes(ast)
+        .iter()
+        .find(|clause| clause.token(ast) == SyntaxKind::ExtendsKeyword)?;
+    let base = clause.types(ast).nodes(ast).first()?;
+    Some(super::expressions::skip_parentheses(
+        ast,
+        base.expression(ast),
+    ))
+}
+
+/// The declarations of `component`, in the order of the source, each
+/// class after the chain of its bases in the component (`base_of`); the
+/// classes of a cycle of bases in the order of the walk.
+fn bases_first(component: &[usize], base_of: &[Option<usize>]) -> Vec<usize> {
+    let members: rustc_hash::FxHashSet<usize> = component.iter().copied().collect();
+    let mut placed = rustc_hash::FxHashSet::default();
+    let mut order = Vec::with_capacity(component.len());
+    for &start in component {
+        let mut chain = Vec::new();
+        let mut in_chain = rustc_hash::FxHashSet::default();
+        let mut next = Some(start);
+        while let Some(index) = next {
+            if placed.contains(&index) || !members.contains(&index) || !in_chain.insert(index) {
+                break;
+            }
+            chain.push(index);
+            next = base_of.get(index).copied().flatten();
+        }
+        for index in chain.into_iter().rev() {
+            if placed.insert(index) {
+                order.push(index);
+            }
+        }
+    }
+    order
 }
 
 /// The strongly connected components of the graph `edges`, each after
@@ -948,12 +1001,16 @@ fn script_types_named(script: &ScriptTypes, entry: &TypeSymbol) -> Vec<usize> {
             statics,
             static_fields,
             implements,
+            extends,
             ..
         } => {
-            // The interfaces it implements, which its declaration names.
+            // The interfaces it implements and the class it extends, which
+            // its declaration names: one whose base is refused is refused
+            // after it.
             named.extend(
                 implements
                     .iter()
+                    .chain(extends.as_ref().map(|extends| &extends.parent))
                     .filter_map(|mangled| script.index_of_mangled(mangled)),
             );
             push_generics(generics, &mut roots);
@@ -1618,7 +1675,7 @@ impl Lowerer<'_, '_> {
             self.refuse_decorators(declaration)?;
         }
         let flags = declaration.modifier_flags(ast);
-        // (`abstract` is refused by the class's build, INT-063's.)
+        // (`abstract` is a class's: `classes`, INT-063.)
         let allowed = match script_type.kind() {
             DeclarationKind::Enum => ModifierFlags::CONST,
             DeclarationKind::Class => ModifierFlags::ABSTRACT,
@@ -1888,8 +1945,9 @@ impl Lowerer<'_, '_> {
     /// as the source writes it (a reference to an interface or an alias,
     /// of the script or the global scope, with its type arguments in the
     /// interface's own type parameters), and the first clause, where its
-    /// inherited members' failures are located. A class is no base the
-    /// contract holds yet (INT-063, D-220).
+    /// inherited members' failures are located. A class is no base CD-005
+    /// holds: its members are inherited, and it is left out (INT-063,
+    /// D-420).
     fn interface_bases(&mut self, script_type: &ScriptType) -> Step<(Vec<Type>, Option<Node>)> {
         let ast = self.ast;
         let mut extends = Vec::new();
@@ -1903,19 +1961,13 @@ impl Lowerer<'_, '_> {
             first.get_or_insert(clause);
             for base in clause.types(ast).nodes(ast).iter() {
                 let base_type = self.checker.get_type_from_type_node(base);
-                let symbol = self.checker.ty(base_type).symbol;
-                if !symbol.is_nil()
-                    && self
-                        .checker
-                        .sym(symbol)
-                        .flags
-                        .intersects(SymbolFlags::CLASS)
-                {
-                    let construct =
-                        format!("the class base of the interface `{}`", script_type.name);
-                    return Err(self.refuse(base, &construct));
+                let lowered = self.lower_annotated_type_at(base_type, base, Some(base))?;
+                // A class is no base CD-005 holds (its row leaves it out,
+                // D-220): its members are the interface's, as every base's
+                // were before CD-005, and `extends` names none (D-420).
+                if !matches!(lowered, Type::ClassRef { .. }) {
+                    extends.push(lowered);
                 }
-                extends.push(self.lower_annotated_type_at(base_type, base, Some(base))?);
             }
         }
         Ok((extends, first))

@@ -106,6 +106,7 @@ mod function_values;
 mod generic_values;
 mod held_generics;
 mod higher_order;
+mod inheritance;
 mod interfaces;
 mod keyed;
 mod labels;

@@ -138,6 +138,9 @@ enum Kept {
     /// The source of an object rest (`patterns`, INT-057): its fields'
     /// mask and the names it leaves out.
     ObjectRestSource(ExprId),
+    /// A static read or called through a subclass that inherits it
+    /// (`inherited_static_receivers`, `inheritance`, INT-063).
+    InheritedStaticReceiver(ExprId),
 }
 
 /// The state of the walk of one script.
@@ -354,9 +357,17 @@ pub(super) struct Lowerer<'l, 'a> {
     /// (`classes`).
     pub(super) in_constructor: bool,
     /// The `this` type of each class of the script that was built, with
-    /// the class's declared type, which the walk reads it as: no class of
-    /// the script has a subclass (`classes`).
+    /// the class's declared type, which the walk reads it as in the
+    /// class's members (`classes`): a subclass's instance is one of the
+    /// class's, and a member's result of the `this` type is read at the
+    /// type its call's receiver gives it (`inheritance`).
     pub(super) class_this_types: FxHashMap<TypeId, TypeId>,
+    /// The statics read or called through a subclass that inherits them
+    /// (`D.s`, `D.m()` of a static of `B`), by the span of the read or of
+    /// the call and the static's mangled name, with the subclass: the
+    /// expression pushed at it is an entry of `inherited_static_receivers`
+    /// (`inheritance`).
+    pub(super) static_receivers: FxHashMap<(Span, MangledName), MangledName>,
     /// The declaration of the script whose entry is being built.
     pub(super) building: Option<SymbolId>,
     /// The aliases of the script that failures met while the current
@@ -760,6 +771,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             class_context: None,
             in_constructor: false,
             class_this_types: FxHashMap::default(),
+            static_receivers: FxHashMap::default(),
             building: None,
             left_to_aliases: Vec::new(),
             unkept_outside: FxHashMap::default(),
@@ -1846,6 +1858,9 @@ impl Lowerer<'_, '_> {
                     self.typed_ast.spread_mask_fields.remove(&source);
                     self.typed_ast.spread_omitted_fields.remove(&source);
                 }
+                Kept::InheritedStaticReceiver(read) => {
+                    self.typed_ast.inherited_static_receivers.remove(&read);
+                }
             }
         }
     }
@@ -2055,9 +2070,26 @@ impl Lowerer<'_, '_> {
             let layout = submilli_front_end::typed_ast::object_literal_layout(&ty, fields);
             self.collect_shapes(&layout);
         }
-        self.typed_ast
+        // A static read or called through a subclass that inherits it.
+        let subclass = match &kind {
+            TypedExprKind::GlobalRef { mangled, .. } | TypedExprKind::Call { mangled, .. }
+                if !self.static_receivers.is_empty() =>
+            {
+                self.static_receivers.get(&(span, mangled.clone())).cloned()
+            }
+            _ => None,
+        };
+        let id = self
+            .typed_ast
             .try_push_expr(TypedExpr { kind, span, ty })
-            .map_err(|error| Stop::Failed(error.into_compiler_failure(CompilerStage::Infer)))
+            .map_err(|error| Stop::Failed(error.into_compiler_failure(CompilerStage::Infer)))?;
+        if let Some(subclass) = subclass {
+            self.typed_ast
+                .inherited_static_receivers
+                .insert(id, subclass);
+            self.kept.push(Kept::InheritedStaticReceiver(id));
+        }
+        Ok(id)
     }
 
     /// The expression `id` of the tree.

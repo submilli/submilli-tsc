@@ -742,23 +742,19 @@ fn a_base_may_be_an_alias_of_an_object_type_a_utility_type_or_a_call_signature()
 
 #[test]
 fn a_base_the_contract_does_not_hold_is_refused_at_it() {
-    // A class base is INT-063's (D-220); a construct signature is no
-    // member of the contract's interfaces, inherited (here from the
-    // global scope's `RegExpConstructor`) or own (row
-    // `construct-signatures`). An inherited overload set is
+    // A construct signature is no member of the contract's interfaces,
+    // inherited (here from the global scope's `RegExpConstructor`) or own
+    // (row `construct-signatures`). An inherited overload set is
     // `lowering_global_scope.rs`'s (a caller's method of two signatures).
-    for (source, construct) in [
-        (
-            "interface S extends Error {\n  code: number;\n}\nfunction f(s: S): void {}\n",
-            "the class base of the interface `S`",
-        ),
-        (
-            "interface Made extends RegExpConstructor {}\nfunction f(m: Made): void {}\n",
-            "the construct signature that the interface `Made` inherits",
-        ),
-    ] {
-        assert_eq!(refused(source), [not_lowered(construct)], "{source}");
-    }
+    // (A class base lowers since INT-063, D-420: `lowering_classes.rs`.)
+    let source = "interface Made extends RegExpConstructor {}\nfunction f(m: Made): void {}\n";
+    assert_eq!(
+        refused(source),
+        [not_lowered(
+            "the construct signature that the interface `Made` inherits"
+        )],
+        "{source}"
+    );
 }
 
 #[test]
@@ -981,7 +977,7 @@ fn a_type_declared_in_a_closure_is_lifted_and_one_in_a_refused_function_is_refus
         "{names:?}"
     );
     let (typed_ast, diagnostics) = typecheck_to_typed_ast(
-        "class C extends Error {\n  m(): number {\n    type N = number;\n    const n: N = 1;\n    return n;\n  }\n}\nfunction f(): number {\n  return 1;\n}\n",
+        "class C {\n  #p = 1;\n  m(): number {\n    type N = number;\n    const n: N = 1;\n    return n;\n  }\n}\nfunction f(): number {\n  return 1;\n}\n",
         FILE,
     );
     assert!(!diagnostics.is_empty());
