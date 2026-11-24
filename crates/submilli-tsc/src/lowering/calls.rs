@@ -566,7 +566,7 @@ impl<'l> Lowerer<'l, '_> {
     /// script (the pin's TS2511, under a suppression directive): its
     /// instance has no member its abstract ones name (JavaScript's class
     /// defines none), where the contract's class gives each a slot
-    /// (INT-066).
+    /// (INT-067).
     fn refuse_abstract_new(&mut self, node: Node, class: &'l TypeSymbol) -> Step<()> {
         let ast = self.ast;
         let abstract_class = self
@@ -1151,8 +1151,16 @@ impl<'l> Lowerer<'l, '_> {
             return self.lower_receiver_value(receiver);
         };
         // A view of the value (a part's of its intersection, `view_as_part`,
-        // or a type parameter's through its bound) is of the held receiver,
-        // a level above the hold.
+        // a class's, `view_as_class`, or a type parameter's through its
+        // bound) is of the held receiver, a level above the hold.
+        if let Some(class) = self.take_class_view(receiver) {
+            self.enter(receiver)?;
+            let viewed = self
+                .lower_held_receiver(receiver, key)
+                .and_then(|(held, _)| self.class_view(receiver, held, class));
+            self.leave();
+            return viewed;
+        }
         let part = self.take_part_view(receiver);
         let parameter = self
             .expression_facts(receiver)
@@ -1207,6 +1215,16 @@ impl<'l> Lowerer<'l, '_> {
     /// The receiver `receiver` of a member, lowered (see
     /// [`Self::lower_receiver`]).
     fn lower_receiver_value(&mut self, receiver: Node) -> Step<(ExprId, Type)> {
+        // A value viewed as a class's instance (`view_as_class`), a level
+        // of the tree above it.
+        if let Some(class) = self.take_class_view(receiver) {
+            self.enter(receiver)?;
+            let viewed = self
+                .lower_expression(receiver)
+                .and_then(|(value, _)| self.class_view(receiver, value, class));
+            self.leave();
+            return viewed;
+        }
         // A value viewed as a part of its intersection (`view_as_part`):
         // the view is a level of the tree above the value.
         if let Some(part) = self.take_part_view(receiver) {
@@ -1257,6 +1275,25 @@ impl<'l> Lowerer<'l, '_> {
             refined.clone(),
         )?;
         Ok((cast, refined))
+    }
+
+    /// The value `value` of the receiver `receiver` viewed as the instance
+    /// of the class `class` (the class's declared type), which every value
+    /// of the receiver is: a `Cast` with no check, an upcast the checker
+    /// proved (`classes`' `view_class_receiver`).
+    fn class_view(&mut self, receiver: Node, value: ExprId, class: TypeId) -> Step<(ExprId, Type)> {
+        let ty = self.lower_type_at(class, receiver)?;
+        let span = self.span(receiver)?;
+        let cast = self.push_expr(
+            TypedExprKind::Cast {
+                value,
+                target_ty: ty.clone(),
+                check: None,
+            },
+            span,
+            ty.clone(),
+        )?;
+        Ok((cast, ty))
     }
 
     /// The checker's type of the value `receiver`, as the check recorded it.

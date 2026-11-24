@@ -5560,9 +5560,9 @@ INT-030.
 - The tree writes a method as a field, which the class does not declare,
   so it is no back-end defect: the write of a method, of a script's class
   (refused since INT-024: "the method `<m>` of the class `<C>` written")
-  or of a class of the global scope, is INT-066's (D-418, split from
-  INT-063), where the class members INT-024 refuses are lowered or given
-  their form. Pick up with INT-066.
+  or of a class of the global scope, is INT-067's (D-424, split from
+  INT-066; D-418 before), which gives an own property over a method its
+  contract form. Pick up with INT-067.
 
 ## I-320 — `typeof` of an optional chain's method read by a literal key: an internal failure
 
@@ -5725,33 +5725,112 @@ INT-030.
   form may also be row `rest-and-overrides`' (O-35, PRF-004), which
   decides whether an override may replace parameters with a rest.
 
-## I-328 — A member a union of subclasses inherits from one class is refused
+## I-330 — Upstream note: `super(…)` in a `for` loop's head stops the compile
 
-- Program (found by INT-063's behavior review, round 2, 2026-11-24):
-  `class A { v = 1; m(): number { return this.v; } } class B extends A {
-  b = 2; } class C extends A { c = 3; } function main(): number { const u
-  = Math.random() < 2 ? new B() : new C(); console.log(u.m(), u.v);
-  return 0; }`; also `A | B`, overrides in `B` and `C`, and an element
-  of `[new B(), new C()]`.
-- TypeScript: accepts it; `m` and `v` are `A`'s members (one
-  declaration). JavaScript: `1 1`.
-- Ours: refused, "the member `u.m` of a value that may be an instance
-  of one of several classes", the phrase of INT-065's values told apart
-  by `instanceof`. This case needs no such test: every class of the
-  union is an `A`, and `const a: A = u; a.m()` lowers and runs (the
-  method's `MethodCall` of `A` dispatches through the vtable).
-- Owner: INT-066 (the classes' member forms): read the receiver at the
-  class that declares the member when every class of the union extends
-  it.
+- Program (found by INT-066, 2026-11-24, through upstream's back end at
+  `e8c43808`; I-329's form): `class A { v: number = 1; } class Looped
+  extends A { constructor() { for (super(); false; ) {} this.v = 9; } }
+  function main(): number { return new Looped().v; }`; and the
+  incrementor's (found by INT-066's behavior review, round 2): `let n =
+  0; class A { constructor() { n++; } } class L extends A { constructor()
+  { let i = 0; for (; i < 1; super()) { i++; } } } function main():
+  number { new L(); console.log(n); return 0; }` (JavaScript prints `1`).
+- TypeScript: accepts it. JavaScript: the initializer runs `super()`
+  once and its value is discarded; `9`.
+- The back end: the compile stops, "a subclass constructor must call
+  `super(...)` on every path: this constructor can finish without calling
+  `super(...)`", where the loop's initializer runs on every path.
+- Our tree: the `For`'s initializer the `SuperCtorCall` of the base, as
+  an expression statement's (INT-066 lowers a `super(…)` in a `for`
+  loop's initializer and incrementor, I-329).
+- Proposed fix (a runtime change): count a `for` loop's initializer as
+  run on every path in the rule that a derived constructor calls
+  `super(...)`, and its incrementor where the loop's body runs once (or
+  leave the rule to JavaScript's run-time `ReferenceError` there).
+- Upstream issue: to file. Records: row `super-in-for-head` (§12); the
+  parity script (the program above, `// result: 0` of a self-check)
+  waits for the issue's id (D-219).
 
-## I-329 — A `super(…)` that is a `for` loop's initializer is refused as a value
+## I-331 — A key of hundreds of names stops at the nesting limit with a help that does not apply
 
-- Program (found by INT-063's rust fix check, 2026-11-24): `class A {}
-  class B extends A { constructor() { for (super(); false; ) {} } }`.
-- TypeScript: accepts it. JavaScript: the initializer's value is
-  discarded, and `new B()` runs.
-- Ours: refused, "the value of `super(…)`" (D-423), whose walk takes a
-  statement and a discarded comma's operands as discarded, not a `for`
-  loop's initializer or incrementor.
-- Owner: INT-066 (the value of `super(…)`), which adds the loop's
-  discarded positions to the walk.
+- Program (found by INT-066's rust review, round 1, 2026-11-24): a class
+  of 600 fields `f0` … `f599`, and `function f(p: P, k: "f0" | … |
+  "f599"): number { p[k] = 1; return p[k]; }`.
+- TypeScript: accepts it. JavaScript: writes and reads the property the
+  key names.
+- Ours: the tree's chain of the key's tests (`class_keys`, two levels a
+  name in a write) passes the lowering's nesting limit, a
+  `CompilerFailure::Limit` ("lowered expression nesting exceeds the
+  compiler limit of 1024 levels") whose help, "split long operator
+  chains, template literals or spreads into intermediate declarations",
+  names no repair such a program can follow. Bounded (3,000 names stop at
+  the same limit), no crash.
+- Owner: HRD-002 (budgets: a limit's help that names the construct, or a
+  chain of the tests balanced so its height grows with the logarithm of
+  the names).
+
+## I-332 — A checked cast to an intersection of two classes is tested as an object shape
+
+- Program (found by INT-066's behavior review, round 1, 2026-11-24; the
+  base `c06f3d69e` lowers it the same): `class N { n = 1; } class M { m =
+  2; } function main(): number { const x = new N() as N & M; return x.n;
+  }`.
+- TypeScript: accepts it; JavaScript returns `1` (a cast runs nothing).
+- Ours: a `Cast` whose check is the object shape `{ m: number; n: number
+  }`, which the back end tests and throws `TypeError: type mismatch:
+  expected { m: number; n: number }` (row `checked-as`, O-40's checked
+  cast), where a cast to `N & { extra?: number }` is refused ("a cast to
+  `N & Extra`", row `cast-targets`). Whether a class's instance passes
+  the test of an intersection with another class is the run-time test of
+  a value's interface.
+- Owner: INT-065 (the run-time test of a value's interface, I-067).
+
+## I-333 — A member a union of subclasses redeclares is refused
+
+- Program (found by INT-066's reviews, round 2, 2026-11-24): `class A {
+  m(): number { return 1; } } class B extends A { m(): number { return 2;
+  } } class C extends A { m(): number { return 3; } } function f(u: B |
+  C): number { return u.m(); }`; also one subclass overriding `m`, and a
+  field `x` one redeclares (`u.x`).
+- TypeScript: accepts it. JavaScript: the instance's own member (`2` or
+  `3`).
+- Ours: refused, "the member `u.m` of a value that may be an instance of
+  one of several classes": the union's property is the checker's of its
+  first declaration (`B`'s), and `C` does not extend `B`. A union whose
+  member one class declares and every class inherits lowers since
+  INT-066 (the view of the union as that class's instance, I-328).
+- Owner: INT-067 (the class forms): view the union as the nearest class
+  of the chain that every part extends and that declares the member,
+  whose `MethodCall` the back end dispatches by the value.
+
+## I-334 — A value of another type under a suppression directive gives a module that does not load, or a trap
+
+- Program (found by INT-066's rust reviews, rounds 2 and 4, 2026-11-25;
+  the base `c06f3d69e` fails the same, no class's): `function main():
+  void { // @ts-ignore\n const k: "x" | "y" = 3; console.log(k); }`; also
+  `const a: A = 5` of a class `A`, `const q: string = g` of a `number`
+  global, `= f()` and `= A.s`; and stores, `g = "s"`, `A.s = "s"` (and
+  INT-066's static accessors: `const q: string = A.p`, `A.p = "s"`).
+- TypeScript: the pin's TS2322, hidden by the directive. JavaScript:
+  holds and prints the value.
+- Ours: the tree declares or writes the binding at its declared type and
+  stores the value; upstream's back end does not load the module ("type
+  mismatch: expected (ref $type), found (ref $type)") where a read is
+  stored, and traps ("cast failure") where a store is checked.
+- Owner: PRF-002 (row `suppression-directives`, which decides what a
+  hidden error's program is).
+
+## I-335 — A static and an instance's method whose function names collide give a module that does not load
+
+- Program (found by INT-066's rust review, round 3, 2026-11-25; the base
+  `c06f3d69e` fails the same): `class A { static sm(): number { return 1;
+  } "static#sm"(): number { return 2; } } function main(): void {
+  console.log(A.sm(), new A()["static#sm"]()); }`.
+- TypeScript: accepts it. JavaScript: `1 2`.
+- Ours: the static's function `<class>#static#sm` (upstream's
+  `mangle::static_member`) and the method's `<class>#static#sm`
+  (`mangle::extend`) share a name, and upstream's back end does not load
+  the module ("type mismatch"). (A static accessor's keys keep apart
+  from such a method since INT-066, `static_accessor_keys`.)
+- Owner: INT-067 (the class forms): a name of a method that holds the
+  mangling's separator, refused or written apart.

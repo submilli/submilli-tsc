@@ -2633,6 +2633,28 @@ impl<'l> Lowerer<'l, '_> {
         self.dispatch_state.part = Some((receiver, part));
     }
 
+    /// Has the next lowering of the receiver `receiver` view it as the
+    /// instance of the class `class` (the checker's declared type of the
+    /// class), which every value of the receiver is: a `Cast` with no
+    /// check, an upcast (`classes`' `view_class_receiver`).
+    pub(super) fn view_as_class(&mut self, receiver: Node, class: TypeId) {
+        let receiver = super::expressions::skip_parentheses(self.ast, receiver);
+        self.dispatch_state.class = Some((receiver, class));
+    }
+
+    /// The class to view the receiver `receiver` as
+    /// ([`Self::view_as_class`]), taken.
+    pub(super) fn take_class_view(&mut self, receiver: Node) -> Option<TypeId> {
+        let receiver = super::expressions::skip_parentheses(self.ast, receiver);
+        match self.dispatch_state.class {
+            Some((viewed, class)) if viewed == receiver => {
+                self.dispatch_state.class = None;
+                Some(class)
+            }
+            _ => None,
+        }
+    }
+
     /// The part to view the receiver `receiver` as ([`Self::view_as_part`]),
     /// taken: the receiver's lowering views it so.
     pub(super) fn take_part_view(&mut self, receiver: Node) -> Option<TypeId> {
@@ -2809,6 +2831,9 @@ pub(super) struct DispatchState {
     /// The receiver to view as a part of its intersection, and the part
     /// (`view_as_part`).
     part: Option<(Node, TypeId)>,
+    /// The receiver to view as a class every value of it is an instance
+    /// of, and the class's instance type (`view_as_class`, `classes`).
+    class: Option<(Node, TypeId)>,
 }
 
 /// A temporary of a dispatch: a `Const` of a `#` name (its receiver, its

@@ -1400,6 +1400,11 @@ impl<'t> Validator<'t> {
                 | TypedStmtKind::AssignGlobal { value, .. }
                 | TypedStmtKind::AssignField { value, .. }
                 | TypedStmtKind::AssignIndex { value, .. } => *value,
+                // A static accessor's setter called (`classes`).
+                TypedStmtKind::Expr(call) => match self.static_setter_call(*call)? {
+                    Some(value) => value,
+                    None => return Err(invalid("an assignment used as a value writes nothing")),
+                },
                 TypedStmtKind::If {
                     condition,
                     then_block,
@@ -1434,9 +1439,29 @@ impl<'t> Validator<'t> {
                     self.global(mangled)?;
                     self.expression(value, None)
                 }
+                TypedStmtKind::Expr(call) => self.expression(*call, None),
                 store => self.store(store),
             };
         }
+    }
+
+    /// The argument of the call `call`, where it is the call of a static
+    /// accessor's setter of the tree (`classes`' `static_accessor_function`:
+    /// a function whose key among its class's static methods ends in
+    /// `#<set>`, of one argument). (A static method the source names so,
+    /// `static "x#<set>"(n)`, passes too: the tree tells it from a setter
+    /// by nothing, and the lowering writes no held store of one.)
+    fn static_setter_call(&self, call: ExprId) -> Result<Option<ExprId>, CompilerFailure> {
+        let expression = self.typed_ast.try_expr(call).map_err(arena)?;
+        let TypedExprKind::Call { mangled, args, .. } = &expression.kind else {
+            return Ok(None);
+        };
+        let setter = super::classes::static_accessor_suffix(false);
+        let [value] = args.as_slice() else {
+            return Ok(None);
+        };
+        let of_tree = self.function_params.contains_key(mangled);
+        Ok((of_tree && mangled.as_str().ends_with(setter.as_str())).then_some(*value))
     }
 
     /// The instance of the held value `held` that the statement `kind`
@@ -2311,6 +2336,17 @@ impl<'t> Validator<'t> {
                     if matches!(viewed.kind, TypedExprKind::Cast { .. }) {
                         value_place = Place::Callee;
                     }
+                } else if let Type::ClassRef { mangled, .. } = target_ty
+                    && self.every_instance_extends(&viewed.ty, mangled)
+                {
+                    // The view of a union of instances of classes that each
+                    // are or extend one class as its instance (`classes`'
+                    // `view_class_receiver`, I-328), of a receiver, of one
+                    // held (a dispatch's, a write's) or of one held while
+                    // its key runs: with no check, an upcast.
+                    if check.is_some() || *target_ty != expression.ty {
+                        return Err(invalid("a cast that is no class's view of a union"));
+                    }
                 } else if place != Place::Receiver {
                     return Err(invalid("a cast that is no receiver's view"));
                 } else if let TypedExprKind::LocalRef { ident, .. } = &viewed.kind
@@ -2726,9 +2762,9 @@ impl<'t> Validator<'t> {
                 == Some(&true);
             let expression = self.typed_ast.try_expr(*id).map_err(arena)?;
             let mangled = match &expression.kind {
-                TypedExprKind::GlobalRef { mangled, .. } | TypedExprKind::Call { mangled, .. } => {
-                    mangled
-                }
+                TypedExprKind::GlobalRef { mangled, .. }
+                | TypedExprKind::Call { mangled, .. }
+                | TypedExprKind::FunctionRef { mangled, .. } => mangled,
                 _ => {
                     return Err(invalid(
                         "a static's receiver lists no static's read or call",
@@ -4030,6 +4066,18 @@ impl<'t> Validator<'t> {
             next = self.class_parents.get(class).copied();
         }
         false
+    }
+
+    /// Whether `ty` is a union of instances of classes (`ClassRef`s) each
+    /// of which is the class `owner` or extends it.
+    fn every_instance_extends(&self, ty: &Type, owner: &MangledName) -> bool {
+        let Type::Union(members) = ty.peel() else {
+            return false;
+        };
+        members.iter().all(|member| {
+            matches!(member.peel(), Type::ClassRef { mangled, .. }
+                if mangled == owner || self.is_ancestor(mangled, owner))
+        })
     }
 
     /// Whether `owner` is a class the class `class` extends, directly or

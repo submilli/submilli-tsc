@@ -53,13 +53,17 @@ enum Target {
 
 /// How an assignment to a field or an element writes
 /// ([`Lowerer::lower_written_member`]).
-pub(super) enum WriteRoute {
+pub(super) enum WriteRoute<'l> {
     /// One store, of any value.
     Store(Written),
     /// The store a key whose values may name a member as well as an
     /// element chooses by its name (`x[k] = v`, `k: "length" | 0`, I-181):
     /// `keyed`'s, of a value held (`member_writes`).
     ByKeyName(super::keyed::KeyNames),
+    /// The store a key of several names of a class's element chooses by
+    /// its name (`c[k] = v`, `k: "x" | "y"`): `class_keys`', of a value
+    /// held (`member_writes`).
+    ByClassKey(super::class_keys::ClassKeyNames<'l>),
 }
 
 /// What an assignment to a field or an element writes.
@@ -73,12 +77,19 @@ pub(super) enum Written {
         index: ExprId,
         elem_ty: Type,
     },
+    /// A static of a class that is no global named by its name (`classes`'
+    /// `static_written`, written by `member_writes` alone, which holds the
+    /// key and the value): a static field by a key that is no literal
+    /// (`C[k]`), its global; a static accessor's property, its setter's
+    /// call (at the access, `classes`' `write_static`).
+    Static(super::classes::StaticWritten),
 }
 
 impl Written {
-    /// The statement that writes `value` there.
-    pub(super) fn statement(self, value: ExprId) -> TypedStmtKind {
-        match self {
+    /// The statement that writes `value` there, where it is one store
+    /// (`None` for a static, which `member_writes` writes).
+    pub(super) fn statement(self, value: ExprId) -> Option<TypedStmtKind> {
+        Some(match self {
             Written::Field { receiver, name } => TypedStmtKind::AssignField {
                 receiver,
                 name,
@@ -94,11 +105,12 @@ impl Written {
                 value,
                 elem_ty,
             },
-        }
+            Written::Static(_) => return None,
+        })
     }
 }
 
-impl Lowerer<'_, '_> {
+impl<'l> Lowerer<'l, '_> {
     /// The read `node` (`a.b`) of a property of a value of an object type,
     /// one the receiver declares or one its index signature reads by name,
     /// or of a key that an interface's index signature reads by name; where
@@ -221,6 +233,22 @@ impl Lowerer<'_, '_> {
     /// The element access `node` (`a[i]`); where the flow walk narrowed
     /// it, the `Narrowed` around it (`narrowing`).
     pub(super) fn lower_element_access(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
+        // An element of a class or of its instance by a key of several
+        // names is a held form (`class_keys`), whose read the flow walk
+        // narrowed is held and narrowed in turn (`narrow_held`).
+        let property = self.expression_facts(node).and_then(|facts| facts.symbol);
+        if property.is_none()
+            && let Some(names) = self.class_key_names(node)?
+        {
+            return match self.access_narrowing(node)? {
+                Some((declared, narrowed)) => {
+                    self.narrow_held(node, declared, narrowed, |lowerer, ty| {
+                        lowerer.lower_class_key_read(node, &names, ty)
+                    })
+                }
+                None => self.lower_class_key_read(node, &names, None),
+            };
+        }
         self.lower_narrowable_access(node, |lowerer, ty| lowerer.element_read(node, ty))
     }
 
@@ -251,10 +279,14 @@ impl Lowerer<'_, '_> {
             return self.lower_enum_member(node, member, variant);
         }
         let property = self.expression_facts(node).and_then(|facts| facts.symbol);
-        // An element of a class's instance by a key of no one literal
-        // (`c[k]`, `k: "x" | "y"`), which reads a member the value decides
-        // by name (INT-066).
+        // An element of a class's instance or of a class by a key of no
+        // one literal: of several names, the member the key's name names
+        // (`class_keys`); of any other key (a `string`'s, under a
+        // suppression directive), refused (INT-067).
         if property.is_none() || self.member_key(node)?.is_none() {
+            if let Some(names) = self.class_key_names(node)? {
+                return self.lower_class_key_read(node, &names, ty);
+            }
             self.refuse_class_element(node)?;
         }
         // An element at an array index of a generic intersection's value
@@ -281,9 +313,14 @@ impl Lowerer<'_, '_> {
             // after the receiver where it is no literal.
             if let Some(member) = self.class_member_at(node, left, property)? {
                 // A static by a key that is no literal (`C[k]` of a `k:
-                // "s"`): INT-066's.
-                if key.is_some() {
-                    self.refuse_static_by_key(node, member)?;
+                // "s"`): its class is named, with no value, so the key
+                // runs, then the static is read.
+                if let Some(key) = key
+                    && member.is_static()
+                {
+                    return self.after_receiver_effects(node, &[key], |lowerer| {
+                        lowerer.lower_class_member_read_named(node, left, name, member, ty)
+                    });
                 }
                 return self.holding_key(left, key, |lowerer| {
                     lowerer.lower_class_member_read_named(node, left, name, member, ty)
@@ -920,11 +957,16 @@ impl Lowerer<'_, '_> {
     /// the read's (`element_read`, `member_key_names`; a type parameter's
     /// value whose bound reads no element by index, which `element_read`
     /// takes before, has no such key: its values read elements by name).
-    pub(super) fn lower_written_member(&mut self, node: Node) -> Step<WriteRoute> {
+    pub(super) fn lower_written_member(&mut self, node: Node) -> Step<WriteRoute<'l>> {
         if node.kind(self.ast) == SyntaxKind::ElementAccessExpression
             && let Some(names) = self.member_key_names(node)?
         {
             return Ok(WriteRoute::ByKeyName(names));
+        }
+        if node.kind(self.ast) == SyntaxKind::ElementAccessExpression
+            && let Some(names) = self.class_key_names(node)?
+        {
+            return Ok(WriteRoute::ByClassKey(names));
         }
         self.lower_written_store(node).map(WriteRoute::Store)
     }
@@ -933,10 +975,28 @@ impl Lowerer<'_, '_> {
     /// one.
     fn lower_written_store(&mut self, node: Node) -> Step<Written> {
         let ast = self.ast;
+        // A static named through its class that is no global named by its
+        // name (`classes`).
+        if let Some(written) = self.static_written(node)? {
+            return Ok(Written::Static(written));
+        }
         let member = self.expression_facts(node).and_then(|facts| facts.symbol);
-        // A class's method written (`classes`, INT-066).
+        // A class's field written through a union of its subclasses'
+        // instances or an intersection with one: the receiver viewed as
+        // the class's (`classes`).
+        if let Some(symbol) = member {
+            self.view_member_receiver(node, symbol)?;
+        }
+        // A class's method written (`classes`, INT-067).
         if let Some(symbol) = member {
             self.refuse_class_method_write(node, symbol)?;
+        }
+        // A static the class does not declare, written through it (`C.nope
+        // = 1`, the pin's TS2339, which covers the access; under a
+        // suppression directive JavaScript gives the class an own property,
+        // INT-067): no receiver to lower, the class named.
+        if member.is_none() && self.names_class(node.expression(ast)) {
+            return Err(self.refuse_undeclared_static_write(node));
         }
         match node.kind(ast) {
             SyntaxKind::PropertyAccessExpression => {
@@ -970,7 +1030,9 @@ impl Lowerer<'_, '_> {
             SyntaxKind::ElementAccessExpression => {
                 let left = node.expression(ast);
                 // An element of a class's instance by a key that names no
-                // one member (`classes`, INT-066).
+                // member of the class or several (`class_keys` writes those
+                // of several names: `lower_written_member`; `classes`,
+                // INT-067).
                 if member.is_none() || self.member_key(node)?.is_none() {
                     self.refuse_class_element(node)?;
                 }

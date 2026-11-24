@@ -2072,7 +2072,9 @@ impl Lowerer<'_, '_> {
         }
         // A static read or called through a subclass that inherits it.
         let subclass = match &kind {
-            TypedExprKind::GlobalRef { mangled, .. } | TypedExprKind::Call { mangled, .. }
+            TypedExprKind::GlobalRef { mangled, .. }
+            | TypedExprKind::Call { mangled, .. }
+            | TypedExprKind::FunctionRef { mangled, .. }
                 if !self.static_receivers.is_empty() =>
             {
                 self.static_receivers.get(&(span, mangled.clone())).cloned()

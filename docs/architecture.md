@@ -137,7 +137,13 @@ is declared, its members read, written and called by the class route
 (`FieldAccess`, `AssignField`, `MethodCall` of the class, a static's
 global or function), `this` of a member and the class's `this` type,
 `instanceof` of a class; the refusals of the class forms later parts
-lower; INT-024, D-414),
+lower; INT-024, D-414; static accessors as functions of the tree, static
+blocks, static methods as values, optional methods, literal computed
+names, keys of one name that is no literal, receivers viewed as a
+class's instance; INT-066, D-424, D-425),
+`class_keys` (an element of a class's instance or of a class by a key of
+several names: the key's name tested over the members' reads, a write's
+over their stores; INT-066),
 `inheritance` (a class's base, of the script or of the global scope:
 `ClassExtends` of the entry and the declaration, the constructor a class
 inherits, `super(…)` and `super.m(…)`, a member redeclared as another

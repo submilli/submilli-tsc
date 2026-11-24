@@ -137,6 +137,33 @@ pub(super) struct ScriptType {
     stub: TypeSymbol,
     state: Cell<State>,
     built: OnceCell<TypeSymbol>,
+    /// A class's static accessors, by their property's name, which its
+    /// entry has no place for (`classes`): noted where the entry is built.
+    static_accessors: OnceCell<std::collections::BTreeMap<String, StaticAccessor>>,
+}
+
+/// A static accessor's property of a class of the script (`static get x()`,
+/// `static set x(v)`): the type of each half it declares. Each half is a
+/// function of the tree (`classes`).
+#[derive(Debug)]
+pub(super) struct StaticAccessor {
+    /// The getter's result, where it declares one.
+    pub(super) getter: Option<submilli_front_end::Type>,
+    /// The setter's parameter's type, where it declares one.
+    pub(super) setter: Option<submilli_front_end::Type>,
+    /// The keys of its getter and its setter among the class's static
+    /// methods (`classes`' `static_accessor_keys`), apart from every other
+    /// static's name.
+    pub(super) keys: [String; 2],
+}
+
+impl StaticAccessor {
+    /// The key of its getter (where `is_getter` says) or its setter among
+    /// the class's static methods.
+    pub(super) fn key(&self, is_getter: bool) -> &str {
+        let [getter, setter] = &self.keys;
+        if is_getter { getter } else { setter }
+    }
 }
 
 impl ScriptType {
@@ -154,6 +181,24 @@ impl ScriptType {
     /// Its built entry.
     pub(super) fn built(&self) -> Option<&TypeSymbol> {
         self.built.get()
+    }
+
+    /// The static accessor's property `name` of the class, where its
+    /// entry was built with one.
+    pub(super) fn static_accessor(&self, name: &str) -> Option<(&str, &StaticAccessor)> {
+        self.static_accessors
+            .get()?
+            .get_key_value(name)
+            .map(|(name, accessor)| (name.as_str(), accessor))
+    }
+
+    /// Notes the class's static accessors, as its entry is built (the
+    /// first build's, which every later one repeats).
+    pub(super) fn note_static_accessors(
+        &self,
+        accessors: std::collections::BTreeMap<String, StaticAccessor>,
+    ) {
+        let _ = self.static_accessors.set(accessors);
     }
 
     /// How many type parameters it lifts from the function around it.
@@ -490,6 +535,7 @@ impl ScriptTypes {
                 },
                 state: Cell::new(State::Found),
                 built: OnceCell::new(),
+                static_accessors: OnceCell::new(),
             });
         }
         found.mark_recursive_aliases(ast, checker);
@@ -818,8 +864,8 @@ fn recursive_nodes(edges: &[Vec<usize>]) -> Vec<usize> {
 /// by), in the order of the source: its top level, the blocks of its
 /// functions, and those of the closures and the nested functions in them
 /// (INT-021), and a class of the top level with what its members hold
-/// (INT-024). A class elsewhere is lowered by no issue yet, and the types
-/// it declares are refused with it.
+/// (INT-024; its static blocks, INT-066). A class elsewhere is lowered by
+/// no issue yet, and the types it declares are refused with it.
 fn type_declarations(ast: &Ast, root: Node) -> Vec<(Node, Option<Node>)> {
     let mut found = Vec::new();
     // A work list: a block nests as deep as the parser allows.
@@ -914,6 +960,11 @@ fn type_declarations(ast: &Ast, root: Node) -> Vec<(Node, Option<Node>)> {
                             if let Some(initializer) = present(member.initializer(ast)) {
                                 pending.push((initializer, scope));
                             }
+                        }
+                        // A static block's (INT-066): a block of the top
+                        // level's.
+                        SyntaxKind::ClassStaticBlockDeclaration => {
+                            pending.push((member.body(ast), scope));
                         }
                         _ => {}
                     }

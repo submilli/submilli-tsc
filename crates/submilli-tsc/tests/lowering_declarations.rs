@@ -2477,15 +2477,26 @@ fn the_types_a_closure_declares_are_found_where_the_lowering_walks() {
         names[0].contains('A') && names[1].contains('B') && names[2].contains('C'),
         "{names:?}"
     );
-    // Not in a class that is refused (a static block, INT-063), refused
+    // Not in a class that is refused (a `#private` name, INT-065), refused
     // with what it declares: the top level's types of the same names are
     // the tree's.
     let (typed_ast, _) = typecheck_to_typed_ast(
-        "class C { static { type T = number; } f = () => { type U = number; return 1; }; }\ntype T = string; type U = string;\nfunction main(): number { return 0; }",
+        "class C { #p = 1; static { type T = number; } f = () => { type U = number; return 1; }; }\ntype T = string; type U = string;\nfunction main(): number { return 0; }",
         FILE,
     );
     let names: Vec<&str> = typed_ast.types.iter().map(declaration_name).collect();
     assert_eq!(names, ["T", "U"]);
+    // In a static block of a class that is lowered (INT-066), lifted as a
+    // block's.
+    let typed_ast = lowered(
+        "class C { static s: number = 0; static { type T = number; const t: T = 2; C.s = t; } }\ntype T = string;\nfunction main(): number { return C.s; }",
+    );
+    let names: Vec<&str> = typed_ast.types.iter().map(declaration_name).collect();
+    assert_eq!(names.len(), 3, "{names:?}");
+    assert!(
+        names.iter().any(|name| name.starts_with("T%")) && names.contains(&"T"),
+        "{names:?}"
+    );
     // Not in a class expression or an accessor, refused with what they
     // declare.
     for source in [

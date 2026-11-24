@@ -297,9 +297,12 @@ impl Lowerer<'_, '_> {
                 }
                 // (A step of an optional chain is searched as the access it
                 // is, INT-062.)
+                // (A static's class is named, with no value: `classes`.)
                 SyntaxKind::ElementAccessExpression => {
                     pending.push((next.argument_expression(ast), true));
-                    pending.push((next.expression(ast), true));
+                    let receiver = next.expression(ast);
+                    let value = !self.names_class(receiver);
+                    pending.push((receiver, value));
                     None
                 }
                 SyntaxKind::ObjectLiteralExpression => {
@@ -592,12 +595,15 @@ impl Lowerer<'_, '_> {
     /// write of it lowers first (`member_writes`), pushed on `pending`
     /// (the receiver on top): its receiver and its key, each walked as a
     /// value, as the write holds them.
-    pub(super) fn member_target_operands(&self, target: Node, pending: &mut Vec<(Node, bool)>) {
+    pub(super) fn member_target_operands(&mut self, target: Node, pending: &mut Vec<(Node, bool)>) {
         let ast = self.ast;
         if target.kind(ast) == SyntaxKind::ElementAccessExpression {
             pending.push((target.argument_expression(ast), true));
         }
-        pending.push((target.expression(ast), true));
+        // (A static's class is named, with no value: `classes`.)
+        let receiver = target.expression(ast);
+        let value = !self.names_class(receiver);
+        pending.push((receiver, value));
     }
 
     /// Whether the expression `node` is what the checker typed through
@@ -827,8 +833,17 @@ impl Lowerer<'_, '_> {
                 return Err(self.refuse_super_member(node));
             }
             // The receiver of a member through `super` that a route other
-            // than a read reaches (a write, a pattern's or a loop's target:
-            // INT-066), refused as its member is.
+            // than a read reaches (a write, a pattern's or a loop's
+            // target): of a base's field, JavaScript's write of the
+            // instance's own property, the instance (`inheritance`); any
+            // other refused as its member is.
+            SyntaxKind::SuperKeyword
+                if super::inheritance::is_super_access(ast, node.parent(ast))
+                    && self.super_write_is_this(node.parent(ast))
+                    && let Some(this) = self.super_as_this(node) =>
+            {
+                this
+            }
             SyntaxKind::SuperKeyword
                 if super::inheritance::is_super_access(ast, node.parent(ast)) =>
             {
@@ -858,7 +873,7 @@ impl Lowerer<'_, '_> {
             // O-60 rejects (`receivers`).
             SyntaxKind::ThisKeyword => self.lower_this(node)?,
             // `new.target`, the constructor `new` ran, a subclass's where
-            // one inherits it (INT-066); `import.meta` is refused for its
+            // one inherits it (INT-067); `import.meta` is refused for its
             // syntax.
             SyntaxKind::MetaProperty if node.keyword_token(ast) == SyntaxKind::NewKeyword => {
                 return Err(self.refuse(node, "`new.target`"));
@@ -1420,6 +1435,13 @@ impl Lowerer<'_, '_> {
         if super::inheritance::is_super_access(ast, inner) {
             return self.lower_super_method_call(node, inner);
         }
+        // A method of a class by a key that is no string literal
+        // (`classes`).
+        if callee.kind(ast) == SyntaxKind::ElementAccessExpression
+            && let Some(call) = self.lower_class_keyed_call(node, callee)
+        {
+            return call;
+        }
         match callee.kind(ast) {
             SyntaxKind::Identifier => {}
             SyntaxKind::PropertyAccessExpression => return self.lower_member_call(node, callee),
@@ -1444,11 +1466,19 @@ impl Lowerer<'_, '_> {
                 while member.kind(ast) == SyntaxKind::NonNullExpression {
                     member = skip_parentheses(ast, member.expression(ast));
                 }
+                // A class's method by a key that is no string literal
+                // (`c[k]!()`, `classes`).
+                if member.kind(ast) == SyntaxKind::ElementAccessExpression
+                    && let Some(call) = self.lower_class_keyed_call(node, member)
+                {
+                    return call;
+                }
                 let named = member.kind(ast) == SyntaxKind::PropertyAccessExpression
                     || (member.kind(ast) == SyntaxKind::ElementAccessExpression
                         && self.names_member_by_key(member));
                 if named
                     && (self.names_interface_method(member)
+                        || self.is_class_method(member)
                         || self.groups_call_methods(member)
                         || self.groups_call_methods_and_fields(member))
                 {

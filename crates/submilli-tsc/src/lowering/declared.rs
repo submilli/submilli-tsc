@@ -1174,16 +1174,32 @@ impl<'l> Lowerer<'l, '_> {
     ) -> Option<super::classes::ClassMember<'l>> {
         let ast = self.ast;
         let (declaration, holder) = self.class_member_declaration(symbol)?;
-        let owner = if self.library_file(holder).is_none() {
-            self.library.script?.of_declaration(holder)?.built()?
-        } else {
-            let (owner, _) = self.declared_type(holder)?;
-            owner
-        };
         let name = text_of(self.ast.names.text(&self.checker.sym(symbol).name));
         let is_static = declaration
             .modifier_flags(ast)
             .intersects(crate::prelude::ModifierFlags::STATIC);
+        let owner = if self.library_file(holder).is_none() {
+            let script_type = self.library.script?.of_declaration(holder)?;
+            let owner = script_type.built()?;
+            // A static accessor's property, which the class's entry has no
+            // place for (`classes`).
+            if is_static
+                && matches!(
+                    declaration.kind(ast),
+                    SyntaxKind::GetAccessor | SyntaxKind::SetAccessor
+                )
+            {
+                let (name, accessor) = script_type.static_accessor(&name)?;
+                return Some(super::classes::ClassMember {
+                    owner,
+                    kind: super::classes::ClassMemberKind::StaticAccessor(name, accessor),
+                });
+            }
+            owner
+        } else {
+            let (owner, _) = self.declared_type(holder)?;
+            owner
+        };
         super::classes::ClassMember::of(owner, &name, declaration.kind(ast), is_static)
     }
 
@@ -1199,7 +1215,7 @@ impl<'l> Lowerer<'l, '_> {
     /// The first declaration of the member `symbol` of a class and the
     /// class declaration that holds it: a field, a parameter property, an
     /// accessor or a method.
-    fn class_member_declaration(&self, symbol: SymbolId) -> Option<(Node, Node)> {
+    pub(super) fn class_member_declaration(&self, symbol: SymbolId) -> Option<(Node, Node)> {
         let ast = self.ast;
         let declaration = self.checker.sym(symbol).declarations.first().copied()?;
         let holder = match declaration.kind(ast) {

@@ -1168,7 +1168,13 @@ impl<'l> Lowerer<'l, '_> {
 
     /// `#key_n === "<name>"`, at the current level, its operands a level
     /// below it.
-    fn key_test(&mut self, node: Node, span: Span, key: &Temporary, name: &str) -> Step<ExprId> {
+    pub(super) fn key_test(
+        &mut self,
+        node: Node,
+        span: Span,
+        key: &Temporary,
+        name: &str,
+    ) -> Step<ExprId> {
         self.enter(node)?;
         let operands = self.read_temporary(span, key).and_then(|read| {
             let literal = self.push_expr(

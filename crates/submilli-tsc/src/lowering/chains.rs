@@ -197,6 +197,12 @@ impl Lowerer<'_, '_> {
                 continue;
             }
             let value = skip_parentheses(ast, step.expression(ast));
+            // An optional method of a class called (`c.m?.()` of an `m?()
+            // { … }`), which TypeScript types with `undefined`, is on the
+            // class's prototype, so the `?.` finds it: the plain call.
+            if step.kind(ast) == SyntaxKind::CallExpression && self.is_class_method(value) {
+                continue;
+            }
             let read = self.tested_type(value)?;
             if self.checker.get_non_nullable_type(read) != read {
                 tested.push(value);

@@ -815,6 +815,29 @@ Codegen "never re-infers". The producer must supply all of the following.
   script's classes (row `field-redeclaration-narrowing`, `Proposed`,
   D-421). An interface whose base is a class holds the class's members
   and no `extends` entry for it (D-420).
+- Class members (INT-066, D-424, D-425): a static accessor's halves are
+  `TypedFunction`s `<class>#static#<p>#<get>` and `<class>#static#<p>#<set>`
+  (the suffix written again past a static of that name), listed in the
+  declaration's `static_methods` (so codegen guards their calls before the
+  class is declared, `init_guard`), whose `Call`s the property's reads and
+  writes are (a write's value held, the setter's call its store); a static
+  block is a `Block` among the top-level statements where the class is
+  declared, in the order of the source with the static fields'
+  initializers, and `this` there and in a static field's initializer names
+  the class (its statics' globals and functions); a static method read as
+  a value is `FunctionRef` of its function (an `inherited_static_receivers`
+  entry where read through a subclass); an optional method is a method of
+  `MethodSig.optional` (`c.m?.()` its `MethodCall`), a bodyless one a
+  `TypedClassField` of `method_signature` and `FieldSig.method`; a
+  computed name of a literal names its member; a key of several names of
+  a class's instance or of a class is a `Ternary` chain (a write an `If`
+  chain) of the key's name over the members' reads, with the receiver and
+  the key held; a key of one name that is no literal runs before the
+  static's read (`EffectThen`) or the method's call (held with the
+  receiver); a union of subclasses' instances is viewed as their base's
+  (`Cast` with no check, an upcast), an intersection with an instance as
+  its part, a narrowed `this` held and narrowed; `super.x` of a field
+  written is the instance's `AssignField`.
 - Callables read as values: a top-level function, of the program or of a
   package, is `FunctionRef { mangled }` at its declared signature, whose
   closure codegen builds once per function and caches in a global

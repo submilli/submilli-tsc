@@ -381,8 +381,17 @@ impl Lowerer<'_, '_> {
                     node = node.expression(ast);
                 }
                 SyntaxKind::Identifier => break self.binding_id(node)?,
-                // A class member's `this` (`classes`).
-                SyntaxKind::ThisKeyword if self.class_context.is_some() => break BindingId::This,
+                // A class member's `this` (`classes`). A static block's or
+                // a static field's initializer's names its class, whose
+                // statics are no binding's paths (their reads are held,
+                // as `C.s`'s, `narrow_held`); a narrowed `this` is held
+                // itself (`receivers`), so a member of it is too.
+                SyntaxKind::ThisKeyword if self.class_context.is_some() => {
+                    if self.static_this_class(node).is_some() || self.is_narrowed_this(node) {
+                        return None;
+                    }
+                    break BindingId::This;
+                }
                 // A value of a package's namespace (`kit.broad`) is a
                 // binding of its own, as its read is (`members`).
                 SyntaxKind::PropertyAccessExpression

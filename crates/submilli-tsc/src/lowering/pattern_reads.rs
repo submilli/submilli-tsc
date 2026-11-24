@@ -707,7 +707,17 @@ impl<'l> Lowerer<'l, '_> {
                         .any(|group| matches!(group.reading, Reading::Indexed(Indexing::ByElement)))
                 })
             };
-        if !by_index {
+        // A class's instance (or a union of them), whose members a key of
+        // several names names (`class_keys`), read by the chain of their
+        // names too.
+        let class_instance = match held.ty.peel() {
+            Type::ClassRef { .. } => true,
+            Type::Union(members) => members
+                .iter()
+                .all(|member| matches!(member.peel(), Type::ClassRef { .. })),
+            _ => false,
+        };
+        if !by_index && !class_instance {
             return Ok(None);
         }
         // The key's values: the literals that name a member, and the rest
@@ -736,7 +746,9 @@ impl<'l> Lowerer<'l, '_> {
                 self.checker.ty(*member).flags.intersects(literal) && !self.names_element(*member)
             });
         // (A defence: a key that may name a member has a literal that does.)
-        if naming.is_empty() {
+        // A class's instance holds no elements by index: a key of a number
+        // is its route's to refuse.
+        if naming.is_empty() || (!by_index && !elements.is_empty()) {
             return Ok(None);
         }
         let flags = if defaulted {

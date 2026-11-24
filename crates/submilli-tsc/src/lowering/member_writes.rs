@@ -50,7 +50,7 @@ use submilli_front_end::{ExprId, Span, StmtId, Type};
 
 use super::assignments::{UPDATED_TEMPORARY, Write, WriteKind, is_mixed_update};
 use super::dispatch::Temporary;
-use super::elements::WriteRoute;
+use super::elements::{WriteRoute, Written};
 use super::script::{Lowerer, Step};
 use crate::prelude::{Node, SyntaxKind};
 
@@ -62,7 +62,7 @@ pub(super) const OBJECT_TEMPORARY: &str = "object";
 /// no literal, `#property_<n>`.
 pub(super) const PROPERTY_TEMPORARY: &str = "property";
 
-impl Lowerer<'_, '_> {
+impl<'l> Lowerer<'l, '_> {
     /// The temporary that holds the node `node` (out of its parentheses)
     /// while a write of a property or an element is lowered: its receiver,
     /// or its key.
@@ -170,7 +170,11 @@ impl Lowerer<'_, '_> {
     pub(super) fn hold_operands(&mut self, target: Node, stmts: &mut Vec<StmtId>) -> Step<()> {
         let ast = self.ast;
         let receiver = super::expressions::skip_parentheses(ast, target.expression(ast));
-        self.hold_operand(receiver, OBJECT_TEMPORARY, stmts)?;
+        // A static's class is named, with no value (`classes`): its key
+        // alone is held.
+        if !self.is_static_written(target) && !self.names_class(receiver) {
+            self.hold_operand(receiver, OBJECT_TEMPORARY, stmts)?;
+        }
         if target.kind(ast) == SyntaxKind::ElementAccessExpression {
             let key = target.argument_expression(ast);
             if !super::elements::is_literal_key(ast, key) {
@@ -182,7 +186,12 @@ impl Lowerer<'_, '_> {
     }
 
     /// Holds `node` in a new temporary of the role `role` after `stmts`.
-    fn hold_operand(&mut self, node: Node, role: &str, stmts: &mut Vec<StmtId>) -> Step<()> {
+    pub(super) fn hold_operand(
+        &mut self,
+        node: Node,
+        role: &str,
+        stmts: &mut Vec<StmtId>,
+    ) -> Step<()> {
         let (value, ty) = self.lower_expression(node)?;
         let span = self.span(node)?;
         let temporary = self.declare_temporary(role, value, ty, span, stmts)?;
@@ -204,11 +213,23 @@ impl Lowerer<'_, '_> {
             WriteRoute::ByKeyName(names) => {
                 self.write_by_key_name(target, &names, assigned, span, stmts)
             }
+            WriteRoute::ByClassKey(names) => {
+                self.write_by_class_key(target, &names, assigned, span, stmts)
+            }
+            WriteRoute::Store(Written::Static(written)) => {
+                let statement = self.write_static(target, written, assigned, span)?;
+                stmts.push(statement);
+                Ok(())
+            }
             WriteRoute::Store(written) => {
                 self.enter(target)?;
                 let value = self.read_temporary(span, assigned);
                 self.leave();
-                stmts.push(self.push_stmt(written.statement(value?), span)?);
+                // (A static is written above.)
+                let Some(statement) = written.statement(value?) else {
+                    return Err(self.refuse_kind(target));
+                };
+                stmts.push(self.push_stmt(statement, span)?);
                 Ok(())
             }
         }

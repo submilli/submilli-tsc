@@ -12503,3 +12503,136 @@ fn a_subclass_lowers_with_its_base_its_inherited_constructor_and_its_statics_rec
     let receivers: Vec<&MangledName> = typed_ast.inherited_static_receivers.values().collect();
     assert_eq!(receivers, vec![&name("D"), &name("D")]);
 }
+
+/// INT-066's forms the validator holds: a static accessor's setter
+/// called as a held write's store, a union of subclasses' instances
+/// viewed as their base's, and a static method read as a value through
+/// a subclass.
+const CLASS_MEMBERS: &str = "class A {\n  v: number = 1;\n  m(): number {\n    return this.v;\n  }\n  static s: number = 0;\n  static get x(): number {\n    return A.s;\n  }\n  static set x(n: number) {\n    A.s = n;\n  }\n  static sm(): number {\n    return 2;\n  }\n  static f(n: number): void {\n    A.s = n;\n  }\n}\nclass B extends A {\n  b: number = 2;\n}\nclass C extends A {\n  c: number = 3;\n}\nclass Z {\n  z: number = 0;\n}\nfunction main(): number {\n  const u: B | C = Math.random() < 2 ? new B() : new C();\n  const f = B.sm;\n  const w = (A.x = 5);\n  A.f(1);\n  return u.m() + f() + w + new Z().z;\n}\n";
+
+#[test]
+fn the_validators_guards_of_the_class_members_hold() {
+    let (typed_ast, externals) = lowered_tree(CLASS_MEMBERS);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    let a = name("A");
+    let setter = submilli_front_end::mangle::static_member(&a, "x#<set>");
+    let getter = submilli_front_end::mangle::static_member(&a, "x#<get>");
+    let setter_call = |t: &TypedAst| {
+        expression_ids(
+            t,
+            |e| matches!(&e.kind, TypedExprKind::Call { mangled, .. } if *mangled == setter),
+        )[0]
+    };
+    // The held write's store calls a function that is no setter: it
+    // writes nothing.
+    let to_getter = getter;
+    assert_eq!(
+        defect_after(CLASS_MEMBERS, |t| {
+            let id = setter_call(t);
+            if let TypedExprKind::Call { mangled, args, .. } = &mut t.try_expr_mut(id).unwrap().kind
+            {
+                *mangled = to_getter;
+                args.clear();
+            }
+        }),
+        "an assignment used as a value writes nothing"
+    );
+    // The store calls a function of one argument that is no setter (of
+    // the tree, `A.f`), or no function of the tree: it writes nothing.
+    let plain = submilli_front_end::mangle::static_member(&a, "f");
+    assert_eq!(
+        defect_after(CLASS_MEMBERS, |t| {
+            let id = setter_call(t);
+            if let TypedExprKind::Call { mangled, .. } = &mut t.try_expr_mut(id).unwrap().kind {
+                *mangled = plain;
+            }
+        }),
+        "an assignment used as a value writes nothing"
+    );
+    let outside = submilli_front_end::mangle::static_member(&name("Elsewhere"), "x#<set>");
+    assert_eq!(
+        defect_after(CLASS_MEMBERS, |t| {
+            let id = setter_call(t);
+            if let TypedExprKind::Call { mangled, .. } = &mut t.try_expr_mut(id).unwrap().kind {
+                *mangled = outside;
+            }
+        }),
+        "an assignment used as a value writes nothing"
+    );
+    // The setter's argument is no read of the held value.
+    assert_eq!(
+        defect_after(CLASS_MEMBERS, |t| {
+            let id = setter_call(t);
+            let five = expression_ids(
+                t,
+                |e| matches!(e.kind, TypedExprKind::Number(n) if n == 5.0),
+            )[0];
+            if let TypedExprKind::Call { args, .. } = &mut t.try_expr_mut(id).unwrap().kind {
+                args[0] = five;
+            }
+        }),
+        "an assignment used as a value writes no read of its temporary"
+    );
+    let upcast = |t: &TypedAst| {
+        expression_ids(
+            t,
+            |e| matches!(&e.kind, TypedExprKind::Cast { target_ty: Type::ClassRef { name, .. }, .. } if name == "A"),
+        )[0]
+    };
+    // The union's view with a check, and as a class its members do not
+    // extend.
+    assert_eq!(
+        defect_after(CLASS_MEMBERS, |t| {
+            let id = upcast(t);
+            if let TypedExprKind::Cast {
+                check, target_ty, ..
+            } = &mut t.try_expr_mut(id).unwrap().kind
+            {
+                *check = Some(Box::new(target_ty.clone()));
+            }
+        }),
+        "a cast that is no class's view of a union"
+    );
+    // The view's node of another type than its target's.
+    assert_eq!(
+        defect_after(CLASS_MEMBERS, |t| {
+            let id = upcast(t);
+            let cast = t.try_expr_mut(id).unwrap();
+            cast.ty = Type::Number;
+        }),
+        "a cast that is no class's view of a union"
+    );
+    assert_eq!(
+        defect_after(CLASS_MEMBERS, |t| {
+            let z = expression_ids(
+                t,
+                |e| matches!(&e.ty, Type::ClassRef { name, .. } if name == "Z"),
+            )[0];
+            let z_ty = t.try_expr(z).unwrap().ty.clone();
+            let id = upcast(t);
+            let cast = t.try_expr_mut(id).unwrap();
+            cast.ty = z_ty.clone();
+            if let TypedExprKind::Cast { target_ty, .. } = &mut cast.kind {
+                *target_ty = z_ty;
+            }
+        }),
+        "a cast that is no view through a bound"
+    );
+    // A static method read as a value through a subclass is listed at it;
+    // listed at a class that does not inherit it, it is no receiver.
+    let reference = expression_ids(
+        &typed_ast,
+        |e| matches!(&e.kind, TypedExprKind::FunctionRef { mangled, .. } if *mangled == submilli_front_end::mangle::static_member(&a, "sm")),
+    )[0];
+    assert_eq!(
+        typed_ast.inherited_static_receivers.get(&reference),
+        Some(&name("B"))
+    );
+    assert_eq!(
+        defect_after(CLASS_MEMBERS, |t| {
+            let receiver = t.inherited_static_receivers.values_mut().next().unwrap();
+            *receiver = name("Z");
+        }),
+        "a static's receiver is no class that inherits the static"
+    );
+}

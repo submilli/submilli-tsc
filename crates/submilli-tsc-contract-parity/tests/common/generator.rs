@@ -34,7 +34,8 @@
 //! (its parameter properties) and tested, read and written by their paths
 //! (profile `classes`); since INT-063, held by a base class too, which the
 //! instance's class extends, through `super(…)` or the constructor it
-//! inherits.
+//! inherits; since INT-066, by a base two of whose subclasses the value
+//! may be an instance of, read through the base's view.
 //!
 //! What it stays away from, as no cause of §7 and no defect to find here:
 //! a value node and the back end print differently (no fractions, no
@@ -705,13 +706,17 @@ impl Script {
         // the first, and the class the rest, passing the first to
         // `super(…)`; or a base that holds them all, whose constructor the
         // class inherits.
+        // Or (INT-066) a base that holds them all, two of whose subclasses
+        // the value may be an instance of (`H | H1`): each path read
+        // through the base's view.
         let held_by_class = self.profile.members && self.profile.classes && !generic;
+        let mut held_by_union = false;
         if held_by_class {
             let properties: Vec<String> = parameters
                 .iter()
                 .map(|name| format!("public {}: {}", name.text, name.ty.text))
                 .collect();
-            match self.rng.below(3) {
+            match self.rng.below(4) {
                 0 => {
                     let _ = writeln!(
                         out,
@@ -735,10 +740,18 @@ impl Script {
                         own.join(", ")
                     );
                 }
-                _ => {
+                2 => {
                     let _ = writeln!(
                         out,
                         "class H0 {{\n  constructor({}) {{}}\n}}\nclass H extends H0 {{}}",
+                        properties.join(", ")
+                    );
+                }
+                _ => {
+                    held_by_union = true;
+                    let _ = writeln!(
+                        out,
+                        "class H0 {{\n  constructor({}) {{}}\n}}\nclass H extends H0 {{}}\nclass H1 extends H0 {{}}",
                         properties.join(", ")
                     );
                 }
@@ -782,7 +795,12 @@ impl Script {
             signature.join(", ")
         );
         if self.profile.members {
-            if held_by_class {
+            if held_by_union {
+                let _ = writeln!(
+                    out,
+                    "  const h: H | H1 = Math.random() < 2 ? new H(a, b, c) : new H1(a, b, c);"
+                );
+            } else if held_by_class {
                 let _ = writeln!(out, "  const h = new H(a, b, c);");
             } else {
                 let _ = writeln!(out, "  const h = {{ a: a, b: b, c: c }};");

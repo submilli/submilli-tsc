@@ -337,8 +337,15 @@ fn a_static_field_is_written_as_its_global_and_a_this_type_is_the_class() {
 
 /// What this part does not lower, each a program, the text its refusal is
 /// at and the construct it names, by owner.
-const REFUSED: [(&str, &str, &str); 65] = [
-    // INT-066 (D-418, D-419, D-422, D-423).
+const REFUSED: [(&str, &str, &str); 50] = [
+    // INT-067 (D-418, D-419, D-422, D-423, D-424).
+    (
+        // An accessor over an abstract property: the property is the
+        // root (D-423), its class's redeclarations rooted at it.
+        "abstract class A {\n  abstract size: number;\n}\nclass B extends A {\n  get size(): number {\n    return 3;\n  }\n  set size(v: number) {}\n}\nfunction main(): number { return new B().size; }",
+        "abstract size: number;",
+        "the abstract property `size` of the class `A`",
+    ),
     (
         "abstract class A {\n  abstract x: number;\n  y: number = 1;\n}\nclass B extends A {\n  x: number = 2;\n}\nfunction main(): number { return new B().x; }",
         "abstract x: number;",
@@ -406,21 +413,9 @@ const REFUSED: [(&str, &str, &str); 65] = [
         "the field `m` of the class `D` over the method `m` of `B`",
     ),
     (
-        // An accessor over an abstract property: the property is the
-        // root (D-423), its class's redeclarations rooted at it.
-        "abstract class A {\n  abstract size: number;\n}\nclass B extends A {\n  get size(): number {\n    return 3;\n  }\n  set size(v: number) {}\n}\nfunction main(): number { return new B().size; }",
-        "abstract size: number;",
-        "the abstract property `size` of the class `A`",
-    ),
-    (
         "class B {\n  v = 1;\n  get x(): number {\n    return this.v;\n  }\n  set x(n: number) {\n    this.v = n;\n  }\n}\nclass D extends B {\n  set x(n: number) {\n    this.v = n * 10;\n  }\n}\nfunction main(): number { return new D().v; }",
         "set x(n: number) {\n    this.v = n * 10;\n  }",
         "the accessor `x` of the class `D` with no getter, over `B`'s, which has one",
-    ),
-    (
-        "class C {\n  static {\n    console.log(1);\n  }\n}\nfunction main(): number { return 0; }",
-        "static {\n    console.log(1);\n  }",
-        "a static block of the class `C`",
     ),
     (
         "class C {\n  [k: string]: number;\n}\nfunction main(): number { return 0; }",
@@ -433,39 +428,9 @@ const REFUSED: [(&str, &str, &str); 65] = [
         "the auto-accessor `x` of the class `C`",
     ),
     (
-        "class C {\n  m?(): number {\n    return 1;\n  }\n}\nfunction main(): number { return 0; }",
-        "m?(): number {\n    return 1;\n  }",
-        "the optional method `m` of the class `C`",
-    ),
-    (
-        "class C {\n  static get x(): number {\n    return 1;\n  }\n}\nfunction main(): number { return 0; }",
-        "static get x(): number {\n    return 1;\n  }",
-        "the static accessor `x` of the class `C`",
-    ),
-    (
         "class C {\n  static n: number = 1;\n  static m(): number {\n    return this.n;\n  }\n}\nfunction main(): number { return 0; }",
         "this",
         "`this` in a static member of the class `C`",
-    ),
-    (
-        "class C {\n  static m(): number {\n    return 1;\n  }\n}\nfunction main(): number {\n  const f = C.m;\n  return f();\n}",
-        "C.m",
-        "the static method `C.m` read as a value",
-    ),
-    (
-        "class C {\n  n: number = 2;\n}\nfunction f(x: C & { extra?: number }): number {\n  return x.n;\n}\nfunction main(): number { return 0; }",
-        "x.n",
-        "the member `x.n` of an intersection with a class's instance",
-    ),
-    (
-        "class C {\n  x: number = 1;\n  y: number = 2;\n}\nfunction f(c: C, k: \"x\" | \"y\"): number {\n  return c[k];\n}\nfunction main(): number { return 0; }",
-        "c[k]",
-        "the element `c[k]` of a class's instance",
-    ),
-    (
-        "class C {\n  x: number = 1;\n  y: number = 2;\n}\nfunction f(c: C, k: keyof C): void {\n  c[k] = 3;\n}\nfunction main(): number { return 0; }",
-        "c[k]",
-        "the element `c[k]` of a class's instance",
     ),
     (
         "class C {\n  m(): number {\n    return 1;\n  }\n}\nfunction main(): number {\n  const c = new C();\n  c.m = (): number => 2;\n  return c.m();\n}",
@@ -486,21 +451,6 @@ const REFUSED: [(&str, &str, &str); 65] = [
         "class C {\n  static sm(): number {\n    return 1;\n  }\n}\nfunction main(): number {\n  C.sm = (): number => 5;\n  return C.sm();\n}",
         "C.sm",
         "the static method `C.sm` written",
-    ),
-    (
-        "class C {\n  [\"comp\"]: number = 3;\n}\nfunction main(): number { return 0; }",
-        "[\"comp\"]",
-        "the computed name `[\"comp\"]` of a member of the class `C`",
-    ),
-    (
-        "class C {\n  m(): number {\n    return 1;\n  }\n}\nfunction main(): number {\n  const k = \"m\";\n  return new C()[k]();\n}",
-        "new C()[k]",
-        "the method `m` of the class `C` called by a key that is no string literal",
-    ),
-    (
-        "class C {\n  1(): number {\n    return 5;\n  }\n}\nfunction main(): number {\n  return (new C()[1])();\n}",
-        "new C()[1]",
-        "the method `1` of the class `C` called by a key that is no string literal",
     ),
     (
         "class C {\n  m(): number {\n    return 1;\n  }\n}\nfunction main(): number {\n  const c = new C();\n  c.toString = (): string => \"x\";\n  return c.m();\n}",
@@ -536,31 +486,6 @@ const REFUSED: [(&str, &str, &str); 65] = [
         "class C {\n  static sm(): number {\n    return 1;\n  }\n}\nfunction main(): number {\n  C.sm &&= (): number => 2;\n  return C.sm();\n}",
         "C.sm",
         "the static method `C.sm` written",
-    ),
-    (
-        "class C {\n  x = 1;\n  m(): number {\n    if (this instanceof D) {\n      const t = this;\n      return t.y;\n    }\n    return 0;\n  }\n}\nclass D {\n  y = 2;\n}\nfunction main(): number { return new C().m(); }",
-        "this",
-        "`this` of the class `C` narrowed",
-    ),
-    (
-        "class C {\n  static s: number = 1;\n}\nfunction main(): number {\n  const k = \"s\" as const;\n  return C[k];\n}",
-        "C[k]",
-        "the static field `C.s` by a key that is no literal",
-    ),
-    (
-        "class C {\n  static s: number = 1;\n}\nfunction main(): number {\n  const k = \"s\" as const;\n  C[k] = 2;\n  return C.s;\n}",
-        "C[k]",
-        "the static field `C.s` by a key that is no literal",
-    ),
-    (
-        "class C {\n  static sm(): number {\n    return 1;\n  }\n}\nfunction main(): number {\n  const k = \"sm\" as const;\n  return C[k]();\n}",
-        "C[k]",
-        "the static method `C.sm` by a key that is no literal",
-    ),
-    (
-        "class C {\n  static s: number = 1;\n  static t: number = 2;\n}\nfunction f(k: \"s\" | \"t\"): number {\n  return C[k];\n}\nfunction main(): number { return f(\"s\"); }",
-        "C[k]",
-        "the element `C[k]` of a class",
     ),
     (
         "class C {\n  x = 1;\n  constructor() {\n    console.log(new.target === C);\n  }\n}\nfunction main(): number { return new C().x; }",
@@ -777,12 +702,11 @@ fn a_member_reached_only_under_a_suppression_directive_is_refused() {
 }
 
 #[test]
-fn an_abstract_member_no_class_implements_and_super_written_are_refused_under_a_directive() {
+fn an_abstract_member_no_class_implements_and_super_read_are_refused_under_a_directive() {
     for (source, construct) in [
         // An abstract member no class implements, reached (TS2511,
-        // TS2515, TS1244), `super` written (a member, a pattern's and a
-        // loop's target), `super(…)` in a parameter's default and a
-        // cycle of bases (TS2506): INT-066, D-423.
+        // TS2515, TS1244), `super(…)` in a parameter's default and a
+        // cycle of bases (TS2506): INT-067, D-423, D-424.
         (
             "abstract class A {\n  x = 1;\n}\nfunction main(): number {\n  // @ts-ignore\n  const a: A = new A();\n  return a.x;\n}",
             "the abstract class `A` constructed",
@@ -799,16 +723,11 @@ fn an_abstract_member_no_class_implements_and_super_written_are_refused_under_a_
             "class C {\n  // @ts-ignore\n  abstract m(): number;\n}\nfunction main(): number { return 0; }",
             "the abstract member `m` of the class `C`, which is not abstract",
         ),
+        // A field written through `super` is the instance's (INT-066,
+        // `lowering_class_members`); one a compound write reads too, read
+        // through `super` (INT-067).
         (
-            "class A {\n  x = 1;\n}\nclass B extends A {\n  f(): number {\n    // @ts-ignore\n    super.x = 3;\n    return this.x;\n  }\n}\nfunction main(): number { return new B().f(); }",
-            "the member `super.x` of a base written through `super`",
-        ),
-        (
-            "class A {\n  x = 1;\n}\nclass B extends A {\n  f(): number {\n    // @ts-ignore\n    [super.x] = [5];\n    return this.x;\n  }\n}\nfunction main(): number { return new B().f(); }",
-            "the member `super.x` of a base written through `super`",
-        ),
-        (
-            "class A {\n  x = 1;\n}\nclass B extends A {\n  f(): void {\n    // @ts-ignore\n    for (super.x of [1]) {\n    }\n  }\n}\nfunction main(): number { return 0; }",
+            "class A {\n  x = 1;\n}\nclass B extends A {\n  f(): number {\n    // @ts-ignore\n    super.x += 3;\n    return this.x;\n  }\n}\nfunction main(): number { return new B().f(); }",
             "the member `super.x` of a base written through `super`",
         ),
         (

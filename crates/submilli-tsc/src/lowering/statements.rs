@@ -321,12 +321,19 @@ impl Lowerer<'_, '_> {
                 // so is one under `!` (`o.a! = 2`, I-195); its receiver
                 // (and key) run before the value.
                 let target = super::assignments::written_reference(ast, target);
+                // A static that is no global named by its name (a static
+                // accessor's property, a static field by a key that is no
+                // literal) is written with its value held (`classes`).
+                if self.is_static_written(target) {
+                    let (value, _) = self.lower_expression(expression)?;
+                    return self.push_stmt(TypedStmtKind::Expr(value), span);
+                }
                 let written = match sibling(self.lower_written_member(target))? {
                     Some(WriteRoute::Store(written)) => Some(written),
                     // A key whose values may name a member chooses the
                     // write by its name, which needs the value held: the
                     // write as a value (`member_writes`).
-                    Some(WriteRoute::ByKeyName(_)) => {
+                    Some(WriteRoute::ByKeyName(_) | WriteRoute::ByClassKey(_)) => {
                         let (value, _) = self.lower_expression(expression)?;
                         return self.push_stmt(TypedStmtKind::Expr(value), span);
                     }
@@ -341,7 +348,11 @@ impl Lowerer<'_, '_> {
                 let (Some(written), Some((value, _))) = (written, value) else {
                     return Err(Stop::Refused);
                 };
-                self.push_stmt(written.statement(value), span)
+                // A defence: a static is written above.
+                let Some(statement) = written.statement(value) else {
+                    return Err(self.refuse_kind(target));
+                };
+                self.push_stmt(statement, span)
             }
             // A compound or a logical assignment (`member_writes`; one whose
             // right operand TypeScript leaves out of its type is the
@@ -521,7 +532,10 @@ impl Lowerer<'_, '_> {
             // A field's or an element's write (INT-019, INT-034): its
             // receiver and key.
             TargetForm::Member => {
-                self.report_unlowered_under(target.expression(ast))?;
+                // (A static's class is named, with no value: `classes`.)
+                if !self.names_class(target.expression(ast)) {
+                    self.report_unlowered_under(target.expression(ast))?;
+                }
                 if target.kind(ast) == SyntaxKind::ElementAccessExpression {
                     self.report_unlowered_under(target.argument_expression(ast))?;
                 }

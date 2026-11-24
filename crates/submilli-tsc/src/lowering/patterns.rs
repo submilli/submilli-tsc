@@ -1467,7 +1467,11 @@ impl Lowerer<'_, '_> {
             TargetForm::Name => Ok(Vec::new()),
             TargetForm::Member => {
                 let target = super::assignments::written_reference(ast, target);
-                let mut operands = vec![target.expression(ast)];
+                // (A static's class is named, with no value: `classes`.)
+                let mut operands = Vec::with_capacity(2);
+                if !self.names_class(target.expression(ast)) {
+                    operands.push(target.expression(ast));
+                }
                 if target.kind(ast) == SyntaxKind::ElementAccessExpression {
                     operands.push(target.argument_expression(ast));
                 }
