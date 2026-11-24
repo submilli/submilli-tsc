@@ -1384,6 +1384,20 @@ fixes an entry removes it in the same change. IDs are never reused.
 
 ## I-110 — A host value is a carrier of its own interface only
 
+- **Fixed (INT-023, D-399).** An interface's test asks TypeScript's
+  assignability about the instance of each host interface the program
+  lowered a type of (`interfaces::host_carriers`), after a check of the
+  members it requires, and adds the carriers the host's own interface
+  names: a `RegExp` cast from `unknown` to `interface Printable {
+  toString(): string }` runs as JavaScript (parity
+  `544_casts_to_interfaces_carriers.ts`; test
+  `a_host_value_satisfies_an_interface_of_its_members_at_run_time`). A
+  match array (`RegExpMatchArray`, `RegExpExecArray`) is named where no
+  array carrier admits it already (`interface Hit { index: number; input:
+  string }`); the back end's codegen of that test fails (upstream note
+  I-307, row `match-array-carrier`). (Round 1, D-400: the first candidate
+  left match arrays out for the back end's sake, against D-190.)
+
 - What: the values other than objects that an interface's runtime test
   admits are found among upstream's families (a number, a boolean, a
   string, a bigint, a byte array, arrays, sets and maps; D-200). A host
@@ -1512,6 +1526,30 @@ fixes an entry removes it in the same change. IDs are never reused.
 
 ## I-116 — A reference that names a type parameter has its interface's generic form
 
+- **Since INT-023 (D-399), refused at a cast.** A checked cast to a
+  target that holds such a reference, whose interface a primitive or a
+  collection may satisfy by its members' names (`u as Sink<T>` of
+  `interface Sink<T> { readonly length: number; at(i: number): T |
+  undefined }` in `function f<T extends string>`), would fail a string
+  that satisfies the instance (JavaScript `3` for `"abc"`, the back end
+  `TypeError: type mismatch: expected Sink<T>, got string`): it is
+  refused, "a cast to `Sink<T>`" with this note's number in its help and
+  the repairs in its note, until PRF-006,
+  which owns what a checked cast tests, chooses the key (the bound in it,
+  or a test per function). A proven cast tests nothing and lowers, and so
+  does a cast to an interface no carrier family fits (`Box<T>` of `{ v:
+  T; label: string }`). Since round 1 (D-400) a host value counts too
+  (the generic form has no host carriers: `u as Src<T>` of `interface
+  Src<T> { source: string; flags: string; tag?: T }` and a `RegExp`, by
+  the members of the scope's host interfaces), and a reference inside
+  another's type arguments (`u as Box<Sink<T>>`); since round 2 (D-401) a
+  generic interface's declared members are walked as the target's own
+  where its reference names a type parameter (`u as Outer<T>` of
+  `interface Outer<T> { inner: Inner<T> }`, `u as PB<T>` of `{ p:
+  Partial<T> }`), and a host interface's members include its bases' (a
+  match array's `length`). Owner: PRF-006 (was INT-023). Test:
+  `a_cast_to_an_instance_of_a_type_parameter_a_carrier_may_satisfy_is_refused`.
+
 - What: `Sink<T>` in `function f<T extends string>(h: Sink<T>)` and in
   `function g<T extends number>(h: Sink<T>)` is one reference in the
   tree (`InterfaceRef Sink [TypeVar "T"]`), and one key of the runtime
@@ -1529,8 +1567,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   holds a constraint) or a test per function; both are choices about the
   contract's form of a type parameter in a type, with the run test that
   shows what the back end does with each.
-- Owner: INT-023 (D-227; was INT-006) (with the run test of the carriers its acceptance
-  requires). Found by the INT-005 review, round 4.
+- Found by the INT-005 review, round 4.
 
 ## I-118 — Upstream note: codegen fails on a member called through a bound that is an interface of another type parameter
 
@@ -2777,6 +2814,18 @@ INT-030.
 
 ## I-195 — A write whose target is a non-null assertion
 
+- **Fixed (INT-023, D-399).** A target through its non-null assertions
+  writes what it asserts (`assignments::written_reference`: `o.p! = 3`
+  writes `o.p`, also in patterns and `for…of` heads), and a compound or a
+  logical write and an update read it through them, checked (O-42); a
+  name's postfix update is that read, then the update (`EffectThen`;
+  holding the read wrote a number into an enum's slot, which the back end
+  could not load, round 3). A target through a cast or a
+  `satisfies` is refused by the new `Proposed` row `cast-write-target`:
+  TypeScript's flow walk does not see such a write. Parity
+  `547_non_null_write_targets.ts`, `548_non_null_write_target_fails.ts`;
+  tests in `crates/submilli-tsc/tests/lowering_casts.rs`.
+
 - Program: `type O = { p?: number }; function main(): number { const o: O
   = { p: 1 }; o.p! += 1; o.p! = 3; return o.p === 3 ? 0 : 1; }` (found by
   INT-034's behavior review, round 1, 2026-11-17; the base refuses it the
@@ -3549,6 +3598,18 @@ INT-030.
   the two programs (`// result: 2`) and its ledger entry `<issue>	throws
   TypeError: type mismatch: expected { length: number }, got array
   (nothing)`.
+- The same test at a checked cast (INT-023, found by its behavior review,
+  round 1): a string, an array, a `RegExp` and a function cast from
+  `unknown` to an object type whose members they have (`(u as { length:
+  number }).length` of `"abc"`: JavaScript `3`, and TypeScript lets each
+  be one) throw `TypeError: type mismatch: expected { length: number },
+  got string`: the back end's test of an object type admits only objects.
+  A proven cast of a match array to an object type of its fields
+  (`(/b/.exec("abc")! as { index: number }).index`, JavaScript `1`, a
+  `Cast` of no check) throws `… expected { index: number }, got array`
+  too (round 2). Parity `553_casts_of_values_at_object_types.ts`, in the ledger under
+  SUB-2433 (to be confirmed as the same root when the issue is worked;
+  otherwise a new issue).
 
 ## I-230 — Upstream note: an instantiated generic function is no longer `===` to itself
 
@@ -3654,6 +3715,12 @@ INT-030.
   \`a type argument its caller could not pass\`	(nothing)`.
 
 ## I-236 — A generic property of an object literal under `satisfies` would be converted at the `satisfies` type
+
+- **Fixed (INT-023, D-399).** `satisfies` is its operand, and the
+  generic flows already read a value under it as flowing where the
+  `satisfies` does (`generic_conversions::slot_type`, `flow_place`): the
+  property keeps the generic function, and `o.f<number>("s")` passes `T =
+  number` (parity `549_satisfies.ts`).
 
 - Program (found by INT-049, 2026-11-21): `const o = { f: load }
   satisfies { f: (k: string) => string | undefined }; o.f<string>("s")`
@@ -5237,3 +5304,99 @@ INT-030.
   passed to a callee of `StringConstructor | ((v: unknown) => string)`,
   is I-257's.
 - Owner: INT-047 (the lift of row `generic-value-conversions`).
+
+## I-305 — Upstream note: a checked cast to a bigint literal type always throws
+
+- Program (found by INT-023's behavior review, round 1, 2026-11-24,
+  through upstream's back end at `15a099b1`): `function main(): number {
+  const u: unknown = 5n; try { const v = u as 5n; return Number(v); }
+  catch { return 7; } }`.
+- JavaScript `5`; TypeScript accepts it, and the value is a `5n` (O-40's
+  check passes it).
+- The back end: `7`: its structural test (`emit_structural_test_inner`,
+  `codegen/cast_check.rs` at the pin) has no arm of `BigIntLiteral` and
+  answers false (upstream's own front end rejects the target, "bigint
+  literal types aren't supported as `as` targets").
+- Proposed fix (a runtime change): test a bigint literal as a number
+  literal is tested, by its value.
+- Upstream issue: to file. Records: row `cast-bigint-literal` (§12); the
+  parity script waits for the issue's id (D-219):
+  `tests/lowering/<n>_cast_to_a_bigint_literal.ts` with the program above
+  (`// result: 5`) and its ledger entry `<issue>	result	7	(nothing)`.
+
+## I-306 — Upstream note: a checked cast of `null` to `T & {}` traps
+
+- Program (found by INT-023's behavior review, round 1, 2026-11-24):
+  `function nn<T>(x: T): T & {} { return x as T & {}; } function main():
+  number { try { nn<number | null>(null); return 1; } catch { return 2;
+  } }`.
+- JavaScript `1` (the cast is nothing); O-40: the check of `T & {}`
+  fails for `null`, a catchable `TypeError`, so `2`.
+- The back end: an uncatchable Wasm trap, `null reference`: the test of
+  the intersection's type parameter part dereferences the value before
+  the `{}` part rules `null` out.
+- Proposed fix (a runtime change): test an intersection's parts with the
+  `null` and `undefined` checks first, or the type parameter's descriptor
+  test on a null value without a dereference.
+- Upstream issue: to file. Records: row `cast-generic-intersection-null`
+  (§12); the parity script waits for the issue's id (D-219):
+  `tests/lowering/<n>_cast_of_null_to_a_generic_intersection.ts` with the
+  program above (`// result: 2`) and its ledger entry `<issue>	throws
+  null reference	(nothing)`.
+
+## I-307 — Upstream note: a match array's carrier in another interface's test fails codegen
+
+- Program (found by INT-023's behavior review, round 1, 2026-11-24):
+  `interface Hit { index: number; input: string } function main(): number
+  { const u: unknown = /b/.exec("abc"); try { const h = u as Hit; return
+  h.index + h.input.length; } catch { return 70; } }`.
+- JavaScript `4`; TypeScript accepts it (`const h: Hit = r` checks), and
+  the value is a `Hit` (O-40's check passes it).
+- Our tree: `Hit`'s runtime test names the `RegExpMatch` carrier (I-110,
+  D-399: a host value whose interface TypeScript relates to the instance;
+  no array carrier admits it, as `Hit` requires `index`).
+- The back end: codegen fails, internal failure "regex array declares
+  groups": its test of a match array's carrier reads the tested
+  interface's `groups` member (`cast_check.rs` at the pin), which only the
+  match arrays' own interfaces have (also `interface HasIndex { index:
+  number; length: number }`, whose `length` the match's `Array` base
+  gives, round 2). (Where an array carrier admits the
+  value, as at `Object` or `{ length: number }`, the lowering names no
+  match-array carrier, which would add nothing.)
+- Proposed fix (a runtime change): test a match-array carrier by the
+  match's own fields, not by the tested interface's members.
+- Upstream issue: to file. Records: row `match-array-carrier` (§12); the
+  parity script waits for the issue's id (D-219):
+  `tests/lowering/<n>_cast_of_a_match_to_an_interface.ts` with the
+  program above (`// result: 4`) and its ledger entry `<issue>	codegen
+  regex array declares groups`.
+
+## I-308 — A cast of a value that holds a generic and a plain function is refused
+
+- Programs (found by INT-023's rust review, round 1, 2026-11-24, by
+  casting the values of parity `442`, `445`, `466`, `467`, `470` to `472`
+  and `480` to their declared types): a value that holds a generic
+  function at a type its slots convert it to, cast to that type (`load as
+  Loader | undefined` of a `load<T>(key: string): T | undefined`).
+- TypeScript: accepted; the cast is the value.
+- Ours: STC0025 "a value of the type `<T>(key: string) => T | undefined`
+  used as `Loader | undefined`" (`refuse_unconverted`: a cast to a type
+  the generic value converts to in no one way, row
+  `generic-value-conversions`). The same flow without the cast lowers.
+- Owner: INT-047 (the conversions of generic function values), with the
+  cast as a flow of its operand.
+
+## I-309 — A method read through `satisfies` or a cast to its own type and called is refused
+
+- Programs (found by INT-023's rust review, round 3, 2026-11-24):
+  `const xs = [1, 2]; (xs.push satisfies unknown)(4)` and `(xs.push as
+  typeof xs.push)(3)`.
+- TypeScript: accepted. JavaScript: a method call with `this` bound, as
+  `(xs.push)(4)` is (the array grows).
+- Ours: STC0025 "the method `xs.push` read as a value": the callee route
+  takes the parenthesized member as the method's call, but not through a
+  `satisfies` or an identity cast, which `lower_expression` and
+  `named_receiver` step through (`(Math.max satisfies …)(2, 3)`, a
+  namespace's function, lowers).
+- Owner: INT-054 (a method read as a value and its receiver), stepping
+  the callee through `casts::transparent_operand`.

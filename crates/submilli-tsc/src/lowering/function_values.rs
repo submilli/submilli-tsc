@@ -270,9 +270,11 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// The receiver `node` of a member, where it names the global scope
-    /// as [`Self::names_the_global_scope`] does, but for parentheses and
-    /// commas around a name or a member of one (`(Math).floor`,
-    /// `(g(), Math).PI`, `(g(), Temporal).Now.instant`; I-041, INT-054):
+    /// as [`Self::names_the_global_scope`] does, but for parentheses,
+    /// commas, `satisfies` and casts to its own type around a name or a
+    /// member of one (`(Math).floor`, `(g(), Math).PI`, `(g(),
+    /// Temporal).Now.instant`; I-041, INT-054; `(Math as typeof
+    /// Math).max`, INT-023):
     /// the operands of the commas, which JavaScript evaluates before the
     /// name and whose values it drops, in order, and the name. A member
     /// named so is read as the name's member, after those operands
@@ -298,6 +300,15 @@ impl<'l> Lowerer<'l, '_> {
                 {
                     effects.push(at.left(ast));
                     at = at.right(ast);
+                }
+                // A `satisfies`, and a cast to the operand's own type
+                // (`(Math as typeof Math).max`), name what their operand
+                // names (INT-023): no value is converted or tested.
+                SyntaxKind::SatisfiesExpression => at = at.expression(ast),
+                SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression
+                    if self.is_identity_cast(at) =>
+                {
+                    at = at.expression(ast);
                 }
                 SyntaxKind::Identifier => break at,
                 _ => return None,

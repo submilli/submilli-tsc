@@ -562,19 +562,13 @@ fn what_of_a_patterns_iteration_and_rests_stays_refused_is_refused_with_its_owne
     // A key of literal types whose read is refused is that read's error
     // alone beside a rest (R2), as is a key of no literal type's. One
     // error each.
-    let source = "function f(o: { a: number; b: number }, k: string): number {\n  const { [k as \"a\" | \"b\"]: v, ...rest } = o;\n  let w = 0;\n  let others: {} = {};\n  ({ [k as \"a\" | \"b\"]: w, ...others } = o);\n  return v + w;\n}\nfunction g(o: Record<string, number>, k: string): number {\n  const { [k as string]: v, ...rest } = o;\n  return v;\n}\nfunction main(): number { return 0; }\n";
+    let source = "function f(o: { a: number; b: number }, k: string): number {\n  const { [[k]?.[0] as \"a\" | \"b\"]: v, ...rest } = o;\n  let w = 0;\n  let others: {} = {};\n  ({ [[k]?.[0] as \"a\" | \"b\"]: w, ...others } = o);\n  return v + w;\n}\nfunction g(o: Record<string, number>, k: string): number {\n  const { [[k]?.[0]]: v, ...rest } = o;\n  return v;\n}\nfunction main(): number { return 0; }\n";
     assert_eq!(
         located(source),
         [
-            (
-                "k as \"a\" | \"b\"".to_string(),
-                not_lowered("an `AsExpression`")
-            ),
-            (
-                "k as \"a\" | \"b\"".to_string(),
-                not_lowered("an `AsExpression`")
-            ),
-            ("k as string".to_string(), not_lowered("an `AsExpression`")),
+            ("[k]?.[0]".to_string(), not_lowered("an optional chain")),
+            ("[k]?.[0]".to_string(), not_lowered("an optional chain")),
+            ("[k]?.[0]".to_string(), not_lowered("an optional chain")),
         ]
     );
 }

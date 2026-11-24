@@ -208,7 +208,7 @@ impl Lowerer<'_, '_> {
         read: Read,
         into: &mut Declared<'_>,
     ) -> Step<()> {
-        let target = skip_parentheses(self.ast, element.target);
+        let target = super::assignments::written_reference(self.ast, element.target);
         let (assigned, ident) = self.assignment_target(target)?;
         let declared_ty = match &assigned {
             Assigned::Local(ty) | Assigned::Global(_, ty) => ty.clone(),
@@ -240,7 +240,7 @@ impl Lowerer<'_, '_> {
         read: Read,
         into: &mut Declared<'_>,
     ) -> Step<()> {
-        let target = skip_parentheses(self.ast, element.target);
+        let target = super::assignments::written_reference(self.ast, element.target);
         let span = self.span(target)?;
         let mark = self.held_operands.len();
         let written = self.write_member_target_held(element, target, read, span, into);

@@ -1705,6 +1705,101 @@ const LABEL_HEIGHTS: [LoopHeight<'_>; 6] = [
     ("a flagged continue", in_blocks_flagged_continue, 1013, 1009),
 ];
 
+/// Casts (INT-023): a chain of casts, each a `Cast` a level above its
+/// operand (checked from `unknown` to a union, then to a member of it, a
+/// proven upcast back to the union, and so on); a chain of additions each
+/// under a `satisfies` or a cast to its own type, neither of which is a
+/// node of the tree (`casts`' `transparent_operand`, stepped through in `lower_expression`'s loop), so they are as deep as
+/// the additions alone; and a non-null assertion's write of a chain of
+/// additions (`x! = …`, I-195), whose target adds no level.
+fn nested_casts(k: usize) -> String {
+    let mut value = "u".to_string();
+    for level in 0..k {
+        let target = if level.is_multiple_of(2) {
+            "number | string"
+        } else {
+            "number"
+        };
+        value = format!("({value} as {target})");
+    }
+    let result = if k.is_multiple_of(2) {
+        "number"
+    } else {
+        "number | string"
+    };
+    format!(
+        "// result: 7\nfunction f(u: unknown): {result} {{\n  return {value};\n}}\nfunction main(): number {{\n  return f(7) as number;\n}}\n"
+    )
+}
+
+fn nested_satisfies(k: usize) -> String {
+    format!(
+        "// result: 7\nfunction main(): number {{\n  return {}7{};\n}}\n",
+        "0 + (".repeat(k),
+        " satisfies number)".repeat(k)
+    )
+}
+
+fn nested_identity_casts(k: usize) -> String {
+    format!(
+        "// result: 7\nfunction main(): number {{\n  return {}7{};\n}}\n",
+        "0 + (".repeat(k),
+        " as number)".repeat(k)
+    )
+}
+
+fn nested_non_null_write(k: usize) -> String {
+    format!(
+        "// result: 7\nfunction main(): number {{\n  let x: number | undefined;\n  x! = {}7{};\n  return x;\n}}\n",
+        "0 + (".repeat(k),
+        ")".repeat(k)
+    )
+}
+
+const CAST_HEIGHTS: [LoopHeight<'_>; 4] = [
+    ("a chain of casts", nested_casts, 1021, 1021),
+    ("additions under `satisfies`", nested_satisfies, 1021, 1021),
+    // (The innermost cast, of the literal `7` to `number`, is a node.)
+    (
+        "additions cast to their own type",
+        nested_identity_casts,
+        1020,
+        1020,
+    ),
+    ("a write through `!`", nested_non_null_write, 1021, 1021),
+];
+
+#[test]
+fn a_cast_is_within_the_contracts_height_and_runs_at_it() {
+    let failures = on_big_stack(move || {
+        let runtime = Runtime::new();
+        let stdlib = stdlib();
+        let mut failures = Vec::new();
+        for (name, shape, ours, runs) in CAST_HEIGHTS {
+            if !is_only(&refused(&shape(ours)), "Ok([])") {
+                failures.push(format!("{name}: ours refuses {ours}"));
+            }
+            if let Some(measured) = contract_measure(&shape(ours)) {
+                failures.push(format!(
+                    "{name}: the contract's measure at {ours}: {measured}"
+                ));
+            }
+            if !is_only(&refused(&shape(ours + 1)), TYPED_HEIGHT) {
+                failures.push(format!("{name}: ours takes {}", ours + 1));
+            }
+            match run_ours(&shape(runs), "limit.ts", &runtime, &stdlib) {
+                Ok(run @ Run::Ran(_)) if run.value() == Some("7") => {}
+                other => failures.push(format!(
+                    "{name} at {runs}: {}",
+                    format!("{other:?}").chars().take(600).collect::<String>()
+                )),
+            }
+        }
+        failures
+    });
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
 /// Binding patterns (INT-057): a chain of additions in an element's
 /// default, its test and its read a level below the choice (the default
 /// is the choice's branch), of a local's pattern, of a parameter's (its

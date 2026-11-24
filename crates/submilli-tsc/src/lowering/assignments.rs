@@ -63,11 +63,15 @@ pub(super) const INSTANCE_TEMPORARY: &str = "instance";
 pub(super) const UPDATED_TEMPORARY: &str = "updated";
 
 /// A write: the expression `node`, whose target is `target` (out of its
-/// parentheses), of the kind `kind`.
+/// parentheses and its non-null assertions, [`written_reference`]), of the
+/// kind `kind`. A compound write, a logical one and an update read the
+/// target as written, `read` (out of its parentheses): `o.p! += 1` reads
+/// `o.p!`, which the run time checks (O-42), and writes `o.p` (I-195).
 #[derive(Clone, Copy)]
 pub(super) struct Write {
     pub(super) node: Node,
     pub(super) target: Node,
+    pub(super) read: Node,
     pub(super) kind: WriteKind,
 }
 
@@ -131,17 +135,53 @@ pub(super) enum TargetForm {
 }
 
 /// The form of the target `target` (in parentheses or not; a pattern in
-/// parentheses is the pin's error, TS2364).
+/// parentheses is the pin's error, TS2364), by the reference it writes
+/// ([`written_reference`]).
 pub(super) fn target_form(ast: &crate::ast::Ast, target: Node) -> TargetForm {
     if super::patterns::is_assignment_pattern(ast, target) {
         return TargetForm::Pattern;
     }
-    match skip_parentheses(ast, target).kind(ast) {
+    match written_reference(ast, target).kind(ast) {
         SyntaxKind::Identifier => TargetForm::Name,
         SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => {
             TargetForm::Member
         }
         _ => TargetForm::Other,
+    }
+}
+
+/// The reference the target `target` of a write writes: out of its
+/// parentheses, the non-null assertions and the `satisfies` around it,
+/// which TypeScript takes it through (`checkReferenceExpression`'s
+/// `skipOuterExpressions`) and which JavaScript writes through (`o.p! =
+/// 3` writes `o.p`; I-195). A `satisfies` target is typed as its
+/// operand's flow type (`checkSatisfiesExpression`), which the value is
+/// checked against, so the write is the reference's own. The writes of a
+/// target through a cast are refused ([`Lowerer::refuse_target`], row
+/// `cast-write-target`).
+pub(super) fn written_reference(ast: &crate::ast::Ast, target: Node) -> Node {
+    let mut node = skip_parentheses(ast, target);
+    while matches!(
+        node.kind(ast),
+        SyntaxKind::NonNullExpression | SyntaxKind::SatisfiesExpression
+    ) {
+        node = skip_parentheses(ast, node.expression(ast));
+    }
+    node
+}
+
+/// Whether the target `target` of a write is a reference through a
+/// `satisfies` (under parentheses and `!` or not): an update of one is
+/// refused (row `cast-write-target`), as TypeScript neither checks its
+/// value against the operand's flow type nor narrows by it.
+pub(super) fn is_through_satisfies(ast: &crate::ast::Ast, target: Node) -> bool {
+    let mut node = skip_parentheses(ast, target);
+    loop {
+        match node.kind(ast) {
+            SyntaxKind::SatisfiesExpression => return true,
+            SyntaxKind::NonNullExpression => node = skip_parentheses(ast, node.expression(ast)),
+            _ => return false,
+        }
     }
 }
 
@@ -191,11 +231,17 @@ impl Lowerer<'_, '_> {
             _ => return None,
         };
         let form = target_form(ast, target);
+        // (An update through a `satisfies` is refused where it is lowered,
+        // `refuse_update_through_satisfies`.)
+        if matches!(kind, WriteKind::Step { .. }) && is_through_satisfies(ast, target) {
+            return None;
+        }
         matches!(form, TargetForm::Name | TargetForm::Member).then(|| {
             (
                 Write {
                     node,
-                    target: skip_parentheses(ast, target),
+                    target: written_reference(ast, target),
+                    read: skip_parentheses(ast, target),
                     kind,
                 },
                 form,
@@ -234,7 +280,7 @@ impl Lowerer<'_, '_> {
     /// TypeScript leaves out, the target's read.
     pub(super) fn lower_write_statement(&mut self, write: Write, span: Span) -> Step<StmtId> {
         if self.sole_left_operand(write.node).is_some() {
-            let (read, _) = self.lower_expression(write.target)?;
+            let (read, _) = self.lower_expression(write.read)?;
             return self.push_stmt(TypedStmtKind::Expr(read), span);
         }
         let (assigned, ident) = self.assignment_target(write.target)?;
@@ -435,7 +481,8 @@ impl Lowerer<'_, '_> {
     /// `ty`, its operands a level below the current one.
     fn lower_operation(&mut self, write: Write, op: BinOp, ty: &Type) -> Step<TypedExprKind> {
         let node = write.node;
-        let target = write.target;
+        // (The target as written, read: through its assertions.)
+        let target = write.read;
         match write.kind {
             WriteKind::Coalesce { value } => {
                 let (lhs, _) = self.lower_expression(target)?;
@@ -750,7 +797,8 @@ impl Lowerer<'_, '_> {
     /// with the type of the read of the target there kept by the name's
     /// span (`postfix_operand_types`); of a value that may be a number or
     /// a bigint, the held read, the step of its kind written, then the
-    /// read ([`Self::lower_mixed_postfix`]). An update of a property or an
+    /// read ([`Self::lower_held_postfix`]); through its non-null assertions
+    /// (`x!++`), the checked read, then the update (I-195). An update of a property or an
     /// element is `member_writes`'.
     pub(super) fn lower_postfix_update(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
@@ -760,18 +808,25 @@ impl Lowerer<'_, '_> {
             // A defence: the parser makes no other postfix operator.
             _ => return Err(self.refuse_syntax_kind(node)),
         };
+        let operand = node.operand(ast);
+        if is_through_satisfies(ast, operand) {
+            return Err(self.refuse_update_through_satisfies(operand));
+        }
         if let Some(write) = self.member_write(node) {
             return self.lower_member_write(write);
         }
-        let operand = node.operand(ast);
         if target_form(ast, operand) != TargetForm::Name {
-            return Err(self.refuse_syntax_kind(skip_parentheses(ast, operand)));
+            return Err(self.refuse_target(operand));
         }
-        let target = skip_parentheses(ast, operand);
+        let target = written_reference(ast, operand);
+        let read = skip_parentheses(ast, operand);
         let (assigned, ident) = self.assignment_target(target)?;
         let ty = self.recorded_type(node)?;
+        // A value that may be a number or a bigint: its read held, the
+        // step of its kind (I-189); through non-null assertions too, read
+        // through them.
         if is_mixed_update(&ty) {
-            return self.lower_mixed_postfix(node, target, assigned, ident, ty);
+            return self.lower_held_postfix(node, read, assigned, ident, ty);
         }
         if StepKind::of(&ty).is_none() {
             let construct = format!(
@@ -783,6 +838,7 @@ impl Lowerer<'_, '_> {
         }
         let operand_ty = self.recorded_type(target)?;
         self.keep_postfix_operand_type(ident.span, operand_ty);
+        let asserted = read != target;
         let target = match assigned {
             Assigned::Local(target_ty) => PostfixTarget::Local {
                 ident,
@@ -795,24 +851,44 @@ impl Lowerer<'_, '_> {
                 target_ty,
             },
         };
+        // A target through its non-null assertions (`x!++`, I-195): the read
+        // through them first, which the run time checks (O-42), then the
+        // update of the name (`EffectThen`, each a level below it), which
+        // reads it again where nothing ran between.
+        if asserted {
+            let span = self.span(node)?;
+            let (effect, _) = self.lower_expression(read)?;
+            self.enter(node)?;
+            let result =
+                self.push_expr(TypedExprKind::PostfixUnary { op, target }, span, ty.clone());
+            self.leave();
+            return Ok((
+                TypedExprKind::EffectThen {
+                    effect,
+                    result: result?,
+                },
+                ty,
+            ));
+        }
         Ok((TypedExprKind::PostfixUnary { op, target }, ty))
     }
 
     /// `x++` or `x--` of a name that may hold a number or a bigint (I-189),
-    /// at the current level: `Sequence { const #updated_n = x; const
+    /// through its non-null assertions or not, read as `read`,
+    /// at the current level: `Sequence { const #updated_n = <read>; const
     /// #assigned_n = <the step>; x = #assigned_n; } #updated_n`, its
     /// statements a level below it and their values two.
-    fn lower_mixed_postfix(
+    fn lower_held_postfix(
         &mut self,
         node: Node,
-        target: Node,
+        read: Node,
         assigned: Assigned,
         ident: Ident,
         ty: Type,
     ) -> Step<(TypedExprKind, Type)> {
         let span = self.span(node)?;
         self.enter(node)?;
-        let built = self.mixed_postfix_in(node, target, assigned, ident, &ty);
+        let built = self.held_postfix_in(node, read, assigned, ident, &ty);
         self.leave();
         let (stmts, updated) = built?;
         self.enter(node)?;
@@ -827,9 +903,9 @@ impl Lowerer<'_, '_> {
         ))
     }
 
-    /// The statements of [`Self::lower_mixed_postfix`], at their level,
+    /// The statements of [`Self::lower_held_postfix`], at their level,
     /// and the held read.
-    fn mixed_postfix_in(
+    fn held_postfix_in(
         &mut self,
         node: Node,
         target: Node,

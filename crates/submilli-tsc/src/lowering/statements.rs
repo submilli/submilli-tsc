@@ -302,9 +302,10 @@ impl Lowerer<'_, '_> {
         let target = expression.left(ast);
         match super::assignments::target_form(ast, target) {
             TargetForm::Member if token == SyntaxKind::EqualsToken => {
-                // A target in parentheses is the target (`(o.a) = 2`);
-                // its receiver (and key) run before the value.
-                let target = super::expressions::skip_parentheses(ast, target);
+                // A target in parentheses is the target (`(o.a) = 2`), and
+                // so is one under `!` (`o.a! = 2`, I-195); its receiver
+                // (and key) run before the value.
+                let target = super::assignments::written_reference(ast, target);
                 let written = match sibling(self.lower_written_member(target))? {
                     Some(WriteRoute::Store(written)) => Some(written),
                     // A key whose values may name a member chooses the
@@ -486,7 +487,7 @@ impl Lowerer<'_, '_> {
             self.report_unlowered_in_pattern(target)?;
             return self.report_unlowered_under(expression.right(ast));
         }
-        let target = super::expressions::skip_parentheses(ast, target);
+        let target = super::assignments::written_reference(ast, target);
         match super::assignments::target_form(ast, target) {
             // A name's write reads (a compound one) and writes it.
             TargetForm::Name => {}

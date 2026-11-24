@@ -2084,7 +2084,7 @@ fn a_script_with_an_error_builds_its_runtime_tests_and_meets_their_limit() {
         try_inferred_with(source, &[chain(1025)]),
         Err(CompilerFailure::Limit { .. })
     ));
-    let refused = format!("{source}const g = (\"a\" as string).length;\n");
+    let refused = format!("{source}const g = ([\"a\"]?.[0]).length;\n");
     let (tree, _) = SyntaxTree::parse(&refused, FILE).unwrap();
     let all: Vec<PackageDeclaration> = runtime().into_iter().chain([chain(1025)]).collect();
     let refs: Vec<&PackageDeclaration> = all.iter().collect();

@@ -204,6 +204,19 @@ impl<'l> Library<'l> {
         by_mangled.get(mangled.as_str()).copied()
     }
 
+    /// Every type of the global scope, with its package, in the scope's
+    /// order.
+    pub(super) fn types(&self) -> impl Iterator<Item = (&'l TypeSymbol, &'l str)> + 'l {
+        let scope = self.scope;
+        scope
+            .entries()
+            .values()
+            .filter_map(|entry| match entry.symbol {
+                Symbol::Type(symbol) => Some((symbol, entry.package)),
+                Symbol::Value(_) | Symbol::Namespace(_) => None,
+            })
+    }
+
     /// The value of the global scope whose mangled name is `mangled` (a
     /// parameter's `DefaultValue::GlobalConst` names one, INT-037). The
     /// index is built once, from every entry of the scope; of two

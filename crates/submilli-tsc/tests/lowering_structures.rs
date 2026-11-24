@@ -1703,12 +1703,12 @@ fn a_narrowed_path_whose_root_was_refused_reports_the_roots_error_alone() {
     // which has no path where `o` has no binding, adds none (INT-030,
     // review round 4).
     for source in [
-        "type O = { v: number | null };\nfunction main(): number {\n  const o: O = { v: (\"b\" as string) === \"b\" ? 1 : null };\n  if (o.v !== null) { return o.v; }\n  return 9;\n}\n",
-        "function main(): number {\n  const t: [number | null] = [(\"a\" as string) === \"a\" ? 1 : null];\n  if (t[0] !== null) { return t[0]; }\n  return 9;\n}\n",
+        "type O = { v: number | null };\nfunction main(): number {\n  const o: O = { v: ([\"b\"]?.[0]) === \"b\" ? 1 : null };\n  if (o.v !== null) { return o.v; }\n  return 9;\n}\n",
+        "function main(): number {\n  const t: [number | null] = [([\"a\"]?.[0]) === \"a\" ? 1 : null];\n  if (t[0] !== null) { return t[0]; }\n  return 9;\n}\n",
     ] {
         assert_eq!(
             messages(source),
-            [not_lowered("an `AsExpression`")],
+            [not_lowered("an optional chain")],
             "{source}"
         );
     }

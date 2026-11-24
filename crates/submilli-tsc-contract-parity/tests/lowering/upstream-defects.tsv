@@ -65,3 +65,4 @@ limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too dee
 500_built_in_function_length.ts	SUB-1829	result	1	1\n2\n5\n
 509_for_in_key_order.ts	SUB-2168	result	1	1\n2\n
 535_pattern_iteration_of_a_union.ts	SUB-2456	codegen	method dispatch was not registered for `submilli:prelude#Iterable.iterator`
+553_casts_of_values_at_object_types.ts	SUB-2433	throws	TypeError: type mismatch: expected { length: number }, got string	(nothing)

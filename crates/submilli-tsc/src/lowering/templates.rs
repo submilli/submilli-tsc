@@ -104,7 +104,7 @@ impl Lowerer<'_, '_> {
     /// pin's grammar error at its template (TS1358,
     /// `checkGrammarTaggedTemplateChain`) covers it; hidden by a
     /// suppression directive, it is refused as an optional chain is
-    /// (INT-023). `None` for one in no optional chain.
+    /// (INT-062). `None` for one in no optional chain.
     pub(super) fn stop_of_tagged_template_chain(&mut self, node: Node) -> Step<Option<Stop>> {
         if !self.is_in_optional_chain(node) {
             return Ok(None);

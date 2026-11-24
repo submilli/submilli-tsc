@@ -307,8 +307,9 @@ impl<'l> Lowerer<'l, '_> {
         }
         match target_form(ast, initializer) {
             // A variable, a property or an element written each pass.
+            // (Under `!` too, which writes what it asserts, I-195.)
             TargetForm::Name | TargetForm::Member => Ok(Head::Outside {
-                target: skip_parentheses(ast, initializer),
+                target: super::assignments::written_reference(ast, initializer),
             }),
             // A `for…in`'s pattern is the pin's error at it (TS2491),
             // which covers it.

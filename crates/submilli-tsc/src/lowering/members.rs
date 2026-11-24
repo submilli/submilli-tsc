@@ -798,7 +798,7 @@ impl<'l> Lowerer<'l, '_> {
     /// A property of an interface of static dispatch is a constant, which
     /// no part of a chain reads (the contract's `InterfaceProperty` part
     /// names a getter): it is the plain read `x.p`, which the chain
-    /// equals for the same reason. Any other `?.` is INT-023's.
+    /// equals for the same reason. Any other `?.` is INT-062's.
     fn lower_constraint_chain(
         &mut self,
         node: Node,
@@ -822,7 +822,7 @@ impl<'l> Lowerer<'l, '_> {
             return Err(self.refuse(node, "an optional chain"));
         }
         // A member of a bound that is a union or an object type is decided
-        // by the value, as any receiver's: inside a chain, INT-023's.
+        // by the value, as any receiver's: inside a chain, INT-062's.
         if self.member_not_of_one_interface(left, member).is_some() {
             return Err(self.refuse(node, "an optional chain"));
         }
@@ -896,7 +896,7 @@ impl<'l> Lowerer<'l, '_> {
     /// The type of the read `node` of the property `symbol` in an optional
     /// chain, which the checker recorded. A read the checker typed
     /// otherwise than the symbol is narrowed: the narrowing of an optional
-    /// chain comes with the chains (INT-023).
+    /// chain comes with the chains (INT-062).
     fn declared_read_type(&mut self, node: Node, symbol: SymbolId) -> Step<Type> {
         let recorded = self
             .checker

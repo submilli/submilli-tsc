@@ -10,7 +10,8 @@
 //!   produces it: `null` and `undefined` are of their own types, but for
 //!   the placeholder of what an error covers, `null` typed `Error`, in a
 //!   tree with errors only (INT-026); a cast
-//!   is a view through a bound; an optional chain is
+//!   is a view through a bound, or one a script wrote (of its type, its
+//!   check none or that type); an optional chain is
 //!   a property read through one, of the chain's type; an array is the
 //!   packed rest arguments, the last argument of a call of a function or
 //!   method of the global scope that packs them, and such a call has one;
@@ -132,6 +133,9 @@ pub(super) struct Externals {
     /// The members of the global scope's enums read, by the enum's
     /// mangled name and the member's name, with their values.
     pub(super) enum_members: BTreeMap<(MangledName, String), EnumValue>,
+    /// The casts a script wrote (`x as T`, `<T>x`; `casts`, INT-023):
+    /// which no other form of `Cast` the lowering makes is.
+    pub(super) casts: BTreeSet<ExprId>,
 }
 
 /// Where an expression is in its parent, for the nodes the lowering makes
@@ -2094,10 +2098,21 @@ impl<'t> Validator<'t> {
             } => {
                 let viewed = self.typed_ast.try_expr(*value).map_err(arena)?;
                 let mut value_place = Place::Other;
-                // An object literal of no object type, built by name as
-                // `{}` (`literals`, INT-032): viewed as its own type, with
-                // no check, wherever it is.
-                if let TypedExprKind::ObjectLiteral { members, fields } = &viewed.kind {
+                // A cast a script wrote (`casts`): of the cast's type, its
+                // check none (TypeScript's assignability proved it) or the
+                // cast's type, and no cast to the value's own type, which
+                // is the value.
+                if self.externals.casts.contains(&id) {
+                    if *target_ty != expression.ty
+                        || check.as_deref().is_some_and(|check| check != target_ty)
+                        || viewed.ty == *target_ty
+                    {
+                        return Err(invalid("a written cast that is not of its type"));
+                    }
+                } else if let TypedExprKind::ObjectLiteral { members, fields } = &viewed.kind {
+                    // An object literal of no object type, built by name as
+                    // `{}` (`literals`, INT-032): viewed as its own type,
+                    // with no check, wherever it is.
                     let spreads = members
                         .iter()
                         .any(|member| matches!(member, TypedObjectMember::Spread { .. }));

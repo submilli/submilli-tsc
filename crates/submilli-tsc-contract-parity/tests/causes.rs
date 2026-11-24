@@ -63,9 +63,22 @@ const NAMED: &[(&str, &[&str])] = &[
             "198_one_check.ts",
         ],
     ),
+    // (The narrowing script of INT-023 holds strings and arrays at an
+    // interface, and no value it tests the truth of is a falsy primitive:
+    // it runs as JavaScript.)
     (
         "object-type-truthiness",
-        &["191_falsy_primitive_at_an_object_type.ts"],
+        &[
+            "191_falsy_primitive_at_an_object_type.ts",
+            "546_narrowing_to_interfaces.ts",
+        ],
+    ),
+    // (The writes through `!` of INT-023 read a path after a call of
+    // `check`, which writes nothing the path holds: it runs as
+    // JavaScript.)
+    (
+        "path-narrowing-across-calls",
+        &["547_non_null_write_targets.ts"],
     ),
     ("array-invariance", &["121_generic_operators.ts"]),
     // (Each assertion of these tells the truth: they run as JavaScript.)
@@ -86,7 +99,9 @@ const NAMED: &[(&str, &[&str])] = &[
     // only that a value is a function, which each argument is, and whose
     // `tag` no read reads (INT-054); and `isBranded` of the loops' views
     // script, the only way the subset makes a branded string without
-    // `as`, which tells the truth for the string it is given (INT-022).)
+    // `as`, which tells the truth for the string it is given (INT-022);
+    // and `isSized` of the narrowing script of INT-023, which tells the
+    // truth for each value it is given.)
     (
         "guard-false-branch",
         &[
@@ -97,6 +112,7 @@ const NAMED: &[(&str, &[&str])] = &[
             "501_predicates_of_this.ts",
             "503_narrowed_callables_of_the_global_scope.ts",
             "510_for_of_views.ts",
+            "546_narrowing_to_interfaces.ts",
         ],
     ),
     // (Its read after `delete o["a"]` is converted by `String(…)`, which

@@ -49,7 +49,8 @@
 //! operands of commas and a narrowed read with no binding to narrow
 //! (`function_values`, `narrowing`, D-357); INT-022 the loops (`loops`:
 //! `for`, `do`…`while`, `for…of`, `for…in`) and a `let` without an
-//! initializer (D-359, D-360); INT-055 `switch` (`switches`, D-367).
+//! initializer (D-359, D-360); INT-055 `switch` (`switches`, D-367);
+//! INT-023 casts and assertions (`casts`, D-399).
 //! Everything else is a lowering error
 //! at the construct (STC0025, row `not-lowered`, D-157), whose place in
 //! the tree is a placeholder. A program with errors is lowered too
@@ -86,6 +87,7 @@ mod assignment_patterns;
 mod assignments;
 mod callees;
 mod calls;
+mod casts;
 mod closures;
 mod conditions;
 mod covering;

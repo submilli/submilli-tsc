@@ -1403,30 +1403,30 @@ const GUARDS: [(&str, &str, &str); 43] = [
     ),
     // An argument refused is the call's one error.
     (
-        "console.log(\"a\" as string);\n",
-        "\"a\" as string",
-        "an `AsExpression`",
+        "console.log([\"a\"]?.[0]);\n",
+        "[\"a\"]?.[0]",
+        "an optional chain",
     ),
     (
-        "const n = Math.max(1, [1].length as number);\n",
-        "[1].length as number",
-        "an `AsExpression`",
+        "const n = Math.max(1, [[1].length]?.[0]);\n",
+        "[[1].length]?.[0]",
+        "an optional chain",
     ),
     (
-        "const n = parseInt(\"1\" as string);\n",
-        "\"1\" as string",
-        "an `AsExpression`",
+        "const n = parseInt([\"1\"]?.[0]);\n",
+        "[\"1\"]?.[0]",
+        "an optional chain",
     ),
     (
-        "function id<T>(x: T): T {\n  return x;\n}\nconst n = id(\"1\" as string);\n",
-        "\"1\" as string",
-        "an `AsExpression`",
+        "function id<T>(x: T): T {\n  return x;\n}\nconst n = id([\"1\"]?.[0]);\n",
+        "[\"1\"]?.[0]",
+        "an optional chain",
     ),
     // A receiver refused is the member's one error.
     (
-        "const n = (\"a\" as string).length;\n",
-        "\"a\" as string",
-        "an `AsExpression`",
+        "const n = ([\"a\"]?.[0]).length;\n",
+        "[\"a\"]?.[0]",
+        "an optional chain",
     ),
 ];
 
@@ -2372,7 +2372,7 @@ fn each_declaration_beside_the_lowering_is_refused_at_its_call() {
             "kit.tool.maybe?.()",
             "an optional call",
         ),
-        // `?.` of a method, also through a bound, is INT-023's.
+        // `?.` of a method, also through a bound, is INT-062's.
         (
             "function f<T extends kit.Tool>(x: T): number {\n  return x?.run(1);\n}",
             "x?.run(1)",
@@ -2575,7 +2575,7 @@ fn a_refusal_quotes_a_long_name_or_type_shortened() {
     assert_eq!(diagnostics.len(), 2);
     assert_eq!(diagnostics[0], expected);
     // A read's declared type is the checker's text, which it shortens (a
-    // narrowed read in an optional chain, INT-023's).
+    // narrowed read in an optional chain, INT-062's).
     let source = format!(
         "{IMPORT}function f<T extends kit.Broad>(b: T): number {{\n  if (typeof b?.either === \"string\") {{\n    return b?.either.length;\n  }}\n  return 0;\n}}\n"
     );
@@ -2771,13 +2771,13 @@ fn refused_calls_of_a_rest_parameter_are_an_error_each() {
     // Each call reads the rest parameter's element type before its
     // arguments are lowered, and an argument refused is an error of its
     // own at each call.
-    let script = |calls: usize| format!("{IMPORT}{}", "kit.spread(1 as number);\n".repeat(calls));
+    let script = |calls: usize| format!("{IMPORT}{}", "kit.spread([1]?.[0]);\n".repeat(calls));
     let (_, diagnostics) = with_kit(&script(100));
     assert_eq!(diagnostics.len(), 100);
     assert!(
         diagnostics
             .iter()
-            .all(|diagnostic| diagnostic.message.contains("an `AsExpression`"))
+            .all(|diagnostic| diagnostic.message.contains("an optional chain"))
     );
 }
 
@@ -3139,8 +3139,15 @@ fn a_call_costs_its_arguments_not_its_callees_parameters() {
         .collect();
     assert_eq!(calls, vec![12; 20_000]);
     // Refused at their argument: nothing of the callee is walked first.
-    let ((_, diagnostics), refused) = infer("heavy.wide(1 satisfies number);\n");
-    assert_eq!(diagnostics.len(), 20_000);
+    // (Each optional chain is a node of the flow graph, so the checker
+    // also finds the body too large for its control flow analysis: one
+    // error of its own.)
+    let ((_, diagnostics), refused) = infer("heavy.wide([1 as const]?.[0]);\n");
+    let lowerings = diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.message.starts_with("this compiler"))
+        .count();
+    assert_eq!(lowerings, 20_000);
     let limit = std::time::Duration::from_secs(15);
     assert!(
         accepted < limit && refused < limit,
@@ -3954,7 +3961,7 @@ fn a_member_of_a_union_of_interfaces_is_decided_by_the_value() {
         // An optional chain through a bound that is a union reads the
         // value as the union (TypeScript's narrowable type), and is no
         // chain through a bound; a member of an object type in a chain is
-        // decided by the value inside the chain (INT-023).
+        // decided by the value inside the chain (INT-062).
         (
             "function size<T extends string | string[]>(x: T): number {\n  return x?.length;\n}\n",
             "an optional chain",

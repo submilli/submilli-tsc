@@ -55,12 +55,19 @@ impl Lowerer<'_, '_> {
         // counts none: a chain of them is as long as its author made it,
         // and each turn goes one operator down it. (Where the value flows
         // is the operator's: `converted`.)
+        //
+        // So is a `satisfies` and a cast to the operand's own type
+        // (`casts`, INT-023): the operand, in the node's place, stepped
+        // through here so that a chain of them is no recursion.
         let converted = node;
-        while let Some(left) = self.sole_left_operand(node) {
+        while let Some(inner) = self
+            .sole_left_operand(node)
+            .or_else(|| self.transparent_operand(node))
+        {
             reported_around = reported_around
                 || self.is_reported_at(node)?
-                || self.is_reported_at_parentheses(left)?;
-            node = skip_parentheses(self.ast, left);
+                || self.is_reported_at_parentheses(inner)?;
+            node = skip_parentheses(self.ast, inner);
         }
         // A call whose generic result TypeScript infers from a generic
         // argument, instantiated once where it is used, is lowered at that
@@ -337,12 +344,13 @@ impl Lowerer<'_, '_> {
                     self.report_unlowered_in_closure(next)?;
                     None
                 }
-                // A cast of a generic function value is its operand's
-                // conversion (`generic_values`, INT-048); one that does not
-                // fit is refused for its facts, which the error covers.
-                SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression
-                    if self.is_generic_value(next.expression(ast)) =>
-                {
+                // A cast and a `satisfies` are of their operand (`casts`);
+                // a cast of a generic function value its operand's
+                // conversion (`generic_values`, INT-048), and one that does
+                // not fit is refused for its facts, which the error covers.
+                SyntaxKind::AsExpression
+                | SyntaxKind::TypeAssertionExpression
+                | SyntaxKind::SatisfiesExpression => {
                     pending.push((next.expression(ast), true));
                     None
                 }
@@ -507,7 +515,10 @@ impl Lowerer<'_, '_> {
                 // its receiver and key, held as values, then its value.
                 super::assignments::TargetForm::Member => {
                     pending.push((node.right(ast), true));
-                    self.member_target_operands(skip_parentheses(ast, target), pending);
+                    self.member_target_operands(
+                        super::assignments::written_reference(ast, target),
+                        pending,
+                    );
                     return Ok(None);
                 }
                 // A pattern's targets' operands and defaults
@@ -558,7 +569,10 @@ impl Lowerer<'_, '_> {
                 Ok(None)
             }
             super::assignments::TargetForm::Member => {
-                self.member_target_operands(skip_parentheses(ast, operand), pending);
+                self.member_target_operands(
+                    super::assignments::written_reference(ast, operand),
+                    pending,
+                );
                 Ok(None)
             }
             // (An update of a pattern is the pin's error, TS2357.)
@@ -813,11 +827,14 @@ impl Lowerer<'_, '_> {
             SyntaxKind::ThisKeyword => return Err(self.refuse_this(node)),
             // A tagged template is a call of its tag (`templates`).
             SyntaxKind::TaggedTemplateExpression => self.lower_call(node)?,
-            // A cast of a generic function value to the function type it
-            // is converted to (INT-048); any other cast is INT-023's.
+            // A cast (`casts`, INT-023); of a generic function value, its
+            // conversion to the cast's function type (INT-048).
             SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression => {
-                return self.lower_generic_value_cast(node);
+                return self.lower_cast(node);
             }
+            // A defence: `x satisfies T` is its operand, which
+            // `lower_expression` steps to (O-67, `casts`).
+            SyntaxKind::SatisfiesExpression => return Err(self.refuse_kind(node)),
             _ => return Err(self.refuse_syntax_kind(node)),
         };
         let id = self.push_expr(kind, span, ty.clone())?;
@@ -988,13 +1005,16 @@ impl Lowerer<'_, '_> {
             // A defence: the parser makes no other prefix operator.
             return Err(self.refuse_syntax_kind(node));
         }
+        if super::assignments::is_through_satisfies(ast, node.operand(ast)) {
+            return Err(self.refuse_update_through_satisfies(node.operand(ast)));
+        }
         if let Some(write) = self.name_write(node) {
             return self.lower_write_value_sequence(write);
         }
         if let Some(write) = self.member_write(node) {
             return self.lower_member_write(write);
         }
-        Err(self.refuse_syntax_kind(skip_parentheses(ast, node.operand(ast))))
+        Err(self.refuse_target(node.operand(ast)))
     }
 
     /// `void x`: `undefined` after the operand (`EffectThen`, upstream's
@@ -1538,23 +1558,25 @@ impl Lowerer<'_, '_> {
     /// Refuses the target `target` of a write (in parentheses or not) of a
     /// kind no write lowers. One TypeScript rejects as a target (TS2364,
     /// TS2357, TS2487) is covered by that error, so it adds none of the
-    /// lowering's (INT-026), and one a directive hides is refused; one it
-    /// takes through its assertion (`checkReferenceExpression`'s
-    /// `skipOuterExpressions`: `x!`, `x as T`, `<T>x`, `x satisfies T`,
-    /// I-195, owner INT-023) is refused for its syntax, as the walk does
-    /// not lower it yet.
+    /// lowering's (INT-026), and one a directive hides is refused. One it
+    /// takes through a cast (`checkReferenceExpression`'s
+    /// `skipOuterExpressions`: `(x as T) = v`, `<T>x`, under `!` or
+    /// `satisfies` or not; I-195) is refused by row `cast-write-target`
+    /// (`Proposed`), as a refusal for its facts: TypeScript's flow walk does not
+    /// see such a write (`isNarrowableReference`, `getAssignmentTarget`
+    /// stop at a cast), and a cast to a wider type lets in a value of
+    /// another type than the reference's. (Its non-null assertions write
+    /// what they assert, and so does a `satisfies`,
+    /// [`super::assignments::written_reference`].)
     pub(super) fn refuse_target(&mut self, target: Node) -> Stop {
-        let kind = skip_parentheses(self.ast, target).kind(self.ast);
-        let construct = super::kind_phrase(kind);
+        let written = super::assignments::written_reference(self.ast, target);
         if matches!(
-            kind,
-            SyntaxKind::NonNullExpression
-                | SyntaxKind::AsExpression
-                | SyntaxKind::TypeAssertionExpression
-                | SyntaxKind::SatisfiesExpression
+            written.kind(self.ast),
+            SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression
         ) {
-            return self.refuse_syntax(skip_parentheses(self.ast, target), &construct);
+            return self.refuse_cast_target(written);
         }
+        let construct = super::kind_phrase(skip_parentheses(self.ast, target).kind(self.ast));
         self.refuse(target, &construct)
     }
 

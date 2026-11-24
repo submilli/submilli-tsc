@@ -1577,10 +1577,11 @@ fn a_conditional_a_coalescing_and_a_non_null_assertion_are_their_nodes() {
     assert_eq!(value.ty, Type::union(vec![Type::String, Type::Number]));
     // Each of the three is lowered: a construct refused in one hides none
     // in another.
-    let source = "function f(c: boolean): number {\n  return (c as boolean) ? (1 as number) : (2 as number);\n}\n";
+    let source =
+        "function f(c: boolean): number {\n  return ([c]?.[0]) ? ([1]?.[0]) : ([2]?.[0]);\n}\n";
     assert_eq!(
         messages(source),
-        vec![not_lowered_message("an `AsExpression`"); 3]
+        vec![not_lowered_message("an optional chain"); 3]
     );
     let typed_ast = lowered(
         "function f(a: number | null | undefined, b: number): number {\n  return a ?? b;\n}\n",
@@ -1617,10 +1618,10 @@ fn a_conditional_a_coalescing_and_a_non_null_assertion_are_their_nodes() {
             "{absent}"
         );
     }
-    let source = "function f(a: number | null): number {\n  return (a as number | null) ?? (2 as number);\n}\n";
+    let source = "function f(a: number | null): number {\n  return ([a]?.[0]) ?? ([2]?.[0]);\n}\n";
     assert_eq!(
         messages(source),
-        vec![not_lowered_message("an `AsExpression`"); 2]
+        vec![not_lowered_message("an optional chain"); 2]
     );
     // `x!`: the value, checked at run time (row `non-null`, O-42), of
     // the type without `null` and `undefined`.
@@ -1732,10 +1733,11 @@ fn a_tag_no_value_has_is_false_after_the_operand() {
 #[test]
 fn loose_comparisons_of_typeof_are_not_lowered_yet() {
     for (body, construct) in [
-        // A tag that is no literal.
+        // A tag that is no literal, refused for its value (a comparison
+        // of `typeof x` as a value with a string lowers, INT-020).
         (
-            "const t = \"string\" as string;\n  return typeof x === t ? \"a\" : \"b\";",
-            "an `AsExpression`",
+            "const t = [\"string\"]?.[0];\n  return typeof x === t ? \"a\" : \"b\";",
+            "an optional chain",
         ),
         (
             "return typeof x == \"string\" ? \"a\" : \"b\";",

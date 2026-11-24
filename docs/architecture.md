@@ -118,6 +118,11 @@ a `break` names in a frame `switch (0)`, a jump that leaves no frame as
 `Break` or `Continue`, any other by a flag `#break_<n>` or
 `#continue_<n>` tested after each frame it leaves and held in
 `#saved_<n>` through each `finally` it leaves through; INT-058, D-397),
+`casts` (`as` and `<T>` as the contract's `Cast` of the checker's type,
+checked unless TypeScript's assignability proves it; a cast to the
+operand's own type and `satisfies` as the operand in its place; the
+refusals of row `cast-erased`, of I-116's instances and of a write
+through a cast; INT-023, D-399),
 `patterns` (binding patterns: the statements that take a value apart, held
 once in `#pattern_<n>` or in the parameter, the loop's `#element_<n>` or
 the catch clause's `#catch_<n>`, each element read as the plain read of it

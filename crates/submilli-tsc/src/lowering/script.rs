@@ -241,6 +241,9 @@ pub(super) struct Lowerer<'l, 'a> {
     /// While such a callee is lowered: the type of each of its conditionals,
     /// the union of its branches' instances (`recorded_type`).
     pub(super) retyped: FxHashMap<Node, TypeId>,
+    /// What of each checked cast's target the back end cannot test
+    /// (`casts`, INT-023), by the target.
+    pub(super) untested_parts: std::collections::BTreeMap<Type, Option<super::casts::Untested>>,
     /// The right operands of the `=` whose value is read and whose write
     /// converts them (`assignments`, INT-048): lowered as the generic
     /// value they are.
@@ -700,6 +703,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             generic_function_types: FxHashSet::default(),
             callee_instances: FxHashMap::default(),
             retyped: FxHashMap::default(),
+            untested_parts: std::collections::BTreeMap::new(),
             deferred_conversions: FxHashSet::default(),
             lowered_labels: FxHashMap::default(),
             tested_types: std::collections::BTreeMap::new(),

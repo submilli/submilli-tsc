@@ -373,7 +373,7 @@ fn an_optional_call_of_a_generic_value_is_rejected_with_its_repair() {
         .iter()
         .map(|(at, diagnostic)| (at.as_str(), diagnostic.message.as_str()))
         .collect();
-    // (The optional call is not lowered yet, INT-023, for its syntax.)
+    // (The optional call is not lowered yet, INT-062, for its syntax.)
     assert_eq!(
         found,
         [

@@ -730,8 +730,11 @@ impl Lowerer<'_, '_> {
     /// the type arguments the relation instantiates it at, or the value
     /// itself at a generic type of its type parameters by position. A cast
     /// whose instance is not of the cast's type (a cast to a function type
-    /// the value does not fit, which TypeScript's comparability admits),
-    /// and any other cast, is refused for its kind (INT-023, `Cast.check`).
+    /// the value does not fit, which TypeScript's comparability admits, or
+    /// to a type that is no function type, `unknown`), is a generic value
+    /// used as a type it is not converted to: refused as such a flow is
+    /// (`refuse_unconverted`, row `generic-value-conversions`). Any other
+    /// cast is `casts`' (INT-023).
     pub(super) fn lower_generic_value_cast(&mut self, node: Node) -> Step<(ExprId, Type)> {
         let ast = self.ast;
         let written = node.expression(ast);
@@ -770,7 +773,7 @@ impl Lowerer<'_, '_> {
             // lowering is covered, and the cast reports nothing beside it.
             // Any other (a cast to a type the value is not assignable to,
             // which comparability admits, or to a union it fits more than
-            // once) is INT-023's, for its kind.
+            // once) is refused below.
             RootConversion::Rejected(_) => return self.lower_expression(written),
             RootConversion::None
             | RootConversion::Instantiate { .. }
@@ -778,7 +781,7 @@ impl Lowerer<'_, '_> {
             | RootConversion::Ambiguous { .. } => false,
         };
         if !fits {
-            return Err(self.refuse_syntax_kind(node));
+            return Err(self.refuse_unconverted(operand, cast));
         }
         self.lower_expression(written)
     }

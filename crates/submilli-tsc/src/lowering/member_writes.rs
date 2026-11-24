@@ -136,14 +136,14 @@ impl Lowerer<'_, '_> {
             }
             WriteKind::Step { op, postfix: true } => {
                 let ty = self.recorded_type(node)?;
-                let (read, read_ty) = self.lower_expression(write.target)?;
+                let (read, read_ty) = self.lower_expression(write.read)?;
                 let updated =
                     self.declare_temporary(UPDATED_TEMPORARY, read, read_ty, span, &mut stmts)?;
                 self.enter(node)?;
                 let step = if is_mixed_update(&ty) {
-                    self.mixed_step(node, write.target, &updated, op, &ty)
+                    self.mixed_step(node, write.read, &updated, op, &ty)
                 } else {
-                    self.held_step(node, write.target, &updated, op, &ty)
+                    self.held_step(node, write.read, &updated, op, &ty)
                 };
                 self.leave();
                 let assigned = self.declare_assigned(step?, ty.clone(), span, &mut stmts)?;
@@ -254,7 +254,7 @@ impl Lowerer<'_, '_> {
         span: Span,
     ) -> Step<(ExprId, Type)> {
         let node = write.node;
-        let (lhs, _) = self.lower_expression(write.target)?;
+        let (lhs, _) = self.lower_expression(write.read)?;
         self.enter(node)?;
         let built = self.enter(node).and_then(|()| {
             let built = self.written_value_in(write, value, span);

@@ -1,0 +1,804 @@
+//! Casts and assertions, through the API (INT-023, D-399): a cast is the
+//! contract's `Cast` of the checker's type of the cast, with no check where
+//! TypeScript's assignability proves it and the cast's type as its check
+//! otherwise (rows `checked-as`, O-40); a cast to the operand's own type is
+//! the operand, and so is `satisfies` (O-67); a target the run time cannot
+//! test is refused (row `cast-erased`), as is a target whose interface test
+//! does not know its type arguments (I-116); a write through a non-null
+//! assertion writes what it asserts and reads through it (I-195), one
+//! through a cast is refused (row `cast-write-target`, `Proposed`). The
+//! parity crate runs such programs through upstream's back end
+//! (`submilli-tsc-contract-parity/tests/lowering/541_*.ts` to `551_*.ts`);
+//! these tests hold the tree's form.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+
+mod common;
+
+use std::fmt::Write as _;
+
+use common::typecheck_to_typed_ast;
+use submilli_front_end::typed_ast::{InterfaceCarrier, TypedExpr, TypedExprKind, TypedStmtKind};
+use submilli_front_end::{Diagnostic, ExprId, FieldNarrowingTest, FileId, StmtId, Type, TypedAst};
+
+const FILE: FileId = FileId(4);
+
+/// The typed AST of `source`, which must lower.
+fn lowered(source: &str) -> TypedAst {
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    assert!(diagnostics.is_empty(), "{source}\n{diagnostics:#?}");
+    typed_ast
+}
+
+/// The text of `source` from `start` to `end`.
+fn text_at(source: &str, start: u32, end: u32) -> &str {
+    &source[usize::try_from(start).unwrap()..usize::try_from(end).unwrap()]
+}
+
+/// The diagnostics of `source`, each with the source text it is at.
+fn located(source: &str) -> Vec<(String, String)> {
+    let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    at_texts(source, &diagnostics)
+}
+
+fn at_texts(source: &str, diagnostics: &[Diagnostic]) -> Vec<(String, String)> {
+    diagnostics
+        .iter()
+        .map(|diagnostic| {
+            (
+                text_at(source, diagnostic.span.start, diagnostic.span.end).to_string(),
+                diagnostic.message.clone(),
+            )
+        })
+        .collect()
+}
+
+fn not_lowered(construct: &str) -> String {
+    format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
+}
+
+fn expr(typed_ast: &TypedAst, id: ExprId) -> &TypedExpr {
+    typed_ast.try_expr(id).unwrap()
+}
+
+fn ids(typed_ast: &TypedAst) -> Vec<ExprId> {
+    (0..typed_ast.exprs_len())
+        .map(|index| ExprId(u32::try_from(index).unwrap()))
+        .collect()
+}
+
+/// The `Cast`s of `source`, which must lower, in the order of their
+/// spans: the cast's text, its target, and its check (`-` for none).
+fn casts(source: &str) -> Vec<(String, String, String)> {
+    let typed_ast = lowered(source);
+    let mut found: Vec<(u32, (String, String, String))> = ids(&typed_ast)
+        .into_iter()
+        .filter_map(|id| {
+            let typed = expr(&typed_ast, id);
+            let TypedExprKind::Cast {
+                target_ty, check, ..
+            } = &typed.kind
+            else {
+                return None;
+            };
+            let check = check
+                .as_deref()
+                .map_or_else(|| "-".to_string(), ToString::to_string);
+            Some((
+                typed.span.start,
+                (
+                    text_at(source, typed.span.start, typed.span.end).to_string(),
+                    target_ty.to_string(),
+                    check,
+                ),
+            ))
+        })
+        .collect();
+    found.sort_by_key(|(start, _)| *start);
+    found.into_iter().map(|(_, cast)| cast).collect()
+}
+
+fn cast(text: &str, target: &str, check: &str) -> (String, String, String) {
+    (text.to_string(), target.to_string(), check.to_string())
+}
+
+/// The expression `id` as a text of its form.
+fn render(typed_ast: &TypedAst, id: ExprId) -> String {
+    let typed = expr(typed_ast, id);
+    let child = |id: ExprId| render(typed_ast, id);
+    match &typed.kind {
+        TypedExprKind::LocalRef { ident, .. } => ident.name.clone(),
+        TypedExprKind::GlobalRef { name, .. } => name.name.clone(),
+        TypedExprKind::Number(value) => value.to_string(),
+        TypedExprKind::String(value) => format!("{value:?}"),
+        TypedExprKind::FieldAccess { receiver, name } => {
+            format!("{}.{}", child(*receiver), name.name)
+        }
+        TypedExprKind::IndexAccess { receiver, index } => {
+            format!("{}[{}]", child(*receiver), child(*index))
+        }
+        TypedExprKind::NonNullAssert { value } => format!("{}!", child(*value)),
+        TypedExprKind::Binary { op, lhs, rhs } => {
+            format!("({} {op:?} {})", child(*lhs), child(*rhs))
+        }
+        TypedExprKind::Cast {
+            value,
+            target_ty,
+            check,
+        } => match check {
+            Some(_) => format!("({} as {target_ty}!)", child(*value)),
+            None => format!("({} as {target_ty})", child(*value)),
+        },
+        TypedExprKind::Narrowed { inner, .. } => format!("narrowed {}", child(*inner)),
+        TypedExprKind::Sequence { stmts, result } => {
+            let stmts = stmts
+                .iter()
+                .map(|stmt| statement(typed_ast, *stmt))
+                .collect::<Vec<_>>()
+                .join("; ");
+            format!("{{ {stmts}; }} {}", child(*result))
+        }
+        TypedExprKind::PostfixUnary { target, op } => match target {
+            submilli_front_end::typed_ast::PostfixTarget::Local { ident, .. } => {
+                format!("{}{op:?}", ident.name)
+            }
+            other => format!("{other:?} {op:?}"),
+        },
+        TypedExprKind::EffectThen { effect, result } => {
+            format!("({}, {})", child(*effect), child(*result))
+        }
+        other => format!(
+            "<{}>",
+            format!("{other:?}").split([' ', '(', '{']).next().unwrap()
+        ),
+    }
+}
+
+fn statement(typed_ast: &TypedAst, id: StmtId) -> String {
+    let value = |id: ExprId| render(typed_ast, id);
+    match &typed_ast.try_stmt(id).unwrap().kind {
+        TypedStmtKind::Const { name, value: v, .. } | TypedStmtKind::Let { name, value: v, .. } => {
+            format!("const {} = {}", name.name, value(*v))
+        }
+        TypedStmtKind::Expr(v) => value(*v),
+        TypedStmtKind::AssignLocal {
+            ident, value: v, ..
+        }
+        | TypedStmtKind::AssignGlobal {
+            ident, value: v, ..
+        } => format!("{} = {}", ident.name, value(*v)),
+        TypedStmtKind::AssignField {
+            receiver,
+            name,
+            value: v,
+            ..
+        } => format!("{}.{} = {}", value(*receiver), name.name, value(*v)),
+        TypedStmtKind::AssignIndex {
+            receiver,
+            index,
+            value: v,
+            ..
+        } => format!("{}[{}] = {}", value(*receiver), value(*index), value(*v)),
+        TypedStmtKind::Block(statements) => format!(
+            "{{ {} }}",
+            statements
+                .iter()
+                .map(|id| statement(typed_ast, *id))
+                .collect::<Vec<_>>()
+                .join("; ")
+        ),
+        TypedStmtKind::Return(Some(v)) => format!("return {}", value(*v)),
+        other => format!(
+            "<{}>",
+            format!("{other:?}").split([' ', '(', '{']).next().unwrap()
+        ),
+    }
+}
+
+/// The statements of the body of the function `name`, rendered.
+fn body_of(typed_ast: &TypedAst, name: &str) -> Vec<String> {
+    let function = typed_ast
+        .functions
+        .iter()
+        .find(|function| function.name.name == name)
+        .expect("the function");
+    let TypedStmtKind::Block(statements) = &typed_ast.try_stmt(function.body).unwrap().kind else {
+        panic!("a body");
+    };
+    statements
+        .iter()
+        .map(|id| statement(typed_ast, *id))
+        .collect()
+}
+
+// ---------------------------------------------------------------------
+// Casts
+// ---------------------------------------------------------------------
+
+#[test]
+fn a_cast_the_types_prove_has_no_check_and_any_other_checks_its_type() {
+    // TypeScript's assignability of the operand's type to the cast's
+    // decides: an upcast (a literal to its primitive, an object to a type
+    // of fewer fields, a value to a union that holds it, to `unknown`) is
+    // the `Cast` of no check; a downcast (from `unknown`, from a union, to
+    // a literal) checks the cast's type; a cast to the operand's own type
+    // is the operand (no `Cast`); `<T>x` is `x as T`.
+    let source = "type P = { x: number };\nfunction f(u: unknown, v: string | number, n: number, o: { x: number; y: number }): number {\n  const a = 1 as number;\n  const b = u as number;\n  const c = n as number;\n  const d = <string>u;\n  const e = o as P;\n  const g = v as number;\n  const h = n as number | string;\n  const i = n as unknown;\n  const j = v as \"k\";\n  return a + b + c + d.length + e.x + g + (typeof i === \"number\" ? 1 : 0) + j.length;\n}\n";
+    assert_eq!(
+        casts(source),
+        [
+            cast("1 as number", "number", "-"),
+            cast("u as number", "number", "number"),
+            cast("<string>u", "string", "string"),
+            cast("o as P", "P", "-"),
+            cast("v as number", "number", "number"),
+            cast("n as number | string", "number | string", "-"),
+            cast("n as unknown", "unknown", "-"),
+            cast("v as \"k\"", "\"k\"", "\"k\""),
+        ]
+    );
+    // Checker types that differ and lower alike (an alias and its object,
+    // `Array<T>` and `T[]`): the value as it is, no `Cast`.
+    let source = "function f(x: { a: number }, ys: number[]): number {\n  const a = x as { a: number };\n  const b = ys as Array<number>;\n  return a.a + b.length;\n}\n";
+    assert_eq!(casts(source), []);
+    // A generic function cast to its own type is the value.
+    let source = "function ident<T>(x: T): T {\n  return x;\n}\nfunction f(): number {\n  const g = ident as typeof ident;\n  return g(1);\n}\n";
+    assert_eq!(casts(source), []);
+}
+
+#[test]
+fn a_cast_of_any_target_the_run_time_tests_checks_that_target() {
+    // The check is the cast's type, which the back end tests the value
+    // against: an object, an array, a tuple, an interface of fields of the
+    // script and one of the global scope, an enum, a template literal, a
+    // recursive alias, an intersection, a type parameter's leaf (D-127), a
+    // union with `null`.
+    let source = "type Tree = { v: number; kids: Tree[] };\ninterface Sized { readonly length: number }\nenum E { A, B }\nfunction f<T>(u: unknown): number {\n  const a = u as { v: number };\n  const b = u as number[];\n  const c = u as [number, string];\n  const d = u as Sized;\n  const e = u as Map<string, number>;\n  const g = u as E;\n  const h = u as `id-${number}`;\n  const j = u as Tree;\n  const k = u as { a: number } & { b: string };\n  const l = u as T;\n  const m = u as T | null;\n  return 0;\n}\n";
+    let found = casts(source);
+    assert_eq!(found.len(), 11, "{found:#?}");
+    for (text, target, check) in &found {
+        assert_eq!(target, check, "{text}");
+    }
+}
+
+#[test]
+fn as_const_and_satisfies_change_no_value() {
+    // `as const` is a cast to the operand's literal types, which in a
+    // constant context are the operand's own: the operand. An array
+    // literal there is a new array of its read-only type's mutable form,
+    // which its place (the local, the field) views as read-only.
+    // `satisfies` is its operand.
+    let source = "type P = { x: number };\nfunction f(): number {\n  const t = [1, 2] as const;\n  const k = \"a\" as const;\n  const o = { a: 1, b: [2, 3] } as const;\n  const p = { x: 1 } satisfies P;\n  const q = 3 satisfies number;\n  return t[0] + k.length + o.b[1] + p.x + q;\n}\n";
+    assert_eq!(casts(source), []);
+    let typed_ast = lowered(source);
+    let literals: Vec<String> = ids(&typed_ast)
+        .iter()
+        .map(|id| expr(&typed_ast, *id))
+        .filter(|typed| matches!(typed.kind, TypedExprKind::TupleLiteral { .. }))
+        .map(|typed| typed.ty.to_string())
+        .collect();
+    assert_eq!(literals, ["[1, 2]", "[2, 3]"]);
+}
+
+#[test]
+fn a_cast_the_run_time_cannot_test_is_refused_with_the_rows_help() {
+    // Row `cast-erased` (O-40): a type computed from type parameters and
+    // a string mapping, whose test the back end passes whatever the
+    // value, anywhere in the target.
+    for (cast, target) in [
+        ("u as keyof T", "keyof T"),
+        ("u as T[\"a\"]", "T[\"a\"]"),
+        (
+            "u as { [K in keyof T]: number }",
+            "{ [K in keyof T]: number; }",
+        ),
+        ("u as T extends string ? 1 : 2", "T extends string ? 1 : 2"),
+        ("u as Uppercase<string>", "Uppercase<string>"),
+        ("u as { k: keyof T }", "{ k: keyof T; }"),
+        ("u as (keyof T)[]", "(keyof T)[]"),
+        // In a generic interface's declared members, of a reference that
+        // names a type parameter (round 2).
+        ("u as PB<T>", "PB<T>"),
+        // In an interface's type arguments (round 1).
+        ("u as Box<keyof T>", "Box<keyof T>"),
+        ("u as Box<Partial<T>>", "Box<Partial<T>>"),
+        ("u as Map<string, keyof T>", "Map<string, keyof T>"),
+    ] {
+        let source = format!(
+            "interface Box<X> {{ v: X }}\ninterface PB<X> {{ p: Partial<X> }}\nfunction f<T extends {{ a: number }}>(u: unknown): number {{\n  const x = {cast};\n  return 0;\n}}\n"
+        );
+        let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+        assert_eq!(
+            at_texts(&source, &diagnostics),
+            [(
+                cast.to_string(),
+                not_lowered(&format!("a cast to `{target}`"))
+            )],
+            "{cast}"
+        );
+        let diagnostic = &diagnostics[0];
+        assert!(
+            diagnostic.help[0].contains("row `cast-erased`"),
+            "{diagnostic:#?}"
+        );
+        assert!(
+            diagnostic.notes[0]
+                .1
+                .contains("test the value with `typeof`"),
+            "{diagnostic:#?}"
+        );
+    }
+    // Of a concrete reference, a declared member's erased form is its
+    // argument's, which the back end tests (round 3): lowered, checked.
+    for (declaration, target) in [
+        ("interface PB<X> { p: Partial<X> }", "PB<{ a: number }>"),
+        ("interface KB<X> { k: keyof X }", "KB<{ a: number }>"),
+    ] {
+        let source = format!(
+            "{declaration}\nfunction f(u: unknown): number {{\n  const x = u as {target};\n  return 0;\n}}\n"
+        );
+        let found = casts(&source);
+        assert_eq!(found.len(), 1, "{target}: {found:#?}");
+        assert_eq!(found[0].1, found[0].2, "{target}");
+    }
+    // A proven cast tests nothing: lowered, of no check.
+    let source = "function f<T extends { a: number }>(k: keyof T & string): keyof T {\n  return k as keyof T;\n}\n";
+    assert_eq!(casts(source), [cast("k as keyof T", "keyof T", "-")]);
+    // A concrete utility's application the checker evaluates is the type
+    // it gives (an object): tested.
+    let source = "type P = { x: number; y: number };\nfunction f(u: unknown): number {\n  return (u as Partial<P>).x ?? 0;\n}\n";
+    assert_eq!(casts(source).len(), 1);
+}
+
+#[test]
+fn a_cast_to_an_instance_of_a_type_parameter_a_carrier_may_satisfy_is_refused() {
+    // I-116: `Sink<T>` in a generic function is one key of the tree's
+    // tests for every bound `T` has, so its carriers are those its name
+    // gives, and a string that satisfies `Sink<string>` would fail the
+    // check: refused, with the note and its repairs. So is one a host
+    // value may satisfy (`Src<T>` of a `RegExp`'s members), and one inside
+    // another interface's type arguments (round 1). An interface no
+    // primitive, collection or host value has the members of tests its
+    // members (with the caller's descriptor of `T`): lowered.
+    for (source, at, target) in [
+        (
+            "interface Sink<T> { readonly length: number; first?: T }\nfunction f<T extends string>(u: unknown): number {\n  const s = u as Sink<T>;\n  return s.length;\n}\n",
+            "u as Sink<T>",
+            "Sink<T>",
+        ),
+        (
+            "interface Sink<T> { readonly length: number; first?: T }\nfunction f<T extends string>(u: unknown): number {\n  const s = u as { s: Sink<T> }[];\n  return s.length;\n}\n",
+            "u as { s: Sink<T> }[]",
+            "{ s: Sink<T>; }[]",
+        ),
+        (
+            "interface Sink<T> { readonly length: number; first?: T }\ninterface Box<X> { v: X }\nfunction f<T extends string>(u: unknown): number {\n  return (u as Box<Sink<T>>).v.length;\n}\n",
+            "u as Box<Sink<T>>",
+            "Box<Sink<T>>",
+        ),
+        (
+            "interface Src<T> { source: string; flags: string; tag?: T }\nfunction f<T>(u: unknown): string {\n  return (u as Src<T>).source;\n}\n",
+            "u as Src<T>",
+            "Src<T>",
+        ),
+        // A nested instance in a generic declaration's member (round 2),
+        // and one a host's base satisfies.
+        (
+            "interface Inner<T> { length: number; tag?: T }\ninterface Outer<T> { inner: Inner<T> }\nfunction f<T>(u: unknown): number {\n  return (u as Outer<T>).inner.length;\n}\n",
+            "u as Outer<T>",
+            "Outer<T>",
+        ),
+        (
+            "interface Holder<T> { index: number; input: string; tag?: T }\nfunction f<T>(u: unknown): number {\n  return (u as Holder<T>).index;\n}\n",
+            "u as Holder<T>",
+            "Holder<T>",
+        ),
+    ] {
+        let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+        assert_eq!(
+            at_texts(source, &diagnostics),
+            [(
+                at.to_string(),
+                not_lowered(&format!("a cast to `{target}`"))
+            )],
+            "{source}"
+        );
+        assert!(diagnostics[0].help[0].contains("I-116"), "{diagnostics:#?}");
+        assert!(
+            diagnostics[0].notes[0]
+                .1
+                .contains("cast to the instance the call passes"),
+            "{diagnostics:#?}"
+        );
+    }
+    // Proven, it checks nothing: lowered.
+    let source = "interface Sink<T> { readonly length: number; first?: T }\nfunction f<T extends string>(s: Sink<T>): number {\n  return (s as Sink<T> | null)!.length;\n}\n";
+    assert!(
+        casts(source).contains(&cast("s as Sink<T> | null", "Sink<T> | null", "-")),
+        "{:#?}",
+        casts(source)
+    );
+    let source = "interface Box<T> { v: T; label: string }\nfunction f<T>(u: unknown): T {\n  return (u as Box<T>).v;\n}\n";
+    assert_eq!(casts(source), [cast("u as Box<T>", "Box<T>", "Box<T>")]);
+    // A concrete reference's declared instance is its argument's (round
+    // 3): `Outer<number>`'s `Inner<number>` is tested by its instance.
+    let source = "interface Inner<T> { length: number; tag?: T }\ninterface Outer<T> { inner: Inner<T> }\nfunction f(u: unknown): number {\n  return (u as Outer<number>).inner.length;\n}\n";
+    assert!(
+        casts(source).contains(&cast(
+            "u as Outer<number>",
+            "Outer<number>",
+            "Outer<number>"
+        )),
+        "{:#?}",
+        casts(source)
+    );
+}
+
+#[test]
+fn a_cast_to_a_callable_target_is_refused_with_the_rows_help() {
+    // Row `cast-targets` (O-40): the back end tests a function by its
+    // arity and calling convention only, a method or a signature of an
+    // interface of an object's shape by its name only, so a checked cast
+    // to one, anywhere in the target (a member's type, an interface's
+    // declared member, a base's), is refused; a proven one lowers.
+    for (cast, target) in [
+        ("u as () => number", "() => number"),
+        ("u as { m(): number }", "{ m(): number; }"),
+        (
+            "u as { f: (x: number) => string }",
+            "{ f: (x: number) => string; }",
+        ),
+        ("u as Shower", "Shower"),
+        ("u as Held", "Held"),
+        ("u as Derived", "Derived"),
+        ("u as Call", "Call"),
+        ("u as Shower[]", "Shower[]"),
+        ("u as Iterable<number>", "Iterable<number>"),
+        // Tested as any object (round 2).
+        ("u as TextEncoder", "TextEncoder"),
+        ("u as TextDecoder | null", "TextDecoder | null"),
+    ] {
+        let source = format!(
+            "interface Shower {{ show(): string }}\ninterface Held {{ f: () => number }}\ninterface Derived extends Shower {{ n: number }}\ninterface Call {{ (x: number): number }}\nfunction f(u: unknown): number {{\n  const x = {cast};\n  return 0;\n}}\n"
+        );
+        let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+        assert_eq!(
+            at_texts(&source, &diagnostics),
+            [(
+                cast.to_string(),
+                not_lowered(&format!("a cast to `{target}`"))
+            )],
+            "{cast}"
+        );
+        assert!(
+            diagnostics[0].help[0].contains("row `cast-targets`"),
+            "{diagnostics:#?}"
+        );
+    }
+    let source = "interface Shower { show(): string }\nfunction f(s: Shower, g: () => number): number {\n  const a = s as Shower | null;\n  const b = g as (() => number) | undefined;\n  return 0;\n}\n";
+    assert_eq!(casts(source).len(), 2);
+    // A host-backed interface of methods is tested by its carriers.
+    let source = "function f(u: unknown): number {\n  const m = u as Map<string, number>;\n  const r = u as RegExp;\n  return m.size + r.source.length;\n}\n";
+    assert_eq!(casts(source).len(), 2);
+}
+
+#[test]
+fn a_host_value_satisfies_an_interface_of_its_members_at_run_time() {
+    // I-110: a `RegExp` the program makes is a value of an interface of
+    // its fields (TypeScript's assignability of the prelude's `RegExp` to
+    // the instance), so the interface's test names its carrier; with no
+    // `RegExp` in the program, none.
+    let carriers = |source: &str, name: &str| -> Vec<InterfaceCarrier> {
+        let typed_ast = lowered(source);
+        let found = typed_ast.runtime_type_tests.iter().find_map(|(key, test)| {
+            matches!(key, Type::InterfaceRef { name: key_name, .. } if key_name == name)
+                .then_some(test)
+        });
+        match found {
+            Some(FieldNarrowingTest::Interface(test)) => {
+                test.non_shape_carriers.iter().cloned().collect()
+            }
+            other => panic!("{other:#?}"),
+        }
+    };
+    let with = carriers(
+        "interface Pattern { source: string; flags: string }\nfunction f(u: unknown): string {\n  const r = /a/;\n  return (u as Pattern).source + r.source;\n}\n",
+        "Pattern",
+    );
+    assert!(with.contains(&InterfaceCarrier::RegExp), "{with:?}");
+    let without = carriers(
+        "interface Pattern { source: string; flags: string }\nfunction f(u: unknown): string {\n  return (u as Pattern).source;\n}\n",
+        "Pattern",
+    );
+    assert!(!without.contains(&InterfaceCarrier::RegExp), "{without:?}");
+    // A member the host's interface lacks rules it out.
+    let named = carriers(
+        "interface Named { source: string; name: string }\nfunction f(u: unknown): string {\n  const r = /a/;\n  return (u as Named).name + r.source;\n}\n",
+        "Named",
+    );
+    assert!(!named.contains(&InterfaceCarrier::RegExp), "{named:?}");
+    // Every name, a member type the relation does not take: none (round 2).
+    let bad = carriers(
+        "interface Bad { source: number; flags: string }\nfunction f(u: unknown): number {\n  const r = /a/;\n  return (u as Bad).source + r.source.length;\n}\n",
+        "Bad",
+    );
+    assert!(!bad.contains(&InterfaceCarrier::RegExp), "{bad:?}");
+    // A member of a host's base (a match array's `Array`'s `length`): its
+    // carrier named (round 2).
+    let indexed = carriers(
+        "interface HasIndex { index: number; length: number }\nfunction f(u: unknown): number {\n  const m = /b/.exec(\"abc\");\n  return (u as HasIndex).index + (m === null ? 0 : 1);\n}\n",
+        "HasIndex",
+    );
+    assert!(
+        indexed.contains(&InterfaceCarrier::RegExpMatch),
+        "{indexed:?}"
+    );
+    // A match array: its own carrier where no array is one (the back
+    // end's codegen of that test is upstream note I-307's), and none
+    // where the arrays' carriers admit it.
+    let hit = carriers(
+        "interface Hit { index: number; input: string }\nfunction f(u: unknown): number {\n  const m = /b/.exec(\"abc\");\n  return (u as Hit).index + (m === null ? 0 : 1);\n}\n",
+        "Hit",
+    );
+    assert!(hit.contains(&InterfaceCarrier::RegExpMatch), "{hit:?}");
+    let sized = carriers(
+        "interface Sized { readonly length: number }\nfunction f(u: unknown): number {\n  const m = /b/.exec(\"abc\");\n  return (u as Sized).length + (m === null ? 0 : 1);\n}\n",
+        "Sized",
+    );
+    assert!(
+        !sized.iter().any(|carrier| matches!(
+            carrier,
+            InterfaceCarrier::RegExpMatch | InterfaceCarrier::RegExpMatchArray
+        )),
+        "{sized:?}"
+    );
+}
+
+#[test]
+fn a_cast_in_each_place_of_a_value_lowers() {
+    // A receiver, a callee, an element's receiver and key, a spread, a
+    // template's substitution, a condition, an operand, an argument, a
+    // `typeof`, a double assertion through `unknown` (O-41).
+    let source = "function take(n: number): number {\n  return n;\n}\nfunction f(u: unknown, k: unknown, g: unknown): string {\n  const a = (u as string).length;\n  const b = (take as typeof take)(1);\n  const c = (u as number[])[k as number];\n  const d = [...(u as number[])];\n  const e = `${u as string}`;\n  const h = (k as boolean) ? 1 : 2;\n  const i = (k as number) + 1;\n  const j = take(k as number);\n  const l = typeof (u as string);\n  const m = (1 as unknown) as number;\n  return e + a + b + c + d.length + h + i + j + l + m;\n}\n";
+    assert_eq!(casts(source).len(), 11);
+}
+
+// ---------------------------------------------------------------------
+// Writes through assertions
+// ---------------------------------------------------------------------
+
+#[test]
+fn a_write_through_a_non_null_assertion_writes_what_it_asserts() {
+    // I-195: `=` writes the reference itself; a compound write, a logical
+    // one and an update read the target through its assertion (a
+    // `NonNullAssert`, checked, O-42); a postfix update of a name is that
+    // read, then the update (`EffectThen`).
+    let source = "type O = { p?: number };\nfunction f(o: O, x: number | undefined): number {\n  o.p! = 3;\n  o.p! += 1;\n  x! = 2;\n  x! *= 2;\n  ++x!;\n  const y = x!++;\n  return y;\n}\n";
+    let typed_ast = lowered(source);
+    let body = body_of(&typed_ast, "f");
+    assert_eq!(
+        body[..6],
+        [
+            "o.p = 3",
+            "{ const #object_0 = o; const #assigned_1 = (narrowed <LocalNarrowRef>! Add 1); #object_0.p = #assigned_1; } #assigned_1",
+            "x = 2",
+            "x = (narrowed <LocalNarrowRef>! Mul 2)",
+            "x = (narrowed <LocalNarrowRef>! Add 1)",
+            "const y = (narrowed <LocalNarrowRef>!, xInc)",
+        ]
+    );
+    // In a pattern, a `for…of`'s head and through parentheses too.
+    let source = "type O = { p?: number };\nfunction f(o: O, xs: number[]): number {\n  let a: number | undefined;\n  [a!, (o.p)!] = [1, 2];\n  for ((a!)! of xs) {}\n  for (o.p! of xs) {}\n  return a!;\n}\n";
+    lowered(source);
+}
+
+#[test]
+fn a_write_through_a_cast_is_refused_by_its_proposed_row() {
+    // Row `cast-write-target` (`Proposed`): TypeScript's flow walk does not
+    // see a write through a cast, and a cast to a wider
+    // type lets in a value of another type than the reference's.
+    for (statement, at) in [
+        ("(a as number) = 4;", "a as number"),
+        ("(a as number) += 1;", "a as number"),
+        ("(a as number)!++;", "a as number"),
+        ("++(a as number);", "a as number"),
+        ("const v = --(<number>a);", "<number>a"),
+        ("const v = ((a as number) = 3);", "a as number"),
+        ("(<number>a) = 1;", "<number>a"),
+        ("[(a as number)] = [4];", "a as number"),
+        ("({ p: (a as number) } = { p: 4 });", "a as number"),
+        ("for ((a as number) of [1]) {}", "a as number"),
+        ("(a as number)! = 4;", "a as number"),
+        ("(o.p as number) = 4;", "o.p as number"),
+    ] {
+        let source = format!(
+            "function f(o: {{ p: number }}): number {{\n  let a = 0;\n  {statement}\n  return a;\n}}\n"
+        );
+        let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+        assert_eq!(
+            at_texts(&source, &diagnostics),
+            [(
+                at.to_string(),
+                not_lowered(&format!("a write through `{at}`"))
+            )],
+            "{statement}"
+        );
+        assert!(
+            diagnostics[0].notes[0]
+                .1
+                .contains("row `cast-write-target`"),
+            "{diagnostics:#?}"
+        );
+    }
+    // An update through `satisfies`, which TypeScript neither checks nor
+    // narrows by (round 3): as a statement and as a value, prefix and
+    // postfix, of a name and of a member.
+    for (statement, at) in [
+        ("(a satisfies number)++;", "a satisfies number"),
+        ("--(a satisfies number);", "a satisfies number"),
+        (
+            "const v = (a satisfies number)!++;",
+            "(a satisfies number)!",
+        ),
+        ("(o.p satisfies number)--;", "o.p satisfies number"),
+        (
+            "const v = ++(o.p satisfies number);",
+            "o.p satisfies number",
+        ),
+    ] {
+        let source = format!(
+            "function f(o: {{ p: number }}): number {{\n  let a = 0;\n  {statement}\n  return a;\n}}\n"
+        );
+        let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+        let found = at_texts(&source, &diagnostics);
+        assert_eq!(found.len(), 1, "{statement}: {found:#?}");
+        assert_eq!(
+            found[0].1,
+            not_lowered(&format!("an update through `{at}`")),
+            "{statement}"
+        );
+    }
+}
+
+#[test]
+fn a_write_through_satisfies_writes_its_operand() {
+    // TypeScript types a `satisfies` target as its operand's flow type and
+    // checks the value against it (`checkSatisfiesExpression`), so the
+    // write is the reference's own (round 2): every route, and a compound
+    // write reading the operand. (An update through one is refused.)
+    let source = "type O = { p: number };\nfunction f(o: O, xs: number[]): number {\n  let c: string | number = \"s\";\n  (c satisfies string | number) = \"t\";\n  let a = 1;\n  (a satisfies number) += 2;\n  (o.p satisfies number) = 19;\n  [(o.p satisfies number)] = [20];\n  for ((a satisfies number) of xs) {}\n  ((a satisfies number)!) = 3;\n  return c.length + a + o.p;\n}\n";
+    let typed_ast = lowered(source);
+    let body = body_of(&typed_ast, "f");
+    assert!(body.contains(&"c = \"t\"".to_string()), "{body:#?}");
+    assert!(body.contains(&"a = (a Add 2)".to_string()), "{body:#?}");
+}
+
+#[test]
+fn an_update_of_an_invalid_target_is_the_checkers_error_alone() {
+    // A prefix or a postfix update of what is no reference (TS2357): the
+    // checker's error alone; under a directive that hides it, the
+    // lowering's refusal of the target (round 2).
+    for update in ["(a + 1)++;", "--(a + 1);"] {
+        let source =
+            format!("function main(): number {{\n  let a = 0;\n  {update}\n  return a;\n}}\n");
+        let found = located(&source);
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert!(!found[0].1.starts_with("this compiler"), "{found:#?}");
+        let source = format!(
+            "function main(): number {{\n  let a = 0;\n  // @ts-ignore\n  {update}\n  return a;\n}}\n"
+        );
+        assert_eq!(
+            located(&source),
+            [("(a + 1)".to_string(), not_lowered("a `BinaryExpression`"))],
+            "{update}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------
+// Programs with errors
+// ---------------------------------------------------------------------
+
+#[test]
+fn casts_and_assertions_in_a_program_with_errors_add_no_error_of_the_lowerings() {
+    // An error inside a cast's operand, a cast TypeScript rejects
+    // (TS2352), a `satisfies` that fails (TS1360), a write through `!`
+    // of a name that resolves to nothing, a write through a cast whose
+    // operand has an error: the checker's errors alone (INT-026).
+    let source = "type P = { x: number };\nfunction f(u: unknown, n: number): number {\n  const a = (missing as number) + 1;\n  const b = (\"s\" as number) + 1;\n  const c = { y: 1 } satisfies P;\n  nowhere! = 1;\n  (nope as number) = 2;\n  const d = (n as string).length;\n  return a + b;\n}\nfunction main(): number { return 0; }\n";
+    let found = located(source);
+    assert!(
+        found
+            .iter()
+            .all(|(_, message)| !message.starts_with("this compiler")),
+        "{found:#?}"
+    );
+    assert_eq!(found.len(), 6, "{found:#?}");
+    // A covered statement's casts are searched: a refusal inside one is
+    // reported beside the error.
+    let source = "function f(u: unknown): number {\n  const a: string = (u as number) + ([1]?.[0] satisfies number);\n  return 0;\n}\nfunction main(): number { return 0; }\n";
+    let found = located(source);
+    assert_eq!(
+        found
+            .iter()
+            .filter(|(_, message)| message.starts_with("this compiler"))
+            .collect::<Vec<_>>(),
+        [&("[1]?.[0]".to_string(), not_lowered("an optional chain"))],
+        "{found:#?}"
+    );
+}
+
+// ---------------------------------------------------------------------
+// Bounds
+// ---------------------------------------------------------------------
+
+#[test]
+fn many_casts_lower_in_linear_time() {
+    // Each interface's test asks TypeScript's assignability about each
+    // host interface the program lowered a type of (I-110), once per
+    // interface; each cast's target is walked once for what the back end
+    // cannot test and for an instance of a type parameter.
+    let mut source =
+        String::from("function f(u: unknown): string {\n  const r = /a/;\n  let s = r.source;\n");
+    for index in 0..1_500 {
+        let _ = writeln!(
+            source,
+            "  s += (u as I{index}).source + (u as {{ k: number; v: string[] }}).v.length + (u as number | string);"
+        );
+    }
+    source.push_str("  return s;\n}\n");
+    for index in 0..1_500 {
+        let _ = writeln!(
+            source,
+            "interface I{index} {{ source: string; k{index}?: number }}"
+        );
+    }
+    let started = std::time::Instant::now();
+    let typed_ast = lowered(&source);
+    let elapsed = started.elapsed();
+    assert!(elapsed < std::time::Duration::from_secs(20), "{elapsed:?}");
+    let tests = typed_ast
+        .runtime_type_tests
+        .values()
+        .filter(|test| {
+            matches!(test, FieldNarrowingTest::Interface(test) if test.non_shape_carriers.contains(&InterfaceCarrier::RegExp))
+        })
+        .count();
+    // (And the test of `RegExp` itself.)
+    assert_eq!(tests, 1_501);
+    // A target as large as a type may be, walked once.
+    let mut fields = String::new();
+    for index in 0..4_000 {
+        let _ = write!(fields, "f{index}: number; ");
+    }
+    let source = format!(
+        "function f(u: unknown): number {{\n  const o = u as {{ {fields}}};\n  return o.f0;\n}}\n"
+    );
+    let started = std::time::Instant::now();
+    lowered(&source);
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+}
+
+#[test]
+fn the_tests_are_the_same_in_any_order_of_the_functions() {
+    // The carriers a host value adds (I-110) are asked once the script is
+    // lowered, of every instance its types bring: the order of its
+    // functions decides none of them.
+    let parts = [
+        "interface Pattern { source: string }\n",
+        "function a(u: unknown): string {\n  return (u as Pattern).source;\n}\n",
+        "function b(): string {\n  return /a/.source;\n}\n",
+        "function c(u: unknown): number {\n  return (u as { length: number }).length;\n}\n",
+        "function d(u: unknown): string {\n  return \"ab\".match(/b/)![0] + (u as Pattern).source;\n}\n",
+    ];
+    let mut orders = vec![parts.to_vec()];
+    let mut reversed = parts.to_vec();
+    reversed.reverse();
+    orders.push(reversed);
+    orders.push(vec![parts[0], parts[3], parts[1], parts[4], parts[2]]);
+    let tests: Vec<String> = orders
+        .iter()
+        .map(|order| format!("{:?}", lowered(&order.concat()).runtime_type_tests))
+        .collect();
+    assert!(tests.iter().all(|test| *test == tests[0]), "{tests:#?}");
+}

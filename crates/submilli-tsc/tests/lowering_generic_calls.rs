@@ -951,7 +951,7 @@ fn an_optional_method_under_a_non_null_assertion_is_called_as_the_method() {
             )
     )));
     // A plain call of an optional method is the pin's error alone
-    // (TS2722), and one through `?.` an optional call (INT-023).
+    // (TS2722), and one through `?.` an optional call (INT-062).
     assert_eq!(
         messages(
             "interface Shape {\n  area?(): number;\n}\nfunction f(s: Shape): number {\n  return s.area();\n}\n"

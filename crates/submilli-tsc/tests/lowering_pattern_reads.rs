@@ -544,7 +544,7 @@ fn a_patterns_key_in_a_program_with_errors_adds_no_error_of_the_lowerings() {
     // A key the checker rejects (TS2464) covers its element; a key's
     // construct the walk refuses for its syntax is reported beside an
     // error that covers the statement.
-    let source = "function f(r: Record<string, number>, o: object): number {\n  const { [o]: v } = r;\n  const { [(\"a\" as string)]: w } = nowhere;\n  return v;\n}\nfunction main(): number { return 0; }\n";
+    let source = "function f(r: Record<string, number>, o: object): number {\n  const { [o]: v } = r;\n  const { [([\"a\"]?.[0])]: w } = nowhere;\n  return v;\n}\nfunction main(): number { return 0; }\n";
     assert_eq!(
         located(source),
         [
@@ -561,10 +561,7 @@ fn a_patterns_key_in_a_program_with_errors_adds_no_error_of_the_lowerings() {
                 "nowhere".to_string(),
                 "Cannot find name 'nowhere'.".to_string()
             ),
-            (
-                "\"a\" as string".to_string(),
-                not_lowered("an `AsExpression`")
-            ),
+            ("[\"a\"]?.[0]".to_string(), not_lowered("an optional chain")),
         ]
     );
 }

@@ -183,7 +183,7 @@ fn calls_are_direct_for_functions_and_through_values_otherwise() {
 
 #[test]
 fn a_construct_outside_the_subset_is_an_error_at_it_and_the_rest_is_still_reported() {
-    let source = "function main(): number {\n  let xs: number[] = [1];\n  class K {}\n  return (\"a\" as string).length;\n}\nclass C {}\n";
+    let source = "function main(): number {\n  let xs: number[] = [1];\n  class K {}\n  return ([\"a\"]?.[0]).length;\n}\nclass C {}\n";
     let diagnostics = refused(source);
     assert_eq!(
         diagnostics,
@@ -191,7 +191,7 @@ fn a_construct_outside_the_subset_is_an_error_at_it_and_the_rest_is_still_report
             // (The array literal lowers since INT-019, a `for` since
             // INT-022, a `switch` since INT-055.)
             not_lowered(source, "class K {}", "a `ClassDeclaration`"),
-            not_lowered(source, "\"a\" as string", "an `AsExpression`"),
+            not_lowered(source, "[\"a\"]?.[0]", "an optional chain"),
             not_lowered(source, "class C {}", "a `ClassDeclaration`"),
         ]
     );
@@ -912,7 +912,7 @@ const GUARDS: [(&str, &str, &str); 61] = [
     // A `let` without an initializer lowers (INT-022), and a pattern
     // (INT-057), a computed key in it too (INT-060), a default in an array
     // pattern of a `Set` and an object rest beside a computed key of no
-    // literal type (INT-061), but a computed key's assertion (INT-023).
+    // literal type (INT-061), and a computed key's assertion (INT-023).
     (
         "function f(): number {\n  let x: number;\n  x = 1;\n  return x;\n}\n",
         "",
@@ -935,8 +935,8 @@ const GUARDS: [(&str, &str, &str); 61] = [
     ),
     (
         "function f(o: { a: number; [n: number]: number }, k: number): number {\n  const { [k as number]: x, ...r } = o;\n  return x;\n}\n",
-        "k as number",
-        "an `AsExpression`",
+        "",
+        "",
     ),
     (
         "export function f(): number {\n  return 1;\n}\n",
@@ -1107,26 +1107,25 @@ fn each_construct_outside_the_subset_is_refused_at_its_guard() {
 #[test]
 fn a_refused_declaration_is_the_one_error_of_its_reads() {
     let source =
-        "const s = \"a\" as string;\nfunction main(): string {\n  const t = s;\n  return s;\n}\n";
+        "const s = [\"a\"]?.[0];\nfunction main(): string {\n  const t = s;\n  return s;\n}\n";
     assert_eq!(
         refused(source),
-        [not_lowered(source, "\"a\" as string", "an `AsExpression`")]
+        [not_lowered(source, "[\"a\"]?.[0]", "an optional chain")]
     );
-    let source =
-        "function main(): number {\n  let [x] = [1 as number];\n  x = 1;\n  return x;\n}\n";
+    let source = "function main(): number {\n  let [x] = [[1]?.[0]];\n  x = 1;\n  return x;\n}\n";
     assert_eq!(
         refused(source),
-        [not_lowered(source, "1 as number", "an `AsExpression`")]
+        [not_lowered(source, "[1]?.[0]", "an optional chain")]
     );
     // An assignment's target is lowered before its value, so a refused
     // target is the one error, whatever the value holds (`=` and `%=`).
-    for assignment in ["x = 2 as number;", "x %= 2 as number;"] {
+    for assignment in ["x = [2]?.[0];", "x %= [2]?.[0];"] {
         let source = format!(
-            "function main(): number {{\n  let x: number = 1 as number;\n  {assignment}\n  return x;\n}}\n"
+            "function main(): number {{\n  let x: number = [1]?.[0];\n  {assignment}\n  return x;\n}}\n"
         );
         assert_eq!(
             refused(&source),
-            [not_lowered(&source, "1 as number", "an `AsExpression`")],
+            [not_lowered(&source, "[1]?.[0]", "an optional chain")],
             "{assignment}"
         );
     }
@@ -1163,11 +1162,11 @@ fn a_refused_destructuring_is_the_one_error_of_its_names_reads() {
     // without a new error: a pattern whose initializer is refused, and
     // one whose element is (a method read as a value, kept: INT-054,
     // D-382), whose other names are refused with it.
-    let source = "function main(): number {\n  const [a, b] = [1 as number, 2];\n  const { length, at: { length: arity } } = \"abc\";\n  const c = a + length;\n  return a + b + arity;\n}\n";
+    let source = "function main(): number {\n  const [a, b] = [[1]?.[0], 2];\n  const { length, at: { length: arity } } = \"abc\";\n  const c = a + length;\n  return a + b + arity;\n}\n";
     assert_eq!(
         refused(source),
         [
-            not_lowered(source, "1 as number", "an `AsExpression`"),
+            not_lowered(source, "[1]?.[0]", "an optional chain"),
             Diagnostic {
                 notes: vec![(
                     not_lowered(source, "at: { length: arity }", "").span,
@@ -1182,24 +1181,24 @@ fn a_refused_destructuring_is_the_one_error_of_its_names_reads() {
         ]
     );
     // At the top level too.
-    let source = "const [x] = [1 as number];\nfunction main(): number {\n  return x;\n}\n";
+    let source = "const [x] = [[1]?.[0]];\nfunction main(): number {\n  return x;\n}\n";
     assert_eq!(
         refused(source),
-        [not_lowered(source, "1 as number", "an `AsExpression`")]
+        [not_lowered(source, "[1]?.[0]", "an optional chain")]
     );
 }
 
 #[test]
 fn a_call_or_copy_of_a_refused_declaration_is_no_new_error() {
-    let source = "function g(k: number, { [k as number]: n, ...r }: { a: number; [n: number]: number }): number {\n  return 1;\n}\nfunction main(): number {\n  return g(0, { a: 1 });\n}\n";
+    let source = "function g(k: number, { [[k]?.[0]]: n, ...r }: { a: number; [n: number]: number }): number {\n  return 1;\n}\nfunction main(): number {\n  return g(0, { a: 1 });\n}\n";
     assert_eq!(
         refused(source),
-        [not_lowered(source, "k as number", "an `AsExpression`")]
+        [not_lowered(source, "[k]?.[0]", "an optional chain")]
     );
-    let source = "const a = [1] as number[];\nconst b = a;\nfunction main(): number {\n  const c = a;\n  return 1;\n}\n";
+    let source = "const a = [[1]]?.[0];\nconst b = a;\nfunction main(): number {\n  const c = a;\n  return 1;\n}\n";
     assert_eq!(
         refused(source),
-        [not_lowered(source, "[1] as number[]", "an `AsExpression`")]
+        [not_lowered(source, "[[1]]?.[0]", "an optional chain")]
     );
 }
 
@@ -1259,7 +1258,7 @@ fn a_refusal_in_one_branch_hides_none_in_another() {
     for source in [
         "function main(n: number): number {\n  if (n > 1) {\n    var x = 1;\n  } else {\n    var y = 2;\n  }\n  return 0;\n}\n",
         "function main(n: number): number {\n  if (n > 1) {\n    var x = 1;\n  } else if (n > 0) {\n    var y = 2;\n  }\n  return 0;\n}\n",
-        "function main(n: number): number {\n  while (n === (\"a\" as string).length) {\n    var y = 2;\n  }\n  return 0;\n}\n",
+        "function main(n: number): number {\n  while (n === ([\"a\"]?.[0]).length) {\n    var y = 2;\n  }\n  return 0;\n}\n",
     ] {
         assert_eq!(refused(source).len(), 2, "{source}");
     }

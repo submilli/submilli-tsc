@@ -736,8 +736,10 @@ fn a_generic_value_at_a_union_of_function_types_is_instantiated_at_the_member_it
 fn a_cast_of_a_generic_value_to_a_function_type_is_its_instance() {
     // `id as (x: number) => number` and `<(x: string) => string>id` are
     // the instance (INT-048, upstream's front end's form); a cast to a
-    // function type the instance is not of, or to anything else, is
-    // refused for its kind (INT-023).
+    // function type the instance is not of, or to anything else, is the
+    // generic value used as a type it does not convert to (row
+    // `generic-value-conversions`); a cast of any other value lowers
+    // (INT-023, `lowering_casts.rs`).
     let typed_ast = lowered(&format!(
         "{ID}function main(): number {{\n  const f = id as (x: number) => number;\n  const g = <(x: string) => string>id;\n  const h = (id as (x: number) => number)(3);\n  const s = id as <U>(x: U) => U;\n  return f(1) + g(\"ab\").length + h + s(4);\n}}\n"
     ));
@@ -752,18 +754,23 @@ fn a_cast_of_a_generic_value_to_a_function_type_is_its_instance() {
     for (statement, construct) in [
         (
             "const f = id as (x: number) => string;",
-            "an `AsExpression`",
+            "a value of the type `<T>(x: T) => T` used as `(x: number) => string`",
         ),
-        ("const f = id as unknown;", "an `AsExpression`"),
+        (
+            "const f = id as unknown;",
+            "a value of the type `<T>(x: T) => T` used as `unknown`",
+        ),
         (
             "const f = id as ((x: string) => number) | ((x: boolean) => number);",
-            "an `AsExpression`",
+            "a value of the type `<T>(x: T) => T` used as `((x: string) => number) | ((x: boolean) => number)`",
         ),
-        ("const f = (1 as number);", "an `AsExpression`"),
     ] {
         let source = format!("{ID}function main(): number {{\n  {statement}\n  return 0;\n}}\n");
         assert_eq!(messages(&source), [not_lowered(construct)], "{statement}");
     }
+    let source =
+        format!("{ID}function main(): number {{\n  const f = (1 as number);\n  return 0;\n}}\n");
+    assert_eq!(messages(&source), Vec::<String>::new());
 }
 
 #[test]

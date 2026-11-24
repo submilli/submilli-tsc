@@ -870,7 +870,14 @@ impl Lowerer<'_, '_> {
     /// elements of the type `unknown` (see the module documentation).
     pub(super) fn lower_array_literal(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
-        let ty = self.recorded_type(node)?;
+        // A literal in a constant context (`[1, 2] as const`) is of a
+        // read-only type (`checkArrayLiteral`), which only forbids its
+        // writes: the literal is a new array of the type's mutable form,
+        // which its place views as read-only (INT-023).
+        let ty = match self.recorded_type(node)? {
+            Type::Readonly(mutable) => *mutable,
+            ty => ty,
+        };
         let written = node.elements(ast);
         let mut elements = Vec::with_capacity(written.len());
         let mut refused = false;

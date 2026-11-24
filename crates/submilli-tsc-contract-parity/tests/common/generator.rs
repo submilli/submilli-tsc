@@ -940,6 +940,15 @@ impl Script {
             if atom.local && self.rng.chance(15) {
                 return format!("{}!", atom.text);
             }
+            // INT-023's: a cast of the name to its declared type (a proven
+            // cast of a narrowed read, or the read itself) and a
+            // `satisfies` of it, which change no value.
+            if self.rng.chance(6) {
+                return format!("({} as {})", atom.text, atom.ty.text);
+            }
+            if self.rng.chance(3) {
+                return format!("({} satisfies {})", atom.text, atom.ty.text);
+            }
             if self.profile.structures && self.rng.chance(40) {
                 return self.through_structure(atom.text);
             }

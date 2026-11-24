@@ -425,7 +425,7 @@ impl Lowerer<'_, '_> {
         if element.node.kind(ast) != SyntaxKind::BindingElement
             && super::assignments::target_form(ast, element.target) == TargetForm::Member
         {
-            let target = super::expressions::skip_parentheses(ast, element.target);
+            let target = super::assignments::written_reference(ast, element.target);
             // (An assignment pattern's statements are locals'.)
             let Declared::Locals { statements, .. } = into else {
                 return Err(self.refuse_kind(target));
@@ -1466,7 +1466,7 @@ impl Lowerer<'_, '_> {
         match super::assignments::target_form(ast, target) {
             TargetForm::Name => Ok(Vec::new()),
             TargetForm::Member => {
-                let target = super::expressions::skip_parentheses(ast, target);
+                let target = super::assignments::written_reference(ast, target);
                 let mut operands = vec![target.expression(ast)];
                 if target.kind(ast) == SyntaxKind::ElementAccessExpression {
                     operands.push(target.argument_expression(ast));

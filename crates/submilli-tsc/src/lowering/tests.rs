@@ -11599,3 +11599,119 @@ fn the_switches_are_valid_and_each_defect_found() {
         "a local is used outside its scope"
     );
 }
+
+#[test]
+fn a_written_cast_is_of_its_type_and_checks_nothing_or_its_type() {
+    // A cast a script wrote (`casts`, INT-023; the lowering lists it in
+    // `Externals::casts`): of the cast's type, its check none or that
+    // type, and of another type than its value's (a cast to the value's
+    // own type is the value). The same node unlisted is no form the
+    // lowering makes there.
+    let numbers = Type::union(vec![Type::Number, Type::String]);
+    let cases = [
+        (
+            "a proven cast",
+            Type::Number,
+            numbers.clone(),
+            None,
+            numbers.clone(),
+            "valid",
+        ),
+        (
+            "a checked cast",
+            Type::String,
+            Type::Number,
+            Some(Type::Number),
+            Type::Number,
+            "valid",
+        ),
+        (
+            "of another type than its target",
+            Type::Number,
+            numbers,
+            None,
+            Type::Number,
+            "a written cast that is not of its type",
+        ),
+        (
+            "checking another type",
+            Type::String,
+            Type::Number,
+            Some(Type::String),
+            Type::Number,
+            "a written cast that is not of its type",
+        ),
+        (
+            "to its value's own type",
+            Type::Number,
+            Type::Number,
+            None,
+            Type::Number,
+            "a written cast that is not of its type",
+        ),
+    ];
+    for (case, value_ty, target_ty, check, ty, expected) in cases {
+        let mut cast = None;
+        let typed_ast = tree(|t| {
+            let value = match value_ty {
+                Type::String => string(t),
+                _ => number(t),
+            };
+            let id = expr(
+                t,
+                TypedExprKind::Cast {
+                    value,
+                    target_ty: target_ty.clone(),
+                    check: check.clone().map(Box::new),
+                },
+                ty.clone(),
+            );
+            cast = Some(id);
+            vec![stmt(t, TypedStmtKind::Expr(id))]
+        });
+        let mut externals = Externals::default();
+        externals.casts.extend(cast);
+        assert_eq!(defect_with(&typed_ast, &externals), expected, "{case}");
+        // Unlisted, the cast is no form the lowering makes in a statement.
+        assert_eq!(
+            defect(&typed_ast),
+            "a cast that is no receiver's view",
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn a_chain_of_identity_casts_and_satisfies_fits_the_documented_stack() {
+    // A `satisfies` and a cast to its operand's own type are no node of the
+    // tree, so the typed height does not bound a chain of them: the walk
+    // steps through them in a loop (`lower_expression`, INT-023 round 2),
+    // and a chain as long as the binder takes (4,000 of `as number`,
+    // `<number>` and `satisfies number`) lowers on the documented 16 MiB
+    // stack, which a recursion of a level each overflowed.
+    for (step, wrapped) in [
+        (" as number", false),
+        (" satisfies number", false),
+        ("<number>", true),
+    ] {
+        let mut value = "7".to_string();
+        for _ in 0..4_000 {
+            value = if wrapped {
+                format!("{step}{value}")
+            } else {
+                format!("{value}{step}")
+            };
+        }
+        let source = format!("function main(): number {{\n  return {value};\n}}\n");
+        let outcome = std::thread::Builder::new()
+            .stack_size(16 << 20)
+            .spawn(move || {
+                let (lowered, _) = lowered_with_externals(&source, &[]);
+                lowered.map(|lowered| lowered.is_ok())
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(outcome, Ok(true), "{step}");
+    }
+}

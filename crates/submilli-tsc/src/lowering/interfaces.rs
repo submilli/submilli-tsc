@@ -33,8 +33,8 @@ use submilli_front_end::compiler_limits::{MAX_TYPE_DEPTH, MAX_TYPE_NODES};
 use submilli_front_end::type_size::{TypeTooLarge, for_each_child, map_children, measure};
 use submilli_front_end::typed_ast::{InterfaceCarrier, InterfaceNarrowingTest};
 use submilli_front_end::{
-    Dispatch, GenericParameters, IndexSignature, MethodSig, ObjectField, Param, Type, TypeKind,
-    TypeSymbol, mangle, split_index_signatures,
+    Dispatch, GenericParameters, IndexSignature, MangledName, MethodSig, ObjectField, Param, Type,
+    TypeKind, TypeSymbol, mangle, split_index_signatures,
 };
 
 use super::declared::TypeEntry;
@@ -147,6 +147,13 @@ pub(super) struct InterfaceTests<'l> {
     /// interface's declaration.
     fits: FxHashMap<TypeEntry<'l>, [Fit; 8]>,
     families: Families<'l>,
+    /// The instances of interfaces the host represents, with the carriers
+    /// their interfaces name (I-110), read once, at the first test that
+    /// asks ([`Lowerer::host_instances`]).
+    hosts: Option<Rc<[HostInstance<'l>]>>,
+    /// The interfaces of the global scope the host represents, read once
+    /// ([`Lowerer::host_declarations`]).
+    host_declarations: Option<Rc<[&'l TypeSymbol]>>,
     /// How many tests were built.
     built: usize,
     /// How many questions the relation was asked.
@@ -164,6 +171,15 @@ impl InterfaceTests<'_> {
     pub(super) fn related(&self) -> usize {
         self.related
     }
+}
+
+/// An instance the program lowered of an interface the host represents
+/// (a `RegExp`, a `Temporal` value, a file's `Stat`, …): its declaration,
+/// the checker's type, and the carriers its interface names.
+struct HostInstance<'l> {
+    entry: &'l TypeSymbol,
+    instance: TypeId,
+    carriers: BTreeSet<InterfaceCarrier>,
 }
 
 /// The instance of an interface whose carriers are asked for: its
@@ -508,10 +524,26 @@ impl<'l> Lowerer<'l, '_> {
         let TypeKind::Interface { dispatch, .. } = &entry.kind else {
             return Ok(BTreeSet::new());
         };
-        let mut carriers = direct_interface_carriers(package, &entry.name, *dispatch);
+        let carriers = direct_interface_carriers(package, &entry.name, *dispatch);
         let Some(instance) = instance else {
             return Ok(carriers);
         };
+        let mut carriers = self.family_carriers(entry, args, instance, seeds, carriers)?;
+        self.host_carriers(entry, instance, &mut carriers);
+        Ok(carriers)
+    }
+
+    /// The carriers of the families (the primitives, the arrays, the sets
+    /// and the maps) that satisfy the instance `instance` of `entry`,
+    /// added to `carriers`.
+    fn family_carriers(
+        &mut self,
+        entry: &'l TypeSymbol,
+        args: &[Type],
+        instance: TypeId,
+        seeds: Vec<TypeId>,
+        mut carriers: BTreeSet<InterfaceCarrier>,
+    ) -> Result<BTreeSet<InterfaceCarrier>, TypeLimit> {
         let Some(fits) = self.carrier_fits(entry) else {
             return Ok(carriers);
         };
@@ -555,6 +587,224 @@ impl<'l> Lowerer<'l, '_> {
         self.array_and_set_carriers(&asked, &mut candidates, &mut carriers)?;
         self.map_carriers(&asked, &mut candidates, &mut carriers)?;
         Ok(carriers)
+    }
+
+    /// Whether the reference `reference` to an interface names a type
+    /// parameter in its type arguments and a value of a carrier family (a
+    /// primitive, an array, a set, a map) could be one of its instances by
+    /// the two declarations' member names: its test is then the
+    /// interface's generic form (I-116), whose carriers are the ones its
+    /// name gives, so a string or an array that satisfies the instance
+    /// fails it.
+    pub(super) fn is_carried_by_instantiation(&mut self, reference: &Type) -> bool {
+        let Type::InterfaceRef { mangled, .. } = reference else {
+            return false;
+        };
+        if !names_type_parameter(reference) {
+            return false;
+        }
+        let Some((entry, _)) = self.library.type_by_mangled(mangled) else {
+            return false;
+        };
+        if !matches!(entry.kind, TypeKind::Interface { .. }) {
+            return false;
+        }
+        // (A prelude that lacks a family's interface leaves the fit
+        // unknown: possibly carried.)
+        if self
+            .carrier_fits(entry)
+            .is_none_or(|fits| fits.iter().any(|fit| *fit != Fit::None))
+        {
+            return true;
+        }
+        // A host value whose interface has every member the instance
+        // requires may be one (I-110's carriers, which the generic form
+        // lacks): asked of the declarations of the scope, so that what a
+        // cast lowered before decides nothing.
+        let required = required_members(entry);
+        let hosts = self.host_declarations();
+        hosts.iter().any(|host| {
+            !std::ptr::eq(*host, entry) && required.iter().all(|name| self.has_member(host, name))
+        })
+    }
+
+    /// The interfaces of the global scope that the host represents
+    /// (`direct_interface_carriers`), in the scope's order, read once.
+    fn host_declarations(&mut self) -> Rc<[&'l TypeSymbol]> {
+        if let Some(hosts) = &self.interfaces.host_declarations {
+            return Rc::clone(hosts);
+        }
+        let hosts: Rc<[&'l TypeSymbol]> = self
+            .library
+            .types()
+            .filter(|(entry, package)| match &entry.kind {
+                TypeKind::Interface { dispatch, .. } => {
+                    !direct_interface_carriers(package, &entry.name, *dispatch).is_empty()
+                }
+                _ => false,
+            })
+            .map(|(entry, _)| entry)
+            .collect();
+        self.interfaces.host_declarations = Some(Rc::clone(&hosts));
+        hosts
+    }
+
+    /// Whether the interface `entry`, one of its bases (a match array's
+    /// `Array`) or the prelude's `Object` has the member `name`. The
+    /// bases are read once each, along a work list.
+    fn has_member(&mut self, entry: &'l TypeSymbol, name: &str) -> bool {
+        if self.is_object_member(name) {
+            return true;
+        }
+        let mut pending = vec![entry];
+        let mut seen: BTreeSet<MangledName> = BTreeSet::new();
+        while let Some(next) = pending.pop() {
+            let TypeKind::Interface {
+                methods,
+                properties,
+                extends,
+                ..
+            } = &next.kind
+            else {
+                continue;
+            };
+            if methods.contains_key(name) || properties.contains_key(name) {
+                return true;
+            }
+            for base in extends {
+                if let Type::InterfaceRef { mangled, .. } = base.peel()
+                    && seen.insert(mangled.clone())
+                    && let Some((base_entry, _)) = self.library.type_by_mangled(mangled)
+                {
+                    pending.push(base_entry);
+                }
+            }
+        }
+        false
+    }
+
+    /// Whether the interface `mangled` is one the host represents whose
+    /// values the back end's test admits as any object (`TextEncoder`,
+    /// `TextDecoder`: their carrier is `ObjectShape`, which the test of
+    /// an interface passes for every object).
+    pub(super) fn is_tested_as_any_object(&mut self, mangled: &MangledName) -> bool {
+        let Some((entry, package)) = self.library.type_by_mangled(mangled) else {
+            return false;
+        };
+        let TypeKind::Interface { dispatch, .. } = &entry.kind else {
+            return false;
+        };
+        *dispatch != Dispatch::VTable
+            && direct_interface_carriers(package, &entry.name, *dispatch)
+                .contains(&InterfaceCarrier::ObjectShape)
+    }
+
+    /// The host values of other interfaces that satisfy the instance
+    /// `instance` of `entry` (I-110): each instance of an interface the
+    /// host represents that the program lowered a type of
+    /// ([`Self::host_instances`]), which has every member `entry` requires
+    /// and which TypeScript's assignability relates to `instance`, adds
+    /// the carriers its own interface names (`interface Printable {
+    /// toString(): string }` holds a `RegExp`).
+    fn host_carriers(
+        &mut self,
+        entry: &'l TypeSymbol,
+        instance: TypeId,
+        carriers: &mut BTreeSet<InterfaceCarrier>,
+    ) {
+        let required = required_members(entry);
+        let hosts = self.host_instances();
+        // A match array is an array: where the arrays' carriers admit it,
+        // its own carrier adds nothing.
+        let arrays = carriers.iter().any(|carrier| {
+            matches!(
+                carrier,
+                InterfaceCarrier::Array(_) | InterfaceCarrier::ArrayAny
+            )
+        });
+        for host in hosts.iter() {
+            let own: BTreeSet<InterfaceCarrier> = host
+                .carriers
+                .iter()
+                .filter(|carrier| {
+                    !(arrays
+                        && matches!(
+                            carrier,
+                            InterfaceCarrier::RegExpMatchArray | InterfaceCarrier::RegExpMatch
+                        ))
+                })
+                .cloned()
+                .collect();
+            // The interface itself is its own carriers', and a host
+            // already among them adds nothing.
+            if std::ptr::eq(host.entry, entry) || own.is_subset(carriers) {
+                continue;
+            }
+            // A member `entry` requires and the host's interface lacks
+            // rules it out (`Object`'s members every value has).
+            if !required
+                .iter()
+                .all(|name| self.has_member(host.entry, name))
+            {
+                continue;
+            }
+            if self.is_related(host.instance, instance) {
+                carriers.extend(own);
+            }
+        }
+    }
+
+    /// The instances of interfaces the host represents
+    /// (`direct_interface_carriers`) that the program lowered a type of, in
+    /// the order of their types, read once: a host value exists only where
+    /// an expression of its interface's type (or of a type holding it)
+    /// made it, and every expression is lowered before the tests are
+    /// built. (The back end's test of a match array's carrier reads the
+    /// tested interface's `groups`, which another interface may lack:
+    /// upstream note I-307.)
+    fn host_instances(&mut self) -> Rc<[HostInstance<'l>]> {
+        if let Some(hosts) = &self.interfaces.hosts {
+            return Rc::clone(hosts);
+        }
+        let references: Vec<(MangledName, TypeId)> = self
+            .interfaces
+            .instances
+            .iter()
+            .filter_map(|(reference, instance)| match reference {
+                Type::InterfaceRef { mangled, .. } => Some((mangled.clone(), *instance)),
+                _ => None,
+            })
+            .collect();
+        let mut hosts = Vec::new();
+        for (mangled, instance) in references {
+            let Some((entry, package)) = self.library.type_by_mangled(&mangled) else {
+                continue;
+            };
+            let TypeKind::Interface { dispatch, .. } = &entry.kind else {
+                continue;
+            };
+            let carriers = direct_interface_carriers(package, &entry.name, *dispatch);
+            if !carriers.is_empty() {
+                hosts.push(HostInstance {
+                    entry,
+                    instance,
+                    carriers,
+                });
+            }
+        }
+        let hosts: Rc<[HostInstance<'l>]> = hosts.into();
+        self.interfaces.hosts = Some(Rc::clone(&hosts));
+        hosts
+    }
+
+    /// Whether `name` is a member of the prelude's `Object`, which every
+    /// value has.
+    fn is_object_member(&self, name: &str) -> bool {
+        matches!(
+            self.library.prelude_type("Object").map(|entry| &entry.kind),
+            Some(TypeKind::Interface { methods, properties, .. })
+                if methods.contains_key(name) || properties.contains_key(name)
+        )
     }
 
     /// The arrays and sets that satisfy the instance (upstream's
@@ -1378,6 +1628,30 @@ fn optional_parameter_count(params: &[Param]) -> usize {
         .skip_while(|param| param.rest)
         .take_while(|param| param.is_omittable())
         .count()
+}
+
+/// The members the interface `entry` requires: its methods and
+/// properties that are not optional.
+fn required_members(entry: &TypeSymbol) -> Vec<&str> {
+    let TypeKind::Interface {
+        methods,
+        properties,
+        ..
+    } = &entry.kind
+    else {
+        return Vec::new();
+    };
+    methods
+        .iter()
+        .filter(|(_, sig)| !sig.optional)
+        .map(|(name, _)| name.as_str())
+        .chain(
+            properties
+                .iter()
+                .filter(|(_, property)| !property.optional)
+                .map(|(name, _)| name.as_str()),
+        )
+        .collect()
 }
 
 /// The carriers upstream names by an interface's own name

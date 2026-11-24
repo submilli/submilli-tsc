@@ -26,7 +26,7 @@
 //! its removal makes a hole). Until PRF-001 each is refused as "the
 //! `delete` of `<x>`", with a note of why and of the repairs (a key of no
 //! one literal type has its own). A `delete` in an optional chain
-//! (`delete o?.p`) is INT-023's, with every optional chain.
+//! (`delete o?.p`) is INT-062's, with every optional chain.
 
 use submilli_front_end::typed_ast::TypedExprKind;
 use submilli_front_end::{Ident, Type};

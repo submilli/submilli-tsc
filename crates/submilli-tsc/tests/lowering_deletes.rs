@@ -4,7 +4,7 @@
 //! it is, of the type `boolean`, where the property the checker resolved is
 //! declared optional; anything else TypeScript accepts is refused until
 //! PRF-001 rejects it (row `delete`), and a `delete` in an optional chain
-//! is INT-023's. The parity crate runs such trees through upstream's back
+//! is INT-062's. The parity crate runs such trees through upstream's back
 //! end (`submilli-tsc-contract-parity/tests/lowering/389_*.ts` and on);
 //! these tests hold the tree's form.
 
