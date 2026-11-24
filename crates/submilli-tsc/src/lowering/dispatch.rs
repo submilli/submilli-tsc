@@ -36,7 +36,7 @@
 //! pin traps where the value is a built-in); a method that objects call
 //! through two interfaces, which `typeof` does not tell apart, is refused
 //! as "the member … of a union of types" until the contract has a
-//! run-time test of a value's interface (INT-024, D-248), as is a member
+//! run-time test of a value's interface (INT-065, D-248), as is a member
 //! no value reads in a way the lowering knows.
 
 use submilli_front_end::typed_ast::{
@@ -717,10 +717,10 @@ impl<'l> Lowerer<'l, '_> {
             // A property of a value that holds its properties by name (an
             // object type's, the script's interface's), read as the plain
             // read reads it (`reads_by_name`); a type parameter's values
-            // are its bound's. A function's or a class instance's member
-            // is no field: a function's `length` is `Function`'s getter
-            // (INT-053, D-355), its other members the pin's TS2339; a
-            // class instance's is INT-024's.
+            // are its bound's. A function's member is no field: a
+            // function's `length` is `Function`'s getter (INT-053, D-355),
+            // its other members the pin's TS2339; a class instance's
+            // property is (`classes`).
             (None, _) if tag == Tag::Object => {
                 let holder = if self
                     .checker
@@ -737,6 +737,20 @@ impl<'l> Lowerer<'l, '_> {
                 }
                 match self.lower_type(holder) {
                     Ok(Some(lowered)) if self.holds_field(&lowered, name) => Some(Reading::Field),
+                    // A class's instance holds its properties by name, an
+                    // accessor's too, which the back end reads through its
+                    // getter (`classes`); a method is no field.
+                    Ok(Some(lowered))
+                        if used != Use::Call && self.class_declares_property(&lowered, name) =>
+                    {
+                        // Of the value's class, which the validator reads.
+                        if let Type::ClassRef { mangled, .. } = lowered.peel() {
+                            self.externals
+                                .class_fields
+                                .insert((mangled.clone(), name.to_string()));
+                        }
+                        Some(Reading::Field)
+                    }
                     // A field of a generic intersection that its base
                     // constraint declares and the intersection does not
                     // (`a` of a `T & { extra?: number }`, `T extends { a:
@@ -1385,8 +1399,8 @@ impl<'l> Lowerer<'l, '_> {
     /// does not change (`v.toString!()` of a `string | number`, INT-042).
     pub(super) fn groups_call_methods(&mut self, callee: Node) -> bool {
         let ast = self.ast;
-        // (A private name is a class's, whose body is refused, INT-024: no
-        // group reads one.)
+        // (A private name is a class's, refused at its declaration, INT-065:
+        // no group reads one.)
         let name = crate::sources::text_of(self.member_name(callee).text(ast));
         let Some(groups) = self.member_groups(callee.expression(ast), &name, Use::Call) else {
             return false;

@@ -1299,7 +1299,10 @@ fn a_refused_nested_function_is_one_error_and_its_reads_none() {
         FILE,
     );
     let found: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
-    assert_eq!(found, [not_lowered("a `ClassDeclaration`")]);
+    assert_eq!(
+        found,
+        [not_lowered("the class `L` declared below the top level")]
+    );
     assert_eq!(
         shapes(&typed_ast, "main"),
         ["let inner = empty", "inner = body", "return"]
@@ -1372,7 +1375,7 @@ fn a_closure_in_a_program_with_errors_adds_no_error_of_the_lowerings() {
         [
             "Argument of type '3' is not assignable to parameter of type '\"\"'.".to_string(),
             not_lowered("a `GetAccessor`"),
-            not_lowered("a `ClassDeclaration`"),
+            not_lowered("the class `L` declared below the top level"),
         ]
     );
     let found = messages(
@@ -1387,7 +1390,7 @@ fn a_closure_in_a_program_with_errors_adds_no_error_of_the_lowerings() {
         // (A generic nested function lowers since INT-038: no refusal of its
         // own; INT-049 retired the search's.)
         [
-            not_lowered("a `ClassDeclaration`"),
+            not_lowered("the class `L` declared below the top level"),
             not_lowered("an `AsteriskToken`"),
         ]
     );
@@ -1767,7 +1770,7 @@ fn what_a_refused_statement_kept_of_its_closures_is_discarded() {
     ] {
         let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
         let found: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
-        assert_eq!(found, [not_lowered("a `ClassExpression`")], "{source}");
+        assert_eq!(found, [not_lowered("a class expression")], "{source}");
         assert!(typed_ast.closure_this.is_empty(), "{source}");
         assert!(typed_ast.closure_names.is_empty(), "{source}");
         assert!(typed_ast.nested_function_names.is_empty(), "{source}");
@@ -1807,7 +1810,10 @@ fn a_nested_function_an_error_covers_is_searched_header_and_body() {
     );
     assert_eq!(found.len(), 2, "{found:#?}");
     assert!(found[0].contains("Missing"), "{found:#?}");
-    assert_eq!(found[1], not_lowered("a `ClassDeclaration`"));
+    assert_eq!(
+        found[1],
+        not_lowered("the class `C` declared below the top level")
+    );
 }
 
 #[test]

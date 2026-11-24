@@ -783,7 +783,9 @@ impl<'l> Lowerer<'l, '_> {
     /// or an element's receiver and key held, then the write of the
     /// binding as `=` writes it (`member_writes`), a block.
     fn write_loop_binding(&mut self, target: Node, binding: &LoopBinding) -> Step<StmtId> {
-        if target_form(self.ast, target) == TargetForm::Member {
+        // (A static field of a class named through the class is written as
+        // its global, a name's: `write_form`.)
+        if self.write_form(target) == TargetForm::Member {
             return self.write_loop_member(target, binding);
         }
         let (assigned, ident) = self.assignment_target(target)?;

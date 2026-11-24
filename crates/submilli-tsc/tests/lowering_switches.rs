@@ -722,7 +722,7 @@ fn each_refused_part_of_a_switch_is_its_own_error() {
             ),
             (
                 "class L2 {}".to_string(),
-                not_lowered("a `ClassDeclaration`")
+                not_lowered("the class `L2` declared below the top level")
             ),
         ]
     );

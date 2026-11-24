@@ -59,9 +59,9 @@ use submilli_front_end::narrowing::{
     BindingId, LiteralValue, PathElem, ReferencePath, cast_info_for,
 };
 use submilli_front_end::typed_ast::{
-    ClosureBody, Intrinsic, PostfixTarget, TypedArrayElement, TypedExprKind, TypedInterfaceMember,
-    TypedObjectFieldOrigin, TypedObjectFieldSource, TypedObjectMember, TypedParam, TypedStmtKind,
-    TypedTypeDecl, TypeofTagKind,
+    ClosureBody, Intrinsic, PostfixTarget, TypedArrayElement, TypedClassAccessor, TypedClassDecl,
+    TypedExprKind, TypedInterfaceMember, TypedObjectFieldOrigin, TypedObjectFieldSource,
+    TypedObjectMember, TypedParam, TypedStmtKind, TypedTypeDecl, TypeofTagKind,
 };
 use submilli_front_end::types::{EnumValue, LiteralF64};
 use submilli_front_end::{
@@ -130,6 +130,13 @@ pub(super) struct Externals {
     /// interface of the global scope, which the back end writes through
     /// its setter.
     pub(super) written: BTreeSet<(Type, String)>,
+    /// The properties of the global scope's classes' instances read by
+    /// name (`classes`, INT-024), by the class that declares each and its
+    /// name: a field read of an instance of the class or of a class that
+    /// extends it.
+    pub(super) class_fields: BTreeSet<(MangledName, String)>,
+    /// The global scope's classes an `instanceof` names (`classes`).
+    pub(super) classes: BTreeSet<MangledName>,
     /// The members of the global scope's enums read, by the enum's
     /// mangled name and the member's name, with their values.
     pub(super) enum_members: BTreeMap<(MangledName, String), EnumValue>,
@@ -264,6 +271,28 @@ pub(super) fn validate(
             .map(|function| (&function.mangled_name, function.params.as_slice()))
             .collect(),
         result_type: None,
+        this_class: None,
+        class_properties: typed_ast
+            .types
+            .iter()
+            .filter_map(|declaration| match declaration {
+                TypedTypeDecl::Class(class) => Some((
+                    &class.mangled_name,
+                    class
+                        .fields
+                        .iter()
+                        .map(|field| field.name.name.as_str())
+                        .chain(
+                            class
+                                .accessors
+                                .iter()
+                                .map(|accessor| accessor.name().name.as_str()),
+                        )
+                        .collect(),
+                )),
+                _ => None,
+            })
+            .collect(),
         generic_rest,
         externals,
         shapes: typed_ast.shapes.iter().collect(),
@@ -360,6 +389,11 @@ pub(super) fn validate(
         validator.in_function = false;
         validator.type_parameters.clear();
         validator.in_scope_types.clear();
+    }
+    for declaration in &typed_ast.types {
+        if let TypedTypeDecl::Class(class) = declaration {
+            validator.class_declaration(class)?;
+        }
     }
     declares_what_it_names(typed_ast)?;
     // The exhaustive discriminants are those of the `switch`es that have
@@ -923,6 +957,13 @@ struct Validator<'t> {
     function_params: BTreeMap<&'t MangledName, &'t [TypedParam]>,
     /// The result's type of the function or closure whose body is walked.
     result_type: Option<&'t Type>,
+    /// The instance type of the class whose member's body or field
+    /// initializer the walk is in (`classes`, INT-024): the type of its
+    /// `this`.
+    this_class: Option<Type>,
+    /// Each class the tree declares, by its mangled name, with the names
+    /// of its instance's properties (fields and accessors).
+    class_properties: BTreeMap<&'t MangledName, BTreeSet<&'t str>>,
     /// The rest parameters' slots of every function of the tree that has
     /// one: a generic call of it packs its declared elements.
     generic_rest: BTreeMap<&'t MangledName, &'t Type>,
@@ -1279,10 +1320,18 @@ impl<'t> Validator<'t> {
                     .map_err(arena)?
                     .ty
                     .clone();
-                if !self
-                    .externals
-                    .written
-                    .contains(&(receiver_ty, name.name.clone()))
+                // A property of a class of the tree is one the class
+                // declares (`classes`); any other receiver's is admitted
+                // by name where the lowering wrote it so.
+                let of_tree_class = matches!(
+                    receiver_ty.peel(),
+                    Type::ClassRef { mangled, .. } if self.class_properties.contains_key(mangled)
+                );
+                if of_tree_class
+                    || !self
+                        .externals
+                        .written
+                        .contains(&(receiver_ty, name.name.clone()))
                 {
                     self.field_of(*receiver, &name.name)?;
                 }
@@ -2413,6 +2462,32 @@ impl<'t> Validator<'t> {
                 if place != Place::NarrowedRead {
                     return Err(invalid("a narrowed binding's read outside its narrowing"));
                 }
+            }
+            // `this` of a class's member, of the class's type (`classes`).
+            TypedExprKind::This => {
+                if self.this_class.as_ref() != Some(&expression.ty) {
+                    return Err(invalid(
+                        "a `this` outside a class's member or not of the class's type",
+                    ));
+                }
+            }
+            // `x instanceof C` of a class of the tree or of the global
+            // scope, a `boolean` (`classes`).
+            TypedExprKind::InstanceOf { value, class } => {
+                if expression.ty != Type::Boolean {
+                    return Err(invalid("an `instanceof` that is not of the type `boolean`"));
+                }
+                let Type::ClassRef { mangled, .. } = class else {
+                    return Err(invalid("an `instanceof` of no class"));
+                };
+                if !self.class_properties.contains_key(mangled)
+                    && !self.externals.classes.contains(mangled)
+                {
+                    return Err(invalid(
+                        "an `instanceof` of a class neither of the tree nor read",
+                    ));
+                }
+                self.expression(*value, Some(id))?;
             }
             _ => {
                 return Err(invalid(
@@ -3678,6 +3753,107 @@ impl<'t> Validator<'t> {
         self.statement(block, None)
     }
 
+    /// The class `class` the tree declares (`classes`, INT-024): its
+    /// fields' types and initializers, its constructor's, methods' and
+    /// accessors' signatures and bodies, each a function's body to the
+    /// walk, whose `this` is the class's instance.
+    fn class_declaration(&mut self, class: &'t TypedClassDecl) -> Result<(), CompilerFailure> {
+        const VOID: &Type = &Type::Void;
+        if !class.generics.names.is_empty() || class.extends.is_some() {
+            return Err(invalid("a class of a form the lowering does not produce"));
+        }
+        let instance = Type::class_ref(
+            submilli_front_end::Package(self.typed_ast.package_name.clone()),
+            class.name.name.clone(),
+            class.mangled_name.clone(),
+            Vec::new(),
+        );
+        self.this_class = Some(instance);
+        for field in &class.fields {
+            self.shaped(&field.ty, "a declaration's type has no shape")?;
+            self.type_parameters_in_scope(&field.ty)?;
+            if let Some(initializer) = field.initializer {
+                if field.auto_assigned {
+                    return Err(invalid("a parameter property has an initializer"));
+                }
+                self.scopes.clear();
+                self.in_scope.clear();
+                self.ahead.clear();
+                self.scopes.push(Vec::new());
+                self.expression(initializer, None)?;
+            }
+        }
+        if let Some(constructor) = &class.constructor {
+            self.member_body(&constructor.params, VOID, constructor.body)?;
+        }
+        for method in &class.methods {
+            if !method.generics.names.is_empty() {
+                return Err(invalid(
+                    "a class method of a form the lowering does not produce",
+                ));
+            }
+            self.member_body(&method.params, &method.return_type, method.body)?;
+        }
+        for accessor in &class.accessors {
+            match accessor {
+                TypedClassAccessor::Getter { ret_ty, body, .. } => {
+                    self.member_body(&[], ret_ty, *body)?;
+                }
+                TypedClassAccessor::Setter { param, body, .. } => {
+                    self.member_body(std::slice::from_ref(param), VOID, *body)?;
+                }
+            }
+        }
+        self.this_class = None;
+        Ok(())
+    }
+
+    /// The body `body` of a class's member of the parameters `params` and
+    /// the result `result`, as a function's body is walked.
+    fn member_body(
+        &mut self,
+        params: &'t [TypedParam],
+        result: &'t Type,
+        body: StmtId,
+    ) -> Result<(), CompilerFailure> {
+        for ty in params
+            .iter()
+            .map(|param| &param.ty)
+            .chain(std::iter::once(result))
+        {
+            self.shaped(ty, "a declaration's type has no shape")?;
+            self.type_parameters_in_scope(ty)?;
+        }
+        parameters(params)?;
+        self.scopes.clear();
+        self.in_scope.clear();
+        self.ahead.clear();
+        self.scopes.push(Vec::new());
+        for param in params {
+            self.declare(&param.name.name)?;
+        }
+        let block = self.typed_ast.try_stmt(body).map_err(arena)?;
+        if !matches!(block.kind, TypedStmtKind::Block(_)) {
+            return Err(invalid("a class member's body is no block"));
+        }
+        if params.iter().any(initializes_in_prologue)
+            && !self
+                .typed_ast
+                .parameter_default_prologues
+                .contains_key(&body)
+        {
+            return Err(invalid(
+                "a defaulted or a pattern's parameter's member runs no prologue",
+            ));
+        }
+        self.in_function = true;
+        self.body_of = Some(params);
+        self.result_type = Some(result);
+        self.statement(body, None)?;
+        self.in_function = false;
+        Ok(())
+    }
+
     fn global(&self, mangled: &MangledName) -> Result<(), CompilerFailure> {
         if self.globals.contains(mangled) || self.externals.values.contains(mangled) {
             Ok(())
@@ -4427,6 +4603,22 @@ impl<'t> Validator<'t> {
             Type::Function { .. } => Err(invalid(
                 "a field read names no property of its receiver's type",
             )),
+            // A class's instance: a property of the class of the tree, or
+            // one of the global scope's class read (`classes`).
+            Type::ClassRef { mangled, .. } => {
+                let declared = match self.class_properties.get(mangled) {
+                    Some(properties) => properties.contains(name),
+                    None => self
+                        .externals
+                        .class_fields
+                        .contains(&(mangled.clone(), name.to_string())),
+                };
+                if declared {
+                    Ok(())
+                } else {
+                    Err(invalid("a field read names no property of its receiver's class"))
+                }
+            }
             _ => self.field(name),
         }
     }

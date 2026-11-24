@@ -1208,7 +1208,7 @@ impl<'l> Lowerer<'l, '_> {
     /// The STC0025 error of a read of `name` in a pattern of `held` that
     /// a value reads in no way the lowering knows (as its plain read is
     /// refused: objects that read it as a method and as a field, a
-    /// required brand, INT-024, PRF-005).
+    /// required brand, INT-065, PRF-005).
     fn refuse_unread(&mut self, at: Node, held: &Held, name: &str) -> super::script::Stop {
         let text = self.type_text(held.checked);
         self.refuse(

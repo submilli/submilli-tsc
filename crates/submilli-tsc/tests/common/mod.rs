@@ -102,7 +102,13 @@ pub fn placeholders(typed_ast: &TypedAst) -> Vec<submilli_front_end::Span> {
         .map(|id| id.0)
         .collect();
     statements.extend(typed_ast.functions.iter().map(|function| function.body.0));
-    let mut expressions: Vec<u32> = Vec::new();
+    // A class's bodies and its fields' initializers (INT-024).
+    statements.extend(typed_ast.class_body_roots().iter().map(|body| body.0));
+    let mut expressions: Vec<u32> = typed_ast
+        .class_field_initializers()
+        .iter()
+        .map(|initializer| initializer.0)
+        .collect();
     let mut seen_statements = std::collections::BTreeSet::new();
     let mut seen_expressions = std::collections::BTreeSet::new();
     let mut found = Vec::new();

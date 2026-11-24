@@ -348,6 +348,13 @@ impl Lowerer<'_, '_> {
             ident: name.clone(),
             boxed: false,
         };
+        // A read of the narrowed type already (a value of the global scope
+        // or a class's static, a global of its own type, read where the
+        // record's declared type is a chain's, `Math?.["PI"]`,
+        // `C?.["s"]`): the held value is read as it is.
+        if held_ty == narrowed {
+            return Ok((name, held_ty.clone(), value, local, held_ty));
+        }
         let (narrowed_kind, ty) =
             self.wrap_narrowed(node, local, held_ty.clone(), narrowed, path)?;
         Ok((name, held_ty, value, narrowed_kind, ty))
@@ -355,8 +362,8 @@ impl Lowerer<'_, '_> {
 
     /// The path of the reference the expression `node` reads, as
     /// TypeScript matches references (`isMatchingReference`): a binding
-    /// (a variable of the script, a value of the global scope; `this` is a
-    /// class's, INT-024, and O-60 rejects any other, `receivers`),
+    /// (a variable of the script, a value of the global scope; `this` of a
+    /// class's member, `classes`, and O-60 rejects any other, `receivers`),
     /// through parentheses and `!`, then each property (`.p`, or a key
     /// that is a literal or an entity name of one literal type, by the
     /// property's name: a number's name is its `Index`; one of no literal
@@ -374,6 +381,8 @@ impl Lowerer<'_, '_> {
                     node = node.expression(ast);
                 }
                 SyntaxKind::Identifier => break self.binding_id(node)?,
+                // A class member's `this` (`classes`).
+                SyntaxKind::ThisKeyword if self.class_context.is_some() => break BindingId::This,
                 // A value of a package's namespace (`kit.broad`) is a
                 // binding of its own, as its read is (`members`).
                 SyntaxKind::PropertyAccessExpression

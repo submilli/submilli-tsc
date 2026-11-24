@@ -21,7 +21,7 @@ docs/decisions.md headlines.
 Sources: the pin's Go source and baselines in {{REFS_DIR}}/typescript; the
 runtime's spec ~/git/submilli/spec.md and upstream's source
 ~/git/submilli-public (at the contract pin: `CONTRACT_PIN` in
-`scripts/fetch-references.sh`, 15a099b1 since INT-045, D-341; read it with
+`scripts/fetch-references.sh`, e8c43808 since INT-024, D-413; read it with
 `git show <pin>:<path>`; the contract is its crate `submilli-front-end`,
 which cargo checks out under `~/.cargo/git/checkouts/`). An installed `submilli`
 CLI may be older than that commit; prefer the source.

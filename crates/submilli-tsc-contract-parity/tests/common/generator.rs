@@ -30,7 +30,9 @@
 //! method, computed or not, called where it is written; since INT-052, a
 //! function, a static method and an intrinsic of the global scope read as
 //! values, and a method read off a value under `typeof` (profile
-//! `callees`).
+//! `callees`); since INT-024, the parameters held in a class's instance
+//! (its parameter properties) and tested, read and written by their paths
+//! (profile `classes`).
 //!
 //! What it stays away from, as no cause of §7 and no defect to find here:
 //! a value node and the back end print differently (no fractions, no
@@ -379,10 +381,14 @@ struct Profile {
     /// one spread among them, and calls of a rest parameter's helpers
     /// whose arguments are spread into the rest and before it.
     spreads: bool,
+    /// INT-024's classes: with `members`, the parameters held in a class's
+    /// instance (its parameter properties) instead of an object literal,
+    /// tested and read by their paths through the instance.
+    classes: bool,
 }
 
 /// The profiles by name, the share of scripts each takes (in percent).
-pub const PROFILES: [(&str, usize); 19] = [
+pub const PROFILES: [(&str, usize); 20] = [
     ("plain", 5),
     ("operators", 5),
     ("writes", 5),
@@ -395,8 +401,9 @@ pub const PROFILES: [(&str, usize); 19] = [
     ("spreads", 5),
     ("recipe", 5),
     ("holds", 5),
-    ("structures", 10),
+    ("structures", 5),
     ("members", 5),
+    ("classes", 5),
     ("parameters", 5),
     ("generics", 5),
     ("callees", 5),
@@ -424,6 +431,7 @@ impl Profile {
             deletes: false,
             forward: false,
             spreads: false,
+            classes: false,
         };
         Some(match name {
             "generics" => Profile {
@@ -509,6 +517,13 @@ impl Profile {
                 coalescing: true,
                 ..none
             },
+            "classes" => Profile {
+                members: true,
+                writes: true,
+                coalescing: true,
+                classes: true,
+                ..none
+            },
             "mixed" => Profile {
                 opaque: true,
                 boxed: true,
@@ -527,6 +542,7 @@ impl Profile {
                 deletes: true,
                 forward: true,
                 spreads: true,
+                classes: true,
             },
             _ => return None,
         })
@@ -681,6 +697,21 @@ impl Script {
         if self.profile.spreads {
             out.push_str(SPREAD_HELPERS);
         }
+        // The class that holds the parameters (profile `classes`): its
+        // parameter properties of their types (no type parameter, which a
+        // class of INT-024 holds none of).
+        let held_by_class = self.profile.members && self.profile.classes && !generic;
+        if held_by_class {
+            let properties: Vec<String> = parameters
+                .iter()
+                .map(|name| format!("public {}: {}", name.text, name.ty.text))
+                .collect();
+            let _ = writeln!(
+                out,
+                "class H {{\n  constructor({}) {{}}\n}}",
+                properties.join(", ")
+            );
+        }
         for (index, global) in self.globals.clone().iter().enumerate() {
             let initial = self.value_of(global.ty);
             let assigned = self.value_of(global.ty);
@@ -719,7 +750,11 @@ impl Script {
             signature.join(", ")
         );
         if self.profile.members {
-            let _ = writeln!(out, "  const h = {{ a: a, b: b, c: c }};");
+            if held_by_class {
+                let _ = writeln!(out, "  const h = new H(a, b, c);");
+            } else {
+                let _ = writeln!(out, "  const h = {{ a: a, b: b, c: c }};");
+            }
             for (path, parameter) in MEMBER_PATHS.iter().zip(parameters) {
                 self.names.push(Name {
                     text: path,

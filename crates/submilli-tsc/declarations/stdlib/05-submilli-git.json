@@ -273,6 +273,30 @@
                   "default": null,
                   "optional": false,
                   "rest": false
+                },
+                {
+                  "name": "options",
+                  "ty": {
+                    "Union": [
+                      "Undefined",
+                      {
+                        "Object": {
+                          "fields": {
+                            "allowEmpty": {
+                              "ty": "Boolean",
+                              "optional": true,
+                              "readonly": false,
+                              "method": false
+                            }
+                          },
+                          "index": null
+                        }
+                      }
+                    ]
+                  },
+                  "default": "Undefined",
+                  "optional": true,
+                  "rest": false
                 }
               ],
               "ret": "String",
@@ -281,39 +305,39 @@
                 "span": {
                   "file": 4294967276,
                   "start": 0,
-                  "end": 165
+                  "end": 202
                 },
-                "summary": "Commit staged changes with Blueprint identity and return the commit ID. Empty commits are refused.",
+                "summary": "Commit staged changes with Blueprint identity and return the commit ID. With no staged changes it is refused unless allowEmpty is true.",
                 "params": [],
                 "returns": null,
                 "capabilities": [
                   {
                     "tag_span": {
                       "file": 4294967276,
-                      "start": 106,
-                      "end": 117
+                      "start": 143,
+                      "end": 154
                     },
                     "capability": "git.commit",
                     "capability_span": {
                       "file": 4294967276,
-                      "start": 118,
-                      "end": 128
+                      "start": 155,
+                      "end": 165
                     },
                     "bindings": [
                       {
                         "field": "path",
                         "field_span": {
                           "file": 4294967276,
-                          "start": 131,
-                          "end": 135
+                          "start": 168,
+                          "end": 172
                         },
                         "kind": {
                           "Type": {
                             "name": "string",
                             "span": {
                               "file": 4294967276,
-                              "start": 137,
-                              "end": 143
+                              "start": 174,
+                              "end": 180
                             }
                           }
                         }
@@ -322,16 +346,16 @@
                         "field": "branch",
                         "field_span": {
                           "file": 4294967276,
-                          "start": 145,
-                          "end": 151
+                          "start": 182,
+                          "end": 188
                         },
                         "kind": {
                           "Type": {
                             "name": "string",
                             "span": {
                               "file": 4294967276,
-                              "start": 153,
-                              "end": 159
+                              "start": 190,
+                              "end": 196
                             }
                           }
                         }

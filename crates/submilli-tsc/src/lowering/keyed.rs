@@ -22,7 +22,7 @@
 //!   then the key), each branch reading its view of the receiver by the
 //!   key as its group reads. Objects that read elements in two ways
 //!   (`number[] | Uint8Array`, which `typeof` does not tell apart) wait
-//!   for a run-time test of a value's interface (INT-024, I-067). A group
+//!   for a run-time test of a value's interface (INT-065, I-067). A group
 //!   that holds an intersection reads them through its view as the part
 //!   that reads them ([`indexed_view`], INT-033).
 //! - **A key whose values may name a member** as well as an element of a
@@ -432,7 +432,7 @@ impl<'l> Lowerer<'l, '_> {
     /// reads names through an index signature (`x["01"]` of a `number[] &
     /// { [k: string]: number }` may be the object part's property, which
     /// no index is; a key of literals is `lower_member_or_element`'s, any
-    /// other INT-024's, I-185).
+    /// other INT-065's, I-185).
     fn refuse_named_by_other_part(&mut self, node: Node, part: TypeId) -> Step<()> {
         let ast = self.ast;
         let key = super::expressions::skip_parentheses(ast, node.argument_expression(ast));
@@ -770,7 +770,7 @@ impl<'l> Lowerer<'l, '_> {
     /// reads the member by its name): a read by such a key of literals is
     /// `lower_member_or_element`'s, taken before (I-167); a write is
     /// INT-034's (I-181, D-273), and a key of no literals beside an index
-    /// signature INT-024's (I-185).
+    /// signature INT-065's (I-185).
     pub(super) fn refuse_member_key(&mut self, key: Node) -> Step<()> {
         let written = super::expressions::skip_parentheses(self.ast, key);
         // A number (a branded one too, `number & { __brand?: "idx" }`,
@@ -1529,7 +1529,7 @@ impl<'l> Lowerer<'l, '_> {
     /// The refusal of the element access `node` of a value of a union of
     /// types whose values read no element the lowering knows, or whose
     /// objects read them in two ways that `typeof` does not tell apart,
-    /// which the contract has no test of (INT-024's run-time test of a
+    /// which the contract has no test of (INT-065's run-time test of a
     /// value's interface, I-067, I-168).
     fn refuse_union_element(&mut self, node: Node) -> Stop {
         let construct = format!(

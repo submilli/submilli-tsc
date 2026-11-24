@@ -102,7 +102,8 @@ impl Form {
 }
 
 /// The form of `parameter`, where it is a parameter the lowering takes: a
-/// name or a pattern (INT-057), with no modifier, and no `this`.
+/// name or a pattern (INT-057), with no modifier but a constructor's
+/// parameter property's (INT-024, `classes`), and no `this`.
 pub(super) fn parameter_form(ast: &Ast, parameter: Node) -> Option<Form> {
     let name = parameter.name(ast);
     let named = match name.kind(ast) {
@@ -110,8 +111,14 @@ pub(super) fn parameter_form(ast: &Ast, parameter: Node) -> Option<Form> {
         _ => super::patterns::is_pattern(ast, name),
     };
     // A defence: a parameter property is the pin's error outside a
-    // constructor (TS2369).
-    let lowerable = named && parameter.modifiers(ast).nodes(ast).is_empty();
+    // constructor (TS2369). A decorator is row `decorators`' (PRF-001).
+    let modifiers = parameter.modifiers(ast).nodes(ast);
+    let property = name.kind(ast) == SyntaxKind::Identifier
+        && parameter.parent(ast).kind(ast) == SyntaxKind::Constructor
+        && modifiers
+            .iter()
+            .all(|modifier| modifier.kind(ast) != SyntaxKind::Decorator);
+    let lowerable = named && (modifiers.is_empty() || property);
     if !lowerable {
         return None;
     }
@@ -202,7 +209,7 @@ impl Lowerer<'_, '_> {
             return Err(self.refuse_kind(parameter));
         }
         // (A pattern's parameter has a symbol of its own, `__<index>`.)
-        let symbol = self.checker.get_symbol_of_declaration(parameter);
+        let symbol = self.parameter_symbol(parameter);
         let declared_id = self.checker.get_type_of_symbol(symbol);
         let name_node = parameter.name(ast);
         let pattern = super::patterns::is_pattern(ast, name_node).then_some(name_node);
@@ -255,6 +262,36 @@ impl Lowerer<'_, '_> {
             initialized,
             form,
         })
+    }
+
+    /// The symbol the body's references to `parameter` resolve to: its
+    /// declaration's, but for a constructor's parameter property, whose
+    /// declaration's symbol is the property (TypeScript's binder declares
+    /// it twice), the parameter of the constructor's locals (the checker's
+    /// `getSymbolsOfParameterPropertyDeclaration`, INT-024).
+    fn parameter_symbol(&mut self, parameter: Node) -> SymbolId {
+        let ast = self.ast;
+        let symbol = self.checker.get_symbol_of_declaration(parameter);
+        let name = parameter.name(ast);
+        let constructor = parameter.parent(ast);
+        if constructor.kind(ast) != SyntaxKind::Constructor
+            || name.kind(ast) != SyntaxKind::Identifier
+            || !parameter
+                .modifier_flags(ast)
+                .intersects(crate::prelude::ModifierFlags::PARAMETER_PROPERTY_MODIFIER)
+        {
+            return symbol;
+        }
+        // (The identifier's own text, interned by the parser: looked up.)
+        let Some(key) = ast.names.find(name.text(ast)) else {
+            return symbol;
+        };
+        let local = self.checker.get_symbol(
+            constructor.locals(ast),
+            &key,
+            crate::prelude::SymbolFlags::VALUE,
+        );
+        if local.is_some() { local } else { symbol }
     }
 
     /// Binds `params` as locals of the current scope, each at its slot's

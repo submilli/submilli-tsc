@@ -200,7 +200,7 @@ fn an_element_of_a_union_is_read_as_its_values_read_one() {
     }
     // Objects that read elements in two ways, which `typeof` does not
     // tell apart, wait for a run-time test of a value's interface
-    // (INT-024, I-067).
+    // (INT-065, I-067).
     for source in [
         "function f(x: number[] | Uint8Array): void { x[0] = 1; }\nfunction main(): number { return 0; }",
         "function f(x: number[] | Uint8Array): number { return x[0]; }\nfunction main(): number { return 0; }",

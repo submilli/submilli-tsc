@@ -234,6 +234,11 @@ impl<'l> Lowerer<'l, '_> {
                 return Err(self.refuse_member(node, "the reference to"));
             }
         }
+        // A member of a class, of the script or of the global scope
+        // (`classes`, INT-024).
+        if let Some(class_member) = self.class_member_at(node, left, member)? {
+            return self.lower_class_member_read(node, class_member);
+        }
         let found = match self.member_of_one_interface(left, member) {
             Ok(found) => found,
             // Decided by the value (`dispatch`).

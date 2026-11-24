@@ -58,6 +58,7 @@ pub(super) enum DeclarationKind {
     Interface,
     Alias,
     Enum,
+    Class,
 }
 
 /// How far a declaration got.
@@ -101,6 +102,8 @@ enum Form {
         /// run (`EarlyReaders`).
         position: Option<usize>,
     },
+    /// A class of the top level (`classes`, INT-024).
+    Class,
 }
 
 /// A type the script declares.
@@ -166,9 +169,8 @@ impl ScriptType {
             TypeKind::Interface { generics, .. } | TypeKind::Alias { generics, .. } => {
                 generics.names.as_slice()
             }
-            TypeKind::NumberEnum { .. } | TypeKind::StringEnum { .. } | TypeKind::Class { .. } => {
-                &[]
-            }
+            TypeKind::Class { generics, .. } => generics.names.as_slice(),
+            TypeKind::NumberEnum { .. } | TypeKind::StringEnum { .. } => &[],
         };
         self.lifted
             .iter()
@@ -185,6 +187,7 @@ impl ScriptType {
             Form::Interface => DeclarationKind::Interface,
             Form::Alias { .. } => DeclarationKind::Alias,
             Form::Enum { .. } => DeclarationKind::Enum,
+            Form::Class => DeclarationKind::Class,
         }
     }
 
@@ -204,7 +207,7 @@ impl ScriptType {
     pub(super) fn parameters_named(&self) -> Option<&[bool]> {
         match &self.form {
             Form::Alias { used, .. } => Some(used),
-            Form::Interface | Form::Enum { .. } => None,
+            Form::Interface | Form::Enum { .. } | Form::Class => None,
         }
     }
 
@@ -213,8 +216,13 @@ impl ScriptType {
     fn top_level_position(&self) -> Option<usize> {
         match &self.form {
             Form::Enum { position, .. } => *position,
-            Form::Interface | Form::Alias { .. } => None,
+            Form::Interface | Form::Alias { .. } | Form::Class => None,
         }
+    }
+
+    /// The name it declares.
+    pub(super) fn name(&self) -> &str {
+        &self.name
     }
 }
 
@@ -284,11 +292,14 @@ impl ScriptTypes {
             let kind = match declaration.kind(ast) {
                 SyntaxKind::InterfaceDeclaration => DeclarationKind::Interface,
                 SyntaxKind::TypeAliasDeclaration => DeclarationKind::Alias,
+                SyntaxKind::ClassDeclaration => DeclarationKind::Class,
                 _ => DeclarationKind::Enum,
             };
             let name_node = declaration.name(ast);
-            // A defence: the parser names each of these declarations.
-            if name_node.kind(ast) != SyntaxKind::Identifier {
+            // The parser names each of these declarations but a class (`export
+            // default class {}`, a package's, INT-007): one of no name is
+            // refused when the walk meets it.
+            if name_node.is_nil() || name_node.kind(ast) != SyntaxKind::Identifier {
                 continue;
             }
             let name = text_of(name_node.text(ast));
@@ -297,7 +308,7 @@ impl ScriptTypes {
                 continue;
             }
             let lifted = match (block, kind) {
-                (None, _) | (_, DeclarationKind::Enum) => Vec::new(),
+                (None, _) | (_, DeclarationKind::Enum | DeclarationKind::Class) => Vec::new(),
                 (Some(_), DeclarationKind::Interface) => {
                     checker.get_outer_type_parameters_of_class_or_interface(symbol)
                 }
@@ -386,10 +397,11 @@ impl ScriptTypes {
                     })
                     .flatten(),
                 },
+                DeclarationKind::Class => Form::Class,
             };
             let enum_values = match &form {
                 Form::Enum { values, .. } => Some(values),
-                Form::Interface | Form::Alias { .. } => None,
+                Form::Interface | Form::Alias { .. } | Form::Class => None,
             };
             let stub_kind = match (kind, enum_values) {
                 (DeclarationKind::Interface, _) => TypeKind::Interface {
@@ -409,6 +421,7 @@ impl ScriptTypes {
                     ty: Type::Unknown,
                     doc: None,
                 },
+                (DeclarationKind::Class, _) => super::classes::class_stub(generics),
                 (DeclarationKind::Enum, Some(EnumValues::Strings(variants))) => {
                     TypeKind::StringEnum {
                         variants: variants.clone(),
@@ -612,6 +625,13 @@ impl ScriptTypes {
         &self.types
     }
 
+    /// The classes the script declares, in the order of the source.
+    pub(super) fn classes(&self) -> impl Iterator<Item = &ScriptType> {
+        self.types
+            .iter()
+            .filter(|script_type| script_type.kind() == DeclarationKind::Class)
+    }
+
     fn build_order(&self) -> &[Vec<usize>] {
         &self.build_order
     }
@@ -744,8 +764,9 @@ fn recursive_nodes(edges: &[Vec<usize>]) -> Vec<usize> {
 /// case, whose start upstream's `lower_local_types` keys an arm's types
 /// by), in the order of the source: its top level, the blocks of its
 /// functions, and those of the closures and the nested functions in them
-/// (INT-021). A class and a method are lowered by no issue yet, and the
-/// types they declare are refused with them.
+/// (INT-021), and a class of the top level with what its members hold
+/// (INT-024). A class elsewhere is lowered by no issue yet, and the types
+/// it declares are refused with it.
 fn type_declarations(ast: &Ast, root: Node) -> Vec<(Node, Option<Node>)> {
     let mut found = Vec::new();
     // A work list: a block nests as deep as the parser allows.
@@ -821,6 +842,30 @@ fn type_declarations(ast: &Ast, root: Node) -> Vec<(Node, Option<Node>)> {
                 // declares its types in the `switch`'s scope).
                 pending.push((node.expression(ast), scope));
             }
+            // A class of the top level (`classes`, INT-024), then what its
+            // members hold, in the order of the source: a member's
+            // parameters and body as a function's, a property's
+            // initializer.
+            SyntaxKind::ClassDeclaration if node.parent(ast) == root => {
+                found.push((node, scope));
+                for member in node.members(ast).iter().rev() {
+                    match member.kind(ast) {
+                        SyntaxKind::Constructor
+                        | SyntaxKind::MethodDeclaration
+                        | SyntaxKind::GetAccessor
+                        | SyntaxKind::SetAccessor => {
+                            push_block(&mut pending, member.body(ast));
+                            push_parameters(&mut pending, member, scope);
+                        }
+                        SyntaxKind::PropertyDeclaration => {
+                            if let Some(initializer) = present(member.initializer(ast)) {
+                                pending.push((initializer, scope));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
             // What declares types the lowering refuses with it, and what
             // holds no statement.
             SyntaxKind::ClassDeclaration
@@ -855,6 +900,7 @@ fn script_types_named(script: &ScriptTypes, entry: &TypeSymbol) -> Vec<usize> {
         roots.extend(generics.constraints.values());
     }
     let mut roots: Vec<&Type> = Vec::new();
+    let mut named = Vec::new();
     match &entry.kind {
         TypeKind::Interface {
             extends,
@@ -891,9 +937,46 @@ fn script_types_named(script: &ScriptTypes, entry: &TypeSymbol) -> Vec<usize> {
             push_generics(generics, &mut roots);
             roots.push(ty);
         }
-        TypeKind::NumberEnum { .. } | TypeKind::StringEnum { .. } | TypeKind::Class { .. } => {}
+        // A class's members' types (`classes`): one that names a refused
+        // declaration is refused after it.
+        TypeKind::Class {
+            generics,
+            fields,
+            methods,
+            accessors,
+            constructor,
+            statics,
+            static_fields,
+            implements,
+            ..
+        } => {
+            // The interfaces it implements, which its declaration names.
+            named.extend(
+                implements
+                    .iter()
+                    .filter_map(|mangled| script.index_of_mangled(mangled)),
+            );
+            push_generics(generics, &mut roots);
+            roots.extend(fields.values().map(|field| &field.ty));
+            roots.extend(static_fields.values().map(|field| &field.ty));
+            for method in methods.values().chain(statics.values()) {
+                push_generics(&method.generics, &mut roots);
+                roots.extend(method.params.iter().map(|param| &param.ty));
+                roots.push(&method.ret);
+                if let Some(predicate) = &method.predicate {
+                    roots.push(&predicate.asserted_type);
+                }
+            }
+            for accessor in accessors {
+                roots.push(match accessor {
+                    submilli_front_end::AccessorSig::Getter { ret_ty, .. } => ret_ty,
+                    submilli_front_end::AccessorSig::Setter { param, .. } => &param.ty,
+                });
+            }
+            roots.extend(constructor.iter().map(|param| &param.ty));
+        }
+        TypeKind::NumberEnum { .. } | TypeKind::StringEnum { .. } => {}
     }
-    let mut named = Vec::new();
     let mut pending = roots;
     while let Some(ty) = pending.pop() {
         if let Type::InterfaceRef { mangled, .. }
@@ -1011,7 +1094,22 @@ fn functions_run_early(
         ) {
             continue;
         }
-        let mut pending = vec![statement];
+        // A class runs its static fields' initializers where it is
+        // declared; its constructor, methods and accessors run where they
+        // are named, as a function does (INT-024).
+        let mut pending = if statement.kind(ast) == SyntaxKind::ClassDeclaration {
+            statement
+                .members(ast)
+                .iter()
+                .filter(|member| {
+                    member.kind(ast) == SyntaxKind::PropertyDeclaration
+                        && member.modifier_flags(ast).intersects(ModifierFlags::STATIC)
+                })
+                .filter_map(|member| present(member.initializer(ast)))
+                .collect()
+        } else {
+            vec![statement]
+        };
         while let Some(node) = pending.pop() {
             if crate::prelude::is_type_node(ast, node) {
                 continue;
@@ -1275,7 +1373,7 @@ impl Lowerer<'_, '_> {
                 }
                 script_type.state.set(State::Built);
                 if let Some(slot) = declarations.get_mut(index) {
-                    *slot = Some(declaration);
+                    *slot = declaration;
                 }
                 Ok(None)
             }
@@ -1363,12 +1461,18 @@ impl Lowerer<'_, '_> {
     }
 
     /// Refuses each built declaration that names a refused one, directly
-    /// or through other declarations, with no error of its own (the
-    /// refused one's is the root), so that which declarations stand does
-    /// not depend on their order in the source: a declaration names a
-    /// later one by its stub, before that one is decided. A work list over
-    /// the declarations that name each one.
+    /// or through other declarations, and each type that a member of a
+    /// refused class declares (in a method's body, a field's
+    /// initializer), with no error of its own (the refused one's is the
+    /// root): no type of the tree comes from a class that is none, and
+    /// which declarations stand does not depend on their order in the
+    /// source (a declaration names a later one by its stub, before that
+    /// one is decided). A work list over the declarations that name each
+    /// one and the types in each class's range: each declaration is
+    /// refused once, and each type looked up in one class's range, as the
+    /// classes of the top level do not overlap.
     fn spread_refusals(&mut self, script: &ScriptTypes) {
+        let ast = self.ast;
         let types = script.types();
         let mut named_by: Vec<Vec<usize>> = vec![Vec::new(); types.len()];
         for (index, script_type) in types.iter().enumerate() {
@@ -1381,6 +1485,18 @@ impl Lowerer<'_, '_> {
                 }
             }
         }
+        // The types that are no class, in the order of the source, by
+        // their start, to find those a class's range holds.
+        let mut by_start: Vec<(i32, i32, usize)> = types
+            .iter()
+            .enumerate()
+            .filter(|(_, script_type)| script_type.kind() != DeclarationKind::Class)
+            .map(|(index, script_type)| {
+                let declaration = script_type.declaration;
+                (declaration.pos(ast), declaration.end(ast), index)
+            })
+            .collect();
+        by_start.sort_unstable();
         let mut pending: Vec<usize> = types
             .iter()
             .enumerate()
@@ -1388,8 +1504,25 @@ impl Lowerer<'_, '_> {
             .map(|(index, _)| index)
             .collect();
         while let Some(refused) = pending.pop() {
-            for naming in named_by.get(refused).map_or(&[][..], Vec::as_slice) {
-                let Some(script_type) = types.get(*naming) else {
+            let mut refusing: Vec<usize> =
+                named_by.get(refused).map_or_else(Vec::new, Clone::clone);
+            if let Some(class) = types.get(refused)
+                && class.kind() == DeclarationKind::Class
+            {
+                let (start, end) = (class.declaration.pos(ast), class.declaration.end(ast));
+                let first = by_start.partition_point(|(pos, _, _)| *pos < start);
+                refusing.extend(
+                    by_start
+                        .get(first..)
+                        .unwrap_or_default()
+                        .iter()
+                        .take_while(|(pos, _, _)| *pos < end)
+                        .filter(|(_, type_end, _)| *type_end <= end)
+                        .map(|(_, _, index)| *index),
+                );
+            }
+            for naming in refusing {
+                let Some(script_type) = types.get(naming) else {
                     continue;
                 };
                 if script_type.is_refused() {
@@ -1398,7 +1531,7 @@ impl Lowerer<'_, '_> {
                 script_type.state.set(State::Refused);
                 self.refuse_symbol(script_type.symbol);
                 self.note_rooted_elsewhere();
-                pending.push(*naming);
+                pending.push(naming);
             }
         }
     }
@@ -1433,7 +1566,10 @@ impl Lowerer<'_, '_> {
     /// function's types, as `interface I<T> { j: J }` names `J`'s lifted
     /// `T`), so it is built with types of its own: the memos of lowered
     /// types and of synthesized aliases are set aside while it is.
-    fn build_type(&mut self, script_type: &ScriptType) -> Step<(TypeSymbol, TypedTypeDecl)> {
+    fn build_type(
+        &mut self,
+        script_type: &ScriptType,
+    ) -> Step<(TypeSymbol, Option<TypedTypeDecl>)> {
         let around = self.building.replace(script_type.symbol);
         let built = self.build_type_renaming(script_type);
         self.building = around;
@@ -1443,7 +1579,7 @@ impl Lowerer<'_, '_> {
     fn build_type_renaming(
         &mut self,
         script_type: &ScriptType,
-    ) -> Step<(TypeSymbol, TypedTypeDecl)> {
+    ) -> Step<(TypeSymbol, Option<TypedTypeDecl>)> {
         // A generic closure's type parameter is written by a name of its
         // own where the closure is (`generic_values`), and by the
         // declaration's in it.
@@ -1464,20 +1600,29 @@ impl Lowerer<'_, '_> {
         built
     }
 
+    /// A class's declaration holds its members' bodies, which the walk of
+    /// the script lowers after its top level (`classes`): its entry alone
+    /// is built here.
     fn build_type_in_order(
         &mut self,
         script_type: &ScriptType,
-    ) -> Step<(TypeSymbol, TypedTypeDecl)> {
+    ) -> Step<(TypeSymbol, Option<TypedTypeDecl>)> {
         let ast = self.ast;
         let declaration = script_type.declaration;
         self.refuse_documented(declaration)?;
         // `const enum` is an enum (O-66); `export` and `declare` are a
         // package's (INT-007) and an ambient declaration's.
+        // A class's decorator is refused as one (PRF-001), before its
+        // flags.
+        if script_type.kind() == DeclarationKind::Class {
+            self.refuse_decorators(declaration)?;
+        }
         let flags = declaration.modifier_flags(ast);
-        let allowed = if script_type.kind() == DeclarationKind::Enum {
-            ModifierFlags::CONST
-        } else {
-            ModifierFlags::NONE
+        // (`abstract` is refused by the class's build, INT-063's.)
+        let allowed = match script_type.kind() {
+            DeclarationKind::Enum => ModifierFlags::CONST,
+            DeclarationKind::Class => ModifierFlags::ABSTRACT,
+            DeclarationKind::Interface | DeclarationKind::Alias => ModifierFlags::NONE,
         };
         if !(flags & !allowed).is_empty() {
             return Err(self.refuse_syntax_kind(declaration));
@@ -1486,11 +1631,13 @@ impl Lowerer<'_, '_> {
             let construct = format!("the merged declarations of `{}`", script_type.name);
             return Err(self.refuse(declaration, &construct));
         }
-        match script_type.kind() {
+        let built = match script_type.kind() {
             DeclarationKind::Interface => self.build_interface(script_type),
             DeclarationKind::Alias => self.build_alias(script_type),
             DeclarationKind::Enum => self.build_enum(script_type),
-        }
+            DeclarationKind::Class => return Ok((self.build_class(script_type)?, None)),
+        };
+        built.map(|(entry, declaration)| (entry, Some(declaration)))
     }
 
     /// The name of `script_type` as its declaration's `Ident`: its key, at
@@ -1742,7 +1889,7 @@ impl Lowerer<'_, '_> {
     /// of the script or the global scope, with its type arguments in the
     /// interface's own type parameters), and the first clause, where its
     /// inherited members' failures are located. A class is no base the
-    /// contract holds yet (INT-024, D-220).
+    /// contract holds yet (INT-063, D-220).
     fn interface_bases(&mut self, script_type: &ScriptType) -> Step<(Vec<Type>, Option<Node>)> {
         let ast = self.ast;
         let mut extends = Vec::new();

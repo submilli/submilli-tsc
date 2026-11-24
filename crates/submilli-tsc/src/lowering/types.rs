@@ -13,8 +13,8 @@
 //! lacks:
 //!
 //! - a type the script declares (an `interface`, a `type`, an `enum`:
-//!   INT-016; a `class`: INT-024), which is refused at its declaration,
-//!   so a type that names it is no error of its own;
+//!   INT-016; a `class`: INT-024 to INT-064) that is refused at its
+//!   declaration, so a type that names it is no error of its own;
 //! - `any` (row `any-ban`), a symbol (row `symbols`), a generic closure,
 //!   a class's constructor value, a tuple's rest element (the Cargo
 //!   features of CD-008), an overload set, a function type with a `this`
@@ -62,8 +62,8 @@ pub(super) enum Outside {
     /// The lowering does not express it (STC0025, "the type `<T>`").
     Unexpressed,
     /// It names a type the script declares (an `interface`, a `type`, an
-    /// `enum`, a `class`), which INT-016 and INT-024 lower: the
-    /// declaration's statement is refused, and its error is the root.
+    /// `enum`, a `class`) whose declaration was refused, and its error is
+    /// the root.
     ScriptDeclaration,
     /// It names a type that no supplied package declares (I-048): the
     /// symbol is the placeholder the global scope declares for it.
@@ -536,6 +536,11 @@ impl Lowerer<'_, '_> {
                 .ok_or(NotLowered::Outside(Outside::Unexpressed));
         }
         if flags.intersects(TypeFlags::TYPE_PARAMETER) {
+            // The `this` type of a class of the script is the class: no
+            // class of the script has a subclass (`classes`, INT-024).
+            if let Some(class) = self.class_of_this_type(t) {
+                return self.lower_type_within(class, depth.saturating_add(1), walk);
+            }
             return self
                 .lower_type_parameter(t)
                 .ok_or(NotLowered::Outside(Outside::Unexpressed));
@@ -665,6 +670,26 @@ impl Lowerer<'_, '_> {
         (declaration.kind(ast) == SyntaxKind::TypeParameter
             && (of_script_function || of_script_type))
             .then(|| Type::TypeVar(crate::sources::text_of(declaration.name(ast).text(ast))))
+    }
+
+    /// The declared type of the class whose `this` type `t` is, where `t`
+    /// is the `this` type of a class of the script that was built.
+    fn class_of_this_type(&mut self, t: TypeId) -> Option<TypeId> {
+        let data = self.checker.ty(t);
+        let TypeData::TypeParameter(parameter) = &data.data else {
+            return None;
+        };
+        if !parameter.is_this_type {
+            return None;
+        }
+        let symbol = data.symbol;
+        let script_type = self.library.script()?.of_symbol(symbol)?;
+        if script_type.kind() != super::declarations::DeclarationKind::Class
+            || script_type.is_refused()
+        {
+            return None;
+        }
+        Some(self.checker.get_declared_type_of_symbol(symbol))
     }
 
     /// Whether `t` is a type parameter that a function of the script's top

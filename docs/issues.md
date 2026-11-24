@@ -593,7 +593,9 @@ fixes an entry removes it in the same change. IDs are never reused.
   conversation) that it is no divergence and that the current result stays,
   with no code change.
 - Owner: INT-024 (D-227; was INT-006) (class and interface metadata) and INT-005 (the enum),
-  both rows' acceptance now say so.
+  both rows' acceptance now say so. INT-024 lowers a script's class of the top
+  level (D-414); a class whose parent is of the global scope is INT-063's
+  (D-412).
 - INT-005 (2026-11-12, D-200): a value of an enum that no supplied
   package declares is one STC0025 error at its use, naming the checker's
   placeholder (`__submilli_unresolved_0_Level`); the compile fails with
@@ -603,7 +605,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   class whose parent no supplied package declares is upstream's internal
   failure where a value of it has its runtime test recorded
   (`a_class_whose_parent_no_package_declares_is_an_internal_failure`);
-  INT-024 owns the rest of the class and interface metadata.
+  INT-063 and INT-064 own the rest of the class metadata (D-412).
 
 ## I-056 — An encoded module path is printed in messages
 
@@ -673,8 +675,9 @@ fixes an entry removes it in the same change. IDs are never reused.
   a `ref.test` of its struct), so a function that is no class cannot be
   tested; the spec's `instanceof` names classes (§1.8, §2.2). A runtime
   gap, not a front-end difference.
-- Owner: INT-024 (D-227; was INT-006) (the lowering of `instanceof`): TypeScript's meaning
-  needs a shape the contract lacks, so INT-024 proposes the `TypedAst`
+- Owner: INT-065 (D-412; was INT-024, D-227, and INT-006) (the lowering of `instanceof` of
+  what is no class; INT-024 lowers `instanceof` of a class, D-414): TypeScript's meaning
+  needs a shape the contract lacks, so INT-065 proposes the `TypedAst`
   extension (a `Proposed` row of `docs/contract-divergences.md`), and the
   construct is `not-lowered` until it is approved and built; no checker
   rule (D-173, D-190).
@@ -1766,33 +1769,6 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Owner of the rest: EXT-001 (an enum's variable; D-227, D-280, D-359,
   D-367; was INT-006, then INT-022, then INT-055).
 
-## I-129 — Upstream note: an interface whose base is an alias of a function type fails in codegen
-
-- Program: `type Fn = (x: number) => number; interface FnOp extends Fn {}
-  function applyFn(f: FnOp, x: number): number { return f(x); }
-  function double(x: number): number { return x * 2; } function main():
-  number { return applyFn(double, 7); }` (found by the INT-017 review,
-  round 1, 2026-11-13, through upstream's back end at `b13b1727`). The
-  same without the call, and with `type P = { (x: number): number }` as
-  the base; an alias of an object type without a call signature as the
-  base compiles.
-- JavaScript (and tsc's emit): `main` gives `14`.
-- The back end: codegen fails, "type nesting exceeds the compiler limit
-  of 512 levels" (`CompilerFailure::Limit`, stage `Codegen`). Our tree is
-  upstream's own form of an alias base (`TypedInterfaceDecl.extends`
-  holds `Type::Alias` with its body) and the entry's inherited `@call`
-  (CD-005, D-220); upstream's own front end rejects the program ("interface
-  base must be an interface or structural object type").
-- Proposed fix (a runtime change): take a base of a function type or a
-  callable object type, whose call signature is the interface's `@call`,
-  without walking the base's type again.
-- Upstream issue: SUB-2287 (filed 2026-11-13).
-- Records: row `function-type-base` (§12); the tree-level test
-  `a_call_signature_inherited_from_an_alias_is_called_through_the_interfaces`
-  (`tests/lowering_declarations.rs`); the parity script
-  `tests/lowering/167_interface_base_function_alias.ts` stating `14`, in
-  the ledger (codegen's failure).
-
 ## I-130 — A lowered conditional type keeps no mark of distributivity
 
 - Repro: `type IsS<X> = X extends string ? 1 : 2;` applied at `U[K]`
@@ -2470,7 +2446,7 @@ INT-030.
   name tested and the member or the element read, on every route by index
   (parity 292); a key of a method lowers where the read is only tested since INT-052 (D-353), and is refused where its value is kept, for INT-054 (I-266); a write by such a
   key is I-181's (INT-034, D-273), a key of no literals beside an index signature
-  I-185's (INT-024).
+  I-185's (INT-065).
 
 ## I-168 — An element of a union whose objects read elements in two ways
 
@@ -2485,12 +2461,12 @@ INT-030.
   name (`indexes_by_name`), and `typeof`, its only run-time test of a
   value's type (D-248), gives `"object"` for both values. A test of the
   value's interface (`Array.isArray`, a type guard INT-036 lowers, or the
-  run-time test INT-024 proposes, I-067) tells them apart. The same
+  run-time test INT-065 proposes, I-067) tells them apart. The same
   refusal covers objects read by index beside objects read by name:
   `x[i]` and `x[0]` of a `string[] | { [k: number]: string }`, `x[i]` of
   a `[string] | { 0: string }`, the write `x[0] = 3` of a `[number] | {
   0: number }`.
-- Owner: INT-024 (D-262), with I-067's test of a value's interface. Pick
+- Owner: INT-065 (D-412; was INT-024, D-262), with I-067's test of a value's interface. Pick
   up there.
 
 ## I-169 — An element of a union whose member is an intersection with an array part
@@ -2688,7 +2664,7 @@ INT-030.
   `union-built-in-field`'s class at the pin); and `${string}` beside such a
   part names its methods too, read as the signature's `number`, a type the
   value does not have.
-- Owner: INT-024 (the members of a built-in's instance and the run-time
+- Owner: INT-065 (D-412; was INT-024) (the members of a built-in's instance and the run-time
   test of a value's interface), with a `Proposed` row for the method's
   type if its lowering reads one.
 
@@ -2711,7 +2687,7 @@ INT-030.
   lowers since INT-042's review round 3: the objects read the function the
   field holds two ways (through the constraint's view, and by name), which
   a call merges to by name, as a read does.
-- Owner: INT-024 (the run-time test of a value's interface, by which a
+- Owner: INT-065 (D-412; was INT-024) (the run-time test of a value's interface, by which a
   group's values are told apart and each viewed as its own), or a view of
   such a group the validator admits.
 
@@ -3119,7 +3095,7 @@ INT-030.
 - JavaScript (and tsc's emit): `main` gives `0` (every check passes).
 - The back end: codegen fails, "type nesting exceeds the compiler limit
   of 512 levels" (`CompilerFailure::Limit`, stage `Codegen`), as for a
-  base that is a function type (I-129). Our tree: `TypedInterfaceDecl.
+  base that is a function type did until `e8c43808` (SUB-2287). Our tree: `TypedInterfaceDecl.
   extends` holds the array type as written (`Type::Array(Number)`,
   `Type::Readonly(Array(String))`; CD-005, D-220: any base TypeScript
   accepts), `property_names` `length` and the interface's own, the index
@@ -3204,7 +3180,7 @@ INT-030.
   by a literal that names such a property has no route. No program of it
   runs at the pin: the back end fails on every such interface (SUB-2390,
   I-204).
-- Owner: INT-024 (the elements an interface's values read in two ways,
+- Owner: INT-065 (D-412; was INT-024) (the elements an interface's values read in two ways,
   with I-168); its plan row names it.
 
 ## I-209 — TypeScript's `FlatArray<A, -1>` is the array, not its element
@@ -4282,7 +4258,7 @@ INT-030.
   other owners) and "the member `super.x` of an object type": the contract
   has `SuperMethodCall` for a class's parent only, no form of an object
   literal's home object.
-- Owner: INT-024 (classes and `super`), which decides the form (a call of
+- Owner: INT-063 (D-412; was INT-024) (classes and `super`), which decides the form (a call of
   `Object.prototype`'s member through the receiver, or a contract
   proposal) and gives the refusal a phrase of its own until then.
 
@@ -4359,7 +4335,7 @@ INT-030.
   closure that reads `this` could be built; what no form expresses is
   running the built-in method on whatever receiver the call passes, which
   for a receiver of another interface (`Array.prototype.push` on an
-  array-like, `Map#get`'s receiver test) needs INT-024's run-time test of
+  array-like, `Map#get`'s receiver test) needs INT-065's run-time test of
   a value's interface or a new shape. (`String(this).charAt(…)` alone
   could be built.)
 - Owner: INT-054 (D-353, D-357): `Proposed` row CD-020 (a value of the
@@ -4388,7 +4364,7 @@ INT-030.
   for functions.
 - Ours: the call form as above (the base's too); the value read of such a
   member (`const l = c.log`) is refused, "the method `c.log` of a value
-  of the interface `Console` read as a value" (D-353, owner INT-024).
+  of the interface `Console` read as a value" (D-353, owner INT-065; was INT-024, D-412).
 - Upstream issue: SUB-2450 (filed 2026-11-23, the Submilli team's `interpreter` project).
   Records: row `static-interface-object` (§12). The parity script waits
   for the issue's id (D-219): `tests/lowering/<n>_static_interface_object.ts`
@@ -5215,7 +5191,7 @@ INT-030.
   object type's dictionary, and the value is an array, which reads
   elements by index (`keyed`'s two readings of objects, which `typeof`
   does not tell apart: I-168's class).
-- Owner: INT-024 (a run-time test of a value's interface, I-168).
+- Owner: INT-065 (D-412; was INT-024) (a run-time test of a value's interface, I-168).
 
 ## I-300 — A defaulted element of a match array whose group took no part throws
 
@@ -5423,7 +5399,7 @@ INT-030.
   behavior review, round 2): the chain's view is a `Narrowed` read since
   D-405, as the plain `x === undefined ? undefined : x.p` is, and runs
   (parity `566`).
-- Owner: INT-024 (the methods of classes and interfaces, and the run-time
+- Owner: INT-063 (D-412; was INT-024; a class's optional method is refused there, D-414) (the methods of classes and interfaces, and the run-time
   test of a value's interface): lower an optional method as an optional
   property of its function type where every route reads it so, or
   propose `optional` on `TypedInterfaceMember::Method` (a `Proposed`
@@ -5476,10 +5452,12 @@ INT-030.
 - Program (found by INT-062's behavior review, round 1, 2026-11-24): `o.m?.()`
   of an optional method or field function, held and called as a value
   (`CallClosure`), where JavaScript passes `o` as `this`.
-- Not observable today: no function the lowering builds reads `this` (O-60
-  refuses it outside a class, and classes wait for INT-024), and the
-  prelude declares no optional method.
-- Owner: INT-024: once a class method can be an object's optional method,
+- Not observable at INT-024: O-60 refuses `this` outside a class, and a
+  class's method held through an object type's optional method and called
+  (`o.m?.()` of a `{ m?(): number }` given an instance whose `m` reads
+  `this`) runs as JavaScript (probed 2026-11-24); a class's own optional
+  method is refused (INT-063), and the prelude declares no optional method.
+- Owner: INT-063 (D-412; was INT-024): once a class's own optional method lowers,
   the held call passes the receiver (a `MethodCall` on the held receiver,
   or the closure's receiver), as `o.m()` does.
 
@@ -5522,3 +5500,103 @@ INT-030.
   same in a chain, `x?.a` of `Exclude<T, null> | undefined`.
 - Owner: INT-047 (generic values: a member through a conditional type's
   constraint).
+
+## I-317 — Upstream note: `JSON.stringify` of a class's instance writes its accessors
+
+- Program (found by INT-024's behavior review, round 1, 2026-11-24,
+  through upstream's back end at `e8c43808`): `class P { n = 1; get dbl():
+  number { return this.n * 2; } } function main(): number {
+  console.log(JSON.stringify(new P())); return 0; }`.
+- JavaScript: `{"n":1}`: `JSON.stringify` writes an object's own
+  enumerable properties, and an accessor of a class is its prototype's.
+- The back end: `{"dbl":2,"n":1}`. `Object.keys`, a spread, `for…in` and
+  `Object.values` leave the accessor out, as JavaScript does.
+- Our tree: upstream's own form of a class with an accessor (the
+  property in the entry's `fields`, its `AccessorSig` beside it; the
+  `TypedClassDecl`'s `accessors`), as upstream's `infer/classes.rs`
+  writes it.
+- Proposed fix (a runtime change): let `JSON.stringify`'s walk of a
+  class's instance skip the accessors' names, as its key enumeration
+  does.
+- Upstream issue: to file. Records: row `json-stringify-class-getter`
+  (§12); the parity script waits for the issue's id (D-219).
+
+## I-318 — Upstream note: a `private` field is hidden from `in` and `JSON.stringify`
+
+- Program (found by INT-024's behavior review, round 2, 2026-11-24,
+  through upstream's back end at `e8c43808`; reproduced by the
+  implementer): `class P { private secret: number = 1; pub: number = 2; }
+  function main(): string { return String("secret" in new P()) +
+  JSON.stringify(new P()); }`, and the parameter property's form
+  `class P { constructor(private secret: number) {} }`.
+- JavaScript: `true{"secret":1,"pub":2}`: TypeScript's `private` is a
+  check of the compiler alone, and the field is an own enumerable
+  property of the instance.
+- The back end: `false{"pub":2}` (`false{}` of the parameter property).
+  `Object.keys`, a spread, `for…in` and `Object.hasOwn` see the field;
+  `protected` is not affected.
+- Our tree: upstream's own form of a `private` member
+  (`Visibility::Private` on the `TypedClassField`), which the runtime
+  reads as hidden where `in` and `JSON.stringify` walk an object.
+- Proposed fix (a runtime change): let `in` and `JSON.stringify` see a
+  `private` field as an own property, as the key enumeration does;
+  `Visibility` stays the compiler's check (a `#private` name, which
+  JavaScript does hide, is INT-065's).
+- Upstream issue: to file. Records: row `private-field-visibility`
+  (§12); the parity script waits for the issue's id (D-219).
+
+## I-319 — A method of a global class's instance written (`e.toString = f`)
+
+- Program (found by INT-024's rust review, round 3, 2026-11-24; the base
+  `dafd17440` lowers it the same): `function main(): string { const e =
+  new Error("m"); e.toString = () => "x"; return e.toString(); }`.
+- TypeScript accepts it; JavaScript gives the instance an own
+  `toString`, and the call reads it: `"x"`.
+- Ours: an `AssignField { name: "toString" }` on the `Error` instance,
+  which the validator admits by name (a member every value has,
+  INT-030); upstream's codegen at `e8c43808` stops the compile
+  ("method dispatch was not registered for
+  `submilli:prelude#Error.set toString`").
+- The tree writes a method as a field, which the class does not declare,
+  so it is no back-end defect: the write of a method, of a script's class
+  (refused since INT-024: "the method `<m>` of the class `<C>` written")
+  or of a class of the global scope, is INT-063's, where the class
+  members INT-024 refuses are lowered or given their form. Pick up with
+  INT-063.
+
+## I-320 — `typeof` of an optional chain's method read by a literal key: an internal failure
+
+- Program (found by INT-024's implementer's sweep, 2026-11-24; the base
+  `dafd17440` fails the same, so it is no class's): `const c = { f: 1 };
+  function main(): void { console.log(typeof c?.["toString"]); }` (an
+  interface's value, a class's instance too).
+- TypeScript accepts it; JavaScript prints `function`.
+- Ours: the validator rejects the tree ("a narrowed read's path is not
+  the reference its source reads"), one internal diagnostic, nothing
+  published. `typeof c["toString"]`, `typeof c?.toString` and
+  `typeof c?.["f"]` lower; `const t = c?.["toString"]` is refused (the
+  method read as a value).
+- Where: the `typeof` of a method's read in an optional chain by a
+  literal key (`chains`, INT-062, with the method's read by its key,
+  INT-042): the `Narrowed` read's path names the access by key where
+  its source reads the chain's held value.
+- Owner: INT-025 (the close of the full lowering, whose audit sweeps the
+  lowered forms for internal failures); picked up before it by any row
+  that touches optional chains' reads by key.
+
+
+## I-321 — `super` outside a derived class: the lowering's error beside the checker's
+
+- Program (found by INT-024's rust review, round 5, 2026-11-24; the base
+  `dafd17440` reports the same for a function's `super`): `class C { x =
+  1; m(): number { return super.x; } }`, and `function f(): number {
+  return super.x; }`.
+- TypeScript: one error, TS2335 or TS2660 ("'super' can only be
+  referenced …"), at `super`.
+- Ours: that error and STC0025 "a `SuperKeyword`" at the same span: the
+  `super` is no expression the search under an error (INT-026) leaves
+  out, so the walk refuses it for its syntax beside the checker's
+  error.
+- Owner: INT-063 (which lowers `super` in a derived class's members);
+  picked up there, where a `super` the checker rejects is covered by its
+  error.

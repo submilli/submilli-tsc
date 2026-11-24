@@ -232,7 +232,8 @@ impl Lowerer<'_, '_> {
                 | SyntaxKind::BigIntLiteral
                 | SyntaxKind::RegularExpressionLiteral
                 | SyntaxKind::Identifier => None,
-                // `this`, which the walk refuses (`receivers`).
+                // `this`, which the walk refuses outside a class's member
+                // (`receivers`).
                 SyntaxKind::ThisKeyword => {
                     self.report_this(next)?;
                     None
@@ -360,6 +361,8 @@ impl Lowerer<'_, '_> {
                     }
                     None
                 }
+                // As the walk refuses it (row `nested-classes`).
+                SyntaxKind::ClassExpression => Some("a class expression".to_string()),
                 kind => Some(super::kind_phrase(kind)),
             };
             if let Some(construct) = refusal {
@@ -821,8 +824,20 @@ impl Lowerer<'_, '_> {
             | SyntaxKind::MethodDeclaration => {
                 return self.lower_closure_expression(node);
             }
-            // `this` outside a class, which O-60 rejects (`receivers`).
-            SyntaxKind::ThisKeyword => return Err(self.refuse_this(node)),
+            // A class expression: row `nested-classes`, a Cargo feature
+            // EXT-001 proposes the form of (O-68).
+            SyntaxKind::ClassExpression => {
+                return Err(self.refuse(node, "a class expression"));
+            }
+            // `this` of a class's member (`classes`); outside a class, which
+            // O-60 rejects (`receivers`).
+            SyntaxKind::ThisKeyword => self.lower_this(node)?,
+            // `new.target`, the constructor `new` ran, a subclass's where
+            // one inherits it (INT-063); `import.meta` is refused for its
+            // syntax.
+            SyntaxKind::MetaProperty if node.keyword_token(ast) == SyntaxKind::NewKeyword => {
+                return Err(self.refuse(node, "`new.target`"));
+            }
             // A tagged template is a call of its tag (`templates`).
             SyntaxKind::TaggedTemplateExpression => self.lower_call(node)?,
             // A cast (`casts`, INT-023); of a generic function value, its
@@ -912,6 +927,25 @@ impl Lowerer<'_, '_> {
             {
                 let name = crate::sources::text_of(node.text(self.ast));
                 return Err(self.refuse(node, &format!("the enum `{name}` as a value")));
+            }
+            // A class read as a value (`const K = C`, `typeof C`): row
+            // `class-values`, a Cargo feature EXT-001 proposes the form of
+            // (O-64); its uses by name (`new C`, `C.x`, `x instanceof C`)
+            // are lowered (`classes`).
+            if self
+                .checker
+                .sym(symbol)
+                .flags
+                .intersects(crate::prelude::SymbolFlags::CLASS)
+            {
+                if self.is_refused(symbol) {
+                    return Err(self.refused_elsewhere());
+                }
+                if let Some(stop) = self.refuse_static_member_through_class(node) {
+                    return Err(stop);
+                }
+                let name = crate::sources::text_of(node.text(self.ast));
+                return Err(self.refuse(node, &format!("the class `{name}` read as a value")));
             }
             return self.lower_global_reference(node, symbol);
         }
@@ -1141,6 +1175,9 @@ impl Lowerer<'_, '_> {
         if token == SyntaxKind::InKeyword {
             return self.lower_in(node);
         }
+        if token == SyntaxKind::InstanceOfKeyword {
+            return self.lower_instance_of(node);
+        }
         if token == SyntaxKind::CommaToken {
             return self.lower_comma(node);
         }
@@ -1300,7 +1337,7 @@ impl Lowerer<'_, '_> {
     /// `k` names: the key as that property's name (a number by
     /// JavaScript's ToPropertyKey, [`Self::lower_property_key`]), the value
     /// as it is, of the checker's type of the test (`boolean`). (A private
-    /// name, `#x in o`, is a class's, whose body is refused, INT-024.)
+    /// name, `#x in o`, is a class's, refused at its declaration, INT-065.)
     fn lower_in(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
         let left = node.left(ast);
@@ -1513,6 +1550,12 @@ impl Lowerer<'_, '_> {
     /// binds, with its declared type, which is what a write is checked
     /// against (the checker narrows no target), and its name.
     pub(super) fn assignment_target(&mut self, node: Node) -> Step<(Assigned, Ident)> {
+        // A static field of a class named through the class is its global
+        // (`classes`).
+        if let Some((mangled, ty, name, at)) = self.static_field_target(node) {
+            let span = self.span(at)?;
+            return Ok((Assigned::Global(mangled, ty), Ident { name, span }));
+        }
         // A write of a member or an element is `elements`' (INT-019); any
         // other target is refused for its syntax.
         if node.kind(self.ast) != SyntaxKind::Identifier {

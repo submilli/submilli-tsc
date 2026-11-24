@@ -11,14 +11,19 @@
 //! it): "`this` outside a class" (in a function expression, an object
 //! literal's method, a nested function or a function of the top level, an
 //! arrow function in one of them, or the top level itself) and "a `this`
-//! parameter". A `this` of a class's member is the class's, which INT-024
-//! lowers.
+//! parameter". A `this` of a class's member is the class's instance
+//! (`This`, of the class's type), which INT-024 lowers (`classes`); a
+//! `this` of a static member is the class's constructor, a value of the
+//! class (INT-063).
 //!
 //! What stays of receivers is the functions that have one: a function
 //! expression and an object literal's method are each a `Closure` the tree
 //! gives a receiver (`closure_this`, `unknown`; `closures`), which the back
 //! end binds at a call of a property (`o.m()`), as JavaScript passes it, and
 //! which nothing reads.
+
+use submilli_front_end::Type;
+use submilli_front_end::typed_ast::TypedExprKind;
 
 use super::script::{Lowerer, Step, Stop};
 use crate::prelude::{Node, SyntaxKind};
@@ -30,6 +35,51 @@ const THIS_OUTSIDE_A_CLASS: &str = "`this` outside a class";
 const THIS_PARAMETER: &str = "a `this` parameter";
 
 impl Lowerer<'_, '_> {
+    /// The expression `this`, `node`: in a member of the class whose body
+    /// the walk is in (past arrow functions), the instance, of the class's
+    /// type; refused otherwise ([`Self::refuse_this`]).
+    pub(super) fn lower_this(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
+        match self.this_of_class(node) {
+            Some(Ok(instance)) => {
+                // The checker narrows `this` too (`this instanceof D`), to a
+                // subclass or an intersection with another class's
+                // instance, which this part does not lower (INT-063).
+                let recorded = self.recorded_type(node)?;
+                if recorded != instance {
+                    let class = match &instance {
+                        Type::ClassRef { name, .. } => name.clone(),
+                        _ => String::new(),
+                    };
+                    let construct = format!("`this` of the class `{class}` narrowed");
+                    return Err(self.refuse(node, &construct));
+                }
+                Ok((TypedExprKind::This, instance))
+            }
+            Some(Err(class)) => {
+                let construct = format!("`this` in a static member of the class `{class}`");
+                Err(self.refuse(node, &construct))
+            }
+            None => Err(self.refuse_this(node)),
+        }
+    }
+
+    /// Of the `this` `node` in a member of the class whose body the walk is
+    /// in: the class's instance type, or, in a static member, the class's
+    /// name (`Err`); `None` anywhere else.
+    fn this_of_class(&self, node: Node) -> Option<Result<Type, String>> {
+        let ast = self.ast;
+        let context = self.class_context.as_ref()?;
+        let container = crate::ast::get_this_container(ast, node, false, false);
+        if container.parent(ast) != context.declaration {
+            return None;
+        }
+        if context.in_static {
+            let name = context.declaration.name(ast);
+            return Some(Err(crate::sources::text_of(name.text(ast))));
+        }
+        Some(Ok(context.instance.clone()))
+    }
+
     /// The STC0025 error of the expression `this`, `node`: O-60's refusal
     /// outside a class, with its repair; a class's (INT-024) for its kind.
     pub(super) fn refuse_this(&mut self, node: Node) -> Stop {
@@ -50,7 +100,14 @@ impl Lowerer<'_, '_> {
     /// Reports the `this` `node`, which a search of what an error covers
     /// meets (`expressions`), as [`Self::refuse_this`] refuses it, once.
     pub(super) fn report_this(&mut self, node: Node) -> Step<()> {
-        self.report_once(node, |lowerer| lowerer.refuse_this(node))
+        if matches!(self.this_of_class(node), Some(Ok(_))) {
+            return Ok(());
+        }
+        self.report_once(node, |lowerer| match lowerer.lower_this(node) {
+            Err(stop) => stop,
+            // A defence: a `this` the walk lowers is reported above.
+            Ok(_) => lowerer.refuse_kind(node),
+        })
     }
 
     /// Reports the `this` parameter `node`, which a search of what an error
@@ -84,10 +141,9 @@ impl Lowerer<'_, '_> {
 enum ThisPlace {
     /// Outside a class's members: O-60 rejects it.
     OutsideClass,
-    /// In a class's member, which INT-024 lowers with the class. (A
-    /// defence until then: a class is refused whole, its declaration and
-    /// its expression, so neither the walk nor the search of what an error
-    /// covers reaches its members' `this`.)
+    /// In a class's member: of a class whose walk refused it (a class
+    /// below the top level, a class expression), or of a class whose
+    /// member's body is no body the walk is in.
     InClass,
 }
 

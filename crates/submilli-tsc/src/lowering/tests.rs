@@ -1180,14 +1180,29 @@ fn each_defect_is_found() {
         vec![stmt(t, TypedStmtKind::Expr(sum))]
     });
     assert_eq!(defect(&typed_ast), "a node has two parents");
-    // A kind the lowering does not produce (`this`, which O-60 rejects
-    // outside a class, INT-039).
+    // A kind the lowering does not produce (`super(…)`, INT-063's).
+    assert_eq!(
+        defect(&tree(|t| {
+            let call = expr(
+                t,
+                TypedExprKind::SuperCtorCall {
+                    parent: submilli_front_end::mangle::package_symbol("main", "B"),
+                    args: Vec::new(),
+                },
+                Type::Void,
+            );
+            vec![stmt(t, TypedStmtKind::Expr(call))]
+        })),
+        "an expression of a kind the lowering does not produce"
+    );
+    // `this` outside a class's member (which O-60 rejects, INT-039; a
+    // class's is its instance, `classes`).
     assert_eq!(
         defect(&tree(|t| {
             let this = expr(t, TypedExprKind::This, Type::Number);
             vec![stmt(t, TypedStmtKind::Expr(this))]
         })),
-        "an expression of a kind the lowering does not produce"
+        "a `this` outside a class's member or not of the class's type"
     );
     // (A `throw` is valid where its value is, and its value is checked,
     // INT-056.)
@@ -11974,4 +11989,190 @@ fn a_narrowed_path_through_an_optional_chains_held_values_reads_them() {
         }),
         not_its_path
     );
+}
+
+// ----------------------------------------------------------------------
+// Classes (INT-024)
+// ----------------------------------------------------------------------
+
+/// A class of every member kind this part lowers, its `new`, its members
+/// read, written and called, `this`, a static, and `instanceof`.
+const A_CLASS: &str = "class P {\n  static n: number = 0;\n  x: number = 1;\n  constructor(public y: number = 2) {}\n  get g(): number { return this.x; }\n  set g(v: number) { this.x = v; }\n  m(k: number): number { return this.x + k; }\n  me(): P { return this; }\n  static make(): P { return new P(); }\n}\nfunction main(): number {\n  const p = P.make();\n  p.g = 3;\n  P.n = P.n + 1;\n  const e: unknown = p;\n  return p.m(p.y) + (e instanceof P ? 1 : 0);\n}\n";
+
+/// The class declaration of `typed_ast`, for a mutation.
+fn class_of(typed_ast: &mut TypedAst) -> &mut submilli_front_end::typed_ast::TypedClassDecl {
+    typed_ast
+        .types
+        .iter_mut()
+        .find_map(|declaration| match declaration {
+            submilli_front_end::typed_ast::TypedTypeDecl::Class(class) => Some(class),
+            _ => None,
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_class_is_valid_and_each_defect_found() {
+    // A `this` not of the class's type, or outside a member.
+    assert_eq!(
+        defect_after(A_CLASS, |t| {
+            // The `this` that `me` returns.
+            let this = *expression_ids(t, |e| matches!(e.kind, TypedExprKind::This))
+                .last()
+                .unwrap();
+            t.try_expr_mut(this).unwrap().ty = Type::Number;
+        }),
+        "a `this` outside a class's member or not of the class's type"
+    );
+    // An `instanceof` of another type, of no class, or of a class neither
+    // of the tree nor read.
+    let instance_of =
+        |t: &TypedAst| expression_ids(t, |e| matches!(e.kind, TypedExprKind::InstanceOf { .. }))[0];
+    assert_eq!(
+        defect_after(A_CLASS, |t| {
+            let id = instance_of(t);
+            t.try_expr_mut(id).unwrap().ty = Type::Number;
+        }),
+        "an `instanceof` that is not of the type `boolean`"
+    );
+    assert_eq!(
+        defect_after(A_CLASS, |t| {
+            let id = instance_of(t);
+            if let TypedExprKind::InstanceOf { class, .. } = &mut t.try_expr_mut(id).unwrap().kind {
+                *class = Type::Number;
+            }
+        }),
+        "an `instanceof` of no class"
+    );
+    assert_eq!(
+        defect_after(A_CLASS, |t| {
+            let id = instance_of(t);
+            if let TypedExprKind::InstanceOf { class, .. } = &mut t.try_expr_mut(id).unwrap().kind {
+                *class = Type::class_ref(
+                    submilli_front_end::Package("main".to_string()),
+                    "Q".to_string(),
+                    name("Q"),
+                    Vec::new(),
+                );
+            }
+        }),
+        "an `instanceof` of a class neither of the tree nor read"
+    );
+    // A field read of no property of the class.
+    assert_eq!(
+        defect_after(A_CLASS, |t| {
+            let read = expression_ids(
+                t,
+                |e| matches!(&e.kind, TypedExprKind::FieldAccess { name, .. } if name.name == "x"),
+            )[0];
+            if let TypedExprKind::FieldAccess { name, .. } = &mut t.try_expr_mut(read).unwrap().kind
+            {
+                name.name = "z".to_string();
+            }
+        }),
+        "a field read names no property of its receiver's class"
+    );
+    // A class of a form this part does not produce: generic, or with a
+    // base.
+    assert_eq!(
+        defect_after(A_CLASS, |t| {
+            class_of(t).generics.names.push("T".to_string());
+        }),
+        "a class of a form the lowering does not produce"
+    );
+    assert_eq!(
+        defect_after(A_CLASS, |t| {
+            class_of(t).extends = Some(submilli_front_end::ClassExtends::plain(name("Q")));
+        }),
+        "a class of a form the lowering does not produce"
+    );
+    // A parameter property with an initializer.
+    assert_eq!(
+        defect_after(A_CLASS, |t| {
+            let one = number(t);
+            let class = class_of(t);
+            let property = class
+                .fields
+                .iter_mut()
+                .find(|field| field.auto_assigned)
+                .unwrap();
+            property.initializer = Some(one);
+        }),
+        "a parameter property has an initializer"
+    );
+    // A generic method.
+    assert_eq!(
+        defect_after(A_CLASS, |t| {
+            class_of(t).methods[0].generics.names.push("T".to_string());
+        }),
+        "a class method of a form the lowering does not produce"
+    );
+    // A member's body that is no block, and a defaulted parameter's member
+    // with no prologue.
+    assert_eq!(
+        defect_after(A_CLASS, |t| {
+            let one = number(t);
+            let body = stmt(t, TypedStmtKind::Expr(one));
+            class_of(t).methods[0].body = body;
+        }),
+        "a class member's body is no block"
+    );
+    assert_eq!(
+        defect_after(A_CLASS, |t| {
+            let body = class_of(t).constructor.as_ref().unwrap().body;
+            t.parameter_default_prologues.remove(&body);
+        }),
+        "a defaulted or a pattern's parameter's member runs no prologue"
+    );
+}
+
+#[test]
+fn a_store_to_a_class_of_the_tree_is_of_a_property_it_declares() {
+    // `p.g = 3` of `A_CLASS` writes the accessor's property; a store of a
+    // name the class does not declare (its method `m`) is a defect, even
+    // where the lowering admits the name by name.
+    let (mut typed_ast, mut externals) = lowered_tree(A_CLASS);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    let store = statement_ids(
+        &typed_ast,
+        |kind| matches!(kind, TypedStmtKind::AssignField { name, .. } if name.name == "g"),
+    )[0];
+    let receiver = match &mut typed_ast.try_stmt_mut(store).unwrap().kind {
+        TypedStmtKind::AssignField { name, receiver, .. } => {
+            name.name = "m".to_string();
+            *receiver
+        }
+        other => panic!("no store: {other:?}"),
+    };
+    let receiver_ty = typed_ast.try_expr(receiver).unwrap().ty.clone();
+    externals.written.insert((receiver_ty, "m".to_string()));
+    assert_eq!(
+        defect_with(&typed_ast, &externals),
+        "a field read names no property of its receiver's class"
+    );
+}
+
+#[test]
+fn a_field_read_of_a_global_classs_instance_is_one_the_lowering_read() {
+    // `message` of an `Error`, read by a pattern (the dispatch's reading)
+    // and by name: the validator holds each to the fields the lowering
+    // read of the class.
+    let source = "function main(): number {\n  const e = new Error(\"abc\");\n  const { message } = e;\n  return message.length + e.name.length;\n}\n";
+    for read in ["message", "name"] {
+        assert_eq!(
+            defect_after(source, |t| {
+                let id = expression_ids(
+                    t,
+                    |e| matches!(&e.kind, TypedExprKind::FieldAccess { name, .. } if name.name == read),
+                )[0];
+                if let TypedExprKind::FieldAccess { name, .. } =
+                    &mut t.try_expr_mut(id).unwrap().kind
+                {
+                    name.name = "nope".to_string();
+                }
+            }),
+            "a field read names no property of its receiver's class",
+            "{read}"
+        );
+    }
 }

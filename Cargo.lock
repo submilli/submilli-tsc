@@ -375,7 +375,7 @@ checksum = "67b1b7a3b5fe4f1376887184045fcf45c69e92af734b7aaddc05fb777b6fbd03"
 [[package]]
 name = "submilli-front-end"
 version = "0.6.4"
-source = "git+https://github.com/submilli/submilli-runtime?rev=15a099b1506e7280bbe656ced1ea3b4b6170389f#15a099b1506e7280bbe656ced1ea3b4b6170389f"
+source = "git+https://github.com/submilli/submilli-runtime?rev=e8c438089b504fe5d16a2c3b914847f5e605fd02#e8c438089b504fe5d16a2c3b914847f5e605fd02"
 dependencies = [
  "serde",
  "unicode-ident",

@@ -7,10 +7,10 @@
 //!
 //! What a name stands for is its declaration's (`declared`): nothing is
 //! asked of an interface's or a class's members here, so a reference costs
-//! its own type arguments (I-097). A type the script declares is INT-016's
-//! (an `interface`, a `type`, an `enum`) or INT-024's (a `class`): its
-//! statement is refused, and a type that names it is refused without an
-//! error of its own.
+//! its own type arguments (I-097). A type the script declares is an entry
+//! of the script's package (`declarations`; a `class`, `classes`); one
+//! whose statement is refused is the root of the error of a type that
+//! names it, which has none of its own.
 
 use submilli_front_end::types::{EnumValue, LiteralF64};
 use submilli_front_end::{Package, Type, TypeKind, TypeSymbol, mangle};

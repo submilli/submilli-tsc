@@ -1279,7 +1279,7 @@ fn a_dispatch_reads_the_scripts_interface_by_name_and_calls_its_function_propert
     // interface has no getter); a property of the script's interface that
     // holds a function is called as the field's value (INT-030); a method
     // that two built-in objects declare is refused, `typeof` tells no two
-    // objects apart (INT-024's test of a value's interface, D-248).
+    // objects apart (INT-065's test of a value's interface, D-248).
     let typed_ast = lowered(
         "interface HasLength { length: number }\n\
          interface Holder { f: (n: number) => number }\n\
@@ -1310,7 +1310,7 @@ fn a_dispatch_reads_the_scripts_interface_by_name_and_calls_its_function_propert
     );
     // A call of a member that the objects reach in two ways (two
     // interfaces of the global scope) waits for a run-time test of a
-    // value's interface, which the contract lacks (INT-024, D-248).
+    // value's interface, which the contract lacks (INT-065, D-248).
     assert_eq!(
         messages(
             "function f(x: string[] | Uint8Array): number { return x.slice(0).length; }\n\
@@ -1645,8 +1645,8 @@ fn a_member_is_read_by_name_only_of_a_value_that_holds_it_by_name() {
     // (`reads_by_name`, INT-030, review round 4): an object type's, the
     // script's interface's, an intersection's object part's property is
     // read by name; a function's is the prelude's `Function`'s (INT-053),
-    // read by its getter; a class instance's of the global scope (INT-024)
-    // and a brand's (row `intersections`, O-50) is refused, named for its
+    // read by its getter; a class instance's is read by name (INT-024);
+    // a brand's (row `intersections`, O-50) is refused, named for its
     // owner.
     let typed_ast = lowered(
         "function f(x: string[] & { extra: number }): number { return x.extra; }\n\
@@ -1673,17 +1673,14 @@ fn a_member_is_read_by_name_only_of_a_value_that_holds_it_by_name() {
     }
     for (source, construct) in [
         (
-            "function g(e: Error): string { return e.message; }\nfunction main(): number { return 0; }",
-            "the member `e.message` of an instance of a class",
-        ),
-        (
             "type Brand = string & { __brand: \"id\" };\nfunction f(b: Brand): string { return b.__brand; }\nfunction main(): number { return 0; }",
             "the member `b.__brand` of a branded primitive's brand",
         ),
-        // A union that holds such a value: no group reads it by name.
+        // A union that holds a class's instance beside other values, which
+        // `instanceof` tells apart (INT-065).
         (
             "function r(o: Error | { message: string }): string { return o.message; }\nfunction main(): number { return 0; }",
-            "the member `o.message` of a union of types",
+            "the member `o.message` of a value that may be a class's instance or another value",
         ),
     ] {
         assert_eq!(messages(source), [not_lowered(construct)], "{source}");
@@ -1921,9 +1918,9 @@ fn a_member_read_or_called_through_an_index_signature_has_the_index_signatures_t
     // A `new` of a class whose declaration is refused is that error's.
     assert_eq!(
         messages(
-            "class C { v: number = 1; }\nfunction f(): number { const c = new C(); return 0; }\nfunction main(): number { return 0; }"
+            "class C extends Error { v: number = 1; }\nfunction f(): number { const c = new C(); return 0; }\nfunction main(): number { return 0; }"
         ),
-        [not_lowered("a `ClassDeclaration`")]
+        [not_lowered("the base class of the class `C`")]
     );
 }
 

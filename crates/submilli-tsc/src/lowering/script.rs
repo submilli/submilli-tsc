@@ -343,8 +343,20 @@ pub(super) struct Lowerer<'l, 'a> {
     pub(super) chains: super::chains::ChainState,
     /// The closures of the walk (`closures`).
     pub(super) closure_state: super::closures::ClosureState,
-    /// The top-level function whose body is being lowered.
+    /// The top-level function whose body is being lowered (or the class
+    /// member, `classes`).
     pub(super) current_function: Option<Node>,
+    /// The class whose member's body or static field the walk is in
+    /// (`classes`).
+    pub(super) class_context: Option<super::classes::ClassContext>,
+    /// Whether the walk is in a constructor's own body (not in a closure
+    /// of it), where `return` of a value would replace the instance
+    /// (`classes`).
+    pub(super) in_constructor: bool,
+    /// The `this` type of each class of the script that was built, with
+    /// the class's declared type, which the walk reads it as: no class of
+    /// the script has a subclass (`classes`).
+    pub(super) class_this_types: FxHashMap<TypeId, TypeId>,
     /// The declaration of the script whose entry is being built.
     pub(super) building: Option<SymbolId>,
     /// The aliases of the script that failures met while the current
@@ -503,6 +515,7 @@ impl Lowerer<'_, '_> {
     fn lower_root(&mut self) -> Result<(), CompilerFailure> {
         let ast = self.ast;
         self.declare_types()?;
+        self.note_class_this_types();
         self.declare_functions()?;
         self.note_pending_globals()?;
         self.refuse_labeled_declarations(self.root);
@@ -544,6 +557,9 @@ impl Lowerer<'_, '_> {
                 Err(Stop::Failed(failure)) => return Err(failure),
             }
         }
+        // The classes' declarations, with their members' bodies, which
+        // read every global and function as a function's body does.
+        self.go_on(Lowerer::lower_class_bodies)?;
         // The functions of the intrinsics read as values, after the
         // script's own, and before the runtime tests of their types.
         self.go_on(Lowerer::declare_intrinsic_values)?;
@@ -741,6 +757,9 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             chains: super::chains::ChainState::default(),
             closure_state: super::closures::ClosureState::default(),
             current_function: None,
+            class_context: None,
+            in_constructor: false,
+            class_this_types: FxHashMap::default(),
             building: None,
             left_to_aliases: Vec::new(),
             unkept_outside: FxHashMap::default(),
@@ -1098,6 +1117,7 @@ impl Lowerer<'_, '_> {
             SyntaxKind::InterfaceDeclaration
             | SyntaxKind::TypeAliasDeclaration
             | SyntaxKind::EnumDeclaration => self.lower_type_declaration(statement),
+            SyntaxKind::ClassDeclaration => self.lower_class_statement(statement),
             _ => {
                 for lowered in self.lower_statement(statement)? {
                     self.typed_ast.top_level_statements.push(lowered);
@@ -1987,6 +2007,16 @@ impl Lowerer<'_, '_> {
     /// the chain's `undefined`); the facts as recorded everywhere else.
     pub(super) fn expression_facts(&self, node: Node) -> Option<ExpressionFacts> {
         let mut facts = self.checker.typed_facts().expression(node).copied()?;
+        // A class's `this` type is the class (`classes`).
+        if let Some(class) = self.class_this_types.get(&facts.ty) {
+            facts.ty = *class;
+        }
+        if let Some(class) = facts
+            .declared
+            .and_then(|declared| self.class_this_types.get(&declared))
+        {
+            facts.declared = Some(*class);
+        }
         if let Some(ty) = self.chains.step_type(node) {
             facts.ty = ty;
         }

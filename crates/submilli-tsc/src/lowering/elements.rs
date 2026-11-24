@@ -251,6 +251,12 @@ impl Lowerer<'_, '_> {
             return self.lower_enum_member(node, member, variant);
         }
         let property = self.expression_facts(node).and_then(|facts| facts.symbol);
+        // An element of a class's instance by a key of no one literal
+        // (`c[k]`, `k: "x" | "y"`), which reads a member the value decides
+        // by name (INT-063).
+        if property.is_none() || self.member_key(node)?.is_none() {
+            self.refuse_class_element(node)?;
+        }
         // An element at an array index of a generic intersection's value
         // whose bound reads no element by index (`x[0]` of a `T & { f?:
         // number }`, `T extends [number, string]`: its tuple part is no
@@ -270,6 +276,19 @@ impl Lowerer<'_, '_> {
             && let Some((name, key)) = self.member_key(node)?
         {
             let left = node.expression(ast);
+            // A member of a class named by a key of one literal (`c["x"]`),
+            // read as its property access is (`classes`); the key runs
+            // after the receiver where it is no literal.
+            if let Some(member) = self.class_member_at(node, left, property)? {
+                // A static by a key that is no literal (`C[k]` of a `k:
+                // "s"`): INT-063's.
+                if key.is_some() {
+                    self.refuse_static_by_key(node, member)?;
+                }
+                return self.holding_key(left, key, |lowerer| {
+                    lowerer.lower_class_member_read_named(node, left, name, member, ty)
+                });
+            }
             // A namespace's member or an intrinsic named by a literal key
             // (`Math["abs"]`, `Math["PI"]`, `JSON["parse"]`), read as its
             // property access is: a function or an intrinsic as a value
@@ -915,6 +934,10 @@ impl Lowerer<'_, '_> {
     fn lower_written_store(&mut self, node: Node) -> Step<Written> {
         let ast = self.ast;
         let member = self.expression_facts(node).and_then(|facts| facts.symbol);
+        // A class's method written (`classes`, INT-063).
+        if let Some(symbol) = member {
+            self.refuse_class_method_write(node, symbol)?;
+        }
         match node.kind(ast) {
             SyntaxKind::PropertyAccessExpression => {
                 let (receiver, receiver_ty) = self.lower_receiver(node.expression(ast))?;
@@ -927,11 +950,15 @@ impl Lowerer<'_, '_> {
                 if !written {
                     return Err(self.refuse_written(node));
                 }
+                self.refuse_undeclared_class_write(node, &receiver_ty, &name.name)?;
                 // A property the receiver's type does not hold by name (a
                 // writable property of an interface of the global scope,
                 // a member every value has) is the validator's to admit
-                // by name; an own field is checked as a field.
-                if !self.declares_field(&receiver_ty, &name.name) {
+                // by name; an own field is checked as a field, and so is
+                // a property of a class of the script (`classes`).
+                if !self.declares_field(&receiver_ty, &name.name)
+                    && !self.is_script_class(&receiver_ty)
+                {
                     self.externals
                         .written
                         .insert((receiver_ty.clone(), name.name.clone()));
@@ -941,6 +968,11 @@ impl Lowerer<'_, '_> {
             }
             SyntaxKind::ElementAccessExpression => {
                 let left = node.expression(ast);
+                // An element of a class's instance by a key that names no
+                // one member (`classes`, INT-063).
+                if member.is_none() || self.member_key(node)?.is_none() {
+                    self.refuse_class_element(node)?;
+                }
                 // An element of a union's values that no member names
                 // (`x[0] = 1` of a `number[] | number[][]`), by the way
                 // they write it (`keyed`); a member a key names is written
@@ -984,6 +1016,7 @@ impl Lowerer<'_, '_> {
                             let Some((name, key)) = self.member_key(node)? else {
                                 return Err(self.refuse_written(node));
                             };
+                            self.refuse_undeclared_class_write(node, &receiver_ty, &name.name)?;
                             let receiver = match key {
                                 Some(key) if !held => self.hold_for_key(
                                     left,
@@ -994,7 +1027,9 @@ impl Lowerer<'_, '_> {
                                 )?,
                                 _ => receiver,
                             };
-                            if !self.declares_field(&receiver_ty, &name.name) {
+                            if !self.declares_field(&receiver_ty, &name.name)
+                                && !self.is_script_class(&receiver_ty)
+                            {
                                 self.externals
                                     .written
                                     .insert((receiver_ty.clone(), name.name.clone()));
@@ -1149,12 +1184,20 @@ impl Lowerer<'_, '_> {
             // read by its getter (INT-053, D-355), and the prelude
             // declares no other (O-112).
             (_, Type::Function { .. }) => "a function",
-            // A class's instance of the global scope (INT-024).
+            // A member no class declares (the pin's TS2339, under a
+            // suppression directive): a class's are read by name
+            // (`classes`).
             (_, Type::ClassRef { .. }) => "an instance of a class",
             _ => return self.refuse_kind(node),
         };
         let construct = format!("the member `{}` of {of}", self.source_text(node));
         self.refuse(node, &construct)
+    }
+
+    /// Whether `ty` is an instance of a class the script declares, whose
+    /// properties the tree's class declares.
+    pub(super) fn is_script_class(&self, ty: &Type) -> bool {
+        matches!(ty.peel(), Type::ClassRef { package, .. } if package.0 == self.package_name())
     }
 
     /// Whether `ty` is an interface the script declares, whose values are

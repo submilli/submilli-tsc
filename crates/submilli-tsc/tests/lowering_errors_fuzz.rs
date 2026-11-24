@@ -1,7 +1,8 @@
 //! A seeded fuzz of programs with errors (INT-026): random scripts of the
 //! constructs the lowering takes (functions, locals, globals, `if`,
 //! `while`, calls of the script's functions and of the global scope,
-//! members, literals, operators, conditions, narrowed reads), each with
+//! members, literals, operators, conditions, narrowed reads, and since
+//! INT-024 a class's instance and static methods), each with
 //! one type error injected at a random place. Every one comes back as its
 //! whole tree (the front end validates it) with no panic, no failure and
 //! no hang, and with the checker's diagnostics alone: those of
@@ -393,6 +394,48 @@ impl Writer<'_> {
         out
     }
 
+    /// A class of an instance method and a static method of generated
+    /// bodies, where the fault may be too, called from `main` (on a new
+    /// instance, through the class: each a "function" of the writer).
+    fn class(&mut self) -> String {
+        let class = self.fresh("K");
+        let mut members = String::from("  constructor(public p: number) {}\n");
+        for (kind, instance) in [("", true), ("static ", false)] {
+            let name = self.fresh("m");
+            let params: Vec<Ty> = (0..self.rng.below(3))
+                .map(|_| Ty::all()[self.rng.below(3)])
+                .collect();
+            let ret = Ty::all()[self.rng.below(3)];
+            let marks = self.scope.len();
+            let mut signature = Vec::new();
+            for param in &params {
+                let param_name = self.fresh("p");
+                let annotation = self.annotation(*param);
+                signature.push(format!("{param_name}: {annotation}"));
+                self.scope.push((param_name, *param));
+            }
+            let body = self.body(ret, "    ", 2);
+            self.scope.truncate(marks);
+            let _ = writeln!(
+                members,
+                "  {kind}{name}({}): {} {{\n{body}  }}",
+                signature.join(", "),
+                ret.text()
+            );
+            let called = if instance {
+                format!("new {class}(1).{name}")
+            } else {
+                format!("{class}.{name}")
+            };
+            self.functions.push(Function {
+                name: called,
+                params,
+                ret,
+            });
+        }
+        format!("class {class} {{\n{members}}}\n")
+    }
+
     /// A function that narrows a parameter of a union type.
     /// A function that narrows a parameter of a union type, and one that
     /// may be `undefined` with `??` and `!`.
@@ -481,6 +524,10 @@ fn script(seed: u64, index: usize) -> (String, Fault, String) {
                 ret.text()
             );
             writer.functions.push(Function { name, params, ret });
+        }
+        // A class (INT-024), half the time.
+        if writer.rng.chance(50) {
+            out.push_str(&writer.class());
         }
         let narrowing = writer.fresh("n");
         out.push_str(&writer.narrowing(&narrowing));

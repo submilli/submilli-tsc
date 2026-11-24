@@ -28,6 +28,7 @@ limits/closure-arity/a later parameter's type	SUB-2254	codegen	closure signature
 107_wide_function_type.ts	SUB-2254	codegen	closure signature has 256 parameter slots; the maximum is 255
 108_json_key_order.ts	SUB-2168	result	0	{"a":[1,2],"b":1}\n
 215_object_literal_key_order.ts	SUB-2168	result	0	{"a":2,"b":1}\n
+590_class_instance_key_order.ts	SUB-2168	result	0	a,c\n{"a":1,"c":3}\n
 limits/module-limits/a host function's parameters	SUB-2253	codegen	takes 1001 WebAssembly parameters, more than the 1000 a function may have
 116_to_string_not_callable.ts	SUB-1741	result	[object Object]	(nothing)
 callers/console at a method interface	SUB-2114	throws	TypeError: Member is not callable	(nothing)
@@ -38,7 +39,6 @@ callers/a host writer at a method interface	SUB-664	throws	TypeError: Cannot rea
 limits/validator-steps/a fan of interfaces	SUB-2272	codegen	the runtime check of `F1` exceeds the compiler limit of 32768 steps
 limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too deep: found depth 64, cannot exceed depth 63
 141_bound_of_another_type_parameter.ts	SUB-2270	codegen	type descriptor allocated
-167_interface_base_function_alias.ts	SUB-2287	codegen	type nesting exceeds the compiler limit of 512 levels
 361_interface_over_an_array.ts	SUB-2390	codegen	type nesting exceeds the compiler limit of 512 levels
 223_in_inherited_member.ts	SUB-2340	result	1	(nothing)
 246_in_uint8array.ts	SUB-1834	throws	TypeError: property receiver must be an object	(nothing)

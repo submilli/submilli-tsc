@@ -142,6 +142,14 @@ impl<'l> Lowerer<'l, '_> {
                 return Err(self.refuse(node, "a call of a callee that is not a name"));
             }
         }
+        // A method of a class, of the script or of the global scope
+        // (`classes`, INT-024); a property that holds a function is called
+        // as the value it reads, below.
+        if let Some(class_member) = self.class_member_at(callee, left, member)?
+            && let Some(call) = self.lower_class_member_call(node, callee, class_member)
+        {
+            return call;
+        }
         let found = match self.member_of_one_interface(left, member) {
             Ok(found) => found,
             // Decided by the value (`dispatch`).
@@ -368,7 +376,7 @@ impl<'l> Lowerer<'l, '_> {
     /// JavaScript runs them, bound to its parameters (INT-037).
     /// (JavaScript passes an element's receiver as `this`, which no
     /// closure reads: O-60 rejects `this` outside a class, `receivers`.)
-    fn lower_function_value_call(
+    pub(super) fn lower_function_value_call(
         &mut self,
         node: Node,
         callee: Node,
@@ -426,8 +434,9 @@ impl<'l> Lowerer<'l, '_> {
     /// value (`Member::ConstructSignature`), as a call signature's is
     /// ([`Self::lower_value_call`]), a generic signature's with what it
     /// boxes (`new Map<K, V>()`), with what such a call cannot be yet
-    /// refused there (an overloaded signature). A class
-    /// of the script is INT-024's; a value of a union type is constructed
+    /// refused there (an overloaded signature). A class, of the global
+    /// scope or of the script, is constructed by its constructor
+    /// ([`Self::lower_class_new`]); a value of a union type is constructed
     /// through `Object`'s construct signature ([`Self::lower_union_new`],
     /// CD-015).
     pub(super) fn lower_new(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
@@ -458,8 +467,8 @@ impl<'l> Lowerer<'l, '_> {
             if self.is_never(callee) {
                 return Err(self.refuse_of_never(node, callee, "a `new`"));
             }
-            // A class whose declaration was refused (the script's, INT-024)
-            // is that error's.
+            // A class whose declaration was refused (the script's,
+            // `classes`) is that error's.
             let refused = self
                 .expression_facts(super::expressions::skip_parentheses(ast, callee))
                 .and_then(|facts| facts.symbol)
@@ -482,10 +491,10 @@ impl<'l> Lowerer<'l, '_> {
         self.lower_method_call(node, callee, &method)
     }
 
-    /// The class of the global scope that the name `callee` of a `new`
-    /// names (`Error`), when it names one: its entry. A class of the
-    /// script is INT-024's.
-    fn constructed_class(&mut self, callee: Node) -> Option<&'l TypeSymbol> {
+    /// The class that the name `callee` of a `new` names, of the global
+    /// scope (`Error`) or of the script (`classes`, INT-024), when it names
+    /// one: its entry.
+    pub(super) fn constructed_class(&mut self, callee: Node) -> Option<&'l TypeSymbol> {
         let callee = super::expressions::skip_parentheses(self.ast, callee);
         if !is_entity_name_expression(self.ast, callee) {
             return None;
@@ -512,17 +521,15 @@ impl<'l> Lowerer<'l, '_> {
             return None;
         }
         match self.type_declaration(symbol) {
-            TypeDeclaration::Declared(entry, package)
-                if package != self.package_name()
-                    && matches!(entry.kind, TypeKind::Class { .. }) =>
-            {
+            TypeDeclaration::Declared(entry, _) if matches!(entry.kind, TypeKind::Class { .. }) => {
                 Some(entry)
             }
             _ => None,
         }
     }
 
-    /// `new C(…)` of the class `class` of the global scope: a call of its
+    /// `new C(…)` of the class `class`, of the global scope or of the
+    /// script: a call of its
     /// constructor (`<class>#constructor`, upstream's form, `Call`), of the
     /// checker's type of the instance, with the arguments bound to the
     /// constructor's parameters. A generic class's constructor is called
@@ -774,7 +781,7 @@ impl<'l> Lowerer<'l, '_> {
     /// TypeScript accepts its call where it knows the method present
     /// (`o.m!()`, a narrowed `o.m()`; the pin's TS2722 otherwise), and the
     /// back end throws JavaScript's `TypeError` where it is absent.
-    fn lower_method_call(
+    pub(super) fn lower_method_call(
         &mut self,
         node: Node,
         receiver: Node,
@@ -799,6 +806,25 @@ impl<'l> Lowerer<'l, '_> {
         let typed = (type_args, ty.clone());
         let call = self.method_call(node, method, signature, receiver, args, &facts, typed)?;
         Ok((call, ty))
+    }
+
+    /// The call `node` of the static method `sig` of a class, the function
+    /// `mangled` (`classes`): `Call` of its mangled name, its class named
+    /// with no value of its own.
+    pub(super) fn lower_static_call(
+        &mut self,
+        node: Node,
+        mangled: MangledName,
+        sig: &'l submilli_front_end::MethodSig,
+    ) -> Step<(TypedExprKind, Type)> {
+        let facts = self.parameter_facts(&sig.params);
+        let callee = Callable {
+            mangled,
+            type_parameters: 0,
+            params: &sig.params,
+            ret: Some(&sig.ret),
+        };
+        self.function_call(node, &callee, &facts)
     }
 
     /// The method's own type arguments that the call `node` of `method`

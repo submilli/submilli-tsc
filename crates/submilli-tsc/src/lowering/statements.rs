@@ -62,6 +62,14 @@ impl Lowerer<'_, '_> {
                 self.lower_type_declaration(statement)?;
                 Ok(Vec::new())
             }
+            // A class below the top level: row `nested-classes`, a Cargo
+            // feature EXT-001 proposes the form of (O-68); its names are
+            // refused with it.
+            SyntaxKind::ClassDeclaration => {
+                self.refuse_declarations(statement);
+                let construct = super::classes::nested_class_construct(ast, statement);
+                Err(self.refuse(statement, &construct))
+            }
             // `;` runs nothing.
             SyntaxKind::EmptyStatement => Ok(Vec::new()),
             SyntaxKind::IfStatement => one(self.lower_if(statement)?),
@@ -76,6 +84,13 @@ impl Lowerer<'_, '_> {
             SyntaxKind::ThrowStatement => one(self.lower_throw(statement)?),
             SyntaxKind::TryStatement => one(self.lower_try(statement)?),
             // A defence: a top-level `return` is the pin's error (TS1108).
+            // (A constructor's `return` of a value gives that value from
+            // `new`, `classes`.)
+            SyntaxKind::ReturnStatement
+                if self.in_constructor && statement.expression(ast).is_some() =>
+            {
+                Err(self.refuse_constructor_return(statement))
+            }
             SyntaxKind::ReturnStatement if self.in_function => {
                 let expression = statement.expression(ast);
                 let value = if expression.is_nil() {
@@ -363,6 +378,12 @@ impl Lowerer<'_, '_> {
                 SyntaxKind::ReturnStatement => {
                     let expression = next.expression(ast);
                     if !expression.is_nil() {
+                        // A constructor's, as the walk refuses it.
+                        if self.in_constructor {
+                            self.report_once(next, |lowerer| {
+                                lowerer.refuse_constructor_return(next)
+                            })?;
+                        }
                         self.report_unlowered_under(expression)?;
                     }
                 }
@@ -459,6 +480,12 @@ impl Lowerer<'_, '_> {
                 // A nested function (`closures`): its header, then its
                 // body.
                 SyntaxKind::FunctionDeclaration => self.report_unlowered_in_closure(next)?,
+                // A class below the top level, as the walk refuses it.
+                SyntaxKind::ClassDeclaration => {
+                    self.refuse_declarations(next);
+                    let construct = super::classes::nested_class_construct(ast, next);
+                    self.report_unlowered(next, &construct)?;
+                }
                 kind => self.report_unlowered(next, &super::kind_phrase(kind))?,
             }
         }

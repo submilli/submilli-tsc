@@ -742,7 +742,7 @@ fn a_base_may_be_an_alias_of_an_object_type_a_utility_type_or_a_call_signature()
 
 #[test]
 fn a_base_the_contract_does_not_hold_is_refused_at_it() {
-    // A class base is INT-024's (D-220); a construct signature is no
+    // A class base is INT-063's (D-220); a construct signature is no
     // member of the contract's interfaces, inherited (here from the
     // global scope's `RegExpConstructor`) or own (row
     // `construct-signatures`). An inherited overload set is
@@ -966,10 +966,22 @@ fn a_type_declared_in_a_closure_is_lifted_and_one_in_a_refused_function_is_refus
     let source = "function f(): number {\n  function g(x: number, s?: symbol): number {\n    type N = number;\n    const n: N = 1;\n    return n;\n  }\n  return 1;\n}\n";
     let messages = refused(source);
     assert_eq!(messages, [not_lowered("the type `symbol | undefined`")]);
-    // A type a class's method declares is refused with the class: no
+    // A type a class's method declares is lifted as a function's is
+    // (INT-024); one of a class that is refused is refused with it: no
     // type of the tree.
     let (typed_ast, diagnostics) = typecheck_to_typed_ast(
         "class C {\n  m(): number {\n    type N = number;\n    const n: N = 1;\n    return n;\n  }\n}\nfunction f(): number {\n  return 1;\n}\n",
+        FILE,
+    );
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+    let names: Vec<&str> = typed_ast.types.iter().map(declaration_name).collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(
+        names.contains(&"C") && names.iter().any(|name| name.starts_with("N%")),
+        "{names:?}"
+    );
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(
+        "class C extends Error {\n  m(): number {\n    type N = number;\n    const n: N = 1;\n    return n;\n  }\n}\nfunction f(): number {\n  return 1;\n}\n",
         FILE,
     );
     assert!(!diagnostics.is_empty());
@@ -2469,8 +2481,9 @@ fn the_types_a_closure_declares_are_found_where_the_lowering_walks() {
         names[0].contains('A') && names[1].contains('B') && names[2].contains('C'),
         "{names:?}"
     );
-    // Not in a class, refused with what it declares (INT-024): the top
-    // level's types of the same names are the tree's.
+    // Not in a class that is refused (a static block, INT-063), refused
+    // with what it declares: the top level's types of the same names are
+    // the tree's.
     let (typed_ast, _) = typecheck_to_typed_ast(
         "class C { static { type T = number; } f = () => { type U = number; return 1; }; }\ntype T = string; type U = string;\nfunction main(): number { return 0; }",
         FILE,

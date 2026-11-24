@@ -1177,7 +1177,8 @@ fn a_script_with_errors_in_several_functions_gives_every_error_of_each() {
 
 #[test]
 fn a_construct_not_lowered_is_reported_beside_the_errors_never_instead() {
-    // A class and an object literal's accessor wait for INT-024 and PRF-001: their
+    // A class below the top level and an object literal's accessor wait for
+    // EXT-001 and PRF-001: their
     // errors come beside the checker's, and an error inside the chain
     // hides neither. Their help says that fixing the errors is not enough.
     let source = "interface P {\n  x: number;\n}\nfunction main(): number {\n  class L {}\n  const p: number = ({ get v() { return 1 - \"a\"; } }).v;\n  return missing;\n}\n";
@@ -1196,7 +1197,7 @@ fn a_construct_not_lowered_is_reported_beside_the_errors_never_instead() {
             ),
             ("Cannot find name 'missing'.", span_of(source, "missing")),
             (
-                "this compiler cannot lower a `ClassDeclaration` to the runtime's typed AST yet",
+                "this compiler cannot lower the class `L` declared below the top level to the runtime's typed AST yet",
                 span_of(source, "class L {}")
             ),
             (

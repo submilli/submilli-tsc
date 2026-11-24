@@ -4,16 +4,16 @@ The runtime contract is the `FrontEnd` trait, `PackageDeclaration` and
 `TypedAst` (with the types they carry: `Type`, `Diagnostic`, `CompileError`,
 `CompilerFailure`, `Span`, `FileId`, `Shape`, ...). Here, "upstream" means
 the runtime that defines it: `~/git/submilli-public` at the pinned commit
-`15a099b1` (upstream main on 2026-11-20, D-340, D-341), whose crate
+`e8c43808` (upstream main on 2026-11-23, D-302, D-413), whose crate
 `submilli-front-end` holds the contract since SUB-2285 (before it, the
 engine `submilli-engine` did). The pin is `CONTRACT_PIN` of
 `scripts/fetch-references.sh`, and the `contract` stage holds every git
 dependency on upstream to it (INT-001 pinned `ecfff0c7`, INT-012
-`88625380`, INT-017 `b13b1727`, INT-018 `aa40a204`, INT-029 `3f7ba121`, INT-041 `00c48549`, INT-043 `fe70ef28`, INT-045 the pin). The survey in
+`88625380`, INT-017 `b13b1727`, INT-018 `aa40a204`, INT-029 `3f7ba121`, INT-041 `00c48549`, INT-043 `fe70ef28`, INT-045 `15a099b1`, INT-024 the pin). The survey in
 `docs/runtime-contract.md` was taken at `e983a4f3`, re-surveyed at
 `ecfff0c7` (its §10), moved to `88625380` (§11), `b13b1727` (§12),
-`aa40a204` (§13), `3f7ba121` (§14), `00c48549` (§15), `fe70ef28` (§16)
-and the pin (§17). Moving the pin again is the operator's call, recorded as a
+`aa40a204` (§13), `3f7ba121` (§14), `00c48549` (§15), `fe70ef28` (§16),
+`15a099b1` (§17) and the pin (§18). Moving the pin again is the operator's call, recorded as a
 decision. The "Upstream at the pin" citations of the rows below were taken
 at `e983a4f3`, `ecfff0c7` or `88625380`, as each row says; a row's owner
 re-verifies them at the pin before the row goes to the operator. INT-012's

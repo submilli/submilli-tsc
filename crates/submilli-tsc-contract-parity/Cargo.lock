@@ -2944,7 +2944,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 [[package]]
 name = "submilli-engine"
 version = "0.6.4"
-source = "git+https://github.com/submilli/submilli-runtime?rev=15a099b1506e7280bbe656ced1ea3b4b6170389f#15a099b1506e7280bbe656ced1ea3b4b6170389f"
+source = "git+https://github.com/submilli/submilli-runtime?rev=e8c438089b504fe5d16a2c3b914847f5e605fd02#e8c438089b504fe5d16a2c3b914847f5e605fd02"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2997,7 +2997,7 @@ dependencies = [
 [[package]]
 name = "submilli-front-end"
 version = "0.6.4"
-source = "git+https://github.com/submilli/submilli-runtime?rev=15a099b1506e7280bbe656ced1ea3b4b6170389f#15a099b1506e7280bbe656ced1ea3b4b6170389f"
+source = "git+https://github.com/submilli/submilli-runtime?rev=e8c438089b504fe5d16a2c3b914847f5e605fd02#e8c438089b504fe5d16a2c3b914847f5e605fd02"
 dependencies = [
  "serde",
  "unicode-ident",

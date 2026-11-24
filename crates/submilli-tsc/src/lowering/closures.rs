@@ -514,6 +514,7 @@ impl Lowerer<'_, '_> {
         // The parameters' scope, around the body's.
         self.enter_scope();
         let in_function = std::mem::replace(&mut self.in_function, true);
+        let in_constructor = std::mem::replace(&mut self.in_constructor, false);
         let state = &mut self.closure_state;
         state.depth = state.depth.saturating_add(1);
         // (Nothing binds the name before, and nothing reads it after the
@@ -546,6 +547,7 @@ impl Lowerer<'_, '_> {
         let state = &mut self.closure_state;
         state.depth = state.depth.saturating_sub(1);
         self.in_function = in_function;
+        self.in_constructor = in_constructor;
         self.leave_scope();
         let (params, body) = lowered?;
         let closure = TypedExprKind::Closure {
@@ -1243,6 +1245,9 @@ impl Lowerer<'_, '_> {
         // walk of one is.
         self.enter(node)?;
         let walks = std::mem::replace(&mut self.search_walks, false);
+        // A `return` in it is the function's, not a constructor's around
+        // it, as in the walk (`lower_closure`).
+        let in_constructor = std::mem::replace(&mut self.in_constructor, false);
         // Its parameters' defaults, then its body (INT-037).
         let searched = self.report_unlowered_in_defaults(node).and_then(|()| {
             if body.kind(ast) == SyntaxKind::Block {
@@ -1251,6 +1256,7 @@ impl Lowerer<'_, '_> {
                 self.report_unlowered_under(body)
             }
         });
+        self.in_constructor = in_constructor;
         self.search_walks = walks;
         self.leave();
         searched

@@ -1164,6 +1164,64 @@ impl<'l> Lowerer<'l, '_> {
         Some(InterfaceMember { owner, kind })
     }
 
+    /// The member of a class, of the script or of the global scope, that
+    /// the member `symbol` is (`classes`, INT-024): its first declaration
+    /// is a field, a parameter property, an accessor or a method of a
+    /// class whose entry holds it.
+    pub(super) fn class_member(
+        &mut self,
+        symbol: SymbolId,
+    ) -> Option<super::classes::ClassMember<'l>> {
+        let ast = self.ast;
+        let (declaration, holder) = self.class_member_declaration(symbol)?;
+        let owner = if self.library_file(holder).is_none() {
+            self.library.script?.of_declaration(holder)?.built()?
+        } else {
+            let (owner, _) = self.declared_type(holder)?;
+            owner
+        };
+        let name = text_of(self.ast.names.text(&self.checker.sym(symbol).name));
+        let is_static = declaration
+            .modifier_flags(ast)
+            .intersects(crate::prelude::ModifierFlags::STATIC);
+        super::classes::ClassMember::of(owner, &name, declaration.kind(ast), is_static)
+    }
+
+    /// Whether the member `symbol` is a member of a class of the script
+    /// that was refused (after its entry was built too, for a declaration
+    /// it names, `declarations`): its uses are rooted at that refusal.
+    pub(super) fn is_member_of_refused_class(&self, symbol: SymbolId) -> bool {
+        self.class_member_declaration(symbol)
+            .and_then(|(_, holder)| self.library.script?.of_declaration(holder))
+            .is_some_and(|script_type| script_type.is_refused())
+    }
+
+    /// The first declaration of the member `symbol` of a class and the
+    /// class declaration that holds it: a field, a parameter property, an
+    /// accessor or a method.
+    fn class_member_declaration(&self, symbol: SymbolId) -> Option<(Node, Node)> {
+        let ast = self.ast;
+        let declaration = self.checker.sym(symbol).declarations.first().copied()?;
+        let holder = match declaration.kind(ast) {
+            SyntaxKind::Parameter => {
+                let constructor = declaration.parent(ast);
+                if constructor.kind(ast) != SyntaxKind::Constructor {
+                    return None;
+                }
+                constructor.parent(ast)
+            }
+            SyntaxKind::PropertyDeclaration
+            | SyntaxKind::MethodDeclaration
+            | SyntaxKind::GetAccessor
+            | SyntaxKind::SetAccessor => declaration.parent(ast),
+            _ => return None,
+        };
+        if holder.kind(ast) != SyntaxKind::ClassDeclaration {
+            return None;
+        }
+        Some((declaration, holder))
+    }
+
     /// For each type parameter of the alias `entry`, whether its body
     /// names it; `None` where that is not known.
     pub(super) fn parameters_named(&mut self, entry: &'l TypeSymbol) -> Option<Vec<bool>> {

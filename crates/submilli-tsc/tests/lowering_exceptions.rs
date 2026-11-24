@@ -369,15 +369,15 @@ fn what_of_a_catch_clause_stays_refused_is_refused_with_its_owner() {
         [
             (
                 "class L1 {}".to_string(),
-                not_lowered("a `ClassDeclaration`")
+                not_lowered("the class `L1` declared below the top level")
             ),
             (
                 "class L2 {}".to_string(),
-                not_lowered("a `ClassDeclaration`")
+                not_lowered("the class `L2` declared below the top level")
             ),
             (
                 "class L3 {}".to_string(),
-                not_lowered("a `ClassDeclaration`")
+                not_lowered("the class `L3` declared below the top level")
             ),
             ("t as any".to_string(), not_lowered("the type `any`")),
         ]
@@ -454,7 +454,7 @@ fn throw_and_try_in_a_program_with_errors_add_no_error_of_the_lowerings() {
             ("t as any".to_string(), not_lowered("the type `any`")),
             (
                 "class L {}".to_string(),
-                not_lowered("a `ClassDeclaration`")
+                not_lowered("the class `L` declared below the top level")
             ),
             ("t as any".to_string(), not_lowered("the type `any`")),
         ]

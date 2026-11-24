@@ -105,7 +105,9 @@ const NAMED: &[(&str, &[&str])] = &[
     // script, the only way the subset makes a branded string without
     // `as`, which tells the truth for the string it is given (INT-022);
     // and `isSized` of the narrowing script of INT-023, which tells the
-    // truth for each value it is given.)
+    // truth for each value it is given; and the class's method `isBig` of
+    // INT-024's defaults script, whose false branch no read of the script
+    // narrows.)
     (
         "guard-false-branch",
         &[
@@ -117,6 +119,7 @@ const NAMED: &[(&str, &[&str])] = &[
             "503_narrowed_callables_of_the_global_scope.ts",
             "510_for_of_views.ts",
             "546_narrowing_to_interfaces.ts",
+            "581_class_defaults_guards_and_handlers.ts",
         ],
     ),
     // (Its read after `delete o["a"]` is converted by `String(…)`, which

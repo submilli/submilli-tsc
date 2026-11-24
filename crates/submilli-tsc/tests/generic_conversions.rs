@@ -66,8 +66,8 @@ fn is_rule(diagnostic: &Diagnostic) -> bool {
 }
 
 /// That the repair `source` has none of the rule's errors and no error of
-/// the checker: what remains is the lowering's refusal of a class
-/// (`owned`, the refusals' texts), each listed.
+/// the checker: what remains is the lowering's refusals of what of a class
+/// it does not lower yet (`owned`, the refusals' texts), each listed.
 fn repair_compiles(source: &str, owned: &[&str]) {
     let found = located(source);
     let rest: Vec<String> = found
@@ -285,15 +285,17 @@ fn g3_a_generic_method_overriding_a_plain_one_is_rejected_with_its_repair() {
         )]
     );
     // The repairs: the same type parameters on both, or none on either.
-    // (Classes are not lowered yet.)
-    let classes = ["a `ClassDeclaration`", "a `ClassDeclaration`"];
+    // (A generic method is INT-064's, a base class INT-063's.)
     repair_compiles(
         "class Base {\n  log<T>(value: T): void {}\n}\nclass Child extends Base {\n  log<T>(value: T): void {}\n}\nfunction main(): number {\n  return 0;\n}\n",
-        &classes,
+        &[
+            "the generic method `log` of the class `Base`",
+            "the base class of the class `Child`",
+        ],
     );
     repair_compiles(
         "class Base {\n  log(value: unknown): void {}\n}\nclass Child extends Base {\n  log(value: unknown): void {}\n}\nfunction main(): number {\n  return 0;\n}\n",
-        &classes,
+        &["the base class of the class `Child`"],
     );
 }
 
@@ -360,7 +362,7 @@ fn g4_a_generic_function_at_several_signatures_is_rejected_with_its_repair() {
     );
     repair_compiles(
         "interface NumLoader {\n  load(key: string): number | undefined;\n}\nclass Store implements NumLoader {\n  load(key: string): number | undefined {\n    return undefined;\n  }\n}\nfunction main(): number {\n  return 0;\n}\n",
-        &["a `ClassDeclaration`"],
+        &[],
     );
 }
 

@@ -235,7 +235,7 @@ impl Lowerer<'_, '_> {
             ),
             _ => return None,
         };
-        let form = target_form(ast, target);
+        let form = self.write_form(target);
         // (An update through a `satisfies` is refused where it is lowered,
         // `refuse_update_through_satisfies`.)
         if matches!(kind, WriteKind::Step { .. }) && is_through_satisfies(ast, target) {
@@ -252,6 +252,21 @@ impl Lowerer<'_, '_> {
                 form,
             )
         })
+    }
+
+    /// The form of the target `target` of a write: [`target_form`]'s, but a
+    /// static field of a class named through the class (`C.x`), which is
+    /// written as the global it is (`classes`), a name's.
+    pub(super) fn write_form(&self, target: Node) -> TargetForm {
+        let form = target_form(self.ast, target);
+        if form == TargetForm::Member
+            && self
+                .static_field_target(written_reference(self.ast, target))
+                .is_some()
+        {
+            return TargetForm::Name;
+        }
+        form
     }
 
     /// The write of a name `node` is, by its syntax: an assignment whose
@@ -816,7 +831,7 @@ impl Lowerer<'_, '_> {
         if let Some(write) = self.member_write(node) {
             return self.lower_member_write(write);
         }
-        if target_form(ast, operand) != TargetForm::Name {
+        if self.write_form(operand) != TargetForm::Name {
             return Err(self.refuse_target(operand));
         }
         let target = written_reference(ast, operand);

@@ -183,16 +183,21 @@ fn calls_are_direct_for_functions_and_through_values_otherwise() {
 
 #[test]
 fn a_construct_outside_the_subset_is_an_error_at_it_and_the_rest_is_still_reported() {
-    let source = "function main(): number {\n  let xs: number[] = [1];\n  class K {}\n  return (({ get v() { return \"a\"; } }).v).length;\n}\nclass C {}\n";
+    let source = "function main(): number {\n  let xs: number[] = [1];\n  class K {}\n  return (({ get v() { return \"a\"; } }).v).length;\n}\nclass C extends Error {}\n";
     let diagnostics = refused(source);
     assert_eq!(
         diagnostics,
         [
             // (The array literal lowers since INT-019, a `for` since
-            // INT-022, a `switch` since INT-055.)
-            not_lowered(source, "class K {}", "a `ClassDeclaration`"),
+            // INT-022, a `switch` since INT-055, a class of the top level
+            // since INT-024.)
+            not_lowered(
+                source,
+                "class K {}",
+                "the class `K` declared below the top level"
+            ),
             not_lowered(source, "get v() { return \"a\"; }", "a `GetAccessor`"),
-            not_lowered(source, "class C {}", "a `ClassDeclaration`"),
+            not_lowered(source, "extends Error", "the base class of the class `C`"),
         ]
     );
 }

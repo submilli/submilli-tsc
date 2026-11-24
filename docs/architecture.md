@@ -129,6 +129,15 @@ for a `delete`) where it is nullish and the rest of the chain, by the
 plain accesses' routes, on the held value viewed as present otherwise;
 the type each step is read at while its chain is lowered, through
 `Lowerer::expression_facts`; INT-062, D-403),
+`classes` (a class of the top level with no `extends` and no type
+parameters: its entry built with the script's types, its
+`TypedClassDecl` with its members' bodies lowered after the top level,
+its static fields' initializers and `class_declaration_points` where it
+is declared, its members read, written and called by the class route
+(`FieldAccess`, `AssignField`, `MethodCall` of the class, a static's
+global or function), `this` of a member and the class's `this` type,
+`instanceof` of a class; the refusals of the class forms later parts
+lower; INT-024, D-414),
 `patterns` (binding patterns: the statements that take a value apart, held
 once in `#pattern_<n>` or in the parameter, the loop's `#element_<n>` or
 the catch clause's `#catch_<n>`, each element read as the plain read of it

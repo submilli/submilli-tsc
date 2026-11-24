@@ -191,7 +191,9 @@ impl Lowerer<'_, '_> {
         if is_assignment_pattern(ast, target) {
             return self.write_nested(element, read, into);
         }
-        match target_form(ast, target) {
+        // (A static field of a class named through the class is written as
+        // its global, a name's: `write_form`.)
+        match self.write_form(target) {
             TargetForm::Name => self.write_name(element, read, into),
             TargetForm::Member => self.write_member_target(element, read, into),
             // The pin's errors (TS2364, TS2701, TS1312): a pattern in

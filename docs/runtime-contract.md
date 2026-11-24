@@ -8,13 +8,14 @@ docs/contract-divergences.md. Moving the pin to a newer upstream commit is
 its own change: re-survey, update this file and the `rev`s that
 `scripts/check-contract.py` holds to CONTRACT_PIN, and propose a row for
 anything that cannot follow upstream.
-PIN: 15a099b1 (upstream main, 2026-11-20, "SUB-2417: Add TypedAst
-TemplateObject for tagged templates (#447)"), upstream main at the start of
-INT-045 (D-340, D-341). Section 13 lists every contract change from b13b1727 to
+PIN: e8c43808 (upstream main, 2026-11-23, "SUB-2287: Inherit call
+signatures from function type aliases (#454)"), upstream main at the start
+of INT-024 (D-302, D-413). Section 13 lists every contract change from b13b1727 to
 aa40a204 and is the description of the API (§13.1); section 14 lists every
 change from aa40a204 to 3f7ba121, section 15 every change from 3f7ba121
-to 00c48549, section 16 every change from 00c48549 to fe70ef28, and
-section 17 every change from fe70ef28 to the pin. Sections 1 to 7 and 9 were
+to 00c48549, section 16 every change from 00c48549 to fe70ef28, section 17
+every change from fe70ef28 to 15a099b1, and section 18 every change from
+15a099b1 to the pin. Sections 1 to 7 and 9 were
 surveyed at b13b1727 (first at e983a4f3, re-surveyed at ecfff0c7 for
 INT-001, moved to 88625380 for INT-012 and to b13b1727 for INT-017, §10 to
 §12) and hold at the pin except where §13 and §14 say otherwise; their
@@ -22,17 +23,17 @@ citations of the contract's files are at b13b1727 (`git show
 b13b1727:<path>`), whose files aa40a204 moved to
 `crates/submilli-front-end/src/` (§13). Section 8 is history.
 -->
-# Submilli compiler/runtime contract (submilli-public, pin 15a099b1)
+# Submilli compiler/runtime contract (submilli-public, pin e8c43808)
 
-Read-only survey. Repository: `~/git/submilli-public` at the pin `15a099b1`
-(2026-11-20, "SUB-2417: Add TypedAst TemplateObject for tagged templates
-(#447)"). The original survey (2026-10-28) was at
+Read-only survey. Repository: `~/git/submilli-public` at the pin `e8c43808`
+(2026-11-23, "SUB-2287: Inherit call signatures from function type aliases
+(#454)"). The original survey (2026-10-28) was at
 `e983a4f3`; sections 1 to 9 were re-surveyed at `ecfff0c7` on 2026-11-07
 for INT-001, moved to `88625380` on 2026-11-09 for INT-012 (§11.10), to
 `b13b1727` on 2026-11-13 for INT-017 (§12.9), their changes to `aa40a204`
 are §13 (INT-018), those to `3f7ba121` §14 (INT-029), those to `00c48549`
-§15 (INT-041), those to `fe70ef28` §16 (INT-043), and those to the pin
-§17 (INT-045). Paths below are under `crates/interpreter/src/` unless
+§15 (INT-041), those to `fe70ef28` §16 (INT-043), those to `15a099b1`
+§17 (INT-045), and those to the pin §18 (INT-024). Paths below are under `crates/interpreter/src/` unless
 they name another crate; sections 1 to 7 cite lines at `b13b1727`.
 Signatures are abbreviated (`PD` = `PackageDeclaration`).
 
@@ -770,6 +771,27 @@ Codegen "never re-infers". The producer must supply all of the following.
   upstream's own front end leaves them: the back end's runtime-values
   pass fills them, the first for every widened expression, the second for
   each `OptionalChain` (`codegen/runtime_values/rewrite.rs`).
+- Classes (INT-024, D-414): a class of the script's top level with no
+  `extends` and no type parameters is a `TypedTypeDecl::Class` (its
+  parameter properties first, `auto_assigned`, then its fields in source
+  order with their initializers; its constructor, with its defaults in
+  `parameter_default_prologues`; its methods and accessors; its statics'
+  visibilities and static fields; `implements`) and a `TypeKind::Class`
+  entry of the script's package. Where it is declared, its
+  `class_declaration_points` entry (the index of the next top-level
+  statement), then its static fields' initializers, each an
+  `AssignGlobal` of a `GlobalKind::Const` global `<C>.<f>`
+  (`<class>#static#<f>`, in `rebindable_globals` unless `readonly`); a
+  static method is a `TypedFunction` `<C>.<m>` (`<class>#static#<m>`).
+  `new C(…)` is `Call` of `<class>#constructor`; an instance's property is
+  `FieldAccess` and `AssignField` (an accessor's too), its method
+  `MethodCall { iface: <class> }`; a static field is read as its global
+  and written by `AssignGlobal` or `PostfixUnary`'s global target, a
+  static method called by `Call`; `this` is `This` of the class's type;
+  `x instanceof C` of a class of the script or of the global scope is
+  `InstanceOf`. The class tables are built from the entry as for a class
+  of the global scope (an accessor's property is no field of
+  `runtime_class_fields`).
 - Callables read as values: a top-level function, of the program or of a
   package, is `FunctionRef { mangled }` at its declared signature, whose
   closure codegen builds once per function and caches in a global
@@ -3259,3 +3281,51 @@ every `TypedExprKind`). The lowering writes a tagged template
 as the call of its tag with 17.1's `TemplateObject` first (CD-016
 `Implemented`; `lowering/templates.rs`), and the validator holds its form
 and one node a site. No contract row is needed.
+
+## 18. Drift, 15a099b1 to e8c43808 (surveyed 2026-11-24)
+
+`15a099b1` is an ancestor of `e8c43808` (2026-11-23, upstream main at the
+start of INT-024, D-302, D-413): 5 commits, no merges, b714d8e0 (SUB-2425,
+#450), 51740ea5 (SUB-2445, #451), 70e4a077 (SUB-2439, #452), 41282392
+(SUB-2446, SUB-2447, #453) and e8c43808 (SUB-2287, #454). Method as in
+§17: `git diff 15a099b1 e8c43808 -- crates/submilli-front-end` is empty;
+the engine's side read where the commits touch codegen, inference, the
+packages' declarations and the standard library, and the commits'
+messages. The workspace version stays 0.6.4, `ARTIFACT_SCHEMA_VERSION`
+stays 22, and the `FrontEnd` trait, its requests and results, `TypedAst`,
+`Type` and `PackageDeclaration` are unchanged.
+
+**18.1 The contract crate.** No change: no type, variant, field or
+function of `submilli-front-end` is added, removed or changed.
+
+**18.2 The engine's own front end** (51740ea5, #451; 41282392, #453;
+e8c43808, #454). The engine's documentation view keeps a type predicate
+(`docs_view.rs`, `packages.rs`), its inference keeps an enum member's and a
+callable's type in a guard's complement and a package's declarations
+(`typechecker/infer/assignable.rs`, `type_predicate.rs`, `packages.rs`),
+and its parser and records take a function type alias as an interface's
+base, whose call signature the interface inherits
+(`typechecker/infer/records.rs`; a generic one is an error there). These
+are the engine's parser and inference, which no tree of this compiler
+passes through.
+
+**18.3 The declarations** (regenerated at the pin; b714d8e0, SUB-2425).
+The prelude, the host packages and every standard-library package but
+`submilli:git` are byte-equal. `submilli:git`'s `Repository#commit` takes
+an optional second parameter `options?: { allowEmpty?: boolean }` (the
+default `undefined`), and its documentation says that a commit with no
+staged changes is refused unless `allowEmpty` is `true`. The global
+scope's entries stay 284. The curated package `@submilli/zendesk`
+(70e4a077) is no standard-library package and not in the declarations.
+
+**18.4 Back end, the ledger** (D-190). The re-run of the parity crate at
+the pin: SUB-2287 is fixed (`codegen/recursive_validators.rs` gives a
+function type base no data fields), so parity
+`167_interface_base_function_alias.ts` runs as it states (`14`) and leaves
+the ledger, row `function-type-base` is restated as fixed and its
+upstream note (I-129) removed; every other script and caller case runs
+as before, with no new failure.
+
+**Effect on this repository** (D-413). INT-024 moves the git dependency to
+the pin; the build and the lowering need no change. No contract row is
+needed.
