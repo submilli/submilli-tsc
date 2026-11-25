@@ -500,3 +500,222 @@ fn a_write_to_an_optional_chain_is_the_pins_error_or_refused() {
         assert!(!found.is_empty(), "{source}");
     }
 }
+
+/// The names of the receivers the chains hold for their calls
+/// (`#object_n`), in order.
+fn held_receivers(typed_ast: &TypedAst) -> Vec<String> {
+    (0..typed_ast.stmts_len())
+        .filter_map(|index| {
+            match &typed_ast
+                .try_stmt(StmtId(u32::try_from(index).unwrap()))
+                .unwrap()
+                .kind
+            {
+                TypedStmtKind::Const { name, .. } if name.name.starts_with("#object_") => {
+                    Some(name.name.clone())
+                }
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// The receivers the tree's `CallClosure`s pass, by the names they read
+/// (`None` for a call that passes none).
+fn passed_receivers(typed_ast: &TypedAst) -> Vec<Option<String>> {
+    exprs(typed_ast)
+        .into_iter()
+        .filter_map(|expression| match &expression.kind {
+            TypedExprKind::CallClosure { receiver, .. } => {
+                Some(
+                    receiver.map(|receiver| match &expr(typed_ast, receiver).kind {
+                        TypedExprKind::LocalRef { ident, .. } => ident.name.clone(),
+                        other => format!("{other:?}"),
+                    }),
+                )
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+const HOLDER: &str =
+    "type H = { at?: (i: number) => number | undefined; push(x: number): number };\n";
+
+#[test]
+fn a_call_question_dot_of_a_member_passes_the_held_receiver() {
+    // `x.at?.(1)`: the receiver held first, then the member read off it and
+    // tested, the call passing the receiver as `this` (CD-020 (b)).
+    let source =
+        format!("{HOLDER}function f(x: H): number | undefined {{\n  return x.at?.(1);\n}}\n");
+    let typed_ast = lowered(&source);
+    assert_eq!(held_receivers(&typed_ast), ["#object_0"]);
+    assert_eq!(held(&typed_ast), ["#chain_1"]);
+    assert_eq!(
+        passed_receivers(&typed_ast),
+        [Some("#object_0".to_string())]
+    );
+    // The held form: the receiver's declaration, then the member's.
+    let form = exprs(&typed_ast)
+        .into_iter()
+        .find_map(|expression| match &expression.kind {
+            TypedExprKind::Sequence { stmts, .. } if stmts.len() == 2 => Some(stmts.clone()),
+            _ => None,
+        });
+    let Some(stmts) = form else {
+        panic!("a held form of two declarations");
+    };
+    let names: Vec<String> = stmts
+        .iter()
+        .map(|id| match &typed_ast.try_stmt(*id).unwrap().kind {
+            TypedStmtKind::Const { name, .. } => name.name.clone(),
+            other => format!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(names, ["#object_0", "#chain_1"]);
+    // By a literal key, of a call's receiver: the same.
+    for body in ["x[\"at\"]?.(1)", "get(x).at?.(1)", "(x.at)?.(1)"] {
+        let source = format!(
+            "{HOLDER}function get(x: H): H {{\n  return x;\n}}\nfunction f(x: H): number | undefined {{\n  return {body};\n}}\n"
+        );
+        let typed_ast = lowered(&source);
+        assert_eq!(held_receivers(&typed_ast).len(), 1, "{body}");
+        assert_eq!(passed_receivers(&typed_ast).len(), 1, "{body}");
+        assert!(passed_receivers(&typed_ast)[0].is_some(), "{body}");
+    }
+}
+
+#[test]
+fn a_call_question_dot_of_a_signatures_member_passes_the_receiver_through_its_view() {
+    // A member of an interface with a call signature: the held value viewed
+    // as the signature's function type, called with the receiver (its
+    // `MethodCall` passes no `this`).
+    let source = "interface AtFn {\n  (i: number): unknown;\n}\ntype HS = { at?: AtFn; push(x: number): number };\nfunction f(x: HS): unknown {\n  return x.at?.(1);\n}\n";
+    let typed_ast = lowered(source);
+    assert_eq!(
+        passed_receivers(&typed_ast),
+        [Some("#object_0".to_string())]
+    );
+    let callee = exprs(&typed_ast)
+        .into_iter()
+        .find_map(|expression| match &expression.kind {
+            TypedExprKind::CallClosure { callee, .. } => Some(*callee),
+            _ => None,
+        });
+    assert!(matches!(
+        &expr(&typed_ast, callee.unwrap()).kind,
+        TypedExprKind::Cast {
+            target_ty: submilli_front_end::Type::Function { .. },
+            check: None,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_call_question_dot_after_another_holds_the_rest_where_its_receiver_is() {
+    // `x?.h.at?.(1)`: the receiver `x?.h` is read inside the first `?.`'s
+    // rest, so the call's held form is that rest, nested in it.
+    let source = format!(
+        "{HOLDER}function f(x: {{ h: H }} | undefined): string | undefined {{\n  return x?.h.at?.(1)?.toFixed(2);\n}}\n"
+    );
+    let typed_ast = lowered(&source);
+    assert_eq!(held_receivers(&typed_ast), ["#object_1"]);
+    assert_eq!(held(&typed_ast).len(), 3);
+    assert_eq!(
+        passed_receivers(&typed_ast),
+        [Some("#object_1".to_string())]
+    );
+    // The first held form's `else` holds the call's form.
+    let tests = ternaries(&typed_ast);
+    assert_eq!(tests.len(), 3);
+}
+
+#[test]
+fn a_call_question_dot_of_no_member_or_a_named_one_holds_no_receiver() {
+    // A value (no member), a member that ends a chain of its own in
+    // parentheses (I-346), a class's optional method (the plain call), a
+    // class's static field (the class has no value): no receiver held. (A
+    // namespace's member: `lowering_global_scope`'s
+    // `a_callers_methods_are_called_under_optional_chains`.)
+    for source in [
+        "function f(g: ((n: number) => number) | undefined): number | undefined {\n  return g?.(1);\n}\n".to_string(),
+        format!("{HOLDER}function f(x: {{ h: H }} | undefined): unknown {{\n  return (x?.h.at)?.(1);\n}}\n"),
+        "class C {\n  m?(): number {\n    return 1;\n  }\n}\nfunction f(c: C): number | undefined {\n  return c.m?.();\n}\n".to_string(),
+        "class C {\n  static sf?: (i: number) => number = undefined;\n}\nfunction f(): number | undefined {\n  return C.sf?.(1);\n}\n".to_string(),
+    ] {
+        let typed_ast = lowered(&source);
+        assert!(held_receivers(&typed_ast).is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn a_held_receiver_of_a_program_with_errors_adds_no_error_of_the_lowerings() {
+    // A receiver the checker typed through its error recovery: its error
+    // covers the chain.
+    let source = format!("{HOLDER}function f(): unknown {{\n  return missing().at?.(1);\n}}\n");
+    let found = located(&source);
+    assert!(
+        found
+            .iter()
+            .all(|(_, message)| !message.starts_with("this compiler cannot lower")),
+        "{found:?}"
+    );
+    assert!(!found.is_empty());
+}
+
+#[test]
+fn many_calls_that_hold_their_receivers_nest_within_the_typed_height() {
+    // Calls' `?.`s of members after a testing `?.`, each nesting the rest
+    // two levels deeper: 508 lower, each holding its receiver, and 509 meet
+    // the typed height, one error (the parity crate's `limits` row runs
+    // the bound through the contract's own measure and the back end).
+    let source = |calls: usize| {
+        format!(
+            "class R {{\n  v = 7;\n  d: R = this;\n  f?: () => R = () => this;\n}}\nfunction g(a: R | undefined): number | undefined {{\n  return a?{}.v;\n}}\n",
+            ".d.f?.()".repeat(calls)
+        )
+    };
+    let started = std::time::Instant::now();
+    let typed_ast = lowered(&source(508));
+    assert_eq!(held_receivers(&typed_ast).len(), 508);
+    let (_, diagnostics) = typecheck_to_typed_ast(&source(509), FILE);
+    let messages: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert!(
+        messages[0].contains("exceeds the compiler limit of 1024 levels"),
+        "{messages:?}"
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
+}
+
+#[test]
+fn a_call_question_dot_through_a_transparent_cast_or_of_a_static_this_holds_what_it_may() {
+    // `(x.at satisfies …)?.(1)` and `(x.at as …)?.(1)`: the chain holds the
+    // callee as written, and the member's receiver under it (I-309); a
+    // class's `this` in its static member names the class, which holds
+    // nothing (the behavior review, round 1).
+    for body in [
+        "(x.at satisfies H[\"at\"])?.(1)",
+        "(x.at as H[\"at\"])?.(1)",
+    ] {
+        let source = format!("{HOLDER}function f(x: H): unknown {{\n  return {body};\n}}\n");
+        let typed_ast = lowered(&source);
+        assert_eq!(held_receivers(&typed_ast).len(), 1, "{body}");
+        assert_eq!(
+            passed_receivers(&typed_ast),
+            [Some("#object_0".to_string())],
+            "{body}"
+        );
+    }
+    for member in [
+        "static g(): number {\n    return this.f?.(1) ?? 0;\n  }",
+        "static get h(): number {\n    return this.f?.(5) ?? 0;\n  }",
+    ] {
+        let source = format!(
+            "class C {{\n  static f?: (i: number) => number = (i: number) => i * 2;\n  {member}\n}}\n"
+        );
+        let typed_ast = lowered(&source);
+        assert!(held_receivers(&typed_ast).is_empty(), "{member}");
+    }
+}

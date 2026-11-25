@@ -1246,17 +1246,13 @@ impl<'l> Lowerer<'l, '_> {
                     )?;
                     // A value of an interface with a call signature (a
                     // function held at it, INT-053): through that.
-                    if let Some(call) = self.interface_signature_call(
-                        node,
-                        callee_read,
-                        &callee_ty,
-                        signature,
-                        None,
-                    )? {
+                    if let Some(call) =
+                        self.interface_signature_call(node, callee_read, &callee_ty, signature)?
+                    {
                         return Ok(call);
                     }
                     let kind =
-                        self.closure_call(node, callee_read, &callee_ty, &name.name, None)?;
+                        self.closure_call(node, callee_read, &callee_ty, &name.name, None, None)?;
                     let ty = self.recorded_type(node)?;
                     Ok((kind, ty))
                 }
@@ -1364,22 +1360,37 @@ impl<'l> Lowerer<'l, '_> {
                         signature,
                     )?;
                     // A value of an interface with a call signature (a
-                    // function held at it, INT-053): through the group's.
-                    if let Some(call) = lowerer.interface_signature_call(
+                    // function held at it, INT-053): viewed as the group's
+                    // signature's function type, so that its call passes
+                    // the receiver (below; the interface's `MethodCall`
+                    // has no `this` to pass, I-271).
+                    let (callee, callee_ty) = lowerer.interface_signature_view(
                         node,
-                        callee,
-                        &callee_ty,
+                        (callee, callee_ty, reached),
                         signature,
-                        Some(&held),
-                    )? {
-                        return Ok(call);
-                    }
+                    )?;
                     let Type::Function { generics, ret, .. } = callee_ty.peel() else {
                         return Err(lowerer.refuse_property_call(node, &name.name));
                     };
                     let call_ty = lowerer.field_call_result(node, member, generics, ret)?;
-                    let kind =
-                        lowerer.closure_call(node, callee, &callee_ty, &name.name, Some(&held))?;
+                    // JavaScript calls the function with the receiver it
+                    // was read off as `this` (a built-in method an array
+                    // holds at an object type, a class's method: I-271),
+                    // which the dispatch holds: passed after the callee,
+                    // before the arguments (CD-020 (b)).
+                    // A defence: a dispatch holds its receiver.
+                    let Some(held_receiver) = lowerer.dispatch_state.receiver.clone() else {
+                        return Err(lowerer.refuse_kind(node));
+                    };
+                    let this = lowerer.receiver_read(node, Some(&held_receiver))?;
+                    let kind = lowerer.closure_call(
+                        node,
+                        callee,
+                        &callee_ty,
+                        &name.name,
+                        Some(&held),
+                        this,
+                    )?;
                     Ok((kind, call_ty))
                 }
                 (GroupCall::Absent, None) => {
@@ -1547,7 +1558,7 @@ impl<'l> Lowerer<'l, '_> {
             )
         });
         self.leave();
-        let call = self.closure_call(node, asserted?, callee_ty, &name.name, Some(held))?;
+        let call = self.closure_call(node, asserted?, callee_ty, &name.name, Some(held), None)?;
         Ok((stmt, call))
     }
 
@@ -1649,6 +1660,7 @@ impl<'l> Lowerer<'l, '_> {
         callee_ty: &Type,
         name: &str,
         held: Option<&[Temporary]>,
+        receiver: Option<ExprId>,
     ) -> Step<TypedExprKind> {
         let Type::Function {
             generics,
@@ -1673,6 +1685,7 @@ impl<'l> Lowerer<'l, '_> {
         let type_args = self.value_call_type_arguments(node, generics)?;
         Ok(TypedExprKind::CallClosure {
             callee,
+            receiver,
             args,
             type_args,
         })
@@ -1715,38 +1728,76 @@ impl<'l> Lowerer<'l, '_> {
         self.lower_type_at(result, node)
     }
 
+    /// The call signature an interface declares that `signature` is, where
+    /// a value of the lowered type `callee_ty` that is no function type is
+    /// called through it (`h.f(2)` of an `f: NumFn`, INT-053): the member;
+    /// `None` for any other.
+    fn interface_call_signature(
+        &mut self,
+        callee_ty: &Type,
+        signature: Option<SignatureId>,
+    ) -> Option<(InterfaceMember<'l>, SignatureId)> {
+        let ast = self.ast;
+        let signature = signature?;
+        let declaration = self.checker.sig(signature).declaration;
+        if matches!(callee_ty.peel(), Type::Function { .. })
+            || declaration.is_nil()
+            || declaration.kind(ast) != crate::prelude::SyntaxKind::CallSignature
+        {
+            return None;
+        }
+        let member = self.declared_member(declaration)?;
+        matches!(
+            member.kind,
+            MemberKind::Method(submilli_front_end::MemberKey::Call, _)
+        )
+        .then_some((member, signature))
+    }
+
+    /// The held field function `callee` of a group's call `node`, of the
+    /// lowered type `callee_ty`, built at the current level and entered
+    /// `reached` levels below it: where it is a value of an interface with
+    /// a call signature that the group's `signature` is, viewed as that
+    /// signature's function type (a `Cast` with no check a level above it:
+    /// the value is the function the interface describes, which JavaScript
+    /// calls with the receiver it was read off, CD-020 (b), I-271); as it
+    /// is otherwise.
+    fn interface_signature_view(
+        &mut self,
+        node: Node,
+        (callee, callee_ty, reached): (ExprId, Type, u32),
+        signature: Option<SignatureId>,
+    ) -> Step<(ExprId, Type)> {
+        let Some((_, signature)) = self.interface_call_signature(&callee_ty, signature) else {
+            return Ok((callee, callee_ty));
+        };
+        let span = self.span(node)?;
+        self.signature_view(node, span, (callee, reached), signature)
+    }
+
     /// The call `node` of `callee`, a property's value of the lowered type
     /// `callee_ty`, through `signature` where that is a call signature an
     /// interface declares and the value is no function type (`h.f(2)` of
     /// an `f: NumFn`, a function held at the interface, INT-053): the
     /// `MethodCall` of the interface's call signature on the value, as a
     /// value of the interface itself is called (`calls`); the arguments
-    /// bound to its parameters (`held`: their temporaries in a dispatch),
-    /// with its type: the call's, or in a dispatch the group's signature's
-    /// result. `None` for any other.
+    /// bound to its parameters, with the call's type. `None` for any other.
+    /// (A dispatched group's call of such a value is its function's view,
+    /// [`Self::interface_signature_view`], which passes the receiver.)
     fn interface_signature_call(
         &mut self,
         node: Node,
         callee: ExprId,
         callee_ty: &Type,
         signature: Option<SignatureId>,
-        held: Option<&[Temporary]>,
     ) -> Step<Option<(TypedExprKind, Type)>> {
-        let ast = self.ast;
-        let Some(signature) = signature else {
-            return Ok(None);
-        };
-        let declaration = self.checker.sig(signature).declaration;
-        if matches!(callee_ty.peel(), Type::Function { .. })
-            || declaration.is_nil()
-            || declaration.kind(ast) != crate::prelude::SyntaxKind::CallSignature
-        {
-            return Ok(None);
-        }
-        let Some(InterfaceMember {
-            owner,
-            kind: MemberKind::Method(key @ submilli_front_end::MemberKey::Call, sig),
-        }) = self.declared_member(declaration)
+        let Some((
+            InterfaceMember {
+                owner,
+                kind: MemberKind::Method(key, sig),
+            },
+            signature,
+        )) = self.interface_call_signature(callee_ty, signature)
         else {
             return Ok(None);
         };
@@ -1757,22 +1808,10 @@ impl<'l> Lowerer<'l, '_> {
             at: self.callee_of(node),
         };
         let facts = self.parameter_facts(&sig.params);
-        let held = held.map(|temps| HeldArguments { temps, signature });
-        let args = self.bind_arguments(
-            node,
-            &sig.params,
-            &facts,
-            held.as_ref(),
-            GenericDefaults::Refused,
-        )?;
+        let args =
+            self.bind_arguments(node, &sig.params, &facts, None, GenericDefaults::Refused)?;
         let type_args = self.method_type_arguments(node, &method, Some(signature))?;
-        let ty = match held {
-            Some(_) => {
-                let ret = self.checker.get_return_type_of_signature(signature);
-                self.lower_type_at(ret, node)?
-            }
-            None => self.recorded_type(node)?,
-        };
+        let ty = self.recorded_type(node)?;
         let call = self.method_call(
             node,
             &method,
@@ -1991,9 +2030,14 @@ impl<'l> Lowerer<'l, '_> {
         let held = self.hold_arguments(&site.arguments, &mut stmts)?;
         let saved_held = std::mem::replace(&mut self.dispatch_state.held, held);
         let saved_callee = std::mem::replace(&mut self.dispatch_state.callee, callee);
+        let saved_receiver = std::mem::replace(
+            &mut self.dispatch_state.receiver,
+            Some(receiver.temporary.clone()),
+        );
         let chain = self.chain(site, &receiver, groups, branch);
         self.dispatch_state.held = saved_held;
         self.dispatch_state.callee = saved_callee;
+        self.dispatch_state.receiver = saved_receiver;
         Ok((stmts, chain?))
     }
 
@@ -2825,6 +2869,9 @@ pub(super) struct DispatchState {
     /// The held field function of the call being dispatched, where a
     /// group calls one.
     callee: Option<Temporary>,
+    /// The held receiver of the dispatch being built, which a group's call
+    /// of the held field function passes as `this` (CD-020 (b)).
+    receiver: Option<Temporary>,
     /// The key that runs after the receiver it names, while the receiver
     /// is held (`held_key`): the receiver and the key.
     key: Option<(Node, Node)>,

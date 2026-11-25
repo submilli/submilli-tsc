@@ -1788,7 +1788,17 @@ fn optional_steps(k: usize) -> String {
     )
 }
 
-const CHAIN_HEIGHTS: [LoopHeight<'_>; 2] = [
+/// A chain of `k` calls' `?.`s of members after a testing `?.` (`a?.d.f?.()
+/// .d.f?.()…`), each holding its receiver, the rest of the chain nested in
+/// the earlier `?.`'s rest (INT-054, D-433).
+fn receiver_calls(k: usize) -> String {
+    format!(
+        "// result: 7\nclass R {{\n  v = 7;\n  d: R = this;\n  f?: () => R = () => this;\n}}\nfunction g(a: R | undefined): number | undefined {{\n  return a?{}.v;\n}}\nfunction main(): number {{\n  return g(new R()) ?? 0;\n}}\n",
+        ".d.f?.()".repeat(k)
+    )
+}
+
+const CHAIN_HEIGHTS: [LoopHeight<'_>; 3] = [
     (
         "additions in a chain's call",
         nested_in_optional_call,
@@ -1796,6 +1806,7 @@ const CHAIN_HEIGHTS: [LoopHeight<'_>; 2] = [
         1018,
     ),
     ("testing `?.`s", optional_steps, 508, 508),
+    ("calls that hold their receivers", receiver_calls, 508, 508),
 ];
 
 #[test]

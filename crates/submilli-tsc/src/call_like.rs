@@ -55,3 +55,72 @@ pub(crate) fn written_arguments(ast: &Ast, node: Node) -> Vec<(usize, Node)> {
         .map(|(span, index)| (index, span.expression(ast)))
         .collect()
 }
+
+/// Whether the cast `node` (`as`, `<T>`) is to its operand's own type, by
+/// the checker's records of the two (`as const` in a constant context, `x
+/// as typeof x`): a cast that names what its operand names, which the
+/// lowering's callee and receiver routes (`casts`) and the rule of row
+/// `builtin-namespace-write` (`namespace_rules`) read alike.
+pub(crate) fn is_identity_cast(
+    checker: &crate::prelude::Checker<'_>,
+    ast: &Ast,
+    node: Node,
+) -> bool {
+    let operand = crate::ast::skip_parentheses(ast, node.expression(ast));
+    let facts = checker.typed_facts();
+    match (facts.expression(node), facts.expression(operand)) {
+        (Some(cast), Some(operand)) => cast.ty == operand.ty,
+        _ => false,
+    }
+}
+
+/// One step down an expression that names what its operand names, as a
+/// member's receiver is named through it: parentheses, `!`, `satisfies`
+/// and a cast to the operand's own type ([`is_identity_cast`]) give their
+/// operand, a comma its right operand after its left one, whose value it
+/// drops. The lowering's named receivers (`function_values`), its
+/// namespaces' names and written members (`members`) and the rule of row
+/// `builtin-namespace-write` (`namespace_rules`) read it alike.
+pub(crate) enum NamedStep {
+    /// The operand of a wrapper.
+    Operand(Node),
+    /// A comma's right operand, after the left one (`effect`).
+    Comma { effect: Node, right: Node },
+}
+
+impl NamedStep {
+    /// The expression the step names.
+    pub(crate) fn named(&self) -> Node {
+        match self {
+            Self::Operand(operand) => *operand,
+            Self::Comma { right, .. } => *right,
+        }
+    }
+}
+
+/// The [`NamedStep`] of `node`, where it is such a wrapper.
+pub(crate) fn named_step(
+    checker: &crate::prelude::Checker<'_>,
+    ast: &Ast,
+    node: Node,
+) -> Option<NamedStep> {
+    match node.kind(ast) {
+        SyntaxKind::ParenthesizedExpression
+        | SyntaxKind::NonNullExpression
+        | SyntaxKind::SatisfiesExpression => Some(NamedStep::Operand(node.expression(ast))),
+        SyntaxKind::BinaryExpression
+            if node.operator_token(ast).kind(ast) == SyntaxKind::CommaToken =>
+        {
+            Some(NamedStep::Comma {
+                effect: node.left(ast),
+                right: node.right(ast),
+            })
+        }
+        SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression
+            if is_identity_cast(checker, ast, node) =>
+        {
+            Some(NamedStep::Operand(node.expression(ast)))
+        }
+        _ => None,
+    }
+}

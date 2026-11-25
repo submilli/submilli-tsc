@@ -498,7 +498,11 @@ fn a_method_read_through_a_pattern_is_its_function_where_its_object_holds_it() {
         diagnostics[0].message,
         not_lowered("the method `includes` of a value of the type `number[]` read as a value")
     );
-    assert!(diagnostics[0].notes[0].1.contains("(INT-054)"));
+    assert!(
+        diagnostics[0].notes[0]
+            .1
+            .contains("(the operator's decision on CD-020, owner EXT-001)")
+    );
 }
 
 #[test]

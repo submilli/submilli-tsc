@@ -1816,6 +1816,7 @@ fn a_compound_assignment_and_a_call_read_their_narrowed_target_and_callee() {
     let callee = only(&typed_ast, |expr| match &expr.kind {
         TypedExprKind::CallClosure {
             callee,
+            receiver: None,
             args,
             type_args,
         } => {

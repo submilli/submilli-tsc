@@ -571,12 +571,13 @@ fn a_static_method_that_reads_this_read_by_typeof_is_read_as_a_value() {
 #[test]
 fn a_static_method_that_reads_this_called_through_a_cast_keeps_its_receiver() {
     // JavaScript calls `C.m` on `C` (no rule's error); the lowering reads
-    // the callee as a value, refused (I-340, owner INT-069).
-    for cast in [
-        "C.m as () => number",
-        "C.m satisfies () => number",
-        "<() => number>C.m",
-    ] {
+    // the callee of a cast to another type as a value, refused (I-340,
+    // owner INT-069). Through `satisfies`, which names what its operand
+    // names, it is the call of `C.m` (I-309, INT-054).
+    lowered(&format!(
+        "{STATIC_THIS}function main(): number {{\n  return (C.m satisfies () => number)();\n}}"
+    ));
+    for cast in ["C.m as () => number", "<() => number>C.m"] {
         let source = format!("{STATIC_THIS}function main(): number {{\n  return ({cast})();\n}}");
         assert_eq!(
             messages(&source),

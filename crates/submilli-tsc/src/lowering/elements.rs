@@ -233,10 +233,22 @@ impl<'l> Lowerer<'l, '_> {
     /// The element access `node` (`a[i]`); where the flow walk narrowed
     /// it, the `Narrowed` around it (`narrowing`).
     pub(super) fn lower_element_access(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
+        // An element of `import.meta` (CD-019): `import.meta` itself.
+        if let Some(meta) = self.import_meta_receiver(node.expression(self.ast)) {
+            return Err(self.refuse_import_meta(meta));
+        }
         // An element of a class or of its instance by a key of several
         // names is a held form (`class_keys`), whose read the flow walk
         // narrowed is held and narrowed in turn (`narrow_held`).
         let property = self.expression_facts(node).and_then(|facts| facts.symbol);
+        // A nested namespace read by a key (`Temporal["Now"]`): its object
+        // read as a value (CD-018, rejected for now, D-411), refused where
+        // its member is written at that member (`members`).
+        if let Some(symbol) = property
+            && self.is_namespace_object(symbol)
+        {
+            return Err(self.refuse_namespace_object(node));
+        }
         if property.is_none()
             && let Some(names) = self.class_key_names(node)?
         {

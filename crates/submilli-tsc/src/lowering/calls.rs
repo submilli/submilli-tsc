@@ -94,6 +94,10 @@ impl<'l> Lowerer<'l, '_> {
     ) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
         let left = callee.expression(ast);
+        // A method of `import.meta` (CD-019): `import.meta` itself.
+        if let Some(meta) = self.import_meta_receiver(left) {
+            return Err(self.refuse_import_meta(meta));
+        }
         let member = self.expression_facts(callee).and_then(|facts| facts.symbol);
         let Some(member) = member else {
             // A member of a value the checker reads as `never` is none.
@@ -122,7 +126,7 @@ impl<'l> Lowerer<'l, '_> {
                 });
             }
             if !is_entity_name_expression(ast, left) {
-                return Err(self.refuse(node, "a call of a callee that is not a name"));
+                return Err(self.refuse_namespace_receiver(node, member));
             }
         }
         if let Some(value) = self.declared_value(member) {
@@ -139,7 +143,7 @@ impl<'l> Lowerer<'l, '_> {
                 };
             }
             if !is_entity_name_expression(ast, left) {
-                return Err(self.refuse(node, "a call of a callee that is not a name"));
+                return Err(self.refuse_namespace_receiver(node, member));
             }
         }
         // A method of a class, of the script or of the global scope
@@ -307,6 +311,21 @@ impl<'l> Lowerer<'l, '_> {
         node: Node,
         callee: Node,
     ) -> Step<(TypedExprKind, Type)> {
+        self.lower_value_call_passing(node, callee, None)
+    }
+
+    /// [`Self::lower_value_call`], the call passing `receiver`'s value as
+    /// `this` where it is given: the receiver an optional chain held for a
+    /// call of the member it reads (`o.m?.()`, `chains`; CD-020 (b)). A
+    /// value of an interface with a call signature is then called as that
+    /// signature's function (`callees::lower_signature_view_call`), since
+    /// the interface's `MethodCall` passes no `this`.
+    pub(super) fn lower_value_call_passing(
+        &mut self,
+        node: Node,
+        callee: Node,
+        receiver: Option<&super::dispatch::Temporary>,
+    ) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
         // A value of a union of types is called by the signature of the
         // type it has at run time, where the checker's union signature
@@ -317,7 +336,7 @@ impl<'l> Lowerer<'l, '_> {
         // higher-order inference, each instantiated at the call's type
         // arguments, `callees::conditional_callee`.)
         if by_type == Some(ByType::Union) || self.has_higher_order_branch(callee) {
-            return self.lower_call_by_type(node, callee);
+            return self.lower_call_by_type(node, callee, receiver);
         }
         let declaration = self
             .resolved_signature(node)
@@ -343,6 +362,12 @@ impl<'l> Lowerer<'l, '_> {
                 owner,
                 kind: MemberKind::Method(key, sig),
             }) => {
+                if let Some(receiver) = receiver
+                    && key == MemberKey::Call
+                    && let Some(signature) = self.resolved_signature(node)
+                {
+                    return self.lower_signature_view_call(node, callee, signature, receiver);
+                }
                 let method = Method {
                     owner,
                     key,
@@ -355,7 +380,7 @@ impl<'l> Lowerer<'l, '_> {
             // called through its bound (INT-042); one whose bound is an
             // interface with a call signature is called through that,
             // above.
-            _ if by_type == Some(ByType::Bound) => self.lower_call_by_type(node, callee),
+            _ if by_type == Some(ByType::Bound) => self.lower_call_by_type(node, callee, receiver),
             // A value the checker reads as `never` has no signature.
             _ if is_entity_name_expression(ast, callee) && self.is_never(callee) => {
                 Err(self.refuse_of_never(node, callee, "a call"))
@@ -364,7 +389,7 @@ impl<'l> Lowerer<'l, '_> {
             // function type among them, by its name or its namespace's
             // member (`kit.fnc(1)`, I-122, INT-042): called as the function
             // it holds.
-            _ => self.lower_function_value_call(node, callee),
+            _ => self.lower_function_value_call(node, callee, receiver),
         }
     }
 
@@ -380,6 +405,7 @@ impl<'l> Lowerer<'l, '_> {
         &mut self,
         node: Node,
         callee: Node,
+        receiver: Option<&super::dispatch::Temporary>,
     ) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
         let ((value, value_ty), reached) =
@@ -415,17 +441,36 @@ impl<'l> Lowerer<'l, '_> {
         {
             return Err(self.refuse_kind(node));
         }
+        let receiver = self.receiver_read(node, receiver)?;
         let args = self.bind_by_function_type(node, &params, optional, has_rest, None)?;
         let ty = self.recorded_type(node)?;
         let type_args = self.value_call_type_arguments(node, &generics)?;
         Ok((
             TypedExprKind::CallClosure {
                 callee: value,
+                receiver,
                 args,
                 type_args,
             },
             ty,
         ))
+    }
+
+    /// The read of the held `receiver` that the call `node` passes as
+    /// `this`, a level below the call; `None` where none is given.
+    pub(super) fn receiver_read(
+        &mut self,
+        node: Node,
+        receiver: Option<&super::dispatch::Temporary>,
+    ) -> Step<Option<ExprId>> {
+        let Some(receiver) = receiver else {
+            return Ok(None);
+        };
+        let span = self.span(node)?;
+        self.enter(node)?;
+        let read = self.read_temporary(span, receiver);
+        self.leave();
+        read.map(Some)
     }
 
     /// `new C(…)` (INT-030): a construction through the construct

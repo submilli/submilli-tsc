@@ -29,8 +29,9 @@
 //!   JavaScript off the value's prototype, unbound: a call of it with no
 //!   receiver throws `TypeError`, and a call through another object runs
 //!   the built-in on that object, which no form of the contract expresses
-//!   (INT-054, D-353). Where the read's value is only tested (its truth,
-//!   its `typeof`, its comparison with `undefined` or `null`, or dropped:
+//!   (D-353; CD-020 (a), rejected for now, D-358: owner EXT-001). Where
+//!   the read's value is only tested (its truth, its `typeof`, its
+//!   comparison with `undefined` or `null`, or dropped:
 //!   [`Lowerer::is_only_tested`]) nothing calls it, and the read is a
 //!   function of its type that throws JavaScript's `TypeError` if called
 //!   ([`Lowerer::unbound_method`]), after the receiver; elsewhere it is
@@ -288,30 +289,25 @@ impl<'l> Lowerer<'l, '_> {
         // before an inner one's, so the effects are in that order.
         let root = loop {
             match at.kind(ast) {
-                SyntaxKind::ParenthesizedExpression => at = at.expression(ast),
                 SyntaxKind::PropertyAccessExpression
                     if !at.question_dot_token(ast).is_some()
                         && at.name(ast).kind(ast) == SyntaxKind::Identifier =>
                 {
                     at = at.expression(ast);
                 }
-                SyntaxKind::BinaryExpression
-                    if at.operator_token(ast).kind(ast) == SyntaxKind::CommaToken =>
-                {
-                    effects.push(at.left(ast));
-                    at = at.right(ast);
-                }
-                // A `satisfies`, and a cast to the operand's own type
-                // (`(Math as typeof Math).max`), name what their operand
-                // names (INT-023): no value is converted or tested.
-                SyntaxKind::SatisfiesExpression => at = at.expression(ast),
-                SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression
-                    if self.is_identity_cast(at) =>
-                {
-                    at = at.expression(ast);
-                }
                 SyntaxKind::Identifier => break at,
-                _ => return None,
+                // Parentheses, a comma's right operand, `!` (a name of the
+                // global scope is never nullish) and a `satisfies` or a
+                // cast to the operand's own type (`(Math as typeof
+                // Math).max`, INT-023) name what their operand names: no
+                // value is converted or tested (`call_like::named_step`).
+                _ => match crate::call_like::named_step(self.checker, ast, at)? {
+                    crate::call_like::NamedStep::Operand(operand) => at = operand,
+                    crate::call_like::NamedStep::Comma { effect, right } => {
+                        effects.push(effect);
+                        at = right;
+                    }
+                },
             }
         };
         self.unbound_symbol(root)
@@ -704,7 +700,8 @@ impl<'l> Lowerer<'l, '_> {
 
     /// The STC0025 error of the method `node` read as a value where its
     /// value is more than tested, with the repair: read off a value's
-    /// prototype, JavaScript's unbound method (INT-054); off a value of the
+    /// prototype, JavaScript's unbound method (CD-020 (a), rejected for
+    /// now, D-358: owner EXT-001); off a value of the
     /// interface of static dispatch `static_owner` that is not the built-in
     /// itself, the method of whatever object the value is (INT-065).
     pub(super) fn refuse_method_value(
@@ -725,10 +722,47 @@ impl<'l> Lowerer<'l, '_> {
             return self.refuse_with_note(node, &construct, note);
         }
         let construct = format!("the method `{text}` read as a value");
+        // The callee of a call through a cast to another type, which
+        // JavaScript erases, calling the method on its receiver (as I-340
+        // of a class's method).
+        if self.is_cast_callee(node) {
+            let note = format!(
+                "JavaScript erases the cast and calls `{text}` on its receiver, but the lowering reads a cast's operand as a value, and a built-in method read as a value has no form yet (the operator's decision on CD-020, owner EXT-001); call the method without the cast, or cast its result"
+            );
+            return self.refuse_with_note(node, &construct, note);
+        }
         let note = format!(
-            "JavaScript reads `{text}` off its receiver unbound: a call of it runs the built-in on the receiver the call gives (with none, on `undefined`, where most built-ins throw `TypeError`), which the runtime's typed AST has no form for yet (INT-054); call the method where it is read, or pass a function that calls it on its receiver"
+            "JavaScript reads `{text}` off its receiver unbound: a call of it runs the built-in on the receiver the call gives (with none, on `undefined`, where most built-ins throw `TypeError`), which the runtime's typed AST has no form for yet (the operator's decision on CD-020, owner EXT-001); call the method where it is read, or pass a function that calls it on its receiver"
         );
         self.refuse_with_note(node, &construct, note)
+    }
+
+    /// Whether the member read `node` is, out of parentheses, the operand
+    /// of a cast (`as`, `<T>`) that is, out of parentheses,
+    /// the callee of a call (`(xs.push as F)(1)`).
+    fn is_cast_callee(&self, node: Node) -> bool {
+        let ast = self.ast;
+        let mut at = node;
+        // Up the source: bounded by its size.
+        while at.parent(ast).kind(ast) == SyntaxKind::ParenthesizedExpression {
+            at = at.parent(ast);
+        }
+        let cast = at.parent(ast);
+        // (A `satisfies` callee is the member's call since I-309: it never
+        // reads the method as a value.)
+        if !matches!(
+            cast.kind(ast),
+            SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression
+        ) || cast.expression(ast) != at
+        {
+            return false;
+        }
+        let mut callee = cast;
+        while callee.parent(ast).kind(ast) == SyntaxKind::ParenthesizedExpression {
+            callee = callee.parent(ast);
+        }
+        let call = callee.parent(ast);
+        call.kind(ast) == SyntaxKind::CallExpression && call.expression(ast) == callee
     }
 
     /// The function a method of `interface`, `name`, read off a value is,

@@ -888,6 +888,7 @@ fn a_tree_of_every_produced_kind_is_valid() {
             TypedExprKind::CallClosure {
                 type_args: Vec::new(),
                 callee,
+                receiver: None,
                 args: vec![argument],
             },
             Type::Number,
@@ -1105,6 +1106,7 @@ fn each_defect_is_found() {
                     TypedExprKind::CallClosure {
                         type_args: Vec::new(),
                         callee,
+                        receiver: None,
                         args: vec![argument],
                     },
                     Type::Number,
@@ -5508,6 +5510,7 @@ fn a_closure_calls_type_arguments_are_one_per_type_parameter_of_its_callee() {
                 t,
                 TypedExprKind::CallClosure {
                     callee,
+                    receiver: None,
                     args: vec![argument],
                     type_args,
                 },
@@ -8840,6 +8843,7 @@ fn a_callee_is_viewed_through_its_bound_or_as_its_unions_signature() {
             t,
             TypedExprKind::CallClosure {
                 callee,
+                receiver: None,
                 args: vec![argument],
                 type_args: Vec::new(),
             },
@@ -12634,5 +12638,190 @@ fn the_validators_guards_of_the_class_members_hold() {
             *receiver = name("Z");
         }),
         "a static's receiver is no class that inherits the static"
+    );
+}
+
+// ----------------------------------------------------------------------
+// Receivers a call passes (INT-054, CD-020 (b))
+// ----------------------------------------------------------------------
+
+/// A call's `?.` of a member, which holds the member's receiver.
+const RECEIVER_CHAIN: &str = "type H = { at?: (i: number) => number | undefined; push(x: number): number };\nfunction f(x: H): number | undefined { return x.at?.(1); }";
+
+/// A dispatched call of a field held at an interface with a call signature.
+const SIGNATURE_DISPATCH: &str = "interface NumFn { (x: number): string }\nfunction g(x: string | { charAt: NumFn }): string { return x.charAt(1); }";
+
+/// The receiver `CallClosure`s of `typed_ast` pass: the call and its
+/// receiver.
+fn passed_receivers(typed_ast: &TypedAst) -> Vec<(ExprId, ExprId)> {
+    expression_ids(typed_ast, |e| {
+        matches!(
+            &e.kind,
+            TypedExprKind::CallClosure {
+                receiver: Some(_),
+                ..
+            }
+        )
+    })
+    .into_iter()
+    .filter_map(|call| match typed_ast.try_expr(call).unwrap().kind {
+        TypedExprKind::CallClosure {
+            receiver: Some(receiver),
+            ..
+        } => Some((call, receiver)),
+        _ => None,
+    })
+    .collect()
+}
+
+#[test]
+fn a_chains_held_receiver_is_valid_before_its_held_value_alone() {
+    // `Sequence { const #object_0 = x; const #chain_1 = #object_0.at;
+    // #chain_1 === undefined ? undefined : #chain_1(1) with #object_0 }`.
+    let (typed_ast, externals) = lowered_tree(RECEIVER_CHAIN);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    assert_eq!(passed_receivers(&typed_ast).len(), 1);
+    let sequence = || {
+        move |t: &TypedAst| {
+            expression_ids(
+                t,
+                |e| matches!(&e.kind, TypedExprKind::Sequence { stmts, .. } if stmts.len() == 2),
+            )[0]
+        }
+    };
+    // The receiver's declaration after the held value's: the form holds
+    // one value and no other statement.
+    assert_eq!(
+        defect_after(RECEIVER_CHAIN, |t| {
+            let form = sequence()(t);
+            if let TypedExprKind::Sequence { stmts, .. } = &mut t.try_expr_mut(form).unwrap().kind {
+                stmts.reverse();
+            }
+        }),
+        "an optional chain's held value is not tested"
+    );
+    // A declaration of another role before the held value: no held form.
+    assert_eq!(
+        defect_after(RECEIVER_CHAIN, |t| {
+            let held = statement_ids(
+                t,
+                |s| matches!(s, TypedStmtKind::Const { name, .. } if of_role(&name.name, "object")),
+            )[0];
+            if let TypedStmtKind::Const { name, .. } = &mut t.try_stmt_mut(held).unwrap().kind {
+                name.name = "#argument_9".to_string();
+            }
+            for read in expression_ids(
+                t,
+                |e| matches!(&e.kind, TypedExprKind::LocalRef { ident, .. } if of_role(&ident.name, "object")),
+            ) {
+                if let TypedExprKind::LocalRef { ident, .. } =
+                    &mut t.try_expr_mut(read).unwrap().kind
+                {
+                    ident.name = "#argument_9".to_string();
+                }
+            }
+        }),
+        "an optional chain's test outside its held form"
+    );
+}
+
+#[test]
+fn a_calls_receiver_is_walked_as_a_value() {
+    // The receiver is a value the walk checks: one that reads a name no
+    // scope declares is invalid.
+    let valid = defect_after(RECEIVER_CHAIN, |_| {});
+    assert_eq!(valid, "valid");
+    let found = defect_after(RECEIVER_CHAIN, |t| {
+        let (_, receiver) = passed_receivers(t)[0];
+        if let TypedExprKind::LocalRef { ident, .. } = &mut t.try_expr_mut(receiver).unwrap().kind {
+            ident.name = "#object_77".to_string();
+        }
+    });
+    assert_ne!(found, "valid");
+    // A receiver beside a callee of no function type is the callee's
+    // defect still.
+    let found = defect_after(RECEIVER_CHAIN, |t| {
+        let (call, _) = passed_receivers(t)[0];
+        let TypedExprKind::CallClosure { callee, .. } = t.try_expr(call).unwrap().kind else {
+            panic!("a call");
+        };
+        t.try_expr_mut(callee).unwrap().ty = Type::Number;
+    });
+    assert_ne!(found, "valid");
+}
+
+#[test]
+fn an_interface_signatures_view_of_a_callee_is_held_to_its_form() {
+    // `(#callee_n! as (x: number) => string)(…)` with the held receiver:
+    // a function type, with no check, of the view's own type.
+    let (typed_ast, externals) = lowered_tree(SIGNATURE_DISPATCH);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    let view = |t: &TypedAst| {
+        let (call, _) = passed_receivers(t)[0];
+        let TypedExprKind::CallClosure { callee, .. } = t.try_expr(call).unwrap().kind else {
+            panic!("a call");
+        };
+        callee
+    };
+    let message = "a cast that is no view of an interface's call signature";
+    assert_eq!(
+        defect_after(SIGNATURE_DISPATCH, |t| {
+            let view = view(t);
+            if let TypedExprKind::Cast { check, .. } = &mut t.try_expr_mut(view).unwrap().kind {
+                *check = Some(Box::new(Type::Number));
+            }
+        }),
+        message
+    );
+    assert_eq!(
+        defect_after(SIGNATURE_DISPATCH, |t| {
+            let view = view(t);
+            if let TypedExprKind::Cast { target_ty, .. } = &mut t.try_expr_mut(view).unwrap().kind {
+                *target_ty = function_type(2);
+            }
+        }),
+        message
+    );
+    assert_eq!(
+        defect_after(SIGNATURE_DISPATCH, |t| {
+            let view = view(t);
+            if let TypedExprKind::Cast { target_ty, .. } = &mut t.try_expr_mut(view).unwrap().kind {
+                *target_ty = Type::Number;
+            }
+            t.try_expr_mut(view).unwrap().ty = Type::Number;
+        }),
+        message
+    );
+}
+
+#[test]
+fn super_get_and_super_set_are_no_nodes_the_lowering_produces_yet() {
+    // The re-pin to `d9907470` (INT-054) brings CD-021's `SuperGet` and
+    // `SuperSet`, which INT-070 lowers: until then the validator holds them
+    // to no tree.
+    assert_eq!(
+        defect_of_value(|t| expr(
+            t,
+            TypedExprKind::SuperGet {
+                owner: name("B"),
+                name: ident("x"),
+            },
+            Type::Number,
+        )),
+        "an expression of a kind the lowering does not produce"
+    );
+    assert_eq!(
+        defect(&tree(|t| {
+            let value = number(t);
+            vec![stmt(
+                t,
+                TypedStmtKind::SuperSet {
+                    owner: name("B"),
+                    name: ident("x"),
+                    value,
+                },
+            )]
+        })),
+        "a statement of a kind the lowering does not produce"
     );
 }

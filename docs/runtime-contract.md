@@ -8,14 +8,15 @@ docs/contract-divergences.md. Moving the pin to a newer upstream commit is
 its own change: re-survey, update this file and the `rev`s that
 `scripts/check-contract.py` holds to CONTRACT_PIN, and propose a row for
 anything that cannot follow upstream.
-PIN: e8c43808 (upstream main, 2026-11-23, "SUB-2287: Inherit call
-signatures from function type aliases (#454)"), upstream main at the start
-of INT-024 (D-302, D-413). Section 13 lists every contract change from b13b1727 to
+PIN: d9907470 (upstream main, 2026-11-25, "SUB-2480: Add TypedAst SuperGet
+and SuperSet for base accessors (#457)"), upstream main at the start of
+INT-054 (D-430, D-433). Section 13 lists every contract change from b13b1727 to
 aa40a204 and is the description of the API (§13.1); section 14 lists every
 change from aa40a204 to 3f7ba121, section 15 every change from 3f7ba121
 to 00c48549, section 16 every change from 00c48549 to fe70ef28, section 17
-every change from fe70ef28 to 15a099b1, and section 18 every change from
-15a099b1 to the pin. Sections 1 to 7 and 9 were
+every change from fe70ef28 to 15a099b1, section 18 every change from
+15a099b1 to e8c43808, and section 19 every change from e8c43808 to the
+pin. Sections 1 to 7 and 9 were
 surveyed at b13b1727 (first at e983a4f3, re-surveyed at ecfff0c7 for
 INT-001, moved to 88625380 for INT-012 and to b13b1727 for INT-017, §10 to
 §12) and hold at the pin except where §13 and §14 say otherwise; their
@@ -23,17 +24,18 @@ citations of the contract's files are at b13b1727 (`git show
 b13b1727:<path>`), whose files aa40a204 moved to
 `crates/submilli-front-end/src/` (§13). Section 8 is history.
 -->
-# Submilli compiler/runtime contract (submilli-public, pin e8c43808)
+# Submilli compiler/runtime contract (submilli-public, pin d9907470)
 
-Read-only survey. Repository: `~/git/submilli-public` at the pin `e8c43808`
-(2026-11-23, "SUB-2287: Inherit call signatures from function type aliases
-(#454)"). The original survey (2026-10-28) was at
+Read-only survey. Repository: `~/git/submilli-public` at the pin `d9907470`
+(2026-11-25, "SUB-2480: Add TypedAst SuperGet and SuperSet for base
+accessors (#457)"). The original survey (2026-10-28) was at
 `e983a4f3`; sections 1 to 9 were re-surveyed at `ecfff0c7` on 2026-11-07
 for INT-001, moved to `88625380` on 2026-11-09 for INT-012 (§11.10), to
 `b13b1727` on 2026-11-13 for INT-017 (§12.9), their changes to `aa40a204`
 are §13 (INT-018), those to `3f7ba121` §14 (INT-029), those to `00c48549`
 §15 (INT-041), those to `fe70ef28` §16 (INT-043), those to `15a099b1`
-§17 (INT-045), and those to the pin §18 (INT-024). Paths below are under `crates/interpreter/src/` unless
+§17 (INT-045), those to `e8c43808` §18 (INT-024), and those to the pin
+§19 (INT-054). Paths below are under `crates/interpreter/src/` unless
 they name another crate; sections 1 to 7 cite lines at `b13b1727`.
 Signatures are abbreviated (`PD` = `PackageDeclaration`).
 
@@ -3375,3 +3377,69 @@ as before, with no new failure.
 **Effect on this repository** (D-413). INT-024 moves the git dependency to
 the pin; the build and the lowering need no change. No contract row is
 needed.
+
+## 19. Drift, e8c43808 to d9907470 (surveyed 2026-11-25)
+
+`e8c43808` is an ancestor of `d9907470` (2026-11-25, upstream main at the
+start of INT-054, D-430, D-433): 3 commits, no merges, 85407f5c
+(SUB-2441, #455), 7ca22b97 (SUB-2472, #456) and d9907470 (SUB-2480,
+#457). Method as in §17: `git diff e8c43808 d9907470 --
+crates/submilli-front-end`, the engine's side read where the commits touch
+codegen, capture, inference and the durable file system, and the commits'
+messages. The workspace version stays 0.6.4, `ARTIFACT_SCHEMA_VERSION`
+stays 22, and the `FrontEnd` trait, its requests and results, `Type` and
+`PackageDeclaration` are unchanged.
+
+**19.1 The contract crate** (`crates/submilli-front-end/src/typed_ast.rs`).
+
+- `TypedExprKind::CallClosure` gains `receiver: Option<ExprId>` (85407f5c,
+  SUB-2441, CD-020 (b)): "Explicit `this`, evaluated after the callee and
+  before the arguments. When absent, a property-reference callee supplies
+  its own receiver." Codegen evaluates the callee, then the receiver into
+  a boxed local (an explicit `null` kept as a bound null,
+  `codegen/this_binding.rs`), then the arguments, and calls with the
+  receiver as `this`; with none, `emit_callee` reads the receiver of a
+  `FieldAccess`, `IndexAccess` or `InterfacePropertyAccess` callee through
+  `Cast`, `NonNullAssert` and `InstantiateFunction`
+  (`codegen/function_emitter/expr.rs`, `reference_expression`), and of no
+  other callee (a `LocalRef` of a held function, a `Narrowed` read).
+- `TypedExprKind::SuperGet { owner, name }` and `TypedStmtKind::SuperSet
+  { owner, name, value }` (d9907470, SUB-2480, CD-021 (a), (b)): a direct
+  call of the getter or setter body of `owner`, the nearest class of the
+  base chain that declares the half, skipping vtable dispatch; front ends
+  write them directly and lower compound writes as a `SuperGet`, the
+  operation and a `SuperSet`. `SuperMethodCall`'s `owner` may name a
+  built-in prototype of the global scope for `toString`
+  (`submilli:prelude#Error`, a built-in `Error` subclass, or
+  `submilli:prelude#Object`; CD-021 (c)).
+
+**19.2 The engine** (85407f5c, 7ca22b97, d9907470). Capture, the
+analysis passes, desugaring and the validators take the new field and
+nodes (`typechecker/capture.rs`, `codegen/analysis.rs`, `tree_height.rs`);
+the engine's own front end writes `receiver: None` and never the new
+nodes. The durable file system creates a directory's missing parents
+(SUB-2472, `submilli-durable`), which no declaration changes.
+
+**19.3 The declarations** (regenerated at the pin): byte-equal; the
+global scope's entries stay 284.
+
+**19.4 Back end, the ledger** (D-190). The re-run of the parity crate at
+the pin: every listed script fails as recorded and every other runs as
+it states. Beyond the ledger, I-271's program (a) (a built-in method an
+array holds at an object type, called as the field's function) now runs
+as JavaScript (`6o`, parity `624_builtin_method_as_field.ts`); its
+program (b) (the same through a script's interface method) still throws
+`TypeError: Invalid method argument` (SUB-2452, parity
+`625_builtin_method_at_an_interface.ts`, in the ledger), as does
+`Array#push` held at an object type and called as the field's function
+(parity `627_builtin_push_as_field.ts`, in the ledger).
+
+**Effect on this repository** (D-433). INT-054 moves the git dependency
+to the pin. The lowering sets `CallClosure.receiver` where it holds a
+callee it read off a receiver and calls it later (CD-020 (b),
+`Implemented`): a dispatched group's held field function
+(`dispatch`, I-271) and a call's `?.` of a member (`chains`); every
+other `CallClosure` passes none, its callee being the property's read
+or a value no receiver goes with. The validator walks the receiver as a
+value and rejects `SuperGet` and `SuperSet`, which INT-070 lowers
+(CD-021). No contract row is needed.

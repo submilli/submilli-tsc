@@ -792,7 +792,7 @@ fn every_expression_has_the_type_the_checker_gave_it() {
 /// One program per refusal guard, each of which type checks: the source,
 /// the refused construct's text and its phrase (an empty needle: the
 /// program lowers).
-const GUARDS: [(&str, &str, &str); 61] = [
+const GUARDS: [(&str, &str, &str); 60] = [
     // An inferred return type of a generic function type, or that holds
     // one inside it, lowers (INT-038, INT-049).
     (
@@ -971,9 +971,9 @@ const GUARDS: [(&str, &str, &str); 61] = [
         "",
     ),
     // A value of the global scope is read (INT-014); a namespace is not a
-    // value.
+    // value (`lowering_global_scope`'s
+    // `a_namespace_read_as_a_value_is_refused_with_its_owner`).
     ("function f(): number {\n  return NaN;\n}\n", "", ""),
-    ("const m = Math;\n", "Math", "the reference to `Math`"),
     // A function's `length` is the prelude's `Function`'s (INT-053).
     (
         "function f(): number {\n  return 1;\n}\nfunction g(): number {\n  return f.length;\n}\n",
@@ -1191,7 +1191,7 @@ fn a_refused_destructuring_is_the_one_error_of_its_names_reads() {
             Diagnostic {
                 notes: vec![(
                     not_lowered(source, "at: { length: arity }", "").span,
-                    "JavaScript's pattern takes `at` off its value unbound: a call of it runs the built-in on the receiver the call gives (with none, on `undefined`, where most built-ins throw `TypeError`), which the runtime's typed AST has no form for yet (INT-054); call the method on the value where it is used".to_string()
+                    "JavaScript's pattern takes `at` off its value unbound: a call of it runs the built-in on the receiver the call gives (with none, on `undefined`, where most built-ins throw `TypeError`), which the runtime's typed AST has no form for yet (the operator's decision on CD-020, owner EXT-001); call the method on the value where it is used".to_string()
                 )],
                 ..not_lowered(
                     source,

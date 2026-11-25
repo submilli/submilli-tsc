@@ -41,7 +41,7 @@ fi
 [[ -d $dir/tsc/testdata/tests/cases ]] || { echo "$dir/tsc/testdata is missing" >&2; exit 1; }
 echo "typescript: $dir at $(git -C "$dir" rev-parse --short HEAD)"
 
-CONTRACT_PIN=e8c438089b504fe5d16a2c3b914847f5e605fd02
+CONTRACT_PIN=d9907470cd9d56e564c446ca52c534b16d240152
 CONTRACT_URL=https://github.com/submilli/submilli-runtime.git
 public=${SUBMILLI_PUBLIC_DIR:-$HOME/git/submilli-public}
 if [[ ! -d $public/.git ]]; then

@@ -1429,7 +1429,7 @@ fn a_closure_in_a_program_with_errors_adds_no_error_of_the_lowerings() {
         [
             "Argument of type 'number' is not assignable to parameter of type 'string'."
                 .to_string(),
-            not_lowered("the reference to `Math`"),
+            not_lowered("the namespace `Math` read as a value"),
         ]
     );
     // A closure that is an argument of a call whose callee is unresolved

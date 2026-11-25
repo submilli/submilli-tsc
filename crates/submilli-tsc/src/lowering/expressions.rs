@@ -376,6 +376,11 @@ impl Lowerer<'_, '_> {
                     self.report_once(next, |lowerer| lowerer.refuse(next, "`new.target`"))?;
                     None
                 }
+                // `import.meta`, with its owner's note (CD-019).
+                SyntaxKind::MetaProperty => {
+                    self.report_once(next, |lowerer| lowerer.refuse_import_meta(next))?;
+                    None
+                }
                 kind => Some(super::kind_phrase(kind)),
             };
             if let Some(construct) = refusal {
@@ -888,11 +893,14 @@ impl Lowerer<'_, '_> {
             // EXT-001); of a function, `undefined` where TypeScript types
             // the function (row `new-target-function`, whose rule rejects it,
             // O-153, `class_rules`, its error covering this refusal); anywhere
-            // else the pin's TS17013 (PRF-002). `import.meta` is refused for
-            // its syntax.
+            // else the pin's TS17013 (PRF-002).
             SyntaxKind::MetaProperty if node.keyword_token(ast) == SyntaxKind::NewKeyword => {
                 return Err(self.refuse(node, "`new.target`"));
             }
+            // `import.meta`, which has no form in the runtime's typed AST
+            // (CD-019, rejected for now, D-358: Submilli has no module URL
+            // and the host gives it no property).
+            SyntaxKind::MetaProperty => return Err(self.refuse_import_meta(node)),
             // A tagged template is a call of its tag (`templates`).
             SyntaxKind::TaggedTemplateExpression => self.lower_call(node)?,
             // A cast (`casts`, INT-023); of a generic function value, its
@@ -1056,6 +1064,29 @@ impl Lowerer<'_, '_> {
         // (`narrowing`).
         let narrowed = self.narrowed_to(node)?;
         self.narrowed_read(node, read, declared, narrowed, root)
+    }
+
+    /// The STC0025 error of `import.meta` at `node`, which has no form in
+    /// the runtime's typed AST (CD-019, rejected for now, D-358: Submilli
+    /// has no module URL and the host gives it no property), with the
+    /// repair and the owner EXT-001.
+    pub(super) fn refuse_import_meta(&mut self, node: Node) -> Stop {
+        let note = "a Submilli module has no URL and the host gives `import.meta` no property, \
+                    so the runtime's typed AST has no form for it (the operator's decision on \
+                    CD-019, owner EXT-001): remove it, or pass what the module needs as a value"
+            .to_string();
+        self.refuse_with_note(node, "`import.meta`", note)
+    }
+
+    /// The `import.meta` that `node` (a member access's receiver, out of
+    /// parentheses) is, where it is one: its members are read off it, so
+    /// it is refused as itself.
+    pub(super) fn import_meta_receiver(&self, node: Node) -> Option<Node> {
+        let ast = self.ast;
+        let node = skip_parentheses(ast, node);
+        (node.kind(ast) == SyntaxKind::MetaProperty
+            && node.keyword_token(ast) == SyntaxKind::ImportKeyword)
+            .then_some(node)
     }
 
     /// The symbol the identifier `node` resolved to, when the script
@@ -1426,8 +1457,16 @@ impl Lowerer<'_, '_> {
     fn lower_call(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
         // A callee in parentheses is the callee (`(f)(1)`, `(o.m)(1)`:
-        // JavaScript calls what the parentheses hold, with its receiver).
-        let callee = skip_parentheses(ast, self.callee_of(node));
+        // JavaScript calls what the parentheses hold, with its receiver),
+        // and so is one under a `satisfies` or a cast to its own type,
+        // which name what their operand names (`casts`; `(xs.push
+        // satisfies unknown)(4)`, I-309).
+        let written = skip_parentheses(ast, self.callee_of(node));
+        let mut callee = written;
+        // Down the source: bounded by its size.
+        while let Some(operand) = self.transparent_operand(callee) {
+            callee = skip_parentheses(ast, operand);
+        }
         if node.kind(ast) == SyntaxKind::TaggedTemplateExpression
             && let Some(stop) = self.stop_of_tagged_template_chain(node)?
         {
@@ -1437,8 +1476,12 @@ impl Lowerer<'_, '_> {
         // chain holds (`chains`): of a member (`o.m?.()`), the function the
         // member reads. One whose callee TypeScript types as never nullish
         // is the plain call.
-        if node.question_dot_token(ast).is_some() && self.is_chain_hole(callee) {
-            return self.lower_value_call(node, callee);
+        // Of a member, it passes the receiver the chain held as `this`
+        // (`chains`' `call_receiver`; CD-020 (b)).
+        // (The chain holds the callee as written, `(o.m satisfies F)?.()`.)
+        if node.question_dot_token(ast).is_some() && self.is_chain_hole(written) {
+            let receiver = self.chain_hole_receiver(written);
+            return self.lower_value_call_passing(node, written, receiver.as_ref());
         }
         // `super(…)` and a member called through `super` (`inheritance`).
         if callee.kind(ast) == SyntaxKind::SuperKeyword {
@@ -1619,6 +1662,7 @@ impl Lowerer<'_, '_> {
             // arguments the checker resolved the call at (INT-038).
             Callee::Value(callee) => TypedExprKind::CallClosure {
                 callee,
+                receiver: None,
                 args,
                 type_args: self.value_call_type_arguments(node, &generics)?,
             },

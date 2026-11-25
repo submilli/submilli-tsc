@@ -453,14 +453,20 @@ fixes an entry removes it in the same change. IDs are never reused.
   meaning needs a shape the contract lacks, the extension is proposed (a
   `Proposed` row of `docs/contract-divergences.md`) and the construct is
   `not-lowered` until it is approved and built.
-- Owner: INT-054 (D-350; INT-039 by D-280, INT-021 by D-227, INT-006 before) (a namespace read as a value, and `import.meta`): the
-  extensions are `Proposed`, CD-018 (`NamespaceObject`) and CD-019
-  (`ImportMeta`), D-357; INT-054 is `Blocked` on them. Since INT-014 a
-  namespace read as a value is STC0025, "the reference to `<x>`", and
-  `import.meta` "a `MetaProperty`" (row `not-lowered`); its members lower
-  (`Math.PI`, `Math.floor(…)`), and since INT-054 so do members named
-  through parentheses and after the operands of commas (`(g(),
-  Math).floor(1.5)` is `g()` then `Math.floor(1.5)`, D-357).
+- Owner: EXT-001 (D-433; INT-054 by D-350, INT-039 by D-280, INT-021 by
+  D-227, INT-006 before) (a namespace read as a value, and `import.meta`):
+  the extensions CD-018 (`NamespaceObject`) and CD-019 (`ImportMeta`) were
+  rejected for now (D-411: the capability question of a namespace passed
+  to a package of another permission set; D-358: Submilli has no module
+  URL), and EXT-001 owns their refusals. A namespace read as a value is
+  STC0025 "the namespace `<N>` read as a value" and `import.meta`
+  "`import.meta`", each with the repair as a note (since INT-054, D-433;
+  they were "the reference to `<x>`" and "a `MetaProperty`"); its members
+  lower (`Math.PI`, `Math.floor(…)`), and since INT-054 so do members
+  named through parentheses and after the operands of commas (`(g(),
+  Math).floor(1.5)` is `g()` then `Math.floor(1.5)`, D-357). A write of a
+  built-in namespace's member is row `builtin-namespace-write`'s STC0038
+  (O-151, INT-054).
 
 ## I-042 — A chain of type aliases checks in quadratic time
 
@@ -2444,7 +2450,7 @@ INT-030.
   refuses it alike since INT-031's review round 1.
 - Done by INT-033 (D-270): the receiver held, the key by its name, the
   name tested and the member or the element read, on every route by index
-  (parity 292); a key of a method lowers where the read is only tested since INT-052 (D-353), and is refused where its value is kept, for INT-054 (I-266); a write by such a
+  (parity 292); a key of a method lowers where the read is only tested since INT-052 (D-353), and is refused where its value is kept, owner EXT-001 (I-266, D-358); a write by such a
   key is I-181's (INT-034, D-273), a key of no literals beside an index signature
   I-185's (INT-065).
 
@@ -4338,10 +4344,13 @@ INT-030.
   array-like, `Map#get`'s receiver test) needs INT-065's run-time test of
   a value's interface or a new shape. (`String(this).charAt(…)` alone
   could be built.)
-- Owner: INT-054 (D-353, D-357): `Proposed` row CD-020 (a value of the
-  built-in method, `BuiltinMethod`, whose call takes `this` from the
-  call), with its zero-divergence alternatives, lowered once the operator
-  approves it and upstream builds it; INT-054 is `Blocked` on it.
+- Owner: EXT-001 (D-358, D-433; INT-054 by D-353, D-357): CD-020's part
+  (a), `BuiltinMethod`, was rejected for now (most unbound built-in
+  methods throw in JavaScript, and an exact build runs every built-in's
+  algorithm on any receiver); the refusal names the owner and the repair
+  (call the method where it is read, or pass a function that calls it on
+  its receiver). A class's method read as a value is the same construct
+  and refusal (D-433).
 
 ## I-267 — Upstream note: an object at an interface of static dispatch is called as the built-in
 
@@ -4476,10 +4485,27 @@ INT-030.
   + t2("ab") + t2(arr)`: JavaScript `"6a5"`; the back end `TypeError:
   Cannot read property of null or undefined`, for `t` alone (the back
   end's part) and `t2` alone (the lowering's part).
-- Owner of the lowering's part: INT-054 (D-356, D-357; INT-053 before):
-  `Proposed` row CD-020's `CallClosure.receiver`, the receiver a held
-  callee is called with (beside its `BuiltinMethod`, a call that takes
-  `this` from the call, I-266); INT-054 is `Blocked` on it.
+- The lowering's part is fixed by INT-054 (D-433) with CD-020 (b)'s
+  `CallClosure.receiver` (built upstream at `85407f5c`, SUB-2441): a
+  dispatched group's held field function is called with the dispatch's
+  held receiver, and a field held at an interface with a call signature
+  is called as the signature's function with it (program (c), `t2`
+  above: `"a5none"`, `"6a5"`; parity
+  `622_dispatched_field_receivers.ts`). The same was found of a call's
+  `?.` of a member (`x.at?.(1)`, held by INT-062's chain and called with
+  no receiver) and fixed alike (parity `623_optional_call_receivers.ts`).
+- At the pin `d9907470` program (a) and `t` above run as JavaScript
+  (`6o`, parity `624_builtin_method_as_field.ts`); program (b) still
+  throws (parity `625_builtin_method_at_an_interface.ts`, in the ledger
+  under SUB-2452), and so does `Array#push` held at an object type and
+  called as the field's function, whatever the tree's form (INT-054's
+  review, round 1: `type H = { push: (x: number) => number }; const xs:
+  number[] = [1]; const h: H = xs; h.push(5)`, JavaScript `2` and
+  `1,5`, the back end `TypeError: Invalid method argument`; also
+  dispatched, `x.push(5)` of a `string | H`, and under `?.`, `h.push?.(5)`
+  of a `push?:`; parity `627_builtin_push_as_field.ts`, in the ledger
+  under SUB-2452: the same fix, a built-in method run on the receiver it
+  is called with).
 
 ## I-272 — Upstream note: `Object.groupBy` orders its keys by name
 
@@ -5382,6 +5408,11 @@ INT-030.
   namespace's function, lowers).
 - Owner: INT-054 (a method read as a value and its receiver), stepping
   the callee through `casts::transparent_operand`.
+- Done by INT-054 (D-433): the call route steps its callee through a
+  `satisfies` and a cast to its own type as through parentheses (parity
+  `626_method_called_through_a_transparent_cast.ts`, `1,2,4,3|6|b|3`); a
+  cast to another type is a value's, the method read as a value
+  (EXT-001).
 
 ## I-310 — An optional method of a script's interface is a required one in the tree
 
@@ -5893,6 +5924,11 @@ INT-030.
 - Owner: INT-069 (a static method's body for each class it runs on: the
   call through a cast of the access is the call of `C.m` on the class it
   names, `(D.m as F)()` on `D`); pick up with that row.
+- Since INT-054 (I-309, D-433) the call route steps through a
+  `satisfies` and a cast to the operand's own type: `(C.m satisfies () =>
+  number)()` is the call of `C.m` on `C` (`2`). A cast to a type the
+  checker gives otherwise (`C.m as () => number`, `<() => number>C.m`,
+  whose written function type is a type of its own) stays refused.
 
 ## I-341 — A member of a value typed `this & { … }` is an internal failure
 
@@ -5989,4 +6025,114 @@ INT-030.
 - Owner: INT-025 (interface merging): when it lowers a class merged with
   an interface, O-156 must read the class's own accessor declarations,
   as the lowering's `refuse_half_accessor` does.
+
+## I-346 — A call's `?.` of a member that ends a chain of its own in parentheses passes no receiver
+
+- Program (found by INT-054's probes, 2026-11-25, through upstream's back
+  end at `d9907470`): `type H = { at?: (i: number) => unknown; push(x:
+  number): number }; function t(x: { h: H } | undefined): string { return
+  String((x?.h.at)?.(1)); } function main(): string { const arr: H = [5,
+  6]; return t({ h: arr }) + t(undefined); }`.
+- JavaScript: `"6undefined"` (the parentheses keep the reference, so the
+  call's `this` is `x.h`); TypeScript accepts it.
+- Ours: `TypeError: Cannot read property of null or undefined`. The
+  parenthesized member is a chain of its own (`x?.h.at`), lowered whole as
+  the outer `?.`'s tested value, so its receiver `x?.h` is read inside that
+  chain, where the outer call's hold of the receiver (`chains`'
+  `call_receiver`, D-433) cannot reach it; the call passes no receiver,
+  which only a built-in method held at an object type reads (a script's
+  closure reads no `this`, O-60; the back end binds a class's method where
+  it is read). The same chain without the parentheses (`x?.h.at?.(1)`)
+  passes it.
+- Fix: lower the inner chain with its last member's receiver held where
+  the outer call can read it (the inner chain's own receiver hold, made
+  visible to the outer segment), or route the parenthesized chain as part
+  of the outer one.
+- Owner: INT-025 (the close of the full lowering, whose audit covers the
+  chains' forms).
+
+## I-347 — Upstream note: a class's method read as a field's value is bound to its instance
+
+- Program (found by INT-054's review, round 2, 2026-11-25, through
+  upstream's back end at `d9907470`, probing beyond the issue, D-195):
+  `class C { v = 3; m(): number { return this === undefined ? -1 : 1; } }
+  type O = { v: number; m: () => number }; function main(): string {
+  const o: O = new C(); const g = o.m; return String((0, o.m)()) +
+  String(g()); }`.
+- JavaScript: `"-1-1"` (the method read unbound, called with no
+  receiver). The back end: `"11"` (bound to the instance where it is
+  read); `(0, o.m)?.()` the same.
+- Our tree: the field's `FieldAccess`, then a `CallClosure` with no
+  receiver (a local's or a comma's value). INT-054's receivers (D-433)
+  rely on the back end calling a held field function with the receiver it
+  passes; where it passes none, JavaScript's `this` is `undefined`.
+- Proposed fix (a runtime change): read a class's method as a field value
+  unbound, the prototype's function, so a call takes `this` from the call.
+- Upstream issue: SUB-2495 (filed 2026-11-25, the Submilli team's
+  `interpreter` project). Records: row `class-method-bound-on-read`
+  (§12); parity `628_class_method_read_unbound.ts`, in the ledger.
+
+## I-348 — Upstream note: a spread of `console` copies nothing
+
+- Program (found by INT-054's review, round 2, 2026-11-25, through
+  upstream's back end at `d9907470`, probing beyond the issue, D-195):
+  `function main(): string { const c = { ...console }; return
+  String(typeof c.log); }`.
+- JavaScript: `"function"` (`console`'s methods are its own enumerable
+  properties). The back end: `"undefined"`.
+- Our tree: an `ObjectLiteral` spreading the prelude's `console`, its
+  field `log` taken from the spread.
+- Proposed fix (a runtime change): a spread or `Object.assign` of
+  `console` copies its methods.
+- Upstream issue: SUB-2496 (filed 2026-11-25, the Submilli team's
+  `interpreter` project). Records: row `console-spread` (§12); parity
+  `629_console_spread.ts`, in the ledger. (STC0038's repair says a spread
+  of a namespace copies nothing only of `Math`, `JSON` and `Temporal`,
+  whose members are not enumerable.)
+
+## I-349 — A field held at an interface with a call signature, of one member, is misread
+
+- Programs (found by INT-054's review, round 2, 2026-11-25; the base's
+  too): `interface AtFn { (i: number): unknown } type H = { at?: AtFn };
+  function t(h: H): string { return String(h.at?.(1)); }` is refused as
+  "the member `h.at` of an object type"; with a second member (`push(x:
+  number): number`) it lowers and runs. `const f = h.at` (of an `h`
+  holding `{ at: (i: number) => i }`) is refused as "the method `h.at`
+  read as a value", with the note of a built-in's unbound method, though
+  the value is the program's own function.
+- TypeScript: accepts both. JavaScript: `h.at?.(1)` calls the function
+  (or gives `undefined`), and `h.at` is the function.
+- Owner: INT-025 (the close of the full lowering: an object type of one
+  member whose type is an interface with a call signature).
+
+## I-350 — Two calls that hold a receiver drop it
+
+- Programs (found by INT-054's rust review, round 2, 2026-11-25): a call's
+  `?.` of a member whose type is a union with an interface's member
+  (`interface AtFn { (i: number): number | undefined } type H = { at?:
+  AtFn | StringConstructor }; function f(x: H) { return x.at?.(1); }`):
+  the chain holds the receiver (`#object_n`), but the call by the value's
+  type is `Object`'s call signature on the value (`callees`'
+  `lower_object_call`, a `MethodCall` that passes no `this`); and a
+  call's `?.` through an interface's call signature where the checker
+  resolved no signature (`calls::lower_value_call_passing`'s `Method`
+  path).
+- JavaScript: the function is called with the receiver as `this`, which
+  only a built-in method held there reads.
+- Owner: INT-025 (the call through `Object`'s call signature would need
+  the value viewed as a function type per member, or a receiver on the
+  contract's `MethodCall`).
+
+## I-351 — Writes through long chains of `const` aliases check in quadratic time
+
+- Program (found by INT-054's rust review, round 3, 2026-11-25; the
+  base's too): `const a0 = Math; const a1 = a0; …` of N aliases, with N/2
+  writes `a{i}.floor = f`: 10,000 aliases take 0.63 s, 20,000 2.5 s,
+  40,000 9.7 s (the aliases alone are linear, 34 ms to 131 ms).
+- Cause: about half the time is the checker's flow walk for each write's
+  contextual type (`generic_conversions::check`'s `slot_type`,
+  `get_contextual_type_for_assignment_expression`,
+  `get_flow_type_of_reference`); the rule of row
+  `builtin-namespace-write` resolves each alias once.
+- Owner: HRD-002 (bounded work of the checks after the check).
 

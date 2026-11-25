@@ -74,8 +74,10 @@ class forms TypeScript types otherwise than JavaScript runs them
 (`class_rules`, INT-068, D-431: STC0037 for rows `super-call-value`,
 `new-target-function`, `super-object-literal`, `computed-name-key`,
 `accessor-half-redefinition`, `static-method-value-this` and `this-spread`,
-O-152 to O-158, with the readings of those forms the lowering shares),
-projects the pin's
+O-152 to O-158, with the readings of those forms the lowering shares) and
+a write to a built-in namespace's member (`namespace_rules`, INT-054,
+D-433: STC0038 for row `builtin-namespace-write`, O-151), projects the
+pin's
 diagnostics onto the contract's `Diagnostic` with the caller's file ids
 (D-096), and lowers the checked program (`lowering`). A
 program failure is one `CompileError`.
@@ -133,7 +135,11 @@ maybe nullish holds it in `#chain_<n>` and tests it, `undefined` (`true`
 for a `delete`) where it is nullish and the rest of the chain, by the
 plain accesses' routes, on the held value viewed as present otherwise;
 the type each step is read at while its chain is lowered, through
-`Lowerer::expression_facts`; INT-062, D-403),
+`Lowerer::expression_facts`; INT-062, D-403; a call's `?.` of a member
+holds the member's receiver first, `#object_<n>`, which the call passes
+as `this`, `CallClosure.receiver`, the rest of the chain from such a
+call held inside an earlier `?.`'s rest, where the receiver is read;
+INT-054, D-433),
 `classes` (a class of the top level with no `extends` and no type
 parameters: its entry built with the script's types, its
 `TypedClassDecl` with its members' bodies lowered after the top level,
@@ -228,7 +234,10 @@ the part's view, a part of a type parameter's or a generic
 intersection's base constraint through one view of the value, and a
 branded primitive's brand as `undefined`, and a call of one as a call of
 `undefined`, JavaScript's `TypeError`; a generic method of several groups
-at the call's type arguments; INT-030, D-248, D-262, D-270, D-301),
+at the call's type arguments; INT-030, D-248, D-262, D-270, D-301; a
+group's call of the held field function passes the held receiver as
+`this`, `CallClosure.receiver`, a field held at an interface with a call
+signature viewed as the signature's function type; INT-054, D-433),
 `callees` (calls a value's type decides: a value of a union of function
 types cast to the checker's union signature, a value of a type
 parameter viewed through its bound, then a `CallClosure`; a union with an
@@ -454,7 +463,7 @@ module (`get_target_of_alias_declaration`, `check_import_declaration`).
 The hook table of `docs/divergences.md` lists them; PRF-000 places the
 rest. A `strict` row's diagnostics come after the check, from the facade
 (`unavailable`, `modules`, `bindings`, `generic_conversions`,
-`class_rules`).
+`class_rules`, `namespace_rules`).
 
 The crate-private `typechecker::infer::infer_with_transitive_for_owner_checked`
 is upstream's owner-aware script inference: the owner sees its own
@@ -543,7 +552,7 @@ directory `crates/<package>` with its own `src/lib.rs`, from the bottom:
 | `submilli-tsc-binder` | The binder (`binder`) and its flags | core, syntax |
 | `submilli-tsc-program` | `Program` and its loader (`frontend::compiler`), module resolution (`frontend::module`, `frontend::packagejson`), module specifiers (`modulespecifiers`), the Go `Program` methods and the bind of a program (`program`) | core, syntax, binder |
 | `submilli-tsc-checker` | The checker with type display (`checker`), `evaluator`, `pseudochecker`, the checker's flags, and the checker pool with the diagnostics pipeline (`program`) | core, syntax, binder, program |
-| `submilli-tsc` | The facade: the API (`compile`'s `TscFrontEnd`, the engine's `FrontEnd`, and below it `typechecker::infer` and `SyntaxTree`, over the contract's types; behind them `front_end`, `sources` (the caller's sources and the diagnostic projection), `modules` (module resolution and the import checks), `bindings` (the rules of imports and scripts), `generic_conversions` (the rule of row `generic-value-conversions`), `class_rules` (the rules of the class forms of O-152 to O-158), `call_like` (a call's, a `new`'s or a tagged template's callee and written arguments, which the lowering, the rule and the detectors read alike, INT-045), `lowering`, `memory_fs` and `compile_thread`), the per-program boundary (`boundary`), the command line, its diagnostic writer, and the modules of the crates below at the paths they had before the split | all of the above, and `submilli-front-end` |
+| `submilli-tsc` | The facade: the API (`compile`'s `TscFrontEnd`, the engine's `FrontEnd`, and below it `typechecker::infer` and `SyntaxTree`, over the contract's types; behind them `front_end`, `sources` (the caller's sources and the diagnostic projection), `modules` (module resolution and the import checks), `bindings` (the rules of imports and scripts), `generic_conversions` (the rule of row `generic-value-conversions`), `class_rules` (the rules of the class forms of O-152 to O-158), `namespace_rules` (the rule of row `builtin-namespace-write`, O-151), `call_like` (a call's, a `new`'s or a tagged template's callee and written arguments, which the lowering, the rule and the detectors read alike, INT-045), `lowering`, `memory_fs` and `compile_thread`), the per-program boundary (`boundary`), the command line, its diagnostic writer, and the modules of the crates below at the paths they had before the split | all of the above, and `submilli-front-end` |
 | `submilli-tsc-conformance` | The dev harness: the baseline writers (`baseline`) and the `baselines`, `soak`, `multi_program` and `program_drop` tests; nothing of it ships | `submilli-tsc` |
 | `submilli-tsc-contract-parity` | The parity harness (D-094, D-224), its own Cargo workspace, excluded from this one: the engine compiling through `TscFrontEnd` (its Submilli rules and back end on every run test, with the ledger of upstream defects), the lowering's limits, the runtime declarations the facade embeds, and the facade beside the engine where both decide the same thing; nothing of it ships | `submilli-tsc` (tests), upstream's `submilli-engine` and `submilli-front-end` at the pin |
 

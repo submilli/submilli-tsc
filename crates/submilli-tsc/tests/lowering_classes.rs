@@ -541,6 +541,9 @@ const REFUSED: [(&str, &str, &str); 37] = [
     ),
 ];
 
+/// The note of a class's method read as a value (D-433).
+const UNBOUND_METHOD: &str = "JavaScript reads a method off its object unbound: a call of it runs the method on the receiver the call gives (with none, `this` is `undefined`), which the runtime's typed AST has no form for yet (as the operator's decision on CD-020, owner EXT-001); call the method where it is read, or pass an arrow function that calls it on its object (`(x) => c.m(x)`)";
+
 #[test]
 fn the_rejected_contract_rows_refusals_name_the_operator_s_repair() {
     // CD-024 and CD-025, rejected for now (D-430): owner EXT-001.
@@ -552,6 +555,16 @@ fn the_rejected_contract_rows_refusals_name_the_operator_s_repair() {
         (
             "class R extends RegExp {}\nfunction main(): number { return 0; }",
             "Submilli does not take a class that extends a built-in the global scope declares as no class (the operator's decision on CD-025, owner EXT-001): hold a `RegExp` in a field and forward the methods the class needs to it",
+        ),
+        // A class's method read as a value, JavaScript's unbound method (as
+        // CD-020 (a), rejected for now: D-433, owner EXT-001).
+        (
+            "class C {\n  m(): number {\n    return 1;\n  }\n}\nfunction main(): number {\n  const f = new C().m;\n  return 0;\n}",
+            UNBOUND_METHOD,
+        ),
+        (
+            "class B {\n  m(): number {\n    return 1;\n  }\n}\nclass D extends B {\n  f(): () => number {\n    return super.m;\n  }\n}\nfunction main(): number { return 0; }",
+            UNBOUND_METHOD,
         ),
     ] {
         let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);

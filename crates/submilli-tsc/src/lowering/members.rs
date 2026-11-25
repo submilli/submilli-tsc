@@ -133,8 +133,197 @@ impl<'l> Lowerer<'l, '_> {
 
     /// The STC0025 error of a name the lowering reads no value of.
     fn refuse_reference(&mut self, node: Node) -> super::script::Stop {
+        // A namespace's object read as a value (`Temporal.Now`; CD-018,
+        // rejected for now, D-411).
+        if let Some(symbol) = self.expression_facts(node).and_then(|facts| facts.symbol)
+            && self.is_namespace_object(symbol)
+        {
+            return self.refuse_namespace_object(node);
+        }
         let name = text_of(node.text(self.ast));
         self.refuse(node, &format!("the reference to `{name}`"))
+    }
+
+    /// The STC0025 error of the namespace's object `node` (`Math`,
+    /// `Temporal.Now`, `JSON`, a package's namespace import) read as a
+    /// value, with the repair (CD-018, rejected for now, D-411: owner
+    /// EXT-001).
+    pub(super) fn refuse_namespace_object(&mut self, node: Node) -> super::script::Stop {
+        // (A defence: a namespace's object refused here is a name, a member
+        // or a key the checker resolves, so it is always named.)
+        let name = self
+            .namespace_path(node)
+            .unwrap_or_else(|| "<namespace>".to_string());
+        // A member written (`Math.floor = f`): refused at the member, where
+        // row `builtin-namespace-write`'s error is (O-151,
+        // `namespace_rules`), which covers it.
+        if let Some(member) = self.written_member_of(node) {
+            let construct = format!("a write of a member of the namespace `{name}`");
+            let hidden = format!(
+                "a write TypeScript rejects (a `const` member, one `{name}` does not declare, an import's member) is refused here where a suppression directive hides its error (row `suppression-directives`, owner PRF-002)"
+            );
+            let symbol = self.expression_facts(node).and_then(|facts| facts.symbol);
+            let note = if symbol.is_some_and(|symbol| self.is_builtin_namespace(symbol)) {
+                format!(
+                    "Submilli's built-in namespaces are read-only (the operator's O-151, row `builtin-namespace-write`): write an object or a function of the program's own instead of `{name}`'s member; {hidden}"
+                )
+            } else {
+                hidden
+            };
+            return self.refuse_with_note(member, &construct, note);
+        }
+        let construct = format!("the namespace `{name}` read as a value");
+        let note = format!(
+            "a namespace's object has no form in the runtime's typed AST yet (the operator's decision on CD-018, owner EXT-001): name its members where they are used (`{name}.<member>`), or pass a function or an object of the program's own"
+        );
+        self.refuse_with_note(node, &construct, note)
+    }
+
+    /// The STC0025 error of the call `node` of the member `member` of a
+    /// namespace (or of a package's binding) reached through a value that
+    /// is no name (`(c ? Math : Math).floor(1.5)`, `Temporal["Now"]
+    /// .instant()`): the namespace's object read as a value (CD-018,
+    /// rejected for now, D-411: owner EXT-001), with the repair.
+    pub(super) fn refuse_namespace_receiver(
+        &mut self,
+        node: Node,
+        member: crate::prelude::SymbolId,
+    ) -> super::script::Stop {
+        let note = match self.namespace_symbol_path(self.checker.sym(member).parent) {
+            Some(namespace) => format!(
+                "a namespace's object has no form in the runtime's typed AST yet (the operator's decision on CD-018, owner EXT-001): name the member through `{namespace}` where it is called"
+            ),
+            // The intrinsics' object (`JSON`), no namespace of the checker's.
+            None => "a namespace's object has no form in the runtime's typed AST yet (the operator's decision on CD-018, owner EXT-001): name the member through the namespace's own name where it is called".to_string(),
+        };
+        self.refuse_with_note(node, "a call of a callee that is not a name", note)
+    }
+
+    /// The member access whose receiver is `node` (through parentheses,
+    /// the right operands of commas, `!`, `satisfies` and casts to its own
+    /// type, which name what it names) where it is written (TypeScript's
+    /// assignment target).
+    fn written_member_of(&self, node: Node) -> Option<Node> {
+        let ast = self.ast;
+        let mut at = node;
+        // Up the source: bounded by its size.
+        loop {
+            let parent = at.parent(ast);
+            // A wrapper that names what `at` names (`call_like::named_step`).
+            if crate::call_like::named_step(self.checker, ast, parent)
+                .is_some_and(|step| step.named() == at)
+            {
+                at = parent;
+                continue;
+            }
+            match parent.kind(ast) {
+                SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+                    if parent.expression(ast) == at =>
+                {
+                    // (A `delete` of the member is refused by its own route,
+                    // `deletes`, before its receiver is lowered.)
+                    if crate::ast::is_assignment_target(ast, parent) {
+                        return Some(parent);
+                    }
+                    // A nested namespace read by a key (`Temporal["Now"]`),
+                    // whose member may be written.
+                    let nested = self
+                        .expression_facts(parent)
+                        .and_then(|facts| facts.symbol)
+                        .is_some_and(|symbol| {
+                            self.checker
+                                .sym(symbol)
+                                .flags
+                                .intersects(SymbolFlags::VALUE_MODULE)
+                        });
+                    if !nested {
+                        return None;
+                    }
+                    at = parent;
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    /// The names of the namespace `node` names, dotted (`Temporal.Now`):
+    /// an identifier's, and a member's after its receiver's, through the
+    /// parentheses, the commas' right operands, `satisfies` and the
+    /// identity casts [`Self::named_receiver`] reads through, never the
+    /// text of another expression. Bounded by the source's size.
+    fn namespace_path(&self, node: Node) -> Option<String> {
+        let ast = self.ast;
+        let mut names = Vec::new();
+        let mut at = node;
+        loop {
+            match at.kind(ast) {
+                SyntaxKind::Identifier => {
+                    names.push(text_of(at.text(ast)));
+                    names.reverse();
+                    return Some(names.join("."));
+                }
+                SyntaxKind::PropertyAccessExpression => {
+                    names.push(text_of(at.name(ast).text(ast)));
+                    at = at.expression(ast);
+                }
+                // A nested namespace by a literal key (`Temporal["Now"]`).
+                SyntaxKind::ElementAccessExpression => {
+                    let key =
+                        super::expressions::skip_parentheses(ast, at.argument_expression(ast));
+                    if !matches!(
+                        key.kind(ast),
+                        SyntaxKind::StringLiteral | SyntaxKind::NoSubstitutionTemplateLiteral
+                    ) {
+                        break;
+                    }
+                    names.push(crate::sources::literal_text(key.text(ast)));
+                    at = at.expression(ast);
+                }
+                // What names what its operand names (`call_like::named_step`).
+                _ => match crate::call_like::named_step(self.checker, ast, at) {
+                    Some(step) => at = step.named(),
+                    None => break,
+                },
+            }
+        }
+        // A path through another expression (`(c ? Temporal : Temporal)
+        // ["Now"]`): the namespaces the checker resolved `node` to, by their
+        // names.
+        let symbol = self.expression_facts(node).and_then(|facts| facts.symbol)?;
+        self.namespace_symbol_path(symbol)
+    }
+
+    /// The names of the namespace `symbol` and those around it, dotted
+    /// (`Temporal.Now`); `None` where `symbol` is no namespace. Bounded by
+    /// the declarations' nesting.
+    fn namespace_symbol_path(&self, symbol: crate::prelude::SymbolId) -> Option<String> {
+        let ast = self.ast;
+        let mut names = Vec::new();
+        let mut at = symbol;
+        // A namespace a `namespace` declaration names by an identifier; a
+        // module's own symbol (a package's file, `"submilli:uuid"`, whose
+        // declaration is the file) is no name a program writes. (Defences:
+        // a namespace symbol has its declarations, and a string-named
+        // `declare module "x"` the rendered files declare none of is never
+        // reached.)
+        let is_namespace = |at: crate::prelude::SymbolId| {
+            let entry = self.checker.sym(at);
+            entry.flags.intersects(SymbolFlags::VALUE_MODULE)
+                && !entry.declarations.is_empty()
+                && entry.declarations.iter().all(|declaration| {
+                    declaration.kind(ast) == SyntaxKind::ModuleDeclaration
+                        && declaration.name(ast).kind(ast) == SyntaxKind::Identifier
+                })
+        };
+        while !at.is_nil() && is_namespace(at) {
+            names.push(text_of(self.ast.names.text(&self.checker.sym(at).name)));
+            at = self.checker.sym(at).parent;
+        }
+        if names.is_empty() {
+            return None;
+        }
+        names.reverse();
+        Some(names.join("."))
     }
 
     /// The member of an interface that the member `member` of the value
@@ -183,6 +372,10 @@ impl<'l> Lowerer<'l, '_> {
         let ast = self.ast;
         let name = node.name(ast);
         let left = node.expression(ast);
+        // A member of `import.meta` (CD-019): `import.meta` itself.
+        if let Some(meta) = self.import_meta_receiver(left) {
+            return Err(self.refuse_import_meta(meta));
+        }
         let member = self.expression_facts(node).and_then(|facts| facts.symbol);
         // A read through an index signature has no member. (The name's kind
         // is a defence: a private name is a class's, which the lowering
@@ -214,6 +407,11 @@ impl<'l> Lowerer<'l, '_> {
         // namespace's declarations, `m.abs` of a `m: Pick<typeof Math,
         // "abs">`, is the value's own field, read below.)
         let named = self.named_receiver(left);
+        // A nested namespace's object read as a value (`Temporal.Now`;
+        // CD-018, rejected for now, D-411).
+        if named.is_some() && self.is_namespace_object(member) {
+            return Err(self.refuse_namespace_object(node));
+        }
         if let Some(value) = self.declared_value(member) {
             if let Some(named) = &named {
                 let name = self.ident(name)?;

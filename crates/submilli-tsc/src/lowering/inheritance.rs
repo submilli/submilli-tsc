@@ -23,7 +23,7 @@
 //!   INT-070), an instance's field read through it (the pin's TS2855,
 //!   PRF-002; a static field's read in a static member is the base's
 //!   property, `lower_super_static_read`, and its write INT-069's), a
-//!   method read as a value (CD-020, INT-054), another method no class of
+//!   method read as a value (D-433, owner EXT-001), another method no class of
 //!   the chain declares (CD-021, INT-070); and refused where a rule of
 //!   `class_rules` rejects it, its error covering the refusal: `super` of
 //!   an object literal's method (row `super-object-literal`, O-154) and
@@ -459,7 +459,7 @@ impl<'l> Lowerer<'l, '_> {
                         .as_ref()
                         .is_some_and(|context| context.in_static) =>
             {
-                self.lower_function_value_call(node, callee)
+                self.lower_function_value_call(node, callee, None)
             }
             // `Object`'s `toString`, which no class of the chain declares,
             // called through `super` in an instance's member of a class
@@ -600,7 +600,7 @@ impl<'l> Lowerer<'l, '_> {
 
     /// The refusal of the member `node` (`super.x`, `super["x"]`) read
     /// through `super` and not called as a method: a method read as a
-    /// value (CD-020, INT-054), a base's property (no form of the contract
+    /// value (D-433, owner EXT-001), a base's property (no form of the contract
     /// reads a base's accessor through `super`, CD-021, INT-070; a field
     /// is the pin's TS2855, PRF-002), or a `super` outside a derived
     /// class's member (the pin's TS2335, TS2660), which the checker's
@@ -627,7 +627,9 @@ impl<'l> Lowerer<'l, '_> {
                 format!("the member `{text}` of a base written through `super`")
             }
             Some(ClassMemberKind::Method(..) | ClassMemberKind::StaticMethod(..)) => {
-                format!("the method `{text}` read as a value")
+                let construct = format!("the method `{text}` read as a value");
+                let note = super::classes::unbound_method_note();
+                return self.refuse_with_note(node, &construct, note);
             }
             _ => format!("the member `{text}` of a base read through `super`"),
         };

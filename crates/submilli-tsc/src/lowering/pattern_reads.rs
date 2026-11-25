@@ -30,7 +30,8 @@
 //!   `AllowMissing`), reads `undefined`: the default.
 //! - **A method read off a value's prototype** (`const { includes } =
 //!   xs`) keeps JavaScript's unbound method, refused as its plain read
-//!   is where its value is kept (INT-054, D-353).
+//!   is where its value is kept (D-353; owner EXT-001, CD-020 (a) rejected
+//!   for now, D-358).
 //! - **A defaulted read by index of a value that may be a primitive**
 //!   (`in` of a primitive throws) or whose values read elements in more
 //!   than one way or through a bound (INT-061, D-390) is tested as each
@@ -1233,13 +1234,14 @@ impl<'l> Lowerer<'l, '_> {
 
     /// The STC0025 error of the method `name` read off the prototype of
     /// `held`'s value by a pattern, whose binding keeps JavaScript's
-    /// unbound method (INT-054, D-353), with the repair.
+    /// unbound method (D-353; CD-020 (a), rejected for now, D-358: owner
+    /// EXT-001), with the repair.
     fn refuse_kept_method(&mut self, at: Node, held: &Held, name: &str) -> super::script::Stop {
         let text = self.type_text(held.checked);
         let construct =
             format!("the method `{name}` of a value of the type `{text}` read as a value");
         let note = format!(
-            "JavaScript's pattern takes `{name}` off its value unbound: a call of it runs the built-in on the receiver the call gives (with none, on `undefined`, where most built-ins throw `TypeError`), which the runtime's typed AST has no form for yet (INT-054); call the method on the value where it is used"
+            "JavaScript's pattern takes `{name}` off its value unbound: a call of it runs the built-in on the receiver the call gives (with none, on `undefined`, where most built-ins throw `TypeError`), which the runtime's typed AST has no form for yet (the operator's decision on CD-020, owner EXT-001); call the method on the value where it is used"
         );
         self.refuse_with_note(at, &construct, note)
     }

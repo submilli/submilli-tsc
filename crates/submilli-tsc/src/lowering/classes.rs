@@ -2150,7 +2150,8 @@ impl<'l> Lowerer<'l, '_> {
     /// of an instance is a `FieldAccess` (an accessor's too, which the back
     /// end reads through its getter, upstream's form); a static field the
     /// read of its global, a static method its function. A method read as
-    /// a value is JavaScript's unbound method (CD-020, INT-054).
+    /// a value is JavaScript's unbound method, refused with the repair
+    /// (D-433: as CD-020 (a), rejected for now, D-358; owner EXT-001).
     pub(super) fn lower_class_member_read_named(
         &mut self,
         node: Node,
@@ -2221,17 +2222,18 @@ impl<'l> Lowerer<'l, '_> {
                     callee = callee.parent(ast);
                 }
                 let parent = callee.parent(ast);
-                let construct = if node.kind(ast) == SyntaxKind::ElementAccessExpression
+                if node.kind(ast) == SyntaxKind::ElementAccessExpression
                     && parent.kind(ast) == SyntaxKind::CallExpression
                     && parent.expression(ast) == callee
                 {
-                    format!(
+                    let construct = format!(
                         "the method `{method}` of the class `{class}` called by a key that is no string literal"
-                    )
-                } else {
-                    format!("the method `{method}` of the class `{class}` read as a value")
-                };
-                Err(self.refuse(node, &construct))
+                    );
+                    return Err(self.refuse(node, &construct));
+                }
+                let construct =
+                    format!("the method `{method}` of the class `{class}` read as a value");
+                Err(self.refuse_with_note(node, &construct, unbound_method_note()))
             }
             // A static accessor's property is its getter's call (a
             // property of no getter, which JavaScript reads `undefined`
@@ -3078,7 +3080,7 @@ impl<'l> Lowerer<'l, '_> {
             ClassMemberKind::Field(..)
             | ClassMemberKind::StaticField(..)
             | ClassMemberKind::StaticAccessor(..) => {
-                Some(self.lower_function_value_call(node, callee))
+                Some(self.lower_function_value_call(node, callee, None))
             }
         }
     }
@@ -3829,4 +3831,15 @@ pub(super) fn skip_parentheses_and_assertions(ast: &crate::ast::Ast, node: Node)
         node = super::expressions::skip_parentheses(ast, node.expression(ast));
     }
     node
+}
+
+/// The note of the STC0025 error of a class's method read as a value,
+/// JavaScript's unbound method (D-433; owner EXT-001).
+pub(super) fn unbound_method_note() -> String {
+    "JavaScript reads a method off its object unbound: a call of it runs the method on the \
+     receiver the call gives (with none, `this` is `undefined`), which the runtime's typed AST \
+     has no form for yet (as the operator's decision on CD-020, owner EXT-001); call the method \
+     where it is read, or pass an arrow function that calls it on its object \
+     (`(x) => c.m(x)`)"
+        .to_string()
 }

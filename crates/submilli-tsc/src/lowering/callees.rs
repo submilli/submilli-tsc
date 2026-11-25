@@ -106,6 +106,7 @@ impl Lowerer<'_, '_> {
         &mut self,
         node: Node,
         callee: Node,
+        receiver: Option<&super::dispatch::Temporary>,
     ) -> Step<(TypedExprKind, Type)> {
         let resolved = self.resolved_signature(node);
         // A union with a member that is no function type (an interface with
@@ -178,12 +179,96 @@ impl Lowerer<'_, '_> {
             return Err(self.refuse_kind(node));
         }
         // Its parameters bind the arguments (INT-037).
+        let receiver = self.receiver_read(node, receiver)?;
         let args = self.bind_by_function_type(node, &params, optional, has_rest, None)?;
         let ty = self.recorded_type(node)?;
         let type_args = self.value_call_type_arguments(node, &generics)?;
         Ok((
             TypedExprKind::CallClosure {
                 callee: value,
+                receiver,
+                args,
+                type_args,
+            },
+            ty,
+        ))
+    }
+
+    /// The value `value` of an interface with the call signature
+    /// `signature`, built at the current level and entered `reached`
+    /// levels below it, viewed as the signature's function type (a `Cast`
+    /// with no check a level above it, at `span`): the value is the
+    /// function the interface describes, which a `CallClosure` calls with
+    /// a receiver (CD-020 (b), I-271; `dispatch`'s
+    /// `interface_signature_view`, [`Self::lower_signature_view_call`]).
+    /// Gives the view and the function type.
+    pub(super) fn signature_view(
+        &mut self,
+        node: Node,
+        span: Span,
+        (value, reached): (ExprId, u32),
+        signature: SignatureId,
+    ) -> Step<(ExprId, Type)> {
+        // A defence: a call signature lowers to a function type.
+        let Some(function) = self.lower_signature_type(signature, node)? else {
+            return Err(self.refuse_kind(node));
+        };
+        // The value sinks a level below the view.
+        self.sink(node, reached, 1)?;
+        let view = self.push_expr(
+            TypedExprKind::Cast {
+                value,
+                target_ty: function.clone(),
+                check: None,
+            },
+            span,
+            function.clone(),
+        )?;
+        Ok((view, function))
+    }
+
+    /// The call `node` of the value `callee` of an interface with the call
+    /// signature `signature`, passing the held `receiver` as `this`: the
+    /// value viewed (a `Cast` with no check) as the signature's function
+    /// type, which a `CallClosure` with the receiver calls, as `dispatch`'s
+    /// `interface_signature_view` does for a dispatched group's held
+    /// function (CD-020 (b), I-271). Its parameters bind the arguments.
+    pub(super) fn lower_signature_view_call(
+        &mut self,
+        node: Node,
+        callee: Node,
+        signature: SignatureId,
+        receiver: &super::dispatch::Temporary,
+    ) -> Step<(TypedExprKind, Type)> {
+        let ((value, value_ty), reached) =
+            self.reach(|lowerer| lowerer.lower_expression(callee))?;
+        // A defence: the callee is a chain's held value viewed as present
+        // (its only caller), never a placeholder of the checker's error
+        // recovery (INT-026).
+        if value_ty == Type::Error {
+            return Err(super::script::Stop::Covered);
+        }
+        let span = self.span(callee)?;
+        let (view, function) = self.signature_view(node, span, (value, reached), signature)?;
+        // A defence: a signature's view is of a function type.
+        let Type::Function {
+            generics,
+            params,
+            optional,
+            has_rest,
+            ..
+        } = function
+        else {
+            return Err(self.refuse_kind(node));
+        };
+        let receiver = self.receiver_read(node, Some(receiver))?;
+        let args = self.bind_by_function_type(node, &params, optional, has_rest, None)?;
+        let ty = self.recorded_type(node)?;
+        let type_args = self.value_call_type_arguments(node, &generics)?;
+        Ok((
+            TypedExprKind::CallClosure {
+                callee: view,
+                receiver,
                 args,
                 type_args,
             },

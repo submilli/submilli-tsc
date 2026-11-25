@@ -66,3 +66,7 @@ limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too dee
 509_for_in_key_order.ts	SUB-2168	result	1	1\n2\n
 535_pattern_iteration_of_a_union.ts	SUB-2456	codegen	method dispatch was not registered for `submilli:prelude#Iterable.iterator`
 553_casts_of_values_at_object_types.ts	SUB-2433	throws	TypeError: type mismatch: expected { length: number }, got string	(nothing)
+625_builtin_method_at_an_interface.ts	SUB-2452	throws	TypeError: Invalid method argument	(nothing)
+627_builtin_push_as_field.ts	SUB-2452	throws	TypeError: Invalid method argument	(nothing)
+628_class_method_read_unbound.ts	SUB-2495	result	11	(nothing)
+629_console_spread.ts	SUB-2496	result	undefined	(nothing)

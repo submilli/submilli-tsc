@@ -207,8 +207,9 @@ pub fn check(
 /// The checks of a checked program beside TypeScript's (without a
 /// syntactic diagnostic): the STC0027 errors, the import checks
 /// (`modules`), the Submilli rules of imports and scripts (`bindings`),
-/// of generic function values (`generic_conversions`) and of the class
-/// forms TypeScript types unsoundly (`class_rules`), in that order. The
+/// of generic function values (`generic_conversions`), of the class
+/// forms TypeScript types unsoundly (`class_rules`) and of the writes to a
+/// built-in namespace (`namespace_rules`), in that order. The
 /// detectors of the run-time causes ask them too (`causes`, test-support).
 pub(crate) fn submilli_checks(
     program: &Program,
@@ -238,6 +239,7 @@ pub(crate) fn submilli_checks(
     )?);
     diagnostics.extend(crate::generic_conversions::check(program, pool, files)?);
     diagnostics.extend(crate::class_rules::check(program, pool, files)?);
+    diagnostics.extend(crate::namespace_rules::check(program, pool, files)?);
     Ok(diagnostics)
 }
 

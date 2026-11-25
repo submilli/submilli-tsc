@@ -46,7 +46,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::narrowing::{BindingId, ReferencePath, ScopeId};
 use submilli_front_end::typed_ast::{TypedExprKind, TypedStmtKind};
-use submilli_front_end::{BinOp, ExprId, Ident, Span, Type};
+use submilli_front_end::{BinOp, ExprId, Ident, Span, StmtId, Type};
 
 use super::dispatch::Temporary;
 use super::expressions::skip_parentheses;
@@ -117,7 +117,16 @@ struct Hole {
     view: Type,
     /// How many times the rest read it: once.
     reads: u32,
+    /// Of a call's `?.` of a member (`o.m?.()`), the held receiver the
+    /// member was read off (`#object_n`), which the call passes as `this`
+    /// ([`Lowerer::chain_hole_receiver`]).
+    receiver: Option<Temporary>,
 }
+
+/// The receiver of a call's `?.` of a member, held before the member is
+/// read (`Sequence { const #object_n = o; const #chain_n = #object_n.m;
+/// … }`): its declaration and its temporary.
+type HeldReceiver = (StmtId, Temporary);
 
 impl Lowerer<'_, '_> {
     /// Whether `node` is a step of an optional chain that no chain being
@@ -208,20 +217,64 @@ impl Lowerer<'_, '_> {
                 tested.push(value);
             }
         }
-        let (Some(&first), Some(&last_tested)) = (tested.first(), tested.last()) else {
+        if tested.is_empty() {
             return self.lower_chain_end(top, end);
+        }
+        self.segments(top, end, &tested)
+    }
+
+    /// The held forms of the testing `?.`s of `tested` (of the chain of
+    /// `steps` ending at `top`), at the current level, the first's value
+    /// below every form ([`Self::lower_optional_chain`]). Where a call's
+    /// `?.` of a member after the first (`a?.b.m?.()`) is called with its
+    /// receiver, read inside the rest of the `?.` before it, that rest is
+    /// the chain from the call's `?.` on, held there with the receiver it
+    /// passes ([`Self::call_receiver`]); one before it gives `undefined`
+    /// for the whole chain, as JavaScript skips it. Each such call nests
+    /// the rest two levels deeper, as every held form does: bounded by the
+    /// tree's height.
+    fn segments(
+        &mut self,
+        top: Node,
+        end: ChainEnd,
+        tested: &[Node],
+    ) -> Step<(TypedExprKind, Type)> {
+        // (The first value's receiver is held with it, below.)
+        let split = tested
+            .iter()
+            .enumerate()
+            .skip(1)
+            .find(|(_, value)| self.call_receiver(**value).is_some())
+            .map(|(at, _)| at);
+        let (head, tail) = match split {
+            Some(at) => (
+                tested.get(..at).unwrap_or_default(),
+                tested.get(at..).unwrap_or_default(),
+            ),
+            None => (tested, &[][..]),
+        };
+        // A defence: `tested` is not empty (`chain_in`), and a split is
+        // after its first value.
+        let (Some(&first), Some(&last_tested)) = (head.first(), head.last()) else {
+            return Err(self.refuse_kind(top));
         };
         // Each held form is two levels above the next one in.
-        let levels = u32::try_from(tested.len())
+        let levels = u32::try_from(head.len())
             .unwrap_or(u32::MAX)
             .saturating_mul(SEGMENT_LEVELS);
-        // The value the first `?.` tests sits below every held form.
-        let mut value = self.descend(top, levels.saturating_sub(1), |lowerer| {
-            lowerer.lower_expression(first)
+        // A call's `?.` of a member (`o.m?.()`) is called with the
+        // member's receiver as `this`, as JavaScript calls it: the receiver
+        // is held first, and the member read off the held value
+        // ([`Self::call_receiver`]).
+        let receiver_node = self.call_receiver(first);
+        // The value the first `?.` tests sits below every held form (the
+        // receiver it reads off beside it).
+        let (mut value, mut receiver) = self.descend(top, levels.saturating_sub(1), |lowerer| {
+            lowerer.chain_value(first, receiver_node)
         })?;
         let mut above = levels;
         // Each `?.` but the last, whose rest ends at the next one's value.
-        for (&tested, &last) in tested.iter().zip(tested.iter().skip(1)) {
+        for (&tested, &last) in head.iter().zip(head.iter().skip(1)) {
             above = above.saturating_sub(SEGMENT_LEVELS);
             // A value TypeScript types as only `null` or `undefined` (a
             // binding an assignment of `undefined` narrowed) never reaches
@@ -233,15 +286,17 @@ impl Lowerer<'_, '_> {
             }
             let recorded = self.raw_type(last)?;
             let ty = self.lower_type_at(recorded, last)?;
+            let held = receiver.take();
             let (kind, ty) = self.descend(top, above, |lowerer| {
-                lowerer.held_segment(top, ChainEnd::Value, tested, value, ty, |lowerer| {
+                lowerer.held_segment(top, ChainEnd::Value, tested, (value, held), ty, |lowerer| {
                     lowerer.lower_expression(last)
                 })
             })?;
             let span = self.span(last)?;
             value = (self.push_expr(kind, span, ty.clone())?, ty);
         }
-        // The last `?.`, whose rest ends the chain, at the chain's level.
+        // The last `?.`, whose rest ends the chain (or is the chain from a
+        // call's `?.` that passes a receiver on), at the chain's level.
         if self.tests_only_nullish(last_tested)? {
             return self.absent_chain(top, end, value);
         }
@@ -252,9 +307,142 @@ impl Lowerer<'_, '_> {
             }
             ChainEnd::Delete => Type::Boolean,
         };
-        self.held_segment(top, end, last_tested, value, ty, |lowerer| {
-            lowerer.lower_chain_end_value(top, end)
+        self.held_segment(top, end, last_tested, (value, receiver), ty, |lowerer| {
+            if tail.is_empty() {
+                return lowerer.lower_chain_end_value(top, end);
+            }
+            // The `Ternary`'s branch, a level below the rest's own level,
+            // as `lower_chain_end_value` enters it.
+            lowerer.enter(top)?;
+            let nested = lowerer.segments(top, end, tail);
+            lowerer.leave();
+            let (kind, ty) = nested?;
+            let span = lowerer.span(top)?;
+            Ok((lowerer.push_expr(kind, span, ty.clone())?, ty))
         })
+    }
+
+    /// The value `first` a chain's first `?.` tests, at the current level:
+    /// with `receiver`, the receiver of the member it reads (a call's `?.`,
+    /// [`Self::call_receiver`]), held before it (`#object_n`, which the
+    /// member's route reads, `member_writes`' held operands): the value,
+    /// and the receiver's declaration and temporary.
+    fn chain_value(
+        &mut self,
+        first: Node,
+        receiver: Option<Node>,
+    ) -> Step<((ExprId, Type), Option<HeldReceiver>)> {
+        let Some(receiver) = receiver else {
+            return Ok((self.lower_expression(first)?, None));
+        };
+        let mut stmts = Vec::with_capacity(1);
+        let mark = self.held_operands.len();
+        let held = self
+            .hold_operand(receiver, super::member_writes::OBJECT_TEMPORARY, &mut stmts)
+            .and_then(|()| self.lower_expression(first));
+        let temporary = self.held_operands.get(mark).map(|(_, held)| held.clone());
+        self.held_operands.truncate(mark);
+        let value = held?;
+        // A defence: the hold declares one temporary.
+        let ([declared], Some(temporary)) = (stmts.as_slice(), temporary) else {
+            return Err(self.refuse_kind(receiver));
+        };
+        // A receiver the checker typed through its error recovery (a
+        // placeholder, INT-026): its error covers the chain.
+        if temporary.ty == Type::Error {
+            return Err(Stop::Covered);
+        }
+        Ok((value, Some((*declared, temporary))))
+    }
+
+    /// The receiver to hold of the call's `?.` whose value is `first`, a
+    /// tested value of the chain (the call is its parent, out of
+    /// parentheses), where that is a member
+    /// read (`o.m?.()`, `o[k]?.()`; through a `satisfies` or a cast to its
+    /// own type too): its receiver (parentheses skipped); `None` for any
+    /// other; for a receiver that has no value to hold: a namespace's
+    /// object (`kit.f?.()` of an `import * as kit`, a namespace of the
+    /// global scope, by its symbol or its type, which the member's route
+    /// names, so that holding it would read it as a value, CD-018), a class
+    /// named for its static member (`C.sf?.()`) or a class's `this` in its
+    /// static member (`names_class`, `this_of_class`; a static field's
+    /// function reads no `this` a call could pass, as a static method that
+    /// reads it is O-157's error read as a value); for `super` (a defence:
+    /// its optional method the chain calls plainly, and its field is the
+    /// pin's TS2855); and for a member that ends a chain of its own in
+    /// parentheses (`(a?.b.m)?.()`, whose receiver is read inside that
+    /// chain: I-346). A package's value (`kit.tool.maybe?.()`) is held and
+    /// passed, as JavaScript passes it.
+    fn call_receiver(&mut self, first: Node) -> Option<Node> {
+        let ast = self.ast;
+        let mut written = first;
+        // Up the parentheses around it: bounded by the source's size.
+        while written.parent(ast).kind(ast) == SyntaxKind::ParenthesizedExpression {
+            written = written.parent(ast);
+        }
+        // A tested value whose parent (out of parentheses) is a call is that
+        // `?.` call's callee (`chain_in`); its other parents are a member's
+        // `?.` (`o?.m`, `o?.[k]`).
+        let call = written.parent(ast);
+        if call.kind(ast) != SyntaxKind::CallExpression {
+            return None;
+        }
+        // A member under a `satisfies` or a cast to its own type is the
+        // member, as for any call (I-309): JavaScript passes its receiver.
+        let mut member = first;
+        // Down the source: bounded by its size.
+        while let Some(operand) = self.transparent_operand(member) {
+            member = skip_parentheses(ast, operand);
+        }
+        if !matches!(
+            member.kind(ast),
+            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+        ) || (is_optional_chain(ast, member) && !self.chains.routed.contains(&member))
+        {
+            return None;
+        }
+        let receiver = skip_parentheses(ast, member.expression(ast));
+        if receiver.kind(ast) == SyntaxKind::SuperKeyword
+            || self.is_namespace_receiver(receiver)
+            || self.names_class(receiver)
+            || (receiver.kind(ast) == SyntaxKind::ThisKeyword
+                && matches!(self.this_of_class(receiver), Some(Err(_))))
+        {
+            return None;
+        }
+        Some(receiver)
+    }
+
+    /// Whether the receiver `receiver` is a namespace's object, by the
+    /// symbol the checker resolved it to (`Math`, `JSON`, `kit`) or by its
+    /// type's (`(g(), Math)`, `Temporal.Now`).
+    fn is_namespace_receiver(&mut self, receiver: Node) -> bool {
+        // (A defence: the checker records every receiver it checks, each
+        // with a type.)
+        let Some(facts) = self.expression_facts(receiver) else {
+            return false;
+        };
+        let (symbol, ty) = (facts.symbol, facts.ty);
+        if symbol.is_some_and(|symbol| self.is_namespace_object(symbol)) {
+            return true;
+        }
+        if ty.is_nil() {
+            return false;
+        }
+        let of_type = self.checker.ty(ty).symbol;
+        !of_type.is_nil() && self.is_namespace_object(of_type)
+    }
+
+    /// The receiver held for the call `callee` of a chain's `?.`
+    /// (`o.m?.()`), where `callee` is the value it tests
+    /// ([`Self::call_receiver`]).
+    pub(super) fn chain_hole_receiver(&self, callee: Node) -> Option<Temporary> {
+        self.chains
+            .holes
+            .iter()
+            .rev()
+            .find(|hole| hole.node == callee)
+            .and_then(|hole| hole.receiver.clone())
     }
 
     /// The held form of the testing `?.` of `tested`, whose held value is
@@ -267,7 +455,7 @@ impl Lowerer<'_, '_> {
         node: Node,
         end: ChainEnd,
         tested: Node,
-        value: (ExprId, Type),
+        (value, receiver): ((ExprId, Type), Option<HeldReceiver>),
         ty: Type,
         rest: impl FnOnce(&mut Self) -> Step<(ExprId, Type)>,
     ) -> Step<(TypedExprKind, Type)> {
@@ -304,7 +492,8 @@ impl Lowerer<'_, '_> {
             .and_then(|declared| {
                 let test = self.chain_nullish_test(node, span, &temporary, absent)?;
                 let absent = self.absent_value(node, span, &ty, end)?;
-                let present = self.with_hole(node, tested, read, temporary, view, rest)?;
+                let held = receiver.as_ref().map(|(_, held)| held.clone());
+                let present = self.with_hole(node, tested, read, (temporary, held), view, rest)?;
                 let otherwise = self.push_expr(
                     TypedExprKind::Ternary {
                         cond: test,
@@ -318,13 +507,13 @@ impl Lowerer<'_, '_> {
             });
         self.leave();
         let (declared, result) = built?;
-        Ok((
-            TypedExprKind::Sequence {
-                stmts: vec![declared],
-                result,
-            },
-            ty,
-        ))
+        // The receiver's declaration first: JavaScript evaluates it before
+        // it reads the member.
+        let stmts = match receiver {
+            Some((held, _)) => vec![held, declared],
+            None => vec![declared],
+        };
+        Ok((TypedExprKind::Sequence { stmts, result }, ty))
     }
 
     /// `rest`, at the current level, with `tested`'s value held
@@ -336,7 +525,7 @@ impl Lowerer<'_, '_> {
         node: Node,
         tested: Node,
         read: TypeId,
-        temporary: Temporary,
+        (temporary, receiver): (Temporary, Option<Temporary>),
         view: Type,
         rest: impl FnOnce(&mut Self) -> Step<(ExprId, Type)>,
     ) -> Step<ExprId> {
@@ -348,6 +537,7 @@ impl Lowerer<'_, '_> {
             scope,
             view,
             reads: 0,
+            receiver,
         });
         let built = rest(self);
         let hole = self.chains.holes.pop();

@@ -26,7 +26,7 @@ const FILE: FileId = FileId(4);
 /// The note of a method read off a value whose value is kept.
 fn method_note(text: &str) -> String {
     format!(
-        "JavaScript reads `{text}` off its receiver unbound: a call of it runs the built-in on the receiver the call gives (with none, on `undefined`, where most built-ins throw `TypeError`), which the runtime's typed AST has no form for yet (INT-054); call the method where it is read, or pass a function that calls it on its receiver"
+        "JavaScript reads `{text}` off its receiver unbound: a call of it runs the built-in on the receiver the call gives (with none, on `undefined`, where most built-ins throw `TypeError`), which the runtime's typed AST has no form for yet (the operator's decision on CD-020, owner EXT-001); call the method where it is read, or pass a function that calls it on its receiver"
     )
 }
 
@@ -1115,12 +1115,16 @@ fn a_receiver_that_is_no_name_of_the_global_scope_is_not_named() {
             Located {
                 at: "(n > 0 ? Math : Math).floor(1.5)".to_string(),
                 message: not_lowered("a call of a callee that is not a name"),
-                notes: Vec::new(),
+                notes: vec![
+                    "a namespace's object has no form in the runtime's typed AST yet (the operator's decision on CD-018, owner EXT-001): name the member through `Math` where it is called".to_string(),
+                ],
             },
             Located {
                 at: "Math".to_string(),
-                message: not_lowered("the reference to `Math`"),
-                notes: Vec::new(),
+                message: not_lowered("the namespace `Math` read as a value"),
+                notes: vec![
+                    "a namespace's object has no form in the runtime's typed AST yet (the operator's decision on CD-018, owner EXT-001): name its members where they are used (`Math.<member>`), or pass a function or an object of the program's own".to_string(),
+                ],
             },
         ]
     );

@@ -805,3 +805,62 @@ fn the_tests_are_the_same_in_any_order_of_the_functions() {
         .collect();
     assert!(tests.iter().all(|test| *test == tests[0]), "{tests:#?}");
 }
+
+#[test]
+fn a_method_read_through_a_cast_and_kept_has_the_unbound_note() {
+    // A cast to another type that is no call's callee: the method read as
+    // a value, with the unbound method's note (EXT-001).
+    let source = "function f(xs: number[]): number {\n  const g = xs.push as (x: number) => number;\n  return 0;\n}\n";
+    let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    assert!(
+        diagnostics.iter().any(|diagnostic| {
+            diagnostic.message.contains("read as a value")
+                && diagnostic.notes.iter().any(|(_, note)| {
+                    note.starts_with("JavaScript reads `xs.push` off its receiver unbound")
+                })
+        }),
+        "{diagnostics:#?}"
+    );
+}
+
+#[test]
+fn a_method_called_through_satisfies_or_its_own_type_is_the_methods_call() {
+    // I-309: the callee under a `satisfies` or a cast to its own type names
+    // the member, as in parentheses: the method's call on its receiver.
+    for body in [
+        "(xs.push satisfies unknown)(4)",
+        "(xs.push as typeof xs.push)(3)",
+        "((xs.push) satisfies unknown)(4)",
+    ] {
+        let source = format!("function f(xs: number[]): number {{\n  return {body};\n}}\n");
+        let typed_ast = lowered(&source);
+        let calls = (0..typed_ast.exprs_len())
+            .filter(|index| {
+                matches!(
+                    typed_ast
+                        .try_expr(ExprId(u32::try_from(*index).unwrap()))
+                        .unwrap()
+                        .kind,
+                    TypedExprKind::MethodCall { .. } | TypedExprKind::GenericMethodCall { .. }
+                )
+            })
+            .count();
+        assert_eq!(calls, 1, "{body}");
+    }
+    // A cast to another type is a value's: the method read as a value,
+    // refused (EXT-001).
+    let source =
+        "function f(xs: number[]): number {\n  return (xs.push as (x: number) => number)(1);\n}\n";
+    let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    assert!(
+        diagnostics.iter().any(|diagnostic| {
+            diagnostic.message.contains("read as a value")
+                && diagnostic.notes.iter().any(|(_, note)| {
+                    note.starts_with(
+                        "JavaScript erases the cast and calls `xs.push` on its receiver",
+                    ) && note.contains("(the operator's decision on CD-020, owner EXT-001)")
+                })
+        }),
+        "{diagnostics:#?}"
+    );
+}

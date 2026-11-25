@@ -395,20 +395,49 @@ fn an_interface_with_a_call_signature_a_function_satisfies_has_the_function_carr
 #[test]
 fn a_dispatch_groups_interface_call_holds_its_arguments() {
     // The object group of `x.charAt(n(1))` of a `string | { charAt: NumFn
-    // }` calls the held callee through `NumFn`'s call signature with the
-    // held argument, evaluated once before the dispatch, as the string
-    // group's `String#charAt` takes it.
+    // }` calls the held callee, viewed as `NumFn`'s call signature's
+    // function type, with the held receiver as `this` (JavaScript's `this`
+    // of `x.charAt(…)`, CD-020 (b), I-271) and the held argument,
+    // evaluated once before the dispatch, as the string group's
+    // `String#charAt` takes it.
     let source = "interface NumFn { (x: number): string }\nlet log = \"\";\nfunction n(v: number): number { log = log + \"n\"; return v; }\nfunction g(x: string | { charAt: NumFn }): string { return x.charAt(n(1)); }\nfunction main(): number { return 0; }";
     let typed_ast = lowered(source);
-    let calls = call_signature_calls(&typed_ast);
-    assert_eq!(calls.len(), 1, "{calls:?}");
-    // (The held callee, asserted present as every group's field is.)
-    assert_eq!(calls, ["asserted"]);
-    assert!(expressions(&typed_ast).iter().any(|e| matches!(
-        &e.kind,
+    // No call through the interface's call signature: its `MethodCall`
+    // passes no `this`.
+    assert!(call_signature_calls(&typed_ast).is_empty());
+    let calls: Vec<_> = expressions(&typed_ast)
+        .into_iter()
+        .filter_map(|e| match &e.kind {
+            TypedExprKind::CallClosure {
+                callee, receiver, ..
+            } => Some((*callee, *receiver)),
+            _ => None,
+        })
+        .collect();
+    let [(callee, Some(receiver))] = calls.as_slice() else {
+        panic!("one call with its receiver: {calls:?}");
+    };
+    // The held callee, asserted present as every group's field is, viewed
+    // with no check as the signature's function type.
+    let TypedExprKind::Cast {
+        value,
+        target_ty: Type::Function { params, .. },
+        check: None,
+    } = &expr(&typed_ast, *callee).kind
+    else {
+        panic!("{:?}", expr(&typed_ast, *callee));
+    };
+    assert_eq!(params, &[Type::Number]);
+    assert!(matches!(
+        &expr(&typed_ast, *value).kind,
         TypedExprKind::NonNullAssert { value }
             if matches!(&expr(&typed_ast, *value).kind, TypedExprKind::LocalRef { ident, .. } if ident.name.starts_with("#callee"))
-    )));
+    ));
+    // The receiver: the dispatch's held receiver.
+    assert!(matches!(
+        &expr(&typed_ast, *receiver).kind,
+        TypedExprKind::LocalRef { ident, .. } if ident.name.starts_with("#member")
+    ));
     let held_arguments = expressions(&typed_ast)
         .into_iter()
         .filter(|e| matches!(&e.kind, TypedExprKind::LocalRef { ident, .. } if ident.name.starts_with("#argument")))
@@ -865,4 +894,54 @@ fn many_parts_and_many_properties_are_read_in_linear_time() {
         "{:?}",
         started.elapsed()
     );
+}
+
+#[test]
+fn a_dispatch_groups_field_function_is_called_with_the_held_receiver() {
+    // `x.at(0)` of a `string | { at?: … }` narrowed (I-271's program (c)):
+    // the object group calls the held field function (`#callee_n`) with
+    // the dispatch's held receiver (`#member_n`) as `this`, as JavaScript
+    // calls a built-in method an array holds there (CD-020 (b)). A call of
+    // one object's field reads its receiver in the callee itself (the
+    // back end's `FieldAccess`): it passes none.
+    let receivers = |source: &str| -> Vec<Option<String>> {
+        let typed_ast = lowered(source);
+        expressions(&typed_ast)
+            .into_iter()
+            .filter_map(|e| match &e.kind {
+                TypedExprKind::CallClosure { receiver, .. } => {
+                    Some(
+                        receiver.map(|receiver| match &expr(&typed_ast, receiver).kind {
+                            TypedExprKind::LocalRef { ident, .. } => ident.name.clone(),
+                            other => format!("{other:?}"),
+                        }),
+                    )
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let found = receivers(
+        "type At2 = { at?: (i: number) => unknown };\nfunction t2(x: string | At2): unknown { if (x.at) { return x.at(0); } return 0; }\nfunction main(): number { return 0; }",
+    );
+    let [Some(name)] = found.as_slice() else {
+        panic!("{found:?}");
+    };
+    assert!(name.starts_with("#member_"), "{name}");
+    // Asserted present (`x.at!(0)`), and of a type parameter's value: the
+    // same.
+    for source in [
+        "type At2 = { at?: (i: number) => unknown };\nfunction t2(x: string | At2): unknown { return x.at!(0); }\nfunction main(): number { return 0; }",
+        "type At = { at: (i: number) => unknown };\nfunction t<T extends string | At>(x: T): unknown { return x.at(1); }\nfunction main(): number { return 0; }",
+    ] {
+        let found = receivers(source);
+        assert!(
+            matches!(found.as_slice(), [Some(name)] if name.starts_with("#member_")),
+            "{source}\n{found:?}"
+        );
+    }
+    let found = receivers(
+        "type H = { at: (i: number) => unknown; push(x: number): number };\nfunction t(x: H): unknown { return x.at(1); }\nfunction main(): number { return 0; }",
+    );
+    assert_eq!(found, [None]);
 }

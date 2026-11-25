@@ -1920,10 +1920,16 @@ impl<'t> Validator<'t> {
             // one type argument per type parameter (INT-038).
             TypedExprKind::CallClosure {
                 callee,
+                receiver,
                 args,
                 type_args,
             } => {
                 self.expression_at(*callee, Some(id), Place::Callee)?;
+                // The value passed as `this` (CD-020 (b)), evaluated after
+                // the callee: any value, as JavaScript's `this` is.
+                if let Some(receiver) = receiver {
+                    self.expression_at(*receiver, Some(id), Place::Other)?;
+                }
                 let callee = self.typed_ast.try_expr(*callee).map_err(arena)?;
                 // A callee typed by an alias's label is the function type
                 // it names. (A script's binding has the checker's type, so
@@ -2301,6 +2307,29 @@ impl<'t> Validator<'t> {
                     // with no check, as one of the union's.
                     if check.is_some() || *target_ty != expression.ty {
                         return Err(invalid("a cast that is no view of an unbound method"));
+                    }
+                } else if place == Place::Callee
+                    && matches!(viewed.ty.peel(), Type::InterfaceRef { .. })
+                {
+                    // The view of a held field function of an interface
+                    // with a call signature as that signature's function
+                    // type, which a dispatched group's call calls with its
+                    // receiver (`dispatch`'s `interface_signature_view`,
+                    // CD-020 (b), I-271): with no check, a function type.
+                    if check.is_some()
+                        || *target_ty != expression.ty
+                        || !matches!(target_ty, Type::Function { .. })
+                    {
+                        return Err(invalid(
+                            "a cast that is no view of an interface's call signature",
+                        ));
+                    }
+                    // A type parameter's value viewed through its bound
+                    // (`F extends NumFn`, `dispatch`'s
+                    // `held_callee_through_bound`): that view is the
+                    // callee's too.
+                    if matches!(viewed.kind, TypedExprKind::Cast { .. }) {
+                        value_place = Place::Callee;
                     }
                 } else if place == Place::Callee && is_union_of_callables(&viewed.ty) {
                     // The view of a value of a union of function types as
@@ -4237,8 +4266,20 @@ impl<'t> Validator<'t> {
         result: ExprId,
         ty: &Type,
     ) -> Result<Option<ExprId>, CompilerFailure> {
-        let [first, rest @ ..] = stmts else {
-            return Ok(None);
+        // A call's `?.` of a member holds the member's receiver first
+        // (`#object_n`, which the call passes as `this`: `chains`'
+        // `call_receiver`, CD-020 (b)).
+        let held_receiver = |id: StmtId| -> Result<bool, CompilerFailure> {
+            Ok(matches!(
+                &self.typed_ast.try_stmt(id).map_err(arena)?.kind,
+                TypedStmtKind::Const { name, .. }
+                    if is_role(&name.name, super::member_writes::OBJECT_TEMPORARY)
+            ))
+        };
+        let (first, rest) = match stmts {
+            [receiver, first, rest @ ..] if held_receiver(*receiver)? => (first, rest),
+            [first, rest @ ..] => (first, rest),
+            [] => return Ok(None),
         };
         let TypedStmtKind::Const { name, .. } =
             &self.typed_ast.try_stmt(*first).map_err(arena)?.kind

@@ -1382,6 +1382,49 @@ impl<'l> Lowerer<'l, '_> {
             _ => None,
         }
     }
+
+    /// Whether `symbol` is a built-in namespace object, of row
+    /// `builtin-namespace-write` (O-151): a namespace the rendered global
+    /// file declares (`Math`, `Temporal.Now`) or the intrinsics' `JSON`; no
+    /// package's namespace.
+    pub(super) fn is_builtin_namespace(&mut self, symbol: SymbolId) -> bool {
+        // A defence: a namespace object the caller asks about has its
+        // declaration.
+        let Some(declaration) = self.checker.sym(symbol).declarations.first().copied() else {
+            return false;
+        };
+        self.is_namespace_object(symbol)
+            && matches!(
+                self.library_file(declaration),
+                Some(GLOBALS_INDEX | INTERNAL_INDEX)
+            )
+    }
+
+    /// Whether `symbol` (an import of one too) is a namespace's object
+    /// (`Math`, `Temporal.Now`, `console`, a package's `import * as kit`:
+    /// a namespace or a module the checker instantiates as a value) or the
+    /// intrinsics' object (`JSON`, the internal file's `declare const
+    /// JSON`), which the runtime's typed AST has no value of (CD-018,
+    /// rejected for now, D-411).
+    pub(super) fn is_namespace_object(&mut self, symbol: SymbolId) -> bool {
+        let ast = self.ast;
+        let symbol = self.imported(symbol);
+        if self
+            .checker
+            .sym(symbol)
+            .flags
+            .intersects(SymbolFlags::VALUE_MODULE)
+        {
+            return true;
+        }
+        let Some(declaration) = self.checker.sym(symbol).declarations.first().copied() else {
+            return false;
+        };
+        self.library_file(declaration) == Some(INTERNAL_INDEX)
+            && declaration.kind(ast) == SyntaxKind::VariableDeclaration
+            && declaration.name(ast).kind(ast) == SyntaxKind::Identifier
+            && declaration.name(ast).text(ast) == "JSON"
+    }
 }
 
 /// The name a rendered member declares: an identifier, or the string a

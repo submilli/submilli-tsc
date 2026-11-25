@@ -1235,13 +1235,13 @@ fn a_property_read_from_a_computed_value_keeps_the_value() {
 /// One program per refusal guard of the global scope's lowering, each of
 /// which type checks: the source, the refused construct's text and its
 /// phrase (an empty needle: the program lowers).
-const GUARDS: [(&str, &str, &str); 43] = [
+const GUARDS: [(&str, &str, &str); 41] = [
     // A function and an intrinsic are read as values (INT-052); the
-    // intrinsics' object is no value; a method read off a value is lowered
-    // where it is only tested.
+    // intrinsics' object is no value (with a note:
+    // `a_namespace_read_as_a_value_is_refused_with_its_owner`); a method
+    // read off a value is lowered where it is only tested.
     ("const f = parseInt;\n", "", ""),
     ("const a = assert;\n", "", ""),
-    ("const j = JSON;\n", "JSON", "the reference to `JSON`"),
     ("const f = Math.floor;\n", "", ""),
     // (Elsewhere it is refused with a note: `lowering_function_values`.)
     ("const f = typeof \"a\".toUpperCase;\n", "", ""),
@@ -1264,11 +1264,6 @@ const GUARDS: [(&str, &str, &str); 43] = [
         "function g(): number {\n  return 1;\n}\nconst x = (g(), JSON).parse(\"1\");\n",
         "",
         "",
-    ),
-    (
-        "const b = true;\nconst x = (b ? Math : Math).floor(1.5);\n",
-        "(b ? Math : Math).floor(1.5)",
-        "a call of a callee that is not a name",
     ),
     // A callee in parentheses is the callee, called with its receiver
     // (INT-021).
@@ -1426,6 +1421,285 @@ const GUARDS: [(&str, &str, &str); 43] = [
         "a `GetAccessor`",
     ),
 ];
+
+#[test]
+fn a_namespace_read_as_a_value_is_refused_with_its_owner() {
+    // A namespace's object (`Math`, `Temporal.Now`, the intrinsics' `JSON`)
+    // read as a value has no form (CD-018, rejected for now, D-411): one
+    // error at the namespace, named by its dotted names (never the text of
+    // another expression), with the repair and the owner EXT-001.
+    let note = |name: &str| {
+        format!(
+            "a namespace's object has no form in the runtime's typed AST yet (the operator's decision on CD-018, owner EXT-001): name its members where they are used (`{name}.<member>`), or pass a function or an object of the program's own"
+        )
+    };
+    for (source, needle, name) in [
+        ("const m = Math;\n", "Math", "Math"),
+        ("const j = JSON;\n", "JSON", "JSON"),
+        ("const n = Temporal.Now;\n", "Temporal.Now", "Temporal.Now"),
+        (
+            "function g(): number {\n  return 1;\n}\nconst n = (g(), Temporal).Now;\n",
+            "(g(), Temporal).Now",
+            "Temporal.Now",
+        ),
+        (
+            "const n = (Math satisfies typeof Math);\n",
+            "Math satisfies",
+            "Math",
+        ),
+        ("const xs = [Math];\n", "Math", "Math"),
+        // Through `!`, `satisfies`, a cast to its own type and a key of a
+        // literal type the checker reads it by.
+        (
+            "const n = (Temporal!)[\"Now\"];\n",
+            "(Temporal!)[\"Now\"]",
+            "Temporal.Now",
+        ),
+        (
+            "const n = (Temporal satisfies typeof Temporal).Now;\n",
+            "(Temporal satisfies typeof Temporal).Now",
+            "Temporal.Now",
+        ),
+        (
+            "const n = (Temporal as typeof Temporal).Now;\n",
+            "(Temporal as typeof Temporal).Now",
+            "Temporal.Now",
+        ),
+        (
+            "const k: \"Now\" = \"Now\";\nconst n = Temporal[k];\n",
+            "Temporal[k]",
+            "Temporal.Now",
+        ),
+        // Through another expression: named by the namespaces the checker
+        // resolved it to (the rust review, round 3).
+        (
+            "const b = Math.random() > 2;\nconst n = (b ? Temporal : Temporal)[\"Now\"];\n",
+            "(b ? Temporal : Temporal)[\"Now\"]",
+            "Temporal.Now",
+        ),
+        (
+            "const n = Temporal[\"Now\"];\n",
+            "Temporal[\"Now\"]",
+            "Temporal.Now",
+        ),
+    ] {
+        let at = needle.strip_suffix(" satisfies").unwrap_or(needle);
+        let mut expected = not_lowered(
+            source,
+            at,
+            &format!("the namespace `{name}` read as a value"),
+        );
+        expected.notes = vec![(expected.span, note(name))];
+        assert_eq!(refused(source), [expected], "{source}");
+    }
+    // A namespace's member is named, not read off a value: it lowers.
+    lowered("const f = Temporal.Now.instant;\nconst p = Math.PI;\n");
+}
+
+#[test]
+fn import_meta_and_its_members_are_refused_with_their_owner() {
+    // A member of `import.meta` is `import.meta`'s refusal, with its note:
+    // read, by a key, called (the rust review, round 5).
+    for (source, at) in [
+        ("// @ts-ignore\nconst u = import.meta.foo;\n", "import.meta"),
+        (
+            "// @ts-ignore\nconst u = import.meta[\"foo\"];\n",
+            "import.meta",
+        ),
+        (
+            "// @ts-ignore\nconst u = import.meta.foo();\n",
+            "import.meta",
+        ),
+    ] {
+        let found = refused(source);
+        assert!(
+            found
+                .iter()
+                .any(|diagnostic| diagnostic.span == span_of(source, at)
+                    && diagnostic.message.contains("`import.meta`")
+                    && diagnostic
+                        .notes
+                        .iter()
+                        .any(|(_, note)| note.contains("CD-019, owner EXT-001"))),
+            "{source}\n{found:#?}"
+        );
+    }
+    // Under the pin's error (TS2339 at the member), from the error walk.
+    let source = "const u = import.meta.url;\n";
+    let found = refused(source);
+    assert!(
+        found
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("`import.meta`")
+                && diagnostic
+                    .notes
+                    .iter()
+                    .any(|(_, note)| note.contains("CD-019, owner EXT-001"))),
+        "{source}\n{found:#?}"
+    );
+    // `import.meta` has no form either (CD-019, rejected for now, D-358).
+    let source = "const u = import.meta;\n";
+    let mut expected = not_lowered(source, "import.meta", "`import.meta`");
+    expected.notes = vec![(
+        expected.span,
+        "a Submilli module has no URL and the host gives `import.meta` no property, so the runtime's typed AST has no form for it (the operator's decision on CD-019, owner EXT-001): remove it, or pass what the module needs as a value".to_string(),
+    )];
+    assert_eq!(refused(source), [expected], "{source}");
+}
+
+#[test]
+fn a_namespaces_member_called_through_no_name_has_the_owners_note() {
+    // A namespace's member called through a value that is no name: the
+    // call, with the note of the namespace's object (moved here from
+    // GUARDS); a nested namespace read by a key, called and written.
+    let member_note = |name: &str| {
+        format!(
+            "a namespace's object has no form in the runtime's typed AST yet (the operator's decision on CD-018, owner EXT-001): name the member through `{name}` where it is called"
+        )
+    };
+    for (source, at, name) in [
+        (
+            "const b = true;\nconst x = (b ? Math : Math).floor(1.5);\n",
+            "(b ? Math : Math).floor(1.5)",
+            "Math",
+        ),
+        (
+            "const t = Temporal[\"Now\"].timeZoneId();\n",
+            "Temporal[\"Now\"].timeZoneId()",
+            "Temporal.Now",
+        ),
+    ] {
+        let mut expected = not_lowered(source, at, "a call of a callee that is not a name");
+        expected.notes = vec![(expected.span, member_note(name))];
+        assert_eq!(refused(source), [expected], "{source}");
+    }
+    // The intrinsics' object, no namespace of the checker's: the note names
+    // none (the rust review, round 4).
+    let source = "const b = true;\nconst x = (b ? JSON : JSON).parse(\"1\");\n";
+    let mut expected = not_lowered(
+        source,
+        "(b ? JSON : JSON).parse(\"1\")",
+        "a call of a callee that is not a name",
+    );
+    expected.notes = vec![(
+        expected.span,
+        "a namespace's object has no form in the runtime's typed AST yet (the operator's decision on CD-018, owner EXT-001): name the member through the namespace's own name where it is called".to_string(),
+    )];
+    assert_eq!(refused(source), [expected], "{source}");
+    let source = "Temporal[\"Now\"].timeZoneId = () => \"UTC\";\n";
+    let messages: Vec<String> = refused(source).into_iter().map(|d| d.message).collect();
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert!(messages[0].contains("is read-only"), "{messages:?}");
+}
+
+#[test]
+fn a_namespace_under_a_non_null_assertion_is_named() {
+    // `Math!` names `Math`, never nullish (`call_like::named_step`; the rust
+    // review, round 6): its members lower.
+    lowered("const a = Math!.floor(1.5);\nconst b = (Math!).PI > 3;\nconst f = Math!.abs;\n");
+}
+
+#[test]
+fn a_package_namespace_is_no_built_in_one() {
+    // A package's namespace through a value that is no name: the note
+    // names no module's file; its member written under a directive: no
+    // O-151 sentence (the rust review, round 6).
+    let source = "import * as uuid from \"submilli:uuid\";\nconst b = Math.random() > 2;\nconst n = (b ? uuid : uuid).v4().length;\n";
+    let found = refused(source);
+    let notes: Vec<&str> = found
+        .iter()
+        .flat_map(|diagnostic| diagnostic.notes.iter().map(|(_, note)| note.as_str()))
+        .collect();
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.contains("name the member through the namespace's own name")),
+        "{notes:?}"
+    );
+    assert!(
+        notes.iter().all(|note| !note.contains("submilli:uuid")),
+        "{notes:?}"
+    );
+    let source =
+        "import * as uuid from \"submilli:uuid\";\n// @ts-ignore\nuuid.v4 = () => \"x\";\n";
+    let found = refused(source);
+    let notes: Vec<&str> = found
+        .iter()
+        .flat_map(|diagnostic| diagnostic.notes.iter().map(|(_, note)| note.as_str()))
+        .collect();
+    assert!(
+        notes.iter().any(|note| note.contains("owner PRF-002")),
+        "{found:#?}"
+    );
+    assert!(
+        notes.iter().all(|note| !note.contains("O-151")),
+        "{notes:?}"
+    );
+}
+
+#[test]
+fn a_write_of_a_namespaces_member_is_the_rules_one_error() {
+    // A written member of a built-in namespace is row
+    // `builtin-namespace-write`'s error (O-151, `namespace_rules`), at the
+    // member, which covers the lowering's refusal of the namespace there;
+    // an alias of the namespace is refused where it is declared.
+    for (source, at) in [
+        (
+            "function f(x: number): number {\n  return x;\n}\nMath.floor = f;\n",
+            "Math.floor",
+        ),
+        (
+            "function f(x: number): number {\n  return x;\n}\n(Math).floor = f;\n",
+            "(Math).floor",
+        ),
+        (
+            "function f(x: number): number {\n  return x;\n}\nMath[\"abs\"] = f;\n",
+            "Math[\"abs\"]",
+        ),
+        (
+            "Temporal.Now.instant = Temporal.Now.instant;\n",
+            "Temporal.Now.instant",
+        ),
+        (
+            "function f(x: number): number {\n  return x;\n}\n[Math.floor] = [f];\n",
+            "Math.floor",
+        ),
+    ] {
+        let diagnostics = refused(source);
+        assert_eq!(diagnostics.len(), 1, "{source}\n{diagnostics:#?}");
+        assert_eq!(diagnostics[0].span, span_of(source, at), "{source}");
+        assert!(
+            diagnostics[0].message.contains("is read-only"),
+            "{source}\n{diagnostics:#?}"
+        );
+    }
+    // A write TypeScript rejects, hidden by a directive: the write's own
+    // refusal, with its owner (PRF-002) and O-151's repair.
+    for source in [
+        "// @ts-ignore\nMath.nothing = 1;\n",
+        "// @ts-ignore\nMath.PI = 3;\n",
+    ] {
+        let diagnostics = refused(source);
+        assert_eq!(diagnostics.len(), 1, "{source}\n{diagnostics:#?}");
+        assert!(
+            diagnostics[0]
+                .message
+                .contains("a write of a member of the namespace `Math`")
+                && diagnostics[0].notes.iter().any(|(_, note)| {
+                    note.contains("row `builtin-namespace-write`") && note.contains("owner PRF-002")
+                }),
+            "{source}\n{diagnostics:#?}"
+        );
+    }
+    // Where no rule's error covers it (a cast the checker types `any`
+    // reads the namespace as a value): the namespace's refusal.
+    let source = "const x: number = 1;\n(Math as any).extra = x;\n";
+    let messages: Vec<_> = refused(source).into_iter().map(|d| d.message).collect();
+    assert!(
+        messages.contains(&"this compiler cannot lower the namespace `Math` read as a value to the runtime's typed AST yet".to_string()),
+        "{messages:?}"
+    );
+}
 
 #[test]
 fn each_construct_beside_the_global_scopes_lowering_is_refused_at_its_guard() {
@@ -1871,6 +2145,22 @@ fn kit_extremes() -> Vec<(String, ValueSymbol)> {
             Type::Number,
         ),
         constant("deeper", interface_ref("Deeper")),
+        // A value that may hold a function (`kit.maybeFn?.()`, whose
+        // receiver is the package's namespace, which has no value to hold).
+        constant(
+            "maybeFn",
+            Type::union(vec![
+                Type::Function {
+                    generics: GenericParameters::default(),
+                    params: Vec::new(),
+                    optional: 0,
+                    ret: Box::new(Type::Number),
+                    predicate: None,
+                    has_rest: false,
+                },
+                Type::Undefined,
+            ]),
+        ),
         // A rest parameter of a wide structural type after a fixed one.
         function(
             "spread",
@@ -2359,13 +2649,48 @@ fn a_callers_methods_are_called_under_optional_chains() {
         TypedExprKind::Ternary { else_, .. } => Some(*else_),
         _ => None,
     });
-    let TypedExprKind::CallClosure { callee, .. } = &at(&typed_ast, present).kind else {
+    let TypedExprKind::CallClosure {
+        callee, receiver, ..
+    } = &at(&typed_ast, present).kind
+    else {
         panic!("{:?}", at(&typed_ast, present));
     };
     assert!(matches!(
         at(&typed_ast, *callee).kind,
         TypedExprKind::Narrowed { .. }
     ));
+    // The package's value the method was read off is held and passed as
+    // `this`, as JavaScript passes it (INT-054, CD-020 (b)).
+    let Some(receiver) = receiver else {
+        panic!("a receiver");
+    };
+    assert!(matches!(
+        &at(&typed_ast, *receiver).kind,
+        TypedExprKind::LocalRef { ident, .. } if ident.name.starts_with("#object_")
+    ));
+    // A member of the package's namespace: the namespace has no value to
+    // hold (CD-018), so the call passes none.
+    // (By its symbol, and through a comma by its type.)
+    for source in [
+        format!("{IMPORT}const n = kit.maybeFn?.();\n"),
+        format!(
+            "{IMPORT}function g(): number {{\n  return 1;\n}}\nconst n = (g(), kit).maybeFn?.();\n"
+        ),
+    ] {
+        let (typed_ast, diagnostics) = with_kit(&source);
+        assert_eq!(diagnostics, [], "{source}");
+        let present = only(&typed_ast, |expr| match &expr.kind {
+            TypedExprKind::Ternary { else_, .. } => Some(*else_),
+            _ => None,
+        });
+        assert!(
+            matches!(
+                &at(&typed_ast, present).kind,
+                TypedExprKind::CallClosure { receiver: None, .. }
+            ),
+            "{source}"
+        );
+    }
     let source = format!(
         "{IMPORT}function f<T extends kit.Tool>(x: T): number {{\n  return x?.run(1);\n}}\n"
     );

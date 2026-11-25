@@ -69,6 +69,7 @@ mod global_scope;
 mod lowering;
 mod memory_fs;
 mod modules;
+mod namespace_rules;
 pub mod prelude;
 mod sources;
 mod syntax_tree;

@@ -339,7 +339,7 @@ impl<'l> Lowerer<'l, '_> {
     /// Of the `this` `node` in a member of the class whose body the walk is
     /// in: the class's instance type, or, in a static member, the class's
     /// name (`Err`); `None` anywhere else.
-    fn this_of_class(&self, node: Node) -> Option<Result<Type, String>> {
+    pub(super) fn this_of_class(&self, node: Node) -> Option<Result<Type, String>> {
         let ast = self.ast;
         let context = self.class_context.as_ref()?;
         let container = crate::ast::get_this_container(ast, node, false, false);

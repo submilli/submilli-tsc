@@ -356,12 +356,7 @@ impl Lowerer<'_, '_> {
     /// Whether the cast `node` is to its operand's own type, by the
     /// checker's records of the two.
     pub(super) fn is_identity_cast(&self, node: Node) -> bool {
-        let facts = self.checker.typed_facts();
-        let operand = skip_parentheses(self.ast, node.expression(self.ast));
-        match (facts.expression(node), facts.expression(operand)) {
-            (Some(cast), Some(operand)) => cast.ty == operand.ty,
-            _ => false,
-        }
+        crate::call_like::is_identity_cast(self.checker, self.ast, node)
     }
 }
 
