@@ -337,8 +337,12 @@ fn a_static_field_is_written_as_its_global_and_a_this_type_is_the_class() {
 
 /// What this part does not lower, each a program, the text its refusal is
 /// at and the construct it names, by owner.
-const REFUSED: [(&str, &str, &str); 50] = [
-    // INT-067 (D-418, D-419, D-422, D-423, D-424).
+const REFUSED: [(&str, &str, &str); 42] = [
+    // INT-068, the operator's decisions (D-427): an abstract property
+    // (CD-023), the value of `super(…)` (row `super-call-value`), a base the
+    // prelude declares as an interface (CD-025), `super` of an object
+    // literal's method (row `super-object-literal`), an own property over
+    // the prototype's member (CD-022), `super`'s accessor (CD-021).
     (
         // An accessor over an abstract property: the property is the
         // root (D-423), its class's redeclarations rooted at it.
@@ -378,11 +382,6 @@ const REFUSED: [(&str, &str, &str); 50] = [
         "the generic base `Map<string, number>` of the class `M`",
     ),
     (
-        "class B {\n  v = 1;\n  get x(): number {\n    return this.v;\n  }\n  set x(n: number) {\n    this.v = n;\n  }\n}\nclass D extends B {\n  get x(): number {\n    return 99;\n  }\n}\nfunction main(): number { return new D().x; }",
-        "get x(): number {\n    return 99;\n  }",
-        "the accessor `x` of the class `D` with no setter, over `B`'s, which has one",
-    ),
-    (
         "abstract class A {\n  abstract get size(): number;\n}\nclass C extends A {\n  size = 4;\n}\nfunction main(): number { return new C().size; }",
         "size = 4;",
         "the field `size` of the class `C` over the accessor `size` of `A`",
@@ -393,19 +392,9 @@ const REFUSED: [(&str, &str, &str); 50] = [
         "the member `super.x` of a base read through `super`",
     ),
     (
-        "class B {}\nclass D extends B {\n  toString(): string {\n    return \"d\" + super.toString();\n  }\n}\nfunction main(): number { return 0; }",
-        "super.toString",
-        "the call of `super.toString`, a method no class of the chain declares",
-    ),
-    (
         "const o = {\n  toString(): string {\n    return \"o\" + super.toString();\n  },\n};\nfunction main(): string { return o.toString(); }",
         "super.toString",
         "`super` in an object literal's method",
-    ),
-    (
-        "class B {\n  static s: number = 1;\n}\nclass D extends B {}\nfunction main(): number {\n  D.s = 2;\n  return B.s;\n}",
-        "D.s",
-        "the static field `B.s` written through the class `D`",
     ),
     (
         "class B {\n  m(): number {\n    return 1;\n  }\n}\nclass D extends B {\n  m = (): number => 2;\n}\nfunction main(): number { return new D().m(); }",
@@ -428,11 +417,6 @@ const REFUSED: [(&str, &str, &str); 50] = [
         "the auto-accessor `x` of the class `C`",
     ),
     (
-        "class C {\n  static n: number = 1;\n  static m(): number {\n    return this.n;\n  }\n}\nfunction main(): number { return 0; }",
-        "this",
-        "`this` in a static member of the class `C`",
-    ),
-    (
         "class C {\n  m(): number {\n    return 1;\n  }\n}\nfunction main(): number {\n  const c = new C();\n  c.m = (): number => 2;\n  return c.m();\n}",
         "c.m",
         "the method `m` of the class `C` written",
@@ -446,11 +430,6 @@ const REFUSED: [(&str, &str, &str); 50] = [
         "class C {\n  m(): number {\n    return 1;\n  }\n  reset(): void {\n    this.m = (): number => 3;\n  }\n}\nfunction main(): number { return 0; }",
         "this.m",
         "the method `m` of the class `C` written",
-    ),
-    (
-        "class C {\n  static sm(): number {\n    return 1;\n  }\n}\nfunction main(): number {\n  C.sm = (): number => 5;\n  return C.sm();\n}",
-        "C.sm",
-        "the static method `C.sm` written",
     ),
     (
         "class C {\n  m(): number {\n    return 1;\n  }\n}\nfunction main(): number {\n  const c = new C();\n  c.toString = (): string => \"x\";\n  return c.m();\n}",
@@ -471,21 +450,6 @@ const REFUSED: [(&str, &str, &str); 50] = [
         "class C {\n  static s?: number = 1;\n}\nfunction main(): number {\n  delete C.s;\n  return 0;\n}",
         "C.s",
         "the `delete` of the static field `C.s`",
-    ),
-    (
-        "class C {\n  static sm(): number {\n    return 1;\n  }\n}\nfunction main(): number {\n  for (C.sm of [(): number => 2]) {}\n  return C.sm();\n}",
-        "C.sm",
-        "the static method `C.sm` written",
-    ),
-    (
-        "class C {\n  static sm(): number {\n    return 1;\n  }\n}\nfunction main(): number {\n  ({ a: C.sm } = { a: (): number => 2 });\n  return C.sm();\n}",
-        "C.sm",
-        "the static method `C.sm` written",
-    ),
-    (
-        "class C {\n  static sm(): number {\n    return 1;\n  }\n}\nfunction main(): number {\n  C.sm &&= (): number => 2;\n  return C.sm();\n}",
-        "C.sm",
-        "the static method `C.sm` written",
     ),
     (
         "class C {\n  x = 1;\n  constructor() {\n    console.log(new.target === C);\n  }\n}\nfunction main(): number { return new C().x; }",
@@ -705,8 +669,10 @@ fn a_member_reached_only_under_a_suppression_directive_is_refused() {
 fn an_abstract_member_no_class_implements_and_super_read_are_refused_under_a_directive() {
     for (source, construct) in [
         // An abstract member no class implements, reached (TS2511,
-        // TS2515, TS1244), `super(…)` in a parameter's default and a
-        // cycle of bases (TS2506): INT-067, D-423, D-424.
+        // TS2515, TS1244), `super(…)` in a parameter's default (TS2336), a
+        // cycle of bases (TS2506) and a static abstract method (TS1243),
+        // each the pin's error under a suppression directive: PRF-002
+        // (row `suppression-directives`, O-10, D-427).
         (
             "abstract class A {\n  x = 1;\n}\nfunction main(): number {\n  // @ts-ignore\n  const a: A = new A();\n  return a.x;\n}",
             "the abstract class `A` constructed",
@@ -725,7 +691,7 @@ fn an_abstract_member_no_class_implements_and_super_read_are_refused_under_a_dir
         ),
         // A field written through `super` is the instance's (INT-066,
         // `lowering_class_members`); one a compound write reads too, read
-        // through `super` (INT-067).
+        // through `super` (the pin's TS2855, PRF-002).
         (
             "class A {\n  x = 1;\n}\nclass B extends A {\n  f(): number {\n    // @ts-ignore\n    super.x += 3;\n    return this.x;\n  }\n}\nfunction main(): number { return new B().f(); }",
             "the member `super.x` of a base written through `super`",

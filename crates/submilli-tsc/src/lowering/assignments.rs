@@ -203,7 +203,7 @@ impl Lowerer<'_, '_> {
     /// The write `node` is, by its syntax, with the form of its target: an
     /// assignment, or a prefix or postfix `++` or `--`; `None` for any
     /// other expression, or a target that is no name, property or element.
-    fn write_of(&self, node: Node) -> Option<(Write, TargetForm)> {
+    fn write_of(&mut self, node: Node) -> Option<(Write, TargetForm)> {
         let ast = self.ast;
         let (target, kind) = match node.kind(ast) {
             SyntaxKind::BinaryExpression => {
@@ -257,7 +257,7 @@ impl Lowerer<'_, '_> {
     /// The form of the target `target` of a write: [`target_form`]'s, but a
     /// static field of a class named through the class (`C.x`), which is
     /// written as the global it is (`classes`), a name's.
-    pub(super) fn write_form(&self, target: Node) -> TargetForm {
+    pub(super) fn write_form(&mut self, target: Node) -> TargetForm {
         let form = target_form(self.ast, target);
         if form == TargetForm::Member
             && self
@@ -272,7 +272,7 @@ impl Lowerer<'_, '_> {
     /// The write of a name `node` is, by its syntax: an assignment whose
     /// target is a name, or a prefix `++` or `--` of one (a postfix one is
     /// [`Self::lower_postfix_update`]'s).
-    pub(super) fn name_write(&self, node: Node) -> Option<Write> {
+    pub(super) fn name_write(&mut self, node: Node) -> Option<Write> {
         match self.write_of(node)? {
             (
                 Write {
@@ -288,7 +288,7 @@ impl Lowerer<'_, '_> {
 
     /// The write of a property or an element `node` is, by its syntax:
     /// an assignment whose target is one, or an update of one.
-    pub(super) fn member_write(&self, node: Node) -> Option<Write> {
+    pub(super) fn member_write(&mut self, node: Node) -> Option<Write> {
         match self.write_of(node)? {
             (write, TargetForm::Member) => Some(write),
             _ => None,

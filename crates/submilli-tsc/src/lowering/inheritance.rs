@@ -16,25 +16,37 @@
 //!   `super.m(…)` the `SuperMethodCall` of the class that declares `m`
 //!   (the nearest along the chain, whose body the back end calls with the
 //!   instance), its arguments bound to the method's; of a static member,
-//!   the `Call` of the base's static method. Any other `super` is refused
-//!   with its owner: a member read or written through it (INT-067: no
-//!   form of the contract reads a base's accessor through `super`, and a
-//!   field is the pin's TS2855), a method read as a value (CD-020,
-//!   INT-054), and the value of `super(…)` (JavaScript's instance, the
-//!   checker's `void`: INT-067).
+//!   the `Call` of the base's static method; `super.toString()` of a chain
+//!   of the script's classes that declares none, `Object.prototype`'s
+//!   `"[object Object]"` (D-428). Any other `super` is refused with its
+//!   owner: a base's accessor read or written through it (CD-021,
+//!   INT-068), an instance's field read through it (the pin's TS2855,
+//!   PRF-002; a static field's read in a static member is the base's
+//!   property, `lower_super_static_read`, and its write INT-069's), a
+//!   method read as a value (CD-020, INT-054), another method no class of
+//!   the chain declares (CD-021, INT-068), `super` of an object literal's
+//!   method (row `super-object-literal`, INT-068), and the value of
+//!   `super(…)` (JavaScript's instance, the checker's `void`: row
+//!   `super-call-value`, INT-068).
 //! - **What a subclass redeclares.** A field of the kind of the base's
 //!   member of its name is the subclass's field, of no guard: a field
 //!   whose type narrows the one its ancestors declare has no
 //!   `FieldNarrowingCheck`, which would throw where JavaScript reads the
 //!   value (D-421, row `field-redeclaration-narrowing`, `Proposed`). A
-//!   member of another kind, and an accessor that redefines one half of a
-//!   base's pair, is refused (D-422, INT-067).
+//!   method over a base's bodyless optional method is upstream's own form
+//!   (D-428). A getter alone over a base's pair has a setter that throws,
+//!   as JavaScript's write of the property does (`classes`, D-428). Any
+//!   other member of another kind, and a setter alone over a base's pair,
+//!   is refused (D-422): those TypeScript accepts wait for CD-022
+//!   (INT-068), the others are the pin's errors (TS2425, TS2610, TS2611,
+//!   TS2416, under a suppression directive: PRF-002).
 //! - **`abstract`.** An abstract method is a method whose body throws
 //!   JavaScript's `TypeError`, an abstract accessor an accessor of
 //!   throwing bodies: no instance reaches one, since what would (an
 //!   abstract class constructed, a class that leaves one unimplemented,
-//!   under a suppression directive) is refused (INT-067), as is an
-//!   abstract property, which JavaScript's class does not define.
+//!   under a suppression directive) is refused (PRF-002, D-427), as is an
+//!   abstract property, which JavaScript's class does not define (CD-023,
+//!   INT-068).
 //!
 //! What a subclass inherits otherwise needs nothing of its own: a field, a
 //! method and an accessor of a base are read, written and called through
@@ -171,7 +183,7 @@ impl<'l> Lowerer<'l, '_> {
         let Some(entry) = entry else {
             // A value of the global scope that the prelude declares as an
             // interface and its constructor (`RegExp`, `Uint8Array`), no
-            // class (INT-067, whose contract form it waits for).
+            // class (CD-025, INT-068).
             if expression.kind(ast) == SyntaxKind::Identifier
                 && symbol.is_some()
                 && self.declared_value(symbol).is_some()
@@ -332,7 +344,8 @@ impl<'l> Lowerer<'l, '_> {
             return Err(self.refuse(node, "`super(…)` outside a derived class's constructor"));
         };
         // Its value, which JavaScript's is the instance (the checker's
-        // `void`), is used: no form of the contract reads it (INT-067).
+        // `void`), is used: row `super-call-value` (INT-068); in a
+        // parameter's default, the pin's TS2336 (PRF-002).
         // Discarded where it is a statement, a `for` loop's initializer or
         // incrementor (I-329), a comma's left operand, or the right
         // operand of a comma that is discarded in turn.
@@ -438,12 +451,40 @@ impl<'l> Lowerer<'l, '_> {
                 ))
             }
             Some((owner, ClassMemberKind::StaticMethod(name, sig))) if in_class => {
-                let mangled = submilli_front_end::mangle::static_member(&owner.mangled_name, name);
+                let mangled = self.static_method_function(owner, name);
                 self.lower_static_call(node, mangled, sig)
             }
-            // A method every object has (`super.toString()`), which no
-            // class of the chain declares: no form of the contract calls
-            // the prototype's own through `super` (INT-067).
+            // A static method a write names, held in a static field (or a
+            // static field of a function's type): the call of the value
+            // `super.s` reads (`lower_super_static_read`).
+            Some((_, ClassMemberKind::StaticField(..)))
+                if in_class
+                    && self
+                        .class_context
+                        .as_ref()
+                        .is_some_and(|context| context.in_static) =>
+            {
+                self.lower_function_value_call(node, callee)
+            }
+            // `Object`'s `toString`, which no class of the chain declares,
+            // called through `super` in an instance's member of a class
+            // whose chain is the script's: `Object.prototype.toString`
+            // run on the instance, `"[object Object]"` (a class of the
+            // script has no `Symbol.toStringTag`).
+            None if in_class
+                && symbol.is_some_and(|symbol| self.is_object_to_string(symbol))
+                && self.call_arguments(node).is_empty()
+                && self.chain_is_the_scripts() =>
+            {
+                Ok((
+                    TypedExprKind::String("[object Object]".to_string()),
+                    Type::String,
+                ))
+            }
+            // Another method every object has, which no class of the
+            // chain declares, or `toString` through a base of the global
+            // scope (`Error.prototype.toString`): no form of the contract
+            // calls the prototype's own through `super` (CD-021, INT-068).
             None if in_class && symbol.is_some() => {
                 let text = self.source_text(callee);
                 let construct =
@@ -454,12 +495,121 @@ impl<'l> Lowerer<'l, '_> {
         }
     }
 
+    /// Whether `symbol` is the `toString` of the global scope's `Object`.
+    fn is_object_to_string(&mut self, symbol: crate::prelude::SymbolId) -> bool {
+        let name = self.checker.sym(symbol).name;
+        if crate::sources::text_of(self.ast.names.text(&name)) != "toString" {
+            return false;
+        }
+        let parent = self.checker.sym(symbol).parent;
+        if parent.is_nil() {
+            return false;
+        }
+        let parent_name = self.checker.sym(parent).name;
+        // (Declared by the global scope: a declaration of a file of the
+        // library.)
+        crate::sources::text_of(self.ast.names.text(&parent_name)) == "Object"
+            && self
+                .checker
+                .sym(symbol)
+                .declarations
+                .first()
+                .is_some_and(|&declaration| !self.is_script_declaration(declaration))
+    }
+
+    /// Whether every class of the chain of the class whose instance's
+    /// member the walk is in is a class of the script, which declares no
+    /// `Symbol.toStringTag` (no base of the global scope).
+    fn chain_is_the_scripts(&mut self) -> bool {
+        let Some(context) = self.class_context.as_ref() else {
+            return false;
+        };
+        if context.in_static {
+            return false;
+        }
+        let Some(script) = self.library.script() else {
+            return false;
+        };
+        let Some(mut entry) = script
+            .of_declaration(context.declaration)
+            .and_then(super::declarations::ScriptType::built)
+        else {
+            return false;
+        };
+        let mut seen = rustc_hash::FxHashSet::default();
+        loop {
+            if !seen.insert(&entry.mangled_name) {
+                return false;
+            }
+            let TypeKind::Class { extends, .. } = &entry.kind else {
+                return false;
+            };
+            let Some(extends) = extends else {
+                return true;
+            };
+            match script
+                .of_mangled(&extends.parent)
+                .and_then(|base| base.built())
+            {
+                Some(base) => entry = base,
+                None => return false,
+            }
+        }
+    }
+
+    /// `super.s` read (not written) in a static member of a derived class,
+    /// of a static field of the base's chain (a held static method's too,
+    /// `static_shadows`): JavaScript reads the base's own property or its
+    /// chain's, which is the class's above, its own property over the field
+    /// where it has one (`inherited_static_read_kind`), at the field's type.
+    /// `None` for any other access.
+    pub(super) fn lower_super_static_read(
+        &mut self,
+        node: Node,
+    ) -> Step<Option<(TypedExprKind, Type)>> {
+        let ast = self.ast;
+        let in_static = self
+            .class_context
+            .as_ref()
+            .is_some_and(|context| context.in_static);
+        if !in_static
+            || crate::ast::is_assignment_target(ast, node)
+            || self.is_in_object_literal_method(node)
+            || self.current_base().is_none()
+        {
+            return Ok(None);
+        }
+        let Some(member) = self
+            .expression_facts(node)
+            .and_then(|facts| facts.symbol)
+            .and_then(|symbol| self.class_member(symbol))
+        else {
+            return Ok(None);
+        };
+        let ClassMemberKind::StaticField(name, sig) = member.kind else {
+            return Ok(None);
+        };
+        let Some(entry) = self.class_context.as_ref().and_then(|context| {
+            self.library
+                .script()?
+                .of_declaration(context.declaration)?
+                .built()
+        }) else {
+            return Ok(None);
+        };
+        let ty = submilli_front_end::ObjectField::widen_optional(sig.optional, sig.ty.clone());
+        let span = self.span(node)?;
+        let kind = self.inherited_static_read_kind(entry, name, span)?;
+        Ok(Some((kind, ty)))
+    }
+
     /// The refusal of the member `node` (`super.x`, `super["x"]`) read
     /// through `super` and not called as a method: a method read as a
     /// value (CD-020, INT-054), a base's property (no form of the contract
-    /// reads a base's accessor through `super`, and a field is the pin's
-    /// TS2855: INT-067), or a `super` outside a derived class's member
-    /// (the pin's TS2335, TS2660), which the checker's error covers.
+    /// reads a base's accessor through `super`, CD-021, INT-068; a field
+    /// is the pin's TS2855, PRF-002), or a `super` outside a derived
+    /// class's member (the pin's TS2335, TS2660), which the checker's
+    /// error covers.
     pub(super) fn refuse_super_member(&mut self, node: Node) -> Stop {
         let text = self.source_text(node);
         let symbol = self.expression_facts(node).and_then(|facts| facts.symbol);
@@ -468,8 +618,8 @@ impl<'l> Lowerer<'l, '_> {
         }
         let member = symbol.and_then(|symbol| self.class_member(symbol));
         let construct = match member.map(|member| member.kind) {
-            // An object literal's method reads its prototype's (INT-067),
-            // in a class's member too.
+            // An object literal's method reads its prototype's (row
+            // `super-object-literal`, INT-068), in a class's member too.
             _ if self.is_in_object_literal_method(node) => {
                 "`super` in an object literal's method".to_string()
             }
@@ -561,7 +711,7 @@ impl Lowerer<'_, '_> {
     /// The refusal of `node`, an access or a call, where the chain of
     /// receivers it reads ends at the `super` of an object literal's
     /// method (`super.toString().length`): "`super` in an object literal's
-    /// method" (INT-067). `None` otherwise.
+    /// method" (row `super-object-literal`, INT-068). `None` otherwise.
     pub(super) fn refuse_object_literal_super_root(&mut self, node: Node) -> Option<Stop> {
         let ast = self.ast;
         let mut root = node;
@@ -650,12 +800,12 @@ impl SlotKind {
 
 impl<'l> Lowerer<'l, '_> {
     /// Refuses the accessor `at` (`name`) of the class `class` where the
-    /// class declares one half of the property (its getter, or its setter)
-    /// and `base`, the nearest class of its chain that declares it, the
-    /// other: JavaScript's property of the subclass has the half it
-    /// declares alone (a read with no getter is `undefined`, a write with
-    /// no setter throws), where the contract's layout keeps the base's
-    /// other half (its vtable's slot). INT-067.
+    /// class declares the setter of the property alone and `base`, the
+    /// nearest class of its chain that declares it, a getter: JavaScript's
+    /// property of the subclass has no getter (a read is `undefined`),
+    /// where the contract's layout keeps the base's getter (its vtable's
+    /// slot), and no form of the contract reads `undefined` at the
+    /// property's type (CD-022, INT-068).
     fn refuse_half_accessor(
         &mut self,
         class: &str,
@@ -692,9 +842,11 @@ impl<'l> Lowerer<'l, '_> {
                 .filter(|accessor| accessor.name() == name)
                 .map(|accessor| matches!(accessor, submilli_front_end::AccessorSig::Getter { .. })),
         );
+        // (A getter over a pair is lowered with a setter that throws, as
+        // JavaScript's write of a property of a getter alone does:
+        // `classes`' `getter_only_properties`.)
         let missing = match (own, inherited) {
             ((false, true), (true, _)) => "getter",
-            ((true, false), (_, true)) => "setter",
             _ => return Ok(()),
         };
         let construct = format!(
@@ -713,7 +865,9 @@ impl<'l> Lowerer<'l, '_> {
     /// and either kind over an abstract property or accessor; the
     /// contract's class layout gives a name one kind of slot along the
     /// chain (upstream's front end rejects the redeclaration), so its form
-    /// waits for a proposal (INT-067).
+    /// waits for CD-022 (INT-068); those the pin rejects (TS2425, TS2610,
+    /// TS2611, TS2416) are PRF-002's. A method over a base's bodyless
+    /// optional method is upstream's own form, not refused.
     pub(super) fn refuse_redeclared_kinds(
         &mut self,
         script_type: &ScriptType,
@@ -780,8 +934,9 @@ impl<'l> Lowerer<'l, '_> {
     /// implemented by no class between (the pin's TS2515 and TS2654,
     /// under a suppression directive): JavaScript's instance has no member
     /// of the name (`"m" in c` is `false`, a getter's read `undefined`),
-    /// where the contract's base gives it the abstract one's slot
-    /// (INT-067). The walk goes up through the abstract classes of the
+    /// where the contract's base gives it the abstract one's slot (row
+    /// `suppression-directives`, O-10: PRF-002, D-427). The walk goes up
+    /// through the abstract classes of the
     /// script alone: a class of no `abstract` modifier was refused had it
     /// left one unimplemented.
     pub(super) fn refuse_unimplemented_abstract(
@@ -926,6 +1081,18 @@ impl<'l> Lowerer<'l, '_> {
                 // as the source declares it, `classes`.)
                 let method_signature = matches!(&entry.kind, TypeKind::Class { fields, .. }
                     if fields.get(name).is_some_and(|field| field.method));
+                // A method over a base's bodyless optional method, which
+                // TypeScript accepts: upstream's own form (its front end's
+                // `check_optional_method_override`; its back end fills the
+                // base's field with the method where the instance is
+                // made).
+                if method_signature
+                    && kind == SlotKind::Method
+                    && !(at.kind(self.ast) == SyntaxKind::MethodDeclaration
+                        && super::classes::is_method_signature(self.ast, at))
+                {
+                    return Ok(());
+                }
                 let inherited = if method_signature {
                     "bodyless optional method"
                 } else {

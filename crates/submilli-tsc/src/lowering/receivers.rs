@@ -16,7 +16,11 @@
 //! `this` of a static block or a static field's initializer is the class,
 //! which its statics' routes name (`static_this_class`, INT-066), and a
 //! value of the class as a value (row `class-values`, EXT-001); one of a
-//! static method or accessor, the class it is called through (INT-067).
+//! static method or accessor, the class it is called through, is the
+//! class where it is one class's statics for every class it may run on
+//! (`static_this_is_the_class`, D-428); otherwise the member's body is
+//! one for each class it runs on (INT-069, D-429), and as a value the
+//! class (row `class-values`, EXT-001).
 //!
 //! What stays of receivers is the functions that have one: a function
 //! expression and an object literal's method are each a `Closure` the tree
@@ -25,7 +29,7 @@
 //! which nothing reads.
 
 use submilli_front_end::typed_ast::TypedExprKind;
-use submilli_front_end::{Type, TypeSymbol};
+use submilli_front_end::{Type, TypeKind, TypeSymbol};
 
 use super::script::{Lowerer, Step, Stop};
 use crate::prelude::{Node, SyntaxKind};
@@ -44,24 +48,91 @@ impl<'l> Lowerer<'l, '_> {
         match self.this_of_class(node) {
             Some(Ok(instance)) => {
                 // The checker narrows `this` too (`this instanceof D`, to
-                // the class's instance refined by the subclass's): as the
-                // receiver of a member, the receiver held and its read
-                // narrowed (`narrow_held`), at the checker's type, which
-                // the member's route reads as the subclass's instance
-                // (`classes`). A narrowed `this` used as a value (a
-                // pattern's, an argument), or narrowed to what is no
-                // subclass of its class (`"z" in this`, a `this is I`
-                // guard, `instanceof` of an unrelated class), is refused
-                // (INT-067).
+                // the class's instance refined by the subclass's, D-428):
+                // as the receiver of a member, the receiver held and its
+                // read narrowed (`narrow_held`), at the checker's type,
+                // which the member's route reads as the subclass's
+                // instance (`classes`); as a value (a pattern's, an
+                // argument), the narrowing of `this` itself, at the
+                // subclass's instance. Narrowed twice, it is the most
+                // derived class's; narrowed to what is no subclass of its
+                // class (`"z" in this`, a `this is I` guard, `instanceof`
+                // of an unrelated class), the instance as it is where it
+                // is the receiver of its class's member, and refused
+                // anywhere else (what only the value's own class decides,
+                // INT-065).
                 let recorded = self.recorded_type(node)?;
+                // Narrowed twice (`instanceof B`, then `instanceof C` of a
+                // `C` that extends `B`: the checker's `this & B & C`), the
+                // most derived of the classes, which the others are.
+                let recorded = self
+                    .most_derived_class(&recorded)
+                    .map_or(recorded, |derived| Type::Refined {
+                        original: Box::new(instance.clone()),
+                        ty: Box::new(derived),
+                    });
                 if recorded != instance {
-                    if !self.is_member_receiver(node) || !self.narrows_to_subclass(&recorded) {
+                    if !self.narrows_to_subclass(&recorded) {
+                        // Narrowed to what is no subclass (`"z" in this`, a
+                        // `this is I` guard, `instanceof` of an unrelated
+                        // class): the receiver of a member its class
+                        // declares, or inherits, is the instance as it is
+                        // (the narrowing adds nothing to that member).
+                        if self.receives_own_class_member(node, &instance) {
+                            return Ok((TypedExprKind::This, instance));
+                        }
+                        // Narrowed to a union of subclasses (`this instanceof
+                        // B || this instanceof C`), as a value: the
+                        // narrowing of `this` at the union of their
+                        // instances. (As a receiver, the member's route
+                        // views it.)
+                        if !self.is_member_receiver(node)
+                            && let Some(union) = self.union_of_subclasses(&recorded)
+                        {
+                            let path = submilli_front_end::narrowing::ReferencePath::root(
+                                submilli_front_end::narrowing::BindingId::This,
+                            );
+                            self.enter(node)?;
+                            let wrapped = self.wrap_narrowed(
+                                node,
+                                TypedExprKind::This,
+                                instance,
+                                union,
+                                path,
+                            );
+                            self.leave();
+                            return wrapped;
+                        }
+                        // As a value, or a member of what it is narrowed
+                        // to that its class does not declare, which only
+                        // the value's own class decides (INT-065).
                         let class = match &instance {
                             Type::ClassRef { name, .. } => name.clone(),
                             _ => String::new(),
                         };
                         let construct = format!("`this` of the class `{class}` narrowed");
                         return Err(self.refuse(node, &construct));
+                    }
+                    // As a member's receiver, held; as a value (a
+                    // pattern's, an argument), the narrowing of `this`
+                    // itself (upstream's path of `this`).
+                    if !self.is_member_receiver(node) {
+                        let path = submilli_front_end::narrowing::ReferencePath::root(
+                            submilli_front_end::narrowing::BindingId::This,
+                        );
+                        // (At the subclass's instance, which the
+                        // refinement peels to: `this & B` is a `B`.)
+                        let narrowed = match recorded {
+                            Type::Refined { ty, .. } => *ty,
+                            other => other,
+                        };
+                        // (The source and the binding's read a level below
+                        // the node, as a narrowed variable's.)
+                        self.enter(node)?;
+                        let wrapped =
+                            self.wrap_narrowed(node, TypedExprKind::This, instance, narrowed, path);
+                        self.leave();
+                        return wrapped;
                     }
                     return self.narrow_held(node, instance.clone(), recorded, |_, _| {
                         Ok((TypedExprKind::This, instance))
@@ -73,7 +144,9 @@ impl<'l> Lowerer<'l, '_> {
             // is the class, whose statics are named through it (`classes`)
             // but which, as a value, is row `class-values`' (EXT-001); a
             // static method's or accessor's is the class it is called
-            // through (INT-067).
+            // through, which it names where that is one class
+            // (`static_this_class`), and a body for each class it runs on
+            // otherwise (INT-069, D-429).
             Some(Err(class)) if self.static_this_class(node).is_some() => {
                 let construct = format!("the class `{class}` read as a value");
                 Err(self.refuse(node, &construct))
@@ -97,9 +170,115 @@ impl<'l> Lowerer<'l, '_> {
             .map_or(true, |recorded| recorded != instance)
     }
 
-    /// Whether `node` (in parentheses or under `!`) is the receiver of a
-    /// property or an element access (`this.b`, `this[k]`, `this.m()`).
-    fn is_member_receiver(&self, node: Node) -> bool {
+    /// The checker's type of the subclass's instance that the `this`
+    /// `value` (in parentheses or under `!`) is narrowed to where it is a
+    /// narrowed `this` of a class's member (`this instanceof B`: the
+    /// checker's `this & B`, whose `B` part it is), at which a pattern
+    /// reads it as a narrowed variable's (a `B`); `None` for any other
+    /// value.
+    pub(super) fn narrowed_this_part(&mut self, value: Node) -> Option<crate::prelude::TypeId> {
+        let ast = self.ast;
+        let value = super::classes::skip_parentheses_and_assertions(ast, value);
+        if value.kind(ast) != SyntaxKind::ThisKeyword || !self.is_narrowed_this(value) {
+            return None;
+        }
+        let recorded = self.recorded_type(value).ok()?;
+        if !self.narrows_to_subclass(&recorded) {
+            return None;
+        }
+        let checked = self.expression_facts(value)?.ty;
+        let crate::prelude::TypeData::Intersection(intersection) = &self.checker.ty(checked).data
+        else {
+            return None;
+        };
+        let parts = intersection.union_or_intersection.types.to_vec();
+        let Type::ClassRef { mangled, .. } = recorded.peel() else {
+            return None;
+        };
+        let mangled = mangled.clone();
+        parts.into_iter().find(|part| {
+            self.lower_type_at(*part, value).is_ok_and(
+                |ty| matches!(ty.peel(), Type::ClassRef { mangled: own, .. } if *own == mangled),
+            )
+        })
+    }
+
+    /// Whether the `this` `node` is the receiver of a member (`this.x`,
+    /// `this.m()`, `this["x"]`) that the class of `instance`, or a class it
+    /// extends, declares.
+    fn receives_own_class_member(&mut self, node: Node, instance: &Type) -> bool {
+        if !self.is_member_receiver(node) {
+            return false;
+        }
+        let ast = self.ast;
+        let receiver = self.out_of_parentheses_and_assertions(node);
+        let access = receiver.parent(ast);
+        let Some(symbol) = self.expression_facts(access).and_then(|facts| facts.symbol) else {
+            return false;
+        };
+        let Some(member) = self.class_member(symbol) else {
+            return false;
+        };
+        let Type::ClassRef { mangled, .. } = instance.peel() else {
+            return false;
+        };
+        let Some((class, _)) = self.library.type_by_mangled(mangled) else {
+            return false;
+        };
+        !member.is_static() && self.entry_extends(class, member.owner)
+    }
+
+    /// The union of the instances of subclasses that `narrowed`, the
+    /// lowered type of a narrowed `this`, is, where it is a union each of
+    /// whose members is a subclass's instance (refined from the class's or
+    /// not): the union of those instances; `None` otherwise.
+    fn union_of_subclasses(&mut self, narrowed: &Type) -> Option<Type> {
+        let Type::Union(members) = narrowed.peel() else {
+            return None;
+        };
+        let mut parts = Vec::with_capacity(members.len());
+        for member in members {
+            let part = match member {
+                Type::Refined { ty, .. } => (**ty).clone(),
+                other => other.clone(),
+            };
+            if !self.narrows_to_subclass(&part) {
+                return None;
+            }
+            parts.push(part);
+        }
+        Some(Type::union(parts))
+    }
+
+    /// The most derived class of `ty` where it is an intersection of
+    /// instances of classes of one chain, each extending the one before it
+    /// or after (`A & B & C`, a `this` narrowed twice): the instance of the
+    /// one that extends every other; `None` otherwise.
+    pub(super) fn most_derived_class(&mut self, ty: &Type) -> Option<Type> {
+        let Type::Intersection(parts) = ty.peel() else {
+            return None;
+        };
+        let mut entries = Vec::with_capacity(parts.len());
+        for part in parts {
+            let Type::ClassRef { mangled, .. } = part.peel() else {
+                return None;
+            };
+            let (entry, _) = self.library.type_by_mangled(mangled)?;
+            entries.push((part.clone(), entry));
+        }
+        entries
+            .iter()
+            .find(|(_, candidate)| {
+                entries
+                    .iter()
+                    .all(|(_, other)| self.entry_extends(candidate, other))
+            })
+            .map(|(part, _)| part.clone())
+    }
+
+    /// `node` with the parentheses and `!`s around it, the outermost: the
+    /// expression a member access takes as its receiver.
+    fn out_of_parentheses_and_assertions(&self, node: Node) -> Node {
         let ast = self.ast;
         let mut receiver = node;
         while matches!(
@@ -108,6 +287,14 @@ impl<'l> Lowerer<'l, '_> {
         ) {
             receiver = receiver.parent(ast);
         }
+        receiver
+    }
+
+    /// Whether `node` (in parentheses or under `!`) is the receiver of a
+    /// property or an element access (`this.b`, `this[k]`, `this.m()`).
+    fn is_member_receiver(&self, node: Node) -> bool {
+        let ast = self.ast;
+        let receiver = self.out_of_parentheses_and_assertions(node);
         let access = receiver.parent(ast);
         matches!(
             access.kind(ast),
@@ -168,11 +355,12 @@ impl<'l> Lowerer<'l, '_> {
 
     /// The class that the `this` `node` (out of its parentheses) is, where
     /// it is in a static block or a static field's initializer of the
-    /// class whose body the walk is in, past arrow functions: JavaScript
-    /// runs both with the class as `this`. `None` anywhere else (a static
-    /// method's or accessor's `this` is the class it is called through,
-    /// `Sub.m()`, which no form of the contract reads, INT-067).
-    pub(super) fn static_this_class(&self, node: Node) -> Option<&'l TypeSymbol> {
+    /// class whose body the walk is in, past arrow functions (JavaScript
+    /// runs both with the class as `this`), or in its static method or
+    /// accessor where the class is what `this` means for every class the
+    /// member may run on ([`Self::static_this_is_the_class`]). `None`
+    /// anywhere else.
+    pub(super) fn static_this_class(&mut self, node: Node) -> Option<&'l TypeSymbol> {
         let ast = self.ast;
         // (In parentheses or under `!` too, which name the class as `this`
         // does: a class's value is never nullish.)
@@ -188,20 +376,173 @@ impl<'l> Lowerer<'l, '_> {
         if container.parent(ast) != context.declaration {
             return None;
         }
-        let in_initializer = match container.kind(ast) {
-            SyntaxKind::ClassStaticBlockDeclaration => true,
-            SyntaxKind::PropertyDeclaration => container
-                .modifier_flags(ast)
-                .intersects(crate::prelude::ModifierFlags::STATIC),
-            _ => false,
-        };
-        if !in_initializer {
-            return None;
-        }
-        self.library
+        let is_static = container
+            .modifier_flags(ast)
+            .intersects(crate::prelude::ModifierFlags::STATIC);
+        let class = self
+            .library
             .script()?
             .of_declaration(context.declaration)?
-            .built()
+            .built()?;
+        match container.kind(ast) {
+            SyntaxKind::ClassStaticBlockDeclaration => Some(class),
+            SyntaxKind::PropertyDeclaration if is_static => Some(class),
+            // A static method's or accessor's `this` is the class it is
+            // called through (`Sub.m()`), which the class names where it is
+            // one class's statics for every class the member may run on.
+            SyntaxKind::MethodDeclaration | SyntaxKind::GetAccessor | SyntaxKind::SetAccessor
+                if is_static && self.static_this_is_the_class(node, class) =>
+            {
+                Some(class)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the `this` `node` of a static method or accessor of the
+    /// class `class` means `class` for every class the member may run on:
+    /// the member runs with `this` the class it is called through (`D.m()`
+    /// runs `B`'s `m` with `this` `D`, as `super.m()` of a static of `D`
+    /// and `this.m()` of one `D.n()` runs do), which may be `class` or any
+    /// class of the script that extends it. Where no class extends it,
+    /// `this` is `class`; otherwise `this` is the receiver of a member
+    /// named the same for every such class (`this.s`, `this.m()`,
+    /// `this["s"]`): no class that extends it declares a static of the
+    /// name, and a static field of the name is not written through it
+    /// (JavaScript writes the subclass's own property, `D.s = 1`). Any
+    /// other `this` needs the member's body once for each class it runs
+    /// on (INT-069, D-429), or, as a value, the class as a value (row
+    /// `class-values`, EXT-001).
+    fn static_this_is_the_class(&mut self, node: Node, class: &'l TypeSymbol) -> bool {
+        let ast = self.ast;
+        let subclasses = self.script_subclasses(class);
+        if subclasses.is_empty() {
+            return true;
+        }
+        // The member access `this` is the receiver of, out of the
+        // parentheses and assertions around `this`.
+        let receiver = self.out_of_parentheses_and_assertions(node);
+        let access = receiver.parent(ast);
+        // The names it may read: its name, a literal key's, or each of a
+        // key's literal type (`this[k]` of a `k: "s" | "t"`).
+        let names: Vec<String> = match access.kind(ast) {
+            SyntaxKind::PropertyAccessExpression if access.expression(ast) == receiver => {
+                vec![crate::sources::text_of(access.name(ast).text(ast))]
+            }
+            SyntaxKind::ElementAccessExpression if access.expression(ast) == receiver => match self
+                .member_key(access)
+            {
+                Ok(Some((name, _))) => vec![name.name],
+                _ => {
+                    let key =
+                        super::expressions::skip_parentheses(ast, access.argument_expression(ast));
+                    let Some(key_ty) = self.expression_facts(key).map(|facts| facts.ty) else {
+                        return false;
+                    };
+                    let literals = self.key_literals(key_ty);
+                    if literals.is_empty() || !self.is_literal_key_type(key_ty) {
+                        return false;
+                    }
+                    literals.into_iter().map(|literal| literal.name).collect()
+                }
+            },
+            _ => return false,
+        };
+        for subclass in subclasses {
+            for name in &names {
+                if self.declares_static(subclass, name) {
+                    return false;
+                }
+            }
+        }
+        // A write of a static field through it writes the class's own
+        // property in JavaScript.
+        let mut target = access;
+        while target.parent(ast).kind(ast) == SyntaxKind::ParenthesizedExpression {
+            target = target.parent(ast);
+        }
+        let written = crate::ast::is_assignment_target(ast, target)
+            || target.parent(ast).kind(ast) == SyntaxKind::DeleteExpression;
+        !written
+            || names
+                .iter()
+                .all(|name| self.declares_static_accessor_along(class, name))
+    }
+
+    /// The classes of the script that extend the class `class`, each once,
+    /// found once for each class (`script_subclasses`).
+    fn script_subclasses(&mut self, class: &'l TypeSymbol) -> Vec<&'l TypeSymbol> {
+        if let Some(found) = self.script_subclasses.get(&class.mangled_name) {
+            return found.clone();
+        }
+        let Some(script) = self.library.script() else {
+            return Vec::new();
+        };
+        let mut subclasses = Vec::new();
+        for script_type in script.classes() {
+            let Some(entry) = script_type.built() else {
+                continue;
+            };
+            if entry.mangled_name != class.mangled_name && self.entry_extends(entry, class) {
+                subclasses.push(entry);
+            }
+        }
+        self.script_subclasses
+            .insert(class.mangled_name.clone(), subclasses.clone());
+        subclasses
+    }
+
+    /// Whether the class `entry` of the script declares a static member
+    /// (a field, a method, an accessor) named `name`, or has an own
+    /// property over a static field of the name (`static_shadows`).
+    fn declares_static(&mut self, entry: &TypeSymbol, name: &str) -> bool {
+        let declared = matches!(&entry.kind, TypeKind::Class { statics, static_fields, .. }
+            if statics.contains_key(name) || static_fields.contains_key(name));
+        declared
+            || self
+                .library
+                .script()
+                .and_then(|script| script.of_entry(entry))
+                .is_some_and(|script_type| {
+                    script_type.static_accessor(name).is_some()
+                        || script_type.static_shadow(name).is_some()
+                })
+    }
+
+    /// Whether the nearest class of the chain of `class` (its own
+    /// included) that declares a static named `name` declares an
+    /// accessor of it, whose setter a write calls.
+    fn declares_static_accessor_along(&mut self, class: &'l TypeSymbol, name: &str) -> bool {
+        let mut next = Some(class);
+        let mut seen = rustc_hash::FxHashSet::default();
+        while let Some(entry) = next.take() {
+            if !seen.insert(&entry.mangled_name) {
+                return false;
+            }
+            let accessor = self
+                .library
+                .script()
+                .and_then(|script| script.of_entry(entry))
+                .is_some_and(|script_type| script_type.static_accessor(name).is_some());
+            if accessor {
+                return true;
+            }
+            if self.declares_static(entry, name) {
+                return false;
+            }
+            let TypeKind::Class {
+                extends: Some(extends),
+                ..
+            } = &entry.kind
+            else {
+                return false;
+            };
+            next = self
+                .library
+                .type_by_mangled(&extends.parent)
+                .map(|(parent, _)| parent);
+        }
+        false
     }
 
     /// The STC0025 error of the expression `this`, `node`: O-60's refusal

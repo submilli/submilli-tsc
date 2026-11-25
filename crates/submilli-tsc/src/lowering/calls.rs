@@ -565,8 +565,8 @@ impl<'l> Lowerer<'l, '_> {
     /// Refuses the `new` `node` of `class`, an abstract class of the
     /// script (the pin's TS2511, under a suppression directive): its
     /// instance has no member its abstract ones name (JavaScript's class
-    /// defines none), where the contract's class gives each a slot
-    /// (INT-067).
+    /// defines none), where the contract's class gives each a slot (row
+    /// `suppression-directives`, O-10: PRF-002, D-427).
     fn refuse_abstract_new(&mut self, node: Node, class: &'l TypeSymbol) -> Step<()> {
         let ast = self.ast;
         let abstract_class = self

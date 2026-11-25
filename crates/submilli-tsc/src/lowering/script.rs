@@ -362,6 +362,17 @@ pub(super) struct Lowerer<'l, 'a> {
     /// class's, and a member's result of the `this` type is read at the
     /// type its call's receiver gives it (`inheritance`).
     pub(super) class_this_types: FxHashMap<TypeId, TypeId>,
+    /// The declarations of the static methods of the script's classes that
+    /// a write names (`C.sm = f`), found by one walk of the script the
+    /// first time a class is built (`static_shadows`): each is held in a
+    /// static field of its own.
+    pub(super) written_static_methods: Option<rustc_hash::FxHashSet<Node>>,
+    /// The classes of the script that extend each class, by its mangled
+    /// name, as `receivers` asks of a static's `this`, found once each.
+    pub(super) script_subclasses: FxHashMap<MangledName, Vec<&'l submilli_front_end::TypeSymbol>>,
+    /// Whether each static method (its declaration) reads `this` or
+    /// `super`, found once each (`classes`' `static_method_reads_this`).
+    pub(super) static_methods_reading_this: FxHashMap<Node, Option<&'static str>>,
     /// The statics read or called through a subclass that inherits them
     /// (`D.s`, `D.m()` of a static of `B`), by the span of the read or of
     /// the call and the static's mangled name, with the subclass: the
@@ -527,6 +538,7 @@ impl Lowerer<'_, '_> {
         let ast = self.ast;
         self.declare_types()?;
         self.note_class_this_types();
+        self.note_static_shadows();
         self.declare_functions()?;
         self.note_pending_globals()?;
         self.refuse_labeled_declarations(self.root);
@@ -771,6 +783,9 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             class_context: None,
             in_constructor: false,
             class_this_types: FxHashMap::default(),
+            written_static_methods: None,
+            script_subclasses: FxHashMap::default(),
+            static_methods_reading_this: FxHashMap::default(),
             static_receivers: FxHashMap::default(),
             building: None,
             left_to_aliases: Vec::new(),

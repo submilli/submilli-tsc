@@ -384,50 +384,26 @@ fn super_written_of_a_field_writes_the_instance_and_super_in_a_loops_head_runs()
     );
 }
 
-/// What INT-066 leaves to INT-067 (D-424), each a program, the text its
-/// refusal is at and the construct it names.
-const REFUSED: [(&str, &str, &str); 25] = [
+/// What INT-067 leaves to the owners D-427 names, each a program, the text
+/// its refusal is at and the construct it names: the operator's
+/// decisions (INT-068: `super`'s accessor, CD-021; an own property over the
+/// prototype's member, CD-022; a computed name the pin names otherwise
+/// than JavaScript, row `computed-name-key`; a static method that reads
+/// `this` read as a value, row `static-method-value-this`), a static
+/// member's body for each class it runs on (INT-069), a TypeScript
+/// error only a suppression directive lets run (PRF-002), a rule's form
+/// (PRF-008), the overloads (EXT-001), a class as a value (EXT-001), and
+/// what only the value's own class decides (INT-065).
+const REFUSED: [(&str, &str, &str); 23] = [
     (
         "class C {}\nfunction main(): number {\n  // @ts-ignore\n  C[\"nope\"] = 1;\n  return 0;\n}",
         "C[\"nope\"]",
         "the static member that no class declares, written as `C[\"nope\"]`",
     ),
-    // A narrowed `this` used as a value, or narrowed to what is no
-    // subclass of its class.
-    (
-        "class A {\n  v: number = 1;\n  m(): number {\n    if (this instanceof B) {\n      const { v } = this;\n      return v;\n    }\n    return 0;\n  }\n}\nclass B extends A {}\nfunction main(): number { return new B().m(); }",
-        "this",
-        "`this` of the class `A` narrowed",
-    ),
-    (
-        "class C {\n  x: number = 1;\n  m(): number {\n    if (\"z\" in this) {\n      return this.x;\n    }\n    return 0;\n  }\n}\nfunction main(): number { return new C().m(); }",
-        "this",
-        "`this` of the class `C` narrowed",
-    ),
-    (
-        "class C {\n  x: number = 1;\n  m(): number {\n    if (this instanceof D) {\n      this.x = 5;\n    }\n    return 0;\n  }\n}\nclass D {\n  y: number = 2;\n}\nfunction main(): number { return new C().m(); }",
-        "this",
-        "`this` of the class `C` narrowed",
-    ),
-    (
-        "class A {\n  m(): number {\n    return 1;\n  }\n}\nclass B extends A {\n  m(): number {\n    return 2;\n  }\n}\nclass C extends A {\n  m(): number {\n    return 3;\n  }\n}\nfunction f(u: B | C): number {\n  return u.m();\n}\nfunction main(): number { return 0; }",
-        "u.m",
-        "the member `u.m` of a value that may be an instance of one of several classes",
-    ),
     (
         "class C {\n  [+4]: number = 1;\n}\nfunction main(): number { return 0; }",
         "[+4]",
         "the computed name `[+4]` of a member of the class `C`",
-    ),
-    (
-        "class C {\n  static m?(): number {\n    return 1;\n  }\n}\nfunction main(): number { return 0; }",
-        "static m?(): number {\n    return 1;\n  }",
-        "the optional static method `m` of the class `C`",
-    ),
-    (
-        "class C {\n  v: number = 2;\n  [\"constructor\"](): number {\n    return 1;\n  }\n}\nfunction main(): number { return 0; }",
-        "[\"constructor\"](): number {\n    return 1;\n  }",
-        "the method `constructor` of the class `C`",
     ),
     (
         "class C {}\nfunction main(): number {\n  // @ts-ignore\n  C.nope = 1;\n  return 0;\n}",
@@ -454,8 +430,6 @@ const REFUSED: [(&str, &str, &str); 25] = [
         "super.m",
         "the method `m` of the class `A` written",
     ),
-    // Row `overloads` (EXT-001): a bodyless optional method beside one of
-    // its name with a body.
     (
         "class C {\n  m?(): void;\n  m?(): void {}\n}\nfunction main(): number { return 0; }",
         "m?(): void;",
@@ -472,39 +446,14 @@ const REFUSED: [(&str, &str, &str); 25] = [
         "the static accessor `C.r` that only a getter declares, written",
     ),
     (
-        "class C {\n  static v: number = 1;\n  static get x(): number {\n    return this.v;\n  }\n}\nfunction main(): number { return C.x; }",
-        "this",
-        "`this` in a static member of the class `C`",
-    ),
-    (
         "class C {\n  static {\n    const k = this;\n  }\n}\nfunction main(): number { return 0; }",
         "this",
         "the class `C` read as a value",
     ),
     (
-        "class B {\n  static s: number = 1;\n}\nclass D extends B {\n  static {\n    this.s = 2;\n  }\n}\nfunction main(): number { return B.s; }",
-        "this.s",
-        "the static field `B.s` written through the class `D`",
-    ),
-    (
-        "const k = \"z\";\nclass C {\n  [k]: number = 1;\n}\nfunction main(): number { return 0; }",
-        "[k]",
-        "the computed name `[k]` of a member of the class `C`",
-    ),
-    (
         "class C {\n  [-0]: number = 1;\n}\nfunction main(): number { return 0; }",
         "[-0]",
         "the computed name `[-0]` of a member of the class `C`",
-    ),
-    (
-        "class C {\n  static m?(): number;\n}\nfunction main(): number { return 0; }",
-        "static m?(): number;",
-        "the optional static method `m` of the class `C`",
-    ),
-    (
-        "class A {\n  m?(): number;\n}\nclass B extends A {\n  m(): number {\n    return 2;\n  }\n}\nfunction main(): number { return 0; }",
-        "m(): number {\n    return 2;\n  }",
-        "the method `m` of the class `B` over the bodyless optional method `m` of `A`",
     ),
     (
         "class A {\n  get x(): number {\n    return 1;\n  }\n  set x(v: number) {}\n}\nclass B extends A {\n  f(): void {\n    super.x = 3;\n  }\n}\nfunction main(): number { return 0; }",
@@ -516,10 +465,55 @@ const REFUSED: [(&str, &str, &str); 25] = [
         "p[k]",
         "the method `m` of the class `P` read as a value",
     ),
+    (
+        "class C {\n  x: number = 1;\n  m(): number {\n    if (\"z\" in this) {\n      const t = this;\n      return t.x;\n    }\n    return 0;\n  }\n}\nfunction main(): number { return new C().m(); }",
+        "this",
+        "`this` of the class `C` narrowed",
+    ),
+    (
+        "class C {\n  x: number = 1;\n  m(): number {\n    if (\"z\" in this) {\n      return this.z === undefined ? 1 : 0;\n    }\n    return 0;\n  }\n}\nfunction main(): number { return new C().m(); }",
+        "this",
+        "`this` of the class `C` narrowed",
+    ),
+    (
+        "class C {\n  static v: number = 1;\n  static m(): number {\n    return this.v;\n  }\n}\nfunction main(): number {\n  const f = C.m;\n  return f();\n}",
+        "C.m",
+        "the static method `C.m`, which reads `this`, read as a value",
+    ),
+    (
+        "class C {\n  static v: number = 1;\n  static m(x: number = this.v): number {\n    return x;\n  }\n}\nfunction main(): number {\n  const f = C.m;\n  return f();\n}",
+        "C.m",
+        "the static method `C.m`, which reads `this`, read as a value",
+    ),
+    (
+        "class B {\n  static s: number = 1;\n  static m(): number {\n    return this.s;\n  }\n}\nclass D extends B {\n  static s: number = 2;\n}\nfunction main(): number { return D.m(); }",
+        "this",
+        "`this` in a static member of the class `B`",
+    ),
+    (
+        "class B {\n  static n: number = 0;\n  static inc(): void {\n    this.n = 1;\n  }\n}\nclass D extends B {}\nfunction main(): number {\n  D.inc();\n  return B.n;\n}",
+        "this",
+        "`this` in a static member of the class `B`",
+    ),
+    (
+        "class P {\n  v: number = 1;\n  c(): number {\n    return { ...this }.v;\n  }\n}\nfunction main(): number { return new P().c(); }",
+        "{ ...this }",
+        "an object literal of type `this`",
+    ),
+    (
+        "function main(): number {\n  const e = new Error(\"m\");\n  e.toString = (): string => \"x\";\n  return 0;\n}",
+        "e.toString",
+        "the method `toString` of the class `Error` written",
+    ),
+    (
+        "class E extends Error {\n  t(): string {\n    return super.toString();\n  }\n}\nfunction main(): number { return 0; }",
+        "super.toString",
+        "the call of `super.toString`, a method no class of the chain declares",
+    ),
 ];
 
 #[test]
-fn what_int_067_owns_is_refused() {
+fn what_waits_for_its_owner_is_refused() {
     for (source, at, construct) in REFUSED {
         let found = located(source);
         assert_eq!(

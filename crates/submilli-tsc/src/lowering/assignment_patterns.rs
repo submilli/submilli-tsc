@@ -143,6 +143,9 @@ impl Lowerer<'_, '_> {
             // A defence: every lowered value has its record.
             None => return Err(self.refuse_kind(right)),
         };
+        // A narrowed `this` is read as the subclass's instance it is
+        // narrowed to (`receivers`), as a narrowed variable is.
+        let checked = self.narrowed_this_part(right).unwrap_or(checked);
         self.hold(node, value, ty, checked, into)
     }
 

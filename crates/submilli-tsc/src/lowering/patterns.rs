@@ -174,6 +174,12 @@ impl Lowerer<'_, '_> {
         if checked.is_nil() {
             return Err(self.refuse_kind(declaration));
         }
+        // A narrowed `this` is read as the subclass's instance it is
+        // narrowed to (`receivers`), as a narrowed variable is.
+        let checked = match annotation {
+            None => self.narrowed_this_part(initializer).unwrap_or(checked),
+            Some(_) => checked,
+        };
         // In source order: an annotation, then the initializer (a value
         // the checker rejected is a placeholder, INT-026).
         let ty = match annotation {

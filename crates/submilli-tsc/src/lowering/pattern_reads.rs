@@ -710,13 +710,7 @@ impl<'l> Lowerer<'l, '_> {
         // A class's instance (or a union of them), whose members a key of
         // several names names (`class_keys`), read by the chain of their
         // names too.
-        let class_instance = match held.ty.peel() {
-            Type::ClassRef { .. } => true,
-            Type::Union(members) => members
-                .iter()
-                .all(|member| matches!(member.peel(), Type::ClassRef { .. })),
-            _ => false,
-        };
+        let class_instance = is_class_instance(&held.ty);
         if !by_index && !class_instance {
             return Ok(None);
         }
@@ -741,9 +735,12 @@ impl<'l> Lowerer<'l, '_> {
             _ => vec![key_type],
         };
         let literal = TypeFlags::STRING_LITERAL | TypeFlags::NUMBER_LITERAL;
+        // (A number of a class's instance, which holds no element by
+        // index, names its member, `[0]`: by its name.)
         let (naming, elements): (Vec<TypeId>, Vec<TypeId>) =
             members.into_iter().partition(|member| {
-                self.checker.ty(*member).flags.intersects(literal) && !self.names_element(*member)
+                self.checker.ty(*member).flags.intersects(literal)
+                    && (!by_index || !self.names_element(*member))
             });
         // (A defence: a key that may name a member has a literal that does.)
         // A class's instance holds no elements by index: a key of a number
@@ -936,7 +933,12 @@ impl<'l> Lowerer<'l, '_> {
         // string's, a union's or a bound's with them) is read as the
         // element access by its number reads it (`keyed`), not as a
         // property of an index signature.
-        if crate::prelude::is_numeric_literal_name(&name) && !self.reads_by_name(&held.ty) {
+        // (A class's instance holds no element: a numeric name is its
+        // member's, `[0]`.)
+        if crate::prelude::is_numeric_literal_name(&name)
+            && !self.reads_by_name(&held.ty)
+            && !is_class_instance(&held.ty)
+        {
             return self.numeric_read(at, held, &name, defaulted);
         }
         let Some(groups) = groups else {
@@ -1260,6 +1262,17 @@ const OBJECT_PROTOTYPE_NAMES: [&str; 12] = [
     "__lookupGetter__",
     "__lookupSetter__",
 ];
+
+/// Whether `ty` is a class's instance, or a union of them.
+fn is_class_instance(ty: &Type) -> bool {
+    match ty.peel() {
+        Type::ClassRef { .. } => true,
+        Type::Union(members) => members
+            .iter()
+            .all(|member| matches!(member.peel(), Type::ClassRef { .. })),
+        _ => false,
+    }
+}
 
 /// Whether `ty` is a type parameter's value or a form over one, whose
 /// elements `keyed` reads by the key's name through the erased slot.

@@ -107,7 +107,9 @@ const NAMED: &[(&str, &[&str])] = &[
     // and `isSized` of the narrowing script of INT-023, which tells the
     // truth for each value it is given; and the class's method `isBig` of
     // INT-024's defaults script, whose false branch no read of the script
-    // narrows.)
+    // narrows; and the class's method `isNamed` of INT-067's narrowed
+    // `this` script, a `this is Named` guard whose body tests the member's
+    // name, which tells the truth for each instance it is given.)
     (
         "guard-false-branch",
         &[
@@ -120,6 +122,7 @@ const NAMED: &[(&str, &[&str])] = &[
             "510_for_of_views.ts",
             "546_narrowing_to_interfaces.ts",
             "581_class_defaults_guards_and_handlers.ts",
+            "617_class_narrowed_this_forms.ts",
         ],
     ),
     // (Its read after `delete o["a"]` is converted by `String(…)`, which

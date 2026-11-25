@@ -830,7 +830,12 @@ impl Lowerer<'_, '_> {
             SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
                 if super::inheritance::is_super_access(ast, node) =>
             {
-                return Err(self.refuse_super_member(node));
+                // (A base's static field read in a static member, the
+                // base's property, `inheritance`.)
+                match self.lower_super_static_read(node)? {
+                    Some(read) => read,
+                    None => return Err(self.refuse_super_member(node)),
+                }
             }
             // The receiver of a member through `super` that a route other
             // than a read reaches (a write, a pattern's or a loop's
@@ -872,9 +877,12 @@ impl Lowerer<'_, '_> {
             // `this` of a class's member (`classes`); outside a class, which
             // O-60 rejects (`receivers`).
             SyntaxKind::ThisKeyword => self.lower_this(node)?,
-            // `new.target`, the constructor `new` ran, a subclass's where
-            // one inherits it (INT-067); `import.meta` is refused for its
-            // syntax.
+            // `new.target` (D-427): of a constructor, the class `new` names,
+            // a subclass's where one inherits it (row `class-values`,
+            // EXT-001); of a function, `undefined` where TypeScript types
+            // the function (row `new-target-function`, INT-068); anywhere
+            // else the pin's TS17013 (PRF-002). `import.meta` is refused for
+            // its syntax.
             SyntaxKind::MetaProperty if node.keyword_token(ast) == SyntaxKind::NewKeyword => {
                 return Err(self.refuse(node, "`new.target`"));
             }

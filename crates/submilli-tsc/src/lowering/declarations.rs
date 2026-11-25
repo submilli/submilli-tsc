@@ -140,6 +140,31 @@ pub(super) struct ScriptType {
     /// A class's static accessors, by their property's name, which its
     /// entry has no place for (`classes`): noted where the entry is built.
     static_accessors: OnceCell<std::collections::BTreeMap<String, StaticAccessor>>,
+    /// A class's own properties over the static fields it inherits, by
+    /// their name (`classes`' `StaticShadow`): noted once for every class,
+    /// before any static is lowered.
+    static_shadows: OnceCell<std::collections::BTreeMap<String, StaticShadow>>,
+    /// The keys of a class's static methods' functions among its statics,
+    /// by the method's name, a held one's too (`classes`'
+    /// `static_function_keys`): noted where the entry is built.
+    static_keys: OnceCell<std::collections::BTreeMap<String, String>>,
+}
+
+/// A class's own property over a static field of a class of its chain
+/// (`D.s = 1` of a `D` that inherits `B`'s `s`, which JavaScript gives `D`
+/// as an own property, leaving `B`'s): two globals, its value and whether
+/// it is present, behind a static accessor of the class (`accessor`, its
+/// halves functions of the tree, `static_shadows`) whose getter reads the
+/// value where it is present and the chain's otherwise, and whose setter
+/// writes it present.
+#[derive(Debug)]
+pub(super) struct StaticShadow {
+    /// The accessor its reads and writes call: of the field's type.
+    pub(super) accessor: StaticAccessor,
+    /// The global of its value.
+    pub(super) value: submilli_front_end::MangledName,
+    /// The global of whether it is present.
+    pub(super) present: submilli_front_end::MangledName,
 }
 
 /// A static accessor's property of a class of the script (`static get x()`,
@@ -192,6 +217,13 @@ impl ScriptType {
             .map(|(name, accessor)| (name.as_str(), accessor))
     }
 
+    /// The class's static accessors, once its entry is built.
+    pub(super) fn static_accessors(
+        &self,
+    ) -> Option<&std::collections::BTreeMap<String, StaticAccessor>> {
+        self.static_accessors.get()
+    }
+
     /// Notes the class's static accessors, as its entry is built (the
     /// first build's, which every later one repeats).
     pub(super) fn note_static_accessors(
@@ -199,6 +231,52 @@ impl ScriptType {
         accessors: std::collections::BTreeMap<String, StaticAccessor>,
     ) {
         let _ = self.static_accessors.set(accessors);
+    }
+
+    /// The key of the function of the static method `name` among the
+    /// class's statics, once its entry is built.
+    pub(super) fn static_key(&self, name: &str) -> Option<&str> {
+        self.static_keys.get()?.get(name).map(String::as_str)
+    }
+
+    /// The keys of its static methods' functions, once its entry is built.
+    pub(super) fn static_keys(&self) -> Option<&std::collections::BTreeMap<String, String>> {
+        self.static_keys.get()
+    }
+
+    /// Notes the keys of its static methods' functions (the first build's,
+    /// which every later one repeats).
+    pub(super) fn note_static_keys(&self, keys: std::collections::BTreeMap<String, String>) {
+        let _ = self.static_keys.set(keys);
+    }
+
+    /// The own property `name` of the class over a static field, where it
+    /// has one (`StaticShadow`), once noted.
+    pub(super) fn static_shadow(&self, name: &str) -> Option<(&str, &StaticShadow)> {
+        self.static_shadows
+            .get()?
+            .get_key_value(name)
+            .map(|(name, shadow)| (name.as_str(), shadow))
+    }
+
+    /// The class's own properties over static fields, once noted.
+    pub(super) fn static_shadows(
+        &self,
+    ) -> Option<&std::collections::BTreeMap<String, StaticShadow>> {
+        self.static_shadows.get()
+    }
+
+    /// Whether its own properties over static fields were noted.
+    pub(super) fn static_shadows_noted(&self) -> bool {
+        self.static_shadows.get().is_some()
+    }
+
+    /// Notes the class's own properties over static fields (once).
+    pub(super) fn note_static_shadows(
+        &self,
+        shadows: std::collections::BTreeMap<String, StaticShadow>,
+    ) {
+        let _ = self.static_shadows.set(shadows);
     }
 
     /// How many type parameters it lifts from the function around it.
@@ -536,6 +614,8 @@ impl ScriptTypes {
                 state: Cell::new(State::Found),
                 built: OnceCell::new(),
                 static_accessors: OnceCell::new(),
+                static_shadows: OnceCell::new(),
+                static_keys: OnceCell::new(),
             });
         }
         found.mark_recursive_aliases(ast, checker);

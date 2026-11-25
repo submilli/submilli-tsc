@@ -767,6 +767,14 @@ impl Lowerer<'_, '_> {
             let text = self.recorded_text(node);
             return Err(self.refuse(node, &format!("an object literal of type `{text}`")));
         }
+        // A spread of `this` (the checker's `this`, a class's own type
+        // parameter, which a copy is typed as): the copy is a plain object
+        // of the instance's own fields, no instance of the class, which no
+        // view makes it (row `this-spread`, INT-068).
+        if holds_class_instance(&ty) {
+            let text = self.recorded_text(node);
+            return Err(self.refuse(node, &format!("an object literal of type `{text}`")));
+        }
         let span = self.span(node)?;
         self.enter(node)?;
         let built = self.members_by_name(written).and_then(|members| {
@@ -1173,6 +1181,16 @@ fn holds_elements(ty: &Type, held: &[Option<Type>], spread: bool) -> bool {
                     .zip(&tuple.elements)
                     .all(|(value, slot)| fits(value, slot))
         }
+        _ => false,
+    }
+}
+
+/// Whether `ty` is a class's instance, or an intersection that holds one,
+/// under labels and refinements.
+fn holds_class_instance(ty: &Type) -> bool {
+    match ty.peel() {
+        Type::ClassRef { .. } => true,
+        Type::Intersection(parts) => parts.iter().any(holds_class_instance),
         _ => false,
     }
 }

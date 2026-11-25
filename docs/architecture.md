@@ -140,10 +140,16 @@ global or function), `this` of a member and the class's `this` type,
 lower; INT-024, D-414; static accessors as functions of the tree, static
 blocks, static methods as values, optional methods, literal computed
 names, keys of one name that is no literal, receivers viewed as a
-class's instance; INT-066, D-424, D-425),
+class's instance; INT-066, D-424, D-425; optional static methods,
+computed names of late-bound literals, a getter alone over a pair, static
+methods named apart, `this` of a static member, narrowed `this` forms;
+INT-067, D-427, D-428),
 `class_keys` (an element of a class's instance or of a class by a key of
 several names: the key's name tested over the members' reads, a write's
 over their stores; INT-066),
+`static_shadows` (a static field written through a subclass, the
+subclass's own property behind a static accessor of its own, and a
+static method a write names, held in a static field; INT-067, D-428),
 `inheritance` (a class's base, of the script or of the global scope:
 `ClassExtends` of the entry and the declaration, the constructor a class
 inherits, `super(…)` and `super.m(…)`, a member redeclared as another

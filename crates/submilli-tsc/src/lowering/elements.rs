@@ -281,8 +281,9 @@ impl<'l> Lowerer<'l, '_> {
         let property = self.expression_facts(node).and_then(|facts| facts.symbol);
         // An element of a class's instance or of a class by a key of no
         // one literal: of several names, the member the key's name names
-        // (`class_keys`); of any other key (a `string`'s, under a
-        // suppression directive), refused (INT-067).
+        // (`class_keys`); of any other key (a `string`'s, the pin's TS7053
+        // under a suppression directive), refused (row
+        // `suppression-directives`, O-10: PRF-002, D-427).
         if property.is_none() || self.member_key(node)?.is_none() {
             if let Some(names) = self.class_key_names(node)? {
                 return self.lower_class_key_read(node, &names, ty);
@@ -987,14 +988,16 @@ impl<'l> Lowerer<'l, '_> {
         if let Some(symbol) = member {
             self.view_member_receiver(node, symbol)?;
         }
-        // A class's method written (`classes`, INT-067).
+        // A class's method written (`classes`: an instance's is CD-022's,
+        // INT-068; a static one a write names is held in a static field,
+        // `static_shadows`).
         if let Some(symbol) = member {
             self.refuse_class_method_write(node, symbol)?;
         }
         // A static the class does not declare, written through it (`C.nope
         // = 1`, the pin's TS2339, which covers the access; under a
         // suppression directive JavaScript gives the class an own property,
-        // INT-067): no receiver to lower, the class named.
+        // PRF-002, D-427): no receiver to lower, the class named.
         if member.is_none() && self.names_class(node.expression(ast)) {
             return Err(self.refuse_undeclared_static_write(node));
         }
@@ -1031,8 +1034,8 @@ impl<'l> Lowerer<'l, '_> {
                 let left = node.expression(ast);
                 // An element of a class's instance by a key that names no
                 // member of the class or several (`class_keys` writes those
-                // of several names: `lower_written_member`; `classes`,
-                // INT-067).
+                // of several names: `lower_written_member`; any other key is
+                // the pin's TS7053 under a suppression directive, PRF-002).
                 if member.is_none() || self.member_key(node)?.is_none() {
                     self.refuse_class_element(node)?;
                 }

@@ -129,6 +129,7 @@ mod runtime_tests;
 mod script;
 mod spreads;
 mod statements;
+mod static_shadows;
 mod strings;
 mod structures;
 #[cfg(test)]

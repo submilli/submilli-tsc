@@ -5545,25 +5545,6 @@ INT-030.
 - Upstream issue: to file. Records: row `private-field-visibility`
   (§12); the parity script waits for the issue's id (D-219).
 
-## I-319 — A method of a global class's instance written (`e.toString = f`)
-
-- Program (found by INT-024's rust review, round 3, 2026-11-24; the base
-  `dafd17440` lowers it the same): `function main(): string { const e =
-  new Error("m"); e.toString = () => "x"; return e.toString(); }`.
-- TypeScript accepts it; JavaScript gives the instance an own
-  `toString`, and the call reads it: `"x"`.
-- Ours: an `AssignField { name: "toString" }` on the `Error` instance,
-  which the validator admits by name (a member every value has,
-  INT-030); upstream's codegen at `e8c43808` stops the compile
-  ("method dispatch was not registered for
-  `submilli:prelude#Error.set toString`").
-- The tree writes a method as a field, which the class does not declare,
-  so it is no back-end defect: the write of a method, of a script's class
-  (refused since INT-024: "the method `<m>` of the class `<C>` written")
-  or of a class of the global scope, is INT-067's (D-424, split from
-  INT-066; D-418 before), which gives an own property over a method its
-  contract form. Pick up with INT-067.
-
 ## I-320 — `typeof` of an optional chain's method read by a literal key: an internal failure
 
 - Program (found by INT-024's implementer's sweep, 2026-11-24; the base
@@ -5785,24 +5766,6 @@ INT-030.
   a value's interface.
 - Owner: INT-065 (the run-time test of a value's interface, I-067).
 
-## I-333 — A member a union of subclasses redeclares is refused
-
-- Program (found by INT-066's reviews, round 2, 2026-11-24): `class A {
-  m(): number { return 1; } } class B extends A { m(): number { return 2;
-  } } class C extends A { m(): number { return 3; } } function f(u: B |
-  C): number { return u.m(); }`; also one subclass overriding `m`, and a
-  field `x` one redeclares (`u.x`).
-- TypeScript: accepts it. JavaScript: the instance's own member (`2` or
-  `3`).
-- Ours: refused, "the member `u.m` of a value that may be an instance of
-  one of several classes": the union's property is the checker's of its
-  first declaration (`B`'s), and `C` does not extend `B`. A union whose
-  member one class declares and every class inherits lowers since
-  INT-066 (the view of the union as that class's instance, I-328).
-- Owner: INT-067 (the class forms): view the union as the nearest class
-  of the chain that every part extends and that declares the member,
-  whose `MethodCall` the back end dispatches by the value.
-
 ## I-334 — A value of another type under a suppression directive gives a module that does not load, or a trap
 
 - Program (found by INT-066's rust reviews, rounds 2 and 4, 2026-11-25;
@@ -5810,7 +5773,9 @@ INT-030.
   void { // @ts-ignore\n const k: "x" | "y" = 3; console.log(k); }`; also
   `const a: A = 5` of a class `A`, `const q: string = g` of a `number`
   global, `= f()` and `= A.s`; and stores, `g = "s"`, `A.s = "s"` (and
-  INT-066's static accessors: `const q: string = A.p`, `A.p = "s"`).
+  INT-066's static accessors: `const q: string = A.p`, `A.p = "s"`; and
+  INT-067's own property of a subclass and its held static methods,
+  `D.s = "x"` of a `D` that inherits a `number` static, `C.sm = 5`).
 - TypeScript: the pin's TS2322, hidden by the directive. JavaScript:
   holds and prints the value.
 - Ours: the tree declares or writes the binding at its declared type and
@@ -5820,17 +5785,86 @@ INT-030.
 - Owner: PRF-002 (row `suppression-directives`, which decides what a
   hidden error's program is).
 
-## I-335 — A static and an instance's method whose function names collide give a module that does not load
+## I-336 — The pin names a class member `[-0]` or `[+1]` otherwise than JavaScript keys it
 
-- Program (found by INT-066's rust review, round 3, 2026-11-25; the base
-  `c06f3d69e` fails the same): `class A { static sm(): number { return 1;
-  } "static#sm"(): number { return 2; } } function main(): void {
-  console.log(A.sm(), new A()["static#sm"]()); }`.
-- TypeScript: accepts it. JavaScript: `1 2`.
-- Ours: the static's function `<class>#static#sm` (upstream's
-  `mangle::static_member`) and the method's `<class>#static#sm`
-  (`mangle::extend`) share a name, and upstream's back end does not load
-  the module ("type mismatch"). (A static accessor's keys keep apart
-  from such a method since INT-066, `static_accessor_keys`.)
-- Owner: INT-067 (the class forms): a name of a method that holds the
-  mangling's separator, refused or written apart.
+- Program (found by INT-066, D-425; measured by INT-067, 2026-11-25):
+  `class C { [-0] = "neg zero"; [+1] = "plus one"; } const c = new C();
+  console.log(Object.keys(c).join(","), c["-0"], c["+1"]);`.
+- TypeScript: accepts it, and types `c["-0"]` and `c["+1"]` as `string`:
+  the binder names a class member's computed name of a signed numeric
+  literal by the operator's text and the digits (`"-0"`, `"+1"`;
+  `binder/binder.go:333-340`; the helper
+  `GetPropertyNameForPropertyNameNode`, `ast/utilities.go:3290-3302`,
+  gives `"-0"` and `"1"`), while `c[0]`,
+  `c[1]` and `c["0"]` are TS7053. JavaScript: the keys are ToPropertyKey of
+  the values, `"0"` and `"1"`: `0,1 undefined undefined`. An object
+  literal's `{ [-0]: "a" }` is named `"0"` by the checker
+  (`checker/checker.go:13477-13482`), as JavaScript keys it; only a class's
+  member, an instance's or a static, takes the binder's name.
+- A defect of TypeScript itself; recorded here only (no report to
+  microsoft/TypeScript). Row `computed-name-key` (`Proposed`).
+- Ours: refused, "the computed name `[-0]` of a member of the class `C`"
+  (INT-066, D-425).
+- Owner: INT-068 (builds the rejection if the operator approves row
+  `computed-name-key`; the refusal stays until then).
+
+## I-337 — Upstream note: a method named `constructor` duplicates the constructor's export
+
+- Program (found by INT-067, 2026-11-25): `class C { v: number = 2;
+  ["constructor"](): number { return 1; } } function main(): void {
+  const c = new C(); console.log(c.constructor(), c.v); }`.
+- JavaScript: `1 2`: a computed name `["constructor"]` defines a method of
+  the prototype named `constructor` (no constructor), which the call reads.
+- Back end at `e8c43808`: does not load the module ("duplicate export name
+  `main#C#constructor` already defined"): `codegen/classes.rs`
+  (`exported_funcs`) exports a class's constructor as `<class>#constructor`
+  and each method as `<class>#<method>`, which a method named
+  `constructor` shares.
+- Ours: upstream's own form, a `TypedClassMethod` named `constructor`
+  (`lowering_class_forms`), which the validator accepts.
+- Proposed fix (a runtime change): name the constructor's export apart from
+  any method's (a name no method can have), or a method's apart from the
+  constructor's.
+- Upstream issue: to file. Records: row `constructor-method-export` (§12);
+  the parity script waits for the issue's id (D-219): the program above,
+  `// console: 1 2`, its entry the failure above at `codegen`.
+
+## I-338 — Upstream note: a method over a bodyless optional method is an own property
+
+- Program (found by INT-067, 2026-11-25): `class O { v: number = 1;
+  m?(): number; } class P extends O { m(): number { return 2; } } function
+  main(): void { const p = new P(); console.log(Object.keys(p).join(","),
+  p.m(), "m" in p); }`.
+- JavaScript: `v 2 true`: `O` defines nothing for its bodyless optional
+  method, `P`'s method is on `P`'s prototype, and `Object.keys` lists own
+  properties alone.
+- Back end at `e8c43808`: `m,v 2 true`: it fills `O`'s field with `P`'s
+  method where the instance is made (`emit_fill_optional_method`,
+  `codegen/classes.rs`), so the key enumeration sees an own `m`.
+- Ours: upstream's own form (`TypedClassField.method_signature` of `O`, a
+  `TypedClassMethod` of `P`), as its front end accepts it
+  (`check_optional_method_override`).
+- Proposed fix (a runtime change): read a filled optional method's field as
+  the prototype's member, not an own property, in `Object.keys`, a spread,
+  `for…in`, `Object.hasOwn` and `JSON.stringify` (or call the method
+  through the vtable and leave the field absent).
+- Upstream issue: to file. Records: row `optional-method-own-key` (§12);
+  the parity script waits for the issue's id (D-219): the program above,
+  `// console: v 2 true`, its entry the console above at `result`.
+
+## I-339 — An accessor named `constructor` by a string, which TypeScript accepts and JavaScript rejects
+
+- Program (found by INT-067's behavior review, round 2, 2026-11-25):
+  `class E { get "constructor"(): number { return 4; } } function main():
+  void { console.log(new E().constructor); }`.
+- TypeScript: accepts it (TS1341, "Class constructor may not be an
+  accessor", is reported for the identifier `get constructor()` only).
+  JavaScript: the class is a `SyntaxError` ("Class constructor may not be
+  an accessor") where the script is parsed: nothing runs.
+- Ours: lowered as TypeScript means it (D-380's rule for an early error
+  TypeScript accepts, D-428): an accessor named `constructor`, which the
+  back end runs (`4`).
+- A defect of TypeScript itself; recorded here only (no report to
+  microsoft/TypeScript).
+- Owner: PRF-001 (as I-295: it may propose JavaScript's early error as a
+  rule, rule 4).
