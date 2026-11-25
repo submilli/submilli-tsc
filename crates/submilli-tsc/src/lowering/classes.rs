@@ -909,6 +909,9 @@ pub(super) struct ClassContext {
     /// initializer, `receivers`; of a static method or accessor, the class
     /// it is called through, `receivers`' `static_this_class`).
     pub(super) in_static: bool,
+    /// Of a copy of a static method or accessor's half (`static_copies`),
+    /// the class it runs on, which its `this` is.
+    pub(super) running: Option<MangledName>,
 }
 
 impl Lowerer<'_, '_> {
@@ -953,6 +956,7 @@ impl Lowerer<'_, '_> {
             declaration: statement,
             instance,
             in_static: true,
+            running: None,
         });
         let lowered =
             self.lower_static_fields(statement, &class, script_type.name(), static_fields);
@@ -1195,6 +1199,7 @@ impl Lowerer<'_, '_> {
                 declaration,
                 instance: instance.clone(),
                 in_static: is_static,
+                running: None,
             });
             let built = self.lower_class_member(
                 script_type,
@@ -1271,6 +1276,9 @@ impl Lowerer<'_, '_> {
                 }
             }
         }
+        // Its copies of the statics of its own class and of the classes it
+        // extends that read `this` (`static_copies`).
+        self.lower_static_copies(script_type, entry, &mut static_methods)?;
         // The parameter properties are defined first, as JavaScript defines
         // them (TypeScript writes their declarations before the class's
         // own fields).
@@ -1428,59 +1436,38 @@ impl Lowerer<'_, '_> {
                     doc: None,
                 });
             }
+            SyntaxKind::MethodDeclaration if is_static => {
+                let name = self.member_ident(member)?;
+                // (One a write names is held in a static field,
+                // `lower_static_fields`, its function apart.)
+                let held = self.is_written_static_method(member);
+                let visibility = static_visibility.get(&name.name).copied();
+                if visibility.is_none() && !held {
+                    return Err(Stop::Failed(internal(
+                        "a class's static is not in its entry",
+                    )));
+                }
+                let mangled = self.static_method_function(script_type.entry(), &name.name);
+                let function = self.lower_static_function(script_type, member, mangled)?;
+                self.typed_ast.functions.push(function);
+            }
             SyntaxKind::MethodDeclaration => {
                 let name = self.member_ident(member)?;
                 let (params, return_type, body) = self.lower_member_body(member)?;
-                if is_static {
-                    // (One a write names is held in a static field,
-                    // `lower_static_fields`, its function apart.)
-                    let held = self.is_written_static_method(member);
-                    let visibility = static_visibility.get(&name.name).copied();
-                    if visibility.is_none() && !held {
-                        return Err(Stop::Failed(internal(
-                            "a class's static is not in its entry",
-                        )));
-                    }
-                    let class = script_type.entry().mangled_name.clone();
-                    let signature = self.checker.get_signature_from_declaration(member);
-                    let symbol = self.checker.get_symbol_of_declaration(member);
-                    let own = self.checker.get_type_of_symbol(symbol);
-                    let type_predicate = self.function_predicate(
-                        member,
-                        signature,
-                        super::script::return_site(ast, member),
-                        (member.name(ast), own),
-                    )?;
-                    self.typed_ast.functions.push(TypedFunction {
-                        name: submilli_front_end::Ident {
-                            name: format!("{}.{}", script_type.name(), name.name),
-                            span: name.span,
-                        },
-                        mangled_name: self.static_method_function(script_type.entry(), &name.name),
-                        generics: GenericParameters::default(),
-                        params,
-                        return_type,
-                        type_predicate,
-                        body,
-                        doc: None,
-                        span: self.span(member)?,
-                    });
-                } else {
-                    let Some(visibility) = method_visibility.get(&name.name).copied() else {
-                        return Err(Stop::Failed(internal(
-                            "a class's method is not in its entry",
-                        )));
-                    };
-                    lowered.methods.push(TypedClassMethod {
-                        name,
-                        generics: GenericParameters::default(),
-                        params,
-                        return_type,
-                        body,
-                        visibility,
-                        doc: None,
-                    });
-                }
+                let Some(visibility) = method_visibility.get(&name.name).copied() else {
+                    return Err(Stop::Failed(internal(
+                        "a class's method is not in its entry",
+                    )));
+                };
+                lowered.methods.push(TypedClassMethod {
+                    name,
+                    generics: GenericParameters::default(),
+                    params,
+                    return_type,
+                    body,
+                    visibility,
+                    doc: None,
+                });
             }
             // A static accessor's half: a function of the tree, listed with
             // the class's static methods (the back end guards a call of one
@@ -1489,9 +1476,7 @@ impl Lowerer<'_, '_> {
             SyntaxKind::GetAccessor | SyntaxKind::SetAccessor if is_static => {
                 let name = self.member_ident(member)?;
                 let is_getter = member.kind(ast) == SyntaxKind::GetAccessor;
-                let (params, return_type, body) = self.lower_member_body(member)?;
                 let class = &script_type.entry().mangled_name;
-                let half = if is_getter { "get" } else { "set" };
                 let Some((_, accessor)) = script_type.static_accessor(&name.name) else {
                     return Err(Stop::Failed(internal(
                         "a class's static accessor is not noted",
@@ -1501,20 +1486,9 @@ impl Lowerer<'_, '_> {
                     accessor.key(is_getter).to_string(),
                     visibility_of(member.modifier_flags(ast)),
                 );
-                self.typed_ast.functions.push(TypedFunction {
-                    name: submilli_front_end::Ident {
-                        name: format!("{}.{half} {}", script_type.name(), name.name),
-                        span: name.span,
-                    },
-                    mangled_name: static_accessor_function(class, accessor, is_getter),
-                    generics: GenericParameters::default(),
-                    params,
-                    return_type,
-                    type_predicate: None,
-                    body,
-                    doc: None,
-                    span: self.span(member)?,
-                });
+                let mangled = static_accessor_function(class, accessor, is_getter);
+                let function = self.lower_static_function(script_type, member, mangled)?;
+                self.typed_ast.functions.push(function);
             }
             SyntaxKind::GetAccessor | SyntaxKind::SetAccessor => {
                 let name = self.member_ident(member)?;
@@ -1753,6 +1727,57 @@ impl Lowerer<'_, '_> {
     }
 }
 
+impl Lowerer<'_, '_> {
+    /// The function of the tree named `mangled` that the static method or
+    /// accessor's half `member` of the class `script_type` is (its own, or
+    /// a copy, `static_copies`): its parameters, its result's type and its
+    /// body, lowered in the class context the walk is in; a method's with
+    /// its type predicate.
+    pub(super) fn lower_static_function(
+        &mut self,
+        script_type: &ScriptType,
+        member: Node,
+        mangled: MangledName,
+    ) -> Step<submilli_front_end::typed_ast::TypedFunction> {
+        let ast = self.ast;
+        let name = self.member_ident(member)?;
+        let (params, return_type, body) = self.lower_member_body(member)?;
+        let (label, type_predicate) = match member.kind(ast) {
+            SyntaxKind::MethodDeclaration => {
+                let signature = self.checker.get_signature_from_declaration(member);
+                let symbol = self.checker.get_symbol_of_declaration(member);
+                let own = self.checker.get_type_of_symbol(symbol);
+                let type_predicate = self.function_predicate(
+                    member,
+                    signature,
+                    super::script::return_site(ast, member),
+                    (member.name(ast), own),
+                )?;
+                (
+                    format!("{}.{}", script_type.name(), name.name),
+                    type_predicate,
+                )
+            }
+            SyntaxKind::GetAccessor => (format!("{}.get {}", script_type.name(), name.name), None),
+            _ => (format!("{}.set {}", script_type.name(), name.name), None),
+        };
+        Ok(submilli_front_end::typed_ast::TypedFunction {
+            name: submilli_front_end::Ident {
+                name: label,
+                span: name.span,
+            },
+            mangled_name: mangled,
+            generics: GenericParameters::default(),
+            params,
+            return_type,
+            type_predicate,
+            body,
+            doc: None,
+            span: self.span(member)?,
+        })
+    }
+}
+
 /// The members of a class as the walk lowers them.
 #[derive(Default)]
 struct LoweredMembers {
@@ -1837,6 +1862,17 @@ pub(super) struct ClassMember<'l> {
     /// The class that declares it.
     pub(super) owner: &'l TypeSymbol,
     pub(super) kind: ClassMemberKind<'l>,
+    /// For a static, the class it is reached through where a route named
+    /// one (its name, the `this` of a static member, `super`'s running
+    /// class), which a static method or accessor runs on: that class's
+    /// copy of it is called where it has one (`static_copies`).
+    pub(super) runs_on: Option<&'l TypeSymbol>,
+    /// For a static that a copy's `this` reaches below the class the
+    /// checker read it at (a class it runs on redeclares it,
+    /// `static_copies`' `resolved_static`), the member the checker
+    /// resolved, its class and kind, at whose types the program was
+    /// checked.
+    pub(super) declared: Option<(&'l TypeSymbol, ClassMemberKind<'l>)>,
 }
 
 /// What a receiver that is no one class's instance is to a route of a
@@ -1890,6 +1926,36 @@ pub(super) enum ClassMemberKind<'l> {
 }
 
 impl<'l> ClassMember<'l> {
+    /// The member of the kind `kind` of the class `owner`, reached through
+    /// no class.
+    pub(super) fn new(owner: &'l TypeSymbol, kind: ClassMemberKind<'l>) -> Self {
+        Self {
+            owner,
+            kind,
+            runs_on: None,
+            declared: None,
+        }
+    }
+
+    /// The member reached through the class `named`.
+    pub(super) fn reached_through(self, named: &'l TypeSymbol) -> Self {
+        Self {
+            runs_on: Some(named),
+            ..self
+        }
+    }
+
+    /// Its name.
+    pub(super) fn name(&self) -> &'l str {
+        match self.kind {
+            ClassMemberKind::Field(name, _)
+            | ClassMemberKind::Method(name, _)
+            | ClassMemberKind::StaticField(name, _)
+            | ClassMemberKind::StaticMethod(name, _)
+            | ClassMemberKind::StaticAccessor(name, _) => name,
+        }
+    }
+
     /// Whether the member is a static (of the class, not its instance).
     pub(super) fn is_static(&self) -> bool {
         matches!(
@@ -1953,7 +2019,7 @@ impl<'l> ClassMember<'l> {
             }
             _ => return None,
         };
-        Some(Self { owner, kind })
+        Some(Self::new(owner, kind))
     }
 }
 
@@ -2089,24 +2155,37 @@ impl<'l> Lowerer<'l, '_> {
         member: ClassMember<'l>,
         subclass: &'l TypeSymbol,
     ) -> Step<()> {
+        use super::static_copies::Half;
         let ast = self.ast;
         let class = &member.owner.mangled_name;
         let mangled = match member.kind {
             ClassMemberKind::StaticField(name, _) => {
                 submilli_front_end::mangle::static_member(class, name)
             }
+            // (A copy the subclass has is its own static.)
+            ClassMemberKind::StaticMethod(..) if self.is_copy(member, Half::Method) => {
+                return Ok(());
+            }
             ClassMemberKind::StaticMethod(name, _) => {
                 self.static_method_function(member.owner, name)
             }
             // A static accessor's property: the call of either half, at the
-            // access (a read's getter, a write's setter).
+            // access (a read's getter, a write's setter), but a copy's.
             ClassMemberKind::StaticAccessor(_, accessor) => {
                 let span = self.span(node)?;
-                for is_getter in [true, false] {
-                    self.static_receivers.insert(
-                        (span, static_accessor_function(class, accessor, is_getter)),
-                        subclass.mangled_name.clone(),
-                    );
+                for half in [Half::Getter, Half::Setter] {
+                    if !self.is_copy(member, half) {
+                        self.static_receivers.insert(
+                            (
+                                span,
+                                static_accessor_function(class, accessor, half == Half::Getter),
+                            ),
+                            subclass.mangled_name.clone(),
+                        );
+                    }
+                }
+                if self.is_copy(member, Half::Getter) {
+                    return Ok(());
                 }
                 static_accessor_function(class, accessor, true)
             }
@@ -2160,6 +2239,22 @@ impl<'l> Lowerer<'l, '_> {
         member: ClassMember<'l>,
         ty: Option<Type>,
     ) -> Step<(TypedExprKind, Type)> {
+        // A static a copy's `this` reached below the checker's (a class
+        // the copy runs on redeclares it), at the checker's type
+        // (`static_copies`).
+        if member.declared.is_some() {
+            use super::static_copies::StaticUse;
+            let view = self.redeclared_static(node, member, StaticUse::Read)?;
+            let found = ClassMember {
+                declared: None,
+                ..member
+            };
+            let read = self.lower_class_member_read_named(node, left, name, found, ty)?;
+            return match view {
+                None => Ok(read),
+                Some(expected) => self.view_redeclared_read(node, read, expected),
+            };
+        }
         let class = member.owner.name.clone();
         match member.kind {
             ClassMemberKind::Field(..) => {
@@ -2248,7 +2343,7 @@ impl<'l> Lowerer<'l, '_> {
                         format!("the static accessor `{class}.{property}` of no getter, read");
                     return Err(self.refuse(node, &construct));
                 };
-                let mangled = static_accessor_function(&member.owner.mangled_name, accessor, true);
+                let mangled = self.static_function(member, super::static_copies::Half::Getter);
                 Ok((
                     TypedExprKind::Call {
                         mangled,
@@ -2265,9 +2360,10 @@ impl<'l> Lowerer<'l, '_> {
             // the tree's function reads the class it names (`receivers`'
             // `static_this_class`). One that does is refused, which the
             // rule of row `static-method-value-this` rejects (O-157,
-            // `class_rules`), its error covering the refusal; but a call
-            // through a cast of it (`(C.m as F)()`), whose JavaScript
-            // receiver is the class, I-340's (INT-069).
+            // `class_rules`), its error covering the refusal. A call
+            // through a cast of it to its own type is its call (`(C.m as
+            // () => number)()`, `expressions`' `lower_call`, I-340); through
+            // a cast to another type it is read here (I-340, INT-025).
             ClassMemberKind::StaticMethod(method, _) => {
                 let symbol = self.expression_facts(node).and_then(|facts| facts.symbol);
                 if let Some(symbol) = symbol
@@ -2290,7 +2386,7 @@ impl<'l> Lowerer<'l, '_> {
                     Some(own) => without_undefined(self.lower_type_at(own, node)?),
                     None => self.access_type(node, ty)?,
                 };
-                let mangled = self.static_method_function(member.owner, method);
+                let mangled = self.static_function(member, super::static_copies::Half::Method);
                 let ident = submilli_front_end::Ident {
                     name: format!("{class}.{method}"),
                     span: name.span,
@@ -2586,11 +2682,14 @@ impl<'l> Lowerer<'l, '_> {
                 if let Some(named) = self.static_receiver_class(left, member.owner) {
                     // Through its class, or a subclass that inherits it
                     // (`inheritance`: the base's static, read at the
-                    // subclass), or the `this` of a static block or a
-                    // static field's initializer, which is the class
-                    // (`receivers`); through a class with an own property
-                    // over it, that property's (`static_shadows`).
-                    let member = self.shadowed_static(member, named);
+                    // subclass), or the `this` of a static member, which
+                    // is the class it runs on (`receivers`); through a
+                    // class with an own property over it, or that
+                    // redeclares it below the class the checker read it
+                    // at (a copy's `this`), that one's; a static method or
+                    // accessor that class has a copy of, the copy
+                    // (`static_copies`).
+                    let member = self.resolved_static(member, named);
                     if named.mangled_name != member.owner.mangled_name {
                         self.note_static_receiver(node, member, named)?;
                     }
@@ -2598,8 +2697,8 @@ impl<'l> Lowerer<'l, '_> {
                 } else if super::expressions::skip_parentheses(self.ast, left).kind(self.ast)
                     == SyntaxKind::ThisKeyword
                 {
-                    // `this` of a static method or accessor that is no one
-                    // class (INT-069, D-429), or of a static
+                    // `this` of a held static method that is no one class
+                    // (row `class-values`, EXT-001, D-435), or of a static
                     // block or initializer of a subclass that does not
                     // inherit the member: refused as `this`.
                     Err(match self.lower_this(left) {
@@ -2705,7 +2804,7 @@ impl<'l> Lowerer<'l, '_> {
                 }
                 let declared_type = self.checker.get_declared_type_of_symbol(symbol);
                 self.view_as_class(left, declared_type);
-                return Ok(Some(ClassMember { owner: class, kind }));
+                return Ok(Some(ClassMember::new(class, kind)));
             }
             next = extends.as_ref().map(|extends| extends.parent.clone());
         }
@@ -3071,9 +3170,33 @@ impl<'l> Lowerer<'l, '_> {
                 };
                 Some(self.lower_method_call(node, left, &method))
             }
-            ClassMemberKind::StaticMethod(name, sig) => {
-                let mangled = self.static_method_function(member.owner, name);
-                Some(self.lower_static_call(node, mangled, sig))
+            ClassMemberKind::StaticMethod(_, sig) => {
+                // (Of a method a copy's `this` reached below the checker's,
+                // at parameters the call's arguments were checked at, its
+                // result viewed at the call's type, `static_copies`.)
+                let view = match self.redeclared_static(
+                    callee,
+                    member,
+                    super::static_copies::StaticUse::Call,
+                ) {
+                    Ok(view) => view,
+                    Err(stop) => return Some(Err(stop)),
+                };
+                let mangled = self.static_function(member, super::static_copies::Half::Method);
+                let call = self.lower_static_call(node, mangled, sig);
+                Some(match (view, call) {
+                    (Some(_), Ok((kind, ty))) => {
+                        if self.is_upcast(&sig.ret, &ty) {
+                            self.view_redeclared_read(node, (kind, sig.ret.clone()), ty)
+                        } else {
+                            // A defence: the call's type is the checker's
+                            // method's result, which `redeclared_static`
+                            // found the view to.
+                            Err(self.refuse_redeclared(callee, member))
+                        }
+                    }
+                    (_, call) => call,
+                })
             }
             // A property that holds a function: its value called
             // (`calls`).
@@ -3395,9 +3518,9 @@ pub(super) enum StaticWritten {
 
 impl<'l> Lowerer<'l, '_> {
     /// The static member of a class that the access `node` names through
-    /// its class (or a subclass, or the `this` of a static block or a
-    /// static field's initializer, `receivers`), with the class named.
-    fn static_named(&mut self, node: Node) -> Option<(ClassMember<'l>, &'l TypeSymbol)> {
+    /// its class (or a subclass, the `this` of a static member, or `super`
+    /// in a static member, `static_through`), as reached through it.
+    fn static_named(&mut self, node: Node) -> Option<ClassMember<'l>> {
         let ast = self.ast;
         if !matches!(
             node.kind(ast),
@@ -3410,8 +3533,61 @@ impl<'l> Lowerer<'l, '_> {
         if !member.is_static() {
             return None;
         }
-        let named = self.static_receiver_class(node.expression(ast), member.owner)?;
-        Some((member, named))
+        self.static_through(node.expression(ast), member)
+    }
+
+    /// The static `member` as the receiver `left` of a write of it reaches
+    /// it, reached through the class `left` names (`ClassMember::runs_on`):
+    /// through its class, a subclass or the `this` of a static member, the
+    /// static of its name nearest to that class (`resolved_static`);
+    /// through `super` in a static member, of a static field the running
+    /// class's own property (JavaScript's `[[Set]]` from the base's
+    /// prototype writes its receiver's own: the class's own field, or its
+    /// own property over the field, `static_shadows`; with neither, the
+    /// field itself, refused where it is written), of an accessor's
+    /// property the base's accessor, its setter run on the running class.
+    /// `None` where `left` names no class.
+    fn static_through(&mut self, left: Node, member: ClassMember<'l>) -> Option<ClassMember<'l>> {
+        let ast = self.ast;
+        if skip_parentheses_and_assertions(ast, left).kind(ast) == SyntaxKind::SuperKeyword {
+            let running = self.running_class()?;
+            // (Reached through it already: as it is.)
+            if member.owner.mangled_name == running.mangled_name
+                || member
+                    .runs_on
+                    .is_some_and(|on| on.mangled_name == running.mangled_name)
+            {
+                return Some(member.reached_through(running));
+            }
+            if let ClassMemberKind::StaticField(..) = member.kind
+                && let Some(own) = self.own_static(running, member.name())
+                && matches!(
+                    own.kind,
+                    ClassMemberKind::StaticField(..) | ClassMemberKind::StaticAccessor(..)
+                )
+                && (matches!(own.kind, ClassMemberKind::StaticField(..))
+                    || self.is_static_shadow(running, member.name()))
+            {
+                // (At the base's types, which the write was checked at:
+                // the running class's own field may be narrower.)
+                return Some(ClassMember {
+                    declared: Some((member.owner, member.kind)),
+                    ..own.reached_through(running)
+                });
+            }
+            return Some(member.reached_through(running));
+        }
+        let named = self.static_receiver_class(left, member.owner)?;
+        Some(self.resolved_static(member, named))
+    }
+
+    /// Whether the class `class` has an own property named `name` over a
+    /// static field it inherits (`static_shadows`).
+    fn is_static_shadow(&self, class: &TypeSymbol, name: &str) -> bool {
+        self.library
+            .script()
+            .and_then(|script| script.of_entry(class))
+            .is_some_and(|script_type| script_type.static_shadow(name).is_some())
     }
 
     /// The class `left` names where it is the class `owner` or a class of
@@ -3440,11 +3616,23 @@ impl<'l> Lowerer<'l, '_> {
     /// writes it ([`Self::is_static_written`]).
     fn static_written_member(&mut self, node: Node) -> Option<ClassMember<'l>> {
         let ast = self.ast;
-        let (member, named) = self.static_named(node)?;
+        let member = self.static_named(node)?;
+        let through_super = skip_parentheses_and_assertions(ast, node.expression(ast)).kind(ast)
+            == SyntaxKind::SuperKeyword;
         let written = match member.kind {
+            // One a copy's `this` reached below the checker's, of any
+            // kind (`static_member_written` takes it or refuses it).
+            _ if member.declared.is_some() => true,
             ClassMemberKind::StaticAccessor(..) => true,
+            // Through `super`, whose receiver is no class's name: its
+            // global, of the running class's own field.
+            ClassMemberKind::StaticField(..) if through_super => true,
             // Through a subclass, to be refused (`static_member_written`).
-            ClassMemberKind::StaticField(..) if named.mangled_name != member.owner.mangled_name => {
+            ClassMemberKind::StaticField(..)
+                if member
+                    .runs_on
+                    .is_some_and(|named| named.mangled_name != member.owner.mangled_name) =>
+            {
                 true
             }
             ClassMemberKind::StaticField(..) => {
@@ -3509,12 +3697,31 @@ impl<'l> Lowerer<'l, '_> {
             return Ok(None);
         }
         let left = node.expression(self.ast);
-        let Some(named) = self.static_receiver_class(left, member.owner) else {
+        // Through a class with an own property over it, that property's
+        // setter (`static_shadows`); a static accessor's setter that the
+        // class has a copy of, the copy's (`static_copies`).
+        let Some(member) = self.static_through(left, member) else {
             return Err(self.refuse_kind(node));
         };
-        // Through a class with an own property over it, that property's
-        // setter (`static_shadows`).
-        let member = self.shadowed_static(member, named);
+        let Some(named) = member.runs_on else {
+            return Err(self.refuse_kind(node));
+        };
+        // (Through `super` in a held static method: the class it runs on's
+        // own field or own property over the field, `static_through`'s
+        // member of that class, or a setter that reads `this` of it,
+        // `static_copies`.)
+        let through_super = skip_parentheses_and_assertions(self.ast, left).kind(self.ast)
+            == SyntaxKind::SuperKeyword;
+        if through_super
+            && (named.mangled_name == member.owner.mangled_name
+                || self.is_copy(member, super::static_copies::Half::Setter))
+            && let Some(stop) = self.refuse_held_super(node)
+        {
+            return Err(stop);
+        }
+        // (Of a static a copy's `this` reached below the checker's, at the
+        // type the written value was checked at, `static_copies`.)
+        self.redeclared_static(node, member, super::static_copies::StaticUse::Write)?;
         let owner = &member.owner.name;
         let class = &member.owner.mangled_name;
         let through = named.mangled_name != member.owner.mangled_name;
@@ -3530,10 +3737,26 @@ impl<'l> Lowerer<'l, '_> {
                     self.note_static_receiver(node, member, named)?;
                 }
                 Ok(Some(StaticWritten::Setter {
-                    mangled: static_accessor_function(class, accessor, false),
+                    mangled: self.static_function(member, super::static_copies::Half::Setter),
                 }))
             }
             ClassMemberKind::StaticField(field, sig) => {
+                // Through `super`, of a class that has a static of the name
+                // of another kind of its own, or below an accessor of the
+                // name: JavaScript's write gives the running class an own
+                // property over it (or throws, over its own accessor),
+                // which no own property of the lowering's holds (it reads
+                // the chain's fields alone, `static_shadows`).
+                if through
+                    && skip_parentheses_and_assertions(self.ast, left).kind(self.ast)
+                        == SyntaxKind::SuperKeyword
+                {
+                    let construct = format!(
+                        "the static field `{owner}.{field}` written through `super` in a static member run on the class `{}`, which has a static `{field}` of another kind or inherits an accessor of it",
+                        named.name
+                    );
+                    return Err(self.refuse(node, &construct));
+                }
                 if through {
                     let construct = format!(
                         "the static field `{owner}.{field}` written through the class `{}`",
@@ -3552,6 +3775,12 @@ impl<'l> Lowerer<'l, '_> {
                         sig.ty.clone(),
                     ),
                 }))
+            }
+            // A method a copy's `this` reached over the checker's field:
+            // JavaScript gives the class it runs on an own property over
+            // its method, which no form holds (I-352, INT-025).
+            ClassMemberKind::StaticMethod(..) if member.declared.is_some() => {
+                Err(self.refuse_redeclared(node, member))
             }
             ClassMemberKind::StaticMethod(method, _) => {
                 let construct = format!("the static method `{owner}.{method}` written");
@@ -3689,25 +3918,43 @@ impl Lowerer<'_, '_> {
             return None;
         }
         let holder = declaration.parent(ast);
-        let script_type = self.library.script()?.of_declaration(holder)?;
+        let mut script_type = self.library.script()?.of_declaration(holder)?;
         // A class refused after its entry was built declares no global:
         // the write is the member route's, which roots it at the refusal.
         if script_type.is_refused() {
             return None;
         }
-        let entry = script_type.built()?;
+        let mut entry = script_type.built()?;
+        let name = crate::sources::text_of(self.ast.names.text(&self.checker.sym(symbol).name));
+        // Named through the class, with no value of its own, or through
+        // the `this` of its own static member (`receivers`): of a copy
+        // that runs on a class that declares a static field of the name
+        // below the one the checker read, that class's (`static_copies`).
+        let left = skip_parentheses_and_assertions(ast, node.expression(ast));
+        let mut through_this = false;
+        if let Some(named) = self.static_this_class(left) {
+            if named.mangled_name != entry.mangled_name
+                && let Some(member) = self.class_member(symbol)
+                && let resolved = self.resolved_static(member, named)
+                && resolved.owner.mangled_name == named.mangled_name
+                && let ClassMemberKind::StaticField(..) = resolved.kind
+                && resolved.declared.is_some_and(|(_, declared)| {
+                    super::static_copies::same_write_type(resolved.kind, declared)
+                })
+                && let Some(running) = self
+                    .library
+                    .script()
+                    .and_then(|script| script.of_entry(named))
+            {
+                script_type = running;
+                entry = named;
+            }
+            through_this = named.mangled_name == entry.mangled_name;
+        }
         let TypeKind::Class { static_fields, .. } = &entry.kind else {
             return None;
         };
-        let name = crate::sources::text_of(self.ast.names.text(&self.checker.sym(symbol).name));
         let sig = static_fields.get(&name)?;
-        // Named through the class, with no value of its own, or through
-        // the `this` of its own static block or static field's initializer
-        // (`receivers`).
-        let left = skip_parentheses_and_assertions(ast, node.expression(ast));
-        let through_this = self
-            .static_this_class(left)
-            .is_some_and(|named| named.mangled_name == entry.mangled_name);
         if !through_this {
             let named = self.expression_facts(left)?.symbol?;
             if left.kind(ast) != SyntaxKind::Identifier

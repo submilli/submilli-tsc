@@ -521,6 +521,13 @@ impl<'l> Lowerer<'l, '_> {
             if refused {
                 return Err(super::script::Stop::Refused);
             }
+            // `new this(…)` in a static member: the class it runs on
+            // (`static_copies`), whose constructor TypeScript does not
+            // check against the base's on the static side (row
+            // `static-this-construct`, `Proposed`): INT-025 (I-353).
+            if self.static_this_class(callee).is_some() {
+                return Err(self.refuse(node, "a `new` of `this` in a static member"));
+            }
             let construct = format!(
                 "a `new` of a value of type `{}`",
                 self.recorded_text(callee)

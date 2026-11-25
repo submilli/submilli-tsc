@@ -388,12 +388,13 @@ fn super_written_of_a_field_writes_the_instance_and_super_in_a_loops_head_runs()
 /// its refusal is at and the construct it names: the operator's
 /// decisions (D-430; INT-070: `super`'s accessor, CD-021; an own property
 /// over the prototype's member, CD-022; the soundness rows' forms are their
-/// rules' errors, `class_rules`), a static
-/// member's body for each class it runs on (INT-069), a TypeScript
+/// rules' errors, `class_rules`), a TypeScript
 /// error only a suppression directive lets run (PRF-002), a rule's form
-/// (PRF-008), the overloads (EXT-001), a class as a value (EXT-001), and
-/// what only the value's own class decides (INT-065).
-const REFUSED: [(&str, &str, &str); 18] = [
+/// (PRF-008), the overloads (EXT-001), a class as a value (EXT-001: a held
+/// static method's `this`, which its field's function runs on the class
+/// it is read through, D-435), and what only the value's own class
+/// decides (INT-065).
+const REFUSED: [(&str, &str, &str); 17] = [
     (
         "class C {}\nfunction main(): number {\n  // @ts-ignore\n  C[\"nope\"] = 1;\n  return 0;\n}",
         "C[\"nope\"]",
@@ -465,12 +466,7 @@ const REFUSED: [(&str, &str, &str); 18] = [
         "`this` of the class `C` narrowed",
     ),
     (
-        "class B {\n  static s: number = 1;\n  static m(): number {\n    return this.s;\n  }\n}\nclass D extends B {\n  static s: number = 2;\n}\nfunction main(): number { return D.m(); }",
-        "this",
-        "`this` in a static member of the class `B`",
-    ),
-    (
-        "class B {\n  static n: number = 0;\n  static inc(): void {\n    this.n = 1;\n  }\n}\nclass D extends B {}\nfunction main(): number {\n  D.inc();\n  return B.n;\n}",
+        "class B {\n  static s: number = 1;\n  static m(): number {\n    return this.s;\n  }\n}\nclass D extends B {\n  static s: number = 2;\n}\nfunction main(): number {\n  B.m = (): number => 7;\n  return D.m();\n}",
         "this",
         "`this` in a static member of the class `B`",
     ),

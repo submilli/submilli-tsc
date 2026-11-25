@@ -353,6 +353,52 @@ impl Lowerer<'_, '_> {
         }
     }
 
+    /// The operand of a cast callee `node` of a member access (`(C.m as
+    /// F)(…)`, `(<F>C.m)(…)`, under other casts too) where the cast's type
+    /// is identical to its operand's
+    /// (TypeScript's identity relation, `isTypeIdenticalTo`): JavaScript
+    /// erases the cast and calls the member on its receiver, as TypeScript
+    /// types the call by a type that is the member's (I-340). `None` for
+    /// any other callee.
+    pub(super) fn identical_cast_member(&mut self, node: Node) -> Option<Node> {
+        let ast = self.ast;
+        if !matches!(
+            node.kind(ast),
+            SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression
+        ) {
+            return None;
+        }
+        let operand = super::expressions::skip_parentheses(ast, node.expression(ast));
+        // The access, under any casts and `satisfies` (nested casts, each
+        // identical, step down one at a time). Down the source: bounded by
+        // its size.
+        let mut inner = operand;
+        while matches!(
+            inner.kind(ast),
+            SyntaxKind::AsExpression
+                | SyntaxKind::TypeAssertionExpression
+                | SyntaxKind::SatisfiesExpression
+        ) {
+            inner = super::expressions::skip_parentheses(ast, inner.expression(ast));
+        }
+        // (A `!` directly around the access, which the call's route takes
+        // as the access's: `(D.m! as F)()`.)
+        while inner.kind(ast) == SyntaxKind::NonNullExpression {
+            inner = super::expressions::skip_parentheses(ast, inner.expression(ast));
+        }
+        if !matches!(
+            inner.kind(ast),
+            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+        ) {
+            return None;
+        }
+        let cast = self.expression_facts(node)?.ty;
+        let member = self.expression_facts(operand)?.ty;
+        self.checker
+            .is_type_identical_to(cast, member)
+            .then_some(operand)
+    }
+
     /// Whether the cast `node` is to its operand's own type, by the
     /// checker's records of the two.
     pub(super) fn is_identity_cast(&self, node: Node) -> bool {

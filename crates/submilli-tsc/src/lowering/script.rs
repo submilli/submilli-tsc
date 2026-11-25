@@ -373,6 +373,17 @@ pub(super) struct Lowerer<'l, 'a> {
     /// Whether each static method (its declaration) reads `this` or
     /// `super`, found once each (`classes`' `static_method_reads_this`).
     pub(super) static_methods_reading_this: FxHashMap<Node, Option<&'static str>>,
+    /// The declarations of the static methods and accessors' halves that
+    /// each class extending their class has a copy of (`static_copies`),
+    /// noted once before any static is lowered.
+    pub(super) copied_declarations: FxHashSet<Node>,
+    /// The places of each class's static members that decide whether a
+    /// body run on it may read a static field before the field's
+    /// initializer has run, by the class (`static_copies`), found once each.
+    pub(super) early_reads: FxHashMap<MangledName, super::static_copies::StaticPlaces>,
+    /// The errors the copies' bodies reported (`static_copies`), reported
+    /// once at each place by `sorted_refusals`.
+    copy_refusals: Vec<Diagnostic>,
     /// The statics read or called through a subclass that inherits them
     /// (`D.s`, `D.m()` of a static of `B`), by the span of the read or of
     /// the call and the static's mangled name, with the subclass: the
@@ -493,7 +504,11 @@ pub(super) fn lower_script_counting<'a>(
     };
     // A defence: a construct refused for a declaration of the script has
     // that declaration's error, the lowering's or one reported before.
-    if lowerer.refusals.is_empty() && !covering.has_errors() && lowerer.rooted_elsewhere > 0 {
+    if lowerer.refusals.is_empty()
+        && lowerer.copy_refusals.is_empty()
+        && !covering.has_errors()
+        && lowerer.rooted_elsewhere > 0
+    {
         return Err(LoweringFailure::from(CompilerFailure::Internal {
             stage: CompilerStage::Infer,
             span: None,
@@ -693,6 +708,14 @@ impl Lowerer<'_, '_> {
     /// The lowering's errors so far, by their spans.
     fn sorted_refusals(&mut self) -> Vec<Diagnostic> {
         let mut refusals = std::mem::take(&mut self.refusals);
+        // The errors of the copies of statics (`static_copies`), each where
+        // no error is yet at its place: a copy repeats its member's body.
+        let mut places: FxHashSet<Span> = refusals.iter().map(|refusal| refusal.span).collect();
+        for refusal in std::mem::take(&mut self.copy_refusals) {
+            if places.insert(refusal.span) {
+                refusals.push(refusal);
+            }
+        }
         refusals.sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
         refusals
     }
@@ -786,6 +809,9 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             written_static_methods: None,
             script_subclasses: FxHashMap::default(),
             static_methods_reading_this: FxHashMap::default(),
+            copied_declarations: FxHashSet::default(),
+            copy_refusals: Vec::new(),
+            early_reads: FxHashMap::default(),
             static_receivers: FxHashMap::default(),
             building: None,
             left_to_aliases: Vec::new(),
@@ -1663,9 +1689,29 @@ impl Lowerer<'_, '_> {
         self.rooted_elsewhere = self.rooted_elsewhere.saturating_sub(count);
     }
 
+    /// Sets aside the errors reported since there were `reported` (as
+    /// [`Self::errors_reported`] counts them), a copy's (`static_copies`):
+    /// each is reported once the walk is done, where no error is at its
+    /// place yet (a copy's body repeats its member's, which may be lowered
+    /// after it, a class declared before its base).
+    pub(super) fn set_aside_copy_refusals(&mut self, reported: usize) {
+        let earlier = reported.saturating_sub(self.copy_refusals.len());
+        if self.refusals.len() <= earlier {
+            return;
+        }
+        let refusals = std::mem::take(&mut self.refusals);
+        for (index, diagnostic) in refusals.into_iter().enumerate() {
+            if index < earlier {
+                self.refusals.push(diagnostic);
+            } else {
+                self.copy_refusals.push(diagnostic);
+            }
+        }
+    }
+
     /// The count of errors reported so far.
     pub(super) fn errors_reported(&self) -> usize {
-        self.refusals.len()
+        self.refusals.len().saturating_add(self.copy_refusals.len())
     }
 
     /// Notes that `symbol` is declared by a refused declaration.

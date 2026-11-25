@@ -148,6 +148,11 @@ pub(super) struct ScriptType {
     /// by the method's name, a held one's too (`classes`'
     /// `static_function_keys`): noted where the entry is built.
     static_keys: OnceCell<std::collections::BTreeMap<String, String>>,
+    /// The copies a class has of the static methods and accessors' halves
+    /// that read `this`, of its own class and of the classes it extends
+    /// (`static_copies`), each with its key among the class's statics:
+    /// noted once for every class, before any static is lowered.
+    static_copies: OnceCell<std::collections::BTreeMap<super::static_copies::Copied, String>>,
 }
 
 /// A class's own property over a static field of a class of its chain
@@ -277,6 +282,27 @@ impl ScriptType {
         shadows: std::collections::BTreeMap<String, StaticShadow>,
     ) {
         let _ = self.static_shadows.set(shadows);
+    }
+
+    /// The key among the class's statics of its copy of `copied`, where it
+    /// has one, once noted (`static_copies`).
+    pub(super) fn static_copy(&self, copied: &super::static_copies::Copied) -> Option<&str> {
+        self.static_copies.get()?.get(copied).map(String::as_str)
+    }
+
+    /// The class's copies of statics that read `this`, once noted.
+    pub(super) fn static_copies(
+        &self,
+    ) -> Option<&std::collections::BTreeMap<super::static_copies::Copied, String>> {
+        self.static_copies.get()
+    }
+
+    /// Notes the class's copies of statics that read `this` (once).
+    pub(super) fn note_static_copies(
+        &self,
+        copies: std::collections::BTreeMap<super::static_copies::Copied, String>,
+    ) {
+        let _ = self.static_copies.set(copies);
     }
 
     /// How many type parameters it lifts from the function around it.
@@ -616,6 +642,7 @@ impl ScriptTypes {
                 static_accessors: OnceCell::new(),
                 static_shadows: OnceCell::new(),
                 static_keys: OnceCell::new(),
+                static_copies: OnceCell::new(),
             });
         }
         found.mark_recursive_aliases(ast, checker);

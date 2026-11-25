@@ -160,7 +160,14 @@ several names: the key's name tested over the members' reads, a write's
 over their stores; INT-066),
 `static_shadows` (a static field written through a subclass, the
 subclass's own property behind a static accessor of its own, and a
-static method a write names, held in a static field; INT-067, D-428),
+static method a write names, held in a static field; INT-067, D-428;
+written through `this` of a copy or through `super` in a static member,
+each class the member runs on; INT-069, D-435),
+`static_copies` (a static method's or accessor's half's body for each
+class it runs on: a copy of a member that reads `this` in each subclass,
+its `this` that class, called through it, by name, `this` or `super`; a
+static reached through a class, its nearest redeclaration, and the
+redeclaration's read viewed at the checker's type; INT-069, D-435),
 `inheritance` (a class's base, of the script or of the global scope:
 `ClassExtends` of the entry and the declaration, the constructor a class
 inherits, `super(…)` and `super.m(…)`, a member redeclared as another

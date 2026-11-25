@@ -496,6 +496,28 @@ fn a_static_method_whose_super_reads_a_field_is_its_function_s_value() {
 }
 
 #[test]
+fn a_static_method_that_writes_through_super_read_as_a_value_is_rejected() {
+    // I-344 (INT-069): a write through `super` writes its receiver's own
+    // property, `this`'s, `undefined` where the method is called as a
+    // value; a compound one and `++` too.
+    for write in [
+        "super.f = 2;",
+        "super.f += 2;",
+        "super.f++;",
+        "(super.f) = 2;",
+    ] {
+        let source = format!(
+            "class A {{\n  static f = 1;\n}}\nclass C extends A {{\n  static m(): number {{\n    {write}\n    return 0;\n  }}\n}}\nfunction main(): number {{\n  const g = C.m;\n  return g();\n}}"
+        );
+        let found = messages(&source);
+        assert!(
+            found.contains(&"the static method `C.m` calls through `super`, which passes `this`, `undefined` where it is called as a value".to_string()),
+            "{source}\n{found:?}"
+        );
+    }
+}
+
+#[test]
 fn a_static_method_reading_this_in_a_nested_computed_name_is_rejected() {
     // JavaScript evaluates a nested method's computed name, and a nested
     // class's, with the method's `this`.
@@ -570,23 +592,33 @@ fn a_static_method_that_reads_this_read_by_typeof_is_read_as_a_value() {
 
 #[test]
 fn a_static_method_that_reads_this_called_through_a_cast_keeps_its_receiver() {
-    // JavaScript calls `C.m` on `C` (no rule's error); the lowering reads
-    // the callee of a cast to another type as a value, refused (I-340,
-    // owner INT-069). Through `satisfies`, which names what its operand
-    // names, it is the call of `C.m` (I-309, INT-054).
+    // JavaScript calls `C.m` on `C` (no rule's error). Through `satisfies`,
+    // which names what its operand names, it is the call of `C.m` (I-309,
+    // INT-054); so is it through a cast to a type identical to its own
+    // (I-340, INT-069). Through a cast to another type the lowering reads
+    // the callee as a value, refused (I-340, INT-025).
     lowered(&format!(
         "{STATIC_THIS}function main(): number {{\n  return (C.m satisfies () => number)();\n}}"
     ));
-    for cast in ["C.m as () => number", "<() => number>C.m"] {
-        let source = format!("{STATIC_THIS}function main(): number {{\n  return ({cast})();\n}}");
-        assert_eq!(
-            messages(&source),
-            [not_lowered(
-                "the static method `C.m`, which reads `this`, read as a value"
-            )],
-            "{source}"
-        );
+    for cast in [
+        "C.m as () => number",
+        "<() => number>C.m",
+        "(C.m) as () => number",
+    ] {
+        lowered(&format!(
+            "{STATIC_THIS}function main(): number {{\n  return ({cast})();\n}}"
+        ));
     }
+    let source = format!(
+        "{STATIC_THIS}function main(): number {{\n  return (C.m as () => unknown)() as number;\n}}"
+    );
+    assert_eq!(
+        messages(&source),
+        [not_lowered(
+            "the static method `C.m`, which reads `this`, read as a value"
+        )],
+        "{source}"
+    );
 }
 
 // O-158, row `this-spread`.

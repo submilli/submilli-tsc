@@ -793,13 +793,21 @@ fn push_computed_name(ast: &Ast, member: Node, pending: &mut Vec<Node>) {
 }
 
 /// Whether the `super` `node` of a static method passes the method's
-/// `this` on: a call through it, or a read or write of an accessor's
-/// property through it (its getter or setter runs with `this`); not a
-/// field's or a method's read or write through it, which reads the base
-/// (a write through `super` is refused by the lowering, INT-069's).
+/// `this` on: a call through it, a read or write of an accessor's
+/// property through it (its getter or setter runs with `this`), or any
+/// write through it (JavaScript's `[[Set]]` from the base's prototype
+/// writes its receiver's own property, `this`'s, I-344); not a field's or
+/// a method's read through it, which reads the base.
 fn passes_this_through_super(checker: &Checker<'_>, ast: &Ast, node: Node) -> bool {
     let access = node.parent(ast);
     if !is_super_access(ast, access) || is_called_through(ast, access) {
+        return true;
+    }
+    let mut target = access;
+    while target.parent(ast).kind(ast) == SyntaxKind::ParenthesizedExpression {
+        target = target.parent(ast);
+    }
+    if crate::ast::is_assignment_target(ast, target) {
         return true;
     }
     let symbol = checker

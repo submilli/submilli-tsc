@@ -145,7 +145,10 @@ impl<'l> Lowerer<'l, '_> {
     /// Notes every class's own properties over the static fields it
     /// inherits, once, by one walk of the script: each static field (of a
     /// class of the chain) written through a class of the script that
-    /// inherits it, by its name or its `this` (module documentation).
+    /// inherits it, by its name, its `this` or `super` (module
+    /// documentation); with the copies of the statics that read `this`,
+    /// which a write through `this` or `super` runs in
+    /// (`static_copies`), planned before and keyed after.
     pub(super) fn note_static_shadows(&mut self) {
         let Some(script) = self.library.script() else {
             return;
@@ -157,26 +160,20 @@ impl<'l> Lowerer<'l, '_> {
         {
             return;
         }
-        let ast = self.ast;
+        let plan = self.plan_static_copies();
         // The fields written through each class, by its mangled name.
         let mut written: BTreeMap<MangledName, BTreeMap<String, Type>> = BTreeMap::new();
         for node in self.written_accesses() {
             for member in self.written_statics(node) {
-                let ClassMemberKind::StaticField(name, sig) = member.kind else {
+                let ClassMemberKind::StaticField(name, _) = member.kind else {
                     continue;
                 };
-                let Some(through) = self.written_through(node.expression(ast), member.owner) else {
-                    continue;
-                };
-                if through.mangled_name == member.owner.mangled_name {
-                    continue;
+                for (through, ty) in self.written_own_properties(node, member) {
+                    written
+                        .entry(through.mangled_name.clone())
+                        .or_default()
+                        .insert(name.to_string(), ty);
                 }
-                let ty =
-                    submilli_front_end::ObjectField::widen_optional(sig.optional, sig.ty.clone());
-                written
-                    .entry(through.mangled_name.clone())
-                    .or_default()
-                    .insert(name.to_string(), ty);
             }
         }
         for script_type in script.classes() {
@@ -189,6 +186,155 @@ impl<'l> Lowerer<'l, '_> {
             };
             script_type.note_static_shadows(shadows);
         }
+        self.note_static_copies(&plan);
+    }
+
+    /// The classes the write `node` of the static field `member` gives an
+    /// own property, each with the property's type (the field's it
+    /// shadows): written through a class that inherits the field by its
+    /// name, that class; through `this` of a static member, each class the
+    /// member runs on (its own, and where it has copies each class
+    /// extending it, `static_copies`) that has no static of the name of
+    /// its own and inherits a static field of it, the nearest; through
+    /// `super` in a static member, each class it runs on that has no
+    /// static of the name of its own (JavaScript's `[[Set]]` from the
+    /// base's prototype writes the receiver's own property where the base
+    /// has a field), past which the nearest of the name is a field.
+    fn written_own_properties(
+        &mut self,
+        node: Node,
+        member: ClassMember<'l>,
+    ) -> Vec<(&'l TypeSymbol, Type)> {
+        let ast = self.ast;
+        let receiver = super::classes::skip_parentheses_and_assertions(ast, node.expression(ast));
+        let name = member.name();
+        match receiver.kind(ast) {
+            SyntaxKind::ThisKeyword | SyntaxKind::SuperKeyword => {
+                let through_super = receiver.kind(ast) == SyntaxKind::SuperKeyword;
+                let mut properties = Vec::new();
+                for class in self.static_member_runs_on(receiver, member.owner) {
+                    let nearest = if through_super {
+                        if self.declares_own_static(class, name) {
+                            continue;
+                        }
+                        self.parent_class(class)
+                            .and_then(|parent| self.declared_static_along(parent, name))
+                    } else {
+                        self.declared_static_along(class, name)
+                    };
+                    if let Some(field) = nearest
+                        && field.owner.mangled_name != class.mangled_name
+                        && let ClassMemberKind::StaticField(_, sig) = field.kind
+                    {
+                        let ty = submilli_front_end::ObjectField::widen_optional(
+                            sig.optional,
+                            sig.ty.clone(),
+                        );
+                        properties.push((class, ty));
+                    }
+                }
+                properties
+            }
+            _ => {
+                let ClassMemberKind::StaticField(_, sig) = member.kind else {
+                    return Vec::new();
+                };
+                match self.named_class_extending(receiver, member.owner) {
+                    Some(through) if through.mangled_name != member.owner.mangled_name => {
+                        let ty = submilli_front_end::ObjectField::widen_optional(
+                            sig.optional,
+                            sig.ty.clone(),
+                        );
+                        vec![(through, ty)]
+                    }
+                    _ => Vec::new(),
+                }
+            }
+        }
+    }
+
+    /// The classes of the script that the static member whose `this` or
+    /// `super` `receiver` is runs on, where that member is of a class
+    /// that is `owner` or extends it (through `super`, of any class): a
+    /// static block's or a static field's initializer's, its class; a
+    /// static method's or accessor's, its class, and each class extending
+    /// it where it has copies (`static_copies`). None elsewhere.
+    fn static_member_runs_on(&mut self, receiver: Node, owner: &TypeSymbol) -> Vec<&'l TypeSymbol> {
+        let ast = self.ast;
+        let container = crate::ast::get_this_container(ast, receiver, false, false);
+        let is_static_member = match container.kind(ast) {
+            SyntaxKind::ClassStaticBlockDeclaration => true,
+            SyntaxKind::PropertyDeclaration
+            | SyntaxKind::MethodDeclaration
+            | SyntaxKind::GetAccessor
+            | SyntaxKind::SetAccessor => container
+                .modifier_flags(ast)
+                .intersects(ModifierFlags::STATIC),
+            _ => false,
+        };
+        if !is_static_member {
+            return Vec::new();
+        }
+        let Some(class) = self
+            .library
+            .script()
+            .and_then(|script| script.of_declaration(container.parent(ast)))
+            .and_then(ScriptType::built)
+        else {
+            return Vec::new();
+        };
+        let through_super = receiver.kind(ast) == SyntaxKind::SuperKeyword;
+        if !through_super && self.class_extending(class, owner).is_none() {
+            return Vec::new();
+        }
+        let mut runs_on = vec![class];
+        if self.copied_declarations.contains(&container) {
+            runs_on.extend(self.lowered_subclasses(class));
+        }
+        runs_on
+    }
+
+    /// The class `class` extends, where it is a class.
+    fn parent_class(&mut self, class: &TypeSymbol) -> Option<&'l TypeSymbol> {
+        let TypeKind::Class {
+            extends: Some(extends),
+            ..
+        } = &class.kind
+        else {
+            return None;
+        };
+        self.library
+            .type_by_mangled(&extends.parent)
+            .map(|(parent, _)| parent)
+    }
+
+    /// Whether the class `class` declares a static named `name` (a field,
+    /// a method, an accessor's property; no own property over a field is
+    /// noted yet).
+    fn declares_own_static(&self, class: &'l TypeSymbol, name: &str) -> bool {
+        self.own_static(class, name).is_some()
+    }
+
+    /// The static named `name` that the nearest class from `class` up its
+    /// chain that declares one declares (an own property over a field is
+    /// none: shadows are not noted yet).
+    fn declared_static_along(
+        &mut self,
+        class: &'l TypeSymbol,
+        name: &str,
+    ) -> Option<ClassMember<'l>> {
+        let mut next = Some(class);
+        let mut seen = rustc_hash::FxHashSet::default();
+        while let Some(entry) = next.take() {
+            if !seen.insert(&entry.mangled_name) {
+                return None;
+            }
+            if let Some(own) = self.own_static(entry, name) {
+                return Some(own);
+            }
+            next = self.parent_class(entry);
+        }
+        None
     }
 
     /// The members the access `node` may write: the one the checker
@@ -261,10 +407,10 @@ impl<'l> Lowerer<'l, '_> {
                 return None;
             };
             if let Some((name, sig)) = static_fields.get_key_value(name) {
-                return Some(ClassMember {
-                    owner: entry,
-                    kind: ClassMemberKind::StaticField(name, sig),
-                });
+                return Some(ClassMember::new(
+                    entry,
+                    ClassMemberKind::StaticField(name, sig),
+                ));
             }
             next = match extends {
                 Some(extends) => self
@@ -275,84 +421,6 @@ impl<'l> Lowerer<'l, '_> {
             };
         }
         None
-    }
-
-    /// The class of the script that `left`, a static field's receiver in a
-    /// write, names, where it is `owner` or extends it: by its name, or as
-    /// the `this` of a static member (its block, a field's initializer, a
-    /// method or an accessor) of a class of the script.
-    fn written_through(&mut self, left: Node, owner: &TypeSymbol) -> Option<&'l TypeSymbol> {
-        let ast = self.ast;
-        let receiver = super::classes::skip_parentheses_and_assertions(ast, left);
-        if receiver.kind(ast) != SyntaxKind::ThisKeyword {
-            return self.named_class_extending(receiver, owner);
-        }
-        let container = crate::ast::get_this_container(ast, receiver, false, false);
-        let is_static_member = match container.kind(ast) {
-            SyntaxKind::ClassStaticBlockDeclaration => true,
-            SyntaxKind::PropertyDeclaration
-            | SyntaxKind::MethodDeclaration
-            | SyntaxKind::GetAccessor
-            | SyntaxKind::SetAccessor => container
-                .modifier_flags(ast)
-                .intersects(ModifierFlags::STATIC),
-            _ => false,
-        };
-        if !is_static_member {
-            return None;
-        }
-        let class = self
-            .library
-            .script()?
-            .of_declaration(container.parent(ast))?
-            .built()?;
-        self.class_extending(class, owner)
-    }
-
-    /// The member a read or a write of the static `member` through the
-    /// class `named` (which is the member's class or extends it) reaches:
-    /// the own property, a static accessor, of the nearest class from
-    /// `named` up to the member's class (not included) that has one of its
-    /// name; `member` itself where none does.
-    pub(super) fn shadowed_static(
-        &mut self,
-        member: ClassMember<'l>,
-        named: &'l TypeSymbol,
-    ) -> ClassMember<'l> {
-        let ClassMemberKind::StaticField(name, _) = member.kind else {
-            return member;
-        };
-        let Some(script) = self.library.script() else {
-            return member;
-        };
-        let mut class = named;
-        let mut seen = rustc_hash::FxHashSet::default();
-        while class.mangled_name != member.owner.mangled_name {
-            if !seen.insert(&class.mangled_name) {
-                return member;
-            }
-            if let Some((name, shadow)) = script
-                .of_entry(class)
-                .and_then(|script_type| script_type.static_shadow(name))
-            {
-                return ClassMember {
-                    owner: class,
-                    kind: ClassMemberKind::StaticAccessor(name, &shadow.accessor),
-                };
-            }
-            let TypeKind::Class {
-                extends: Some(extends),
-                ..
-            } = &class.kind
-            else {
-                return member;
-            };
-            let Some((parent, _)) = self.library.type_by_mangled(&extends.parent) else {
-                return member;
-            };
-            class = parent;
-        }
-        member
     }
 
     /// The globals and the accessor's functions of the own properties of

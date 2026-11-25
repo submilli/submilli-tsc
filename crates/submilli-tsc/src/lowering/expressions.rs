@@ -1463,8 +1463,17 @@ impl Lowerer<'_, '_> {
         // satisfies unknown)(4)`, I-309).
         let written = skip_parentheses(ast, self.callee_of(node));
         let mut callee = written;
-        // Down the source: bounded by its size.
-        while let Some(operand) = self.transparent_operand(callee) {
+        // Down the source: bounded by its size. (So is a member under a
+        // cast to a type identical to its own, which JavaScript calls on
+        // its receiver: `(C.m as () => number)()`, I-340.)
+        loop {
+            let operand = match self.transparent_operand(callee) {
+                Some(operand) => operand,
+                None => match self.identical_cast_member(callee) {
+                    Some(member) => member,
+                    None => break,
+                },
+            };
             callee = skip_parentheses(ast, operand);
         }
         if node.kind(ast) == SyntaxKind::TaggedTemplateExpression

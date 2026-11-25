@@ -1464,7 +1464,7 @@ impl Lowerer<'_, '_> {
     /// `bindings` for its interface's type parameters (upstream's
     /// `method_type`): each parameter a caller may omit holds `undefined`
     /// too.
-    fn method_type(
+    pub(super) fn method_type(
         &mut self,
         sig: &MethodSig,
         bindings: &BTreeMap<&str, &Type>,

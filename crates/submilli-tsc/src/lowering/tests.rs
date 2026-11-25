@@ -12825,3 +12825,99 @@ fn super_get_and_super_set_are_no_nodes_the_lowering_produces_yet() {
         "a statement of a kind the lowering does not produce"
     );
 }
+
+#[test]
+fn a_redeclared_statics_view_is_valid_and_each_defect_found() {
+    // `Cast { GlobalRef N.v }` at `string | number` (INT-069, D-435): the
+    // read of a static a copy's `this` reached below the checker's.
+    const SOURCE: &str = "class U {\n  static v: string | number = \"a\";\n  static t(): string {\n    return this.v.toString();\n  }\n}\nclass N extends U {\n  static v: number = 2;\n}\nfunction main(): string { return N.t(); }\n";
+    let read = |t: &TypedAst| {
+        expression_ids(t, |e| {
+            matches!(&e.kind, TypedExprKind::GlobalRef { mangled, .. }
+                if mangled.as_str().ends_with("N#static#v"))
+        })[0]
+    };
+    let view = |t: &TypedAst| {
+        let read = read(t);
+        expression_ids(
+            t,
+            |e| matches!(&e.kind, TypedExprKind::Cast { value, .. } if *value == read),
+        )[0]
+    };
+    // With a check.
+    assert_eq!(
+        defect_after(SOURCE, |t| {
+            let id = view(t);
+            if let TypedExprKind::Cast {
+                check, target_ty, ..
+            } = &mut t.try_expr_mut(id).unwrap().kind
+            {
+                *check = Some(Box::new(target_ty.clone()));
+            }
+        }),
+        "a cast that is no upcast of a redeclared static"
+    );
+    // Its node of another type than its target's.
+    assert_eq!(
+        defect_after(SOURCE, |t| {
+            let id = view(t);
+            t.try_expr_mut(id).unwrap().ty = Type::String;
+        }),
+        "a cast that is no upcast of a redeclared static"
+    );
+    // To the read's own type, to a type that holds no number, and to a
+    // function type.
+    for target in [
+        Type::Number,
+        Type::String,
+        Type::Function {
+            generics: submilli_front_end::GenericParameters::default(),
+            params: Vec::new(),
+            optional: 0,
+            ret: Box::new(Type::Number),
+            predicate: None,
+            has_rest: false,
+        },
+    ] {
+        assert_eq!(
+            defect_after(SOURCE, |t| {
+                t.runtime_type_tests
+                    .entry(target.clone())
+                    .or_insert_with(|| FieldNarrowingTest::Shape(target.clone()));
+                let id = view(t);
+                let cast = t.try_expr_mut(id).unwrap();
+                cast.ty = target.clone();
+                if let TypedExprKind::Cast { target_ty, .. } = &mut cast.kind {
+                    *target_ty = target.clone();
+                }
+            }),
+            "a cast that is no upcast of a redeclared static",
+            "{target:?}"
+        );
+    }
+    // Of no static's read.
+    assert_eq!(
+        defect_after(SOURCE, |t| {
+            let id = read(t);
+            t.try_expr_mut(id).unwrap().kind = TypedExprKind::Number(2.0);
+        }),
+        "a cast that is no upcast of a redeclared static"
+    );
+}
+
+#[test]
+fn a_redeclared_statics_view_takes_a_literal_and_a_subclasss_instance() {
+    // A literal's view at its primitive, and an instance's at its base's.
+    for source in [
+        "class A {\n  static readonly k: string = \"a\";\n  static t(): number {\n    return this.k.length;\n  }\n}\nclass B extends A {\n  static readonly k = \"bb\";\n}\nfunction main(): number { return B.t(); }\n",
+        "class S {\n  static make(): S {\n    return new S();\n  }\n  static one: S = new S();\n  static get(): S {\n    return this.one;\n  }\n}\nclass Q extends S {\n  static one: Q = new Q();\n}\nfunction main(): number { return Q.get() instanceof Q ? 1 : 0; }\n",
+    ] {
+        let (typed_ast, externals) = lowered_tree(source);
+        assert_eq!(defect_with(&typed_ast, &externals), "valid", "{source}");
+        assert!(
+            !expression_ids(&typed_ast, |e| matches!(e.kind, TypedExprKind::Cast { .. }))
+                .is_empty(),
+            "{source}"
+        );
+    }
+}

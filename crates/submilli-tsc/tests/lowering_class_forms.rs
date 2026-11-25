@@ -687,16 +687,24 @@ fn a_computed_names_expression_is_as_deep_as_a_static_initializers() {
 
 #[test]
 fn a_delete_of_a_static_through_this_of_a_static_method_with_a_subclass_is_refused() {
-    // (`static_this_is_the_class`: a `delete` is a write.)
-    let source = "class B {\n  static s?: number = 1;\n  static m(): boolean {\n    return delete this.s;\n  }\n}\nclass D extends B {}\nfunction main(): number { return D.m() ? 1 : 0; }";
-    let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
-    let messages: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
-    assert_eq!(
-        messages,
-        [
-            "this compiler cannot lower `this` in a static member of the class `B` to the runtime's typed AST yet"
-        ]
-    );
+    // A static deleted through `this` is a static deleted (row
+    // `static-field-init`, O-08 with O-77, PRF-008), in a static method and
+    // its copies (`static_copies`) and in a static block alike, reported
+    // once.
+    for source in [
+        "class B {\n  static s?: number = 1;\n  static m(): boolean {\n    return delete this.s;\n  }\n}\nclass D extends B {}\nfunction main(): number { return D.m() ? 1 : 0; }",
+        "class B {\n  static s?: number = 1;\n  static {\n    delete this.s;\n  }\n}\nfunction main(): number { return 0; }",
+    ] {
+        let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+        let messages: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
+        assert_eq!(
+            messages,
+            [
+                "this compiler cannot lower the `delete` of the static field `B.s` to the runtime's typed AST yet"
+            ],
+            "{source}"
+        );
+    }
 }
 
 #[test]

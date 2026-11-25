@@ -16,11 +16,15 @@
 //! `this` of a static block or a static field's initializer is the class,
 //! which its statics' routes name (`static_this_class`, INT-066), and a
 //! value of the class as a value (row `class-values`, EXT-001); one of a
-//! static method or accessor, the class it is called through, is the
-//! class where it is one class's statics for every class it may run on
-//! (`static_this_is_the_class`, D-428); otherwise the member's body is
-//! one for each class it runs on (INT-069, D-429), and as a value the
-//! class (row `class-values`, EXT-001).
+//! static method or accessor, the class it is called through, is in each
+//! function of the tree one class: a member that reads `this` of a class
+//! with subclasses has a copy for each (`static_copies`, INT-069, D-435),
+//! whose `this` is the class it runs on, and its own runs on its class
+//! alone; a held static method's (one a write names, which has no
+//! copies) is its class where that is one class's statics for every
+//! class it may run on (`static_this_is_the_class`, D-428), and refused
+//! otherwise (row `class-values`, EXT-001, D-435); as a value, the class
+//! (row `class-values`, EXT-001).
 //!
 //! What stays of receivers is the functions that have one: a function
 //! expression and an object literal's method are each a `Closure` the tree
@@ -143,11 +147,19 @@ impl<'l> Lowerer<'l, '_> {
             // A static block's or a static field's initializer's `this`
             // is the class, whose statics are named through it (`classes`)
             // but which, as a value, is row `class-values`' (EXT-001); a
-            // static method's or accessor's is the class it is called
-            // through, which it names where that is one class
-            // (`static_this_class`), and a body for each class it runs on
-            // otherwise (INT-069, D-429).
+            // static method's or accessor's is the class it runs on
+            // (`static_this_class`, `static_copies`), but a held static
+            // method's where it is no one class for every class it may
+            // run on: its field's function runs on the class it is read
+            // through, which no form but a class's value passes (row
+            // `class-values`, EXT-001, D-435).
             Some(Err(class)) if self.static_this_class(node).is_some() => {
+                // (The receiver of a static the routes take as a value
+                // only where it is refused for what the access does: a
+                // `delete`, a static method written, `classes`.)
+                if let Some(stop) = self.refuse_static_member_through_class(node) {
+                    return Err(stop);
+                }
                 let construct = format!("the class `{class}` read as a value");
                 Err(self.refuse(node, &construct))
             }
@@ -372,6 +384,7 @@ impl<'l> Lowerer<'l, '_> {
         if !context.in_static {
             return None;
         }
+        let running = context.running.clone();
         let container = crate::ast::get_this_container(ast, node, false, false);
         if container.parent(ast) != context.declaration {
             return None;
@@ -388,12 +401,23 @@ impl<'l> Lowerer<'l, '_> {
             SyntaxKind::ClassStaticBlockDeclaration => Some(class),
             SyntaxKind::PropertyDeclaration if is_static => Some(class),
             // A static method's or accessor's `this` is the class it is
-            // called through (`Sub.m()`), which the class names where it is
-            // one class's statics for every class the member may run on.
+            // called through (`Sub.m()`): of a copy, the class it runs on
+            // (`static_copies`); of a member that has copies, its own
+            // class, which it runs on alone; of any other, its class where
+            // that is what it means for every class it may run on (a held
+            // static method's, `static_this_is_the_class`).
             SyntaxKind::MethodDeclaration | SyntaxKind::GetAccessor | SyntaxKind::SetAccessor
-                if is_static && self.static_this_is_the_class(node, class) =>
+                if is_static =>
             {
-                Some(class)
+                if let Some(running) = running {
+                    return self
+                        .library
+                        .type_by_mangled(&running)
+                        .map(|(class, _)| class);
+                }
+                (self.copied_declarations.contains(&container)
+                    || self.static_this_is_the_class(node, class))
+                .then_some(class)
             }
             _ => None,
         }
@@ -409,10 +433,10 @@ impl<'l> Lowerer<'l, '_> {
     /// named the same for every such class (`this.s`, `this.m()`,
     /// `this["s"]`): no class that extends it declares a static of the
     /// name, and a static field of the name is not written through it
-    /// (JavaScript writes the subclass's own property, `D.s = 1`). Any
-    /// other `this` needs the member's body once for each class it runs
-    /// on (INT-069, D-429), or, as a value, the class as a value (row
-    /// `class-values`, EXT-001).
+    /// (JavaScript writes the subclass's own property, `D.s = 1`). Asked of
+    /// a held static method's `this` (a member that reads `this` otherwise
+    /// has a copy for each class it runs on, `static_copies`): any other
+    /// is the class as a value (row `class-values`, EXT-001, D-435).
     fn static_this_is_the_class(&mut self, node: Node, class: &'l TypeSymbol) -> bool {
         let ast = self.ast;
         let subclasses = self.script_subclasses(class);
@@ -471,7 +495,7 @@ impl<'l> Lowerer<'l, '_> {
 
     /// The classes of the script that extend the class `class`, each once,
     /// found once for each class (`script_subclasses`).
-    fn script_subclasses(&mut self, class: &'l TypeSymbol) -> Vec<&'l TypeSymbol> {
+    pub(super) fn script_subclasses(&mut self, class: &'l TypeSymbol) -> Vec<&'l TypeSymbol> {
         if let Some(found) = self.script_subclasses.get(&class.mangled_name) {
             return found.clone();
         }

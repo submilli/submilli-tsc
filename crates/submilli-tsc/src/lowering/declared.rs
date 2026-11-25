@@ -1190,10 +1190,10 @@ impl<'l> Lowerer<'l, '_> {
                 )
             {
                 let (name, accessor) = script_type.static_accessor(&name)?;
-                return Some(super::classes::ClassMember {
+                return Some(super::classes::ClassMember::new(
                     owner,
-                    kind: super::classes::ClassMemberKind::StaticAccessor(name, accessor),
-                });
+                    super::classes::ClassMemberKind::StaticAccessor(name, accessor),
+                ));
             }
             owner
         } else {

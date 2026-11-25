@@ -149,6 +149,10 @@ pub(super) struct Externals {
     /// The casts a script wrote (`x as T`, `<T>x`; `casts`, INT-023):
     /// which no other form of `Cast` the lowering makes is.
     pub(super) casts: BTreeSet<ExprId>,
+    /// The reads of statics that a copy's `this` reached below the static
+    /// the checker resolved, each viewed at the checker's type
+    /// (`static_copies`, INT-069): the value of a `Cast` that is an upcast.
+    pub(super) redeclared_reads: BTreeSet<ExprId>,
 }
 
 /// Where an expression is in its parent, for the nodes the lowering makes
@@ -2219,7 +2223,27 @@ impl<'t> Validator<'t> {
                 // check none (TypeScript's assignability proved it) or the
                 // cast's type, and no cast to the value's own type, which
                 // is the value.
-                if self.externals.casts.contains(&id) {
+                if self.externals.redeclared_reads.contains(value) {
+                    // A static's read that a copy's `this` reached below
+                    // the checker's, viewed at the checker's type
+                    // (`static_copies`): with no check, an upcast of a
+                    // static's global or getter, of no function type.
+                    let is_static_read = matches!(
+                        viewed.kind,
+                        TypedExprKind::GlobalRef { .. } | TypedExprKind::Call { .. }
+                    );
+                    if check.is_some()
+                        || *target_ty != expression.ty
+                        || viewed.ty == *target_ty
+                        || !is_static_read
+                        || matches!(target_ty.peel(), Type::Function { .. })
+                        || !is_upcast(&viewed.ty, target_ty, &mut |class, owner| {
+                            self.is_ancestor(class, owner)
+                        })
+                    {
+                        return Err(invalid("a cast that is no upcast of a redeclared static"));
+                    }
+                } else if self.externals.casts.contains(&id) {
                     if *target_ty != expression.ty
                         || check.as_deref().is_some_and(|check| check != target_ty)
                         || viewed.ty == *target_ty
@@ -5514,6 +5538,44 @@ fn as_alias_references(ty: &Type) -> Type {
         },
         other => submilli_front_end::type_size::map_children_infallible(other, as_alias_references),
     }
+}
+
+/// Whether every value of the type `value` is one of `target`'s, where a
+/// redeclared static's read is viewed at its checker's type
+/// (`static_copies`, D-435): each member of its union is a member of
+/// `target`'s, a literal of a primitive that is one, or an instance of a
+/// class that `extends` a class whose instance is one (an upcast, which
+/// tests nothing and keeps the value's representation). The lowering views
+/// a read only where it holds, and the validator admits the view only
+/// there.
+pub(super) fn is_upcast(
+    value: &Type,
+    target: &Type,
+    extends: &mut dyn FnMut(&MangledName, &MangledName) -> bool,
+) -> bool {
+    let members = |ty: &Type| -> Vec<Type> {
+        match ty.peel() {
+            Type::Union(members) => members.iter().map(|member| member.peel().clone()).collect(),
+            other => vec![other.clone()],
+        }
+    };
+    let targets: BTreeSet<Type> = members(target).into_iter().collect();
+    members(value).iter().all(|member| {
+        targets.contains(member)
+            || match member {
+                Type::StringLiteral(_) | Type::TemplateLiteral { .. } => {
+                    targets.contains(&Type::String)
+                }
+                Type::NumberLiteral(_) => targets.contains(&Type::Number),
+                Type::BooleanLiteral(_) => targets.contains(&Type::Boolean),
+                Type::BigIntLiteral(_) => targets.contains(&Type::BigInt),
+                Type::ClassRef { mangled, .. } => targets.iter().any(|target| {
+                    matches!(target, Type::ClassRef { mangled: owner, .. }
+                        if extends(mangled, owner))
+                }),
+                _ => false,
+            }
+    })
 }
 
 /// Whether `part`, the view of a dispatch's held receiver of the type

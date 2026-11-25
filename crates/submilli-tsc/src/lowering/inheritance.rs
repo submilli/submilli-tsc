@@ -16,13 +16,18 @@
 //!   `super.m(…)` the `SuperMethodCall` of the class that declares `m`
 //!   (the nearest along the chain, whose body the back end calls with the
 //!   instance), its arguments bound to the method's; of a static member,
-//!   the `Call` of the base's static method; `super.toString()` of a chain
+//!   the `Call` of the base's static method, run on the class the member
+//!   runs on (that class's copy of it, `static_copies`, INT-069); a base's
+//!   static accessor's property read or written through `super` in a
+//!   static member, its getter's or setter's call so run; a base's static
+//!   field written through it, the running class's own property (D-435);
+//!   `super.toString()` of a chain
 //!   of the script's classes that declares none, `Object.prototype`'s
 //!   `"[object Object]"` (D-428). Any other `super` is refused with its
 //!   owner: a base's accessor read or written through it (CD-021,
 //!   INT-070), an instance's field read through it (the pin's TS2855,
 //!   PRF-002; a static field's read in a static member is the base's
-//!   property, `lower_super_static_read`, and its write INT-069's), a
+//!   property, `lower_super_static_read`), a
 //!   method read as a value (D-433, owner EXT-001), another method no class of
 //!   the chain declares (CD-021, INT-070); and refused where a rule of
 //!   `class_rules` rejects it, its error covering the refusal: `super` of
@@ -445,8 +450,25 @@ impl<'l> Lowerer<'l, '_> {
                     ty,
                 ))
             }
-            Some((owner, ClassMemberKind::StaticMethod(name, sig))) if in_class => {
-                let mangled = self.static_method_function(owner, name);
+            // Run on the class the static member runs on (`this`): its
+            // copy of the base's method where it has one
+            // (`static_copies`).
+            Some((_, ClassMemberKind::StaticMethod(_, sig))) if in_class => {
+                let member = match (member, self.running_class()) {
+                    (Some(member), Some(running)) => member.reached_through(running),
+                    // A defence: a static's `super` is in a static member,
+                    // of a class.
+                    (Some(member), None) => member,
+                    (None, _) => return Err(self.refuse_kind(node)),
+                };
+                // (In a held static method, a method that reads `this` runs
+                // on a class it is no one of, `static_copies`.)
+                if self.is_copy(member, super::static_copies::Half::Method)
+                    && let Some(stop) = self.refuse_held_super(callee)
+                {
+                    return Err(stop);
+                }
+                let mangled = self.static_function(member, super::static_copies::Half::Method);
                 self.lower_static_call(node, mangled, sig)
             }
             // A static method a write names, held in a static field (or a
@@ -568,7 +590,7 @@ impl<'l> Lowerer<'l, '_> {
             .as_ref()
             .is_some_and(|context| context.in_static);
         if !in_static
-            || crate::ast::is_assignment_target(ast, node)
+            || (crate::ast::is_assignment_target(ast, node) && !is_read_target(ast, node))
             || self.is_in_object_literal_method(node)
             || self.current_base().is_none()
         {
@@ -581,6 +603,37 @@ impl<'l> Lowerer<'l, '_> {
         else {
             return Ok(None);
         };
+        // A static accessor's property: its getter's call, run on the
+        // class the static member runs on (`this`), that class's copy of
+        // it where it has one (`static_copies`). One of no getter reads
+        // `undefined` in JavaScript, where TypeScript types the setter's
+        // value (row `setter-only-read`, O-120, PRF-008).
+        if let ClassMemberKind::StaticAccessor(property, accessor) = member.kind {
+            let Some(ty) = accessor.getter.clone() else {
+                let construct = format!(
+                    "the static accessor `{}.{property}` of no getter, read",
+                    member.owner.name
+                );
+                return Err(self.refuse(node, &construct));
+            };
+            // A defence: `in_static` holds, so a class runs it.
+            let Some(running) = self.running_class() else {
+                return Ok(None);
+            };
+            let member = member.reached_through(running);
+            if self.is_copy(member, super::static_copies::Half::Getter)
+                && let Some(stop) = self.refuse_held_super(node)
+            {
+                return Err(stop);
+            }
+            let mangled = self.static_function(member, super::static_copies::Half::Getter);
+            let kind = TypedExprKind::Call {
+                mangled,
+                args: Vec::new(),
+                type_predicate: None,
+            };
+            return Ok(Some((kind, ty)));
+        }
         let ClassMemberKind::StaticField(name, sig) = member.kind else {
             return Ok(None);
         };
@@ -634,6 +687,29 @@ impl<'l> Lowerer<'l, '_> {
             _ => format!("the member `{text}` of a base read through `super`"),
         };
         self.refuse(node, &construct)
+    }
+}
+
+/// Whether the write target `node` is read too, before its write: out of
+/// its parentheses, the left operand of a compound or a logical
+/// assignment (`super.s += 1`, `super.s ??= 1`), or the operand of `++` or
+/// `--`.
+fn is_read_target(ast: &crate::ast::Ast, node: Node) -> bool {
+    let mut target = node;
+    while target.parent(ast).kind(ast) == SyntaxKind::ParenthesizedExpression {
+        target = target.parent(ast);
+    }
+    let parent = target.parent(ast);
+    match parent.kind(ast) {
+        SyntaxKind::BinaryExpression => {
+            parent.left(ast) == target
+                && crate::ast::is_compound_assignment(parent.operator_token(ast).kind(ast))
+        }
+        SyntaxKind::PrefixUnaryExpression | SyntaxKind::PostfixUnaryExpression => matches!(
+            parent.operator(ast),
+            SyntaxKind::PlusPlusToken | SyntaxKind::MinusMinusToken
+        ),
+        _ => false,
     }
 }
 
