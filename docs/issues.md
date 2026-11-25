@@ -5518,7 +5518,7 @@ INT-030.
 - Proposed fix (a runtime change): let `JSON.stringify`'s walk of a
   class's instance skip the accessors' names, as its key enumeration
   does.
-- Upstream issue: to file. Records: row `json-stringify-class-getter`
+- Upstream issue: SUB-2483 (filed 2026-11-25, the Submilli team's `interpreter` project). Records: row `json-stringify-class-getter`
   (§12); the parity script waits for the issue's id (D-219).
 
 ## I-318 — Upstream note: a `private` field is hidden from `in` and `JSON.stringify`
@@ -5542,7 +5542,7 @@ INT-030.
   `private` field as an own property, as the key enumeration does;
   `Visibility` stays the compiler's check (a `#private` name, which
   JavaScript does hide, is INT-065's).
-- Upstream issue: to file. Records: row `private-field-visibility`
+- Upstream issue: SUB-2484 (filed 2026-11-25, the Submilli team's `interpreter` project). Records: row `private-field-visibility`
   (§12); the parity script waits for the issue's id (D-219).
 
 ## I-320 — `typeof` of an optional chain's method read by a literal key: an internal failure
@@ -5637,7 +5637,7 @@ INT-030.
   `this` is bound, and throw JavaScript's `ReferenceError` at a second
   `super()`, at a use of `this` before the first, and at a return with
   none.
-- Upstream issue: to file. Records: row `derived-constructor-this`
+- Upstream issue: SUB-2485 (filed 2026-11-25, the Submilli team's `interpreter` project). Records: row `derived-constructor-this`
   (§12); the parity script waits for the issue's id (D-219).
 
 ## I-325 — Upstream note: a class's base declared after it is read as initialized
@@ -5657,7 +5657,7 @@ INT-030.
 - Proposed fix (a runtime change): read a class's base where its
   declaration point is, through the guard of a use before the base's
   declaration (`codegen/init_guard.rs`).
-- Upstream issue: to file. Records: row `class-base-before-declaration`
+- Upstream issue: SUB-2486 (filed 2026-11-25, the Submilli team's `interpreter` project). Records: row `class-base-before-declaration`
   (§12); the parity script waits for the issue's id (D-219).
 
 ## I-326 — Upstream note: an `Error` subclass's own `message` field is not enumerable
@@ -5677,7 +5677,7 @@ INT-030.
 - Proposed fix (a runtime change): make a class field that redeclares
   an `Error`'s `message` or `name` an own enumerable property, as
   JavaScript's field definition does.
-- Upstream issue: to file. Records: row `error-subclass-message-field`
+- Upstream issue: SUB-2487 (filed 2026-11-25, the Submilli team's `interpreter` project). Records: row `error-subclass-message-field`
   (§12); the parity script waits for the issue's id (D-219).
 
 ## I-327 — Upstream note: an override with more parameters stops the compile
@@ -5701,7 +5701,7 @@ INT-030.
   parameters, and fill an override's extra parameters with their
   defaults (`undefined` of an optional one) where it is called through
   the slot; a rest override packs the slot's arguments.
-- Upstream issue: to file. Records: row `override-extra-parameters`
+- Upstream issue: SUB-2488 (filed 2026-11-25, the Submilli team's `interpreter` project). Records: row `override-extra-parameters`
   (§12); the parity script waits for the issue's id (D-219). The rest
   form may also be row `rest-and-overrides`' (O-35, PRF-004), which
   decides whether an override may replace parameters with a rest.
@@ -5728,7 +5728,7 @@ INT-030.
   run on every path in the rule that a derived constructor calls
   `super(...)`, and its incrementor where the loop's body runs once (or
   leave the rule to JavaScript's run-time `ReferenceError` there).
-- Upstream issue: to file. Records: row `super-in-for-head` (§12); the
+- Upstream issue: SUB-2489 (filed 2026-11-25, the Submilli team's `interpreter` project). Records: row `super-in-for-head` (§12); the
   parity script (the program above, `// result: 0` of a self-check)
   waits for the issue's id (D-219).
 
@@ -5825,7 +5825,7 @@ INT-030.
 - Proposed fix (a runtime change): name the constructor's export apart from
   any method's (a name no method can have), or a method's apart from the
   constructor's.
-- Upstream issue: to file. Records: row `constructor-method-export` (§12);
+- Upstream issue: SUB-2490 (filed 2026-11-25, the Submilli team's `interpreter` project). Records: row `constructor-method-export` (§12);
   the parity script waits for the issue's id (D-219): the program above,
   `// console: 1 2`, its entry the failure above at `codegen`.
 
@@ -5848,7 +5848,7 @@ INT-030.
   the prototype's member, not an own property, in `Object.keys`, a spread,
   `for…in`, `Object.hasOwn` and `JSON.stringify` (or call the method
   through the vtable and leave the field absent).
-- Upstream issue: to file. Records: row `optional-method-own-key` (§12);
+- Upstream issue: SUB-2491 (filed 2026-11-25, the Submilli team's `interpreter` project). Records: row `optional-method-own-key` (§12);
   the parity script waits for the issue's id (D-219): the program above,
   `// console: v 2 true`, its entry the console above at `result`.
 
