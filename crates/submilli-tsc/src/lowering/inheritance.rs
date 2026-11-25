@@ -20,14 +20,15 @@
 //!   of the script's classes that declares none, `Object.prototype`'s
 //!   `"[object Object]"` (D-428). Any other `super` is refused with its
 //!   owner: a base's accessor read or written through it (CD-021,
-//!   INT-068), an instance's field read through it (the pin's TS2855,
+//!   INT-070), an instance's field read through it (the pin's TS2855,
 //!   PRF-002; a static field's read in a static member is the base's
 //!   property, `lower_super_static_read`, and its write INT-069's), a
 //!   method read as a value (CD-020, INT-054), another method no class of
-//!   the chain declares (CD-021, INT-068), `super` of an object literal's
-//!   method (row `super-object-literal`, INT-068), and the value of
-//!   `super(…)` (JavaScript's instance, the checker's `void`: row
-//!   `super-call-value`, INT-068).
+//!   the chain declares (CD-021, INT-070); and refused where a rule of
+//!   `class_rules` rejects it, its error covering the refusal: `super` of
+//!   an object literal's method (row `super-object-literal`, O-154) and
+//!   the value of `super(…)` (JavaScript's instance, the checker's `void`:
+//!   row `super-call-value`, O-152).
 //! - **What a subclass redeclares.** A field of the kind of the base's
 //!   member of its name is the subclass's field, of no guard: a field
 //!   whose type narrows the one its ancestors declare has no
@@ -36,17 +37,21 @@
 //!   method over a base's bodyless optional method is upstream's own form
 //!   (D-428). A getter alone over a base's pair has a setter that throws,
 //!   as JavaScript's write of the property does (`classes`, D-428). Any
-//!   other member of another kind, and a setter alone over a base's pair,
-//!   is refused (D-422): those TypeScript accepts wait for CD-022
-//!   (INT-068), the others are the pin's errors (TS2425, TS2610, TS2611,
-//!   TS2416, under a suppression directive: PRF-002).
+//!   other member of another kind is refused (D-422): those TypeScript
+//!   accepts wait for CD-022 (INT-070), the others are the pin's errors
+//!   (TS2425, TS2610, TS2611, TS2416, under a suppression directive:
+//!   PRF-002). A setter alone over a base's getter is refused too: over a
+//!   pair the rule of row `accessor-half-redefinition` rejects it (O-156,
+//!   `class_rules`), its error covering the refusal; over a getter alone
+//!   row `setter-over-getter` (`Proposed`, PRF-008). An abstract setter
+//!   defines nothing and hides no getter.
 //! - **`abstract`.** An abstract method is a method whose body throws
 //!   JavaScript's `TypeError`, an abstract accessor an accessor of
 //!   throwing bodies: no instance reaches one, since what would (an
 //!   abstract class constructed, a class that leaves one unimplemented,
 //!   under a suppression directive) is refused (PRF-002, D-427), as is an
 //!   abstract property, which JavaScript's class does not define (CD-023,
-//!   INT-068).
+//!   INT-070).
 //!
 //! What a subclass inherits otherwise needs nothing of its own: a field, a
 //! method and an accessor of a base are read, written and called through
@@ -183,7 +188,8 @@ impl<'l> Lowerer<'l, '_> {
         let Some(entry) = entry else {
             // A value of the global scope that the prelude declares as an
             // interface and its constructor (`RegExp`, `Uint8Array`), no
-            // class (CD-025, INT-068).
+            // class (CD-025, rejected for now, D-430: owner EXT-001, with
+            // the operator's repair).
             if expression.kind(ast) == SyntaxKind::Identifier
                 && symbol.is_some()
                 && self.declared_value(symbol).is_some()
@@ -191,7 +197,12 @@ impl<'l> Lowerer<'l, '_> {
                 let construct = format!(
                     "the base `{text}` of the class `{class}`, which the global scope declares as no class"
                 );
-                return Err(self.refuse(base, &construct));
+                let note = format!(
+                    "Submilli does not take a class that extends a built-in the global scope \
+                     declares as no class (the operator's decision on CD-025, owner EXT-001): \
+                     hold a `{text}` in a field and forward the methods the class needs to it"
+                );
+                return Err(self.refuse_with_note(base, &construct, note));
             }
             let construct =
                 format!("the base `{text}` of the class `{class}`, which names no class");
@@ -344,33 +355,17 @@ impl<'l> Lowerer<'l, '_> {
             return Err(self.refuse(node, "`super(…)` outside a derived class's constructor"));
         };
         // Its value, which JavaScript's is the instance (the checker's
-        // `void`), is used: row `super-call-value` (INT-068); in a
-        // parameter's default, the pin's TS2336 (PRF-002).
-        // Discarded where it is a statement, a `for` loop's initializer or
-        // incrementor (I-329), a comma's left operand, or the right
-        // operand of a comma that is discarded in turn.
-        let mut at = node;
-        let discarded = loop {
-            let parent = at.parent(ast);
-            match parent.kind(ast) {
-                SyntaxKind::ParenthesizedExpression => at = parent,
-                SyntaxKind::ExpressionStatement => break true,
-                SyntaxKind::ForStatement => {
-                    break parent.initializer(ast) == at || parent.incrementor(ast) == at;
-                }
-                SyntaxKind::BinaryExpression
-                    if parent.operator_token(ast).kind(ast) == SyntaxKind::CommaToken =>
-                {
-                    if parent.left(ast) == at {
-                        break true;
-                    }
-                    at = parent;
-                }
-                _ => break false,
-            }
-        };
-        if !discarded {
-            return Err(self.refuse(node, "the value of `super(…)`"));
+        // `void`), is used: the rule of row `super-call-value` (O-152,
+        // `class_rules`) rejects it, and its error covers this refusal (in
+        // a parameter's default, the pin's TS2336 too). It is discarded
+        // where it is a statement, a `for` loop's initializer or
+        // incrementor (I-329), `void`'s operand, a comma's left operand,
+        // or the right operand of a comma that is discarded in turn.
+        if crate::class_rules::is_super_call_value_used(ast, node) {
+            // A `return`'s value is the pin's TS2409 at the statement, which
+            // covers it there.
+            let at = crate::class_rules::returning_statement(ast, node).unwrap_or(node);
+            return Err(self.refuse(at, "the value of `super(…)`"));
         }
         let TypeKind::Class { constructor, .. } = &base.kind else {
             return Err(self.refuse_kind(node));
@@ -484,7 +479,7 @@ impl<'l> Lowerer<'l, '_> {
             // Another method every object has, which no class of the
             // chain declares, or `toString` through a base of the global
             // scope (`Error.prototype.toString`): no form of the contract
-            // calls the prototype's own through `super` (CD-021, INT-068).
+            // calls the prototype's own through `super` (CD-021, INT-070).
             None if in_class && symbol.is_some() => {
                 let text = self.source_text(callee);
                 let construct =
@@ -606,7 +601,7 @@ impl<'l> Lowerer<'l, '_> {
     /// The refusal of the member `node` (`super.x`, `super["x"]`) read
     /// through `super` and not called as a method: a method read as a
     /// value (CD-020, INT-054), a base's property (no form of the contract
-    /// reads a base's accessor through `super`, CD-021, INT-068; a field
+    /// reads a base's accessor through `super`, CD-021, INT-070; a field
     /// is the pin's TS2855, PRF-002), or a `super` outside a derived
     /// class's member (the pin's TS2335, TS2660), which the checker's
     /// error covers.
@@ -619,7 +614,8 @@ impl<'l> Lowerer<'l, '_> {
         let member = symbol.and_then(|symbol| self.class_member(symbol));
         let construct = match member.map(|member| member.kind) {
             // An object literal's method reads its prototype's (row
-            // `super-object-literal`, INT-068), in a class's member too.
+            // `super-object-literal`, whose rule rejects it, O-154,
+            // `class_rules`), in a class's member too.
             _ if self.is_in_object_literal_method(node) => {
                 "`super` in an object literal's method".to_string()
             }
@@ -711,7 +707,8 @@ impl Lowerer<'_, '_> {
     /// The refusal of `node`, an access or a call, where the chain of
     /// receivers it reads ends at the `super` of an object literal's
     /// method (`super.toString().length`): "`super` in an object literal's
-    /// method" (row `super-object-literal`, INT-068). `None` otherwise.
+    /// method" (row `super-object-literal`, whose rule's error, O-154,
+    /// `class_rules`, covers it). `None` otherwise.
     pub(super) fn refuse_object_literal_super_root(&mut self, node: Node) -> Option<Stop> {
         let ast = self.ast;
         let mut root = node;
@@ -728,7 +725,7 @@ impl Lowerer<'_, '_> {
         // At the access through `super`, as its read's refusal is.
         let access = root.parent(ast);
         (root.kind(ast) == SyntaxKind::SuperKeyword
-            && is_super_access(ast, access)
+            && crate::class_rules::is_super_access(ast, access)
             && self.is_in_object_literal_method(root))
         .then(|| self.refuse(access, "`super` in an object literal's method"))
     }
@@ -746,14 +743,6 @@ impl Lowerer<'_, '_> {
             )
             && container.parent(ast).kind(ast) == SyntaxKind::ObjectLiteralExpression
     }
-}
-
-/// Whether `node`, a property or an element access, reads through `super`.
-pub(super) fn is_super_access(ast: &crate::ast::Ast, node: Node) -> bool {
-    matches!(
-        node.kind(ast),
-        SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
-    ) && node.expression(ast).kind(ast) == SyntaxKind::SuperKeyword
 }
 
 /// What a class's member is, by the slot the contract's class layout gives
@@ -805,7 +794,11 @@ impl<'l> Lowerer<'l, '_> {
     /// property of the subclass has no getter (a read is `undefined`),
     /// where the contract's layout keeps the base's getter (its vtable's
     /// slot), and no form of the contract reads `undefined` at the
-    /// property's type (CD-022, INT-068).
+    /// property's type. Over a base's pair the rule of row
+    /// `accessor-half-redefinition` rejects it (O-156, `class_rules`), and
+    /// its error covers this refusal; over a getter alone, or over an
+    /// abstract pair (which defines no getter), it waits for row
+    /// `setter-over-getter` (`Proposed`, owner PRF-008).
     fn refuse_half_accessor(
         &mut self,
         class: &str,
@@ -825,6 +818,11 @@ impl<'l> Lowerer<'l, '_> {
             }
             (getter, setter)
         };
+        // An abstract setter defines nothing in JavaScript: the base's
+        // getter stays the property's, as the contract's layout keeps it.
+        if at.modifier_flags(ast).intersects(ModifierFlags::ABSTRACT) {
+            return Ok(());
+        }
         let declaration = at.parent(ast);
         let own = halves(&mut declaration.members(ast).iter().filter_map(|member| {
             let kind = member.kind(ast);
@@ -865,7 +863,7 @@ impl<'l> Lowerer<'l, '_> {
     /// and either kind over an abstract property or accessor; the
     /// contract's class layout gives a name one kind of slot along the
     /// chain (upstream's front end rejects the redeclaration), so its form
-    /// waits for CD-022 (INT-068); those the pin rejects (TS2425, TS2610,
+    /// waits for CD-022 (INT-070); those the pin rejects (TS2425, TS2610,
     /// TS2611, TS2416) are PRF-002's. A method over a base's bodyless
     /// optional method is upstream's own form, not refused.
     pub(super) fn refuse_redeclared_kinds(

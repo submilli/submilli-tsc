@@ -19,7 +19,7 @@
 //! writes, as `keyed`'s chain of a key that names a member writes
 //! (`write_by_key_name`). A method among the names is a method read as a
 //! value (CD-020, INT-054) or written (an own property over the
-//! prototype's method, CD-022, INT-068), refused by the member's route.
+//! prototype's method, CD-022, INT-070), refused by the member's route.
 
 use submilli_front_end::typed_ast::{TypedExprKind, TypedStmtKind};
 use submilli_front_end::{ExprId, Ident, Span, StmtId, Type};

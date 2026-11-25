@@ -60,10 +60,12 @@
 //! private name (INT-065: no form of the contract hides a member from the
 //! object's keys), a generic method (INT-064), the overloads of a method
 //! or of the constructor (row `overloads`, EXT-001), an index signature
-//! (CD-024, INT-068), a computed name of no one literal's name (a unique
-//! symbol's, row `symbols`, EXT-001; a name the checker does not bind,
-//! INT-068) or one the pin names otherwise than JavaScript (`[-0]`, row
-//! `computed-name-key`, INT-068), an abstract property (CD-023, INT-068);
+//! (CD-024, rejected for now, D-430: EXT-001, with the operator's repair),
+//! a computed name of no one literal's name (a unique symbol's, row
+//! `symbols`, EXT-001; a name the checker does not bind, EXT-001 with
+//! CD-024) or one the pin names otherwise than JavaScript (`[-0]`, row
+//! `computed-name-key`, whose rule rejects it, O-155, `class_rules`), an
+//! abstract property (CD-023, INT-070);
 //! a static accessor's property of no getter read (row `setter-only-read`,
 //! O-120, PRF-008); a static field of no initializer (row
 //! `static-field-init`, O-08, PRF-008); what the pin rejects, under a
@@ -342,9 +344,12 @@ impl Lowerer<'_, '_> {
             // A static block runs where the class is declared
             // (`lower_class_statement`); the entry holds nothing of it.
             SyntaxKind::ClassStaticBlockDeclaration => return Ok(()),
+            // CD-024, rejected for now (D-430): owner EXT-001, with the
+            // operator's repair.
             SyntaxKind::IndexSignature => {
                 let construct = format!("an index signature of the class `{class}`");
-                return Err(self.refuse(member, &construct));
+                let note = self.index_signature_note(member);
+                return Err(self.refuse_with_note(member, &construct, note));
             }
             SyntaxKind::PropertyDeclaration
             | SyntaxKind::MethodDeclaration
@@ -435,7 +440,7 @@ impl Lowerer<'_, '_> {
             // An abstract property, which JavaScript's class does not
             // define (absent from the instance until a subclass defines
             // it, and then in the subclass's order of keys), where the
-            // contract's class gives it the base's field (CD-023, INT-068).
+            // contract's class gives it the base's field (CD-023, INT-070).
             SyntaxKind::PropertyDeclaration if flags.intersects(ModifierFlags::ABSTRACT) => {
                 let construct = format!("the abstract property `{name}` of the class `{class}`");
                 return Err(self.refuse(member, &construct));
@@ -599,6 +604,26 @@ impl Lowerer<'_, '_> {
         self.declared_member_name(member)
     }
 
+    /// The repair of the class's index signature `signature` (CD-024,
+    /// rejected for now, D-430): a field of a `Map` of its key and value
+    /// types, as written.
+    fn index_signature_note(&self, signature: Node) -> String {
+        let ast = self.ast;
+        let written = |node: Node| present(node).map(|node| self.source_text(node));
+        let key = signature
+            .parameters(ast)
+            .iter()
+            .next()
+            .and_then(|parameter| written(parameter.type_(ast)))
+            .unwrap_or_else(|| "string".to_string());
+        let value = written(signature.type_(ast)).unwrap_or_else(|| "unknown".to_string());
+        format!(
+            "Submilli does not take a class's index signature (the operator's decision on \
+             CD-024, owner EXT-001): hold the entries in a field, \
+             `entries = new Map<{key}, {value}>()`, read and written with `get` and `set`"
+        )
+    }
+
     /// The name the checker gives the member `member` of a computed name
     /// of no literal that is an entity name of one string or number
     /// literal's type (`[k]` of a `const k = "z"`, `[o.k]`: the checker's
@@ -606,9 +631,10 @@ impl Lowerer<'_, '_> {
     /// that value; `[f()]` is none);
     /// `None` for any other (a unique symbol's, `[Symbol.iterator]`, row
     /// `symbols`, EXT-001; a name the checker does not bind, of a type of
-    /// no one literal, INT-068 with CD-024), and for a signed number the
-    /// pin names otherwise than JavaScript (`[-0]`, `[+1]`, INT-068, row
-    /// `computed-name-key`). JavaScript evaluates such a name where the
+    /// no one literal, EXT-001 with the rejected CD-024), and for a signed
+    /// number the pin names otherwise than JavaScript (`[-0]`, `[+1]`,
+    /// which the rule of row `computed-name-key` rejects, O-155,
+    /// `class_rules`). JavaScript evaluates such a name where the
     /// class is defined (`lower_class_statement`).
     fn late_bound_member_name(&mut self, member: Node) -> Option<String> {
         let ast = self.ast;
@@ -2235,8 +2261,11 @@ impl<'l> Lowerer<'l, '_> {
             // no `this` (nor `super`, whose call passes it): the value's
             // call runs it with no receiver (`this` is `undefined`), where
             // the tree's function reads the class it names (`receivers`'
-            // `static_this_class`). One that does is refused (row
-            // `static-method-value-this`, INT-068).
+            // `static_this_class`). One that does is refused, which the
+            // rule of row `static-method-value-this` rejects (O-157,
+            // `class_rules`), its error covering the refusal; but a call
+            // through a cast of it (`(C.m as F)()`), whose JavaScript
+            // receiver is the class, I-340's (INT-069).
             ClassMemberKind::StaticMethod(method, _) => {
                 let symbol = self.expression_facts(node).and_then(|facts| facts.symbol);
                 if let Some(symbol) = symbol
@@ -2294,11 +2323,10 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// What of its own the static method `symbol` (its declaration of a
-    /// body) reads that its call passes, `this` or `super` (in an arrow
-    /// function too, not in a function or a class within), as the words a
-    /// refusal names it by: "reads `this`" where it reads `this`, "calls
-    /// through `super`" where it reads `super` alone; `None` for neither.
-    /// One walk of its parameters and body.
+    /// body) reads that its call passes (`class_rules::reads_this_of_its_own`),
+    /// as the words a refusal names it by: "reads `this`" where it reads
+    /// `this`, "calls through `super`" where it calls through `super`
+    /// alone; `None` for neither. One walk of its parameters and body.
     fn static_method_reads_this(
         &mut self,
         symbol: crate::prelude::SymbolId,
@@ -2320,42 +2348,9 @@ impl<'l> Lowerer<'l, '_> {
         if let Some(&reads) = self.static_methods_reading_this.get(&declaration) {
             return reads;
         }
-        let reads = self.reads_this_of_its_own(declaration);
+        let reads = crate::class_rules::reads_this_of_its_own(self.checker, ast, declaration)
+            .map(crate::class_rules::ThisRead::phrase);
         self.static_methods_reading_this.insert(declaration, reads);
-        reads
-    }
-
-    /// What the function-like `declaration` reads of its own, `this` or
-    /// `super` ([`Self::static_method_reads_this`]).
-    fn reads_this_of_its_own(&self, declaration: Node) -> Option<&'static str> {
-        let ast = self.ast;
-        // (Its parameters' defaults too.)
-        let mut pending = Vec::new();
-        declaration.for_each_child(ast, |child| {
-            pending.push(child);
-            false
-        });
-        let mut reads = None;
-        while let Some(node) = pending.pop() {
-            match node.kind(ast) {
-                SyntaxKind::ThisKeyword => return Some("reads `this`"),
-                SyntaxKind::SuperKeyword => reads = Some("calls through `super`"),
-                // A function or a class within has a `this` of its own.
-                SyntaxKind::FunctionDeclaration
-                | SyntaxKind::FunctionExpression
-                | SyntaxKind::ClassDeclaration
-                | SyntaxKind::ClassExpression
-                | SyntaxKind::MethodDeclaration
-                | SyntaxKind::GetAccessor
-                | SyntaxKind::SetAccessor
-                | SyntaxKind::Constructor => continue,
-                _ => {}
-            }
-            node.for_each_child(ast, |child| {
-                pending.push(child);
-                false
-            });
-        }
         reads
     }
 
@@ -2363,7 +2358,7 @@ impl<'l> Lowerer<'l, '_> {
     /// (`c.m`, `c["m"]`), which the class's prototype holds whatever its
     /// type says: one of a body (an optional method's of the script, `m?()
     /// { … }`, whose type has `undefined`), as no write replaces a method
-    /// (`c.m = f` is refused, CD-022, INT-068); or a static method of a
+    /// (`c.m = f` is refused, CD-022, INT-070); or a static method of a
     /// script's class through its class. Not off a value of another type
     /// that names the method's declaration (`Partial<C>`'s `m`, which may
     /// be absent), nor a caller's optional method.
@@ -3181,7 +3176,7 @@ impl Lowerer<'_, '_> {
     /// `receiver_ty`, an instance of a class of the script, where the class
     /// declares no property `name` to write: a member it does not declare
     /// (`c.toString = f`, which gives the object an own property in
-    /// JavaScript: CD-022, INT-068, as I-319), or a property of a getter alone
+    /// JavaScript: CD-022, INT-070, as I-319), or a property of a getter alone
     /// (the pin's TS2540, under a suppression directive: JavaScript throws
     /// a `TypeError`).
     pub(super) fn refuse_undeclared_class_write(
@@ -3197,7 +3192,7 @@ impl Lowerer<'_, '_> {
             // A method of the instance of a class of the global scope
             // written (`e.toString = f` of an `Error`, I-319), which gives
             // the instance an own property over the prototype's method in
-            // JavaScript (CD-022, INT-068).
+            // JavaScript (CD-022, INT-070).
             let method = self
                 .expression_facts(node)
                 .and_then(|facts| facts.symbol)
@@ -3353,7 +3348,7 @@ impl Lowerer<'_, '_> {
     /// Refuses the write `node` of the member `symbol` where it is a
     /// method of a class, of an instance or static (`c.m = f`, `C.sm =
     /// f`), which gives the object an own property in JavaScript: an
-    /// instance's is CD-022's (INT-068); a static one is held in a static
+    /// instance's is CD-022's (INT-070); a static one is held in a static
     /// field where a write names it (`static_shadows`), so a defence.
     pub(super) fn refuse_class_method_write(
         &mut self,

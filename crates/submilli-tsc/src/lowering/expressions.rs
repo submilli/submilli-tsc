@@ -370,6 +370,12 @@ impl Lowerer<'_, '_> {
                 }
                 // As the walk refuses it (row `nested-classes`).
                 SyntaxKind::ClassExpression => Some("a class expression".to_string()),
+                // As the walk refuses it, for its facts: an error at it (the
+                // pin's TS17013, row `new-target-function`'s) covers it.
+                SyntaxKind::MetaProperty if next.keyword_token(ast) == SyntaxKind::NewKeyword => {
+                    self.report_once(next, |lowerer| lowerer.refuse(next, "`new.target`"))?;
+                    None
+                }
                 kind => Some(super::kind_phrase(kind)),
             };
             if let Some(construct) = refusal {
@@ -828,7 +834,7 @@ impl Lowerer<'_, '_> {
             SyntaxKind::NonNullExpression => self.lower_non_null(node)?,
             // A member read through `super` and not called (`inheritance`).
             SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
-                if super::inheritance::is_super_access(ast, node) =>
+                if crate::class_rules::is_super_access(ast, node) =>
             {
                 // (A base's static field read in a static member, the
                 // base's property, `inheritance`.)
@@ -843,14 +849,14 @@ impl Lowerer<'_, '_> {
             // instance's own property, the instance (`inheritance`); any
             // other refused as its member is.
             SyntaxKind::SuperKeyword
-                if super::inheritance::is_super_access(ast, node.parent(ast))
+                if crate::class_rules::is_super_access(ast, node.parent(ast))
                     && self.super_write_is_this(node.parent(ast))
                     && let Some(this) = self.super_as_this(node) =>
             {
                 this
             }
             SyntaxKind::SuperKeyword
-                if super::inheritance::is_super_access(ast, node.parent(ast)) =>
+                if crate::class_rules::is_super_access(ast, node.parent(ast)) =>
             {
                 return Err(self.refuse_super_member(node.parent(ast)));
             }
@@ -880,7 +886,8 @@ impl Lowerer<'_, '_> {
             // `new.target` (D-427): of a constructor, the class `new` names,
             // a subclass's where one inherits it (row `class-values`,
             // EXT-001); of a function, `undefined` where TypeScript types
-            // the function (row `new-target-function`, INT-068); anywhere
+            // the function (row `new-target-function`, whose rule rejects it,
+            // O-153, `class_rules`, its error covering this refusal); anywhere
             // else the pin's TS17013 (PRF-002). `import.meta` is refused for
             // its syntax.
             SyntaxKind::MetaProperty if node.keyword_token(ast) == SyntaxKind::NewKeyword => {
@@ -1440,7 +1447,7 @@ impl Lowerer<'_, '_> {
         // In parentheses or through `!` too (`super.m!()`), which keep
         // the call's `this` in JavaScript.
         let inner = super::classes::skip_parentheses_and_assertions(ast, callee);
-        if super::inheritance::is_super_access(ast, inner) {
+        if crate::class_rules::is_super_access(ast, inner) {
             return self.lower_super_method_call(node, inner);
         }
         // A method of a class by a key that is no string literal

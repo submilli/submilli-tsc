@@ -58,6 +58,7 @@ pub mod boundary;
 mod call_like;
 #[cfg(any(test, feature = "test-support"))]
 pub mod causes;
+mod class_rules;
 pub mod command_line;
 pub mod compile;
 mod compile_thread;

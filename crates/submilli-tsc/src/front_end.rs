@@ -206,9 +206,10 @@ pub fn check(
 
 /// The checks of a checked program beside TypeScript's (without a
 /// syntactic diagnostic): the STC0027 errors, the import checks
-/// (`modules`) and the Submilli rules of imports and scripts (`bindings`),
-/// in that order. The detectors of the run-time causes ask them too
-/// (`causes`, test-support).
+/// (`modules`), the Submilli rules of imports and scripts (`bindings`),
+/// of generic function values (`generic_conversions`) and of the class
+/// forms TypeScript types unsoundly (`class_rules`), in that order. The
+/// detectors of the run-time causes ask them too (`causes`, test-support).
 pub(crate) fn submilli_checks(
     program: &Program,
     pool: &mut CheckerPool<'_>,
@@ -236,6 +237,7 @@ pub(crate) fn submilli_checks(
         compile,
     )?);
     diagnostics.extend(crate::generic_conversions::check(program, pool, files)?);
+    diagnostics.extend(crate::class_rules::check(program, pool, files)?);
     Ok(diagnostics)
 }
 

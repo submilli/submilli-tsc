@@ -5019,6 +5019,12 @@ INT-030.
   at the base too; the lowering adds nothing of its order.
 - Owner: HRD-002 (budgets: work and memory end within a budget as a
   limit). Until then, a test of the lowering stays at depth 300 or less.
+- INT-068 (2026-11-25): the rule of row `static-method-value-this`
+  (`class_rules`) asks the checker for the type of a nested object
+  pattern's parent (`get_type_for_binding_element_parent`) at each
+  element named as one of the sources' static methods, a pass of the
+  same order (measured by INT-068's rust review: depth 300, 2.5 s and
+  4.3 GB against 1.7 s and 2.9 GB; HRD-002's with the rest).
 
 ## I-292 — A generic function as a default of an unannotated declaration's pattern is refused as a use at the pattern's implied type
 
@@ -5805,8 +5811,9 @@ INT-030.
   microsoft/TypeScript). Row `computed-name-key` (`Proposed`).
 - Ours: refused, "the computed name `[-0]` of a member of the class `C`"
   (INT-066, D-425).
-- Owner: INT-068 (builds the rejection if the operator approves row
-  `computed-name-key`; the refusal stays until then).
+- Owner: INT-068, done (D-431): the operator approved row
+  `computed-name-key` (O-155, D-430); the rule after the check rejects
+  `[-0]` and every `[+n]` of a class member (STC0037, `class_rules`).
 
 ## I-337 — Upstream note: a method named `constructor` duplicates the constructor's export
 
@@ -5868,3 +5875,118 @@ INT-030.
   microsoft/TypeScript).
 - Owner: PRF-001 (as I-295: it may propose JavaScript's early error as a
   rule, rule 4).
+
+## I-340 — A static method that reads `this`, called through a cast of it, is refused
+
+- Program (found by INT-068, 2026-11-25): `class C { static s = 2;
+  static m(): number { return this.s; } } function main(): number {
+  return (C.m as () => number)(); }` (and `(C.m satisfies () => number)()`).
+- TypeScript: accepts it. JavaScript: a cast and `satisfies` are erased
+  and the parentheses keep the reference, so the call runs `m` with `this`
+  the class: `2`.
+- Ours: refused, "the static method `C.m`, which reads `this`, read as a
+  value": the callee route reads a cast's operand as a value (the
+  method's function) and calls it with no receiver. The rule of row
+  `static-method-value-this` (O-157, INT-068) does not reject it, as no
+  value is read in JavaScript (D-431). An instance's method so called is
+  refused too ("the method `m` of the class `C` read as a value").
+- Owner: INT-069 (a static method's body for each class it runs on: the
+  call through a cast of the access is the call of `C.m` on the class it
+  names, `(D.m as F)()` on `D`); pick up with that row.
+
+## I-341 — A member of a value typed `this & { … }` is an internal failure
+
+- Program (found by INT-068, 2026-11-25, probing the review's union
+  form): `class P { v = 1; m(): number { return 2; } c(): number { const u:
+  this & { extra?: number } = this; return u.m(); } } function main():
+  number { return new P().c(); }`; also `"m" in u ? u.m() : 0` of a `u:
+  (this & { extra?: number }) | { w: string }`.
+- TypeScript: accepts it. JavaScript: `2`.
+- Ours (at the base `b793765ad` too): "internal compiler failure … the
+  typed AST is invalid: a cast that is no view through a bound". The value
+  is lowered as the class's instance refined by the object type
+  (`Refined { original: ClassRef P, ty: { extra? } }`, the class's `this`
+  read as the class), and the member's receiver is viewed again through
+  a part of the intersection, a refinement of that refinement the
+  validator takes as no view of a generic value nor of an intersection's
+  part.
+- Owner: INT-064 (generic classes: a class's own type parameter `this`
+  in an intersection, its members read through the class); pick up with
+  that row. Until then the program publishes nothing (one internal
+  diagnostic, the process alive).
+
+## I-342 — O-157 does not see a static method read by a destructuring assignment
+
+- Program (found by INT-068's behavior review, round 1, 2026-11-25):
+  `class C { static s = 1; static m(): number { return this.s; } } let f:
+  () => number; ({ m: f } = C); f();`.
+- TypeScript: accepts it. JavaScript: `TypeError` (`this` is `undefined`
+  in the call of `f`).
+- Ours: the class read as a value is refused ("the class `C` read as a
+  value", row `class-values`, EXT-001), so nothing is published; the rule
+  of row `static-method-value-this` (O-157, `class_rules`) takes an
+  access and an object binding pattern's element (`const { m } = C`),
+  not an assignment pattern's property, whose source the checker types
+  through the assignment (no recorded fact of the property).
+- Also a binding pattern's computed key of no literal (`const k = "m";
+  const { [k]: f } = C;`, found by the rust review, round 3): the rule
+  takes a name or a computed literal key only, not the name a key's
+  literal type gives (the class read as a value is refused here too).
+- Owner: EXT-001 (row `class-values`): before a class's object lowers as
+  a value, O-157 must reach a destructuring assignment's read of a static
+  method that reads `this` (a property of an object literal assignment
+  target whose source type holds the method), and a pattern's computed
+  key by its literal type.
+
+## I-343 — A refusal beside an STC0037 error says it outlives the repair
+
+- Programs (found by INT-068's behavior review, round 2, 2026-11-25):
+  `const o = { k() { return super.toString(); } }; console.log(o.k());`
+  (an object literal's method of no return annotation, its result typed
+  `any` through `super`, O-154's form): STC0037 at `super.toString`, then
+  STC0025 "a `PropertyAccessExpression`" at `o.k` (and "the member
+  `o.k().length` of an object type" for `o.k().length`); and a static
+  setter alone over a base's static pair (O-156) read as `S.g` later:
+  STC0037 at the setter, then STC0025 "the static accessor `S.g` of no
+  getter, read" (row `setter-only-read`).
+- TypeScript: accepts both. Ours: the extra refusals' help reads "even
+  once the program's errors are fixed, it cannot be compiled to run …",
+  which is false here: the rule's repair (a class, or the getter) removes
+  their cause (the `any`, the missing getter).
+- Owner: PRF-002 for the first (the `any` ban, O-04, rejects the
+  method's implied `any` and takes these uses as its own), PRF-008 for
+  the second (row `setter-only-read`, O-120, whose rule replaces the
+  refusal); pick up with those rows.
+
+## I-344 — A static method that writes through `super`, read as a value
+
+- Program (found by INT-068's behavior review, round 2, 2026-11-25):
+  `class A { static f = 1; } class C extends A { static m(): number {
+  super.f = 2; return 0; } } const g = C.m; g();`.
+- TypeScript: accepts it. JavaScript: `TypeError: Cannot assign to read
+  only property 'f' of undefined` (the write's receiver is `this`).
+- Ours: the write through `super` in a static member is refused by the
+  lowering (INT-069), so nothing is published; the rule of row
+  `static-method-value-this` (O-157) counts a call through `super` and an
+  accessor's read or write through it, not a field's write (D-431).
+- Owner: INT-069: when it lowers `super.s = v` in a static member, the
+  method read as a value must stay rejected (extend O-157's reading in
+  `class_rules::passes_this_through_super` to a write, which passes
+  `this` as the receiver, and record it on the row).
+
+## I-345 — O-156 does not see a getter that an interface merged with the class declares
+
+- Program (found by INT-068's rust review, round 7, 2026-11-25): `class B
+  { v = 1; get x(): number { return this.v; } set x(n: number) { this.v =
+  n; } } class D extends B { set x(n: number) { this.v = n * 10; } }
+  interface D { get x(): number; }`, then `const b: B = new D(); b.x`.
+- TypeScript: accepts it. JavaScript: `undefined` (the class defines the
+  setter alone; the interface defines nothing).
+- Ours: the class's merged declarations are refused ("the merged
+  declarations of `D`", INT-025), so nothing is published; the rule of row
+  `accessor-half-redefinition` (O-156, `class_rules`) reads the merged
+  symbol's flags, which the interface's getter fills.
+- Owner: INT-025 (interface merging): when it lowers a class merged with
+  an interface, O-156 must read the class's own accessor declarations,
+  as the lowering's `refuse_half_accessor` does.
+

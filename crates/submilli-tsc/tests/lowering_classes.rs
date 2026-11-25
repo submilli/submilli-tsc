@@ -337,12 +337,13 @@ fn a_static_field_is_written_as_its_global_and_a_this_type_is_the_class() {
 
 /// What this part does not lower, each a program, the text its refusal is
 /// at and the construct it names, by owner.
-const REFUSED: [(&str, &str, &str); 42] = [
-    // INT-068, the operator's decisions (D-427): an abstract property
-    // (CD-023), the value of `super(…)` (row `super-call-value`), a base the
-    // prelude declares as an interface (CD-025), `super` of an object
-    // literal's method (row `super-object-literal`), an own property over
-    // the prototype's member (CD-022), `super`'s accessor (CD-021).
+const REFUSED: [(&str, &str, &str); 37] = [
+    // The operator's decisions (D-430): an abstract property (CD-023), an
+    // own property over the prototype's member (CD-022) and `super`'s
+    // accessor (CD-021), INT-070's after the re-pin that brings their
+    // forms; a base the prelude declares as an interface (CD-025) and a
+    // class's index signature (CD-024), rejected for now, EXT-001's. The
+    // soundness rows' forms are their rules' errors (`class_rules`).
     (
         // An accessor over an abstract property: the property is the
         // root (D-423), its class's redeclarations rooted at it.
@@ -356,24 +357,9 @@ const REFUSED: [(&str, &str, &str); 42] = [
         "the abstract property `x` of the class `A`",
     ),
     (
-        "class A {\n  constructor(public v: number) {}\n}\nclass B extends A {\n  constructor() {\n    const r = super(1);\n  }\n}\nfunction main(): number { return new B().v; }",
-        "super(1)",
-        "the value of `super(…)`",
-    ),
-    (
         "class R extends RegExp {}\nfunction main(): number { return 0; }",
         "RegExp",
         "the base `RegExp` of the class `R`, which the global scope declares as no class",
-    ),
-    (
-        "class A {\n  m(): string {\n    return \"a\";\n  }\n}\nclass B extends A {\n  m(): string {\n    const o = {\n      toString(): string {\n        return \"o\" + super.toString();\n      },\n    };\n    return o.toString();\n  }\n}\nfunction main(): number { return 0; }",
-        "super.toString",
-        "`super` in an object literal's method",
-    ),
-    (
-        "function main(): number {\n  const o = {\n    k(): number {\n      return super.toString().length;\n    },\n  };\n  return o.k();\n}",
-        "super.toString",
-        "`super` in an object literal's method",
     ),
     // INT-064: a generic base of the global scope.
     (
@@ -392,19 +378,9 @@ const REFUSED: [(&str, &str, &str); 42] = [
         "the member `super.x` of a base read through `super`",
     ),
     (
-        "const o = {\n  toString(): string {\n    return \"o\" + super.toString();\n  },\n};\nfunction main(): string { return o.toString(); }",
-        "super.toString",
-        "`super` in an object literal's method",
-    ),
-    (
         "class B {\n  m(): number {\n    return 1;\n  }\n}\nclass D extends B {\n  m = (): number => 2;\n}\nfunction main(): number { return new D().m(); }",
         "m = (): number => 2;",
         "the field `m` of the class `D` over the method `m` of `B`",
-    ),
-    (
-        "class B {\n  v = 1;\n  get x(): number {\n    return this.v;\n  }\n  set x(n: number) {\n    this.v = n;\n  }\n}\nclass D extends B {\n  set x(n: number) {\n    this.v = n * 10;\n  }\n}\nfunction main(): number { return new D().v; }",
-        "set x(n: number) {\n    this.v = n * 10;\n  }",
-        "the accessor `x` of the class `D` with no getter, over `B`'s, which has one",
     ),
     (
         "class C {\n  [k: string]: number;\n}\nfunction main(): number { return 0; }",
@@ -566,6 +542,28 @@ const REFUSED: [(&str, &str, &str); 42] = [
 ];
 
 #[test]
+fn the_rejected_contract_rows_refusals_name_the_operator_s_repair() {
+    // CD-024 and CD-025, rejected for now (D-430): owner EXT-001.
+    for (source, note) in [
+        (
+            "class C {\n  [k: string]: number;\n}\nfunction main(): number { return 0; }",
+            "Submilli does not take a class's index signature (the operator's decision on CD-024, owner EXT-001): hold the entries in a field, `entries = new Map<string, number>()`, read and written with `get` and `set`",
+        ),
+        (
+            "class R extends RegExp {}\nfunction main(): number { return 0; }",
+            "Submilli does not take a class that extends a built-in the global scope declares as no class (the operator's decision on CD-025, owner EXT-001): hold a `RegExp` in a field and forward the methods the class needs to it",
+        ),
+    ] {
+        let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+        let notes: Vec<&str> = diagnostics
+            .iter()
+            .flat_map(|diagnostic| diagnostic.notes.iter().map(|(_, note)| note.as_str()))
+            .collect();
+        assert_eq!(notes, [note], "{source}");
+    }
+}
+
+#[test]
 fn what_this_part_does_not_lower_is_refused_with_its_owner() {
     for (source, at, construct) in REFUSED {
         let found = located(source);
@@ -696,6 +694,8 @@ fn an_abstract_member_no_class_implements_and_super_read_are_refused_under_a_dir
             "class A {\n  x = 1;\n}\nclass B extends A {\n  f(): number {\n    // @ts-ignore\n    super.x += 3;\n    return this.x;\n  }\n}\nfunction main(): number { return new B().f(); }",
             "the member `super.x` of a base written through `super`",
         ),
+        // In a parameter's default, the pin's TS2336 (the rule of row
+        // `super-call-value` takes only where the pin accepts the call).
         (
             "class A {\n  constructor(public v: number) {}\n}\nclass B extends A {\n  // @ts-ignore\n  constructor(y = super(3)) {\n    super(1);\n  }\n}\nfunction main(): number { return new B().v; }",
             "the value of `super(…)`",

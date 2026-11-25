@@ -989,7 +989,7 @@ impl<'l> Lowerer<'l, '_> {
             self.view_member_receiver(node, symbol)?;
         }
         // A class's method written (`classes`: an instance's is CD-022's,
-        // INT-068; a static one a write names is held in a static field,
+        // INT-070; a static one a write names is held in a static field,
         // `static_shadows`).
         if let Some(symbol) = member {
             self.refuse_class_method_write(node, symbol)?;

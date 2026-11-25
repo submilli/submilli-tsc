@@ -770,7 +770,8 @@ impl Lowerer<'_, '_> {
         // A spread of `this` (the checker's `this`, a class's own type
         // parameter, which a copy is typed as): the copy is a plain object
         // of the instance's own fields, no instance of the class, which no
-        // view makes it (row `this-spread`, INT-068).
+        // view makes it (row `this-spread`: its rule rejects it, O-158,
+        // `class_rules`, and its error covers this refusal).
         if holds_class_instance(&ty) {
             let text = self.recorded_text(node);
             return Err(self.refuse(node, &format!("an object literal of type `{text}`")));
@@ -1185,12 +1186,18 @@ fn holds_elements(ty: &Type, held: &[Option<Type>], spread: bool) -> bool {
     }
 }
 
-/// Whether `ty` is a class's instance, or an intersection that holds one,
-/// under labels and refinements.
+/// Whether `ty` is a class's instance, or an intersection or a union that
+/// holds one, under labels, `readonly` and refinements: a refinement's
+/// original too (a generic intersection's, `{ x: number } & this`, is the
+/// class's `this` refined by the object type).
 fn holds_class_instance(ty: &Type) -> bool {
-    match ty.peel() {
+    match ty {
         Type::ClassRef { .. } => true,
-        Type::Intersection(parts) => parts.iter().any(holds_class_instance),
+        Type::Alias { ty, .. } | Type::Readonly(ty) => holds_class_instance(ty),
+        Type::Refined { original, ty } => {
+            holds_class_instance(original) || holds_class_instance(ty)
+        }
+        Type::Intersection(parts) | Type::Union(parts) => parts.iter().any(holds_class_instance),
         _ => false,
     }
 }

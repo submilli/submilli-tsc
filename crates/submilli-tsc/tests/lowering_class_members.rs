@@ -386,24 +386,18 @@ fn super_written_of_a_field_writes_the_instance_and_super_in_a_loops_head_runs()
 
 /// What INT-067 leaves to the owners D-427 names, each a program, the text
 /// its refusal is at and the construct it names: the operator's
-/// decisions (INT-068: `super`'s accessor, CD-021; an own property over the
-/// prototype's member, CD-022; a computed name the pin names otherwise
-/// than JavaScript, row `computed-name-key`; a static method that reads
-/// `this` read as a value, row `static-method-value-this`), a static
+/// decisions (D-430; INT-070: `super`'s accessor, CD-021; an own property
+/// over the prototype's member, CD-022; the soundness rows' forms are their
+/// rules' errors, `class_rules`), a static
 /// member's body for each class it runs on (INT-069), a TypeScript
 /// error only a suppression directive lets run (PRF-002), a rule's form
 /// (PRF-008), the overloads (EXT-001), a class as a value (EXT-001), and
 /// what only the value's own class decides (INT-065).
-const REFUSED: [(&str, &str, &str); 23] = [
+const REFUSED: [(&str, &str, &str); 18] = [
     (
         "class C {}\nfunction main(): number {\n  // @ts-ignore\n  C[\"nope\"] = 1;\n  return 0;\n}",
         "C[\"nope\"]",
         "the static member that no class declares, written as `C[\"nope\"]`",
-    ),
-    (
-        "class C {\n  [+4]: number = 1;\n}\nfunction main(): number { return 0; }",
-        "[+4]",
-        "the computed name `[+4]` of a member of the class `C`",
     ),
     (
         "class C {}\nfunction main(): number {\n  // @ts-ignore\n  C.nope = 1;\n  return 0;\n}",
@@ -451,11 +445,6 @@ const REFUSED: [(&str, &str, &str); 23] = [
         "the class `C` read as a value",
     ),
     (
-        "class C {\n  [-0]: number = 1;\n}\nfunction main(): number { return 0; }",
-        "[-0]",
-        "the computed name `[-0]` of a member of the class `C`",
-    ),
-    (
         "class A {\n  get x(): number {\n    return 1;\n  }\n  set x(v: number) {}\n}\nclass B extends A {\n  f(): void {\n    super.x = 3;\n  }\n}\nfunction main(): number { return 0; }",
         "super.x",
         "the member `super.x` of a base written through `super`",
@@ -476,16 +465,6 @@ const REFUSED: [(&str, &str, &str); 23] = [
         "`this` of the class `C` narrowed",
     ),
     (
-        "class C {\n  static v: number = 1;\n  static m(): number {\n    return this.v;\n  }\n}\nfunction main(): number {\n  const f = C.m;\n  return f();\n}",
-        "C.m",
-        "the static method `C.m`, which reads `this`, read as a value",
-    ),
-    (
-        "class C {\n  static v: number = 1;\n  static m(x: number = this.v): number {\n    return x;\n  }\n}\nfunction main(): number {\n  const f = C.m;\n  return f();\n}",
-        "C.m",
-        "the static method `C.m`, which reads `this`, read as a value",
-    ),
-    (
         "class B {\n  static s: number = 1;\n  static m(): number {\n    return this.s;\n  }\n}\nclass D extends B {\n  static s: number = 2;\n}\nfunction main(): number { return D.m(); }",
         "this",
         "`this` in a static member of the class `B`",
@@ -494,11 +473,6 @@ const REFUSED: [(&str, &str, &str); 23] = [
         "class B {\n  static n: number = 0;\n  static inc(): void {\n    this.n = 1;\n  }\n}\nclass D extends B {}\nfunction main(): number {\n  D.inc();\n  return B.n;\n}",
         "this",
         "`this` in a static member of the class `B`",
-    ),
-    (
-        "class P {\n  v: number = 1;\n  c(): number {\n    return { ...this }.v;\n  }\n}\nfunction main(): number { return new P().c(); }",
-        "{ ...this }",
-        "an object literal of type `this`",
     ),
     (
         "function main(): number {\n  const e = new Error(\"m\");\n  e.toString = (): string => \"x\";\n  return 0;\n}",
