@@ -546,6 +546,11 @@ impl Lowerer<'_, '_> {
             name: name.to_string(),
             span,
         };
+        // A class's member of its instance refined by an object type (a
+        // value of `this & { … }`, I-341), by name, as its read by name.
+        if let Some(read) = self.refined_class_pattern_read(at, held, &ident)? {
+            return Ok(read);
+        }
         // The one plain read: a field by name of a value that reads it so
         // (or of a union of objects that each do), or an interface's
         // property; any other is decided by the value (`pattern_reads`).
@@ -589,7 +594,34 @@ impl Lowerer<'_, '_> {
                     .is_nil()
             });
         let levels = if by_index { 3 } else { 2 };
-        let receiver = self.below(at, levels, |lowerer| lowerer.read_pattern_value(at, held))?;
+        // A value of a union of classes' instances is viewed as the
+        // instance of the class that declares the field, as the field's
+        // read by name is (`classes`' `view_class_receiver`): the view a
+        // level above the value.
+        let view = match reading {
+            None => self.pattern_class_view(at, held, name)?,
+            Some(_) => None,
+        };
+        let receiver = match view {
+            None => self.below(at, levels, |lowerer| lowerer.read_pattern_value(at, held))?,
+            Some(view) => {
+                let below = levels.saturating_add(1);
+                let value =
+                    self.below(at, below, |lowerer| lowerer.read_pattern_value(at, held))?;
+                let span = self.span(at)?;
+                self.below(at, levels, |lowerer| {
+                    lowerer.push_expr(
+                        TypedExprKind::Cast {
+                            value,
+                            target_ty: view.clone(),
+                            check: None,
+                        },
+                        span,
+                        view,
+                    )
+                })?
+            }
+        };
         let kind = match reading {
             // As the plain read of a field: of a value that reads it by
             // name, or of a union of objects that each do.

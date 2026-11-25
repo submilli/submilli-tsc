@@ -1902,11 +1902,11 @@ impl Lowerer<'_, '_> {
     }
 
     /// The type parameters that `declaration` writes, with their bounds.
-    fn type_parameters_of(&mut self, declaration: Node) -> Step<GenericParameters> {
+    pub(super) fn type_parameters_of(&mut self, declaration: Node) -> Step<GenericParameters> {
         let ast = self.ast;
         let mut generics = GenericParameters::default();
         for parameter in declaration.type_parameters(ast).iter() {
-            let name = text_of(parameter.name(ast).text(ast));
+            let name = self.type_parameter_name(parameter);
             if let Some(constraint) = present(parameter.constraint(ast)) {
                 let bound_id = self.checker.get_type_from_type_node(constraint);
                 let bound = self.lower_annotated_type_at(bound_id, parameter, Some(constraint))?;

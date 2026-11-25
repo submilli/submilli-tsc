@@ -412,6 +412,10 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Upstream: rejects ("interface `Map` expects 2 type arguments").
 - Owner: PRF-002 (row `any-ban`: no `any` reaches user code), or an
   `instanceof` row of PRF-005's narrowing restrictions.
+- INT-064 (2026-11-25): the same for a script's generic class, `if (x
+  instanceof Box) { return x.v; }` of an `x: unknown`: TypeScript narrows
+  to `Box<any>`, which the lowering refuses as a type ("the type
+  `Box<any>`"); same owner.
 
 ## I-036 — Reading a setter-only accessor is accepted
 
@@ -5512,6 +5516,12 @@ INT-030.
   `undefined` (the contract's `missing_reads_undefined`, row
   `missing-value`).
 - Owner: INT-010, which lowers the missing reads and their side tables.
+- INT-064 (2026-11-25): the same of a class's instance by a key of a
+  type parameter (row `class-generic-key`): `class P { m(): number {
+  return 1; } n?(): number; }`, `p[k]?.()` and `p[k] !== undefined` of a
+  `K extends "m" | "n"` at `"n"`: JavaScript `undefined`, `false`; ours
+  `MissingValueError: key "n" is missing` (a bodyless optional method has
+  no slot until written). Same owner.
 
 ## I-315 — A method of a value of `Parameters<F>` gives a module that does not load
 
@@ -5949,6 +5959,14 @@ INT-030.
   in an intersection, its members read through the class); pick up with
   that row. Until then the program publishes nothing (one internal
   diagnostic, the process alive).
+- Fixed in INT-064 (D-437): a value of the class's instance refined by
+  an object type is read as the class's instance, whatever names it (not
+  `this` alone), and the validator takes a member of the class or of the
+  refinement (`tests/lowering/638_class_this_intersections.ts`).
+  A pattern's read of such a value (`const { v } = u`, a `for…of`
+  pattern) reads the class's field by name too (INT-064's review, round
+  4: it was an internal failure at the base and after the read by name's
+  fix).
 
 ## I-342 — O-157 does not see a static method read by a destructuring assignment
 
@@ -6270,4 +6288,196 @@ INT-030.
   `getter-narrowing` (O-38, approved: no narrowing of getter reads) covers
   it; copies reach it too.
 - Owner: PRF-005 (row `getter-narrowing`).
+
+## I-360 — An instantiation expression is refused
+
+- Program (found by INT-064, 2026-11-25): `class C { static s = 1; static
+  m<T>(x: T): number { return this.s; } id<T>(x: T): T { return x; } }`,
+  `(C.m<number>)(1)`, `(new C().id<string>)("a")`; `const Mk =
+  G<number>;` of a generic class; `id<number>` of a generic function.
+- TypeScript: accepts them (an instantiation expression, TS 4.7).
+  JavaScript: the expression without its type arguments: `1`, `"a"`.
+- Ours: "this compiler cannot lower an `ExpressionWithTypeArguments`"
+  (the walk's refusal of a syntax kind it does not lower), for functions
+  as for classes.
+- Owner: INT-025 (the closing audit of every construct): a call of an
+  instantiation expression is the call at those type arguments; a value
+  of one is `InstantiateFunction` of a function (a method's or a class's
+  value is `class-values`', EXT-001).
+
+## I-361 — A long chain of classes costs the lowering more than linear time
+
+- Program (found by INT-064, 2026-11-25): a chain of 1,000 classes, each
+  extending the one before (`class C1 extends C0 {}` …), generic or not,
+  with `main` using the last; the base's too.
+- TypeScript: accepts it; the pin's checker takes 0.8 s here.
+- Ours: the lowering takes about 15 s (500 classes: 2 s): `script_subclasses`
+  (`receivers`, INT-069's static copies) asks for each class every class
+  that extends it, each through its chain, and the class tables walk each
+  instance's chain.
+- Owner: HRD-002 (work the lowering does that grows faster than the
+  source, D-204): one pass over the classes for every class's subclasses.
+
+## I-362 — A union of instances of a generic class that no one instance holds is refused
+
+- Program (found by INT-064, 2026-11-25): `class C<T> { constructor(public
+  v: T, public f: (t: T) => number) {} }`, `function u(c: C<number> |
+  C<string>): number { return c.v === 1 ? 1 : 2; }`.
+- TypeScript: accepts it. JavaScript: reads `c.v`.
+- Ours: refused, "the member `c.v` of a value that may be an instance of
+  one of several classes": the parameter is read in a contravariant place,
+  so the checker proves no part assignable to `C<number | string>`, the
+  one instance a view could name.
+- Owner: INT-065 (members of a union of classes): read the member of
+  each part by its class.
+
+## I-363 — A call of an element by a key of one name's bound is refused
+
+- Program (found by INT-064, 2026-11-25): `interface I { x: number; m():
+  number }`, `function call<K extends "m">(c: I, k: K): number { return
+  c[k](); }`; the same of a class's instance (`class C { m(): number {
+  return 9; } }`).
+- TypeScript: accepts it. JavaScript: calls `c.m` on `c`: `11`, `9`.
+- Ours: "this compiler cannot lower a call of a value of type `I[K]`"
+  (the callee's type `I[K]`, whose bound is one function type, has no
+  signature the value-call route reads; a bound of two names, `"m" |
+  "n"`, is called through its union signature and lowers).
+- Owner: INT-025 (the closing audit): read the callee's signature of the
+  bound (`getBaseConstraintOfType`).
+
+## I-364 — Arithmetic on an element by a key of a type parameter is refused
+
+- Program (found by INT-064's behavior review, round 1, 2026-11-25; the
+  base's): `class S { x = 1; add<K extends "x">(k: K): number { return
+  this[k] + 10; } }`, and `this[k] += 5`; the same of an interface's value
+  (`I[K]`).
+- TypeScript: accepts it (the operand's constraint is `number`).
+  JavaScript: `11`.
+- Ours: "the operator `+` on `this[K]`" (an operand of an indexed access
+  type of a type parameter, whose type the operators do not read through
+  its constraint).
+- Owner: INT-025 (the closing audit): an operand of a generic indexed
+  access read at its base constraint, as INT-021's generic operands are.
+
+## I-365 — `delete` of a class's element by a key of a type parameter is refused
+
+- Program (found by INT-064's behavior review, round 2, 2026-11-25):
+  `class P { a?: number = 1; }`, `function d<K extends "a">(p: P, k: K):
+  boolean { return delete p[k]; }`.
+- TypeScript: accepts it. JavaScript: `true`, and `p.a` is then
+  `undefined` (`"a" in p` false).
+- Ours: "the `delete` of `p[k]`" (`DeleteField` names its field; a key of
+  a type parameter names none).
+- Owner: INT-025 (the closing audit): the `delete` of each field the key's
+  bound names, by the key's name (`class_keys`' chain), each optional.
+
+## I-366 — A class of duplicate type parameters has a lowering error of its own
+
+- Program (found by INT-064's rust review, round 2, 2026-11-25): `class
+  A<T, T> {}`, and `class A<T> { m<T, T>(x: T): T { return x; } }`.
+- TypeScript: TS2300 "Duplicate identifier 'T'." alone.
+- Ours: TS2300 and "cannot lower the class `A` declared below the top
+  level" (the class's type parameters declare one name twice, and the
+  script's types are found by their declarations' names; an interface
+  `I<T, T>` gives "cannot lower the type `I<number>`" at the base), and of
+  the method "cannot lower a `CallExpression`": a lowering error of its
+  own in a program with errors (INT-026's criterion).
+- Owner: INT-025 (the closing audit of programs with errors): root such a
+  declaration at the checker's error.
+
+## I-367 — A value of the type `(typeof C)[K]` is refused
+
+- Program (found by INT-064's behavior review, round 2, 2026-11-25): `class
+  S { static x = 1; static y = "a"; static f(): number { return 10; }
+  static g(): number { return 20; } }`, `function a<K extends "x" | "y">(k:
+  K) { const v = S[k]; return typeof v; }`, a parameter `v: (typeof
+  S)[K]`, and `S[k]()` of a `K extends "f" | "g"`.
+- TypeScript: accepts them. JavaScript: `"number"`, `20`.
+- Ours: "the type `(typeof S)[K]`": a type over the class's value (its
+  statics), which no type of the tree is; a read whose value is held at
+  the bound's constraint lowers (`C[k] + 1`, `const v: number = C[k]`).
+- Owner: EXT-001 (row `class-values`: the class's value and its types).
+
+## I-368 — Upstream note: a pattern of a union of unrelated classes' instances fails in codegen
+
+- Program (found by INT-064's reviews, round 2, 2026-11-25; the base's
+  too): `class A { x = 1; a = 0; } class B { x = 2; b = 0; } function f(u:
+  A | B): number { const { x } = u; return x; } function main(): number {
+  return f(new B()) * 10 + f(new A()); }`; and of siblings `class S1
+  extends Base { s = 1 } class S2 extends Base { s = 2 }`, `const { s } =
+  x` of `S1 | S2`.
+- JavaScript: `21`.
+- The tree: the pattern's `FieldAccess { receiver, name: "x" }` of the
+  union-typed value, as an object's field by name (the read by name of
+  such a union is refused, INT-065; a union every part of which extends
+  the declaring class is viewed as it, D-439). The same tree in a `for…of`
+  pattern (`for (const { x } of us)`) runs and gives `21`.
+- The back end (`d9907470`): `Internal { stage: Codegen, message:
+  "`Value is not callable` was not interned by the string pool" }`: its
+  codegen of the read emits a message no analysis pass interned.
+- Proposed fix (a runtime change): intern the message the union field
+  read's failure branch emits (or read a field of a union of classes'
+  instances by name as the loop's pattern does).
+- Upstream issue: to file. Records: row `class-union-pattern` (§12); the
+  parity script (the program above, `// result: 21`) waits for the id
+  (D-219).
+
+## I-369 — A member of an instance of a refused class below the top level adds an error of its own
+
+- Program (found by INT-064's rust review, round 3, 2026-11-25; the
+  base's): `class B { v = 3; } function f(): number { class L extends B
+  {} return new L().v; } function main(): void { console.log(String(f()));
+  }`; a generic base too (`class L extends B<number> {}`), and a class
+  expression.
+- TypeScript: accepts it. JavaScript: `3`.
+- Ours: the root refusal of `L` (row `nested-classes`, EXT-001) and a
+  second, "the member `new L().v` of a value that may be an instance of
+  one of several classes": the read through `L`'s instance is not rooted
+  at `L`'s refusal (`may_hold_refused_class` takes no `new` of a refused
+  class declared below the top level).
+- Owner: INT-025 (the closing audit of a refusal's uses): root a member
+  of a value of a refused nested class at its refusal.
+
+## I-370 — A spread of an element by a key of a type parameter does not load
+
+- Program (found by INT-064's rust review, round 4, 2026-11-25): `class Q
+  { x = 1; } class P { a = new Q(); b = new Q(); }`, `function t<K extends
+  "a" | "b">(p: P, k: K): number { const o = { ...p[k] }; return o.x; }`;
+  the same of an interface's value (the base's), and a spread of a value
+  of a type parameter (`{ ...v }` of a `v: T`, the base's: `cast
+  failure`).
+- TypeScript: accepts it. JavaScript: `1`.
+- Ours: upstream's back end does not load the module (`type mismatch:
+  expected (ref $type), found (ref null $type)`): the spread's source is a
+  value of the erased slot (`P[K]`), copied by its fields as the spread of
+  an object type's.
+- Owner: INT-025 (the closing audit): decide whether the spread of an
+  erased value needs a view of its bound (the tree) or is the back end's
+  (an upstream note, D-190).
+
+## I-371 — A union of a refined `this` with a class's instance is refused
+
+- Program (found by INT-064's rust review, round 5, 2026-11-25): `class P
+  { v = 1; c(o: (this & { extra?: number }) | P): number { const { v } =
+  o; return v + o.v; } }`, and `(this & { … }) | Q` of a `Q extends P`.
+- TypeScript: accepts it. JavaScript: reads `v`.
+- Ours: refused ("a value that may be a class's instance or another
+  value", and the pattern's read of `v`), by name and by pattern alike:
+  the union's parts are a refined instance and an instance, which no one
+  view of the declaring class reads yet.
+- Owner: INT-065 (members of unions of classes' values): view such a
+  union as the declaring class's instance.
+
+## I-372 — A rest of an object pattern of `this` is refused with no owner
+
+- Program (found by INT-064's rust review, round 6, 2026-11-25; no generic
+  class, a route of the base's): `class P { v = 1; w = 2; c(): number {
+  const { v, ...rest } = this; return v + rest.w; } }`; the same of a
+  value of `this & { … }`.
+- TypeScript: accepts it. JavaScript: `3`.
+- Ours: "this compiler cannot lower a `PropertyAccessExpression`" (the
+  walk's refusal of a node kind, naming no construct nor owner).
+- Owner: INT-025 (the closing audit): lower the rest of a class's
+  instance as a rest of an object's (`pattern_rests`), or refuse it by
+  its construct with an owner.
 

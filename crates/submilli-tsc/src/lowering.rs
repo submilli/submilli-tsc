@@ -104,6 +104,7 @@ mod elements;
 mod exceptions;
 mod expressions;
 mod function_values;
+mod generic_classes;
 mod generic_values;
 mod held_generics;
 mod higher_order;

@@ -935,8 +935,9 @@ fn a_static_setter_over_a_type_parameter_s_base_is_no_rule_s() {
 
 #[test]
 fn a_static_method_called_through_an_instantiation_keeps_its_receiver() {
-    // `(C.m<number>)(1)` calls `m` on `C` (the generic method is
-    // INT-064's refusal); and through `super` in a static method.
+    // `(C.m<number>)(1)` calls `m` on `C` (an instantiation expression
+    // is the lowering's refusal, I-360); and through `super` in a static
+    // method.
     let source = "class C {\n  static s = 1;\n  static m<T>(x: T): number {\n    return this.s;\n  }\n}\nfunction main(): number { return (C.m<number>)(1); }";
     assert!(rule_messages(source).is_empty(), "{:?}", messages(source));
     let source = "class A {\n  static k<T>(): number {\n    return 1;\n  }\n}\nclass C extends A {\n  static m(): number {\n    return (super.k<number>)();\n  }\n}\nfunction main(): number {\n  const f = C.m;\n  return f();\n}";

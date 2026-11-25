@@ -268,6 +268,8 @@ impl<'l> Lowerer<'l, '_> {
     /// checker's type of the read).
     fn element_read(&mut self, node: Node, ty: Option<Type>) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
+        // A class's method by a key of a type parameter (`generic_classes`).
+        self.refuse_generic_key_method(node, false)?;
         // A member of an enum named by a literal key (`E["a-b"]`), which
         // has no effect.
         let member = self
@@ -299,6 +301,9 @@ impl<'l> Lowerer<'l, '_> {
         if property.is_none() || self.member_key(node)?.is_none() {
             if let Some(names) = self.class_key_names(node)? {
                 return self.lower_class_key_read(node, &names, ty);
+            }
+            if self.is_generic_class_key(node) {
+                return self.lower_generic_class_element(node, ty);
             }
             self.refuse_class_element(node)?;
         }
@@ -1044,11 +1049,17 @@ impl<'l> Lowerer<'l, '_> {
             }
             SyntaxKind::ElementAccessExpression => {
                 let left = node.expression(ast);
+                // A class's method by a key of a type parameter
+                // (`generic_classes`).
+                self.refuse_generic_key_method(node, true)?;
                 // An element of a class's instance by a key that names no
                 // member of the class or several (`class_keys` writes those
                 // of several names: `lower_written_member`; any other key is
                 // the pin's TS7053 under a suppression directive, PRF-002).
                 if member.is_none() || self.member_key(node)?.is_none() {
+                    if self.is_generic_class_key(node) {
+                        return self.lower_written_generic_class_element(node);
+                    }
                     self.refuse_class_element(node)?;
                 }
                 // An element of a union's values that no member names

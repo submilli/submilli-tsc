@@ -617,24 +617,28 @@ impl<'l> Lowerer<'l, '_> {
         members
             .into_iter()
             .filter_map(|member| {
-                let name = self.checker.get_property_name_from_type(member);
+                // (A member of no literal type has no property name: the
+                // checker's `getPropertyNameFromType` is asked of a
+                // literal's alone.)
                 let flags = self.checker.ty(member).flags;
-                if flags.intersects(TypeFlags::NUMBER_LITERAL) {
+                if !flags.intersects(TypeFlags::NUMBER_LITERAL | TypeFlags::STRING_LITERAL) {
+                    return None;
+                }
+                let name = self.checker.get_property_name_from_type(member);
+                Some(if flags.intersects(TypeFlags::NUMBER_LITERAL) {
                     let number = submilli_tsc_core::jsnum::from_string(&name).0;
-                    Some(KeyLiteral {
+                    KeyLiteral {
                         value: TypedExprKind::Number(number),
                         ty: Type::NumberLiteral(submilli_front_end::types::LiteralF64(number)),
                         name,
-                    })
-                } else if flags.intersects(TypeFlags::STRING_LITERAL) {
-                    Some(KeyLiteral {
+                    }
+                } else {
+                    KeyLiteral {
                         value: TypedExprKind::String(name.clone()),
                         ty: Type::StringLiteral(name.clone()),
                         name,
-                    })
-                } else {
-                    None
-                }
+                    }
+                })
             })
             .collect()
     }

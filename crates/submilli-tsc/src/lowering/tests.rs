@@ -12004,6 +12004,280 @@ fn a_narrowed_path_through_an_optional_chains_held_values_reads_them() {
 /// read, written and called, `this`, a static, and `instanceof`.
 const A_CLASS: &str = "class P {\n  static n: number = 0;\n  x: number = 1;\n  constructor(public y: number = 2) {}\n  get g(): number { return this.x; }\n  set g(v: number) { this.x = v; }\n  m(k: number): number { return this.x + k; }\n  me(): P { return this; }\n  static make(): P { return new P(); }\n}\nfunction main(): number {\n  const p = P.make();\n  p.g = 3;\n  P.n = P.n + 1;\n  const e: unknown = p;\n  return p.m(p.y) + (e instanceof P ? 1 : 0);\n}\n";
 
+/// A generic class (INT-064): its type parameter in its members and its
+/// bodies, a generic method, a subclass of a generic base, `new` at an
+/// instantiation and `instanceof`.
+const A_GENERIC_CLASS: &str = "class B<T> {\n  v: T;\n  constructor(v: T) { this.v = v; }\n  get(): T { return this.v; }\n  get w(): T { return this.v; }\n  map<U>(f: (t: T) => U): U { return f(this.v); }\n}\nclass S extends B<string> {}\nfunction main(): number {\n  const b = new B(1);\n  const s = new S(\"a\");\n  const e: unknown = b;\n  return b.map((x) => x + 1) + s.get().length + b.w + (e instanceof B ? 1 : 0);\n}\n";
+
+/// The class `B` of `typed_ast` (`A_GENERIC_CLASS`), for a mutation.
+fn generic_class_of(
+    typed_ast: &mut TypedAst,
+) -> &mut submilli_front_end::typed_ast::TypedClassDecl {
+    typed_ast
+        .types
+        .iter_mut()
+        .find_map(|declaration| match declaration {
+            submilli_front_end::typed_ast::TypedTypeDecl::Class(class)
+                if class.name.name == "B" =>
+            {
+                Some(class)
+            }
+            _ => None,
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_generic_class_is_valid_and_each_defect_found() {
+    let t_var = || Type::TypeVar("T".to_string());
+    let u_var = || Type::TypeVar("U".to_string());
+    // A field, a constructor's parameter, an accessor's result or a base's
+    // type argument that names a type parameter not the class's.
+    assert_eq!(
+        defect_after(A_GENERIC_CLASS, |t| {
+            generic_class_of(t).fields[0].ty = u_var();
+        }),
+        "a type names a type parameter outside its scope"
+    );
+    assert_eq!(
+        defect_after(A_GENERIC_CLASS, |t| {
+            let class = generic_class_of(t);
+            class.constructor.as_mut().unwrap().params[0].ty = u_var();
+        }),
+        "a type names a type parameter outside its scope"
+    );
+    assert_eq!(
+        defect_after(A_GENERIC_CLASS, |t| {
+            let class = generic_class_of(t);
+            if let submilli_front_end::typed_ast::TypedClassAccessor::Getter { ret_ty, .. } =
+                &mut class.accessors[0]
+            {
+                *ret_ty = u_var();
+            }
+        }),
+        "a type names a type parameter outside its scope"
+    );
+    assert_eq!(
+        defect_after(A_GENERIC_CLASS, |t| {
+            for declaration in &mut t.types {
+                if let submilli_front_end::typed_ast::TypedTypeDecl::Class(class) = declaration
+                    && let Some(extends) = &mut class.extends
+                {
+                    extends.args = vec![t_var()];
+                }
+            }
+        }),
+        "a declaration names a type parameter that is not its own"
+    );
+    // A base of another count of type arguments than its parameters.
+    assert_eq!(
+        defect_after(A_GENERIC_CLASS, |t| {
+            for declaration in &mut t.types {
+                if let submilli_front_end::typed_ast::TypedTypeDecl::Class(class) = declaration
+                    && let Some(extends) = &mut class.extends
+                {
+                    extends.args.push(Type::Number);
+                }
+            }
+        }),
+        "a class's base is no class of the tree or read"
+    );
+    // A method's signature that names a type parameter neither the
+    // class's nor its own, and a method's type parameter named as the
+    // class's.
+    assert_eq!(
+        defect_after(A_GENERIC_CLASS, |t| {
+            let class = generic_class_of(t);
+            let map = class
+                .methods
+                .iter_mut()
+                .find(|m| m.name.name == "map")
+                .unwrap();
+            map.return_type = Type::TypeVar("V".to_string());
+        }),
+        "a type names a type parameter outside its scope"
+    );
+    assert_eq!(
+        defect_after(A_GENERIC_CLASS, |t| {
+            let class = generic_class_of(t);
+            let map = class
+                .methods
+                .iter_mut()
+                .find(|m| m.name.name == "map")
+                .unwrap();
+            map.generics.names.push("T".to_string());
+        }),
+        "a method's type parameter is named as its class's"
+    );
+    // The method's own type parameter is in scope in its body, not in
+    // another member's.
+    assert_eq!(
+        defect_after(A_GENERIC_CLASS, |t| {
+            let class = generic_class_of(t);
+            let get = class
+                .methods
+                .iter_mut()
+                .find(|m| m.name.name == "get")
+                .unwrap();
+            get.return_type = u_var();
+        }),
+        "a type names a type parameter outside its scope"
+    );
+    // The other declarations of the class: an inherited constructor's
+    // parameter, a setter's, a bound of the class's and of a method's.
+    let with_setter = "class B<T extends number> {\n  constructor(public v: T) {}\n  set w(x: T) {}\n  map<U extends T>(u: U): U { return u; }\n}\nclass S extends B<number> {}\nfunction main(): number {\n  const s = new S(1);\n  s.w = 2;\n  return s.map(3);\n}\n";
+    assert_eq!(
+        defect_after(with_setter, |t| {
+            for declaration in &mut t.types {
+                if let submilli_front_end::typed_ast::TypedTypeDecl::Class(class) = declaration
+                    && class.name.name == "S"
+                {
+                    class.inherited_ctor_params[0].ty = u_var();
+                }
+            }
+        }),
+        "a declaration names a type parameter that is not its own"
+    );
+    assert_eq!(
+        defect_after(with_setter, |t| {
+            let class = generic_class_of(t);
+            if let submilli_front_end::typed_ast::TypedClassAccessor::Setter { param, .. } =
+                &mut class.accessors[0]
+            {
+                param.ty = u_var();
+            }
+        }),
+        "a type names a type parameter outside its scope"
+    );
+    assert_eq!(
+        defect_after(with_setter, |t| {
+            let class = generic_class_of(t);
+            class.generics.constraints.insert("T".to_string(), u_var());
+        }),
+        "a declaration names a type parameter that is not its own"
+    );
+    assert_eq!(
+        defect_after(with_setter, |t| {
+            let class = generic_class_of(t);
+            let map = class
+                .methods
+                .iter_mut()
+                .find(|m| m.name.name == "map")
+                .unwrap();
+            map.generics
+                .constraints
+                .insert("U".to_string(), Type::TypeVar("V".to_string()));
+        }),
+        "a declaration names a type parameter that is not its own"
+    );
+    // A base of the global scope of another count of type arguments than
+    // the lowering read it with (`Error`, of none).
+    let error_base = "class E extends Error {}\nfunction main(): number {\n  return new E(\"m\").message.length;\n}\n";
+    assert_eq!(
+        defect_after(error_base, |t| {
+            for declaration in &mut t.types {
+                if let submilli_front_end::typed_ast::TypedTypeDecl::Class(class) = declaration
+                    && let Some(extends) = &mut class.extends
+                {
+                    extends.args.push(Type::Number);
+                }
+            }
+        }),
+        "a class's base is no class of the tree or read"
+    );
+    // An `instanceof` whose class passes another count of type arguments
+    // than its type parameters.
+    assert_eq!(
+        defect_after(A_GENERIC_CLASS, |t| {
+            let id = expression_ids(t, |e| matches!(e.kind, TypedExprKind::InstanceOf { .. }))[0];
+            if let TypedExprKind::InstanceOf { class, .. } = &mut t.try_expr_mut(id).unwrap().kind
+                && let Type::ClassRef { args, .. } = class
+            {
+                args.push(Type::Unknown);
+            }
+        }),
+        "a type names a declaration of the tree with another count of type arguments than its type parameters"
+    );
+    // An `instanceof` whose class names a type parameter.
+    assert_eq!(
+        defect_after(A_GENERIC_CLASS, |t| {
+            let id = expression_ids(t, |e| matches!(e.kind, TypedExprKind::InstanceOf { .. }))[0];
+            if let TypedExprKind::InstanceOf { class, .. } = &mut t.try_expr_mut(id).unwrap().kind
+                && let Type::ClassRef { args, .. } = class
+            {
+                args[0] = t_var();
+            }
+        }),
+        "a type names a type parameter outside its scope"
+    );
+}
+
+#[test]
+fn a_class_s_element_by_a_generic_key_and_a_refined_this_are_valid_and_each_defect_found() {
+    // An element of a class's instance by a key of a type parameter (row
+    // `class-generic-key`): of the element's generic type alone.
+    let source = "class P {\n  a: number = 1;\n}\nfunction get<K extends keyof P>(p: P, k: K): P[K] {\n  return p[k];\n}\nfunction main(): number {\n  return get(new P(), \"a\");\n}\n";
+    assert_eq!(
+        defect_after(source, |t| {
+            let read =
+                expression_ids(t, |e| matches!(e.kind, TypedExprKind::IndexAccess { .. }))[0];
+            t.try_expr_mut(read).unwrap().ty = Type::Number;
+        }),
+        "an element read of a value no element is read of"
+    );
+    // Of a union of the generic type and another than `undefined`, or of
+    // no generic part.
+    assert_eq!(
+        defect_after(source, |t| {
+            let read =
+                expression_ids(t, |e| matches!(e.kind, TypedExprKind::IndexAccess { .. }))[0];
+            let generic = t.try_expr(read).unwrap().ty.clone();
+            let ty = Type::Union(vec![generic, Type::Number]);
+            t.runtime_type_tests
+                .insert(ty.clone(), FieldNarrowingTest::Representation);
+            if let Some(shape) = submilli_front_end::Shape::from_type(&ty)
+                && !t.shapes.contains(&shape)
+            {
+                t.shapes.push(shape);
+            }
+            t.try_expr_mut(read).unwrap().ty = ty;
+        }),
+        "an element read of a value no element is read of"
+    );
+    assert_eq!(
+        defect_after(source, |t| {
+            let read =
+                expression_ids(t, |e| matches!(e.kind, TypedExprKind::IndexAccess { .. }))[0];
+            let ty = Type::Union(vec![Type::Number, Type::Undefined]);
+            t.runtime_type_tests
+                .insert(ty.clone(), FieldNarrowingTest::Representation);
+            if let Some(shape) = submilli_front_end::Shape::from_type(&ty)
+                && !t.shapes.contains(&shape)
+            {
+                t.shapes.push(shape);
+            }
+            t.try_expr_mut(read).unwrap().ty = ty;
+        }),
+        "an element read of a value no element is read of"
+    );
+    // A member of a value of `this & { … }` (I-341): the class's or the
+    // refinement's, no other.
+    let source = "class P {\n  v = 1;\n  c(): number {\n    const u: this & { extra?: number } = this;\n    return u.v + (u.extra ?? 0);\n  }\n}\nfunction main(): number {\n  return new P().c();\n}\n";
+    assert_eq!(
+        defect_after(source, |t| {
+            let read = expression_ids(
+                t,
+                |e| matches!(&e.kind, TypedExprKind::FieldAccess { name, .. } if name.name == "v"),
+            )[0];
+            if let TypedExprKind::FieldAccess { name, .. } = &mut t.try_expr_mut(read).unwrap().kind
+            {
+                name.name = "z".to_string();
+            }
+        }),
+        "a field read names no property of its receiver's type"
+    );
+}
+
 /// The class declaration of `typed_ast`, for a mutation.
 fn class_of(typed_ast: &mut TypedAst) -> &mut submilli_front_end::typed_ast::TypedClassDecl {
     typed_ast
@@ -12077,12 +12351,13 @@ fn a_class_is_valid_and_each_defect_found() {
         }),
         "a field read names no property of its receiver's class"
     );
-    // A class of a form the lowering does not produce: generic.
+    // A class whose references do not pass its type parameters (the
+    // first met: its `this`, whose type is no instance of them).
     assert_eq!(
         defect_after(A_CLASS, |t| {
             class_of(t).generics.names.push("T".to_string());
         }),
-        "a class of a form the lowering does not produce"
+        "a `this` outside a class's member or not of the class's type"
     );
     // A base that is no class of the tree or read; one of type arguments;
     // parameters inherited by a class of a constructor of its own or of
@@ -12136,13 +12411,6 @@ fn a_class_is_valid_and_each_defect_found() {
             property.initializer = Some(one);
         }),
         "a parameter property has an initializer"
-    );
-    // A generic method.
-    assert_eq!(
-        defect_after(A_CLASS, |t| {
-            class_of(t).methods[0].generics.names.push("T".to_string());
-        }),
-        "a class method of a form the lowering does not produce"
     );
     // A member's body that is no block, and a defaulted parameter's member
     // with no prologue.

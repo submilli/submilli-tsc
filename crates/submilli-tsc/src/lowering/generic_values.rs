@@ -641,6 +641,10 @@ impl Lowerer<'_, '_> {
             _ => return false,
         };
         let receiver = super::expressions::skip_parentheses(ast, receiver);
+        // `super(…)` calls the one constructor of the class's base.
+        if receiver.kind(ast) == SyntaxKind::SuperKeyword {
+            return false;
+        }
         let Some(ty) = self.expression_facts(receiver).map(|facts| facts.ty) else {
             // A defence: an unrecorded receiver may be anything.
             return true;

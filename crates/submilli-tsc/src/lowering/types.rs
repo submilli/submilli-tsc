@@ -13,7 +13,7 @@
 //! lacks:
 //!
 //! - a type the script declares (an `interface`, a `type`, an `enum`:
-//!   INT-016; a `class`: INT-024 to INT-064) that is refused at its
+//!   INT-016; a `class`: INT-024 and after) that is refused at its
 //!   declaration, so a type that names it is no error of its own;
 //! - `any` (row `any-ban`), a symbol (row `symbols`), a generic closure,
 //!   a class's constructor value, a tuple's rest element (the Cargo
@@ -664,7 +664,9 @@ impl Lowerer<'_, '_> {
             script.declares(owner)
                 || (matches!(
                     owner.kind(ast),
-                    SyntaxKind::MethodSignature | SyntaxKind::CallSignature
+                    SyntaxKind::MethodSignature
+                        | SyntaxKind::CallSignature
+                        | SyntaxKind::MethodDeclaration
                 ) && script.declares(owner.parent(ast)))
         });
         (declaration.kind(ast) == SyntaxKind::TypeParameter

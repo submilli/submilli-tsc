@@ -143,6 +143,8 @@ pub(super) struct Externals {
     /// their mangled names (`inheritance`): a chain past the tree's
     /// classes.
     pub(super) class_parents: BTreeMap<MangledName, MangledName>,
+    /// The count of type parameters of each class of `classes`.
+    pub(super) class_generics: BTreeMap<MangledName, usize>,
     /// The members of the global scope's enums read, by the enum's
     /// mangled name and the member's name, with their values.
     pub(super) enum_members: BTreeMap<(MangledName, String), EnumValue>,
@@ -292,6 +294,14 @@ pub(super) fn validate(
                     .extends
                     .as_ref()
                     .map(|extends| (&class.mangled_name, &extends.parent)),
+                _ => None,
+            })
+            .collect(),
+        class_declarations: typed_ast
+            .types
+            .iter()
+            .filter_map(|declaration| match declaration {
+                TypedTypeDecl::Class(class) => Some((&class.mangled_name, class)),
                 _ => None,
             })
             .collect(),
@@ -548,7 +558,7 @@ fn declared_enums(typed_ast: &TypedAst) -> BTreeMap<MangledName, BTreeMap<&str, 
 fn declares_what_it_names(typed_ast: &TypedAst) -> Result<(), CompilerFailure> {
     let package = typed_ast.package_name.as_str();
     // Each declaration by its mangled name, with its count of type
-    // parameters (an enum and a class here have none).
+    // parameters (an enum here has none).
     let declared: BTreeMap<MangledName, usize> = typed_ast
         .types
         .iter()
@@ -557,7 +567,9 @@ fn declares_what_it_names(typed_ast: &TypedAst) -> Result<(), CompilerFailure> {
                 TypedTypeDecl::Interface(declaration) => {
                     (&declaration.name.name, declaration.generics.len())
                 }
-                TypedTypeDecl::Class(declaration) => (&declaration.name.name, 0),
+                TypedTypeDecl::Class(declaration) => {
+                    (&declaration.name.name, declaration.generics.len())
+                }
                 TypedTypeDecl::NumberEnum(declaration) => (&declaration.name.name, 0),
                 TypedTypeDecl::StringEnum(declaration) => (&declaration.name.name, 0),
                 TypedTypeDecl::Alias(declaration) => {
@@ -590,6 +602,7 @@ fn declares_what_it_names(typed_ast: &TypedAst) -> Result<(), CompilerFailure> {
             }
             TypedExprKind::CallClosure { type_args, .. }
             | TypedExprKind::InstantiateFunction { type_args, .. } => pending.extend(type_args),
+            TypedExprKind::InstanceOf { class, .. } => pending.push(class),
             TypedExprKind::Closure {
                 generics,
                 params,
@@ -799,10 +812,51 @@ fn declarations_name_their_own_parameters(typed_ast: &TypedAst) -> Result<(), Co
                 }
                 names_only(types, &own)?;
             }
-            TypedTypeDecl::NumberEnum(_)
-            | TypedTypeDecl::StringEnum(_)
-            | TypedTypeDecl::Class(_) => {}
+            TypedTypeDecl::Class(class) => class_names_its_own_parameters(class)?,
+            TypedTypeDecl::NumberEnum(_) | TypedTypeDecl::StringEnum(_) => {}
         }
+    }
+    Ok(())
+}
+
+/// Whether the class `class` names no type parameter but its own in its
+/// fields, constructor, accessors and base, and but its own and a
+/// method's own in a method's signature, each of whose names is apart
+/// from the class's (`generic_classes`: a type of the tree names one
+/// parameter by one name). (Its static methods are functions of the
+/// tree, of their own type parameters.)
+fn class_names_its_own_parameters(class: &TypedClassDecl) -> Result<(), CompilerFailure> {
+    let own: BTreeSet<&str> = class.generics.iter().map(String::as_str).collect();
+    let mut types: Vec<&Type> = class.generics.constraints.values().collect();
+    types.extend(class.fields.iter().map(|field| &field.ty));
+    if let Some(constructor) = &class.constructor {
+        types.extend(constructor.params.iter().map(|param| &param.ty));
+    }
+    types.extend(class.inherited_ctor_params.iter().map(|param| &param.ty));
+    if let Some(extends) = &class.extends {
+        types.extend(&extends.args);
+    }
+    for accessor in &class.accessors {
+        match accessor {
+            TypedClassAccessor::Getter { ret_ty, .. } => types.push(ret_ty),
+            TypedClassAccessor::Setter { param, .. } => types.push(&param.ty),
+        }
+    }
+    names_only(types, &own)?;
+    for method in &class.methods {
+        if method
+            .generics
+            .iter()
+            .any(|name| own.contains(name.as_str()))
+        {
+            return Err(invalid("a method's type parameter is named as its class's"));
+        }
+        let mut with_own = own.clone();
+        with_own.extend(method.generics.iter().map(String::as_str));
+        let mut signature: Vec<&Type> = method.generics.constraints.values().collect();
+        signature.extend(method.params.iter().map(|param| &param.ty));
+        signature.push(&method.return_type);
+        names_only(signature, &with_own)?;
     }
     Ok(())
 }
@@ -994,6 +1048,8 @@ struct Validator<'t> {
     /// Each class the tree declares, by its mangled name, with the names
     /// of its instance's properties (fields and accessors).
     class_properties: BTreeMap<&'t MangledName, BTreeSet<&'t str>>,
+    /// Each class the tree declares, by its mangled name.
+    class_declarations: BTreeMap<&'t MangledName, &'t TypedClassDecl>,
     /// The class each class of the tree extends, by their mangled names.
     class_parents: BTreeMap<&'t MangledName, &'t MangledName>,
     /// The rest parameters' slots of every function of the tree that has
@@ -1374,9 +1430,9 @@ impl<'t> Validator<'t> {
                 receiver,
                 index,
                 value,
-                ..
+                elem_ty,
             } => {
-                self.indexed(*receiver, *index)?;
+                self.indexed(*receiver, *index, elem_ty)?;
                 self.expression_at(*receiver, None, Place::Receiver)?;
                 self.expression_at(*index, None, Place::ElementIndex)?;
                 self.expression(*value, None)
@@ -2122,7 +2178,7 @@ impl<'t> Validator<'t> {
                 self.spread_reads.insert(id);
             }
             TypedExprKind::IndexAccess { receiver, index } => {
-                self.indexed(*receiver, *index)?;
+                self.indexed(*receiver, *index, &expression.ty)?;
                 self.expression_at(*receiver, Some(id), Place::Receiver)?;
                 self.expression_at(*index, Some(id), Place::ElementIndex)?;
             }
@@ -2639,6 +2695,7 @@ impl<'t> Validator<'t> {
                 let Type::ClassRef { mangled, .. } = class else {
                     return Err(invalid("an `instanceof` of no class"));
                 };
+                self.type_parameters_in_scope(class)?;
                 if !self.class_properties.contains_key(mangled)
                     && !self.externals.classes.contains(mangled)
                 {
@@ -3996,16 +4053,21 @@ impl<'t> Validator<'t> {
     /// walk, whose `this` is the class's instance.
     fn class_declaration(&mut self, class: &'t TypedClassDecl) -> Result<(), CompilerFailure> {
         const VOID: &Type = &Type::Void;
-        if !class.generics.names.is_empty() {
-            return Err(invalid("a class of a form the lowering does not produce"));
-        }
         self.class_base(class)?;
         let instance = Type::class_ref(
             submilli_front_end::Package(self.typed_ast.package_name.clone()),
             class.name.name.clone(),
             class.mangled_name.clone(),
-            Vec::new(),
+            class
+                .generics
+                .names
+                .iter()
+                .cloned()
+                .map(Type::TypeVar)
+                .collect(),
         );
+        self.type_parameters = class.generics.names.iter().map(String::as_str).collect();
+        self.in_scope_types.clear();
         self.this_class = Some(instance);
         self.this_declaration = Some(class);
         for field in &class.fields {
@@ -4036,13 +4098,18 @@ impl<'t> Validator<'t> {
             walked?;
         }
         for method in &class.methods {
-            if !method.generics.names.is_empty() {
-                return Err(invalid(
-                    "a class method of a form the lowering does not produce",
-                ));
-            }
+            self.type_parameters = class
+                .generics
+                .names
+                .iter()
+                .chain(&method.generics.names)
+                .map(String::as_str)
+                .collect();
+            self.in_scope_types.clear();
             self.member_body(&method.params, &method.return_type, method.body)?;
         }
+        self.type_parameters = class.generics.names.iter().map(String::as_str).collect();
+        self.in_scope_types.clear();
         for accessor in &class.accessors {
             match accessor {
                 TypedClassAccessor::Getter { ret_ty, body, .. } => {
@@ -4055,6 +4122,8 @@ impl<'t> Validator<'t> {
         }
         self.this_class = None;
         self.this_declaration = None;
+        self.type_parameters.clear();
+        self.in_scope_types.clear();
         Ok(())
     }
 
@@ -4065,10 +4134,14 @@ impl<'t> Validator<'t> {
     fn class_base(&self, class: &TypedClassDecl) -> Result<(), CompilerFailure> {
         match &class.extends {
             Some(extends) => {
-                if !extends.args.is_empty()
-                    || !(self.class_properties.contains_key(&extends.parent)
-                        || self.externals.classes.contains(&extends.parent))
-                {
+                let parameters = match self.class_declarations.get(&extends.parent) {
+                    Some(parent) => Some(parent.generics.len()),
+                    None if self.externals.classes.contains(&extends.parent) => {
+                        self.externals.class_generics.get(&extends.parent).copied()
+                    }
+                    None => None,
+                };
+                if parameters != Some(extends.args.len()) {
                     return Err(invalid("a class's base is no class of the tree or read"));
                 }
                 if class.constructor.is_some() && !class.inherited_ctor_params.is_empty() {
@@ -4927,6 +5000,15 @@ impl<'t> Validator<'t> {
     /// or a property the lowering read as a field of an interface.
     fn field_of(&self, receiver: ExprId, name: &str) -> Result<(), CompilerFailure> {
         let receiver = self.typed_ast.try_expr(receiver).map_err(arena)?;
+        // A class's instance refined by an object type (a value of `this &
+        // { extra?: number }`, I-341): a property of the class, or of the
+        // refinement (below).
+        if let Type::Refined { original, .. } = unlabeled(&receiver.ty)
+            && let Type::ClassRef { mangled, .. } = original.peel()
+            && self.class_declares(mangled, name)
+        {
+            return Ok(());
+        }
         match receiver.ty.peel() {
             Type::Object {
                 fields,
@@ -4998,14 +5080,29 @@ impl<'t> Validator<'t> {
     /// The value `receiver` is read and written by an element
     /// (`elements::indexing`), at `index`: by its index, a number (or the
     /// placeholder of what an error covers); by name, a string.
-    fn indexed(&self, receiver: ExprId, index: ExprId) -> Result<(), CompilerFailure> {
+    fn indexed(
+        &self,
+        receiver: ExprId,
+        index: ExprId,
+        element: &Type,
+    ) -> Result<(), CompilerFailure> {
         let receiver = self.typed_ast.try_expr(receiver).map_err(arena)?;
         let index = self.typed_ast.try_expr(index).map_err(arena)?;
         let keyed = |accepts: fn(&Type) -> bool| match index.ty.peel() {
             Type::Union(members) => members.iter().all(accepts),
             other => accepts(other),
         };
-        let fits = match super::elements::indexing(&receiver.ty) {
+        // A class's instance by a key of a type parameter (row
+        // `class-generic-key`, `generic_classes`): by the key's name, of
+        // the element's generic type (`C[K]`, with `undefined` as a step of
+        // an optional chain reads it), upstream's `indexes_by_name`.
+        let indexing = match receiver.ty.peel() {
+            Type::ClassRef { .. } if is_generic_element(element) => {
+                Some(super::elements::Indexing::ByName)
+            }
+            receiver_ty => super::elements::indexing(receiver_ty),
+        };
+        let fits = match indexing {
             Some(super::elements::Indexing::ByElement) => keyed(|ty| {
                 matches!(
                     ty.peel(),
@@ -5367,6 +5464,21 @@ fn is_union_of_callables(ty: &Type) -> bool {
             || is_generic_value(member)
             || has_function_part(member)
     }))
+}
+
+/// Whether `ty`, the type of an element of a class's instance, is the
+/// generic type of an element by a key of a type parameter (`C[K]`, the
+/// erased slot), or that with `undefined` (a step of an optional chain).
+fn is_generic_element(ty: &Type) -> bool {
+    match ty.peel() {
+        Type::Union(members) => {
+            members.iter().any(|member| member.lowers_to_erased_slot())
+                && members
+                    .iter()
+                    .all(|member| member.lowers_to_erased_slot() || *member == Type::Undefined)
+        }
+        other => other.lowers_to_erased_slot(),
+    }
 }
 
 /// Whether a value of `ty` is a type parameter's or a generic

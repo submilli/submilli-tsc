@@ -4,7 +4,8 @@
 //!
 //! - **The base.** The `extends` clause names a class, by its name: its
 //!   entry is the parent of the class's entry and declaration
-//!   (`ClassExtends`, of no type arguments: a generic base is INT-064's).
+//!   (`ClassExtends`, with the type arguments of a generic base, INT-064:
+//!   the checker's base type's, defaults filled in).
 //!   The entry holds the class's own members; a member it inherits is read
 //!   up the chain (`classes::ClassMember`). A class with no constructor of
 //!   its own takes its base's parameters (the base's entry holds its own
@@ -79,8 +80,11 @@ use crate::prelude::{ModifierFlags, Node, SymbolFlags, SyntaxKind};
 pub(super) struct ClassBase<'l> {
     /// The base's entry.
     pub(super) entry: &'l TypeSymbol,
-    /// Its constructor's parameters: its own, or the ones it took in turn.
-    constructor: &'l [Param],
+    /// The base's type arguments.
+    args: Vec<Type>,
+    /// Its constructor's parameters: its own, or the ones it took in turn,
+    /// at the type arguments the `extends` clause passes it.
+    constructor: Vec<Param>,
     /// That constructor's visibility.
     constructor_visibility: submilli_front_end::Visibility,
 }
@@ -90,14 +94,14 @@ impl ClassBase<'_> {
     pub(super) fn extends(&self) -> ClassExtends {
         ClassExtends {
             parent: self.entry.mangled_name.clone(),
-            args: Vec::new(),
+            args: self.args.clone(),
         }
     }
 
     /// The parameters of the constructor a class with none of its own
     /// takes from this base.
     pub(super) fn constructor(&self) -> Vec<Param> {
-        self.constructor.to_vec()
+        self.constructor.clone()
     }
 
     /// The visibility of that constructor.
@@ -135,7 +139,7 @@ pub(super) fn inherited_ctor_params(constructor: &[Param], span: Span) -> Vec<Ty
 impl<'l> Lowerer<'l, '_> {
     /// The base of the class `script_type`, or `None` where it has no
     /// `extends` clause; refused where the base is no class this part
-    /// lowers: a generic one (INT-064), a value that is no class's name
+    /// lowers: a value that is no class's name
     /// (row `class-values`, EXT-001), a class of the script that is
     /// refused (its error's) or of a cycle of bases (the pin's TS2506).
     pub(super) fn class_base(&mut self, script_type: &ScriptType) -> Step<Option<ClassBase<'l>>> {
@@ -158,17 +162,9 @@ impl<'l> Lowerer<'l, '_> {
         // Its name, in parentheses too (`extends (B)`).
         let expression = super::expressions::skip_parentheses(ast, base.expression(ast));
         let symbol = self.checker.get_symbol_at_location(expression, true);
-        // A class of the script that is refused (a generic one among
-        // them, INT-064) is the root.
+        // A class of the script that is refused is the root.
         if symbol.is_some() && self.is_refused(symbol) {
             return Err(self.refused_elsewhere());
-        }
-        // A base of type arguments: a generic class of the global scope
-        // (`Map<string, number>`; of the script, refused above), or the
-        // pin's error (TS2315). INT-064.
-        if base.type_arguments(ast).iter().next().is_some() {
-            let construct = format!("the generic base `{text}` of the class `{class}`");
-            return Err(self.refuse(base, &construct));
         }
         let named = symbol.is_some()
             && expression.kind(ast) == SyntaxKind::Identifier
@@ -223,10 +219,6 @@ impl<'l> Lowerer<'l, '_> {
             // A defence: the entry was matched as a class's above.
             return Err(self.refuse_kind(base));
         };
-        if !generics.is_empty() {
-            let construct = format!("the generic base `{text}` of the class `{class}`");
-            return Err(self.refuse(base, &construct));
-        }
         // A class of the script that is not built yet is of a cycle of
         // bases (the pin's TS2506, at the name of each class of it), or
         // extends one: a class's bases are built before it otherwise
@@ -259,11 +251,71 @@ impl<'l> Lowerer<'l, '_> {
         {
             self.note_global_chain(entry);
         }
+        let base_args = self.base_type_arguments(script_type, base, generics.len())?;
+        // A generic base's constructor, as a class with none of its own
+        // takes it: at the type arguments the clause passes (upstream's
+        // `resolve_implicit_constructors`, which substitutes them).
+        let bindings: std::collections::BTreeMap<&str, &Type> = generics
+            .names
+            .iter()
+            .map(String::as_str)
+            .zip(base_args.iter())
+            .collect();
+        let mut substituted = Vec::with_capacity(constructor.len());
+        for param in constructor {
+            let ty = match self.substituted(&param.ty, &bindings) {
+                Ok(ty) => ty,
+                Err(exceeded) => {
+                    let span = self.span(base)?;
+                    return Err(Stop::Failed(exceeded.into_failure(Some(span))));
+                }
+            };
+            substituted.push(Param {
+                ty,
+                ..param.clone()
+            });
+        }
         Ok(Some(ClassBase {
             entry,
-            constructor,
+            args: base_args,
+            constructor: substituted,
             constructor_visibility: *constructor_visibility,
         }))
+    }
+
+    /// The type arguments the `extends` clause `base` of the class
+    /// `script_type` passes its base of `count` type parameters: those of
+    /// the checker's base type of the class (TypeScript's
+    /// `getBaseTypes`, which fills in a parameter's default), lowered.
+    /// Refused where the clause writes more than the base declares or the
+    /// checker gives no instance of the base of that many (the pin's
+    /// TS2314 or TS2315, under a suppression directive, which covers it).
+    fn base_type_arguments(
+        &mut self,
+        script_type: &ScriptType,
+        base: Node,
+        count: usize,
+    ) -> Step<Vec<Type>> {
+        let ast = self.ast;
+        let written = base.type_arguments(ast).len();
+        let declared = self.checker.get_declared_type_of_symbol(script_type.symbol);
+        let reference = self.checker.get_base_types(declared).first().copied();
+        let arguments = reference
+            .map(|reference| self.checker.type_arguments_of(reference).to_vec())
+            .unwrap_or_default();
+        let (Some(arguments), true) = (arguments.get(..count), written <= count) else {
+            let construct = format!(
+                "the base `{}` of the class `{}`, of other type arguments than its type parameters",
+                self.source_text(base),
+                script_type.name()
+            );
+            return Err(self.refuse(base, &construct));
+        };
+        let mut lowered = Vec::with_capacity(count);
+        for argument in arguments.iter().copied() {
+            lowered.push(self.lower_type_at(argument, base)?);
+        }
+        Ok(lowered)
     }
 
     /// Notes the class `entry` of the global scope and the chain of the
@@ -271,12 +323,22 @@ impl<'l> Lowerer<'l, '_> {
     /// each class once.
     pub(super) fn note_global_chain(&mut self, entry: &'l TypeSymbol) {
         let mut class = entry;
-        while self.externals.classes.insert(class.mangled_name.clone()) {
+        loop {
             let TypeKind::Class {
-                extends: Some(extends),
-                ..
+                extends, generics, ..
             } = &class.kind
             else {
+                return;
+            };
+            // Its count of type parameters, whether or not a route noted the
+            // class before (`instanceof` notes it alone, `classes`).
+            self.externals
+                .class_generics
+                .insert(class.mangled_name.clone(), generics.len());
+            if !self.externals.classes.insert(class.mangled_name.clone()) {
+                return;
+            }
+            let Some(extends) = extends else {
                 return;
             };
             let Some((parent, _)) = self.library.type_by_mangled(&extends.parent) else {
@@ -420,6 +482,17 @@ impl<'l> Lowerer<'l, '_> {
         let in_class = self.current_base().is_some();
         match member.map(|member| (member.owner, member.kind)) {
             Some((owner, ClassMemberKind::Method(name, sig))) if in_class => {
+                // A method of type parameters of its own: `SuperMethodCall`
+                // carries no type arguments, so the body would run with
+                // them unbound (CD-026, `Proposed`; owner INT-070 once the
+                // operator approves it).
+                if !sig.generics.is_empty() {
+                    let construct = format!(
+                        "the call through `super` of the generic method `{name}` of the class `{}`",
+                        owner.name
+                    );
+                    return Err(self.refuse(node, &construct));
+                }
                 self.refuse_type_arguments(node)?;
                 let facts = self.parameter_facts(&sig.params);
                 let args =

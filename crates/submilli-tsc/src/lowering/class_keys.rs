@@ -67,13 +67,32 @@ impl<'l> Lowerer<'l, '_> {
         ) else {
             return Ok(None);
         };
-        let TypeData::Union(union) = &self.checker.ty(key_ty).data else {
-            return Ok(None);
+        // A key of a type parameter of the class itself (`C[k]`, `k: K`,
+        // `K extends "x" | "y"`): its statics are globals, read by the
+        // names of the key's bound, each value of the key one of them
+        // (an instance's is read by the key's name, `generic_classes`).
+        // (A bound of one name too: the member route reads no key of a
+        // type parameter.)
+        let generic_static =
+            self.checker.is_generic_index_type(key_ty) && self.is_class_constructor(left);
+        let key_ty = if generic_static {
+            self.checker.get_base_constraint_of_type(key_ty)
+        } else {
+            key_ty
         };
+        // A circular bound (`K extends K`, the pin's TS2313 under a
+        // suppression directive) has no base constraint: no names.
+        if key_ty.is_nil() {
+            return Ok(None);
+        }
         // Each a string's or a number's literal, named as the checker
         // names a property by it (`getPropertyNameFromType`: a number by
         // its canonical text, which JavaScript's ToPropertyKey gives).
-        let parts = union.union_or_intersection.types.to_vec();
+        let parts = match &self.checker.ty(key_ty).data {
+            TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
+            _ if generic_static => vec![key_ty],
+            _ => return Ok(None),
+        };
         let mut names = Vec::with_capacity(parts.len());
         for part in parts {
             let literal = self
@@ -133,7 +152,11 @@ impl<'l> Lowerer<'l, '_> {
         ty: Option<Type>,
     ) -> Step<(TypedExprKind, Type)> {
         let span = self.span(node)?;
-        let ty = self.access_type(node, ty)?;
+        let ty = match ty {
+            Some(ty) => ty,
+            None if names.of_class => self.static_key_read_type(node)?,
+            None => self.access_type(node, None)?,
+        };
         self.enter(node)?;
         let mark = self.held_operands.len();
         let built = self.class_key_read_in(node, names, &ty, span);
@@ -141,6 +164,33 @@ impl<'l> Lowerer<'l, '_> {
         self.leave();
         let (stmts, result) = built?;
         Ok((TypedExprKind::Sequence { stmts, result }, ty))
+    }
+
+    /// The type of the read `node` of a class's statics by a key: the
+    /// checker's, or, where it is the indexed access of the class's value
+    /// by a key of a type parameter (`(typeof C)[K]`, of the class's value,
+    /// which no type of the tree is), its base constraint (the union of
+    /// the statics' types the key's bound names), by which TypeScript
+    /// relates the read (`getBaseConstraintOfType`).
+    fn static_key_read_type(&mut self, node: Node) -> Step<Type> {
+        let Some(read) = self.expression_facts(node).map(|facts| facts.ty) else {
+            return self.access_type(node, None);
+        };
+        if !self
+            .checker
+            .ty(read)
+            .flags
+            .intersects(TypeFlags::INDEXED_ACCESS)
+        {
+            return self.access_type(node, None);
+        }
+        let constraint = self.checker.get_base_constraint_of_type(read);
+        // A defence: the read's key is bounded by the statics' names
+        // (`class_key_names`), so the read has their types' constraint.
+        if constraint.is_nil() {
+            return self.access_type(node, None);
+        }
+        self.lower_type_at(constraint, node)
     }
 
     /// The statements and the value of [`Self::lower_class_key_read`], at

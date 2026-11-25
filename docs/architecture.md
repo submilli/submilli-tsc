@@ -168,6 +168,10 @@ class it runs on: a copy of a member that reads `this` in each subclass,
 its `this` that class, called through it, by name, `this` or `super`; a
 static reached through a class, its nearest redeclaration, and the
 redeclaration's read viewed at the checker's type; INT-069, D-435),
+`generic_classes` (generic classes: the instance of a generic class a
+value of a subclass is, for the view of a union receiver; an element of
+a class's instance by a key of a type parameter; a method's type
+parameter of its class's name named apart; INT-064, D-437),
 `inheritance` (a class's base, of the script or of the global scope:
 `ClassExtends` of the entry and the declaration, the constructor a class
 inherits, `super(…)` and `super.m(…)`, a member redeclared as another

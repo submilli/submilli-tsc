@@ -1,6 +1,5 @@
 //! A script's classes (INT-024, D-414): a class of the script's top level
-//! with no `extends` and no type parameters, of its own or of its
-//! methods, is a `TypedClassDecl` of the typed AST and a class entry of
+//! is a `TypedClassDecl` of the typed AST and a class entry of
 //! the script's package (`TypeKind::Class`), under its mangled name, as
 //! upstream's front end declares one (`typechecker/infer/classes.rs`).
 //!
@@ -38,7 +37,8 @@
 //! instance is of the type the checker gives it there (`inheritance`).
 //!
 //! A class's base, its `super` and what it inherits are `inheritance`'s
-//! (INT-063); an `abstract` method is a method whose body throws a
+//! (INT-063); a class's and a method's type parameters
+//! `generic_classes`' (INT-064); an `abstract` method is a method whose body throws a
 //! `TypeError`, an abstract accessor an accessor of throwing bodies (no
 //! instance reaches one: an abstract class constructed, a class that
 //! leaves one unimplemented and an abstract property are refused, D-423).
@@ -55,10 +55,10 @@
 //! instance's method `static#<name>` (I-335).
 //!
 //! What a class does not lower is refused with its owner: at the class,
-//! type parameters (INT-064), a decorator (row `decorators`, PRF-001); at
+//! a decorator (row `decorators`, PRF-001); at
 //! a member, a `#private` name and an auto-accessor, whose storage is a
 //! private name (INT-065: no form of the contract hides a member from the
-//! object's keys), a generic method (INT-064), the overloads of a method
+//! object's keys), the overloads of a method
 //! or of the constructor (row `overloads`, EXT-001), an index signature
 //! (CD-024, rejected for now, D-430: EXT-001, with the operator's repair),
 //! a computed name of no one literal's name (a unique symbol's, row
@@ -193,7 +193,6 @@ impl Lowerer<'_, '_> {
     pub(super) fn build_class(&mut self, script_type: &ScriptType) -> Step<TypeSymbol> {
         let ast = self.ast;
         let declaration = script_type.declaration;
-        self.refuse_class_header(script_type)?;
         let base = self.class_base(script_type)?;
         if let Some(base) = &base {
             self.refuse_redeclared_kinds(script_type, base)?;
@@ -232,9 +231,10 @@ impl Lowerer<'_, '_> {
             (None, Some(base)) => (base.constructor(), base.constructor_visibility()),
             (None, None) => (Vec::new(), constructor_visibility),
         };
+        let generics = self.type_parameters_of(declaration)?;
         Ok(TypeSymbol {
             kind: TypeKind::Class {
-                generics: GenericParameters::default(),
+                generics,
                 fields,
                 narrowing_checks: BTreeMap::new(),
                 methods,
@@ -251,22 +251,6 @@ impl Lowerer<'_, '_> {
             },
             ..script_type.entry().clone()
         })
-    }
-
-    /// Refuses what of the class `script_type`'s own header this part does
-    /// not lower: type parameters (INT-064). (A decorator is refused
-    /// before, with the modifiers, and `export` and `declare` are a
-    /// package's and an ambient declaration's: `declarations`; its base is
-    /// `inheritance`'s.)
-    fn refuse_class_header(&mut self, script_type: &ScriptType) -> Step<()> {
-        let ast = self.ast;
-        let declaration = script_type.declaration;
-        let name = script_type.name();
-        if let Some(first) = declaration.type_parameters(ast).iter().next() {
-            let construct = format!("the generic class `{name}`");
-            return Err(self.refuse(first, &construct));
-        }
-        Ok(())
     }
 
     /// Refuses the first decorator of `node` (row `decorators`, which
@@ -717,6 +701,14 @@ impl Lowerer<'_, '_> {
     /// is optional, generic or overloaded, or where a parameter is of a
     /// form the walk of its body would refuse.
     fn class_method(&mut self, class: &str, name: &str, member: Node) -> Step<MethodSig> {
+        self.with_method_type_parameters(member, |lowerer| {
+            lowerer.class_method_renamed(class, name, member)
+        })
+    }
+
+    /// [`Self::class_method`], with the method's type parameters named
+    /// apart from its class's (`generic_classes`).
+    fn class_method_renamed(&mut self, class: &str, name: &str, member: Node) -> Step<MethodSig> {
         let ast = self.ast;
         // An abstract method has no body; any other with none is an
         // overload's signature, as is an abstract method of a name
@@ -733,10 +725,7 @@ impl Lowerer<'_, '_> {
             let construct = format!("the overloads of `{name}` of the class `{class}`");
             return Err(self.refuse(member, &construct));
         }
-        if let Some(first) = member.type_parameters(ast).iter().next() {
-            let construct = format!("the generic method `{name}` of the class `{class}`");
-            return Err(self.refuse(first, &construct));
-        }
+        let generics = self.type_parameters_of(member)?;
         let params = self.class_parameters(member)?;
         let signature = self.checker.get_signature_from_declaration(member);
         let return_type = self.checker.get_return_type_of_signature(signature);
@@ -763,7 +752,7 @@ impl Lowerer<'_, '_> {
             // `undefined`, so a call goes through `?.` (the prototype's
             // method is always there).
             optional: member.question_token(ast).is_some(),
-            generics: GenericParameters::default(),
+            generics,
             params,
             ret,
             predicate,
@@ -1297,7 +1286,10 @@ impl Lowerer<'_, '_> {
                 name: script_type.key.clone(),
                 span: entry.declaration_span,
             },
-            generics: GenericParameters::default(),
+            generics: match &entry.kind {
+                TypeKind::Class { generics, .. } => generics.clone(),
+                _ => GenericParameters::default(),
+            },
             fields: all,
             static_methods,
             static_fields: static_fields.clone(),
@@ -1453,7 +1445,11 @@ impl Lowerer<'_, '_> {
             }
             SyntaxKind::MethodDeclaration => {
                 let name = self.member_ident(member)?;
-                let (params, return_type, body) = self.lower_member_body(member)?;
+                let ((params, return_type, body), generics) =
+                    self.with_method_type_parameters(member, |lowerer| {
+                        let lowered = lowerer.lower_member_body(member)?;
+                        Ok::<_, Stop>((lowered, lowerer.type_parameters_of(member)?))
+                    })?;
                 let Some(visibility) = method_visibility.get(&name.name).copied() else {
                     return Err(Stop::Failed(internal(
                         "a class's method is not in its entry",
@@ -1461,7 +1457,7 @@ impl Lowerer<'_, '_> {
                 };
                 lowered.methods.push(TypedClassMethod {
                     name,
-                    generics: GenericParameters::default(),
+                    generics,
                     params,
                     return_type,
                     body,
@@ -1742,6 +1738,7 @@ impl Lowerer<'_, '_> {
         let ast = self.ast;
         let name = self.member_ident(member)?;
         let (params, return_type, body) = self.lower_member_body(member)?;
+        let generics = self.type_parameters_of(member)?;
         let (label, type_predicate) = match member.kind(ast) {
             SyntaxKind::MethodDeclaration => {
                 let signature = self.checker.get_signature_from_declaration(member);
@@ -1767,7 +1764,7 @@ impl Lowerer<'_, '_> {
                 span: name.span,
             },
             mangled_name: mangled,
-            generics: GenericParameters::default(),
+            generics,
             params,
             return_type,
             type_predicate,
@@ -1885,6 +1882,20 @@ pub(super) enum ClassReceiver {
     Own,
     /// Neither.
     Other,
+}
+
+/// The class whose instance a value of `ty` is: of a class's instance
+/// (`ClassRef`), or of one refined by an object type (a value of `this &
+/// { … }`, I-341), whose properties the class's are.
+fn instance_class(ty: &Type) -> Option<&MangledName> {
+    let ty = match super::elements::unlabeled(ty) {
+        Type::Refined { original, .. } => original.as_ref(),
+        other => other,
+    };
+    match ty.peel() {
+        Type::ClassRef { mangled, .. } => Some(mangled),
+        _ => None,
+    }
 }
 
 /// The parts of `ty` where it is an intersection, under its labels.
@@ -2264,7 +2275,7 @@ impl<'l> Lowerer<'l, '_> {
                 // a receiver the lowering replaced (a placeholder, in a
                 // program with errors, INT-026), a field read by name, as
                 // an interface's.
-                if let Type::ClassRef { mangled, .. } = receiver_ty.peel() {
+                if let Some(mangled) = instance_class(&receiver_ty) {
                     self.externals
                         .class_fields
                         .insert((mangled.clone(), name.name.clone()));
@@ -2416,7 +2427,7 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// Whether `node` (in parentheses too) is the callee of a call.
-    fn is_callee(&self, node: Node) -> bool {
+    pub(super) fn is_callee(&self, node: Node) -> bool {
         self.argument_count_of_call(node).is_some()
     }
 
@@ -2555,8 +2566,8 @@ impl<'l> Lowerer<'l, '_> {
     /// that names no member of the class or several (`class_keys` reads a
     /// key of several string literals' names): a key of a `string` or a
     /// number type, the pin's TS7053 under a suppression directive
-    /// (PRF-002, D-427; a key of a type parameter is row
-    /// `class-generic-key`'s, INT-064).
+    /// (PRF-002, D-427; a key of a type parameter, row
+    /// `class-generic-key`, is lowered: `generic_classes`).
     pub(super) fn refuse_class_element(&mut self, node: Node) -> Step<()> {
         let left = node.expression(self.ast);
         if !self.is_class_value(left) {
@@ -2574,17 +2585,23 @@ impl<'l> Lowerer<'l, '_> {
 
     /// Whether the checker's type of `left` is a class's constructor (the
     /// class read as a value, `typeof C`), not its instance.
-    fn is_class_constructor(&mut self, left: Node) -> bool {
+    pub(super) fn is_class_constructor(&mut self, left: Node) -> bool {
         let left = super::expressions::skip_parentheses(self.ast, left);
         let Some(ty) = self.expression_facts(left).map(|facts| facts.ty) else {
             return false;
         };
-        let symbol = self.checker.ty(ty).symbol;
-        symbol.is_some() && self.checker.get_declared_type_of_symbol(symbol) != ty
+        // An instance is the class's declared type or an instantiation of
+        // it (a generic class's, `G<number>`); `this` is one through its
+        // apparent type.
+        let apparent = self.checker.get_apparent_type_exported(ty);
+        let symbol = self.checker.ty(apparent).symbol;
+        symbol.is_some()
+            && self.checker.get_declared_type_of_symbol(symbol)
+                != self.checker.get_target_type(apparent)
     }
 
     /// Whether the checker's apparent type of `left` is a class's instance.
-    fn is_class_value(&mut self, left: Node) -> bool {
+    pub(super) fn is_class_value(&mut self, left: Node) -> bool {
         let left = super::expressions::skip_parentheses(self.ast, left);
         let Some(ty) = self.expression_facts(left).map(|facts| facts.ty) else {
             return false;
@@ -2799,11 +2816,14 @@ impl<'l> Lowerer<'l, '_> {
                 else {
                     return Ok(None);
                 };
+                // Of a generic class, its instance the parts are.
+                let Some(view) = self.class_view_of_parts(&parts, symbol) else {
+                    return Ok(None);
+                };
                 for part in &parts {
                     self.note_global_class_of(*part);
                 }
-                let declared_type = self.checker.get_declared_type_of_symbol(symbol);
-                self.view_as_class(left, declared_type);
+                self.view_as_class(left, view);
                 return Ok(Some(ClassMember::new(class, kind)));
             }
             next = extends.as_ref().map(|extends| extends.parent.clone());
@@ -2837,29 +2857,10 @@ impl<'l> Lowerer<'l, '_> {
         match &self.checker.ty(apparent).data {
             crate::prelude::TypeData::Union(union) => {
                 let parts = union.union_or_intersection.types.to_vec();
-                if !parts
-                    .iter()
-                    .all(|part| self.is_instance_extending(*part, owner))
-                {
-                    return Ok(ClassReceiver::Other);
-                }
-                // The validator follows a class of the global scope's chain
-                // where the lowering noted it (`inheritance`).
-                for part in &parts {
-                    self.note_global_class_of(*part);
-                }
-                // The class that declares the member (of a union's
-                // property, which the checker synthesizes, its first
-                // declaration's: `class_member`'s).
-                let Some((_, holder)) = self.class_member_declaration(symbol) else {
+                let Some(view) = self.union_class_view(&parts, symbol, owner) else {
                     return Ok(ClassReceiver::Other);
                 };
-                let class = self.checker.get_symbol_of_declaration(holder);
-                if class.is_nil() {
-                    return Ok(ClassReceiver::Other);
-                }
-                let declared = self.checker.get_declared_type_of_symbol(class);
-                self.view_as_class(left, declared);
+                self.view_as_class(left, view);
                 Ok(ClassReceiver::Viewed)
             }
             crate::prelude::TypeData::Intersection(intersection) => {
@@ -2881,15 +2882,14 @@ impl<'l> Lowerer<'l, '_> {
                 // (A `this` narrowed twice, `this & B & C`, is the most
                 // derived class's instance, `receivers`.)
                 let whole = self.most_derived_class(&whole).unwrap_or(whole);
-                // (A `this` narrowed to no subclass, `"z" in this`, is the
-                // class's instance refined by what is no class: the
-                // instance as it is, `receivers`.)
+                // (A `this` narrowed to no subclass, `"z" in this`, and a
+                // value of `this & { … }`, are the class's instance
+                // refined by what is no class: the instance as it is,
+                // `receivers`; I-341.)
                 if let Type::Refined { original, .. } = &whole
                     && let Type::ClassRef { mangled, .. } = original.peel()
                     && let Some((class, _)) = self.library.type_by_mangled(mangled)
                     && self.entry_extends(class, owner)
-                    && super::expressions::skip_parentheses(self.ast, left).kind(self.ast)
-                        == SyntaxKind::ThisKeyword
                 {
                     return Ok(ClassReceiver::Viewed);
                 }
@@ -2907,6 +2907,40 @@ impl<'l> Lowerer<'l, '_> {
             }
             _ => Ok(ClassReceiver::Other),
         }
+    }
+
+    /// The view of a value of the union of the instances `parts` through
+    /// which it reaches the member `symbol` of the class `owner`, where
+    /// every part is `owner`'s instance or a subclass's: the instance of
+    /// the class that declares the member (of a union's property, which
+    /// the checker synthesizes, its first declaration's: `class_member`'s)
+    /// that every part is (`generic_classes`' `class_view_of_parts`), each
+    /// class of the global scope among the parts noted for the validator
+    /// (`inheritance`). `None` where not every part extends `owner`, or no
+    /// one instance holds them. The read by name and a pattern's read
+    /// (`generic_classes`' `pattern_class_view`) share it.
+    pub(super) fn union_class_view(
+        &mut self,
+        parts: &[crate::prelude::TypeId],
+        symbol: crate::prelude::SymbolId,
+        owner: &TypeSymbol,
+    ) -> Option<crate::prelude::TypeId> {
+        if !parts
+            .iter()
+            .all(|part| self.is_instance_extending(*part, owner))
+        {
+            return None;
+        }
+        let (_, holder) = self.class_member_declaration(symbol)?;
+        let class = self.checker.get_symbol_of_declaration(holder);
+        if class.is_nil() {
+            return None;
+        }
+        let view = self.class_view_of_parts(parts, class)?;
+        for part in parts {
+            self.note_global_class_of(*part);
+        }
+        Some(view)
     }
 
     /// Has the receiver of the access `node` (`u.v = 1`, a branch of
@@ -2968,7 +3002,11 @@ impl<'l> Lowerer<'l, '_> {
     /// Whether `ty` is the instance of a class (a class's symbol, of the
     /// script or of the global scope) that is the class `owner` or extends
     /// it.
-    fn is_instance_extending(&mut self, ty: crate::prelude::TypeId, owner: &TypeSymbol) -> bool {
+    pub(super) fn is_instance_extending(
+        &mut self,
+        ty: crate::prelude::TypeId,
+        owner: &TypeSymbol,
+    ) -> bool {
         let symbol = self.checker.ty(ty).symbol;
         if symbol.is_nil()
             || !self
@@ -3287,9 +3325,17 @@ impl Lowerer<'_, '_> {
         }
         let (value, _) = self.lower_expression(node.left(ast))?;
         let declared = self.checker.get_declared_type_of_symbol(symbol);
-        let class = self.lower_type_at(declared, right)?;
-        if !matches!(class, Type::ClassRef { .. }) {
+        let mut class = self.lower_type_at(declared, right)?;
+        let Type::ClassRef { args, .. } = &mut class else {
             return Err(self.refuse_kind(node));
+        };
+        // A generic class is tested whatever its type arguments, which
+        // the run-time test does not read: at `unknown` for each, as
+        // upstream's front end writes the class of a bare `x instanceof
+        // Box` (its declared type names the class's own parameters, in
+        // scope nowhere outside its body).
+        for argument in args.iter_mut() {
+            *argument = Type::Unknown;
         }
         self.externals.classes.insert(entry.mangled_name.clone());
         Ok((TypedExprKind::InstanceOf { value, class }, Type::Boolean))
@@ -3393,7 +3439,7 @@ impl Lowerer<'_, '_> {
     /// class of `receiver_ty` written (`inheritance`): one a class of the
     /// global scope that the class extends declares is admitted by it.
     pub(super) fn note_class_field(&mut self, receiver_ty: &Type, name: &str) {
-        if let Type::ClassRef { mangled, .. } = receiver_ty.peel() {
+        if let Some(mangled) = instance_class(receiver_ty) {
             self.externals
                 .class_fields
                 .insert((mangled.clone(), name.to_string()));

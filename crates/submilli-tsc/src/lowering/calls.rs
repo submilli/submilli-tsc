@@ -897,7 +897,7 @@ impl<'l> Lowerer<'l, '_> {
         let facts = self.parameter_facts(&sig.params);
         let callee = Callable {
             mangled,
-            type_parameters: 0,
+            type_parameters: sig.generics.len(),
             params: &sig.params,
             ret: Some(&sig.ret),
         };
@@ -994,7 +994,7 @@ impl<'l> Lowerer<'l, '_> {
         // (upstream's `infer_generic_method_call`); any other what sits in
         // the erased slot (`infer_method_call`).
         let of_generic = !sig.generics.is_empty()
-            || matches!(&owner.kind, TypeKind::Interface { generics, .. } if !generics.is_empty());
+            || matches!(&owner.kind, TypeKind::Interface { generics, .. } | TypeKind::Class { generics, .. } if !generics.is_empty());
         let (boxed, boxes, boxed_result) = if of_generic {
             (&facts.erased, facts.erases, result_is_erased(&sig.ret))
         } else {
@@ -1335,6 +1335,16 @@ impl<'l> Lowerer<'l, '_> {
     /// proved (`classes`' `view_class_receiver`).
     fn class_view(&mut self, receiver: Node, value: ExprId, class: TypeId) -> Step<(ExprId, Type)> {
         let ty = self.lower_type_at(class, receiver)?;
+        // A value the tree types as that instance already (a union of the
+        // class and its `this`, `B | this`, is the class's instance) is
+        // read as it is: no cast to its own type.
+        if self
+            .typed_ast
+            .try_expr(value)
+            .is_ok_and(|expression| expression.ty == ty)
+        {
+            return Ok((value, ty));
+        }
         let span = self.span(receiver)?;
         let cast = self.push_expr(
             TypedExprKind::Cast {

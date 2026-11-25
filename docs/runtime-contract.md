@@ -840,6 +840,32 @@ Codegen "never re-infers". The producer must supply all of the following.
   (`Cast` with no check, an upcast), an intersection with an instance as
   its part, a narrowed `this` held and narrowed; `super.x` of a field
   written is the instance's `AssignField`.
+- Generic classes (INT-064, D-437): a class's type parameters are the
+  `generics` of its entry and of its `TypedClassDecl` (bounds lowered), a
+  method's own its `MethodSig`'s and `TypedClassMethod`'s, a static
+  method's its function's; every type of the members and bodies names
+  them by name (`TypeVar`), `this` the instance at the class's own
+  (`B<T>`), and a method's parameter of its class's name is named apart
+  (`T%<index>`). `new` of a generic class is `GenericCall` of
+  `<class>#constructor` with the checker's type arguments; a member's call
+  at an instantiation is `GenericMethodCall` (the method's own type
+  arguments; `return_cast` where the result is a type parameter) or
+  `MethodCall`, as for a generic interface; a base is `ClassExtends {
+  parent, args }` at the checker's base type's arguments, and a class with
+  no constructor takes its base's parameters at them. A receiver of a union
+  of instances of one generic class is viewed (`Cast`, no check) as the
+  declaring class's instance every part is, or at the union of their
+  arguments where the checker proves it. `instanceof` names the class at
+  `unknown` arguments. `c[k]` of a class's instance by a key of a type
+  parameter is `IndexAccess`/`AssignIndex` by the key's name at `C[K]`
+  (row `class-generic-key`; a method the key may name only called or
+  tested, D-438). `super.m(…)` of a method with type parameters of its
+  own is refused: `SuperMethodCall` has no type arguments (CD-026,
+  `Proposed`). A pattern of a union of classes' instances reads through
+  the declaring class's view, as the read by name. The class tables (`runtime_class_fields`,
+  `runtime_class_contexts`, `runtime_field_guards`) are those of every
+  instance type, as for a class of the global scope; no field carries a
+  guard (D-421), so `FieldNarrowingTest::Substituted` is not written.
 - Callables read as values: a top-level function, of the program or of a
   package, is `FunctionRef { mangled }` at its declared signature, whose
   closure codegen builds once per function and caches in a global

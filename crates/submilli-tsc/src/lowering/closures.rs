@@ -604,18 +604,26 @@ impl Lowerer<'_, '_> {
     /// top-level function whose body holds it and of the generic closures
     /// around it (`runtime_generics`, as upstream lists every one in
     /// scope but the closure's own), by name.
-    pub(super) fn enclosing_type_parameters(&self) -> Vec<String> {
+    pub(super) fn enclosing_type_parameters(&mut self) -> Vec<String> {
         let ast = self.ast;
-        let mut names: Vec<String> = self
-            .current_function
-            .map(|function| {
-                function
+        let mut names: Vec<String> = Vec::new();
+        if let Some(function) = self.current_function {
+            for parameter in function.type_parameters(ast).iter() {
+                names.push(self.type_parameter_name(parameter));
+            }
+        }
+        // An instance member of a generic class: the class's own.
+        if let Some(context) = self.class_context.as_ref()
+            && !context.in_static
+        {
+            names.extend(
+                context
+                    .declaration
                     .type_parameters(ast)
                     .iter()
-                    .map(|parameter| text_of(parameter.name(ast).text(ast)))
-                    .collect()
-            })
-            .unwrap_or_default();
+                    .map(|parameter| text_of(parameter.name(ast).text(ast))),
+            );
+        }
         names.extend(self.closure_state.generic_names.iter().cloned());
         names.sort();
         names.dedup();
