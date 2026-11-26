@@ -1330,6 +1330,32 @@ impl Lowerer<'_, '_> {
         span: Span,
     ) -> Step<Option<MangledName>> {
         match into {
+            // A name a case block of the shared form declares: the write
+            // of its slot, declared around the `switch`, then its flag
+            // (`guarded`).
+            Declared::Locals { statements, .. }
+                if let Some((symbol, node)) = symbol
+                    && self.is_hoisted(symbol) =>
+            {
+                let slot = match self.binding(symbol) {
+                    Some(super::script::Binding::Local(slot, _)) => slot.clone(),
+                    // A defence: a hoisted name is bound where its
+                    // `switch` starts.
+                    _ => return Err(self.refuse_kind(node)),
+                };
+                statements.push(self.push_stmt(
+                    TypedStmtKind::AssignLocal {
+                        ident: name,
+                        target_ty: slot,
+                        value,
+                        boxed: false,
+                        narrowed_shadow_ty: None,
+                    },
+                    span,
+                )?);
+                statements.extend(self.set_ready(symbol, node)?);
+                Ok(None)
+            }
             Declared::Locals { kind, statements } => {
                 let kind = if symbol.is_some() {
                     *kind

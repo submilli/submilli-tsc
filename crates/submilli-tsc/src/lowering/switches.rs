@@ -218,11 +218,19 @@ impl<'l> Lowerer<'l, '_> {
         let ast = self.ast;
         let clauses: Vec<Node> = statement.case_block(ast).clauses(ast).nodes(ast).to_vec();
         let groups = groups(ast, &clauses);
-        self.note_clause_scopes(&groups);
-        let needs_hold = groups
-            .iter()
-            .flat_map(|group| group.labels(ast))
-            .any(|label| !self.is_literal_label(label));
+        // A name of a clause used outside it: the shared form, every name
+        // of the case block declared in a block around the `switch`
+        // (`guarded`), after the held discriminant, which reads the names
+        // around the `switch`.
+        let shared = self.is_shared_switch(statement);
+        if !shared {
+            self.note_clause_scopes(&groups);
+        }
+        let needs_hold = shared
+            || groups
+                .iter()
+                .flat_map(|group| group.labels(ast))
+                .any(|label| !self.is_literal_label(label));
         let form = Form::of(ast, &groups);
         let inner = form.inner(needs_hold);
         let discriminant_node = statement.expression(ast);
@@ -240,9 +248,25 @@ impl<'l> Lowerer<'l, '_> {
             }
             _ => None,
         };
-        // The labels and bodies, in the order of the source.
+        // The case block's names, in a scope of the block around the
+        // `switch` that holds them, then the labels and bodies, in the
+        // order of the source.
+        let guards = self.clause_guards_mark();
+        if shared {
+            self.enter_scope();
+        }
+        let hoisted = if shared {
+            sibling(self.below(statement, 1, |lowerer| lowerer.hoist_case_block(&groups)))
+        } else {
+            Ok(Some(Vec::new()))
+        };
         let lowered = self.lower_groups(statement, &groups, (form, inner), held.as_ref());
-        let (Some((discriminant, discriminant_ty)), Some(lowered)) = (discriminant, lowered?)
+        if shared {
+            self.leave_scope();
+            self.end_clause_guards(guards);
+        }
+        let (Some((discriminant, discriminant_ty)), Some(lowered), Some(hoisted)) =
+            (discriminant, lowered?, hoisted?)
         else {
             return Err(Stop::Refused);
         };
@@ -258,6 +282,7 @@ impl<'l> Lowerer<'l, '_> {
             discriminant,
             discriminant_ty,
             held,
+            hoisted,
         };
         match form {
             Form::Direct => self.direct_switch(parts, lowered),
@@ -376,14 +401,16 @@ impl<'l> Lowerer<'l, '_> {
                     && label.operand(ast).kind(ast) == SyntaxKind::NumericLiteral
             }
             SyntaxKind::Identifier => self.is_undefined(label),
+            // (A member of an enum of a case block of the shared form is
+            // read after the test of the enum's flag, `guarded`: an `Expr`
+            // label.)
             SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => self
                 .expression_facts(label)
                 .and_then(|facts| facts.symbol)
                 .is_some_and(|symbol| {
-                    self.checker
-                        .sym(symbol)
-                        .flags
-                        .intersects(SymbolFlags::ENUM_MEMBER)
+                    let data = self.checker.sym(symbol);
+                    data.flags.intersects(SymbolFlags::ENUM_MEMBER)
+                        && self.guard_at(label, data.parent).is_none()
                 }),
             _ => false,
         }
@@ -542,6 +569,9 @@ struct Parts {
     discriminant: ExprId,
     discriminant_ty: Type,
     held: Option<Held>,
+    /// The declarations of the case block's names of the shared form,
+    /// after the held discriminant.
+    hoisted: Vec<StmtId>,
 }
 
 impl Lowerer<'_, '_> {
@@ -574,7 +604,13 @@ impl Lowerer<'_, '_> {
             )
         })?;
         match parts.held {
-            Some(held) => self.push_stmt(TypedStmtKind::Block(vec![held.statement, switch]), span),
+            Some(held) => {
+                let mut block = vec![held.statement];
+                block.extend(parts.hoisted);
+                block.push(switch);
+                self.push_stmt(TypedStmtKind::Block(block), span)
+            }
+            // (The shared form holds its discriminant.)
             None => Ok(switch),
         }
     }
@@ -639,6 +675,7 @@ impl Lowerer<'_, '_> {
         })?;
         let mut block = vec![start];
         block.extend(parts.held.map(|held| held.statement));
+        block.extend(parts.hoisted);
         block.extend([dispatch, frame]);
         self.push_stmt(TypedStmtKind::Block(block), span)
     }
@@ -948,6 +985,67 @@ fn place(index: usize) -> f64 {
 // ----------------------------------------------------------------------
 
 impl Lowerer<'_, '_> {
+    /// The declarations of the shared form's case block, at the current
+    /// level (a block's statements around the `switch`): each name of a
+    /// clause's `let` or `const` guarded, of its slot and its flag, each
+    /// enum's flag (`guarded`), a use in its own clause after its
+    /// declaration untested; then each function of a clause bound and
+    /// its closure created, as JavaScript creates it where the case block
+    /// starts, its uses of the case block's names tested wherever they
+    /// stand (`closures`' `open_case_block`).
+    fn hoist_case_block(&mut self, groups: &[Group]) -> Step<Vec<StmtId>> {
+        let ast = self.ast;
+        let mut statements = Vec::new();
+        let mut functions = Vec::new();
+        for clause in groups.iter().map(|group| group.body) {
+            let clause_statements = clause.statements(ast);
+            let Some(last) = clause_statements.last() else {
+                continue;
+            };
+            let end = last.end(ast);
+            for statement in clause_statements.iter() {
+                // A `var` is refused with its names (row `var`), as
+                // `note_clause_scopes` has it.
+                if statement.kind(ast) == SyntaxKind::VariableStatement
+                    && super::script::binding_kind(ast, statement.declaration_list(ast)).is_none()
+                {
+                    self.refuse_declarations(statement);
+                }
+                let kind = super::guarded::GuardKind::Clause {
+                    start: statement.end(ast),
+                    end,
+                };
+                for declaration in super::guarded::clause_declarations(ast, statement) {
+                    let symbol = self.checker.get_symbol_of_declaration(declaration);
+                    if !symbol.is_some() {
+                        continue;
+                    }
+                    match declaration.kind(ast) {
+                        SyntaxKind::FunctionDeclaration => functions.push(declaration),
+                        // (A merged enum's later part sets the flag its
+                        // first declares.)
+                        SyntaxKind::EnumDeclaration if self.is_hoisted(symbol) => {}
+                        SyntaxKind::EnumDeclaration => {
+                            let name = crate::sources::text_of(declaration.name(ast).text(ast));
+                            self.declare_ready(
+                                symbol,
+                                declaration,
+                                (name, None),
+                                kind,
+                                &mut statements,
+                            )?;
+                        }
+                        _ => {
+                            self.declare_guarded(symbol, declaration, kind, &mut statements)?;
+                        }
+                    }
+                }
+            }
+        }
+        self.open_case_block(&functions, &mut statements)?;
+        Ok(statements)
+    }
+
     /// Notes the names each group's body clause declares (its `let` and
     /// `const` names, its functions, its enums but a `const enum`, whose
     /// members are their values anywhere, and its classes), with the text

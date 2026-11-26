@@ -845,14 +845,16 @@ fn a_packages_default_that_does_not_fit_is_refused_at_the_call() {
 #[test]
 fn a_parameter_the_lowering_does_not_take_is_refused_where_it_is() {
     for (source, at, construct) in [
-        // A rest parameter of a type that is no array, tuple or generic
-        // value: the prelude's `Readonly<T>` (I-250). (One of a tuple's
-        // type lowers since INT-044, and of a type parameter's since
-        // INT-050, `tests/lowering_spread_arguments.rs`.)
+        // A rest parameter of a type that is no array, tuple, generic
+        // value, nor a union or an intersection of them: a union with a
+        // string. (One of a tuple's type lowers since INT-044, of a type
+        // parameter's since INT-050, of `Readonly<T>`, a union of tuples
+        // or an intersection with an array since INT-072, D-456,
+        // `tests/lowering_spread_arguments.rs`.)
         (
-            "function f<T extends unknown[]>(...xs: Readonly<T>): number {\n  return xs.length;\n}\n",
-            "...xs: Readonly<T>",
-            "a rest parameter of the type `Readonly<T>`",
+            "// @ts-ignore\nfunction f(...xs: number[] | string): number {\n  return 1;\n}\n",
+            "...xs: number[] | string",
+            "a rest parameter of the type `string | number[]`",
         ),
         // One of a type parameter that is no array (the pin's TS2370,
         // here under a directive), of a function and of a closure: a call

@@ -881,7 +881,7 @@ const CASES: &[(&str, &str, &[&str])] = &[
     // reported beside the error (INT-050's review, round 1).
     (
         "matched_call_with_a_literal_arguments_error",
-        "function f<T>(o: { a: T }, k: (x: T) => number): number {\n  return k(o.a);\n}\nfunction main(): number {\n  const v = f({ a: missing }, (x) => {\n    const q = <U extends unknown[]>(...r: Readonly<U>): number => 1;\n    return 1;\n  });\n  return 0;\n}\n",
+        "function f<T>(o: { a: T }, k: (x: T) => number): number {\n  return k(o.a);\n}\nfunction main(): number {\n  const v = f({ a: missing }, (x) => {\n    const q = <U extends number[]>(r: [...U]): number => 1;\n    return 1;\n  });\n  return 0;\n}\n",
         &["missing"],
     ),
     (
@@ -942,7 +942,7 @@ const BESIDE: &[(&str, &str)] = &[
     ),
     (
         "matched_call_with_a_literal_arguments_error",
-        "the type `<U extends unknown[]>(...r: Readonly<U>) => number`",
+        "the type `<U extends number[]>(r: [...U]) => number`",
     ),
     // (The comma, `++n` and `+=` lower since INT-020, beside the
     // checker's errors in their values.)

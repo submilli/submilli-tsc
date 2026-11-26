@@ -448,16 +448,11 @@ fn what_repeated_interfaces_cannot_merge_into_is_refused() {
             "{source}"
         );
     }
-    // An enum declared twice (INT-072): each declaration refused.
+    // An enum declared twice lowers as one (INT-072, D-454,
+    // `tests/lowering_declarations.rs`).
     let source =
         "enum E {\n  A,\n}\nenum E {\n  B = 1,\n}\nfunction main(): number {\n  return E.A;\n}\n";
-    assert_eq!(
-        messages(&refused(source)),
-        [
-            not_lowered("the merged declarations of `E`"),
-            not_lowered("the merged declarations of `E`")
-        ]
-    );
+    lowered(source);
 }
 
 #[test]

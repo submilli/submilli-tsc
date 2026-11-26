@@ -11198,22 +11198,31 @@ fn a_for_of_loop_variable_and_iterated_view_are_checked() {
         }),
         "a cast that is no view of an iterated value"
     );
-    // A generic value iterated as it is, with no view.
-    assert_eq!(
+    // A generic value iterated as it is, by its own iterator, as the
+    // lowering iterates one whose bound is erased too (INT-072, D-455); by
+    // another kind, the kind's defect.
+    let iterated_as_it_is = |kind: ForOfKind| {
         defect_after(bounded, |t| {
             let id = view(t);
             let TypedExprKind::Cast { value, .. } = t.try_expr(id).unwrap().kind else {
                 panic!("a cast");
             };
             let loops = statement_ids(t, |s| matches!(s, TypedStmtKind::ForOf { .. }));
-            if let TypedStmtKind::ForOf { iter, kind, .. } =
-                &mut t.try_stmt_mut(loops[0]).unwrap().kind
+            if let TypedStmtKind::ForOf {
+                iter,
+                kind: written,
+                ..
+            } = &mut t.try_stmt_mut(loops[0]).unwrap().kind
             {
                 *iter = value;
-                *kind = ForOfKind::Iterable;
+                *written = kind;
             }
-        }),
-        "a `for…of` iterates a generic value it does not view"
+        })
+    };
+    assert_eq!(iterated_as_it_is(ForOfKind::Iterable), "valid");
+    assert_eq!(
+        iterated_as_it_is(ForOfKind::Array),
+        "a `for…of` iterates its value by another kind"
     );
     // An intersection's view as a part it does not have.
     let branded = "function f(xs: number[] & { tag?: 1 }): number { let n = 0; for (const x of xs) n += x; return n; }";
@@ -13887,5 +13896,211 @@ fn an_abstract_property_defines_no_storage_and_over_prototype_is_its_chain_s() {
                 });
         }),
         "valid"
+    );
+}
+
+#[test]
+fn a_guarded_locals_test_is_valid_and_each_defect_found() {
+    // (INT-072, D-453.) `Sequence { if (!#ready_n) { throw … } } <read>`:
+    // any other statement there is a sequence's of no temporary.
+    let shared = "function f(k: number): number {\n  switch (k) {\n    case 1:\n      let y: number | undefined = 2;\n      return 1;\n    case 2:\n      return y ?? 0;\n  }\n  return 0;\n}\n";
+    let test_of = |t: &TypedAst| {
+        let sequences = expression_ids(t, |e| matches!(e.kind, TypedExprKind::Sequence { .. }));
+        let TypedExprKind::Sequence { stmts, .. } = &t.try_expr(sequences[0]).unwrap().kind else {
+            panic!("a sequence");
+        };
+        stmts[0]
+    };
+    let defect = |mutate: &dyn Fn(&mut TypedAst, StmtId)| {
+        defect_after(shared, |t| {
+            let test = test_of(t);
+            mutate(t, test);
+        })
+    };
+    let no_temporary = "a sequence declares no temporary";
+    // Its condition no negation, of no flag, of a local of no flag's name.
+    assert_eq!(
+        defect(&|t, test| {
+            let TypedStmtKind::If { condition, .. } = t.try_stmt(test).unwrap().kind.clone() else {
+                panic!("an if");
+            };
+            let TypedExprKind::Unary { operand, .. } = t.try_expr(condition).unwrap().kind.clone()
+            else {
+                panic!("a negation");
+            };
+            if let TypedStmtKind::If { condition, .. } = &mut t.try_stmt_mut(test).unwrap().kind {
+                *condition = operand;
+            }
+        }),
+        no_temporary
+    );
+    assert_eq!(
+        defect(&|t, test| {
+            let TypedStmtKind::If { condition, .. } = t.try_stmt(test).unwrap().kind.clone() else {
+                panic!("an if");
+            };
+            let truth = expr(t, TypedExprKind::Boolean(true), Type::Boolean);
+            if let TypedExprKind::Unary { operand, .. } =
+                &mut t.try_expr_mut(condition).unwrap().kind
+            {
+                *operand = truth;
+            }
+        }),
+        no_temporary
+    );
+    assert_eq!(
+        defect(&|t, test| {
+            let TypedStmtKind::If { condition, .. } = t.try_stmt(test).unwrap().kind.clone() else {
+                panic!("an if");
+            };
+            let TypedExprKind::Unary { operand, .. } = t.try_expr(condition).unwrap().kind.clone()
+            else {
+                panic!("a negation");
+            };
+            if let TypedExprKind::LocalRef { ident, .. } =
+                &mut t.try_expr_mut(operand).unwrap().kind
+            {
+                ident.name = "y".to_string();
+            }
+        }),
+        no_temporary
+    );
+    // An `else`; a block of two statements; a statement that is no
+    // `throw`.
+    assert_eq!(
+        defect(&|t, test| {
+            let TypedStmtKind::If { then_block, .. } = t.try_stmt(test).unwrap().kind.clone()
+            else {
+                panic!("an if");
+            };
+            let copy = t.try_stmt(then_block).unwrap().clone();
+            let other = t.try_push_stmt(copy).unwrap();
+            if let TypedStmtKind::If { else_block, .. } = &mut t.try_stmt_mut(test).unwrap().kind {
+                *else_block = Some(other);
+            }
+        }),
+        no_temporary
+    );
+    assert_eq!(
+        defect(&|t, test| {
+            let TypedStmtKind::If { then_block, .. } = t.try_stmt(test).unwrap().kind.clone()
+            else {
+                panic!("an if");
+            };
+            if let TypedStmtKind::Block(statements) = &mut t.try_stmt_mut(then_block).unwrap().kind
+            {
+                let first = statements[0];
+                statements.push(first);
+            }
+        }),
+        no_temporary
+    );
+    assert_eq!(
+        defect(&|t, test| {
+            let TypedStmtKind::If { then_block, .. } = t.try_stmt(test).unwrap().kind.clone()
+            else {
+                panic!("an if");
+            };
+            let TypedStmtKind::Block(statements) = t.try_stmt(then_block).unwrap().kind.clone()
+            else {
+                panic!("a block");
+            };
+            let TypedStmtKind::Throw { value } = t.try_stmt(statements[0]).unwrap().kind.clone()
+            else {
+                panic!("a throw");
+            };
+            t.try_stmt_mut(statements[0]).unwrap().kind = TypedStmtKind::Expr(value);
+        }),
+        no_temporary
+    );
+}
+
+#[test]
+fn a_guard_tests_then_block_is_a_block_and_member_rests_are_checked() {
+    // (INT-072, review round 1.) The test's `then` that is no block.
+    let shared = "function f(k: number): number {\n  switch (k) {\n    case 1:\n      let y: number | undefined = 2;\n      return 1;\n    case 2:\n      return y ?? 0;\n  }\n  return 0;\n}\n";
+    assert_eq!(
+        defect_after(shared, |t| {
+            let sequences = expression_ids(t, |e| matches!(e.kind, TypedExprKind::Sequence { .. }));
+            let TypedExprKind::Sequence { stmts, .. } =
+                t.try_expr(sequences[0]).unwrap().kind.clone()
+            else {
+                panic!("a sequence");
+            };
+            let TypedStmtKind::If { then_block, .. } = t.try_stmt(stmts[0]).unwrap().kind.clone()
+            else {
+                panic!("an if");
+            };
+            let TypedStmtKind::Block(throws) = t.try_stmt(then_block).unwrap().kind.clone() else {
+                panic!("a block");
+            };
+            if let TypedStmtKind::If { then_block, .. } =
+                &mut t.try_stmt_mut(stmts[0]).unwrap().kind
+            {
+                *then_block = throws[0];
+            }
+        }),
+        "a sequence declares no temporary"
+    );
+    // A rest parameter of a union with a member that is no array or tuple,
+    // or of an intersection of two arrays, is none the lowering writes.
+    let rest = "function u(...xs: [number] | [string, string]): number { return xs.length; }\n";
+    for ty in [
+        Type::union(vec![Type::Array(Box::new(Type::Number)), Type::String]),
+        Type::Intersection(vec![
+            Type::Array(Box::new(Type::Number)),
+            Type::Array(Box::new(Type::String)),
+        ]),
+    ] {
+        assert_eq!(
+            defect_after(rest, |t| {
+                // (Its shapes registered, as the lowering registers a
+                // parameter's.)
+                let mut types = vec![ty.clone()];
+                if let Type::Union(parts) | Type::Intersection(parts) = &ty {
+                    types.extend(parts.iter().cloned());
+                }
+                for part in &types {
+                    if let Some(shape) = submilli_front_end::Shape::from_type(part)
+                        && !t.shapes.contains(&shape)
+                    {
+                        t.shapes.push(shape);
+                    }
+                }
+                if let Some(param) = t.functions[0].params.last_mut() {
+                    param.ty = ty.clone();
+                }
+            }),
+            "a parameter the lowering does not write"
+        );
+    }
+    // An intersection of the erased slot is no generic rest unless a part
+    // is a generic value (a generic intersection's own test).
+    let branded = Type::Intersection(vec![Type::Array(Box::new(Type::Number)), Type::String]);
+    assert!(!super::calls::is_generic_rest(&branded));
+    assert!(super::calls::is_generic_rest(&Type::Intersection(vec![
+        Type::TypeVar("T".to_string()),
+        Type::Array(Box::new(Type::Number)),
+    ])));
+}
+
+#[test]
+fn a_guard_test_in_a_held_value_sequence_needs_a_held_value() {
+    // (INT-072, review round 4.) The test stands between a held value and
+    // its write (`held_values`): before the held value, it is a sequence's
+    // statement of no temporary.
+    let source = "function f(k: number): number {\n  switch (k) {\n    case 1:\n      let y: number | undefined = 2;\n      return 1;\n    case 2:\n      const z = (y = 5);\n      return z;\n  }\n  return 0;\n}\n";
+    assert_eq!(
+        defect_after(source, |t| {
+            let sequences = expression_ids(
+                t,
+                |e| matches!(&e.kind, TypedExprKind::Sequence { stmts, .. } if stmts.len() == 3),
+            );
+            let id = sequences[0];
+            if let TypedExprKind::Sequence { stmts, .. } = &mut t.try_expr_mut(id).unwrap().kind {
+                stmts.swap(0, 1);
+            }
+        }),
+        "a sequence declares no temporary"
     );
 }

@@ -976,6 +976,13 @@ impl Lowerer<'_, '_> {
         Ok(binding)
     }
 
+    /// What the use `node` of a local tests first, where it is a guarded
+    /// local's use that may run before its declaration (`guarded`).
+    fn use_guard(&self, node: Node) -> Option<super::guarded::GuardTest> {
+        let symbol = self.expression_facts(node).and_then(|facts| facts.symbol)?;
+        self.guard_at(node, symbol)
+    }
+
     /// A read of a local, a global or a function of the script, or of a
     /// value of the global scope.
     fn lower_reference(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
@@ -1046,6 +1053,23 @@ impl Lowerer<'_, '_> {
                     },
                     ty,
                 ));
+            }
+            // A guarded local's read after the test of its flag
+            // (`guarded`).
+            Binding::Local(ty, scope) if let Some(test) = self.use_guard(node) => {
+                let ident = test.slot_ident(ident);
+                return self.guarded_value(node, &test, |lowerer| {
+                    let read = TypedExprKind::LocalRef {
+                        ident: ident.clone(),
+                        boxed: false,
+                    };
+                    let root = BindingId::Local {
+                        name: ident.name.clone(),
+                        decl_scope: scope,
+                    };
+                    let narrowed = lowerer.narrowed_to(node)?;
+                    lowerer.narrowed_read(node, read, ty, narrowed, root)
+                });
             }
             Binding::Local(ty, scope) => (
                 TypedExprKind::LocalRef {
@@ -1705,14 +1729,21 @@ impl Lowerer<'_, '_> {
         if node.kind(self.ast) != SyntaxKind::Identifier {
             return Err(self.refuse_syntax_kind(node));
         }
-        let assigned = match self.reference(node)? {
-            Binding::Local(ty, _) => Assigned::Local(ty),
-            Binding::Global(mangled, ty) => Assigned::Global(mangled, ty),
+        let ident = self.ident(node)?;
+        let (assigned, ident) = match self.reference(node)? {
+            // A guarded local's write that may run before its declaration,
+            // tested (`guarded`).
+            Binding::Local(ty, _) if let Some(test) = self.use_guard(node) => {
+                let ident = test.slot_ident(ident);
+                (Assigned::Guarded(ty, test), ident)
+            }
+            Binding::Local(ty, _) => (Assigned::Local(ty), ident),
+            Binding::Global(mangled, ty) => (Assigned::Global(mangled, ty), ident),
             // A defence: an assignment to a function is the pin's error
             // (TS2630).
             Binding::Function(_) => return Err(self.refuse_kind(node)),
         };
-        Ok((assigned, self.ident(node)?))
+        Ok((assigned, ident))
     }
 
     /// An assignment used as a value, `node`: of a name, the `Sequence`
@@ -1869,6 +1900,10 @@ fn binary_op(token: SyntaxKind) -> Option<(BinOp, Operands)> {
 pub(super) enum Assigned {
     Local(Type),
     Global(MangledName, Type),
+    /// A guarded local (`guarded`) at a write that may run before its
+    /// declaration: written after the test of its flag
+    /// ([`Lowerer::write_statement`]).
+    Guarded(Type, super::guarded::GuardTest),
 }
 
 /// `ty` as an operator reads it ([`Lowerer::read_type`]): without the

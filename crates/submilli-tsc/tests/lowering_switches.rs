@@ -135,6 +135,7 @@ fn statement(typed_ast: &TypedAst, id: StmtId) -> String {
             child(*body)
         ),
         TypedStmtKind::Switch { .. } => switch(typed_ast, id),
+        TypedStmtKind::Throw { value: v } => format!("throw {}", value(*v)),
         other => format!("<{other:?}>"),
     }
 }
@@ -262,6 +263,35 @@ fn expression(typed_ast: &TypedAst, id: ExprId) -> String {
             typed.ty
         ),
         TypedExprKind::PostfixUnary { op, .. } => format!("postfix {op:?}"),
+        TypedExprKind::Unary { op, operand } => format!("{op:?} {}", child(*operand)),
+        TypedExprKind::NullishCoalesce { lhs, rhs } => {
+            format!("({} ?? {})", child(*lhs), child(*rhs))
+        }
+        TypedExprKind::Sequence { stmts, result } => format!(
+            "seq({}; {})",
+            stmts
+                .iter()
+                .map(|id| statement(typed_ast, *id))
+                .collect::<Vec<_>>()
+                .join("; "),
+            child(*result)
+        ),
+        TypedExprKind::Closure { body, .. } => match body {
+            submilli_front_end::typed_ast::ClosureBody::Block(block) => {
+                format!("closure {}", statement(typed_ast, *block))
+            }
+            submilli_front_end::typed_ast::ClosureBody::Expr(value) => {
+                format!("closure => {}", child(*value))
+            }
+        },
+        TypedExprKind::CallClosure { callee, args, .. } => format!(
+            "{}({})",
+            child(*callee),
+            args.iter()
+                .map(|arg| child(*arg))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
         TypedExprKind::NumberEnumMember { variant, .. }
         | TypedExprKind::StringEnumMember { variant, .. } => format!("E.{}", variant.name),
         TypedExprKind::Call { args, .. } => format!(
@@ -468,47 +498,73 @@ fn what_a_switch_leaves_unmatched_is_typescripts() {
     );
 }
 
+/// The test of the guarded name `name`'s flag `ready` (`guarded`).
+fn guard(name: &str, ready: &str) -> String {
+    format!(
+        "if (Not {ready}) {{ throw call(\"Cannot access '{name}' before initialization\", undefined) }}"
+    )
+}
+
 #[test]
-fn a_use_of_a_clauses_name_outside_it_is_refused() {
-    let outside = |name: &str| {
-        not_lowered(&format!(
-            "a use of `{name}` outside the `case` clause that declares it"
-        ))
-    };
-    // A `let` read in a later clause (of a type with `undefined`, which
-    // TypeScript takes as assigned there): JavaScript's `ReferenceError`
-    // where the `switch` starts at that clause.
+fn a_use_of_a_clauses_name_outside_it_lowers_in_the_shared_form() {
+    // (INT-072, D-453.) A `let` read in a later clause: the discriminant
+    // held, the case block's names declared after it, each set where its
+    // declaration runs, and the read tested first (JavaScript's
+    // `ReferenceError` where the `switch` starts at that clause).
     let source = "function f(k: number): number {\n  switch (k) {\n    case 1:\n      let y: number | undefined = 2;\n      break;\n    case 2:\n      return y ?? 0;\n  }\n  return 0;\n}\nfunction main(): number { return f(2); }\n";
-    assert_eq!(located(source), [("y".to_string(), outside("y"))]);
-    // A function of another clause, and a closure of another clause that
-    // reads a clause's local.
+    assert_eq!(
+        body_of(&lowered(source), "f"),
+        format!(
+            "{{ {{ const #switch_0: number = k; let y: number | undefined = undefined; let #ready_1: boolean = false; switch (#switch_0: number) {{ case 1: {{ y = 2; #ready_1 = true; break }} case 2: {{ return (seq({}; y) ?? 0) }} }} unmatched number key None of number }}; return 0 }}",
+            guard("y", "#ready_1")
+        )
+    );
+    // A function of another clause, bound and created where the case
+    // block starts: no test.
     let source = "function f(k: number): number {\n  switch (k) {\n    case 1:\n      function h(): number { return 5; }\n      return h();\n    case 2:\n      return h();\n  }\n  return 0;\n}\nfunction main(): number { return f(2); }\n";
-    assert_eq!(located(source), [("h".to_string(), outside("h"))]);
+    assert_eq!(
+        body_of(&lowered(source), "f"),
+        "{ { const #switch_0: number = k; let h: () => number = closure {  }; h = closure { return 5 }; switch (#switch_0: number) { case 1: { return h() } case 2: { return h() } } unmatched number key None of number }; return 0 }"
+    );
+    // A closure of another clause that reads a clause's local.
     let source = "function f(k: number): () => number {\n  switch (k) {\n    case 1:\n      let n: number | undefined = 2;\n      break;\n    default:\n      return () => n ?? 1;\n  }\n  return () => 0;\n}\nfunction main(): number { return f(2)(); }\n";
-    assert_eq!(located(source), [("n".to_string(), outside("n"))]);
-    // A label, which runs before any clause's statements.
+    let body = body_of(&lowered(source), "f");
+    assert!(
+        body.contains("let n: number | undefined = undefined; let #ready_1: boolean = false;"),
+        "{body}"
+    );
+    assert!(body.contains("n = 2; #ready_1 = true"), "{body}");
+    // A label, which runs before any clause's statements, is an `Expr`
+    // label whose read is tested.
     let source = "function f(k: number): number {\n  switch (k) {\n    case 1:\n      let m: number | undefined = 1;\n      return 1;\n    // @ts-ignore\n    case m:\n      return 2;\n  }\n  return 0;\n}\nfunction main(): number { return f(2); }\n";
-    assert_eq!(located(source), [("m".to_string(), outside("m"))]);
-    // An enum of a clause read in another (I-127), whose variable is
-    // EXT-001's; a `const enum`'s members are their values anywhere.
+    assert_eq!(
+        body_of(&lowered(source), "f"),
+        format!(
+            "{{ {{ const #switch_0: number = k; let m: number | undefined = undefined; let #ready_1: boolean = false; switch (#switch_0: number) {{ case 1: {{ m = 1; #ready_1 = true; return 1 }} case [(#switch_0 Eq seq({}; m))]: {{ return 2 }} }} unmatched number key None of number }}; return 0 }}",
+            guard("m", "#ready_1")
+        )
+    );
+    // An enum of a clause read in another (I-127): its flag alone, its
+    // member's value read after the test; a `const enum`'s members are
+    // their values anywhere.
     let source = "function f(k: number): number {\n  switch (k) {\n    case 1:\n      enum E { A = 1 }\n      return E.A;\n    case 2:\n      return E.A;\n  }\n  return 0;\n}\nfunction main(): number { return f(2); }\n";
     assert_eq!(
-        located(source),
-        [(
-            "E.A".to_string(),
-            not_lowered(
-                "the enum member `E.A` read outside the `case` clause that declares the enum"
-            )
-        )]
+        body_of(&lowered(source), "f"),
+        format!(
+            "{{ {{ const #switch_0: number = k; let #ready_1: boolean = false; switch (#switch_0: number) {{ case 1: {{ #ready_1 = true; return E.A }} case 2: {{ return seq({}; E.A) }} }} unmatched number key None of number }}; return 0 }}",
+            guard("E", "#ready_1")
+        )
     );
-    lowered(
+    let typed_ast = lowered(
         "function f(k: number): number {\n  switch (k) {\n    case 1:\n      const enum C { A = 1 }\n      return C.A;\n    case 2:\n      return C.A;\n  }\n  return 0;\n}\nfunction main(): number { return f(2); }\n",
     );
+    assert!(!body_of(&typed_ast, "f").contains("#ready"));
     // A clause's own names, in it and in its closures, and a name of a
-    // block of another clause, lower.
-    lowered(
+    // block of another clause, lower in the plain form.
+    let typed_ast = lowered(
         "function f(k: number): number {\n  switch (k) {\n    case 1:\n      let a = 1;\n      const g = (): number => a + h();\n      function h(): number { return a; }\n      return g();\n    case 2: {\n      const a = 2;\n      return a;\n    }\n  }\n  return 0;\n}\nfunction main(): number { return f(2); }\n",
     );
+    assert!(!body_of(&typed_ast, "f").contains("#ready"));
 }
 
 #[test]
@@ -794,42 +850,322 @@ fn a_second_default_is_the_pins_error_and_every_body_stays() {
 }
 
 #[test]
-fn a_call_of_a_function_another_clause_declares_is_refused() {
-    // Before the clause that declares it is lowered (`lower_named_call`)
-    // and after it, with the note of a function JavaScript creates where
-    // the `switch` starts.
-    let construct = not_lowered("a use of `g` outside the `case` clause that declares it");
+fn a_call_of_a_function_another_clause_declares_lowers() {
+    // Before the clause that declares it (`lower_named_call`) and after
+    // it: the function is bound where the case block starts (INT-072,
+    // D-453).
     for source in [
         "function f(k: number): number {\n  switch (k) {\n    case 1: return g();\n    case 2:\n      function g(): number { return 5; }\n      return g();\n  }\n  return 0;\n}\nfunction main(): number { return f(1); }\n",
         "function f(k: number): number {\n  switch (k) {\n    case 2:\n      function g(): number { return 5; }\n      return g();\n    case 1: return g();\n  }\n  return 0;\n}\nfunction main(): number { return f(1); }\n",
     ] {
-        let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
-        assert_eq!(diagnostics.len(), 1, "{source}\n{diagnostics:#?}");
-        assert_eq!(diagnostics[0].message, construct, "{source}");
+        let body = body_of(&lowered(source), "f");
         assert!(
-            diagnostics[0]
-                .notes
-                .iter()
-                .any(|(_, note)| note.contains("creates the function `g` when the `switch` starts")),
-            "{diagnostics:#?}"
+            body.contains("let g: () => number = closure {  }; g = closure { return 5 }; switch"),
+            "{body}"
         );
     }
 }
 
 #[test]
-fn a_use_of_a_later_clauses_name_is_its_refusal() {
-    // Before the clause that declares it is lowered (round 3): a closure's
-    // read of a `let`, a function read as a value, each the clause
-    // refusal; a pattern's names too (INT-057).
-    let outside = |name: &str| {
-        not_lowered(&format!(
-            "a use of `{name}` outside the `case` clause that declares it"
-        ))
-    };
+fn a_use_of_a_later_clauses_name_lowers() {
+    // Before the clause that declares it is lowered: a closure's read of a
+    // `let`, a function read as a value, a pattern's names (INT-057), each
+    // of the shared form (INT-072, D-453).
     let source = "function f(n: number, o: { a: number }): number {\n  switch (n) {\n    case 1: { const g = (): number => a; return g(); }\n    case 2: let a = o.a; return a;\n  }\n  return -1;\n}\nfunction main(): number { return f(2, { a: 3 }); }\n";
-    assert_eq!(located(source), [("a".to_string(), outside("a"))]);
+    let body = body_of(&lowered(source), "f");
+    assert!(
+        body.contains("let a: number | undefined = undefined"),
+        "{body}"
+    );
+    assert!(body.contains(&guard("a", "#ready_1")), "{body}");
     let source = "function apply(g: () => number): number { return g(); }\nfunction f(n: number): number {\n  switch (n) {\n    case 1: return apply(h);\n    case 2: function h(): number { return 2; } return 0;\n  }\n  return -1;\n}\nfunction main(): number { return f(1); }\n";
-    assert_eq!(located(source), [("h".to_string(), outside("h"))]);
+    let body = body_of(&lowered(source), "f");
+    assert!(
+        body.contains("let h: () => number = closure {  }; h = closure { return 2 };"),
+        "{body}"
+    );
     let source = "function f(n: number, o: { a: number }): number {\n  switch (n) {\n    case 1: const g = (): number => a; return g();\n    case 2: const { a } = o; return a;\n  }\n  return -1;\n}\nfunction main(): number { return f(2, { a: 3 }); }\n";
-    assert_eq!(located(source), [("a".to_string(), outside("a"))]);
+    // (`g`, a name of the case block too, is guarded beside it; its call
+    // after its declaration in its own clause is not tested.)
+    assert_eq!(
+        body_of(&lowered(source), "f"),
+        format!(
+            "{{ {{ const #switch_0: number = n; let g: (() => number) | undefined = undefined; let #ready_1: boolean = false; let a: number | undefined = undefined; let #ready_2: boolean = false; switch (#switch_0: number) {{ case 1: {{ g = closure => seq({}; (a viewed number)); #ready_1 = true; return (g viewed () => number)() }} case 2: {{ const #pattern_3: {{ a: number }} = o; a = <FieldAccess>; #ready_2 = true; return (a viewed number) }} }} unmatched number key None of number }}; return Neg 1 }}",
+            guard("a", "#ready_2")
+        )
+    );
+}
+
+#[test]
+fn a_shared_scope_tests_each_use_where_javascript_checks_it() {
+    // (INT-072, D-453.) A write from another clause, tested after its
+    // value is computed (`PutValue`); the use in its own clause after the
+    // declaration, untested.
+    let source = "function f(k: number, s: () => number): number {\n  switch (k) {\n    case 1:\n      let y = 3;\n      return y;\n    case 2:\n      y = s();\n      return 0;\n  }\n  return 0;\n}\nfunction main(): number { return f(2, () => 1); }\n";
+    assert_eq!(
+        body_of(&lowered(source), "f"),
+        format!(
+            "{{ {{ const #switch_0: number = k; let y: number | undefined = undefined; let #ready_1: boolean = false; switch (#switch_0: number) {{ case 1: {{ y = 3; #ready_1 = true; return (y viewed number) }} case 2: {{ {{ const #assigned_2: number | undefined = s(); {}; y = #assigned_2 }}; return 0 }} }} unmatched number key None of number }}; return 0 }}",
+            guard("y", "#ready_1")
+        )
+    );
+    // An update and a compound assignment, which read first: the test
+    // before the update, before the compound's read (and its write after
+    // the value, a second test that holds).
+    let source = "function f(k: number): number {\n  switch (k) {\n    case 1:\n      let c = 0;\n      return c;\n    case 2:\n      const up = (): number => c++;\n      const add = (): void => { c += 2; };\n      add();\n      return up();\n  }\n  return 0;\n}\nfunction main(): number { return f(1); }\n";
+    let test = guard("c", "#ready_1");
+    assert_eq!(
+        body_of(&lowered(source), "f"),
+        format!(
+            "{{ {{ const #switch_0: number = k; let c: number | undefined = undefined; let #ready_1: boolean = false; let up: (() => number) | undefined = undefined; let #ready_2: boolean = false; let add: (() => void) | undefined = undefined; let #ready_3: boolean = false; switch (#switch_0: number) {{ case 1: {{ c = 0; #ready_1 = true; return (c viewed number) }} case 2: {{ up = closure => seq({test}; postfix Inc); #ready_2 = true; add = closure {{ {{ const #assigned_4: number | undefined = (seq({test}; (c viewed number)) Add 2); {test}; c = #assigned_4 }} }}; #ready_3 = true; (add viewed () => void)(); return (up viewed () => number)() }} }} unmatched number key None of number }}; return 0 }}"
+        )
+    );
+    // A closure of the own clause created before the declaration, and a
+    // function of the case block, which may run anywhere in it, test their
+    // reads; an evolving `let x;` is of an `unknown` slot.
+    let source = "function f(k: number): number {\n  switch (k) {\n    case 1:\n      const early = (): number => z;\n      let z = 1;\n      function g(): number { return z; }\n      return g() + early();\n    case 2:\n      let e;\n      e = 4;\n      return g();\n  }\n  return 0;\n}\nfunction main(): number { return f(1); }\n";
+    let test = guard("z", "#ready_2");
+    assert_eq!(
+        body_of(&lowered(source), "f"),
+        format!(
+            "{{ {{ const #switch_0: number = k; let early: (() => number) | undefined = undefined; let #ready_1: boolean = false; let z: number | undefined = undefined; let #ready_2: boolean = false; let e: unknown = undefined; let #ready_3: boolean = false; let g: () => number = closure {{  }}; g = closure {{ return seq({test}; (z viewed number)) }}; switch (#switch_0: number) {{ case 1: {{ early = closure => seq({test}; (z viewed number)); #ready_1 = true; z = 1; #ready_2 = true; return (g() Add (early viewed () => number)()) }} case 2: {{ e = undefined; #ready_3 = true; e = 4; return g() }} }} unmatched number key None of number }}; return 0 }}"
+        )
+    );
+    // The form that runs on holds its names after its place and its
+    // discriminant.
+    let source = "function f(k: number): number {\n  let r = 0;\n  switch (k) {\n    case 0: let y: number | undefined = 3;\n    case 1: r = y ?? -1; break;\n  }\n  return r;\n}\nfunction main(): number { return f(0); }\n";
+    let body = body_of(&lowered(source), "f");
+    assert!(
+        body.contains("{ let #case_2: number = 2; const #switch_0: number = k; let y: number | undefined = undefined; let #ready_1: boolean = false; switch (#switch_0: number)"),
+        "{body}"
+    );
+}
+
+#[test]
+fn a_shared_scope_keeps_each_refusal_of_its_names_as_its_root() {
+    // A `var` of a clause is refused with its names (row `var`), its use
+    // from another clause no second error.
+    let source = "function f(k: number): number {\n  switch (k) {\n    case 1:\n      var v: number | undefined = 1;\n      let w: number | undefined = 2;\n      return w;\n    case 2:\n      return (v ?? 0) + (w ?? 0);\n  }\n  return 0;\n}\nfunction main(): number { return f(1); }\n";
+    assert_eq!(
+        located(source),
+        [(
+            "var v: number | undefined = 1;".to_string(),
+            not_lowered("a `VariableStatement`")
+        )]
+    );
+    // A name whose type has no lowering: the declaration's own error, its
+    // use from another clause none.
+    let source = "function f(k: number): number {\n  switch (k) {\n    case 1:\n      let q: any = 1;\n      return 1;\n    case 2:\n      return q === undefined ? 0 : 1;\n  }\n  return 0;\n}\nfunction main(): number { return f(1); }\n";
+    assert_eq!(
+        located(source),
+        [("any".to_string(), not_lowered("the type `any`"))]
+    );
+    // A function of a clause the lowering refuses: its error alone, its
+    // call from another clause none.
+    let source = "function f(k: number): number {\n  switch (k) {\n    case 1:\n      function g(): number { var u = 1; return u; }\n      return 1;\n    case 2:\n      return g();\n  }\n  return 0;\n}\nfunction main(): number { return f(1); }\n";
+    assert_eq!(
+        located(source),
+        [(
+            "var u = 1;".to_string(),
+            not_lowered("a `VariableStatement`")
+        )]
+    );
+    // One whose header is refused is left out where the case block
+    // starts, its calls from any clause no second error.
+    let source = "function f(k: number): number {\n  switch (k) {\n    case 1: function g(a: any): number { return 1; } return g(1);\n    case 2: return g(2);\n  }\n  return 0;\n}\nfunction main(): number { return f(2); }\n";
+    assert_eq!(
+        located(source),
+        [("any".to_string(), not_lowered("the type `any`"))]
+    );
+}
+
+#[test]
+fn many_shared_switches_lower_in_linear_time() {
+    use std::time::{Duration, Instant};
+    let timed = |source: &str| {
+        let started = Instant::now();
+        lowered(source);
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "{:?}",
+            started.elapsed()
+        );
+    };
+    // Each of 3,000 functions of a `switch` of the shared form: one walk
+    // of the script finds them.
+    let mut source = String::new();
+    for i in 0..3_000 {
+        let _ = writeln!(
+            source,
+            "function f{i}(k: number): number {{ switch (k) {{ case 0: let y: number | undefined = {i}; return y ?? 0; case 1: return y ?? 1; }} return 2; }}"
+        );
+    }
+    timed(&source);
+    // One `switch` of 5,000 clauses, each read in the next.
+    let clauses = (0..5_000u32).fold(String::new(), |mut out, i| {
+        let _ = write!(
+            out,
+            "case {i}: let v{i}: number | undefined = {i}; t += v{} ?? 0; break; ",
+            i.saturating_sub(1)
+        );
+        out
+    });
+    timed(&format!(
+        "function main(): number {{ let t = 0; switch (t) {{ {clauses} }} return t; }}"
+    ));
+    // Shared `switch`es nested as deep as a function's blocks may be.
+    let depth = 40;
+    timed(&format!(
+        "function main(): number {{\n  let t = 0;\n  {}t++;{}\n  return t;\n}}\n",
+        "switch (t) { case 0: let a: number | undefined = 1; break; case 1: t += a ?? 0; "
+            .repeat(depth),
+        " }".repeat(depth)
+    ));
+}
+
+#[test]
+fn a_merged_enum_and_a_shorthand_property_of_a_shared_scope() {
+    // A merged enum of two clauses has one flag, its first declaration's,
+    // which it sets and the later part tests (INT-072, D-453, D-454).
+    let source = "function f(x: number): number {\n  switch (x) {\n    case 0: enum E { A = 1 }\n    case 1: enum E { B = 2 } return E.A + E.B;\n    case 2: return E.B;\n  }\n  return 0;\n}\nfunction main(): number { return f(0); }\n";
+    let body = body_of(&lowered(source), "f");
+    assert_eq!(body.matches("let #ready_").count(), 1, "{body}");
+    assert_eq!(body.matches("#ready_1 = true").count(), 1, "{body}");
+    assert!(body.contains(&guard("E", "#ready_1")), "{body}");
+    // A shorthand property's read of another clause's name is a use the
+    // scan finds: the shared form (its test inside the object literal,
+    // which parity 664's sibling probes run).
+    let source = "function f(x: number): number {\n  switch (x) {\n    case 0: const y: number | undefined = 4; return y ?? 0;\n    case 1: return { y }.y ?? 1;\n  }\n  return 0;\n}\nfunction main(): number { return f(0); }\n";
+    let body = body_of(&lowered(source), "f");
+    assert!(
+        body.contains("let y: number | undefined = undefined; let #ready_1: boolean = false;"),
+        "{body}"
+    );
+}
+
+#[test]
+fn a_shared_scopes_writes_used_as_values_test_before_their_store() {
+    // (INT-072, review round 1.) An assignment and a prefix update used as
+    // values, and an assignment pattern used as a value: the value held,
+    // then the test, then the store (`PutValue`), which the validator takes
+    // between the held value and its write.
+    let test = guard("n", "#ready_1");
+    let source = "function run(g: () => string): string { return g(); }\nfunction f(x: number): string {\n  let r = \"\";\n  switch (x) {\n    case 0: r += run(() => String(n = 5) + String(--n)); break;\n    case 1: let n: number = 0; r += String(n); break;\n  }\n  return r;\n}\n";
+    let body = body_of(&lowered(source), "f");
+    assert!(
+        body.contains(&format!(
+            "seq(const #assigned_2: 5 = 5; {test}; n = #assigned_2; #assigned_2)"
+        )),
+        "{body}"
+    );
+    assert!(
+        body.contains(&format!("seq(const #assigned_3: number = (seq({test}; (n viewed number)) Sub 1); {test}; n = #assigned_3; #assigned_3)")),
+        "{body}"
+    );
+    let source = "function run(g: () => string): string { return g(); }\nfunction f(x: number): string {\n  let r = \"\";\n  switch (x) {\n    case 0: r += run(() => String([n] = [5])); break;\n    case 1: let n: number = 0; r += String(n); break;\n  }\n  return r;\n}\n";
+    let body = body_of(&lowered(source), "f");
+    assert!(
+        body.contains(&format!(
+            "{{ const #assigned_3: number | undefined = <IndexAccess>; {test}; n = #assigned_3 }}"
+        )),
+        "{body}"
+    );
+    // An update of a value that may be a number or a bigint, used as a
+    // value.
+    lowered(
+        "function run(g: () => string): string { return g(); }\nfunction f(x: number): string {\n  let r = \"\";\n  switch (x) {\n    case 0: r += run(() => String(n++)); break;\n    case 1: let n: number | bigint = 0; r += String(n); break;\n  }\n  return r;\n}\n",
+    );
+}
+
+#[test]
+fn a_shared_scopes_const_of_a_closure_writes_its_slot() {
+    // (INT-072, review round 1.) A `const` of a closure of the case block
+    // is its slot, which the closure's body does not bind again
+    // (`initialized_const`): the write is of the slot.
+    let source = "function run(g: () => string): string { return g(); }\nfunction f(x: number): string {\n  let r = \"\";\n  switch (x) {\n    case 0: r += run(() => cb()); break;\n    case 1: const cb = (): string => \"cb\"; break;\n  }\n  return r;\n}\n";
+    let body = body_of(&lowered(source), "f");
+    assert!(
+        body.contains("let cb: (() => string) | undefined = undefined;"),
+        "{body}"
+    );
+    assert!(
+        body.contains("cb = closure => \"cb\"; #ready_1 = true"),
+        "{body}"
+    );
+    // A closure of the `const` that reads its own name reads the slot,
+    // tested.
+    let source = "function f(x: number): number {\n  switch (x) {\n    case 0: const fact = (n: number): number => (n <= 1 ? 1 : n * fact(n - 1)); return fact(3);\n    case 1: const g = (): number => fact(2); return g();\n  }\n  return 0;\n}\n";
+    let body = body_of(&lowered(source), "f");
+    assert!(body.contains(&guard("fact", "#ready_1")), "{body}");
+}
+
+#[test]
+fn a_merged_enums_later_part_in_another_clause_tests_the_flag() {
+    // (INT-072, review round 1.) TypeScript's later part reads the enum
+    // (`E || (E = {})`): its statement tests the flag the first part
+    // sets, and a later part in another clause makes the `switch` shared.
+    let source = "function f(x: number): number {\n  switch (x) {\n    case 0: enum E { A = 1 }\n    case 1: enum E { B = 2 } return E.B;\n  }\n  return 0;\n}\nfunction main(): number { return f(0); }\n";
+    let body = body_of(&lowered(source), "f");
+    let test = guard("E", "#ready_1");
+    assert!(
+        body.contains(&format!("if ((#case_2 Le 0)) {{ #ready_1 = true }}; if ((#case_2 Le 1)) {{ {test}; return seq({test}; E.B) }}")),
+        "{body}"
+    );
+}
+
+#[test]
+fn a_guarded_use_is_as_deep_as_its_tree() {
+    // (INT-072, review round 2.) A guarded read is a `Sequence` at the
+    // read's place whose test reaches five levels below it (the `if`, its
+    // block, the `throw`, the error's construction, its arguments): five
+    // levels deeper than a plain read of a name. A guarded write is a
+    // block of the held value, the test and the store, which the walk
+    // counts five levels deeper than a plain write (its test's arguments sit
+    // four levels below a plain write's value: the count is a level above
+    // the tree's height, never below it).
+    let base = " switch (k) { case 1: let y: number | undefined = 1; break; case 2: ";
+    let plain_read = height_threshold("(k: number)", &format!("{base}const v = k; }} "));
+    assert_eq!(
+        height_threshold("(k: number)", &format!("{base}const v = y; }} ")),
+        plain_read - 5
+    );
+    let plain_write = height_threshold("(k: number)", &format!("{base}k = 2; }} "));
+    assert_eq!(
+        height_threshold("(k: number)", &format!("{base}y = 2; }} ")),
+        plain_write - 5
+    );
+}
+
+#[test]
+fn a_shared_scope_lowered_again_starts_from_no_guard() {
+    // (INT-072, review round 3.) A static method that reads `this` is
+    // lowered once for each class it runs on (D-435): each copy of its
+    // shared `switch` declares its own flags, an enum's and a merged one's.
+    for source in [
+        "class B {\n  static s = 1;\n  static m(x: number): string {\n    switch (x) {\n      case 1:\n        enum E { A = 5 }\n        return String(this.s + E.A);\n      case 2:\n        return String(E.A);\n    }\n    return String(this.s);\n  }\n}\nclass D extends B { static s = 2; }\nfunction main(): string { return B.m(1) + D.m(1); }\n",
+        "class B {\n  static s = 1;\n  static m(x: number): string {\n    switch (x) {\n      case 1:\n        enum E { A = 5 }\n        return String(this.s + E.A);\n      case 2:\n        enum E { B = 6 }\n        return String(E.B);\n    }\n    return String(this.s);\n  }\n}\nclass D extends B { static s = 2; }\nfunction main(): string { return B.m(1) + D.m(1); }\n",
+    ] {
+        let typed_ast = lowered(source);
+        let copies = typed_ast
+            .functions
+            .iter()
+            .filter(|function| statement(&typed_ast, function.body).contains("let #ready_"))
+            .count();
+        assert_eq!(copies, 2, "{source}");
+    }
+}
+
+#[test]
+fn a_label_reading_a_shared_scopes_enum_member_is_tested() {
+    // (INT-072, review round 5.) A label that reads a member of an enum of
+    // the case block is an `Expr` label, its read after the enum's test.
+    let source = "function t(x: number): number {\n  switch (x) {\n    case 0: enum E { A = 3 } return 0;\n    case E.A: return 3;\n  }\n  return 1;\n}\n";
+    let body = body_of(&lowered(source), "t");
+    assert!(
+        body.contains(&format!(
+            "case [(#switch_0 Eq seq({}; E.A))]",
+            guard("E", "#ready_1")
+        )),
+        "{body}"
+    );
 }

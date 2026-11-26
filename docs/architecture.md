@@ -115,8 +115,15 @@ with `undefined`, its reads viewed as the checker's type, is `script`'s),
 an expression label compared with the discriminant held in `#switch_<n>`,
 a clause that runs into the next as the dispatch of its place into
 `#case_<n>` and a run of the clauses from it in a frame of `break`, a use
-of a clause's name outside it refused, and `exhaustive_switches` and
-`unmatched` by TypeScript's criteria; INT-055, D-367),
+of a clause's name outside it the shared form's, and `exhaustive_switches`
+and `unmatched` by TypeScript's criteria; INT-055, D-367, INT-072),
+`guarded` (a local whose use may run before its declaration: a name of a
+case block a use outside its clause needs, declared around the `switch` of
+the shared form with its flag `#ready_<n>`, and a loop head's name a
+closure of its iterated value reads, in a slot `#head_<n>` whose flag
+nothing sets; a use that may run before the declaration tests the flag and
+throws `ReferenceError`, where JavaScript checks the binding; one walk of
+the script finds the constructs; INT-072, D-453),
 `exceptions` (`throw` of a value of any type and `try` with its catch
 clause, its variable of the checker's type in a scope around its block or
 a temporary `#catch_<n>`, and its `finally`; INT-056, D-370),

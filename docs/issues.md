@@ -1763,14 +1763,14 @@ fixes an entry removes it in the same change. IDs are never reused.
   `crates/submilli-tsc/tests/lowering_closures.rs`
   (`an_enum_read_by_a_closure_created_before_its_declaration`); parity
   `351_types_declared_in_closures.ts`.
-- `switch`: done by INT-055 (D-367). A read of a member of an enum that a
-  `case` clause declares, from outside the clause's statements (another
-  clause, a label, a closure of another clause), is refused, "the enum
-  member `<E.A>` read outside the `case` clause that declares the enum",
-  with a note of the repair (declare the enum before the `switch`); a
-  `const enum`'s members are their values anywhere, and a read in the
-  clause itself lowers. EXT-001 owns the enum's variable, which would let
-  such a read throw `ReferenceError` as JavaScript's does. Tests:
+- `switch`: done by INT-072 (D-453; refused by INT-055 before, D-367). A
+  read of a member of an enum that a `case` clause declares, from outside
+  the clause's statements (another clause, a label, a closure of another
+  clause), makes the `switch` of its shared form: the enum's flag is set
+  where its declaration runs, and the read tests it first, throwing
+  `ReferenceError` as JavaScript's does (`guarded`); a `const enum`'s
+  members are their values anywhere, and a read in the clause itself
+  after the declaration lowers as its value. Tests:
   `crates/submilli-tsc/tests/lowering_switches.rs`
   (`a_use_of_a_clauses_name_outside_it_is_refused`); parity
   `518_switch_scopes.ts` (the reads in a clause, a `const enum`'s across
@@ -1992,6 +1992,12 @@ fixes an entry removes it in the same change. IDs are never reused.
   test's `return nope;`); with none, `(x) => x` and `(x, i: number) =>
   x` reach the audit's failure too, at the base as now (INT-046's
   review, round 1).
+- Also (INT-072's rust review, round 2): a `let` and a function of one
+  name in the clauses of a `switch` of the shared form, each declaration
+  under `@ts-ignore` (the pin's TS2300 hidden): both bindings stand in the
+  `switch`'s block and upstream's back end does not load the module
+  ("type mismatch"); the base's block form of the two (`{ let x = 1;
+  function x() {…} }` under directives) fails the same way.
 
 ## I-144 — The lowering's search for functions run early re-checks member chains
 
@@ -3508,6 +3514,13 @@ INT-030.
 - Proposed fix (a runtime change): build the packing adapter whenever the
   target's parameter at the rest's position is no rest parameter (or by
   the rest flags, not the counts).
+- The same of the rest parameters INT-072 lowers (D-456; found by its
+  behavior review, round 2): `function f(...xs: [number] | [string,
+  string]): string` held as `const g: (a: number) => string = f`, `g(7)`
+  (JavaScript `"17"`, the back end `TypeError: Member is not callable`),
+  and `function f(...xs: number[] & { tag?: 1 })` held so, `g(1)`
+  (JavaScript `"1"`, the back end `TypeError: type mismatch`); added to
+  SUB-2432 in a comment (2026-11-26).
 - Upstream issue: SUB-2432 (filed 2026-11-22, the Submilli team's `interpreter` project).
   Records: row `rest-function-at-as-many-parameters` (§12). The parity
   script waits for the issue's id (D-219):
@@ -3979,31 +3992,41 @@ INT-030.
   under `!` (parity `496_intersection_callees.ts`). An intersection of
   two function types (overloads) stays refused (INT-073, D-446; INT-025 before).
 
-## I-250 — A rest parameter of `Readonly<T>`, `Parameters<F>`, or of a type parameter whose instance is no array or tuple
+## I-250 — A spread into a rest parameter of a union, and a tuple's spread before a generic rest
 
-- Programs (found by INT-050 and its review, round 1, 2026-11-21):
-  `function f<T extends number[]>(...xs: T & { tag?: 1 }): number {
-  return xs.length; }` called `f(1, 2)`; `function f<T extends
-  unknown[]>(...xs: Readonly<T>): number` called `f(1, "a")`; `function
-  f<T extends [number] | [string, string]>(...xs: T): number` called
-  `f<[number] | [string, string]>("a", "b")` (`f(1)` lowers); and the
-  common `function call<F extends (...a: any[]) => number>(fn: F,
-  ...args: Parameters<F>)`.
-- TypeScript: accepted; JavaScript `2` (and `2`, `2`).
-- Ours: STC0025 "a call that packs its arguments into `[1, 2] & { tag?:
-  1 }`" and "… into `[number] | [string, string]`" (the call's instance
-  of the rest parameter is an intersection of a tuple or a union of
-  tuples, which no packing of the contract writes), and "a rest parameter
-  of the type `Readonly<T>`" and "… `Parameters<F>`" (a prelude alias
-  over a type parameter, no generic value). INT-050 lowers a rest parameter of a type parameter's
-  type and of a generic value's (`calls::is_generic_rest`).
-- Also (INT-050's review, round 11): in `T`'s scope, a spread of a
-  value of a subtype of the rest's type (`f(...xs)` of an `xs: U`, `U
-  extends T`, at an `f: (...ys: T) => number`; JavaScript `2`) is
-  refused "a call that packs its arguments into `T`" (the defence takes
-  a spread of the rest's own type only), and so is a tuple's spread at a
-  fixed position before such a rest (`f(...pair, ...xs)`).
-- Owner: INT-072 (D-446; INT-025 before) (the close of the full lowering).
+- Programs (found by INT-050's review, round 11, 2026-11-21, and
+  INT-072): `function f(...xs: [number] | [string, string]): number {
+  return xs.length; }` called `f(...t)` of a `t: [number]` (JavaScript
+  `1`); in `T`'s scope, a tuple's spread at a fixed position before a
+  rest parameter of `T` (`f(...pair, ...xs)` of an `f: (a: number, b:
+  number, ...ys: T) => number`, JavaScript `pair.length + xs.length`
+  arguments); a tagged template whose tag's rest parameter, of a union,
+  starts at the first position (`function tag(...xs: [readonly string[]]
+  | [readonly string[], number])` called ``tag`a${1}b` ``, JavaScript `2`):
+  its template object is no written argument the arguments' tuple holds;
+  a call whose written arguments are of the union but of no one member, a
+  discriminated union's (`function f(...xs: ["a", number] | ["b",
+  number])` called `f(k, 1)` of a `k: "a" | "b"`, JavaScript `b1`; `[true]
+  | [false]` called `f(b)` of a `b: boolean`), whose value only the
+  argument decides; a call whose written arguments are of no member
+  (`u(true)`, the pin's TS2345 hidden by `@ts-ignore`, JavaScript `1`);
+  and a call of a generic function whose rest parameter is a union or an
+  intersection (`function g<T>(...xs: [T] | [T, T])` called `g(1)`,
+  JavaScript `1`; `...xs: T[] & { tag?: 1 }`): the generic call's array is
+  of the declared elements, which name `T`, and the member is chosen at
+  the instance (D-458).
+- TypeScript: accepted.
+- Ours: STC0025 "a spread into a rest parameter of the type `[number] |
+  [string, string]`" (a spread's value is of no one member the call could
+  pack, D-456), "a call that packs its arguments into `T`" (the defence
+  takes one spread of the rest's type alone) and "… into `[readonly
+  string[]] | [readonly string[], number]`".
+- Fixed by INT-072 (D-456): rest parameters of a union of tuples or
+  arrays, of an intersection with an array, of a generic intersection or
+  union instance, of `Readonly<T>` and `Parameters<F>` (written
+  arguments), and the spread of a value of a subtype of a generic rest's
+  type (`f(...xs)` of `xs: U`, `U extends T`). Parity `668`, `669`.
+- Owner: INT-073 (calls; D-456).
 
 ## I-251 — A matched call's own literal error reads as a failed call where a closure is beside it
 
@@ -4689,6 +4712,17 @@ INT-030.
   (`function h(u: Uint8Array | number[]) { for (const x of u) … }`, JavaScript
   `2|1` of `[2]` and of a `Uint8Array` of `1`) fails the same way (INT-061's
   behavior review, round 2; it was listed as running here).
+- The same of a `for…of` over an intersection of more than one part that
+  iterates (`number[] & string[]`, the `T & any[]` of an `Array.isArray`
+  narrowing of a `T extends number[] | { a: 1 }`) and over a generic
+  value whose bound the contract keeps in the erased slot too
+  (`Readonly<T>` of a `T extends Set<number>` or `Map<string, number>`,
+  `Required<T>` of a `T extends string`), which INT-072 lowers as the value
+  iterated by its own iterator (D-455): JavaScript `2|3|2` and `3|3|cba`,
+  parity `670_for_of_intersection.ts` and `671_for_of_erased_bound.ts` in
+  the ledger (SUB-2456, `codegen`; the receivers and the fix they need,
+  dispatch on any value of the erased slot, added to SUB-2456 in a comment,
+  2026-11-26).
 - Proposed fix (a runtime change): dispatch `Iterable#iterator` on a
   union's values by each one's own iterator (an array's by its
   `[Symbol.iterator]`), as a method call on a union of interface
@@ -4778,41 +4812,6 @@ INT-030.
   `SyntaxError` (TS1013 hidden).
 - Owner: PRF-002 (row `suppression-directives`, O-10: the directive is
   ignored in `submilli` mode, so the error shows and nothing runs).
-
-## I-283 — A closure in a `for…in`'s object or a `for…of`'s value that names the loop's variable is refused
-
-- Program (found by INT-022's rust review, round 4, 2026-11-23): `const o =
-  { a: 1 }; function main(): number { let s = ""; for (const k in (() => {
-  const f = (): string => k; return o; })()) s += k; return s === "a" ? 0 :
-  1; }`.
-- TypeScript: accepted; JavaScript returns `0` (`f` is never called; a call
-  would throw `ReferenceError`, the variable being in its temporal dead
-  zone while the object is evaluated).
-- Ours: STC0025, "the reference to `k`": the head's name is bound in the
-  loop's scope after the object (or the iterated value) is lowered, and no
-  closure of it reads the name ahead (`closures`' pending names are a
-  block's and a `for`'s head's, D-363).
-- Owner: INT-072 (D-446; INT-025 before) (the close of the full lowering's audit); the fix notes
-  the head's name as pending in the loop's scope before its object is
-  lowered.
-
-## I-284 — `for…of` refusals of generic values TypeScript iterates
-
-- Programs (found by INT-022's rust review, round 5, and its sweep of
-  D-365, 2026-11-23): `function f<T extends number[] | { a: 1 }>(o: T) {
-  if (Array.isArray(o)) for (const x of o) … }` ("a `for…of` over a value
-  of the intersection type `(number[] | { a: 1; }) & unknown[]`"), a
-  narrowed `o[k]` (`O[K] & unknown[]`), `O["a"] & P["b"]`, `{ a?: 1 } &
-  Readonly<U>`, `Partial<U> & { t?: 1 }` and `Box<U> & { t?: 1 }` ("the type
-  … cannot be lowered"), `Readonly<T>` and `Required<T>` of a `T extends
-  Set<number>`, a `Map`'s or a string's ("a `for…of` over a value of the
-  type `Readonly<T>`"), `[...U]`.
-- TypeScript: accepted; each iterates the value's iterable part.
-- Ours: STC0025 (a refusal, never an internal failure): the bound is an
-  intersection of more than one part that is no object type, or one the
-  contract keeps in the erased slot, or a type the lowering does not
-  express.
-- Owner: INT-072 (D-446; INT-025 before) (its row names both refusals, D-361, D-362).
 
 ## I-285 — Upstream note: a `case null` of a `switch` on a number fails its module's load
 
@@ -6708,4 +6707,37 @@ INT-030.
   `interpreter` project). Records: row `accessor-over-method` (§12);
   parity script `661_accessor_over_abstract_over_method.ts` and its ledger
   entry.
+
+## I-392 — A spread of a value of `Parameters<F>` into a call of `F` of a fixed closure fails its run (SUB-1828)
+
+- Program (found by INT-072, 2026-11-26): `function call<F extends
+  (...a: number[]) => number>(fn: F, ...args: Parameters<F>): number {
+  return fn(...args); }` called `call((a: number, b: number) => a + b, 1,
+  2)`; the same of `args: Parameters<F>` and of `args: number[]`.
+- TypeScript: accepted; JavaScript `3`.
+- Ours: the tree is TypeScript's (the call through `F`'s bound,
+  `(...a: number[]) => number`, of the spread of `args`), and upstream's
+  back end stops the run, "cast failure": the closure of fixed parameters
+  held at the bound's rest parameter, whose adapter it does not convert.
+  Decided by INT-072's review (round 1): upstream's SUB-1828 (I-219, row
+  `fixed-function-at-rest-type`), not `Parameters<F>` (a closure of a rest
+  parameter, `call((...a: number[]) => a.length, 1, 2)`, runs: `2`). Parity
+  `672_parameters_rest_fixed_closure.ts` in the ledger (SUB-1828,
+  `throws`, `cast failure`).
+
+## I-393 — The types `[...U]` and `Partial<U> & { … }` of an array-bounded `U` are refused
+
+- Programs (found by INT-022's review, round 5, 2026-11-23, in I-284's
+  list; INT-072 split them off): `function f<U extends number[]>(u: U):
+  number { const t: [...U] = [...u]; let n = 0; for (const x of t) n += x;
+  return n; }` and `function f<U extends number[]>(o: Partial<U> & { t?:
+  1 }): number { let n = 0; for (const x of o) n++; return n; }`.
+- TypeScript: accepted; JavaScript `3` and `2` (of `[1, 2]`).
+- Ours: STC0025 "the type `[...U]`" (a variadic tuple of a type
+  parameter, which the contract's tuple, of no rest or variadic element,
+  cannot write) and "the type `Partial<U> & { t?: 1 | undefined; }`" (a
+  type refusal, not the `for…of`'s; `Partial<U>` alone and `Partial<U>
+  & { t?: 1 }` of a `U extends object` lower).
+- Owner: INT-076 (generic types the lowering refuses; a variadic tuple
+  needs a contract proposal, which it writes).
 

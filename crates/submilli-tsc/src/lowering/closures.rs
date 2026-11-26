@@ -348,6 +348,12 @@ impl Lowerer<'_, '_> {
             return None;
         }
         let symbol = self.checker.get_symbol_of_declaration(declaration);
+        // A name of a case block of the shared form is a `let` slot around
+        // its `switch` (`guarded`), which its body reads through its test:
+        // binding it in the body would rebind the slot.
+        if self.is_hoisted(symbol) {
+            return None;
+        }
         self.is_declared_as(symbol, ty).then_some((symbol, name))
     }
 
@@ -1346,7 +1352,11 @@ impl Lowerer<'_, '_> {
         // Every function's name first: any of them may name any other.
         let mut bound = Vec::new();
         for (statement, declaration) in block.statements(ast).iter().enumerate() {
-            if declaration.kind(ast) != SyntaxKind::FunctionDeclaration {
+            // (A function of a case block of the shared form is its
+            // `switch`'s, `open_case_block`.)
+            if declaration.kind(ast) != SyntaxKind::FunctionDeclaration
+                || self.guards.hoisted_functions.contains(&declaration)
+            {
                 continue;
             }
             match self.declare_nested_function(declaration)? {
@@ -1402,6 +1412,50 @@ impl Lowerer<'_, '_> {
         statements.extend(bindings);
         statements.extend(assignments);
         Ok(open)
+    }
+
+    /// Opens the case block of a `switch` of the shared form (`switches`,
+    /// `guarded`), whose clauses declare the functions `functions`: each
+    /// one's binding, holding a placeholder, then its closure, go to
+    /// `statements`, after the declarations of the block's names, which
+    /// any clause may then call. A closure's uses of the block's names
+    /// are tested wherever they stand (`guarding_everywhere`): JavaScript
+    /// creates the function where the block starts, so it may run before
+    /// any declaration of the block. None waits for an enum: an enum of
+    /// the block is guarded, and its members' reads are tested.
+    pub(super) fn open_case_block(
+        &mut self,
+        functions: &[Node],
+        statements: &mut Vec<StmtId>,
+    ) -> Step<()> {
+        let mut bound = Vec::with_capacity(functions.len());
+        let mut left_out = Vec::new();
+        for (index, declaration) in functions.iter().copied().enumerate() {
+            self.guards.hoisted_functions.insert(declaration);
+            match self.declare_nested_function(declaration)? {
+                Declared::Bound(header) => {
+                    let symbol = self.checker.get_symbol_of_declaration(declaration);
+                    bound.push((index, declaration, symbol, header));
+                }
+                Declared::LeftOut(placeholder) => left_out.extend(placeholder),
+            }
+        }
+        let mut bindings = Vec::with_capacity(bound.len());
+        let mut assignments = Vec::with_capacity(bound.len());
+        for (index, declaration, symbol, header) in bound {
+            let function = self.guarding_everywhere(|lowerer| {
+                lowerer.hoist_nested_function(index, declaration, symbol, header)
+            })?;
+            bindings.push(self.nested_function_binding(&function)?);
+            match function.closure {
+                HoistedClosure::Assigned(assignment) => assignments.push(assignment),
+                HoistedClosure::LeftOut(placeholder) => left_out.extend(placeholder),
+            }
+        }
+        statements.extend(bindings);
+        statements.extend(assignments);
+        statements.extend(left_out);
+        Ok(())
     }
 
     /// Binds the nested function `declaration` in its block's scope, or,

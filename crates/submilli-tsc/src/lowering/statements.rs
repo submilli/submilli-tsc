@@ -60,6 +60,16 @@ impl Lowerer<'_, '_> {
             | SyntaxKind::TypeAliasDeclaration
             | SyntaxKind::EnumDeclaration => {
                 self.lower_type_declaration(statement)?;
+                // An enum of a case block of the shared form sets its flag
+                // where it is declared; a later part of a merged one tests
+                // it, as TypeScript's `E || (E = {})` reads it (`guarded`).
+                if statement.kind(ast) == SyntaxKind::EnumDeclaration {
+                    let symbol = self.checker.get_symbol_of_declaration(statement);
+                    return Ok(self
+                        .enum_declaration_guard(symbol, statement)?
+                        .into_iter()
+                        .collect());
+                }
                 Ok(Vec::new())
             }
             // A class below the top level: row `nested-classes`, a Cargo
@@ -77,8 +87,12 @@ impl Lowerer<'_, '_> {
             SyntaxKind::WhileStatement => one(self.lower_while(statement)?),
             SyntaxKind::DoStatement => one(self.lower_do(statement)?),
             SyntaxKind::ForStatement => one(self.lower_for(statement)?),
-            SyntaxKind::ForOfStatement => one(self.lower_for_of(statement)?),
-            SyntaxKind::ForInStatement => one(self.lower_for_in(statement)?),
+            SyntaxKind::ForOfStatement => {
+                one(self.lower_loop_with_head(statement, Self::lower_for_of)?)
+            }
+            SyntaxKind::ForInStatement => {
+                one(self.lower_loop_with_head(statement, Self::lower_for_in)?)
+            }
             SyntaxKind::SwitchStatement => one(self.lower_switch(statement)?),
             // `throw` and `try` (`exceptions`, INT-056).
             SyntaxKind::ThrowStatement => one(self.lower_throw(statement)?),
@@ -253,7 +267,36 @@ impl Lowerer<'_, '_> {
             self.lower_pattern_declaration(declaration, &mut into)?;
             return Ok(statements);
         }
+        let symbol = self.checker.get_symbol_of_declaration(declaration);
+        if self.is_hoisted(symbol) {
+            return self.lower_hoisted_local(declaration);
+        }
         Ok(vec![self.lower_local(kind, declaration)?])
+    }
+
+    /// The declarator `declaration` of a name a case block of the shared
+    /// form declares (`switches`, `guarded`): the write of its value to
+    /// the name's slot, declared around the `switch`, then its flag set.
+    fn lower_hoisted_local(&mut self, declaration: Node) -> Step<Vec<StmtId>> {
+        let (name, symbol, _, value) = self.lower_declarator(declaration)?;
+        // A defence: a hoisted name is bound where its `switch` starts.
+        let Some(super::script::Binding::Local(slot, _)) = self.binding(symbol).cloned() else {
+            return Err(self.refuse_kind(declaration));
+        };
+        let span = self.span(declaration)?;
+        let write = self.push_stmt(
+            TypedStmtKind::AssignLocal {
+                ident: name,
+                target_ty: slot,
+                value,
+                boxed: false,
+                narrowed_shadow_ty: None,
+            },
+            span,
+        )?;
+        let mut statements = vec![write];
+        statements.extend(self.set_ready(symbol, declaration)?);
+        Ok(statements)
     }
 
     /// The declaration of the local the declarator `declaration` of a

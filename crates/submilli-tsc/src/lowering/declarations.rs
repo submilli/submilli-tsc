@@ -101,11 +101,14 @@ enum Form {
         used: Vec<bool>,
     },
     Enum {
+        /// The members of every declaration, in the source's order.
         values: EnumValues,
-        /// For an enum of the top level but a `const` one: the index of its
-        /// statement there, before which a function the statements name may
-        /// run (`EarlyReaders`).
-        position: Option<usize>,
+        /// Each declaration (the first, then its parts), with, for an enum
+        /// of the top level but a `const` one, the index of its statement
+        /// there, before which a function the statements name may run
+        /// (`EarlyReaders`) where the declaration's members are not yet
+        /// set.
+        positions: Vec<(Node, Option<usize>)>,
     },
     /// A class of the top level (`classes`, INT-024).
     Class,
@@ -388,11 +391,30 @@ impl ScriptType {
 
     /// For an enum of the top level but a `const` one, the index of its
     /// statement there.
-    fn top_level_position(&self) -> Option<usize> {
+    fn top_level_position(&self, part: Node) -> Option<usize> {
         match &self.form {
-            Form::Enum { position, .. } => *position,
+            Form::Enum { positions, .. } => positions
+                .iter()
+                .find(|(declaration, _)| *declaration == part)
+                .and_then(|(_, position)| *position),
             Form::Interface | Form::Alias { .. } | Form::Class => None,
         }
+    }
+
+    /// The declaration of a merged enum that declares the member `member`
+    /// (an `EnumMember`), where it is a part after the first: its members
+    /// are set when it runs (INT-072). None of a `const enum`.
+    pub(super) fn later_part_of(&self, member: Node, ast: &Ast) -> Option<Node> {
+        // A `const enum`'s members are their values anywhere (O-66).
+        if self
+            .declaration
+            .modifier_flags(ast)
+            .intersects(ModifierFlags::CONST)
+        {
+            return None;
+        }
+        let part = member.parent(ast);
+        (part != self.declaration && self.parts.contains(&part)).then_some(part)
     }
 
     /// The name it declares.
@@ -431,14 +453,17 @@ impl ScriptTypes {
     }
 
     /// The top-level statement that runs the function `function`, if
-    /// one before the declaration of the enum `script_type` does, where
-    /// TypeScript's enum is a `var` not yet initialized (`undefined`).
+    /// one before the declaration `part` of the enum `script_type` (its
+    /// first, or the part that declares the member read) does, where
+    /// TypeScript's enum is a `var` not yet initialized (`undefined`), or
+    /// the part's members are not yet set.
     pub(super) fn statement_reading_early(
         &self,
         script_type: &ScriptType,
+        part: Node,
         function: Option<Node>,
     ) -> Option<Node> {
-        let position = script_type.top_level_position()?;
+        let position = script_type.top_level_position(part)?;
         let (reached_at, statement) = self.early_readers.get(&function?)?;
         (*reached_at < position).then_some(*statement)
     }
@@ -467,12 +492,17 @@ impl ScriptTypes {
         // The declarations of each interface, in the source's order: the
         // first is its entry, the rest its parts (O-73).
         let mut interfaces: FxHashMap<SymbolId, Vec<Node>> = FxHashMap::default();
+        // And each enum's (TypeScript merges them; INT-072, D-454).
+        let mut enums: FxHashMap<SymbolId, Vec<Node>> = FxHashMap::default();
         for (declaration, _) in &declarations {
-            if declaration.kind(ast) == SyntaxKind::InterfaceDeclaration {
-                let symbol = checker.get_symbol_of_declaration(*declaration);
-                if symbol.is_some() {
-                    interfaces.entry(symbol).or_default().push(*declaration);
-                }
+            let merging = match declaration.kind(ast) {
+                SyntaxKind::InterfaceDeclaration => &mut interfaces,
+                SyntaxKind::EnumDeclaration => &mut enums,
+                _ => continue,
+            };
+            let symbol = checker.get_symbol_of_declaration(*declaration);
+            if symbol.is_some() {
+                merging.entry(symbol).or_default().push(*declaration);
             }
         }
         for (declaration, block) in declarations {
@@ -496,8 +526,13 @@ impl ScriptTypes {
             }
             // A later declaration of an interface of the script is a part
             // of its first (`parts`).
-            let parts: Vec<Node> = match interfaces.get(&symbol) {
-                Some(all) if kind == DeclarationKind::Interface => {
+            let merging = match kind {
+                DeclarationKind::Interface => interfaces.get(&symbol),
+                DeclarationKind::Enum => enums.get(&symbol),
+                DeclarationKind::Alias | DeclarationKind::Class => None,
+            };
+            let parts: Vec<Node> = match merging {
+                Some(all) => {
                     if all.first() != Some(&declaration) {
                         if let Some(first) = found.by_symbol.get(&symbol).copied() {
                             found.by_declaration.insert(declaration, first);
@@ -605,19 +640,33 @@ impl ScriptTypes {
                     recursive: false,
                     used: alias_parameters_named(ast, checker, declaration, lifted.len()),
                 },
-                DeclarationKind::Enum => Form::Enum {
-                    values: enum_values(ast, checker, declaration),
-                    position: (block.is_none()
+                DeclarationKind::Enum => {
+                    let all: Vec<Node> = std::iter::once(declaration)
+                        .chain(parts.iter().copied())
+                        .collect();
+                    // (One walk of the top level for all the parts.)
+                    let positions = if block.is_none()
                         && !declaration
                             .modifier_flags(ast)
-                            .intersects(ModifierFlags::CONST))
-                    .then(|| {
-                        root.statements(ast)
-                            .iter()
-                            .position(|statement| statement == declaration)
-                    })
-                    .flatten(),
-                },
+                            .intersects(ModifierFlags::CONST)
+                    {
+                        let mut positions = vec![None; all.len()];
+                        for (index, statement) in root.statements(ast).iter().enumerate() {
+                            if let Some(part) = all.iter().position(|part| *part == statement)
+                                && let Some(slot) = positions.get_mut(part)
+                            {
+                                *slot = Some(index);
+                            }
+                        }
+                        positions
+                    } else {
+                        vec![None; all.len()]
+                    };
+                    Form::Enum {
+                        values: enum_values(ast, checker, &all),
+                        positions: all.into_iter().zip(positions).collect(),
+                    }
+                }
                 DeclarationKind::Class => Form::Class,
             };
             let enum_values = match &form {
@@ -1397,18 +1446,24 @@ fn functions_run_early(
         ) {
             continue;
         }
-        // A class runs its static fields' initializers where it is
-        // declared; its constructor, methods and accessors run where they
+        // A class runs its static fields' initializers and static blocks
+        // where it is declared; its constructor, methods and accessors run where they
         // are named, as a function does (INT-024).
         let mut pending = if statement.kind(ast) == SyntaxKind::ClassDeclaration {
+            // (And its static blocks' bodies, which run there too:
+            // INT-072's review, round 5.)
             statement
                 .members(ast)
                 .iter()
-                .filter(|member| {
-                    member.kind(ast) == SyntaxKind::PropertyDeclaration
-                        && member.modifier_flags(ast).intersects(ModifierFlags::STATIC)
+                .filter_map(|member| match member.kind(ast) {
+                    SyntaxKind::PropertyDeclaration
+                        if member.modifier_flags(ast).intersects(ModifierFlags::STATIC) =>
+                    {
+                        present(member.initializer(ast))
+                    }
+                    SyntaxKind::ClassStaticBlockDeclaration => present(member.body(ast)),
+                    _ => None,
                 })
-                .filter_map(|member| present(member.initializer(ast)))
                 .collect()
         } else {
             vec![statement]
@@ -1416,6 +1471,41 @@ fn functions_run_early(
         while let Some(node) = pending.pop() {
             if crate::prelude::is_type_node(ast, node) {
                 continue;
+            }
+            // A top-level class named here may run any of its members from
+            // here (`new C()`, `C.m()`, a value of it passed on): each is
+            // reached, and what its body, parameters and initializers name
+            // (INT-072, review round 2: a read of an enum's member in one).
+            if node.kind(ast) == SyntaxKind::Identifier
+                && let Some(class) = top_level_class(ast, checker, root, node)
+                && !reached.contains_key(&class)
+            {
+                reached.insert(class, (index, statement));
+                for member in class.members(ast).iter() {
+                    if reached.contains_key(&member) {
+                        continue;
+                    }
+                    reached.insert(member, (index, statement));
+                    pending.extend(present(member.body(ast)));
+                    pending.extend(present(member.initializer(ast)));
+                    if matches!(
+                        member.kind(ast),
+                        SyntaxKind::Constructor
+                            | SyntaxKind::MethodDeclaration
+                            | SyntaxKind::GetAccessor
+                            | SyntaxKind::SetAccessor
+                    ) {
+                        pending.extend(member.parameters(ast).iter());
+                    }
+                }
+                // (Its base's constructor, fields and the members it
+                // inherits run with its own: the base's expression, which
+                // names it; the clause is a type node the walk skips.)
+                for clause in class.heritage_clauses(ast).nodes(ast).iter() {
+                    for base in clause.types(ast).nodes(ast).iter() {
+                        pending.extend(present(base.expression(ast)));
+                    }
+                }
             }
             if node.kind(ast) == SyntaxKind::Identifier
                 && let Some(function) = top_level_function(ast, checker, root, node)
@@ -1438,6 +1528,22 @@ fn functions_run_early(
         }
     }
     reached
+}
+
+/// The top-level class of `root` that the identifier `node` names.
+fn top_level_class(ast: &Ast, checker: &mut Checker<'_>, root: Node, node: Node) -> Option<Node> {
+    let symbol = checker.get_symbol_at_location(node, true);
+    if symbol.is_nil() {
+        return None;
+    }
+    checker
+        .sym(symbol)
+        .declarations
+        .iter()
+        .copied()
+        .find(|declaration| {
+            declaration.kind(ast) == SyntaxKind::ClassDeclaration && declaration.parent(ast) == root
+        })
 }
 
 /// The top-level function of `root` that the identifier `node` names.
@@ -1525,10 +1631,13 @@ fn type_parameter_name(ast: &Ast, checker: &Checker<'_>, parameter: TypeId) -> O
 }
 
 /// The values of the members of the enum `declaration`.
-fn enum_values(ast: &Ast, checker: &mut Checker<'_>, declaration: Node) -> EnumValues {
+fn enum_values(ast: &Ast, checker: &mut Checker<'_>, declarations: &[Node]) -> EnumValues {
     let mut numbers = Vec::new();
     let mut strings = Vec::new();
-    for member in declaration.members(ast).iter() {
+    let members = declarations
+        .iter()
+        .flat_map(|declaration| declaration.members(ast).iter());
+    for member in members {
         let Some(name) = member_name(ast, member) else {
             return EnumValues::Unnamed(member);
         };
@@ -1858,6 +1967,7 @@ impl Lowerer<'_, '_> {
         if statement.kind(self.ast) == SyntaxKind::EnumDeclaration {
             let symbol = self.checker.get_symbol_of_declaration(statement);
             self.note_enum_declared(symbol);
+            self.declared_enum_parts.insert(statement);
         }
         if found {
             Ok(())
@@ -2825,35 +2935,18 @@ impl Lowerer<'_, '_> {
     /// An enum: its members with their values, of one kind.
     fn build_enum(&mut self, script_type: &ScriptType) -> Step<(TypeSymbol, TypedTypeDecl)> {
         let ast = self.ast;
-        let declaration = script_type.declaration;
         let name = self.declared_ident(script_type);
-        // An enum that is the body of an `if`, a loop or a label: its
-        // object is initialized only where that body runs, and is
-        // `undefined` (or out of scope) elsewhere, which its members'
-        // values do not say. (One of a `case` clause is a `let` that a
-        // jump to a later clause reads before it is set: I-127, for
-        // INT-055, which lowers `switch`, D-359.)
-        if !matches!(
-            declaration.parent(ast).kind(ast),
-            SyntaxKind::SourceFile
-                | SyntaxKind::Block
-                | SyntaxKind::CaseClause
-                | SyntaxKind::DefaultClause
-        ) {
-            // A label's is the labeled statement's error (the binder's
-            // TS1344 at the label, which covers it, or its refusal under a
-            // suppression directive), reported where the statement is
-            // lowered (`labels`).
-            if declaration.parent(ast).kind(ast) == SyntaxKind::LabeledStatement {
-                return Err(self.refused_elsewhere());
-            }
-            let construct = format!(
-                "the enum `{}` declared as the body of a statement",
-                script_type.name
-            );
-            return Err(self.refuse(declaration, &construct));
+        // (Each declaration of a merged enum.)
+        for declaration in
+            std::iter::once(script_type.declaration).chain(script_type.parts.iter().copied())
+        {
+            self.check_enum_place(script_type, declaration)?;
         }
-        let member_nodes: Vec<Node> = declaration.members(ast).iter().collect();
+        let declaration = script_type.declaration;
+        let member_nodes: Vec<Node> = std::iter::once(declaration)
+            .chain(script_type.parts.iter().copied())
+            .flat_map(|declaration| declaration.members(ast).iter())
+            .collect();
         let Form::Enum { values, .. } = &script_type.form else {
             // A defence: `build_type` builds an enum here only.
             return Err(self.refuse_kind(declaration));
@@ -2913,6 +3006,38 @@ impl Lowerer<'_, '_> {
             EnumValues::Unnamed(member) => return Err(self.refuse_kind(*member)),
         };
         Ok((script_type.stub.clone(), declaration))
+    }
+
+    /// Refuses the declaration `declaration` of the enum `script_type`
+    /// (its first, or a part of a merged one) where it is the body of an
+    /// `if`, a loop or a label: its object is initialized only where that
+    /// body runs, and is `undefined` (or out of scope) elsewhere, which its
+    /// members' values do not say. (One of a `case` clause is a `let` that
+    /// a jump to a later clause reads before it is set: I-127, tested where
+    /// its `switch` is of the shared form, `guarded`.)
+    fn check_enum_place(&mut self, script_type: &ScriptType, declaration: Node) -> Step<()> {
+        let ast = self.ast;
+        if matches!(
+            declaration.parent(ast).kind(ast),
+            SyntaxKind::SourceFile
+                | SyntaxKind::Block
+                | SyntaxKind::CaseClause
+                | SyntaxKind::DefaultClause
+        ) {
+            return Ok(());
+        }
+        // A label's is the labeled statement's error (the binder's TS1344
+        // at the label, which covers it, or its refusal under a
+        // suppression directive), reported where the statement is lowered
+        // (`labels`).
+        if declaration.parent(ast).kind(ast) == SyntaxKind::LabeledStatement {
+            return Err(self.refused_elsewhere());
+        }
+        let construct = format!(
+            "the enum `{}` declared as the body of a statement",
+            script_type.name
+        );
+        Err(self.refuse(declaration, &construct))
     }
 
     /// The name the member `member` of an interface declares, as the

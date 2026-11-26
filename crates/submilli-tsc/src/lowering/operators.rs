@@ -99,7 +99,7 @@ impl Lowerer<'_, '_> {
         // An `infer N extends C` keeps its constraint nowhere in the
         // contract's `Conditional` (its `infers` are names): no form, as
         // dropping it changes the type (`infer U extends string` matches
-        // fewer types).
+        // fewer types). Proposed as CD-031 (INT-072, D-457); owner INT-079.
         let ast = self.ast;
         let constrained = infers.iter().any(|parameter| {
             let symbol = self.checker.ty(*parameter).symbol;

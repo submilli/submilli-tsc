@@ -625,7 +625,8 @@ impl Lowerer<'_, '_> {
             Some(RestParameter::Array(array)) => {
                 let lowered = self.lower_type_within(array, below, walk)?;
                 // An array, or a type built from a type parameter (INT-050),
-                // which a call instantiates with an array or a tuple.
+                // which a call instantiates with an array or a tuple, or a
+                // union or an intersection of them (I-250, D-456).
                 if !matches!(lowered.peel(), Type::Array(_))
                     && !self.is_rest_slot_of(array, &lowered)
                 {

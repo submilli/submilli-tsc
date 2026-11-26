@@ -1386,18 +1386,11 @@ impl<'t> Validator<'t> {
                 if super::loops::for_of_kind(iterated) != *kind {
                     return Err(invalid("a `for…of` iterates its value by another kind"));
                 }
-                // A generic value is iterated through its bound's view: the
-                // refinement a view casts it to, or a value of no generic type.
-                let iterated_expression = self.typed_ast.try_expr(*iter).map_err(arena)?;
-                let viewed = match (&iterated_expression.kind, iterated) {
-                    (TypedExprKind::Cast { .. }, Type::Refined { ty, .. }) => &**ty,
-                    _ => iterated,
-                };
-                if super::loops::is_viewed_through_bound(viewed) {
-                    return Err(invalid(
-                        "a `for…of` iterates a generic value it does not view",
-                    ));
-                }
+                // (A generic value is iterated through its bound's view, a
+                // `Cast` to the refinement, or, where the contract keeps
+                // its bound in the erased slot too, by its own iterator,
+                // INT-072, D-455: the kind `for_of_kind` gives a value of
+                // the erased slot, `Iterable`, which the test above holds.)
                 self.shaped(element_ty, "a loop variable's type has no shape")?;
                 self.type_parameters_in_scope(element_ty)?;
                 // The loop variable is bound in a scope around the body.
@@ -2752,6 +2745,15 @@ impl<'t> Validator<'t> {
             // The temporaries of a dispatch by a value's run-time tag
             // (`dispatch`, INT-030): each a `Const` of a name no source
             // has, in a scope of the sequence's own, then the value.
+            // A guarded local's use (`guarded`, INT-072): the test of its
+            // flag, then the use.
+            TypedExprKind::Sequence { stmts, result }
+                if let [test] = stmts.as_slice()
+                    && self.is_guard_test(*test)? =>
+            {
+                self.statement(*test, None)?;
+                self.expression(*result, Some(id))?;
+            }
             TypedExprKind::Sequence { stmts, result } => {
                 // An optional chain's held form (`chains`, INT-062): its
                 // one held value, tested by its value's `Ternary`.
@@ -4983,6 +4985,47 @@ impl<'t> Validator<'t> {
         Ok(Some(held))
     }
 
+    /// Whether `stmt` is the test of a guarded local's flag (`guarded`,
+    /// INT-072): `if (!#ready_n) { throw … }`, whose one statement is a
+    /// `throw`, so no jump leaves the value it is a sequence's test of.
+    fn is_guard_test(&self, stmt: StmtId) -> Result<bool, CompilerFailure> {
+        let TypedStmtKind::If {
+            condition,
+            then_block,
+            else_block: None,
+        } = &self.typed_ast.try_stmt(stmt).map_err(arena)?.kind
+        else {
+            return Ok(false);
+        };
+        let TypedExprKind::Unary {
+            op: submilli_front_end::UnOp::Not,
+            operand,
+        } = &self.typed_ast.try_expr(*condition).map_err(arena)?.kind
+        else {
+            return Ok(false);
+        };
+        let TypedExprKind::LocalRef { ident, .. } =
+            &self.typed_ast.try_expr(*operand).map_err(arena)?.kind
+        else {
+            return Ok(false);
+        };
+        if !is_role(&ident.name, super::guarded::READY_TEMPORARY) {
+            return Ok(false);
+        }
+        let TypedStmtKind::Block(throws) =
+            &self.typed_ast.try_stmt(*then_block).map_err(arena)?.kind
+        else {
+            return Ok(false);
+        };
+        let [throw] = throws.as_slice() else {
+            return Ok(false);
+        };
+        Ok(matches!(
+            self.typed_ast.try_stmt(*throw).map_err(arena)?.kind,
+            TypedStmtKind::Throw { .. }
+        ))
+    }
+
     /// The declarations of a dispatch's temporaries (`dispatch`,
     /// INT-030): each a `Const` of a name that begins with `#`, which no
     /// source name does, declared in the innermost scope.
@@ -5019,7 +5062,9 @@ impl<'t> Validator<'t> {
                     if write.0 >= parent.0 {
                         return Err(invalid("a statement does not come before its parent"));
                     }
-                    if self.is_step(write) {
+                    // (A guarded local's test before its write, `guarded`,
+                    // whose one statement is a `throw`, INT-072.)
+                    if self.is_step(write) || self.is_guard_test(write)? {
                         continue;
                     }
                     match &self.typed_ast.try_stmt(write).map_err(arena)?.kind {
@@ -5047,6 +5092,12 @@ impl<'t> Validator<'t> {
                         }
                     }
                 }
+                self.statement(*stmt, None)?;
+                continue;
+            }
+            // A guarded local's test between the held value and its write
+            // (`guarded`, INT-072): the write still follows.
+            if assigned.is_some() && self.is_guard_test(*stmt)? {
                 self.statement(*stmt, None)?;
                 continue;
             }
@@ -5801,7 +5852,9 @@ fn parameters(params: &[TypedParam]) -> Result<(), CompilerFailure> {
         // in its array: the checks below find it.)
         let rest_fits = !param.rest
             || (index == last
-                && (rest_holds(&param.ty) || super::calls::is_generic_rest(&param.ty)));
+                && (rest_holds(&param.ty)
+                    || super::calls::is_generic_rest(&param.ty)
+                    || super::calls::is_member_rest(&param.ty)));
         // An optional slot may hold `undefined` (`unknown` takes it in:
         // `unknown | undefined` is it, and so does the error type of a
         // declaration the checker could not resolve, `d?: Nope`, a

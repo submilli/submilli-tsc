@@ -304,8 +304,51 @@ impl Lowerer<'_, '_> {
             return self.push_stmt(TypedStmtKind::Expr(read), span);
         }
         let (assigned, ident) = self.assignment_target(write.target)?;
-        let (value, _) = self.lower_write_value(write)?;
-        self.push_stmt(assigned.statement(ident, value), span)
+        let ((value, _), reached) = self.reach(|lowerer| lowerer.lower_write_value(write))?;
+        self.write_statement(write.node, assigned, ident, (value, reached), span)
+    }
+
+    /// The statements that write `value`, the read of a temporary that
+    /// holds the written value (an assignment used as a value, an update's
+    /// held step), to the binding named `ident`, at the current level: the
+    /// write, after the test of a guarded local's flag where the write may
+    /// run before its declaration (`guarded`; the value is computed, as
+    /// JavaScript's `PutValue` has it).
+    fn held_write_statements(
+        &mut self,
+        node: Node,
+        assigned: Assigned,
+        ident: Ident,
+        value: ExprId,
+        span: Span,
+    ) -> Step<Vec<StmtId>> {
+        let mut statements = Vec::with_capacity(2);
+        if let Assigned::Guarded(_, test) = &assigned {
+            statements.push(self.guard_statement(node, test)?);
+        }
+        statements.push(self.push_stmt(assigned.statement(ident, value), span)?);
+        Ok(statements)
+    }
+
+    /// The statement that writes `value` (built a level below the current
+    /// one, which it entered `reached` levels below) to the binding named
+    /// `ident`, at the current level: the plain write, or, of a guarded
+    /// local where it may run before its declaration, the write tested
+    /// after its value is computed (`guarded`).
+    pub(super) fn write_statement(
+        &mut self,
+        node: Node,
+        assigned: Assigned,
+        ident: Ident,
+        (value, reached): (ExprId, u32),
+        span: Span,
+    ) -> Step<StmtId> {
+        match assigned {
+            Assigned::Guarded(target_ty, test) => {
+                self.guarded_write(node, &test, (ident, target_ty, value), reached)
+            }
+            assigned => self.push_stmt(assigned.statement(ident, value), span),
+        }
     }
 
     /// The write of a name `write` used as a value, at the current level:
@@ -355,7 +398,7 @@ impl Lowerer<'_, '_> {
         self.enter(write.node)?;
         let read = self.read_temporary(span, &written);
         self.leave();
-        stmts.push(self.push_stmt(assigned.statement(ident, read?), span)?);
+        stmts.extend(self.held_write_statements(write.node, assigned, ident, read?, span)?);
         Ok((stmts, temporary))
     }
 
@@ -818,12 +861,6 @@ impl Lowerer<'_, '_> {
     /// element is `member_writes`'.
     pub(super) fn lower_postfix_update(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
-        let op = match node.operator(ast) {
-            SyntaxKind::PlusPlusToken => PostfixOp::Inc,
-            SyntaxKind::MinusMinusToken => PostfixOp::Dec,
-            // A defence: the parser makes no other postfix operator.
-            _ => return Err(self.refuse_syntax_kind(node)),
-        };
         let operand = node.operand(ast);
         if is_through_satisfies(ast, operand) {
             return Err(self.refuse_update_through_satisfies(operand));
@@ -844,6 +881,34 @@ impl Lowerer<'_, '_> {
         if is_mixed_update(&ty) {
             return self.lower_held_postfix(node, read, assigned, ident, ty);
         }
+        // A guarded local where the update may run before its declaration
+        // (`guarded`): the test first, as the update reads it first.
+        if let Assigned::Guarded(target_ty, test) = assigned {
+            return self.guarded_value(node, &test, |lowerer| {
+                lowerer.postfix_of(node, (read, target), Assigned::Local(target_ty), ident, ty)
+            });
+        }
+        self.postfix_of(node, (read, target), assigned, ident, ty)
+    }
+
+    /// The update `x++` or `x--` `node` of the name `target`, read as
+    /// `read`, whose write is `assigned` and whose result TypeScript types
+    /// `ty`, at the current level.
+    fn postfix_of(
+        &mut self,
+        node: Node,
+        (read, target): (Node, Node),
+        assigned: Assigned,
+        ident: Ident,
+        ty: Type,
+    ) -> Step<(TypedExprKind, Type)> {
+        let ast = self.ast;
+        let op = match node.operator(ast) {
+            SyntaxKind::PlusPlusToken => PostfixOp::Inc,
+            SyntaxKind::MinusMinusToken => PostfixOp::Dec,
+            // A defence: the parser makes no other postfix operator.
+            _ => return Err(self.refuse_syntax_kind(node)),
+        };
         if StepKind::of(&ty).is_none() {
             let construct = format!(
                 "the operator `{}` on a value of type `{}`",
@@ -856,7 +921,8 @@ impl Lowerer<'_, '_> {
         self.keep_postfix_operand_type(ident.span, operand_ty);
         let asserted = read != target;
         let target = match assigned {
-            Assigned::Local(target_ty) => PostfixTarget::Local {
+            // (A guarded local's test is around the update.)
+            Assigned::Local(target_ty) | Assigned::Guarded(target_ty, _) => PostfixTarget::Local {
                 ident,
                 boxed: false,
                 target_ty,
@@ -944,7 +1010,7 @@ impl Lowerer<'_, '_> {
         self.enter(node)?;
         let read = self.read_temporary(span, &held);
         self.leave();
-        stmts.push(self.push_stmt(assigned.statement(ident, read?), span)?);
+        stmts.extend(self.held_write_statements(node, assigned, ident, read?, span)?);
         Ok((stmts, updated))
     }
 }
@@ -985,15 +1051,21 @@ pub(super) fn is_mixed_update(ty: &Type) -> bool {
 
 impl Assigned {
     /// The statement that writes `value` to the binding named `ident`.
-    pub(super) fn statement(self, ident: Ident, value: ExprId) -> TypedStmtKind {
+    /// Its callers alone (`write_statement`, `held_write_statements`) test a
+    /// guarded local's flag around it, so it stays this module's.
+    fn statement(self, ident: Ident, value: ExprId) -> TypedStmtKind {
         match self {
-            Assigned::Local(target_ty) => TypedStmtKind::AssignLocal {
-                ident,
-                target_ty,
-                value,
-                boxed: false,
-                narrowed_shadow_ty: None,
-            },
+            // (A guarded local's test is around the write,
+            // `Lowerer::write_statement`.)
+            Assigned::Local(target_ty) | Assigned::Guarded(target_ty, _) => {
+                TypedStmtKind::AssignLocal {
+                    ident,
+                    target_ty,
+                    value,
+                    boxed: false,
+                    narrowed_shadow_ty: None,
+                }
+            }
             Assigned::Global(mangled, target_ty) => TypedStmtKind::AssignGlobal {
                 ident,
                 mangled,

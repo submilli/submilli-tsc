@@ -992,14 +992,28 @@ fn a_type_declared_in_a_closure_is_lifted_and_one_in_a_refused_function_is_refus
 }
 
 #[test]
-fn merged_enums_are_refused_and_a_refused_enums_reads_are_no_error() {
-    let source = "enum E {\n  A,\n}\nenum E {\n  B = 1,\n}\nfunction f(): number {\n  const a = E.A;\n  return 1;\n}\n";
+fn merged_enums_are_one_enum_and_a_refused_enums_reads_are_no_error() {
+    // Merged enums are one enum of every declaration's members, in the
+    // source's order (INT-072, D-454).
+    let source = "enum E {\n  A,\n}\nenum E {\n  B = 1,\n}\nfunction f(): number {\n  const a = E.A;\n  return E.B;\n}\n";
+    let typed_ast = lowered(source);
+    let TypedTypeDecl::NumberEnum(e) = declaration(&typed_ast, "E") else {
+        panic!("a number enum");
+    };
+    let members: Vec<(&str, f64)> = e
+        .members
+        .iter()
+        .map(|member| (member.name.name.as_str(), member.value))
+        .collect();
+    assert_eq!(members, [("A", 0.0), ("B", 1.0)]);
+    assert_eq!(typed_ast.types.len(), 1);
+    // A part of number members and one of string members: row
+    // `enum-forms` (O-66), at the first declaration.
+    let source =
+        "enum E {\n  A = 1,\n}\nenum E {\n  B = 'b',\n}\nfunction f(): number {\n  return 1;\n}\n";
     assert_eq!(
         refused(source),
-        [
-            not_lowered("the merged declarations of `E`"),
-            not_lowered("the merged declarations of `E`")
-        ]
+        [not_lowered("the enum `E` of number and string members")]
     );
     let source =
         "enum E {\n  A = 'x'.length,\n}\nfunction f(): number {\n  const e = E;\n  return 1;\n}\n";
@@ -2408,20 +2422,16 @@ fn a_second_declaration_of_a_name_that_does_not_merge_has_an_entry_of_its_own() 
     let names: BTreeSet<&str> = typed_ast.types.iter().map(declaration_name).collect();
     assert_eq!(names.len(), 3, "{names:?}");
     // Declarations that merge stay one name: repeated interfaces are one
-    // declaration (INT-025), merged enums are refused, each where it is
-    // (INT-072).
+    // declaration (INT-025), and so are merged enums (INT-072).
     let typed_ast = lowered(
         "interface I { a: number }\ninterface I { b: number }\nfunction main(): number { return 0; }",
     );
     let names: Vec<&str> = typed_ast.types.iter().map(declaration_name).collect();
     assert_eq!(names, ["I"]);
-    assert_eq!(
-        refused("enum E { A }\nenum E { B = 1 }\nfunction main(): number { return 0; }"),
-        [
-            not_lowered("the merged declarations of `E`"),
-            not_lowered("the merged declarations of `E`")
-        ]
-    );
+    let typed_ast =
+        lowered("enum E { A }\nenum E { B = 1 }\nfunction main(): number { return 0; }");
+    let names: Vec<&str> = typed_ast.types.iter().map(declaration_name).collect();
+    assert_eq!(names, ["E"]);
 }
 
 #[test]
@@ -2533,4 +2543,114 @@ fn the_types_a_closure_declares_are_found_where_the_lowering_walks() {
     assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
     let names: Vec<&str> = typed_ast.types.iter().map(declaration_name).collect();
     assert_eq!(names, ["T", "I"]);
+}
+
+#[test]
+fn a_read_of_a_merged_enums_later_member_before_its_declaration_is_refused() {
+    // (INT-072, D-454.) A later declaration's members are set when it
+    // runs: a read that may run before it is refused (EXT-001 owns the
+    // enum's variable), with the repair.
+    let before = |name: &str, member: &str| {
+        not_lowered(&format!(
+            "the enum member `{name}.{member}` read before the declaration of `{name}` that declares it"
+        ))
+    };
+    // A read of the top level before the part, a closure created before
+    // it, a nested function its block creates where it starts.
+    for source in [
+        "enum E { A }\nconst early = E.B;\nenum E { B = 1 }\nfunction main(): number { return E.B; }\n",
+        "enum E { A }\nconst f = (): number => E.B;\nenum E { B = 1 }\nfunction main(): number { return f(); }\n",
+    ] {
+        assert_eq!(refused(source), [before("E", "B")], "{source}");
+    }
+    let source = "function main(): number {\n  enum L { A = 2 }\n  function g(): number { return L.B; }\n  enum L { B = 3 }\n  return g();\n}\n";
+    assert_eq!(refused(source), [before("L", "B")]);
+    // A function a top-level statement runs before the part.
+    let source = "enum E { A }\nfunction g(): number { return E.B; }\nconst before = g();\nenum E { B = 1 }\nfunction main(): number { return E.B; }\n";
+    assert_eq!(
+        refused(source),
+        [not_lowered(
+            "the enum member `E.B` read in `g` before its declaration"
+        )]
+    );
+    // After the part, or the first declaration's members, or in a function
+    // run after the part, or a `const enum`'s anywhere: their values.
+    for source in [
+        "enum E { A }\nconst a = E.A;\nenum E { B = 1 }\nconst b = E.B;\nfunction main(): number { return a + b; }\n",
+        "enum E { A }\nfunction g(): number { return E.B; }\nenum E { B = 1 }\nconst after = g();\nfunction main(): number { return after; }\n",
+        "enum E { A }\nconst f = (): number => E.A;\nenum E { B = 1 }\nfunction main(): number { return f(); }\n",
+        "const enum C { A = 1 }\nconst early = C.B;\nconst enum C { B = 2 }\nfunction main(): number { return early; }\n",
+        "function main(): number {\n  enum L { A = 2 }\n  enum L { B = 3 }\n  const f = (): number => L.B;\n  return L.A * f();\n}\n",
+    ] {
+        lowered(source);
+    }
+    // Three declarations: the third's member before the third, after the
+    // second.
+    let source = "enum E { A }\nenum E { B = 1 }\nconst early = E.C;\nenum E { C = 2 }\nfunction main(): number { return early; }\n";
+    assert_eq!(refused(source), [before("E", "C")]);
+}
+
+#[test]
+fn merged_enums_in_a_program_with_errors_add_no_error_of_the_lowerings() {
+    // The checker's errors alone (INT-026): a second declaration whose
+    // first member omits its initializer (TS2432) and an error elsewhere.
+    let source =
+        "enum E { A }\nenum E { B }\nfunction main(): number { return E.A + E.B + missing; }\n";
+    let found = refused(source);
+    assert!(
+        found
+            .iter()
+            .all(|message| !message.starts_with("this compiler")),
+        "{found:#?}"
+    );
+}
+
+#[test]
+fn an_enums_member_read_in_a_class_member_run_early_is_refused() {
+    // (INT-072, review round 2.) A top-level statement that names a class
+    // may run any of its members: a read in a method, a field's
+    // initializer, a static method's call of a function, before a merged
+    // enum's later part or before an enum's one declaration, is refused.
+    for (source, construct) in [
+        (
+            "enum E { A = 1 }\nclass C { m(): number { return E.B; } }\nconst early: number = new C().m();\nenum E { B = 2 }\nfunction main(): string { return String(early); }\n",
+            "the enum member `E.B` read in `m` before its declaration",
+        ),
+        (
+            "enum E { A = 1 }\nclass C { v: number = E.B; }\nconst early: number = new C().v;\nenum E { B = 2 }\nfunction main(): string { return String(early); }\n",
+            "the enum member `E.B` read in `v` before its declaration",
+        ),
+        (
+            "enum E { A = 1 }\nclass C { w: number; constructor() { this.w = E.B; } }\nconst early: number = new C().w;\nenum E { B = 2 }\nfunction main(): string { return String(early); }\n",
+            "the enum member `E.B` read in `constructor` before its declaration",
+        ),
+        (
+            "enum E { A = 1 }\nfunction read(): number { return E.B; }\nclass C { static m(): number { return read(); } }\nconst early: number = C.m();\nenum E { B = 2 }\nfunction main(): string { return String(early); }\n",
+            "the enum member `E.B` read in `read` before its declaration",
+        ),
+        (
+            "class C { m(): number { return E.A; } }\nlet early = 0;\ntry { early = new C().m(); } catch (e) { early = -1; }\nenum E { A = 1 }\nfunction main(): string { return String(early); }\n",
+            "the enum member `E.A` read in `m` before the enum is declared",
+        ),
+        // A static block runs where its class is declared.
+        (
+            "enum E { A = 1 }\nfunction g(): number { return E.B; }\nclass C { static w: number = 0; static { C.w = g(); } }\nenum E { B = 2 }\nfunction main(): string { return String(C.w); }\n",
+            "the enum member `E.B` read in `g` before its declaration",
+        ),
+        // A member a named subclass inherits: its base runs with it.
+        (
+            "enum E { A = 1 }\nclass C { m(): number { return E.B; } }\nclass D extends C {}\nconst early: number = new D().m();\nenum E { B = 2 }\nfunction main(): string { return String(early); }\n",
+            "the enum member `E.B` read in `m` before its declaration",
+        ),
+        (
+            "enum E { A = 1 }\nclass C { w: number = E.B; }\nclass D extends C {}\nconst early: number = new D().w;\nenum E { B = 2 }\nfunction main(): string { return String(early); }\n",
+            "the enum member `E.B` read in `w` before its declaration",
+        ),
+    ] {
+        assert_eq!(refused(source), [not_lowered(construct)], "{source}");
+    }
+    // A class named after the part runs its members after it.
+    lowered(
+        "enum E { A = 1 }\nclass C { m(): number { return E.B; } }\nenum E { B = 2 }\nconst after: number = new C().m();\nfunction main(): string { return String(after); }\n",
+    );
 }

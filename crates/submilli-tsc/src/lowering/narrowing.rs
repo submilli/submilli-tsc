@@ -555,10 +555,16 @@ impl Lowerer<'_, '_> {
     fn binding_id(&mut self, node: Node) -> Option<BindingId> {
         let symbol = self.expression_facts(node).and_then(|facts| facts.symbol)?;
         match self.bound(symbol) {
-            Some(Binding::Local(_, scope)) => Some(BindingId::Local {
-                name: crate::sources::text_of(node.text(self.ast)),
-                decl_scope: scope,
-            }),
+            Some(Binding::Local(_, scope)) => {
+                Some(BindingId::Local {
+                    // (A loop head's guarded slot has a name of its own,
+                    // `guarded`.)
+                    name: self
+                        .guarded_slot_name(symbol)
+                        .unwrap_or_else(|| crate::sources::text_of(node.text(self.ast))),
+                    decl_scope: scope,
+                })
+            }
             Some(Binding::Global(mangled, _)) => Some(BindingId::Global(mangled)),
             Some(Binding::Function(_)) => None,
             None => self

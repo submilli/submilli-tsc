@@ -133,6 +133,7 @@ fn statement(typed_ast: &TypedAst, id: StmtId) -> String {
             value(*iter),
             child(*body)
         ),
+        TypedStmtKind::Throw { value: v } => format!("throw {}", value(*v)),
         other => format!("<{other:?}>"),
     }
 }
@@ -157,6 +158,39 @@ fn expression(typed_ast: &TypedAst, id: ExprId) -> String {
         TypedExprKind::Cast {
             value, target_ty, ..
         } => format!("({} as {target_ty})", child(*value)),
+        TypedExprKind::Unary { op, operand } => format!("{op:?} {}", child(*operand)),
+        TypedExprKind::Call { args, .. } => format!(
+            "call({})",
+            args.iter()
+                .map(|arg| child(*arg))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        TypedExprKind::Sequence { stmts, result } => format!(
+            "seq({}; {})",
+            stmts
+                .iter()
+                .map(|id| statement(typed_ast, *id))
+                .collect::<Vec<_>>()
+                .join("; "),
+            child(*result)
+        ),
+        TypedExprKind::Closure { body, .. } => match body {
+            submilli_front_end::typed_ast::ClosureBody::Block(block) => {
+                format!("closure {}", statement(typed_ast, *block))
+            }
+            submilli_front_end::typed_ast::ClosureBody::Expr(value) => {
+                format!("closure => {}", child(*value))
+            }
+        },
+        TypedExprKind::CallClosure { callee, args, .. } => format!(
+            "({})({})",
+            child(*callee),
+            args.iter()
+                .map(|arg| child(*arg))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
         TypedExprKind::Ternary { cond, then_, else_ } => {
             format!("({} ? {} : {})", child(*cond), child(*then_), child(*else_))
         }
@@ -714,7 +748,7 @@ fn an_intersection_is_iterated_by_its_part_and_an_erased_value_through_its_bound
 }
 
 #[test]
-fn a_narrowed_generic_value_is_viewed_and_an_intersection_of_several_iterables_refused() {
+fn a_narrowed_generic_value_is_viewed_and_an_intersection_of_several_iterables_iterated() {
     // A value narrowed to a type parameter's (`T & {}`) is viewed through
     // its bound.
     let typed_ast = lowered(
@@ -725,24 +759,19 @@ fn a_narrowed_generic_value_is_viewed_and_an_intersection_of_several_iterables_r
         "{}",
         body_of(&typed_ast, "f")
     );
-    // An intersection of two parts that iterate is refused (INT-072), and
-    // so is a bound's, named by the bound.
+    // An intersection of two parts that iterate is iterated as it is, by
+    // its own iterator (INT-072, D-455), and so is a bound's, through its
+    // view of the bound; and a generic value whose bound is erased too.
     let source = "function f(xs: number[] & string[]): number {\n  let n = 0;\n  for (const x of xs) n = n + 1;\n  return n;\n}\n";
-    assert_eq!(
-        located(source),
-        [(
-            "xs".to_string(),
-            not_lowered("a `for…of` over a value of the intersection type `number[] & string[]`")
-        )]
-    );
+    let body = body_of(&lowered(source), "f");
+    assert!(body.contains("of xs) [Iterable]"), "{body}");
     let source = "function f<T extends number[] & string[]>(xs: T): number {\n  let n = 0;\n  for (const x of xs) n = n + 1;\n  return n;\n}\n";
-    assert_eq!(
-        located(source),
-        [(
-            "xs".to_string(),
-            not_lowered("a `for…of` over a value of the intersection type `number[] & string[]`")
-        )]
-    );
+    let body = body_of(&lowered(source), "f");
+    assert!(body.contains("[Iterable]"), "{body}");
+    assert!(body.contains(" as "), "{body}");
+    let source = "function f<T extends Set<number>>(o: Readonly<T>): number {\n  let n = 0;\n  for (const x of o) n = n + x;\n  return n;\n}\n";
+    let body = body_of(&lowered(source), "f");
+    assert!(body.contains("of o) [Iterable]"), "{body}");
 }
 
 #[test]
@@ -996,5 +1025,169 @@ fn a_for_in_over_a_typed_array_lowers() {
         body_of(&typed_ast, "f").contains("for (const k: string of"),
         "{}",
         body_of(&typed_ast, "f")
+    );
+}
+
+/// The test of the guarded name `name`'s flag `ready` (`guarded`).
+fn guard(name: &str, ready: &str) -> String {
+    format!(
+        "if (Not {ready}) {{ throw call(\"Cannot access '{name}' before initialization\", undefined) }}"
+    )
+}
+
+#[test]
+fn a_closure_of_a_loops_head_that_names_its_variable_reads_a_guarded_slot() {
+    // (INT-072, D-453, I-283.) The head's name a closure of the iterated
+    // value or the object reads is a slot of its own name in a block
+    // around the loop, whose flag nothing sets: its read throws
+    // `ReferenceError`, as JavaScript's never-initialized binding does.
+    let source = "function f(): number {\n  let s = 0;\n  for (const x of (() => { const g = (): number => x; return [1, 2]; })()) s += x;\n  return s;\n}\n";
+    let body = body_of(&lowered(source), "f");
+    assert!(
+        body.contains("{ let #head_0: number | undefined = undefined; let #ready_1: boolean = false; for (const x: number of"),
+        "{body}"
+    );
+    assert!(
+        body.contains(&format!(
+            "const g: () => number = closure => seq({}; (#head_0 viewed number))",
+            guard("x", "#ready_1")
+        )),
+        "{body}"
+    );
+    assert!(!body.contains("#ready_1 = true"), "{body}");
+    // A `for…in`'s object, a pattern's names (each its own slot), a write
+    // of a `let` head, a label's loop.
+    let source = "const o = { a: 1 };\nfunction f(): string {\n  let s = \"\";\n  for (const k in (() => { const g = (): string => k; return o; })()) s += k;\n  return s;\n}\n";
+    let body = body_of(&lowered(source), "f");
+    assert!(body.contains("{ let #head_0: string | undefined = undefined; let #ready_1: boolean = false; { let #for_in_2"), "{body}");
+    let source = "function f(): number {\n  let s = 0;\n  for (const [a, b] of (() => { const g = (): number => a + b; return [[1, 2]]; })()) s += a + b;\n  return s;\n}\n";
+    let body = body_of(&lowered(source), "f");
+    assert!(body.contains("let #head_0: number | undefined = undefined; let #ready_1: boolean = false; let #head_2: number | undefined = undefined; let #ready_3: boolean = false;"), "{body}");
+    assert!(body.contains("const a: number = "), "{body}");
+    let source = "function f(): number {\n  let s = 0;\n  for (let x of (() => { const g = (): void => { x = 5; }; return [1]; })()) s += x;\n  return s;\n}\n";
+    let body = body_of(&lowered(source), "f");
+    assert!(
+        body.contains(&format!(
+            "{{ const #assigned_2: number | undefined = 5; {}; #head_0 = #assigned_2 }}",
+            guard("x", "#ready_1")
+        )),
+        "{body}"
+    );
+    let source = "function f(): number {\n  let s = 0;\n  outer: for (const x of (() => { const g = (): number => x; return [1, 2]; })()) { for (const y of [1]) { if (y > 0) continue outer; } s += x; }\n  return s;\n}\n";
+    let body = body_of(&lowered(source), "f");
+    assert!(
+        body.contains("let #head_1: number | undefined = undefined"),
+        "{body}"
+    );
+    // A loop whose head's names no closure of its value reads: no block.
+    let source = "function f(): number {\n  let s = 0;\n  for (const x of (() => [1, 2])()) s += x;\n  return s;\n}\n";
+    assert!(!body_of(&lowered(source), "f").contains("#head_"));
+    // The loop's own reads of the name are its binding's, not viewed as
+    // the slot's: the slot's widening is the guard's alone.
+    let source = "function f(): number {\n  let s = 0;\n  for (const x of (() => { const g = (): number => x; return [1, 2]; })()) s += x;\n  return s;\n}\n";
+    let body = body_of(&lowered(source), "f");
+    assert!(body.contains("{ s = (s Add x) }"), "{body}");
+}
+
+#[test]
+fn a_loop_head_closure_in_a_program_with_errors_adds_no_error_of_the_lowerings() {
+    // The checker's errors alone (INT-026): an error in the closure of the
+    // head, and a direct read of the name in its own value (TS2448).
+    let source = "function f(): number {\n  let s = 0;\n  for (const x of (() => { const g = (): number => x + missing; return [1]; })()) s += x;\n  for (const y of [y]) s += 1;\n  return s;\n}\n";
+    let found = located(source);
+    assert!(
+        found
+            .iter()
+            .all(|(_, message)| !message.starts_with("this compiler")),
+        "{found:#?}"
+    );
+    assert!(found.len() >= 2, "{found:#?}");
+    // A head's name whose type has no lowering: no guard, the loop's own
+    // error the root of the closure's read.
+    let source = "function f(): number {\n  let s = 0;\n  for (const x of (() => { const g = (): number => x; return [1 as any]; })()) s += 1;\n  return s;\n}\n";
+    let found = located(source);
+    assert!(
+        found
+            .iter()
+            .all(|(_, message)| message.contains("the type `any")),
+        "{found:#?}"
+    );
+}
+
+#[test]
+fn many_guarded_heads_lower_in_linear_time() {
+    use std::fmt::Write as _;
+    use std::time::{Duration, Instant};
+    let mut source = String::new();
+    for i in 0..3_000 {
+        let _ = writeln!(
+            source,
+            "function f{i}(): number {{ let s = 0; for (const x of (() => {{ const g = (): number => x; return [{i}]; }})()) s += x; return s; }}"
+        );
+    }
+    let started = Instant::now();
+    lowered(&source);
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn a_loop_inside_a_guarded_heads_value_ends_its_own_guards_alone() {
+    // (INT-072, review round 1.) An inner loop, guarded or not, in the
+    // outer head's iterated value: the outer name read after it is still
+    // the outer slot's, tested.
+    for source in [
+        "function f(): number {\n  let n = 0;\n  let h: () => number = () => 0;\n  for (const x of (() => { for (const q of [1, 2]) n += q; h = (): number => x; return [2]; })()) {}\n  return n;\n}\n",
+        "function f(): number {\n  let n = 0;\n  let h: () => number = () => 0;\n  for (const x of (() => { for (const k in { a: 1 }) n += k.length; h = (): number => x; return [2]; })()) {}\n  return n;\n}\n",
+        "function f(): number {\n  let n = 0;\n  let h: () => number = () => 0;\n  for (const x of (() => { for (const y of (() => { const g = (): number => y; return [1]; })()) n += y; h = (): number => x; return [2]; })()) {}\n  return n;\n}\n",
+    ] {
+        let body = body_of(&lowered(source), "f");
+        assert!(body.contains("h = closure => seq("), "{source}\n{body}");
+        assert!(body.contains("#head_0 viewed number"), "{source}\n{body}");
+    }
+}
+
+#[test]
+fn a_guarded_heads_write_used_as_a_value_tests_before_its_store() {
+    // (INT-072, review round 1.) `(a = 3)` in a closure of the head's value.
+    let source = "function f(): number {\n  let s = 0;\n  for (let a of (() => { const g = (): number => (a = 3); return [1]; })()) s += a;\n  return s;\n}\n";
+    let body = body_of(&lowered(source), "f");
+    assert!(
+        body.contains(&format!("{}; #head_0 = #assigned_", guard("a", "#ready_1"))),
+        "{body}"
+    );
+}
+
+#[test]
+fn a_guarded_head_is_as_deep_as_its_tree() {
+    // (INT-072, review round 2.) The loop of a guarded head is a level
+    // below the block of the head's slots: its body's statements a level
+    // deeper than a plain loop's.
+    let threshold = |head: &str| {
+        let height = "lowered expression nesting exceeds the compiler limit";
+        let mut first = None;
+        for count in 1_000..1_024 {
+            let source = format!(
+                "function main(): number {{ for (const x of {head}) {{{}const v = 1;{}}} return 1; }}",
+                "{".repeat(count),
+                "}".repeat(count)
+            );
+            let (_, diagnostics) = common::typecheck_to_typed_ast(&source, FILE);
+            let messages: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
+            if messages.iter().any(|message| message.contains(height)) {
+                first.get_or_insert(count);
+            } else {
+                assert!(messages.is_empty(), "{count}: {messages:?}");
+            }
+        }
+        first.expect("a count that meets the limit")
+    };
+    let plain = threshold("(() => { const g = (): number => 0; return [1]; })()");
+    assert_eq!(
+        threshold("(() => { const g = (): number => x; return [1]; })()"),
+        plain - 1
     );
 }

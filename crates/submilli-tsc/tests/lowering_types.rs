@@ -2285,7 +2285,8 @@ fn a_conditional_types_branch_that_names_its_check_type_is_that_type() {
 fn an_infer_name_with_a_constraint_has_no_form() {
     // The contract's `Conditional` keeps `infer` names only: dropping the
     // constraint would change the type (at `number[]` TypeScript gives
-    // `never`), so the type is refused (planned, INT-072).
+    // `never`), so the type is refused (CD-031 proposed by INT-072, D-457;
+    // owner INT-079).
     let source = "function f<T>(x: T extends (infer U extends string)[] ? U : never): void {}\n";
     assert_eq!(
         refused(source),

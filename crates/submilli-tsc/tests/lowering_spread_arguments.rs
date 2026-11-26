@@ -944,3 +944,240 @@ fn a_rest_of_t_in_its_scope_takes_the_spread_of_a_value_of_t_alone() {
         );
     }
 }
+
+// ---------------------------------------------------------------------
+// Rest parameters of unions, intersections and generic types (INT-072)
+// ---------------------------------------------------------------------
+
+/// Each tuple or array literal of `t`, rendered with its type, in the
+/// order the lowering built them.
+fn packed(t: &TypedAst) -> Vec<String> {
+    ids(t, |kind| {
+        matches!(
+            kind,
+            TypedExprKind::TupleLiteral { .. } | TypedExprKind::ArrayLiteral { .. }
+        )
+    })
+    .into_iter()
+    .map(|id| format!("{}: {}", render(t, id), type_of(t, id)))
+    .collect()
+}
+
+#[test]
+fn a_rest_parameter_of_a_union_packs_the_member_its_arguments_are_of() {
+    // (INT-072, D-456, I-250.) The first member the checker finds the
+    // arguments' tuple assignable to, of a declared function, a closure
+    // and a function type.
+    let t = lowered(
+        "function u(...xs: [number] | [string, string]): number { return xs.length; }\nfunction main(): number { return u(1) + u(\"a\", \"b\"); }\n",
+    );
+    assert_eq!(
+        packed(&t),
+        ["<1>: [number]", "<\"a\", \"b\">: [string, string]"]
+    );
+    let t = lowered(
+        "function main(): number { const f = (...xs: [number] | [string, string]): number => xs.length; return f(1) + f(\"a\", \"b\"); }\n",
+    );
+    assert_eq!(
+        packed(&t),
+        ["<1>: [number]", "<\"a\", \"b\">: [string, string]"]
+    );
+    // An array member and a tuple member; no argument; two members of
+    // which both take the arguments, the first.
+    let t = lowered(
+        "function a(...xs: number[] | [string]): number { return xs.length; }\nfunction main(): number { return a(1, 2) + a(\"s\") + a(); }\n",
+    );
+    assert_eq!(
+        packed(&t),
+        ["[1, 2]: number[]", "<\"s\">: [string]", "[]: number[]"]
+    );
+    let t = lowered(
+        "function b(...xs: [number] | [number | string]): number { return xs.length; }\nfunction main(): number { return b(1); }\n",
+    );
+    assert_eq!(packed(&t), ["<1>: [number]"]);
+    // A member that is an intersection with a tuple.
+    let t = lowered(
+        "function c(...xs: ([number] & { tag?: 1 }) | [string, string]): number { return xs.length; }\nfunction main(): number { return c(1) + c(\"a\", \"b\"); }\n",
+    );
+    assert_eq!(
+        packed(&t),
+        ["<1>: [number]", "<\"a\", \"b\">: [string, string]"]
+    );
+}
+
+#[test]
+fn a_rest_parameter_of_an_intersection_or_a_generic_type_packs_by_its_part_or_instance() {
+    // An intersection's one part of an array's type, of written arguments
+    // and of a spread.
+    let t = lowered(
+        "function s(...xs: number[] & { tag?: 1 }): number { return xs.length; }\nfunction main(): number { const ys = [1, 2]; return s(1, 2) + s(...ys); }\n",
+    );
+    assert_eq!(packed(&t)[0], "[1, 2]: number[]");
+    assert_eq!(calls(&t, "s(").len(), 2);
+    // A generic intersection's and a generic union's instance.
+    let t = lowered(
+        "function g<T extends number[]>(...xs: T & { tag?: 1 }): number { return xs.length; }\nfunction main(): number { return g(1, 2); }\n",
+    );
+    assert_eq!(calls(&t, "g").len(), 1);
+    let t = lowered(
+        "function h<T extends [number] | [string, string]>(...xs: T): number { return xs.length; }\nfunction main(): number { return h<[number] | [string, string]>(\"a\", \"b\"); }\n",
+    );
+    assert_eq!(packed(&t), ["<\"a\", \"b\">: [string, string]"]);
+    // `Readonly<T>` and `Parameters<F>`, generic rests packed by their
+    // instance.
+    let t = lowered(
+        "function r<T extends unknown[]>(...xs: Readonly<T>): number { return xs.length; }\nfunction main(): number { return r(1, \"a\"); }\n",
+    );
+    assert_eq!(packed(&t).len(), 1, "{:?}", packed(&t));
+    let t = lowered(
+        "function p<F extends (...a: number[]) => number>(fn: F, ...args: Parameters<F>): number { return args.length; }\nfunction main(): number { return p((a: number, b: number) => a + b, 1, 2); }\n",
+    );
+    assert_eq!(packed(&t).len(), 1, "{:?}", packed(&t));
+    // A generic intersection with an array part is a generic rest, packed
+    // by its instance; a `T[K]` too (a type of the erased slot).
+    let t = lowered(
+        "function i<T extends { a?: 1 }>(...xs: T & number[]): number { return xs.length; }\nfunction main(): number { return i(1, 2, 3); }\n",
+    );
+    assert_eq!(packed(&t).len(), 1, "{:?}", packed(&t));
+    let t = lowered(
+        "function k<O extends { a: number[] }, K extends \"a\">(o: O, key: K, ...xs: O[K]): number { return xs.length; }\nfunction main(): number { return k({ a: [9] }, \"a\", 1, 2); }\n",
+    );
+    assert_eq!(calls(&t, "k").len(), 1);
+    // In `T`'s scope, the spread of a value of a subtype of the rest's
+    // type passes its copy, as one of the rest's own type does.
+    lowered(
+        "function q<T extends number[], U extends T>(f: (...ys: T) => number, xs: U): number { return f(...xs); }\nfunction main(): number { return q((...zs: number[]) => zs.length, [1, 2]); }\n",
+    );
+}
+
+#[test]
+fn a_rest_parameter_of_a_union_that_no_member_packs_for_is_refused() {
+    // A spread into it: its value is of no one member (owner INT-073).
+    let source = "function u(...xs: [number] | [string, string]): number { return xs.length; }\nfunction main(): number { const t: [number] = [1]; return u(...t); }\n";
+    assert_eq!(
+        located(source),
+        [(
+            "u(...t)".to_string(),
+            not_lowered("a spread into a rest parameter of the type `[number] | [string, string]`")
+        )]
+    );
+    // Arguments of no member, the pin's error hidden by a directive; and
+    // of a generic union's instance.
+    let source = "function u(...xs: [number] | [string, string]): number { return xs.length; }\nfunction main(): number {\n  // @ts-ignore\n  return u(true);\n}\n";
+    assert_eq!(
+        located(source),
+        [(
+            "u(true)".to_string(),
+            not_lowered("a call that packs its arguments into `[number] | [string, string]`")
+        )]
+    );
+    // A tagged template's object among the packed arguments (a rest
+    // parameter from the first position), which the arguments' tuple does
+    // not hold (I-250, owner INT-073).
+    let source = "function tag(...xs: [readonly string[]] | [readonly string[], number]): number { return xs.length; }\nfunction main(): number { return tag`a${1}b`; }\n";
+    assert_eq!(
+        located(source),
+        [(
+            "tag`a${1}b`".to_string(),
+            not_lowered(
+                "a call that packs its arguments into `[readonly string[]] | [readonly string[], number]`"
+            )
+        )]
+    );
+    let source = "function h<T extends [number] | [string, string]>(...xs: T): number { return xs.length; }\nfunction main(): number { const t: [number] = [1]; return h<[number] | [string, string]>(...t); }\n";
+    assert_eq!(
+        located(source),
+        [(
+            "h<[number] | [string, string]>(...t)".to_string(),
+            not_lowered("a spread into a rest parameter of the type `[number] | [string, string]`")
+        )]
+    );
+}
+
+#[test]
+fn rest_parameters_of_unions_in_a_program_with_errors_add_no_error_of_the_lowerings() {
+    // The checker's errors alone (INT-026).
+    let source = "function u(...xs: [number] | [string, string]): number { return xs.length + missing; }\nfunction main(): number { return u(1) + u(\"a\", 2); }\n";
+    let found = located(source);
+    assert!(
+        found
+            .iter()
+            .all(|(_, message)| !message.starts_with("this compiler")),
+        "{found:#?}"
+    );
+    assert_eq!(found.len(), 2, "{found:#?}");
+}
+
+#[test]
+fn a_generic_functions_union_or_intersection_rest_and_a_covered_call_are_refused_or_covered() {
+    // (INT-072, review round 2.) A generic call's array is of the declared
+    // elements, which name the type parameters: a rest of a union or an
+    // intersection is refused there (owner INT-073); a call the checker's
+    // error covers is that error's alone (INT-026).
+    for (source, at, rest) in [
+        (
+            "function g<T>(...xs: [T] | [T, T]): number { return xs.length; }\nfunction main(): number { return g(1); }\n",
+            "g(1)",
+            "[T] | [T, T]",
+        ),
+        (
+            "function g<T>(...xs: T[] & { tag?: 1 }): number { return xs.length; }\nfunction main(): number { return g(1, 2, 3); }\n",
+            "g(1, 2, 3)",
+            "T[] & { tag?: 1 }",
+        ),
+    ] {
+        assert_eq!(
+            located(source),
+            [(
+                at.to_string(),
+                not_lowered(&format!("a call that packs its arguments into `{rest}`"))
+            )],
+            "{source}"
+        );
+    }
+    let source = "function f(...xs: [{ a: number }] | [string, string]): string { return String(xs.length); }\nfunction main(): string { return f({ a: 1, b: \"x\" }); }\n";
+    let found = located(source);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(!found[0].1.starts_with("this compiler"), "{found:#?}");
+    let source = "function g<T>(...xs: [T] | [T, T]): number { return xs.length; }\nfunction main(): number { return g(missing); }\n";
+    let found = located(source);
+    assert!(
+        found
+            .iter()
+            .all(|(_, message)| !message.starts_with("this compiler")),
+        "{found:#?}"
+    );
+    // A discriminated union's arguments, of no one member: refused (owner
+    // INT-073).
+    let source = "function f(...xs: [\"a\", number] | [\"b\", number]): string { return xs[0] + xs[1]; }\nfunction main(): string { const k: \"a\" | \"b\" = \"b\"; return f(k as \"a\" | \"b\", 1); }\n";
+    let found = located(source);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(
+        found[0].1.contains("a call that packs its arguments into"),
+        "{found:#?}"
+    );
+}
+
+#[test]
+fn a_generic_function_values_union_or_intersection_rest_is_refused() {
+    // (INT-072, review round 2.) A generic closure, a value of a generic
+    // function type and a generic function held in a `const`: the call's
+    // array is of the declared slots (owner INT-073); a closure of the
+    // class's type parameter is no generic function and packs.
+    for source in [
+        "function main(): number { const f = <S>(...xs: [S] | [S, S, S]): number => xs.length; return f(true); }\n",
+        "type F = <T>(...xs: [T] | [T, T]) => number;\nfunction main(): number { const f: F = (...xs) => xs.length; return f(1); }\n",
+        "function u<T>(...xs: [T] | [T, T]): number { return xs.length; }\nfunction main(): number { const g = u; return g(1); }\n",
+        "function main(): number { const f = <T>(a: T, ...xs: [number] | [string, string]): number => xs.length; return f(true, 1); }\n",
+    ] {
+        let found = located(source);
+        assert_eq!(found.len(), 1, "{source}\n{found:#?}");
+        assert!(
+            found[0].1.contains("a call that packs its arguments into"),
+            "{source}\n{found:#?}"
+        );
+    }
+    lowered(
+        "class G<T> { m(...xs: [T] | [T, T]): number { return xs.length; } }\nfunction main(): number { return new G<number>().m(1, 2); }\n",
+    );
+}

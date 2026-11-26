@@ -223,6 +223,11 @@ pub(super) struct Lowerer<'l, 'a> {
     /// The names the `case` clauses of the `switch`es lowered so far
     /// declare, with their clause's text (`switches`).
     pub(super) clause_scopes: super::switches::ClauseScopes,
+    /// The guarded locals and the constructs that need them (`guarded`).
+    pub(super) guards: super::guarded::Guards,
+    /// The declarations of enums lowered so far: a later declaration of a
+    /// merged enum sets its members when it runs (`members`).
+    pub(super) declared_enum_parts: FxHashSet<Node>,
     /// The constructs under placeholders reported as not lowered
     /// (`report_unlowered_under`), each once.
     pub(super) unlowered_reported: FxHashSet<Node>,
@@ -770,6 +775,8 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             jumps: None,
             flag_names: FxHashMap::default(),
             clause_scopes: super::switches::ClauseScopes::default(),
+            guards: super::guarded::Guards::default(),
+            declared_enum_parts: FxHashSet::default(),
             unlowered_reported: FxHashSet::default(),
             search_walks: true,
             unread: Vec::new(),

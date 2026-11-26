@@ -539,19 +539,59 @@ impl<'l> Lowerer<'l, '_> {
             }
         };
         // A read of the enum of a `case` clause outside the clause, which may
-        // run before its declaration (I-127, `switches`).
+        // run before its declaration (I-127, `switches`): of a case block of
+        // the shared form, tested (`guarded`).
         self.check_clause_scope(node, enum_symbol, (left, Some(&variant.name)))?;
+        // The member of a later declaration of a merged enum (INT-072):
+        // set when that declaration runs, read before it as `undefined`.
+        let declaration = self.checker.sym(member).value_declaration;
+        let later = self.library.script().and_then(|script| {
+            let script_type = script.of_entry(entry)?;
+            let part = script_type.later_part_of(declaration, ast)?;
+            Some((part, script_type.name().to_string()))
+        });
+        let later_part = later.as_ref().map(|(part, _)| *part);
+        if let Some((part, name)) = &later
+            && !self.declared_enum_parts.contains(part)
+        {
+            return Err(self.refuse_member_before_part(node, name, &variant.name, *part));
+        }
+        if let Some(test) = self.guard_at(node, enum_symbol) {
+            let read = self.enum_member_value(node, (entry, package), variant)?;
+            return self.guarded_value(node, &test, |_| Ok(read));
+        }
         // A function's read of a script's enum that a statement before the
         // enum's declaration runs (TypeScript's enum is a `var` until
         // then): its value alone does not say what the program does there.
         let current = self.current_function;
         let early = self.library.script().and_then(|script| {
             let script_type = script.of_entry(entry)?;
-            script.statement_reading_early(script_type, current)
+            let part = later_part.unwrap_or(script_type.declaration);
+            script.statement_reading_early(script_type, part, current)
         });
+        if let Some(statement) = early
+            && later.is_some()
+        {
+            // (A merged enum of the top level, whose key is its name.)
+            let function = current
+                .map(|function| function_label(ast, function))
+                .unwrap_or_default();
+            let construct = format!(
+                "the enum member `{}.{}` read in `{function}` before its declaration",
+                entry.name, variant.name
+            );
+            let note = format!(
+                "`{}` runs `{function}` before the declaration of `{}` that declares `{}` runs, where the member is still `undefined`; declare that member in the first declaration of `{}`, or run `{function}` after it",
+                shortened(&self.source_text(statement)),
+                entry.name,
+                variant.name,
+                entry.name
+            );
+            return Err(self.refuse_with_note(node, &construct, note));
+        }
         if let Some(statement) = early {
             let function = current
-                .map(|function| crate::sources::text_of(function.name(ast).text(ast)))
+                .map(|function| function_label(ast, function))
                 .unwrap_or_default();
             let construct = format!(
                 "the enum member `{}.{}` read in `{function}` before the enum is declared",
@@ -568,6 +608,42 @@ impl<'l> Lowerer<'l, '_> {
         // A closure's read of an enum of the script declared after it
         // (`closures`).
         self.read_enum_ahead(node, enum_symbol, &variant.name)?;
+        self.enum_member_value(node, (entry, package), variant)
+    }
+
+    /// The refusal of the read `node` of the member `member` of the merged
+    /// enum `name`, which its later declaration `part` declares, where the
+    /// read is lowered before that declaration: it may run before it (a
+    /// read in the frame that declares the enum, a closure created before
+    /// it, a function its block creates where it starts), where JavaScript
+    /// reads `undefined`, which the member's value does not say; the
+    /// contract has no variable of the enum to say it (EXT-001, as for an
+    /// enum read before its one declaration).
+    fn refuse_member_before_part(
+        &mut self,
+        node: Node,
+        name: &str,
+        member: &str,
+        part: Node,
+    ) -> super::script::Stop {
+        let construct = format!(
+            "the enum member `{name}.{member}` read before the declaration of `{name}` that declares it"
+        );
+        let note = format!(
+            "the declarations of `{name}` merge, and `{member}` is set when the declaration that declares it runs (`{}`), so this read may run before then, where JavaScript reads `undefined`; declare `{member}` in the first declaration of `{name}`, or read it after its declaration",
+            shortened(&self.source_text(part))
+        );
+        self.refuse_with_note(node, &construct, note)
+    }
+
+    /// The value of the member `variant` of the enum `entry` of the
+    /// package `package`, read at `node`.
+    fn enum_member_value(
+        &mut self,
+        node: Node,
+        (entry, package): (&'l TypeSymbol, &str),
+        variant: submilli_front_end::Ident,
+    ) -> Step<(TypedExprKind, Type)> {
         // A defence: the checker resolved the member of this enum.
         let Some(value) = self.library.enum_value(entry, &variant.name) else {
             return Err(self.refuse_kind(node));
@@ -1071,4 +1147,15 @@ fn kept_form(ty: &Type) -> Type {
         Type::Refined { ty, .. } => kept_form(ty),
         other => submilli_front_end::type_size::map_children_infallible(other, kept_form),
     }
+}
+
+/// The name a refusal gives the function or class member `function` a
+/// read is in: its own, or `constructor` for a class's constructor, which
+/// has none (INT-072).
+fn function_label(ast: &crate::ast::Ast, function: Node) -> String {
+    let name = function.name(ast);
+    if name.is_nil() {
+        return "constructor".to_string();
+    }
+    crate::sources::text_of(name.text(ast))
 }

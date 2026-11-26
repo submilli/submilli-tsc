@@ -197,6 +197,31 @@ impl<'l> Lowerer<'l, '_> {
         })
     }
 
+    /// A `for…of` or `for…in` whose head's names a closure of the iterated
+    /// value or the object reads (I-283): the loop in a block after the
+    /// names' guarded declarations (`guarded`), whose flags nothing sets,
+    /// as JavaScript's scope of the iterated value never initializes them.
+    /// Any other loop is `lower`'s alone.
+    pub(super) fn lower_loop_with_head(
+        &mut self,
+        statement: Node,
+        lower: fn(&mut Self, Node) -> Step<StmtId>,
+    ) -> Step<StmtId> {
+        if !self.is_guarded_head(statement) {
+            return lower(self, statement);
+        }
+        let span = self.span(statement)?;
+        let statements = self.below(statement, 1, |lowerer| {
+            let mut statements = lowerer.declare_head_guards(statement)?;
+            let lowered = lower(lowerer, statement);
+            // (A refused iterated value leaves them guarded.)
+            lowerer.end_head_guards(statement);
+            statements.push(lowered?);
+            Ok(statements)
+        })?;
+        self.push_stmt(TypedStmtKind::Block(statements), span)
+    }
+
     /// `for…of`: the iterated value, then the loop variable bound in a
     /// scope around the body.
     pub(super) fn lower_for_of(&mut self, statement: Node) -> Step<StmtId> {
@@ -226,7 +251,10 @@ impl<'l> Lowerer<'l, '_> {
         if binding.is_none() {
             self.refuse_declarations(statement.initializer(ast));
         }
-        let iterated = sibling(self.lower_iterated(statement.expression(ast)))?;
+        let iterated = sibling(self.lower_iterated(statement.expression(ast)));
+        // The head's names are the loop's from here on.
+        self.end_head_guards(statement);
+        let iterated = iterated?;
         self.enter_scope();
         let lowered = self.lower_for_of_in_its_scope(statement, binding, iterated);
         self.leave_scope();
@@ -329,18 +357,24 @@ impl<'l> Lowerer<'l, '_> {
     /// bound ([`Self::iteration_bound`]); then an intersection, or a union
     /// that holds one, viewed as the parts TypeScript iterates it by
     /// ([`iterated_parts`]: `number[] & { tag?: 1 }` as its array), an
-    /// intersection of more than one such part refused (INT-072, D-361).
+    /// intersection of more than one such part, or a value whose bound
+    /// the contract keeps in the erased slot too, iterated as it is, by its
+    /// own iterator (INT-072, D-455).
     fn lower_iterated(&mut self, expression: Node) -> Step<(ExprId, Type)> {
         let ((mut value, mut value_ty), mut reached) =
             self.reach(|lowerer| lowerer.lower_expression(expression))?;
-        let Some(mut checked) = self.recorded_checker_type(expression) else {
+        let Some(checked) = self.recorded_checker_type(expression) else {
             return Err(self.refuse_kind(expression));
         };
         if is_viewed_through_bound(&value_ty) {
             super::calls::covered_view(&value_ty)?;
-            let (bound, refined) = self.iteration_bound(expression, checked, value_ty)?;
+            // A bound the contract still keeps in the erased slot: the value
+            // iterated by its own iterator (INT-072, D-455).
+            let Some(refined) = self.iteration_bound(expression, checked, value_ty.clone())? else {
+                return Ok((value, value_ty));
+            };
             value = self.view_iterated(expression, value, &refined, reached)?;
-            (checked, value_ty) = (bound, refined);
+            value_ty = refined;
             reached = reached.saturating_add(1);
         }
         match iterated_parts(&value_ty) {
@@ -353,30 +387,29 @@ impl<'l> Lowerer<'l, '_> {
                 let view = self.view_iterated(expression, value, &viewed, reached)?;
                 Ok((view, viewed))
             }
-            Parts::Several => {
-                let text = self.type_text(checked);
-                Err(self.refuse(
-                    expression,
-                    &format!("a `for…of` over a value of the intersection type `{text}`"),
-                ))
-            }
+            // More than one part TypeScript iterates by (`number[] &
+            // string[]`): the value is one object, iterated by its own
+            // iterator (`for_of_kind`'s `Iterable`), as JavaScript iterates
+            // it (INT-072, D-455).
+            Parts::Several => Ok((value, value_ty)),
         }
     }
 
     /// TypeScript's bound of the generic iterated value `expression`, of
-    /// the checker's type `checked` and the lowered type `value_ty`, with
-    /// the checker's type of it: the base constraint, or, where that is
-    /// none or a type parameter, the apparent type (`getApparentType`: a
-    /// generic mapped type's `Readonly<T>` of a `T extends number[]` is a
-    /// `readonly number[]`); a generic mapped type the bound is or holds as
-    /// a union member is taken as its apparent type too (D-364). One the
-    /// contract still keeps in the erased slot is refused (INT-072).
+    /// the checker's type `checked` and the lowered type `value_ty`, as the
+    /// refinement of `value_ty` its view casts to: the base constraint, or,
+    /// where that is none or a type parameter, the apparent type
+    /// (`getApparentType`: a generic mapped type's `Readonly<T>` of a `T
+    /// extends number[]` is a `readonly number[]`); a generic mapped type
+    /// the bound is or holds as a union member is taken as its apparent
+    /// type too (D-364). None where the contract still keeps the bound in
+    /// the erased slot: the value is iterated as it is (INT-072, D-455).
     fn iteration_bound(
         &mut self,
         expression: Node,
         checked: TypeId,
         value_ty: Type,
-    ) -> Step<(TypeId, Type)> {
+    ) -> Step<Option<Type>> {
         self.checker.begin_query();
         let constraint = self.checker.get_base_constraint_of_type(checked);
         let bound = if constraint.is_some()
@@ -393,11 +426,7 @@ impl<'l> Lowerer<'l, '_> {
         let bound = self.apparent_generic_members(bound);
         let lowered = self.lower_type_at(bound, expression)?;
         if is_viewed_through_bound(&lowered) {
-            let text = self.type_text(checked);
-            return Err(self.refuse(
-                expression,
-                &format!("a `for…of` over a value of the type `{text}`"),
-            ));
+            return Ok(None);
         }
         let refined = Type::Refined {
             original: Box::new(value_ty),
@@ -409,7 +438,7 @@ impl<'l> Lowerer<'l, '_> {
                 super::types::TypeLimit::from(exceeded).into_failure(Some(span)),
             ));
         }
-        Ok((bound, refined))
+        Ok(Some(refined))
     }
 
     /// The bound `bound`, or the union of its members, with each that is
@@ -800,7 +829,7 @@ impl<'l> Lowerer<'l, '_> {
                 binding.ty.clone(),
             )
         })?;
-        self.push_stmt(assigned.statement(ident, value), span)
+        self.write_statement(target, assigned, ident, (value, 1), span)
     }
 
     /// [`Self::write_loop_binding`] of a property or an element `target`:
@@ -829,7 +858,10 @@ impl<'l> Lowerer<'l, '_> {
         let ast = self.ast;
         let head = self.loop_head(statement);
         let object = statement.expression(ast);
-        let held = sibling(self.below(statement, 1, |lowerer| lowerer.hold_object(object)))?;
+        let held = sibling(self.below(statement, 1, |lowerer| lowerer.hold_object(object)));
+        // The head's names are the loop's from here on.
+        self.end_head_guards(statement);
+        let held = held?;
         self.enter_scope();
         let lowered = self.below(statement, 1, |lowerer| {
             lowerer.lower_for_in_keys(statement, head, held.as_ref())

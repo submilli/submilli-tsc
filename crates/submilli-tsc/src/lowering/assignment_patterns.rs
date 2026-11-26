@@ -216,16 +216,19 @@ impl Lowerer<'_, '_> {
         let target = super::assignments::written_reference(self.ast, element.target);
         let (assigned, ident) = self.assignment_target(target)?;
         let declared_ty = match &assigned {
-            Assigned::Local(ty) | Assigned::Global(_, ty) => ty.clone(),
+            Assigned::Local(ty) | Assigned::Global(_, ty) | Assigned::Guarded(ty, _) => ty.clone(),
         };
         // The target's record: its declared type, which the checker does
         // not narrow at a write (`checkIdentifier` of an assignment target).
         let Some(declared) = self.recorded_checker_type(target) else {
             return Err(self.refuse_kind(target));
         };
-        let value = self.written_value(element, read, (&declared_ty, declared), into)?;
+        let (value, reached) = self.reach(|lowerer| {
+            lowerer.written_value(element, read, (&declared_ty, declared), into)
+        })?;
         let span = self.span(element.node)?;
-        let statement = self.push_stmt(assigned.statement(ident, value), span)?;
+        let statement =
+            self.write_statement(element.node, assigned, ident, (value, reached), span)?;
         // (An assignment pattern's statements are locals'.)
         let Declared::Locals { statements, .. } = into else {
             return Err(self.refuse_kind(target));

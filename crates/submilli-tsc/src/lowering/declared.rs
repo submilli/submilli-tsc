@@ -798,6 +798,9 @@ impl ParameterFacts {
                     Type::Array(_) if last => RestParameter::Packed,
                     Type::Tuple(_) if last => RestParameter::Tuple,
                     _ if last && super::calls::is_generic_rest(&rest.ty) => RestParameter::Generic,
+                    // A union's or an intersection's, packed by the member
+                    // or the part a call's arguments are of (I-250).
+                    _ if last && super::calls::is_member_rest(&rest.ty) => RestParameter::Packed,
                     _ => RestParameter::Unpacked,
                 }
             }
